@@ -95,26 +95,30 @@ pub(crate) fn write_json<T: Serialize>(host: &dyn RuntimeStorageHost, path: &str
     write_stream(host,path,reference,|writer|serde_json::to_writer(writer,value).map_err(|e|e.to_string()))
 }
 
-pub(crate) enum BlobFlush { All, File, None }
+pub(crate) enum BlobFlush { All, File }
 
 pub(crate) fn write_stream(host:&dyn RuntimeStorageHost,path:&str,reference:&RuntimeFileSyncReference,
     write:impl FnOnce(&mut dyn Write)->Result<(),String>)->Result<(),String> {
-    write_stream_with_flush(host, path, reference, BlobFlush::All, write)
+    if !write_stream_with_flush(host, path, reference, BlobFlush::All, write)? {
+        return Err("Synchronization blob changed during serialization".into());
+    }
+    Ok(())
 }
 
-/// Callers using a recoverable file intent flush after restoring metadata.
+/// Return false only for mismatched bytes. Storage failures leave resumable data intact.
 pub(crate) fn write_stream_with_flush(host:&dyn RuntimeStorageHost,path:&str,reference:&RuntimeFileSyncReference,
-    flush: BlobFlush, write:impl FnOnce(&mut dyn Write)->Result<(),String>)->Result<(),String> {
+    flush: BlobFlush, write:impl FnOnce(&mut dyn Write)->Result<(),String>)->Result<bool,String> {
     let session=host.openWriteSession(path).map_err(|e|e.to_string())?.ok_or("Storage host cannot stream synchronization blobs")?;
     let mut writer = BufWriter::with_capacity(BUFFER_BYTES, SessionWriter { session: Some(session), hash: Sha256::new(), bytes: 0 });
     write(&mut writer)?;
     writer.flush().map_err(|e|e.to_string())?;
     let mut writer = writer.into_inner().map_err(|e|e.to_string())?;
     if writer.bytes != reference.size as u64 || format!("{:x}", writer.hash.clone().finalize()) != reference.contentHash {
-        return Err("Synchronization blob changed during serialization".into());
+        return Ok(false);
     }
     let session = writer.session.take().expect("open blob writer");
-    (match flush { BlobFlush::All => session.commit(), BlobFlush::File => session.commitFile(), BlobFlush::None => session.commitFast() }).map_err(|e|e.to_string())
+    (match flush { BlobFlush::All => session.commit(), BlobFlush::File => session.commitFile() }).map_err(|e|e.to_string())?;
+    Ok(true)
 }
 
 pub(crate) struct VerifiedReader<'a> {

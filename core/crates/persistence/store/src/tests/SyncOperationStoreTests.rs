@@ -273,8 +273,8 @@ fn planned_export_reads_only_the_global_page() {
     other.createdAt = 50;
     let planned = [second.clone(), first.clone(), other.clone()].into_iter().map(|operation| {
         let reads = reads.clone();
-        PlannedSyncOperation { id: operation.opId.clone(), revision: crate::Transaction::Revision::fromOperation(&operation),
-            read: Box::new(move || { reads.fetch_add(1,Ordering::SeqCst); Ok(operation) }) }
+        PlannedSyncOperation { sqlInitialization: false, id: operation.opId.clone(), revision: crate::Transaction::Revision::fromOperation(&operation),
+            read: Box::new(move |_| { reads.fetch_add(1,Ordering::SeqCst); Ok(operation) }) }
     }).collect();
     let (page,errors) = readPlannedSyncOperations(planned,2,usize::MAX,Ok).unwrap();
     assert!(errors.is_empty());
@@ -2276,7 +2276,7 @@ fn receive_and_completion_keep_payloads_and_receipts_atomic() {
     assert_eq!(store.pendingOperationCount().unwrap(),0);
     sql.executeBatch("DROP TRIGGER reject_receive").unwrap();
     store.receiveOperations(&[incoming.clone()]).unwrap();
-    sql.executeBatch("CREATE TRIGGER reject_completion BEFORE UPDATE ON originals BEGIN SELECT RAISE(ABORT,'completion failed'); END").unwrap();
+    sql.executeBatch("CREATE TRIGGER reject_completion BEFORE DELETE ON journal_work BEGIN SELECT RAISE(ABORT,'completion failed'); END").unwrap();
     assert!(store.completeOperations(&[incoming.clone()]).is_err());
     assert_eq!(store.pendingOperations().unwrap(),vec![incoming.clone()]);
     sql.executeBatch("DROP TRIGGER reject_completion").unwrap();
@@ -2540,6 +2540,94 @@ fn controlTestCommand(
     record.command = command;
     operation.payload = serde_json::to_value(record).unwrap();
     operation
+}
+
+/// Replays legacy Spaces with the default and preserves unrelated policy values.
+#[test]
+fn transaction_retention_policy_defaults_and_replays_valid_updates() {
+    use crate::NetworkControlStore::NetworkControlStore;
+
+    let policy = "sync.transactionRetentionDays";
+    let store = NetworkControlStore::new(Arc::new(MemoryStorageHost::default())).unwrap();
+    let initial = store.bootstrapCurrentSpace().unwrap();
+    assert_eq!(initial.transactionRetentionDays(), 7);
+    assert_eq!(store.transaction_retention(604_800_017).unwrap(), Some((17, true)));
+    assert_eq!(initial.policies[policy], "7");
+
+    store.updatePolicy("display".into(), "off".into()).unwrap();
+    let operations = store.currentSpaceOperations().unwrap();
+    let legacy = store
+        .validateSpacePolicy(&initial.spaceId, &operations)
+        .unwrap();
+    assert_eq!(legacy.transactionRetentionDays(), 7);
+    assert_eq!(legacy.policies[policy], "7");
+    assert_eq!(legacy.policies["display"], "off");
+
+    store.updatePolicy(policy.into(), "14".into()).unwrap();
+    let state = store.currentState().unwrap();
+    assert_eq!(state.transactionRetentionDays(), 14);
+    assert_eq!(store.transaction_retention(1_209_600_018).unwrap(), Some((18, true)));
+    assert_eq!(state.policies[policy], "14");
+    assert_eq!(state.policies["display"], "off");
+    let operations = store.currentSpaceOperations().unwrap();
+    assert_eq!(
+        store.validateSpacePolicy(&state.spaceId, &operations).unwrap(),
+        state
+    );
+}
+
+/// Rejects invalid retention updates before append and during audited replay.
+#[test]
+fn transaction_retention_policy_rejects_invalid_updates_locally_and_on_replay() {
+    use crate::CoreSpaceStore::CoreSpaceStore;
+    use crate::NetworkControlStore::{
+        replayControlCommands, NetworkControlCommand, NetworkControlStore,
+    };
+
+    let policy = "sync.transactionRetentionDays";
+    let host = Arc::new(MemoryStorageHost::default());
+    let store = NetworkControlStore::new(host.clone()).unwrap();
+    store.bootstrapCurrentSpace().unwrap();
+    let profile = CoreSpaceStore::new(host)
+        .writeLocalDeviceProfile(
+            "Test admin".into(),
+            "test".into(),
+            "test".into(),
+            "test".into(),
+            None,
+        )
+        .unwrap();
+    let profiles = BTreeMap::from([(profile.nodeId.clone(), profile)]);
+    let template = store.updatePolicy(policy.into(), "14".into()).unwrap();
+    let operations = store.currentSpaceOperations().unwrap();
+    let mut history = operations.clone();
+    for (index, value) in ["0", "-1", "1.5", "days", "4294967296", " 2", "+2"]
+        .into_iter()
+        .enumerate()
+    {
+        let error = store.updatePolicy(policy.into(), value.into()).unwrap_err();
+        assert!(error.starts_with(policy), "{value:?}: {error}");
+        let offset = index as i64 + 1;
+        history.push(controlTestCommand(
+            &template,
+            template.sequence + offset,
+            template.createdAt + offset,
+            NetworkControlCommand::PolicyUpdate {
+                policyId: policy.into(),
+                value: value.into(),
+            },
+        ));
+    }
+    assert_eq!(store.currentSpaceOperations().unwrap(), operations);
+    let state = store.currentState().unwrap();
+    let (replayed, audit) = replayControlCommands(&state.spaceId, &history, Some(&profiles)).unwrap();
+    assert_eq!(replayed, state);
+    assert_eq!(replayed.transactionRetentionDays(), 14);
+    assert_eq!(audit.len(), history.len());
+    assert!(audit[..operations.len()].iter().all(|record| record.accepted));
+    assert!(audit[operations.len()..]
+        .iter()
+        .all(|record| !record.accepted && record.reason.starts_with(policy)));
 }
 
 /// State follows deterministic command order, including commands delivered late,
@@ -2821,11 +2909,13 @@ fn preference_replay_reads_only_its_completed_sql_target() {
     store.appendOperations(&completed).unwrap();
     let pending = make(1002, path);
     store.receiveOperations(std::slice::from_ref(&pending)).unwrap();
-    // An all-history scan would try to parse these unrelated headers and fail.
+    // The merge index requires JSON. A scalar still fails immutable header decoding
+    // if replay scans any of the unrelated owners.
     store.withJournal(|journal| journal.transaction(|tx| {
-        tx.execute("UPDATE originals SET header='not a JSON header' WHERE target<>?1", vec![operit_host_api::SqliteValue::Text(path.into())])?;
+        tx.execute("UPDATE originals SET header='false' WHERE target<>?1", vec![operit_host_api::SqliteValue::Text(path.into())])?;
         Ok(())
     })).unwrap();
+    assert!(store.withJournal(|journal| journal.headers(None)).is_err());
     for _ in 0..3 {
         assert_eq!(store.archivedPreferenceHistory(path).unwrap(), vec![selected.clone()]);
     }
@@ -3000,4 +3090,63 @@ fn endpoint_build_refuses_sql_journals_without_opening_or_mutating_storage() {
     assert!(store.receiveOperations(&[item.clone()]).unwrap_err().to_string().contains("sqlite-journal feature"));
     assert!(store.recoverAppendedOperation(&item).unwrap_err().to_string().contains("sqlite-journal feature"));
     assert_eq!(storage.writeCount(), 0);
+}
+
+
+/// Cross-source prerequisites and sparse acknowledgements determine each batched journal page.
+#[test]
+fn journal_export_merges_sparse_pages_in_global_order() {
+    let store = SyncOperationStore::new(Arc::new(MemoryStorageHost::default()), "runtime/cached-export");
+    let make = |origin: &str, sequence, time| {
+        let mut op = operation(sequence, "transaction", "test", "commit", SyncOperationSemantics::Transaction, json!(sequence));
+        op.opId = format!("{origin}:{sequence}");
+        op.originDeviceId = origin.into();
+        op.createdAt = time;
+        op.domain = "usage_statistics".into();
+        op
+    };
+    let first = make("a", 1, 100);
+    let known = make("a", 2, 1);
+    let last = make("a", 3, 2);
+    let other = make("b", 1, 50);
+    let originals = vec![last.clone(), known, other.clone(), first.clone()];
+    store.appendUnobservedOperations(&originals).unwrap();
+    let mut receipt = SyncReceipt::default();
+    receipt.observe("a", 2);
+    let mut initialization = make("sql", 1, 200);
+    initialization.domain = "chat".into();
+    initialization.entityType = "initialization".into();
+    initialization.operation = "initialize".into();
+    let mut plan = store.planOperationsSinceWithInventory(&receipt, &["usage_statistics".into()], 2, None).unwrap();
+    plan.push(PlannedSyncOperation::ready(initialization.clone()));
+    let (page, errors) = readPlannedSyncOperations(plan, 2, usize::MAX, Ok).unwrap();
+    assert!(errors.is_empty());
+    assert_eq!(page, vec![initialization, other]);
+
+    receipt.observe("b", 1);
+    assert_eq!(store.operationsSince(&receipt, &["usage_statistics".into()], 2).unwrap(), vec![first.clone(), last]);
+    let inserted = make("c", 1, 40);
+    store.appendUnobservedOperations(std::slice::from_ref(&inserted)).unwrap();
+    let page = store.operationsSinceWithInventory(&receipt, &["usage_statistics".into()], 2, 1, None, None).unwrap();
+    assert_eq!(page, vec![inserted]);
+}
+
+/// A complete binding inventory includes every durable identity, including superseded revisions.
+#[test]
+fn binding_inventory_does_not_peel_one_revision_per_sync_pass() {
+    let store = SyncOperationStore::new(Arc::new(MemoryStorageHost::default()), "runtime/binding-inventory");
+    let history = (1..=6).map(|sequence| {
+        let mut op = operation(sequence, "binding", "same", "upsert", SyncOperationSemantics::EntityState, json!(sequence));
+        op.domain = "binding".into();
+        op
+    }).collect::<Vec<_>>();
+    store.appendUnobservedOperations(&history).unwrap();
+    let mut receipt = SyncReceipt::default();
+    receipt.observe(&history[1].originDeviceId, 2);
+    let mut inventory = BTreeSet::new();
+    let plan = store.planOperationsSinceWithInventory(&receipt, &["binding".into()], 10, Some(&mut inventory)).unwrap();
+    let (page, errors) = readPlannedSyncOperations(plan, 10, usize::MAX, Ok).unwrap();
+    assert!(errors.is_empty());
+    assert_eq!(inventory.len(), 5);
+    assert_eq!(page.iter().map(|op| op.sequence).collect::<Vec<_>>(), [1, 3, 4, 5, 6]);
 }

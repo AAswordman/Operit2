@@ -157,6 +157,53 @@ fn blob_transport_initializations_complete_under_their_reception_fingerprint() {
     assert!(journal.pendingOperations().unwrap().is_empty());
 }
 
+/// Reuse rows across independent storage roots without inheriting the receiver's history.
+#[test]
+fn sealed_sql_delta_restores_exact_bytes_and_only_original_coverage() {
+    let root = std::env::temp_dir().join(format!("operit-sealed-delta-{}", uuid::Uuid::new_v4()));
+    let [a, b] = ["a", "b"].map(|node| Arc::new(NativeRuntimeStorageHost::new(
+        root.join(node).join("runtime"), root.join(node).join("workspaces"))));
+    let sender = RuntimeFileSyncStore::new(a.clone(), "runtime/sync");
+    let receiver = RuntimeFileSyncStore::new(b.clone(), "runtime/sync");
+    let journal = SyncOperationStore::new(b.clone(), "runtime/sync");
+    let owner = Owner { backend: Backend::Sql, path: "runtime/probe.sqlite".into(), format: 1, layout: 1 };
+    let source = open_replica(&a, &owner.path, 129);
+    let empty = open_replica(&b, "runtime/empty.sqlite", 0);
+    let blank = dataset(&empty, "B", owner.clone()).snapshot().unwrap();
+    assert!(receiver.snapshotCoverage(blank, true).unwrap().is_none());
+    drop(empty);
+    let destination = open_replica(&b, &owner.path, 128);
+    let mut local = dataset(&destination, "B", owner.clone()).snapshot().unwrap();
+    local.covered.insert("offline:1".into());
+    let coverage = receiver.snapshotCoverage(local, true).unwrap().unwrap();
+    sender.writeBlob(&coverage, &receiver.readBlob(&coverage).unwrap()).unwrap();
+    destination.executeBatch("UPDATE probe SET content='offline' WHERE id=1").unwrap();
+    for (domain, encrypted) in [("chat", false), ("plugin_storage", true)] {
+        let mut original = Initialization::from_snapshot(dataset(&source, "A", owner.clone()).snapshot().unwrap());
+        original.covered.insert("source:1".into());
+        if domain == "plugin_storage" { original.definition = Some(serde_json::json!({"tables":["probe"]})); }
+        let expected_coverage = original.covered.clone();
+        let operation = original.operation(domain, encrypted).unwrap();
+        let reference = RuntimeFileSyncStore::requiredBlob(&operation).unwrap().unwrap();
+        let delta = sender.exportInitialization(&operation, &coverage).unwrap();
+        assert!(coverage.size + delta.size < reference.size / 4, "coverage={} delta={} full={}", coverage.size, delta.size, reference.size);
+        receiver.writeBlob(&delta, &sender.readBlob(&delta).unwrap()).unwrap();
+        let mut forged = operation.clone();
+        forged.createdAt += 1;
+        assert!(receiver.stageInitialization(&forged, &coverage, &delta).is_err());
+        assert!(!receiver.hasBlob(&reference).unwrap());
+        receiver.stageInitialization(&operation, &coverage, &delta).unwrap();
+        assert_eq!(receiver.readBlob(&reference).unwrap(), sender.readBlob(&reference).unwrap());
+        let restored = receiver.readSqlInitialization(&operation).unwrap();
+        assert_eq!(restored.covered, expected_coverage);
+        assert!(!restored.covered.contains("offline:1"));
+        assert!(!journal.receipt().unwrap().ranges.contains_key(&operation.originDeviceId));
+        assert_eq!(destination.queryScalar::<String>("SELECT content FROM probe WHERE id=1", vec![]).unwrap(), "offline");
+    }
+    drop((source, destination, sender, receiver, journal, a, b));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// One shared logical database, two replicas that each re-seal their own snapshot
 /// (the upgrade-repair path seals with a freshly minted initialization identity).
 #[test]

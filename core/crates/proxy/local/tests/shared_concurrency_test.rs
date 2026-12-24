@@ -61,6 +61,11 @@ impl RuntimeStorageHost for TestRuntimeStorageHost {
         self.inner.flushFile(path)
     }
 
+    /// Provides the same verified streaming publication used to pin the winning file.
+    fn openWriteSession(&self, path: &str) -> HostResult<Option<Box<dyn operit_host_api::RuntimeStorageWriteSession>>> {
+        self.inner.openWriteSession(path)
+    }
+
     /// Reads native file metadata.
     fn modifiedAt(&self, path: &str) -> HostResult<i64> { self.inner.modifiedAt(path) }
     /// Preserves remote modification times.
@@ -442,20 +447,23 @@ async fn skipped_file_states_recover_without_structured_initialization() {
     tokio::task::LocalSet::new().run_until(async {
         use operit_store::{RuntimeFileSyncStore::RuntimeFileSyncStore, SyncOperationStore::SyncOperationStore};
         let source = register_test_runtime_roots();
-        let path = "workspaces/project/recovery.txt";
+        // Ordinary files require their bytes before completion. Mark the earlier state
+        // skipped before its successor arrives so neither original can be compacted yet.
+        let path = "runtime/extensions/space/recovery.txt";
         let files = RuntimeFileSyncStore::new(source.clone(), "runtime/sync");
-        files.writeBytes(path, b"superseded").unwrap();
-        files.writeBytes(path, b"second").unwrap();
         let source_journal = SyncOperationStore::new(source.clone(), "runtime/sync");
-        source.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap()
-            .executeBatch("UPDATE originals SET pending=2 WHERE domain='runtime_file'").unwrap();
+        for bytes in [b"superseded".as_slice(), b"second"] {
+            files.writeBytes(path, bytes).unwrap();
+            source.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap()
+                .executeBatch("INSERT OR IGNORE INTO journal_work SELECT id,2 FROM originals WHERE domain='runtime_file'").unwrap();
+        }
         let originals = source_journal.skippedOperations().unwrap();
         assert_eq!(originals.len(), 2);
         let target = register_test_runtime_roots();
         let journal = SyncOperationStore::new(target.clone(), "runtime/sync");
         journal.receiveOperations(&originals).unwrap();
         target.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap()
-            .executeBatch("UPDATE originals SET pending=2 WHERE domain='runtime_file'").unwrap();
+            .executeBatch("UPDATE journal_work SET status=2 WHERE id IN (SELECT id FROM originals WHERE domain='runtime_file')").unwrap();
         let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
         hosts.runtimeStorageHost = Some(target.clone());
         hosts.runtimeSqliteHost = Some(target.clone());

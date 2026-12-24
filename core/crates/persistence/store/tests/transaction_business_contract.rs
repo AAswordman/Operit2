@@ -723,6 +723,62 @@ fn missing_preference_route_is_skipped_without_rewriting_the_original() {
     }
 }
 
+/// A peer behind the retained window gets a baseline, keeps its own contribution, and rejoins once.
+#[test]
+fn transaction_retention_checkpoint_preserves_live_suffix_and_offline_edits() {
+    let source = Fixture::new();
+    let peer = Fixture::new();
+    let key = stringPreferencesKey("counter");
+    let first = authored(CURRENT, 2, 10, |p| p.incrementInteger(&key, 3).unwrap());
+    let second = authored(CURRENT, 2, 20, |p| p.incrementInteger(&key, 5).unwrap());
+    let live = authored(CURRENT, 2, 30, |p| p.incrementInteger(&key, 7).unwrap());
+    let offline = authored(CURRENT, 2, 15, |p| p.incrementInteger(&key, 11).unwrap());
+    for ops in [&first, &second, &live] { source.apply(ops); }
+    peer.apply(&first);
+    peer.apply(&offline);
+    let seal = |cutoff| PreferenceMerge::seal_expired_transactions(source.host.clone(), &schema(), cutoff, &Default::default()).unwrap();
+    let before = source.journal().receipt().unwrap();
+    let export = |clock: &SyncReceipt| source.journal().operationsSince(clock, &[], usize::MAX).unwrap();
+    assert_eq!(seal(9), 0);
+    let before_data = source.store().syncSnapshot().unwrap().data;
+    assert_eq!(seal(20), 1);
+    let counts = |fixture: &Fixture| {
+        let db = rusqlite::Connection::open_with_flags(fixture.root.join("runtime/sync/transactions.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        db.query_row("SELECT (SELECT count(*) FROM preference_additions WHERE path=?1),
+            (SELECT sum(json_array_length(entries)) FROM preference_addition_baselines WHERE path=?1)",
+            [CURRENT], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))).unwrap()
+    };
+    assert_eq!(counts(&source), (1, 2));
+    assert_eq!(current_store(source.reopen(), CURRENT).syncSnapshot().unwrap().data, before_data);
+    assert_eq!(seal(20), 0);
+    assert_eq!(source.value("counter"), Some(json!(15)));
+    assert!(export(&before).is_empty(), "a covered peer needs no replacement");
+    let page = export(&peer.journal().receipt().unwrap());
+    assert_eq!(page.len(), 2);
+    assert!(page.contains(&live[0]));
+    let base = page.iter().find_map(|op| Transaction::compaction::Initialization::decode(op).unwrap()).unwrap();
+    assert_eq!(base.data.values["counter"], json!(8));
+    assert!(!base.covered.contains(&live[0].opId));
+    peer.apply(&page);
+    peer.apply(&page);
+    source.apply(&offline);
+    assert_eq!(peer.value("counter"), Some(json!(26)));
+    assert_eq!(peer.value("counter"), source.value("counter"));
+    assert!(export(&peer.journal().receipt().unwrap()).is_empty());
+    assert_eq!(counts(&peer), (2, 2));
+    // A reset arriving between the two sealed contributions must retain only the later one.
+    let reset = authored(CURRENT, 2, 17, |p| p.set(&key, 0));
+    for node in [&source, &peer] {
+        node.apply(&reset);
+        assert_eq!(node.value("counter"), Some(json!(12)));
+        assert_eq!(counts(node), (1, 1));
+    }
+    assert_eq!(seal(30), 1);
+    assert_eq!(counts(&source), (0, 2));
+    assert_eq!(source.store().syncSnapshot().unwrap().data, peer.store().syncSnapshot().unwrap().data);
+}
+
 #[test]
 fn resetting_transactions_preserves_current_data_and_exports_only_initialization() {
     let target = Fixture::new();

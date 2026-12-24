@@ -44,7 +44,8 @@ fn insertion_order_fingerprints_upgrade_from_retained_originals() {
         let content = serde_json::to_string(&raw).unwrap();
         let legacy = format!("{:x}", Sha256::digest(content.as_bytes()));
         let sql = rusqlite::Connection::open(fixture.root.join("runtime/sync/transactions.sqlite")).unwrap();
-        sql.execute("UPDATE originals SET original=?1,fingerprint=?2,pending=1", rusqlite::params![content,legacy]).unwrap();
+        sql.execute("UPDATE originals SET original=?1,fingerprint=?2", rusqlite::params![content,legacy]).unwrap();
+        sql.execute("INSERT INTO journal_work SELECT id,1 FROM originals", []).unwrap();
         sql.execute("INSERT INTO legacy_fingerprints VALUES(?1,?2)",rusqlite::params![original.opId,legacy]).unwrap();
         sql.execute("INSERT INTO _operit_compacted VALUES(?1,?2,?3,?4,?5,0)",
             rusqlite::params![original.opId,original.originDeviceId,original.sequence,original.createdAt,legacy]).unwrap();
@@ -99,6 +100,27 @@ fn pending_and_sparse_receipts_survive_restart_without_a_file_ledger() {
     assert!(!fixture.host.exists(&format!("{ROOT}/receive_state.json")).unwrap());
     assert!(!fixture.host.exists(&format!("{ROOT}/pending")).unwrap());
     assert!(!fixture.host.exists(&format!("{ROOT}/operations")).unwrap());
+}
+
+/// Upgrade both legacy work states and confirm without writing the immutable records.
+#[test]
+fn inline_journal_work_migrates_and_completion_leaves_originals_untouched() {
+    let fixture = Fixture::new();
+    let operations = [operation("peer", 1), operation("peer", 3), operation("peer", 4)];
+    fixture.journal().appendUnobservedOperations(&operations).unwrap();
+    let mut db = fixture.host.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap();
+    db.executeBatch("ALTER TABLE originals ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
+        UPDATE originals SET pending=1 WHERE sequence=3;
+        UPDATE originals SET pending=2 WHERE sequence=4;
+        CREATE INDEX originals_pending ON originals(pending,domain);
+        CREATE TRIGGER old_work_check BEFORE UPDATE ON originals BEGIN SELECT RAISE(ABORT,'unexpected original update'); END;").unwrap();
+    drop(db);
+    let journal = fixture.reopen();
+    assert_eq!(journal.pendingOperations().unwrap(), operations[1..2]);
+    assert_eq!(journal.skippedOperations().unwrap(), operations[2..]);
+    journal.completeOperations(&operations).unwrap();
+    assert_eq!(journal_scalar(&fixture, "SELECT count(*) FROM journal_work"), 0);
+    assert_eq!(fixture.reopen().operationsSince(&SyncClock::empty(), &[], 10).unwrap(), operations);
 }
 
 /// An old incompatible file retains its receipt and fingerprint when admission rules migrate.
@@ -221,7 +243,7 @@ fn journal_scalar(fixture: &Fixture, sql: &str) -> i64 {
 fn legacy_sql(fixture: &Fixture, journal: &SyncOperationStore, operations: &[SyncOperation]) {
     journal.appendUnobservedOperations(operations).unwrap();
     fixture.host.openTransactionDatabase(&format!("{ROOT}/transactions.sqlite")).unwrap()
-        .executeBatch("UPDATE originals SET pending=1 WHERE domain IN ('chat','plugin_storage')").unwrap();
+        .executeBatch("INSERT OR REPLACE INTO journal_work SELECT id,1 FROM originals WHERE domain IN ('chat','plugin_storage')").unwrap();
 }
 
 /// Existing installations release obsolete commit IDs while retaining sparse pending receipts.

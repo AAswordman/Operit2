@@ -2370,6 +2370,25 @@ fn opening_a_legacy_plugin_log_backfills_the_index_and_physically_compacts_old_p
     f.dispose();
 }
 
+/// A retained plugin initialization must carry the declaration and preserve the peer's new key.
+#[test]
+fn transaction_retention_plugin_initialization_keeps_local_keys() {
+    let source = Fixture::new("retention-source");
+    let handle = source.open("objects");
+    source.call(json!({"op":"commit","handle":handle,"mutations":[put("online",json!(1))]})).unwrap();
+    let cutoff = source.export()[0].createdAt;
+    assert!(PluginStorage::sealExpiredTransactions(source.host.clone(), &source.path, source.device, cutoff).unwrap());
+    let page = source.export();
+    assert_eq!(page.len(), 1);
+    assert!(page[0].isSqlInitialization());
+    let peer = Fixture::new("retention-peer");
+    let handle = peer.open("objects");
+    peer.call(json!({"op":"commit","handle":handle,"mutations":[put("offline",json!(2))]})).unwrap();
+    peer.replay(&page);
+    assert_eq!(peer.get(&handle,"online")["value"], json!(1));
+    assert_eq!(peer.get(&handle,"offline")["value"], json!(2));
+}
+
 /// Inventory and export agree across re-seals, gaps and incompatible SQL baselines.
 #[test]
 fn initialization_export_waits_for_history_the_peer_cannot_rebuild() {

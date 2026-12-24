@@ -1719,19 +1719,25 @@ impl SqlDataset<'_> {
 
     pub fn initialization(&self) -> Result<Option<crate::SyncOperationStore::SyncOperation>> {
         self.prepare()?;
-        self.store.transaction(compaction::initialization).map_err(|e|e.to_string())
+        self.store.transaction(|tx| {
+            self.publish_frozen(tx)?;
+            compaction::initialization(tx)
+        }).map_err(|e| e.to_string())
     }
 
     /// Reads committed identities without loading initialization payloads or business tables.
     pub fn coverage(&self) -> Result<BTreeSet<String>> {
         self.prepare()?;
-        let mut covered = BTreeSet::new();
-        self.store.visitRows(&format!("WITH revisions(id,time,origin,sequence) AS ({})
-            SELECT id FROM revisions UNION SELECT id FROM _operit_initialization_coverage
-            UNION SELECT operation_id FROM _operit_transaction_initialization", self.revisions),vec![], &mut |row| {
-                covered.insert(row.valueAt(0)?.asString()?); Ok(())
-            }).map_err(|e|e.to_string())?;
-        Ok(covered)
+        self.store.transaction(|tx| {
+            let mut covered = BTreeSet::new();
+            compaction::collect_coverage(tx, &mut covered)?;
+            tx.visitRows(&format!("WITH revisions(id,time,origin,sequence) AS ({})
+                SELECT id FROM revisions UNION ALL SELECT operation_id FROM _operit_transaction_initialization", self.revisions), vec![], &mut |row| {
+                    covered.insert(row.valueAt(0)?.asString()?);
+                    Ok(())
+                })?;
+            Ok(covered)
+        }).map_err(|e|e.to_string())
     }
 
     /// Reads replay metadata independently of the synchronized business rows.
@@ -1747,7 +1753,8 @@ impl SqlDataset<'_> {
             let mut owner = Data::empty(serde_json::from_value(metadata["owner"].clone()).map_err(sql_error)?);
             let compatible = self.migrate_data(&mut owner).is_ok();
             let original:Option<String>=row.get(2)?;
-            let pending = metadata["pendingRestoration"] == Value::Bool(true);
+            let pending = metadata["pendingRestoration"] == Value::Bool(true)
+                || (original.is_none() && metadata["frozenCorrection"].is_string());
             let fingerprint = original.as_ref().map(|original| format!("{:x}", Sha256::digest(original.as_bytes())));
             if !compatible || (!pending && (fingerprint.is_none() || fingerprint.as_deref()!=metadata["originalFingerprint"].as_str())) {
                 damage=Some(digest(&metadata).map_err(sql_error)?);
@@ -1755,9 +1762,7 @@ impl SqlDataset<'_> {
                 data.revision=serde_json::from_value(metadata["revision"].clone()).map_err(sql_error)?;
                 data.restoration=serde_json::from_value(metadata["restoration"].clone()).map_err(sql_error)?;
             }
-            tx.visitRows("SELECT id FROM _operit_initialization_coverage",vec![], &mut |row| {
-                covered.insert(row.valueAt(0)?.asString()?); Ok(())
-            })?;
+            compaction::collect_coverage(tx, &mut covered)?;
             if let Some(id) = row.get::<_,Option<String>>(0)? { covered.insert(id); }
         }
         let restorationSuffix = data.restoration.as_ref().map(|baseline| format!(":restore:{}:{}", baseline.createdAt, baseline.originDeviceId));
@@ -1819,6 +1824,122 @@ impl SqlDataset<'_> {
         }).map_err(|e|e.to_string())
     }
 
+    /// Advertise or export chat partitions from the same transaction that checks the CAS token.
+    pub(crate) fn chat_partitions(&self, expected: &str, peer: Option<&sql_snapshot::Partitions>)
+        -> Result<(Snapshot, sql_snapshot::Partitions, Option<sql_snapshot::Reuse>)> {
+        self.prepare()?;
+        self.store.transaction(|tx| {
+            let mut snapshot = self.metadata_in(tx)?;
+            let [raw, _] = sql_state::current(tx, &self.owner, self.tables).map_err(sql_error)?;
+            if snapshot.sql_token(&raw).map_err(sql_error)? != expected {
+                return Err(sql_error("Snapshot changed; synchronize again"));
+            }
+            let partitions = sql_state::indexed_partitions(tx, self.tables).map_err(sql_error)?;
+            let Some(peer) = peer else { return Ok((snapshot, partitions, None)); };
+            let plan = sql_snapshot::Reuse::between(partitions, peer, raw.hash);
+            let storage = self.store.storage.clone().ok_or_else(|| sql_error("Missing chat storage"))?;
+            let mut delta = sql_snapshot::SqlSnapshot::new(storage).map_err(sql_error)?;
+            sql_state::capture_delta(tx, self.tables, &plan, &mut delta).map_err(sql_error)?;
+            snapshot.data.sql = Some(std::sync::Arc::new(delta));
+            Ok((snapshot, BTreeMap::new(), Some(plan)))
+        }).map_err(|e| e.to_string())
+    }
+
+    /// Verify and freeze the corrected state without materializing its unchanged rows.
+    pub(crate) fn repair_chat_partitions(&self, expected: &str, source: &Snapshot, plan: &sql_snapshot::Reuse,
+        retire: impl FnOnce(&mut crate::SqliteStore::SqliteTransaction<'_>, &Snapshot)
+            -> std::result::Result<(), crate::SqliteStore::SqliteStoreError>) -> Result<bool> {
+        if self.domain() != "chat" || source.data.owner != self.owner || source.damage.is_some() {
+            return Err("Invalid chat correction authority".into());
+        }
+        self.prepare()?;
+        let mut changed = false;
+        let applied = self.store.transaction(|tx| {
+            let current = self.metadata_in(tx)?;
+            let [raw, before] = sql_state::current(tx, &self.owner, self.tables).map_err(sql_error)?;
+            if current.sql_token(&raw).map_err(sql_error)? != expected { return Ok(false); }
+            let delta = source.data.sql.as_ref().ok_or_else(|| sql_error("Missing chat correction rows"))?;
+            self.discard_frozen(tx)?;
+            changed = raw.hash != plan.root;
+            if changed { sql_state::patch_chat(tx, self.tables, plan, delta).map_err(sql_error)?; }
+            let [actual, after] = sql_state::current(tx, &self.owner, self.tables).map_err(sql_error)?;
+            if actual.hash != plan.root { return Err(sql_error("Chat correction differs from the exported raw state")); }
+            let manifest = |s: &Snapshot, content: sql_state::Summary| Manifest {
+                owner: s.data.owner.clone(), node: s.node.clone(), revision: s.data.revision.clone(),
+                restoration: s.data.restoration.clone(), token: String::new(), digest: content.hash,
+                contentBytes: content.bytes, damaged: s.damage.is_some(),
+            };
+            if compare_manifests(&manifest(&current, before), &manifest(source, after)).map_err(sql_error)? == Source::Local {
+                return Err(sql_error("Snapshot source ranks below the local authority"));
+            }
+            let mut sealed = source.clone();
+            sealed.covered.extend(current.covered);
+            sealed.node = current.node;
+            sealed.data.sql = None;
+            let mut metadata = Data::empty(self.owner.clone());
+            metadata.revision = sealed.data.revision.clone();
+            metadata.restoration = sealed.data.restoration.clone();
+            if sealed.data != metadata { return Err(sql_error("Unexpected chat correction metadata")); }
+            sql_state::freeze(tx, self.tables).map_err(sql_error)?;
+            compaction::freeze_correction(tx, &sealed, &actual.hash)?;
+            retire(tx, &sealed)?;
+            Ok(true)
+        }).map_err(|e| e.to_string())?;
+        if applied && changed { self.store.notifyInvalidated().map_err(|e| e.to_string())?; }
+        Ok(applied)
+    }
+
+    /// Discard a previous copy-on-write boundary in the same transaction as its successor.
+    fn discard_frozen(&self, tx: &mut crate::SqliteStore::SqliteTransaction<'_>)
+        -> std::result::Result<(), crate::SqliteStore::SqliteStoreError> {
+        if self.domain() == "chat" && tx.queryOne("SELECT 1 FROM _operit_initialization_metadata
+            WHERE id=1 AND json_extract(data,'$.frozenCorrection') IS NOT NULL", vec![])?.is_some() {
+            sql_state::thaw(tx, self.tables)?;
+        }
+        Ok(())
+    }
+
+    /// Recover the original correction even after later edits. Never export the live suffix as its baseline.
+    fn publish_frozen(&self, tx: &mut crate::SqliteStore::SqliteTransaction<'_>)
+        -> std::result::Result<(), crate::SqliteStore::SqliteStoreError> {
+        if self.domain() != "chat" { return Ok(()); }
+        let Some(row) = tx.queryOne("SELECT data FROM _operit_initialization_metadata WHERE id=1
+            AND json_extract(data,'$.frozenCorrection') IS NOT NULL", vec![])? else { return Ok(()); };
+        let metadata: Value = serde_json::from_str(&row.get::<_, String>(0)?).map_err(sql_error)?;
+        let mut data = Data::empty(serde_json::from_value(metadata["owner"].clone()).map_err(sql_error)?);
+        data.revision = serde_json::from_value(metadata["revision"].clone()).map_err(sql_error)?;
+        data.restoration = serde_json::from_value(metadata["restoration"].clone()).map_err(sql_error)?;
+        let mut covered = BTreeSet::new();
+        compaction::collect_coverage(tx, &mut covered)?;
+        let storage = self.store.storage.clone().ok_or_else(|| sql_error("Missing chat storage"))?;
+        let queries = sql_state::frozen_queries(tx, self.tables).map_err(sql_error)?;
+        let sql = sql_snapshot::SqlSnapshot::capture_from(storage, tx, self.tables, |name, _| queries[name].clone())?;
+        let mut snapshot = Snapshot { data, covered, damage: None, node: self.node.clone(), generation: 0 };
+        snapshot.data.sql = Some(sql);
+        let raw = sql_state::snapshot(&snapshot, false).map_err(sql_error)?;
+        let actual = compaction::correction_fingerprint(&snapshot, &raw.hash)?;
+        if metadata["frozenCorrection"].as_str() != Some(&actual) {
+            return Err(sql_error("Frozen chat correction changed before export"));
+        }
+        let init = compaction::Initialization::from_snapshot(&snapshot).operation(self.domain(), false).map_err(sql_error)?;
+        sql_state::thaw(tx, self.tables)?;
+        compaction::save_initialization(tx, &init, &snapshot.covered, &snapshot.data)
+    }
+
+    /// Materialize a corrected baseline only for a peer missing the sealed history.
+    pub(crate) fn prepare_chat_export<K: crate::SyncOperationStore::SyncOperationKnowledge>(&self, clock: &K) -> Result<()> {
+        self.prepare()?;
+        let Some(row) = self.store.queryOne("SELECT data FROM _operit_initialization_metadata WHERE id=1", vec![])
+            .map_err(|e| e.to_string())? else { return Ok(()); };
+        let encoded: String = row.get(0).map_err(|e| e.to_string())?;
+        let metadata: Value = serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
+        if metadata["pendingRestoration"] == true { return self.publishRestoration(); }
+        if metadata["frozenCorrection"].is_string() && compaction::coverage_gap(self.store, clock).map_err(|e| e.to_string())?.is_some() {
+            self.store.transaction(|tx| self.publish_frozen(tx)).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Establishes restore authority using metadata only; synchronization exports its contents later.
     pub fn rebase(&self, mut restoration: Revision, resetTables: &[&str],
         retire: impl FnOnce(&mut crate::SqliteStore::SqliteTransaction<'_>) -> std::result::Result<(),crate::SqliteStore::SqliteStoreError>) -> Result<()> {
@@ -1831,15 +1952,14 @@ impl SqlDataset<'_> {
                     restoration.createdAt = restoration.createdAt.max(previous.createdAt.saturating_add(1));
                 }
             }
+            self.discard_frozen(tx)?;
             for table in resetTables {
                 tx.execute(&format!("DELETE FROM {}", sql_identifier(table)), vec![])?;
             }
             let origin = format!("~restore:{}:{}", restoration.createdAt, restoration.originDeviceId);
             let id = format!("{origin}:1");
             compaction::seal_identity(tx.raw(), &id, &origin, 1, restoration.createdAt, "")?;
-            tx.execute("INSERT OR IGNORE INTO _operit_initialization_coverage SELECT opId FROM sync_sql_operations", vec![])?;
-            tx.execute("INSERT OR IGNORE INTO _operit_initialization_coverage SELECT operation_id FROM _operit_transaction_initialization", vec![])?;
-            tx.execute("INSERT OR IGNORE INTO _operit_initialization_coverage VALUES(?1)", vec![crate::SqliteStore::SqliteValue::Text(id)])?;
+            compaction::extend_restoration_coverage(tx, &id)?;
             tx.execute("DELETE FROM _operit_transaction_initialization", vec![])?;
             let metadata = serde_json::to_string(&serde_json::json!({"owner":self.owner,"revision":restoration,"restoration":restoration,"pendingRestoration":true})).map_err(sql_error)?;
             tx.execute("INSERT INTO _operit_initialization_metadata VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data", vec![crate::SqliteStore::SqliteValue::Text(metadata)])?;
@@ -1869,14 +1989,117 @@ impl SqlDataset<'_> {
         self.commit_snapshot(expected, std::borrow::Cow::Borrowed(source), definition, None, retire)
     }
 
+    /// Capture and publish on the same SQL transaction as retirement. Never replace live rows.
+    pub(crate) fn seal_expired(&self, cutoff: i64, candidates: &str, delete: &str,
+        definition: impl FnOnce(&mut crate::SqliteStore::SqliteTransaction<'_>)
+            -> std::result::Result<Option<Value>, crate::SqliteStore::SqliteStoreError>) -> Result<bool> {
+        use crate::SqliteStore::SqliteValue::Integer;
+        if self.store.queryOne(&format!("{candidates} LIMIT 1"), vec![Integer(cutoff)])
+            .map_err(|e| e.to_string())?.is_none() { return Ok(false); }
+        self.prepare()?;
+        let changed = self.store.transaction(|tx| {
+            let rows = tx.queryRows(candidates, vec![Integer(cutoff)])?;
+            if rows.is_empty() { return Ok(false); }
+            let mut previous = BTreeSet::new();
+            compaction::collect_coverage(tx, &mut previous)?;
+            let mut expired = Vec::with_capacity(rows.len());
+            for row in rows {
+                let id: String = row.get(0)?;
+                let origin: String = row.get(1)?;
+                let sequence: i64 = row.get(2)?;
+                if id != format!("{origin}:{sequence}") { return Err(sql_error("Invalid SQL transaction identity")); }
+                expired.push((id, origin, sequence, row.get::<_, i64>(3)?));
+            }
+            let mut snapshot = self.metadata_in(tx)?;
+            if snapshot.damage.is_some() || expired.iter().any(|(id, ..)| !snapshot.covered.contains(id)) {
+                return Ok(false);
+            }
+            // A prior capture also includes its then-live suffix. Do not rebuild the whole
+            // database when those originals reach their individual retention boundaries.
+            if expired.iter().any(|(id, ..)| !previous.contains(id)) {
+                snapshot.data.sql = Some(sql_snapshot::SqlSnapshot::capture(self.store.storage.clone()
+                    .ok_or_else(||sql_error("SQL retention requires disk-backed staging"))?, tx, self.tables)?);
+                let mut init = compaction::Initialization::from_snapshot(&snapshot);
+                init.definition = definition(tx)?;
+                let operation = init.operation(self.domain(), false).map_err(sql_error)?;
+                self.discard_frozen(tx)?;
+                compaction::save_initialization(tx, &operation, &snapshot.covered, &snapshot.data)?;
+            } else if tx.queryOne("SELECT 1 FROM _operit_transaction_initialization WHERE id=1", vec![])?.is_none() {
+                return Ok(false);
+            }
+            for (id, origin, sequence, time) in expired {
+                compaction::seal_identity(tx.raw(), &id, &origin, sequence, time, "")?;
+            }
+            tx.execute(delete, vec![Integer(cutoff)])?;
+            Ok(true)
+        }).map_err(|e|e.to_string())?;
+        if changed { crate::SyncOperationStore::publishSyncMutation(); }
+        Ok(changed)
+    }
+
     /// Install the immutable initialization, then replay only locally retained, uncovered originals.
     pub fn receive_initialization(&self, operation: &crate::SyncOperationStore::SyncOperation,
         replay: impl FnOnce(&mut crate::SqliteStore::SqliteTransaction<'_>, &Snapshot) -> std::result::Result<(),crate::SqliteStore::SqliteStoreError>) -> Result<bool> {
-        if self.coverage()?.contains(&operation.opId) { return Ok(false); }
-        let initialization=if crate::RuntimeFileSyncStore::RuntimeFileSyncStore::requiredBlob(operation)?.is_some() {
-            crate::RuntimeFileSyncStore::RuntimeFileSyncStore::new(self.store.storage.clone().ok_or("SQL host cannot stage initialization blobs")?,"runtime/sync").readSqlInitialization(operation)?
-        } else { compaction::Initialization::decode(operation)?.ok_or("Missing initialization")? };
-        self.receive_validated_initialization(operation,initialization,replay)
+        self.prepare()?;
+        let id = &operation.opId;
+        let known = self.store.transaction(|tx| {
+            if compaction::contains_coverage(tx, id)? { return Ok(true); }
+            self.publish_frozen(tx)?;
+            Ok(tx.queryOne(&format!("WITH revisions(id,time,origin,sequence) AS ({})
+                SELECT 1 FROM _operit_transaction_initialization WHERE operation_id=?1
+                UNION ALL SELECT 1 FROM revisions WHERE id=?1 LIMIT 1", self.revisions),
+                vec![crate::SqliteStore::SqliteValue::Text(id.clone())])?.is_some())
+        }).map_err(|e|e.to_string())?;
+        if known { return Ok(false); }
+        use crate::RuntimeFileSyncStore::RuntimeFileSyncStore;
+        let Some(reference) = RuntimeFileSyncStore::requiredBlob(operation)? else {
+            let initialization = compaction::Initialization::decode(operation)?.ok_or("Missing initialization")?;
+            return self.receive_validated_initialization(operation, initialization, replay);
+        };
+        let storage = self.store.storage.clone().ok_or("SQL host cannot stage initialization blobs")?;
+        let files = RuntimeFileSyncStore::new(storage.clone(), "runtime/sync");
+        let path = files.blobReadPath(&reference.contentHash)?;
+        let pending = self.store.transaction(|tx| {
+            // A fresh chat store has no competing initialization or local history to compare.
+            // Older formats still need their original rows for migration before replacement.
+            let fresh = self.domain() == "chat" && operation.domain == "chat"
+                && self.restore_schema.is_none() && self.is_empty_for_install(tx)?;
+            let mut target = fresh.then(|| sql_snapshot::ChatInstall {
+                tx, dataset: self, owner: serde_json::json!(self.owner),
+            });
+            let initialization = sql_snapshot::read_installation(storage, path, operation, &reference, &mut target)
+                .map_err(sql_error)?;
+            if !fresh || target.is_some() { return Ok(Some((initialization, replay))); }
+
+            let source = Snapshot { damage: None, node: self.node.clone(), generation: 1,
+                data: initialization.data, covered: initialization.covered };
+            if !self.cleanup.is_empty() { tx.execute(self.cleanup, vec![])?; }
+            compaction::save_initialization(tx, operation, &source.covered, &source.data)?;
+            replay(tx, &source)?;
+            Ok(None)
+        }).map_err(|e| e.to_string())?;
+        if let Some((initialization, replay)) = pending {
+            return self.receive_validated_initialization(operation, initialization, replay);
+        }
+        self.store.notifyInvalidated().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    /// Check eligibility under the same write lock as the streaming import.
+    fn is_empty_for_install(&self, tx: &mut crate::SqliteStore::SqliteTransaction<'_>)
+        -> std::result::Result<bool, crate::SqliteStore::SqliteStoreError> {
+        if tx.queryOne("SELECT 1 FROM _operit_transaction_initialization
+            UNION ALL SELECT 1 FROM _operit_initialization_metadata LIMIT 1", vec![])?.is_some()
+            || tx.queryOne(&format!("SELECT 1 FROM ({}) LIMIT 1", self.revisions), vec![])?.is_some()
+            || !compaction::covers_sealed_originals(tx, &BTreeSet::new())? {
+            return Ok(false);
+        }
+        for name in self.tables {
+            if tx.queryOne(&format!("SELECT 1 FROM {} LIMIT 1", sql_identifier(name)), vec![])?.is_some() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Selects and installs a decoded initializer against one transaction-local state.
@@ -1908,10 +2131,7 @@ impl SqlDataset<'_> {
                 if source.data.restoration == current.data.restoration && current.damage.is_none() {
                     // Only live records can be replayed after replacement. Incomparable sealed
                     // histories must reach the consistency check with both baselines intact.
-                    tx.visitRows(compaction::SEALED_ORIGINALS, vec![], &mut |row| {
-                        reject |= !source.covered.contains(&row.valueAt(0)?.asString()?);
-                        Ok(())
-                    })?;
+                    reject |= !compaction::covers_sealed_originals(tx, &source.covered)?;
                     if let Some(row) = tx.queryOne("SELECT operation_id FROM _operit_transaction_initialization WHERE id=1", vec![])? {
                         let previous: String = row.get(0)?;
                         reject |= !source.covered.contains(&previous)
@@ -1963,9 +2183,10 @@ impl SqlDataset<'_> {
                 (Some(_), None) => return Err(sql_error("Missing SQL snapshot definition")),
                 (None, _) => (self.tables.iter().map(|name| name.to_string()).collect(), false),
             };
+            self.discard_frozen(tx)?;
             changed |= schema_changed;
             if changed {
-                source.data.sql.as_ref().ok_or_else(||sql_error("Missing SQL snapshot staging"))?.install(tx,&names)?;
+                source.data.sql.as_ref().ok_or_else(||sql_error("Missing SQL snapshot staging"))?.install(tx, &names, Some(&self.owner))?;
                 if !self.cleanup.is_empty() { tx.execute(self.cleanup, vec![])?; }
             }
             // Correction seals exchanged history; received initializers retain exact original coverage.
@@ -1998,7 +2219,7 @@ pub fn covered_by_initialization(
     operation: &crate::SyncOperationStore::SyncOperation,
 ) -> std::result::Result<bool, crate::SqliteStore::SqliteStoreError> {
     if tx.queryOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_operit_initialization_coverage'", vec![])?.is_none() { return Ok(false); }
-    Ok(tx.queryOne("SELECT 1 FROM _operit_initialization_coverage WHERE id=?1",vec![crate::SqliteStore::SqliteValue::Text(operation.opId.clone())])?.is_some())
+    compaction::contains_coverage(tx, &operation.opId)
 }
 
 /// The common f representation: complete data and SQL transaction effects obey the same rules.

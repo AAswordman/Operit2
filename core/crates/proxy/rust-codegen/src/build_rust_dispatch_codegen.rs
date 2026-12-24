@@ -276,6 +276,13 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
         .iter()
         .find(|object| object.access == ObjectAccess::Application && object.has_call_dispatch())
     {
+        // Blob probes only use the shared storage host. Keep the ordinary generated
+        // argument and reply codecs without queuing these reads behind page application.
+        output.push_str(&format!(
+            "    if request.target == {:?} && matches!(request.methodName.as_str(), \"syncBlobExists\" | \"syncBlobOffsets\") {{\n        let mut storage = proxy.applicationServices.sharedCoreCommandRuntime();\n        return {};\n    }}\n",
+            application.object_id,
+            render_shared_sync_call_expression(application, "&mut storage")
+        ));
         let owned_pattern = render_owned_call_method_pattern(application);
         if !owned_pattern.is_empty() {
             output.push_str(&format!(

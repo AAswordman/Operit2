@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use crate::SyncOperationStore::{
-    NewSyncOperation, SyncClock, SyncOperation, SyncOperationOrder, SyncOperationSemantics,
+    NewSyncOperation, SyncOperation, SyncOperationOrder, SyncOperationSemantics,
     SyncOperationStore,
 };
 
@@ -224,6 +224,52 @@ impl CoreNodeBindingStore {
             .filter(|operation| validateBindingOperation(operation).is_ok())).map_err(|error|error.to_string())
     }
 
+    /// Applies the valid prefix of each ordered Binding owner using its durably received originals.
+    /// The transaction kernel acknowledges successful owners after the version commit.
+    #[allow(non_snake_case)]
+    pub fn applyReceivedOperations(
+        &self,
+        owners: BTreeMap<String, Vec<SyncOperation>>,
+    ) -> Result<BTreeMap<String, Result<(), String>>, String> {
+        let mut outcomes = BTreeMap::new();
+        let mut operations = Vec::new();
+        let mut bindings = Vec::new();
+        for (owner, batch) in owners {
+            let outcome = batch.into_iter().try_for_each(|operation| {
+                bindings.push(validateBindingOperation(&operation)?);
+                operations.push(operation);
+                Ok(())
+            });
+            outcomes.insert(owner, outcome);
+        }
+        if operations.is_empty() {
+            return Ok(outcomes);
+        }
+
+        let _lock = coreNodeBindingMutationLock()
+            .lock()
+            .map_err(|error| format!("Binding mutation lock poisoned: {error}"))?;
+        let mut cache = self
+            .sharedState
+            .records
+            .lock()
+            .map_err(|error| format!("CoreNode Binding cache mutex poisoned: {error}"))?;
+        let decisions = self.syncOperationStore.shouldApplyOperations(&operations)
+            .map_err(|error| error.to_string())?;
+        self.syncOperationStore.observeOperations(&operations)
+            .map_err(|error| error.to_string())?;
+        let (accepted, bindings): (Vec<_>, Vec<_>) = operations.into_iter().zip(bindings)
+            .zip(decisions).filter_map(|(entry, apply)| apply.then_some(entry)).unzip();
+        self.syncOperationStore.recordAppliedOperations(&accepted)
+            .map_err(|error| error.to_string())?;
+        if let Some(records) = cache.as_mut() {
+            for (operation, binding) in accepted.into_iter().zip(bindings) {
+                updateBindingRecords(records, &operation.entityId, binding);
+            }
+        }
+        Ok(outcomes)
+    }
+
     /// Applies one synchronized Binding operation without creating another local operation.
     #[allow(non_snake_case)]
     pub fn applySyncedOperation(&self, operation: &SyncOperation) -> Result<(), String> {
@@ -246,7 +292,7 @@ impl CoreNodeBindingStore {
         let _lock = coreNodeBindingMutationLock()
             .lock()
             .map_err(|error| format!("Binding mutation lock poisoned: {error}"))?;
-        validateBindingOperation(operation)?;
+        let binding = validateBindingOperation(operation)?;
         let shouldApply = ignoreConflict
             || self
                 .syncOperationStore
@@ -258,7 +304,7 @@ impl CoreNodeBindingStore {
         if !shouldApply {
             return Ok(());
         }
-        self.applyOperationToCache(operation)?;
+        self.applyOperationToCache(&operation.entityId, binding)?;
         if ignoreConflict {
             self.syncOperationStore
                 .recordBootstrapAppliedOperations(std::slice::from_ref(operation))
@@ -276,7 +322,7 @@ impl CoreNodeBindingStore {
         let _lock = coreNodeBindingMutationLock()
             .lock()
             .map_err(|error| format!("Binding mutation lock poisoned: {error}"))?;
-        validateBindingOperation(operation)?;
+        let binding = validateBindingOperation(operation)?;
         let shouldApply = self
             .syncOperationStore
             .shouldApplyOperation(operation)
@@ -287,7 +333,7 @@ impl CoreNodeBindingStore {
         if !shouldApply {
             return Ok(());
         }
-        self.applyOperationToCache(operation)?;
+        self.applyOperationToCache(&operation.entityId, binding)?;
         self.syncOperationStore
             .recordAppliedOperation(operation)
             .map_err(|error| error.to_string())?;
@@ -309,28 +355,17 @@ impl CoreNodeBindingStore {
 
     /// Materializes every current Binding from the common synchronization log.
     fn materializeBindingRecords(&self) -> Result<BTreeMap<String, CoreNodeBindingRecord>, String> {
-        let mut latestOperations = BTreeMap::<String, SyncOperation>::new();
+        let mut latest = BTreeMap::<String, (SyncOperationOrder, Option<CoreNodeBindingRecord>)>::new();
         for operation in self.bindingOperations()? {
-            validateBindingOperation(&operation)?;
-            let replace = latestOperations
-                .get(&operation.entityId)
-                .map(|current| bindingOperationOrder(current) < bindingOperationOrder(&operation))
-                .unwrap_or(true);
-            if replace {
-                latestOperations.insert(operation.entityId.clone(), operation);
+            let binding = validateBindingOperation(&operation)?;
+            let order = bindingOperationOrder(&operation);
+            if latest.get(&operation.entityId).is_none_or(|(current, _)| order > *current) {
+                latest.insert(operation.entityId, (order, binding));
             }
         }
-
-        let mut records = BTreeMap::new();
-        for operation in latestOperations.into_values() {
-            if operation.operation != "upsert" {
-                continue;
-            }
-            let binding: CoreNodeBindingRecord = serde_json::from_value(operation.payload)
-                .map_err(|error| format!("Binding payload is invalid: {error}"))?;
-            records.insert(binding.key.clone(), binding);
-        }
-        Ok(records)
+        Ok(latest.into_iter().filter_map(|(key, (_, binding))| {
+            binding.map(|binding| (key, binding))
+        }).collect())
     }
 
     /// Returns the newest materialized operation for one Binding key.
@@ -342,15 +377,33 @@ impl CoreNodeBindingStore {
             .ok_or_else(|| format!("Binding operation does not exist: {key}"))
     }
 
-    /// Lists every materialized Binding operation from the common synchronization log.
+    /// Lists materialized originals, including versions committed before kernel acknowledgment.
     fn bindingOperations(&self) -> Result<Vec<SyncOperation>, String> {
-        self.syncOperationStore
-            .operationsSince(
-                &SyncClock::empty(),
-                &[BINDING_SYNC_DOMAIN.to_string()],
-                usize::MAX,
-            )
-            .map_err(|error| error.to_string())
+        let mut applied = self.syncOperationStore.withJournal(|journal| {
+            let mut applied = journal.operations_with_status(0, Some(BINDING_SYNC_DOMAIN))?;
+            let pending = journal.operations_with_status(1, Some(BINDING_SYNC_DOMAIN))?;
+            if pending.is_empty() {
+                return Ok(applied);
+            }
+            // Entity versions use the same JSON tuple key as SyncOperationStore.
+            let keys = pending.iter().map(|operation| serde_json::to_string(&(
+                &operation.domain, &operation.entityType, &operation.entityId,
+            ))).collect::<Result<Vec<_>, _>>()?;
+            let versions = journal.entity_versions(&keys)?;
+            applied.extend(pending.into_iter().zip(keys).filter_map(|(operation, key)| {
+                (versions.get(&key) == Some(&bindingOperationOrder(&operation))).then_some(operation)
+            }));
+            Ok(applied)
+        }).map_err(|error| error.to_string())?;
+        let mut floors = BTreeMap::new();
+        for operation in &applied {
+            if let std::collections::btree_map::Entry::Vacant(floor) = floors.entry(operation.originDeviceId.clone()) {
+                floor.insert(self.syncOperationStore.exportFloorFor(&operation.originDeviceId)
+                    .map_err(|error| error.to_string())?);
+            }
+        }
+        applied.retain(|operation| operation.sequence > floors[&operation.originDeviceId]);
+        Ok(applied)
     }
 
     /// Appends one authoritative Binding entity-state operation and updates the local cache.
@@ -376,34 +429,18 @@ impl CoreNodeBindingStore {
 
     /// Applies one accepted Binding operation to the process-local cache.
     #[allow(non_snake_case)]
-    fn applyOperationToCache(&self, operation: &SyncOperation) -> Result<(), String> {
-        let binding = match operation.operation.as_str() {
-            "upsert" => Some(
-                serde_json::from_value::<CoreNodeBindingRecord>(operation.payload.clone())
-                    .map_err(|error| format!("Binding payload is invalid: {error}"))?,
-            ),
-            "delete" => None,
-            _ => {
-                return Err(format!(
-                    "Unsupported Binding operation: {}",
-                    operation.operation
-                ));
-            }
-        };
+    fn applyOperationToCache(
+        &self,
+        key: &str,
+        binding: Option<CoreNodeBindingRecord>,
+    ) -> Result<(), String> {
         let mut cache = self
             .sharedState
             .records
             .lock()
             .map_err(|error| format!("CoreNode Binding cache mutex poisoned: {error}"))?;
         if let Some(records) = cache.as_mut() {
-            match binding {
-                Some(binding) => {
-                    records.insert(binding.key.clone(), binding);
-                }
-                None => {
-                    records.remove(&operation.entityId);
-                }
-            }
+            updateBindingRecords(records, key, binding);
         }
         Ok(())
     }
@@ -450,8 +487,20 @@ fn bindingOperationOrder(operation: &SyncOperation) -> SyncOperationOrder {
     SyncOperationOrder::fromOperation(operation)
 }
 
-/// Validates the exact operation contract owned by the Binding store.
-fn validateBindingOperation(operation: &SyncOperation) -> Result<(), String> {
+/// Applies one validated upsert or tombstone to the in-memory Binding records.
+fn updateBindingRecords(
+    records: &mut BTreeMap<String, CoreNodeBindingRecord>,
+    key: &str,
+    binding: Option<CoreNodeBindingRecord>,
+) {
+    match binding {
+        Some(binding) => { records.insert(binding.key.clone(), binding); }
+        None => { records.remove(key); }
+    }
+}
+
+/// Validates a Binding operation and returns the decoded record for an upsert.
+fn validateBindingOperation(operation: &SyncOperation) -> Result<Option<CoreNodeBindingRecord>, String> {
     if operation.domain != BINDING_SYNC_DOMAIN
         || operation.entityType != BINDING_SYNC_ENTITY_TYPE
         || !matches!(operation.operation.as_str(), "upsert" | "delete")
@@ -464,7 +513,7 @@ fn validateBindingOperation(operation: &SyncOperation) -> Result<(), String> {
         if !operation.payload.is_null() {
             return Err("Binding delete operation must carry a null payload".to_string());
         }
-        return Ok(());
+        return Ok(None);
     }
     let binding: CoreNodeBindingRecord =
         serde_json::from_value(operation.payload.clone()).map_err(|error| error.to_string())?;
@@ -475,7 +524,7 @@ fn validateBindingOperation(operation: &SyncOperation) -> Result<(), String> {
     if binding.generation <= 0 {
         return Err("Binding generation must be positive".to_string());
     }
-    Ok(())
+    Ok(Some(binding))
 }
 
 /// Validates one opaque Binding key.

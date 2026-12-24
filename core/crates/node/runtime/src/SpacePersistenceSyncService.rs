@@ -15,7 +15,7 @@ use operit_store::CoreSpaceStore::{CoreSpace, CoreSpaceStore};
 use operit_store::NetworkControlStore::NetworkControlStore;
 use operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore;
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
-use operit_store::RuntimeFileSyncStore::{RuntimeFileSyncReference, RuntimeFileSyncStore};
+use operit_store::RuntimeFileSyncStore::{BlobTransfer, RuntimeFileSyncReference, RuntimeFileSyncStore, SYNC_BLOB_CHUNK_BYTES};
 use operit_store::SyncOperationStore::{subscribeSyncMutations, syncMutationRevision, SyncMutationSubscription, SyncOperation, SyncOperationKnowledge};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,6 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::CoreNodeRouter::{CoreNodeLocalRuntime, CoreNodeRouter};
 
-const SYNC_BLOB_CHUNK_BYTES: usize = 1024 * 1024;
 /// Bounds transfer concurrency while each stream assembles at most one chunk.
 const SYNC_BLOB_TRANSFER_CONCURRENCY: usize = 8;
 /// Wire reservation for the Link request envelope, AEAD tag and frame prefix.
@@ -40,8 +39,8 @@ const SYNC_PAGE_HEADROOM_BYTES: usize = 64 * 1024;
 /// Upper bound on pages one synchronization pass exchanges before yielding.
 /// A device that writes continuously must not hold one pass open forever.
 const MAX_SYNC_PAGES_PER_PASS: usize = 64;
-/// The existing byte budget bounds memory while avoiding tiny metadata-only pages.
-const MAX_SYNC_PAGE_OPERATIONS: usize = 4096;
+/// Amortize owner commits for small edits while retaining the export and transport byte limits.
+const MAX_SYNC_PAGE_OPERATIONS: usize = 8192;
 /// Delay before the first retry of a failed full synchronization pass with one peer.
 const PEER_FULL_SYNC_BACKOFF_BASE_MS: i64 = 2_000;
 /// Ceiling for the exponential retry delay of one peer's full synchronization pass.
@@ -326,6 +325,7 @@ impl SpacePersistenceSyncService {
             "core-node-workspace-file-scan",
             Box::new(move || Box::pin(async move {
                 let mut intervalMs = WORKSPACE_SCAN_ACTIVE_INTERVAL_MS;
+                let mut nextRetention = 0;
                 loop {
                     tokio::select! {
                         _ = &mut stopped => break,
@@ -340,6 +340,16 @@ impl SpacePersistenceSyncService {
                     if let Err(error) = crate::fault_isolation::run("workspace file scanner", || service.workspaceFiles().scan().map(|scanned| changes = scanned)) {
                         operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService",
                             &format!("Workspace scan failed; no missing-file deletions published: {error}"));
+                    }
+                    // A quiet or offline Space may never exchange clocks. Use the same local
+                    // preparation and retention boundary without scheduling a peer exchange.
+                    let now = currentTimeMillis();
+                    if now >= nextRetention {
+                        nextRetention = now.saturating_add(3_600_000);
+                        if let Err(error) = service.callLocal::<Value>("syncClock", Value::Null).await {
+                            operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService",
+                                &format!("Transaction maintenance failed: {error}"));
+                        }
                     }
                     // Reclamation belongs to background maintenance, never a file commit.
                     operit_store::SyncOperationStore::SyncOperationStore::new(
@@ -996,15 +1006,19 @@ impl SpacePersistenceSyncService {
         let mut drained = false;
         loop {
             let mut cursor = None;
+            let mut prefetched = None;
             let mut remaining = None;
-            for _ in 0..MAX_SYNC_PAGES_PER_PASS {
+            loop {
                 if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
                 pages += 1;
                 let exchange: Result<PageStep, String> = async {
                     // Cursors only drive intermediate exports. A new handoff and the final
                     // verification must both observe fresh durable state on both peers.
                     let urgent = turn.urgent();
-                    if turn.boundary() != ticket { cursor = None; }
+                    if turn.boundary() != ticket || urgent && prefetched.is_some() {
+                        cursor = None;
+                        prefetched = None;
+                    }
                     let fresh = cursor.is_none();
                     let (local, remote) = match cursor.take() {
                         Some(pair) => pair,
@@ -1025,7 +1039,13 @@ impl SpacePersistenceSyncService {
                     let (remotePage, localPage) = tokio::join!(
                         callRemote::<SyncOperationPage>(&self.state.nodeRouter, targetNodeId, PeerSyncMethod::SyncOperationsSince,
                             json!({"clock":localQuery,"domains":domains,"limit":limit})),
-                        self.callLocal::<SyncOperationPage>("syncOperationsSince", json!({"clock":remoteQuery,"domains":domains,"limit":limit})),
+                        async {
+                            match prefetched.take() {
+                                Some(page) => page,
+                                None => self.callLocal::<SyncOperationPage>("syncOperationsSince",
+                                    json!({"clock":remoteQuery,"domains":domains,"limit":limit})).await,
+                            }
+                        },
                     );
                     let (localPage, remotePage) = (localPage?, remotePage?);
                     if progress {
@@ -1056,48 +1076,91 @@ impl SpacePersistenceSyncService {
                         return Ok(PageStep::Pending);
                     }
                     let sizes = syncOperationWireSizes(&operations)?;
-                    let applied = self.applySynchronizedOperationBatch(targetNodeId, &operations, &sizes,
-                        &owners, &localExported, &remoteExported, &mut failed).await?;
-                    let confirmed = applied && failed.is_empty();
+                    // A page missing its original bytes cannot authorize repair or acknowledgement.
+                    self.synchronizeRequiredBlobs(targetNodeId, &operations, &localExported)
+                        .await.inspect_err(|_| boundary = None)?;
+                    // Receiving edits on this page does not prevent staging immutable bodies for
+                    // the next one. Only a confirmed page can advance the temporary export cursor.
+                    let nextRemaining = remaining.map(|count| count.saturating_sub(operations.len() as u64));
+                    let readAhead = !urgent && cleanClocks && !force && pages < MAX_SYNC_PAGES_PER_PASS
+                        && failed.is_empty() && !localExported.is_empty()
+                        && nextRemaining.is_some_and(|count| count > 0);
+                    let (applied, next) = tokio::join!(biased;
+                        self.applySynchronizedOperationBatch(targetNodeId, &operations, &sizes,
+                            &owners, &localExported, &remoteExported, &mut failed),
+                        async {
+                            if !readAhead || turn.boundary() != ticket || !self.storageReplicationAllowed(targetNodeId)? {
+                                return Ok::<_, String>(None);
+                            }
+                            let receipt = pageCursor(&remote, &operations)?;
+                            let query = exportClock(&receipt, false, false);
+                            let page = self.callLocal::<SyncOperationPage>("syncOperationsSince",
+                                json!({"clock":query,"domains":domains,"limit":limit})).await;
+                            if let Ok(candidate) = &page {
+                                if candidate.report["errors"] == json!([]) && !candidate.operations.is_empty()
+                                    && !candidate.operations.iter().any(SyncOperation::isSqlInitialization)
+                                    && !turn.urgent() && turn.boundary() == ticket && self.storageReplicationAllowed(targetNodeId)? {
+                                    // Presence is checked again on the merged page. A dropped cursor
+                                    // leaves only independently verified content-addressed bytes.
+                                    self.synchronizeRequiredBlobs(targetNodeId, &candidate.operations, &BTreeSet::new()).await?;
+                                }
+                            }
+                            Ok(Some((receipt, page)))
+                        },
+                    );
+                    let confirmed = applied? && failed.is_empty();
+                    let next = next.inspect_err(|_| boundary = None)?;
                     if coveredPage && confirmed { return Ok(PageStep::Handoff); }
-                    if empty { return Ok(PageStep::Verify); }
+                    if empty { return Ok(if fresh { PageStep::Verify } else { PageStep::Continue }); }
 
                     boundary = None;
-                    remaining = remaining.map(|count| count.saturating_sub(operations.len() as u64));
+                    remaining = nextRemaining;
                     // Counts only bound the turn. Completion still requires a fresh empty
                     // export and matching consistency reports on both endpoints.
                     drained = confirmed && remaining == Some(0) && !force && !turn.urgent();
                     let more = remaining.is_some_and(|count| count > 0) || localExported.len() >= limit || remoteExported.len() >= limit;
                     if confirmed && more && !drained {
-                        cursor = Some((pageCursor(&local, &operations)?, pageCursor(&remote, &operations)?));
+                        let remoteCursor = match next {
+                            Some((receipt, page)) => {
+                                prefetched = Some(page);
+                                receipt
+                            }
+                            None => pageCursor(&remote, &operations)?,
+                        };
+                        cursor = Some((pageCursor(&local, &operations)?, remoteCursor));
                     }
                     Ok(PageStep::Continue)
                 }.await;
+                // Exhausting the page budget says nothing about content equality. A handoff
+                // must still prove delivery, even when the inventory spans several turns.
                 match exchange {
-                    Ok(PageStep::Continue) => continue,
+                    Ok(PageStep::Continue) if pages < MAX_SYNC_PAGES_PER_PASS => continue,
                     Ok(PageStep::Verify) => break,
-                    Ok(step @ (PageStep::Handoff | PageStep::Pending)) => {
-                        // Only a confirmed handoff releases tickets. Both paths need a new turn.
+                    Ok(step) => {
+                        // Only a confirmed handoff releases tickets. All other work stays pending.
                         if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
                         self.state.peerGates.lock().map_err(|e| e.to_string())?
                             .entry(targetNodeId.to_owned()).or_default().pendingWork = true;
-                        if matches!(step, PageStep::Handoff) { *covered = Some(ticket); }
                         if self.state.active.load(Ordering::Acquire) { self.scheduleSynchronization("pending_work")?; }
+                        if matches!(step, PageStep::Handoff) { *covered = Some(ticket); }
+                        else if force && turn.urgent() {
+                            return Err(format!("Peer {targetNodeId} has unconfirmed handoff operations after {pages} pages"));
+                        }
                         return Ok(true);
                     }
                     Err(error) => {
-                        // A rejected receipt gives no valid boundary for consistency repair.
+                        // Neither a cursor nor an incomplete transfer provides a repair boundary.
                         let abort = SYNC_FAILURE.try_with(|failure| {
                             let failure = failure.borrow();
                             failure.network || failure.link.as_ref().is_some_and(|e| e.code == "PEER_SYNC_RECEIPT_INVALID")
                         }).unwrap_or(false);
-                        if abort { return Err(error); }
+                        if abort || boundary.is_none() { return Err(error); }
                         self.recordPendingWork(targetNodeId, "incremental exchange", &json!({"errors":[error]}));
                         break;
                     }
                 }
             }
-            // Repeated/capped pages and replay failures all reach the same final correction.
+            // Only a durable exchange boundary can authorize a consistency decision.
             if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
             // A handoff arriving during the last page needs a fresh boundary, not a second pass.
             if turn.urgent() && turn.boundary() != ticket {
@@ -1105,12 +1168,12 @@ impl SpacePersistenceSyncService {
                 seen.clear();
                 continue;
             }
+            let (local, remote) = boundary.take().ok_or("Missing durable synchronization boundary")?;
             self.state.progress.checking(targetNodeId);
-            if !self.synchronizeConsistency(targetNodeId, boundary.as_ref().map(|(a,b)|(a,b)), &mut failed).await? {
+            if !self.synchronizeConsistency(targetNodeId, (&local, &remote), &mut failed).await? {
                 if pages >= MAX_SYNC_PAGES_PER_PASS {
                     return Err(format!("Peer {targetNodeId} did not reach a stable exchange boundary in {pages} pages"));
                 }
-                boundary = None;
                 seen.clear();
                 continue;
             }
@@ -1118,12 +1181,10 @@ impl SpacePersistenceSyncService {
             let gate = gates.entry(targetNodeId.to_owned()).or_default();
             // Deferred bodies belong to the receiving node. Only work this pair can
             // advance keeps its gate open; other holders are checked by their own pass.
-            gate.pendingWork = boundary.is_none() || pendingBodies;
-            if let Some((local, remote)) = &boundary {
-                gate.lastLocalStateSummary = Some(clockStateSummary(local)?);
-                gate.lastRemoteClockSummary = Some(clockStateSummary(remote)?);
-                *covered = Some(ticket);
-            }
+            gate.pendingWork = pendingBodies;
+            gate.lastLocalStateSummary = Some(clockStateSummary(&local)?);
+            gate.lastRemoteClockSummary = Some(clockStateSummary(&remote)?);
+            *covered = Some(ticket);
             return Ok(true);
         }
     }
@@ -1142,11 +1203,6 @@ impl SpacePersistenceSyncService {
         failed: &mut BTreeMap<String, BTreeSet<String>>,
     ) -> Result<bool, String> {
         let mut applied = true;
-        if let Err(error) = self.synchronizeRequiredBlobs(targetNodeId, operations).await {
-            applied = false;
-            if SYNC_FAILURE.try_with(|failure| failure.borrow().network).unwrap_or(false) { return Err(error); }
-            self.recordPendingWork(targetNodeId, "blobs", &json!({"errors":[error]}));
-        }
         if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
         self.state.progress.records(targetNodeId, 0);
         let chunks = if operations.is_empty() { vec![operations] }
@@ -1288,26 +1344,24 @@ impl SpacePersistenceSyncService {
         &self,
         targetNodeId: &str,
         operations: &[SyncOperation],
+        localExported: &BTreeSet<String>,
     ) -> Result<(), String> {
-        let mut errors = Vec::new();
         let mut references = Vec::new();
         let mut sources = BTreeMap::<String, Vec<String>>::new();
         for value in operations {
             // Managed files first exchange metadata. Each receiving device's
             // syncClock requests only subscribed, policy-eligible bodies.
             if WorkspaceFileSyncStore::owns(value) && value.payload.get("transactionBlob").is_none() { continue; }
-            match RuntimeFileSyncStore::requiredBlob(value) {
-                Ok(Some(reference)) => {
-                    let ids = sources.entry(reference.contentHash.clone()).or_default();
-                    if ids.len() < 2 { ids.push(value.opId.clone()); }
-                    references.push(reference);
-                }
-                Ok(None) => {}
-                Err(error) => { errors.push(error); }
+            let Some(reference) = RuntimeFileSyncStore::requiredBlob(value)? else { continue };
+            if value.isSqlInitialization() && !self.prepareInitialization(
+                targetNodeId, localExported.contains(&value.opId), value, &reference).await? {
+                continue;
             }
+            let ids = sources.entry(reference.contentHash.clone()).or_default();
+            if ids.len() < 2 { ids.push(value.opId.clone()); }
+            references.push(reference);
         }
-        if let Err(error) = self.synchronizeBlobReferences(targetNodeId, references, &sources).await { errors.push(error); }
-        if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+        self.synchronizeBlobReferences(targetNodeId, references, &sources).await
     }
 
     /// Overlaps independent blob transfers on the existing multiplexed channel with bounded buffers.
@@ -1374,21 +1428,20 @@ impl SpacePersistenceSyncService {
         if pending.is_empty() { return Ok(Vec::new()); }
         let size = pending.iter().try_fold(0i64, |size, (reference,_)|
             size.checked_add(reference.size).ok_or("Synchronization blob batch size overflow"))?;
+        let (mut to_remote, mut to_local) = (Vec::new(), Vec::new());
+        for (reference, local) in pending {
+            if local { to_remote.push(reference); } else { to_local.push(reference); }
+        }
         RuntimeFileSyncStore::new(self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH)
-            .prepareBlobReads(&pending.iter().filter(|(_, local)| *local).map(|(reference, _)| *reference).collect::<Vec<_>>())?;
+            .prepareBlobReads(&to_remote)?;
         let sent = AtomicI64::new(0);
         self.state.progress.beginFile(target, size);
-        let mut groups = Vec::new();
-        for source in [true, false] {
-            let references = pending.iter().filter(|(_,local)| *local == source).map(|(reference,_)| *reference).collect::<Vec<_>>();
-            for batch in references.chunks(32) { groups.push((batch.to_vec(), source)); }
-        }
-        let mut errors = stream::iter(groups.iter())
-            .map(|(references,source)| self.transferBlobBatch(target,references,*source,&sent))
+        let groups = blobBatches(&mut to_remote).map(|batch| (batch, true))
+            .chain(blobBatches(&mut to_local).map(|batch| (batch, false)));
+        let mut errors = stream::iter(groups)
+            .map(|(batch, source)| self.transferBlobBatch(target, batch, source, &sent))
             .buffer_unordered(SYNC_BLOB_TRANSFER_CONCURRENCY)
             .filter_map(|result| async move { result.err() }).collect::<Vec<_>>().await;
-        let to_remote = pending.iter().filter(|(_,local)| *local).map(|(reference,_)| (*reference).clone()).collect::<Vec<_>>();
-        let to_local = pending.iter().filter(|(_,local)| !*local).map(|(reference,_)| (*reference).clone()).collect::<Vec<_>>();
         let (remote, local) = tokio::join!(
             self.blobPresence(target, &to_remote, false),
             self.blobPresence(target, &to_local, true));
@@ -1407,11 +1460,10 @@ impl SpacePersistenceSyncService {
     }
 
     /// Checks one page in one dispatch per endpoint, retaining individual blob failures.
-    async fn blobPresence(&self, target: &str, references: &[RuntimeFileSyncReference], local: bool) -> Result<Vec<Result<bool,String>>,String> {
+    async fn blobPresence(&self, target: &str, references: &[impl Serialize], local: bool) -> Result<Vec<Result<bool,String>>,String> {
         if references.is_empty() { return Ok(Vec::new()); }
-        let args = json!({"references":references});
-        let presence: Vec<Result<bool,String>> = if local { self.callLocal("syncBlobExists",args).await? }
-            else { callRemote(&self.state.nodeRouter,target,PeerSyncMethod::SyncBlobExists,args).await? };
+        let presence: Vec<Result<bool, String>> = self.callSide(target, local, PeerSyncMethod::SyncBlobExists,
+            json!({"references":references})).await?;
         if presence.len() != references.len() { return Err("Blob presence response length differs".into()); }
         Ok(presence)
     }
@@ -1443,16 +1495,33 @@ impl SpacePersistenceSyncService {
             self.state.progress.fileOffset(targetNodeId, sent.fetch_add(size, Ordering::Relaxed) + size, false);
             return Ok(());
         }
+        let offsets: Vec<i64> = if references.iter().any(|r| r.size > SYNC_BLOB_CHUNK_BYTES as i64) {
+            callRemote(&self.state.nodeRouter, targetNodeId, PeerSyncMethod::SyncBlobOffsets,
+                json!({"references":references})).await?
+        } else { vec![0; references.len()] };
+        if offsets.len() != references.len() { return Err("Blob resume response length differs".into()); }
+        let mut manifest = Vec::with_capacity(references.len());
+        for (&reference, offset) in references.iter().zip(offsets) {
+            let transfer = BlobTransfer { reference: reference.clone(), offset };
+            transfer.validate()?;
+            manifest.push(transfer);
+        }
         let request = CorePushRequest::new(operit_link::nextCoreRouteRequestId("space-persistence-blob"), NODE_SYNC_TARGET, "syncReceiveBlobs")
-            .withArgs(toCoreValue(json!({"references":references})).map_err(|error| error.to_string())?);
+            .withArgs(toCoreValue(json!({"references":manifest})).map_err(|error| error.to_string())?);
         let mut push = self.state.nodeRouter.openPushNode(targetNodeId.to_string(), request).await
             .map_err(syncLinkError)?;
         let localFiles = RuntimeFileSyncStore::new(
             self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH);
         let mut buffer = Vec::with_capacity(SYNC_BLOB_CHUNK_BYTES);
-        for reference in references {
+        for transfer in &manifest {
+            let reference = &transfer.reference;
             let path = localFiles.blobStoragePath(reference)?;
-            let mut offset = 0;
+            let mut offset = transfer.offset;
+            if offset > 0 {
+                operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
+                    "sync_blobs.resume target={targetNodeId} hash={} offset={offset} remaining={}", reference.contentHash, reference.size - offset));
+                self.state.progress.fileOffset(targetNodeId, sent.fetch_add(offset, Ordering::Relaxed) + offset, false);
+            }
             while offset < reference.size {
                 let chunk = self.state.localRuntime.runtimeStorageHost()
                     .readBytesRange(&path, offset as u64,
@@ -1578,6 +1647,12 @@ impl SpacePersistenceSyncService {
             return Err(error.to_string());
         }
         Ok(())
+    }
+
+    /// Call the same application method on the selected side of the exchange.
+    async fn callSide<T: DeserializeOwned>(&self, target: &str, local: bool, method: PeerSyncMethod, args: Value) -> Result<T, String> {
+        if local { self.callLocal(&method.name(), args).await }
+        else { callRemote(&self.state.nodeRouter, target, method, args).await }
     }
 
     /// Invokes one local application method through the active in-process Core.
@@ -1765,6 +1840,17 @@ impl SyncOperationPage {
     }
 }
 
+/// Start long resumable streams first. Keep small files off their critical path and
+/// distribute them across the same bounded set of concurrent Link streams.
+fn blobBatches<'a, 'b>(files: &'a mut [&'b RuntimeFileSyncReference])
+    -> impl Iterator<Item = &'a [&'b RuntimeFileSyncReference]> {
+    files.sort_by_key(|file| std::cmp::Reverse(file.size));
+    let split = files.partition_point(|file| file.size > SYNC_BLOB_CHUNK_BYTES as i64);
+    let (large, small) = files.split_at(split);
+    let width = small.len().div_ceil(SYNC_BLOB_TRANSFER_CONCURRENCY).clamp(1, 32);
+    large.chunks(1).chain(small.chunks(width))
+}
+
 /// An exporter already durably owns its page; only the opposite side receives it.
 fn exportedOperationIds(page: &[SyncOperation]) -> BTreeSet<String> {
     page.iter().map(|op| op.opId.clone()).collect()
@@ -1774,10 +1860,9 @@ fn exportedOperations<'a>(operations: &'a [SyncOperation], exported: &BTreeSet<S
     operations.iter().filter(|op| exported.contains(&op.opId)).collect()
 }
 
-/// Merge originals once, preserving the shared identity checks and business order.
+/// Merge once in the same delivery order used for owner replay.
 fn mergeSyncOperations(left: Vec<SyncOperation>, right: Vec<SyncOperation>) -> Result<Vec<SyncOperation>, String> {
-    operit_store::Transaction::ordered(left.into_iter().chain(right), |op| &op.opId,
-        operit_store::Transaction::Revision::fromOperation)
+    operit_store::SyncOperationStore::orderForDelivery(left.into_iter().chain(right))
 }
 
 /// Encoded MessagePack size of every operation, measured once per page.
@@ -1787,8 +1872,7 @@ fn syncOperationWireSizes(operations: &[SyncOperation]) -> Result<Vec<usize>, St
     operations
         .iter()
         .map(|operation| {
-            operit_link::encodeLink(operation)
-                .map(|bytes| bytes.len())
+            operit_link::encodedLinkSize(operation)
                 .map_err(|error| error.to_string())
         })
         .collect()
@@ -1800,10 +1884,10 @@ fn syncOperationCeiling(maxMessageBytes: usize) -> usize {
 }
 
 /// Wire budget for one synchronization page message under a connection ceiling.
-/// Slack stays well below the ceiling so the envelope and MessagePack container
-/// headers never push a measured page over the transport limit.
+/// Operation sizes already include the MessagePack field names and values.
+/// Reserve the envelope and container headroom once for the complete batch.
 fn syncPageBudget(maxMessageBytes: usize) -> usize {
-    (maxMessageBytes.saturating_mul(3) / 4).saturating_sub(SYNC_PAGE_HEADROOM_BYTES)
+    maxMessageBytes.saturating_sub(SYNC_PAGE_HEADROOM_BYTES)
 }
 
 

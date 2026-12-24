@@ -775,6 +775,21 @@ impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
                 operit_link::toCoreValue(serde_json::json!({"manifests":[manifest],"pendingOwners":if pending {vec![snapshot.data.owner.path.clone()]} else {vec![]},"errors":[],"boundary":operit_store::Transaction::digest(&self.inner.gateClock().unwrap()).unwrap()}))
                     .map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))
             }
+            "syncOperationsSince" if matches!(self.fault, "stage" | "missing-blob") && self.snapshot.lock().unwrap().node == "a" => {
+                let initialization = self.fault == "stage";
+                let origin = format!("~init:{}", "1".repeat(64));
+                operit_link::toCoreValue(serde_json::json!({"errors":[],"operations":[{
+                    "opId":format!("{origin}:1"),"originDeviceId":origin,"sequence":1,"domain":"chat",
+                    "entityType":if initialization { "initialization" } else { "message" },
+                    "entityId":operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH,
+                    "operation":if initialization { "initialize" } else { "upsert" },
+                    "semantics":"transaction","createdAt":1,"schemaVersion":1,
+                    "payload":{"transactionBlob":{"contentHash":"2".repeat(64),"size":65536}}
+                }]})).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))
+            }
+            "syncStageInitialization" if self.fault == "stage" => {
+                Err(operit_link::CoreLinkError::internal("Invalid initialization transaction identity"))
+            }
             "syncOperationsSince" if self.fault == "incremental" && self.faultPending.swap(false, std::sync::atomic::Ordering::SeqCst) => {
                 Err(operit_link::CoreLinkError::internal("invalid incremental payload"))
             }
@@ -802,7 +817,9 @@ impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
             }
             "syncBlobExists" => {
                 let args: serde_json::Value = operit_link::fromCoreValue(request.args).unwrap();
-                operit_link::toCoreValue(vec![Ok::<_,String>(self.fault != "metadata-relay");args["references"].as_array().unwrap().len()])
+                operit_link::toCoreValue(args["references"].as_array().unwrap().iter().map(|reference| {
+                    Ok::<_, String>(!matches!(self.fault, "metadata-relay" | "missing-blob") && !(self.fault == "stage" && reference["size"] == 65536))
+                }).collect::<Vec<_>>())
             }
                 .map_err(|error| operit_link::CoreLinkError::internal(error.to_string())),
             "syncRepairSnapshot" => {
@@ -846,7 +863,7 @@ async fn snapshot_changes_finish_in_the_same_pass_and_storage_errors_do_not_retr
     use operit_store::Transaction::{Backend, Data, Owner, Revision, Snapshot};
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    for fault in ["syncReadSnapshot", "syncReadCoverage", "manifest", "syncRepairSnapshot", "repeated-writes", "incremental", "hydrate", "pending", "storage", "larger-older"] {
+    for fault in ["stage", "missing-blob", "syncReadSnapshot", "syncReadCoverage", "manifest", "syncRepairSnapshot", "repeated-writes", "incremental", "hydrate", "pending", "storage", "larger-older"] {
         let (mut routers, _access, peers, _) = gateMesh(&format!("sync-quiet-{fault}"));
         let snapshots = ["z", "a"].map(|node| {
             let mut data = Data::empty(Owner { backend: Backend::Sql,
@@ -871,6 +888,14 @@ async fn snapshot_changes_finish_in_the_same_pass_and_storage_errors_do_not_retr
         peers[0].link(&routers[1]);
         let observer = idleObserver(&routers[1]);
         let result = observer.synchronizeOnce().await;
+        if matches!(fault, "stage" | "missing-blob") {
+            assert!(result.is_err(), "{fault}");
+            assert_eq!(synchronizedMethodCount(&peers[1], "syncStageInitialization"), usize::from(fault == "stage"));
+            for method in ["syncApplyOperations", "syncConsistency", "syncRepairSnapshot"] {
+                assert_eq!(synchronizedMethodCount(&peers[1], method), 0, "failed reconstruction reached {method}");
+            }
+            continue;
+        }
         if fault == "storage" {
             assert!(result.is_err());
             assert!(observer.progressFlow().value().iter().any(|item| item.error.is_some()), "real storage failures must remain visible");
@@ -1054,6 +1079,32 @@ async fn paged_exchange_reuses_receipts_and_verifies_the_final_boundary() {
     let settled = fullPassMarkers(&peers[1]);
     worker.synchronizeOnce().await.unwrap();
     assert_eq!(fullPassMarkers(&peers[1]), settled);
+}
+
+/// A capped exchange must resume delivery before starting a content comparison.
+#[tokio::test]
+async fn page_budget_keeps_unfinished_history_out_of_correction() {
+    let _guard = routeTestGlobalLock().lock().await;
+    installTestRuntimeScheduler();
+    let (routers, access, peers, _) = gateMesh("sync-page-budget");
+    let worker = idleObserver(&routers[1]);
+    let peer = routers[0].localNodeId();
+    let calls = |method| synchronizedMethodCount(&peers[1], method);
+    let (clock, resume) = peers[1].pauseResponse("syncClock");
+    let (result, ()) = tokio::join!(worker.synchronizeRequestedPeer(peer.clone(), 1, false), async {
+        clock.await.unwrap();
+        for index in 0..65 {
+            access[0].updateDeviceSpacePolicy(format!("page-{index}"), "written".into()).unwrap();
+        }
+        resume.send(()).unwrap();
+    });
+    let status = serde_json::to_value(result.unwrap()).unwrap();
+    assert_eq!(status["pending"], true);
+    assert_eq!(calls("syncConsistency"), 0);
+    assert_eq!(calls("syncRepairSnapshot"), 0);
+    worker.synchronizeRequestedPeer(peer, 1, false).await.unwrap();
+    assert_eq!(calls("syncConsistency"), 1);
+    assert_eq!(routers[1].networkControlStore.currentState().unwrap().policies["page-64"], "written");
 }
 
 /// A write after export belongs to the next pass, not the waiting route change.

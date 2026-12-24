@@ -111,7 +111,11 @@ impl AppDatabase {
                 store
             },
         });
+        // Larger pages reduce overflow reads and per-page journal traffic on new chat databases.
+        database.store.executeBatch("PRAGMA page_size=32768;")?;
         database.openWithMigrations()?;
+        // Configure the live schema after migration and temporary schema setup.
+        database.store.executeBatch("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32768; PRAGMA mmap_size=536870912;")?;
         instances.insert(key, database.clone());
         Ok(database)
     }
@@ -175,6 +179,8 @@ impl AppDatabase {
     fn openWithMigrations(&self) -> Result<(), AppDatabaseError> {
         let currentVersion = self.store.getUserVersion()?;
         if currentVersion == DATABASE_VERSION {
+            // The UNIQUE constraint already indexes the same four columns in the same order.
+            self.store.executeBatch("DROP INDEX IF EXISTS index_message_parts_chatId_messageTimestamp;")?;
             return Ok(());
         }
         if currentVersion > DATABASE_VERSION {
@@ -1159,8 +1165,6 @@ pub fn createAllTables(store: &SqliteStore) -> Result<(), SqliteStoreError> {
             UNIQUE(chatId, messageTimestamp, variantIndex, sequence),
             FOREIGN KEY(chatId) REFERENCES chats(id) ON DELETE CASCADE
         );
-        CREATE INDEX IF NOT EXISTS index_message_parts_chatId_messageTimestamp
-            ON message_parts(chatId, messageTimestamp, variantIndex, sequence);
         "#,
     )?;
     createUsageRequestRecordsTable(store)?;

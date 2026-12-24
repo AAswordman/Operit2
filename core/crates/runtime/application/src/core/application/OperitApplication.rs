@@ -1090,6 +1090,9 @@ impl OperitApplication {
         }
         let store = self.runtimeSyncOperationStore()?;
         errors.extend(store.publishPreferenceOutboxes().map_err(|error| error.to_string())?);
+        if errors.is_empty() {
+            self.sealExpiredTransactions(started)?;
+        }
         let prepared = currentTimeMillis();
         let registry = self.transactionSourceRegistry()?;
         let summary = store.synchronizationSummary(self.chatSyncClock()).map_err(|e|e.to_string())?;
@@ -1166,17 +1169,27 @@ impl OperitApplication {
         self.consistencyManifest()
     }
 
-    /// Exports the authority relative to the other side's verified coverage blob.
-    pub fn syncReadSnapshot(&self, owner: serde_json::Value, token: String, superseded: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    /// Export a live or sealed snapshot relative to the receiver's verified coverage.
+    pub fn syncReadSnapshot(&self, source: serde_json::Value, superseded: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
         let base = superseded.map(serde_json::from_value).transpose().map_err(|e| e.to_string())?;
-        self.exportConsistencySnapshot(serde_json::from_value(owner).map_err(|e| e.to_string())?, &token, false, base)
+        self.exportConsistencySnapshot(serde_json::from_value(source).map_err(|e| e.to_string())?, false, base)
     }
 
-    /// Advertises history and SQL partitions under the same snapshot token.
-    pub fn syncReadCoverage(&self, owner: serde_json::Value, token: String) -> Result<serde_json::Value, String> {
-        self.exportConsistencySnapshot(serde_json::from_value(owner).map_err(|e| e.to_string())?, &token, true, None)
+    /// Advertise the receiver partitions for the same transport in both directions.
+    pub fn syncReadCoverage(&self, source: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.exportConsistencySnapshot(serde_json::from_value(source).map_err(|e| e.to_string())?, true, None)
     }
 
+    /// Stage the verified original without publishing a receipt or changing live SQL rows.
+    pub fn syncStageInitialization(&self, operation: serde_json::Value, coverage: serde_json::Value,
+        delta: serde_json::Value) -> Result<(), String> {
+        self.runtimeFileSyncStore()?.stageInitialization(
+            &serde_json::from_value(operation).map_err(|e|e.to_string())?,
+            &serde_json::from_value(coverage).map_err(|e|e.to_string())?,
+            &serde_json::from_value(delta).map_err(|e|e.to_string())?)
+    }
+
+    /// Apply the verified authority at the captured version.
     pub fn syncRepairSnapshot(&self, owner: serde_json::Value, expected: String, reference: serde_json::Value) -> Result<bool, String> {
         self.repairConsistencySnapshot(serde_json::from_value(owner).map_err(|e| e.to_string())?, &expected,
             serde_json::from_value(reference).map_err(|e| e.to_string())?)
@@ -1263,29 +1276,31 @@ impl OperitApplication {
             }
         }).collect::<Vec<_>>();
         let journal = self.runtimeSyncOperationStore()?;
-        let application = journal.lockApplication().map_err(|e|e.to_string())?;
-        let pending = journal.receiveOperations(&operations).map_err(|e|e.to_string())?;
-        if pending.is_empty() {
+        let applied = journal.applyDeliveryPage(operations.len(), || {
+            let pending = journal.receiveOperations(&operations).map_err(|e|e.to_string())?;
+            if pending.is_empty() { return Ok(None); }
+            journal.observeOperations(pending.iter().filter(|op| op.domain == "preferences")).map_err(|e|e.to_string())?;
+            files.prepareSyncedOperations(&pending)?;
+            // Observe once per batch before individual owners confirm application.
+            if pending.iter().any(|operation| operation.domain == BINDING_SYNC_DOMAIN) {
+                self.runtimeBindingStore()?.prepareSyncedOperations(&pending)?;
+            }
+            let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
+            if let Err(error) = PreferenceSpaceMerge::prepareLayout(storage.clone()) { errors.push(format!("layout: {error}")); }
+            let schema = PreferenceSpaceMerge::schema();
+            let registry = self.transactionRegistry(&schema,&pending)?;
+            let pending_owners = pending.iter().map(|op| (op.opId.clone(), registry.target(op)))
+                .collect::<std::collections::BTreeMap<_,_>>();
+            let mut report = registry.apply_pending_with(pending)?;
+            errors.append(&mut report.errors);
+            let pending_owners = report.pending.iter().filter_map(|id|pending_owners.get(id).cloned())
+                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+            Ok(Some((report, pending_owners, storage)))
+        })?;
+        let Some((report, pending_owners, storage)) = applied else {
             return Ok(serde_json::json!({"received":received,"applied":0,"skipped":0,"pending":0,
                 "pendingOperationIds":[],"pendingOwners":[],"failedOperationIds":failedOperationIds,"errors":errors}));
-        }
-        journal.observeOperations(pending.iter().filter(|op| op.domain == "preferences")).map_err(|e|e.to_string())?;
-        files.prepareSyncedOperations(&pending)?;
-        // Observe once per batch before individual owners confirm application.
-        if pending.iter().any(|operation| operation.domain == BINDING_SYNC_DOMAIN) {
-            self.runtimeBindingStore()?.prepareSyncedOperations(&pending)?;
-        }
-        let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
-        if let Err(error) = PreferenceSpaceMerge::prepareLayout(storage.clone()) { errors.push(format!("layout: {error}")); }
-        let schema = PreferenceSpaceMerge::schema();
-        let registry = self.transactionRegistry(&schema,&pending)?;
-        let pending_owners = pending.iter().map(|op| (op.opId.clone(), registry.target(op)))
-            .collect::<std::collections::BTreeMap<_,_>>();
-        let mut report = registry.apply_pending_with(pending)?;
-        errors.append(&mut report.errors);
-        let pending_owners = report.pending.iter().filter_map(|id|pending_owners.get(id).cloned())
-            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
-        drop(application);
+        };
         self.chatMessageSync.committed(report.applied.iter().filter(|op| op.domain == CHAT_SYNC_DOMAIN));
         operit_store::SyncAppliedChanges::publish(&storage,&report.applied);
         let chats = report.applied.iter().filter_map(synchronizedChatId).collect();
@@ -1389,8 +1404,16 @@ impl OperitApplication {
     pub fn syncBlobExists(&self, references: serde_json::Value) -> Result<serde_json::Value, String> {
         let references: Vec<RuntimeFileSyncReference> = serde_json::from_value(references).map_err(|e|e.to_string())?;
         let store = self.runtimeFileSyncStore()?;
-        let presence: Vec<Result<bool, String>> = references.iter().map(|reference|store.hasBlob(reference)).collect();
+        let presence = store.blobPresence(&references)?;
         serde_json::to_value(presence).map_err(|error|error.to_string())
+    }
+
+    /// Return durable byte offsets in manifest order without advertising any partial object as present.
+    pub fn syncBlobOffsets(&self, references: serde_json::Value) -> Result<serde_json::Value, String> {
+        let references: Vec<RuntimeFileSyncReference> = serde_json::from_value(references).map_err(|e| e.to_string())?;
+        let files = self.runtimeFileSyncStore()?;
+        let offsets = references.iter().map(|reference| files.blobResumeOffset(reference)).collect::<Result<Vec<_>, _>>()?;
+        serde_json::to_value(offsets).map_err(|e| e.to_string())
     }
 
     /// Reads one bounded synchronization blob chunk for transfer to another CoreNode.
@@ -1561,7 +1584,7 @@ impl OperitApplication {
             (domain, _, _)
                 if domain == operit_store::repository::UsageStatisticsStore::USAGE_SYNC_DOMAIN =>
             {
-                operit_store::repository::UsageStatisticsStore::applySyncedUsageOperation(self.runtimeDatabase()?.as_ref(), operation)
+                operit_store::repository::UsageStatisticsStore::applySyncedUsageReset(self.runtimeDatabase()?.as_ref(), operation)
             }
             (domain, entityType, operationName) => Err(format!(
                 "unsupported sync operation: {domain}/{entityType}/{operationName}"

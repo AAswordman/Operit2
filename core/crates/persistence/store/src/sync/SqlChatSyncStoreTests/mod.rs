@@ -34,6 +34,29 @@ pub(crate) fn openTestStore(name: &str) -> (RuntimeStorePaths, Arc<AppDatabase>,
     (paths, database, syncStore)
 }
 
+/// Expired chat payloads become an initialization; unsent edits from an offline peer survive it.
+#[test]
+fn transaction_retention_chat_initialization_keeps_offline_edits() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, db, source) = openTestStore("retention-source");
+    insertChatMessage(&db, "online", 100, "old");
+    source.recordChatSnapshot("online").unwrap();
+    let before = source.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
+    let time = before.iter().map(|op| op.createdAt).min().unwrap();
+    assert!(!source.sealExpiredTransactions(time-1).unwrap());
+    assert!(source.sealExpiredTransactions(time).unwrap());
+    assert!(!source.sealExpiredTransactions(time).unwrap());
+    let page = source.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
+    assert!(page.iter().any(SyncOperation::isSqlInitialization));
+    let (_, peer_db, peer) = openTestStore("retention-peer");
+    insertChatMessage(&peer_db, "offline", 200, "unsent");
+    peer.recordChatSnapshot("offline").unwrap();
+    peer.applyOperations(&page).unwrap();
+    for id in ["online", "offline"] {
+        assert!(peer.store.queryOne("SELECT 1 FROM chats WHERE id=?1", sqliteParams![id]).unwrap().is_some());
+    }
+}
+
 fn chat(chatId: &str) -> ChatEntity {
     ChatEntity::new(chatId.to_string(), "New Chat".to_string(), 1_000)
 }
@@ -122,6 +145,50 @@ fn insertChatMessage(database: &AppDatabase, chatId: &str, timestamp: i64, conte
         )
         .unwrap();
     messageId
+}
+
+/// A correction must not delete matching rows or cascade through an updated parent.
+#[test]
+fn chat_partition_repair_keeps_shared_rows_and_checks_the_root() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (paths, db, chat) = openTestStore("partition-repair");
+    insertChatMessage(&db, "shared", 100, &"x".repeat(128 * 1024));
+    insertChatMessage(&db, "shared", 200, "missing");
+    let authority = chat.syncManifest().unwrap();
+    let original = chat.syncSnapshot().unwrap();
+    db.store().executeBatch("DELETE FROM message_parts WHERE messageTimestamp=200;
+        UPDATE chats SET title='a';
+        CREATE TRIGGER protect_shared BEFORE DELETE ON message_parts WHEN OLD.messageTimestamp=100
+        BEGIN SELECT RAISE(ABORT,'shared row was deleted'); END;").unwrap();
+    let before = chat.syncManifest().unwrap();
+    let (_, partitions, _) = chat.chatPartitions(&before.token, None).unwrap();
+    let mut delta = original.clone();
+    delta.covered.insert("previous:1".into());
+    let plan = delta.retain_changed_partitions(&partitions).unwrap();
+    assert!(serde_json::to_vec(&delta).unwrap().len() < 16384);
+    assert!(!chat.repairChatPartitions(&authority.token, &delta, &plan).unwrap());
+    let mut invalid = serde_json::to_value(&plan).unwrap();
+    invalid["root"] = serde_json::json!("invalid");
+    assert!(chat.repairChatPartitions(&before.token, &delta, &serde_json::from_value(invalid).unwrap()).is_err());
+    assert_eq!(chat.syncManifest().unwrap().token, before.token);
+    assert!(chat.repairChatPartitions(&before.token, &delta, &plan).unwrap());
+    assert_eq!(chat.syncManifest().unwrap().digest, authority.digest);
+    assert!(crate::Transaction::compaction::initialization_identity(db.store()).unwrap().is_none());
+    let mut peer = SyncReceipt::default();
+    peer.observe("previous", 1);
+    assert!(chat.operationIdsSince(&peer, &[]).unwrap().is_empty());
+    assert!(crate::Transaction::compaction::initialization_identity(db.store()).unwrap().is_none());
+    db.store().executeBatch("UPDATE chats SET title='later'; UPDATE chats SET title='latest';
+        DELETE FROM message_parts WHERE messageTimestamp=200").unwrap();
+    insertChatMessage(&db, "new", 300, "not part of the correction");
+    drop(chat);
+    drop(db);
+    AppDatabase::closeDatabase();
+    let db = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
+    let chat = SqlChatSyncStore::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths, &db).unwrap();
+    let sealed = chat.operationsSince(&SyncClock::empty(), &[], 1).unwrap().remove(0);
+    assert!(db.store().queryOne("SELECT 1 FROM sqlite_master WHERE name GLOB '_operit_frozen_*'", vec![]).unwrap().is_none());
+    assert_eq!(chat.files.readSqlInitialization(&sealed).unwrap().data, original.data);
 }
 
 /// Canonical in-memory payloads must match the historical SQL outbox fingerprint exactly.
@@ -262,7 +329,7 @@ fn incident_sized_chat_stream_and_replay() {
     eprintln!("committed");
     for _ in 0..50 { store.applyOperation(&incoming).unwrap(); }
     let planned = store.planOperationsSince(&SyncClock::empty(), &[], 10).unwrap().remove(0);
-    assert_eq!((planned.read)().unwrap(), incoming);
+    assert_eq!((planned.read)(std::slice::from_ref(&planned.id)).unwrap(), incoming);
     assert_eq!(sqlOperationCount(&database), 1);
     assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM message_parts", vec![]).unwrap(), 78361);
     assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM messages", vec![]).unwrap(), 1273);
@@ -307,7 +374,7 @@ fn memory_regression_chat_blob_is_bounded_and_atomic() {
     store.applyOperation(&incoming).unwrap();
     assert_eq!(store.operationsSince(&SyncClock::empty(), &[], 10).unwrap(), vec![original]);
     let planned = store.planOperationsSince(&SyncClock::empty(), &[], 10).unwrap().remove(0);
-    assert_eq!((planned.read)().unwrap(), incoming);
+    assert_eq!((planned.read)(std::slice::from_ref(&planned.id)).unwrap(), incoming);
     assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM message_parts", vec![]).unwrap(), 193);
     assert!(store.applyOperation(&forged).is_err());
     let mut large = upsertOperation(2, &"x".repeat(9 * 1024 * 1024));
@@ -1850,6 +1917,20 @@ fn restored_database_baseline_overrides_peers_and_rejects_old_history() {
     assert_eq!(restored_db.messagePartDao().getPartsForMessage("chat-remote", 4000, 0).unwrap()[0].content, "edit after receiving restored baseline");
     assert_eq!(SqlChatSyncStore::snapshotContentSummary(&restored.syncSnapshot().unwrap()).unwrap(),
         SqlChatSyncStore::snapshotContentSummary(&peer.syncSnapshot().unwrap()).unwrap());
+
+    // A restored edit can predate the timestamp of the sealed business state.
+    let mut early = edits[0].clone();
+    early.createdAt = initializers[0].createdAt - 1;
+    let init = initializers[0].clone();
+    let planned = [early.clone(), init.clone()].map(crate::SyncOperationStore::PlannedSyncOperation::ready);
+    let (page, errors) = crate::SyncOperationStore::readPlannedSyncOperations(planned.into(), 1, usize::MAX, Ok).unwrap();
+    assert!(errors.is_empty());
+    assert_eq!(page, initializers);
+    let incoming = crate::SyncOperationStore::orderForDelivery([early, init]).unwrap();
+    assert_eq!(incoming[0], initializers[0]);
+    let (_, empty_db, empty) = openTestStore("restore-empty");
+    empty.applyOperations(&incoming).unwrap();
+    assert_eq!(empty_db.messagePartDao().getPartsForMessage("chat-remote", 4000, 0).unwrap()[0].content, "edit after receiving restored baseline");
 
     let previous = restored.restoration().unwrap();
     restored_db.store().withDatabaseFile(|| Ok(())).unwrap();

@@ -27,7 +27,9 @@ fn peer_synchronization_application_methods_remain_callable() {
         "syncReadSnapshot",
         "syncReadCoverage",
         "syncRepairSnapshot",
+        "syncStageInitialization",
         "syncBlobExists",
+        "syncBlobOffsets",
         "syncReadBlobChunk",
     ];
     for name in methods {

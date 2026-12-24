@@ -32,6 +32,14 @@ struct NativeRuntimeStorageWriteSession {
     file: Option<fs::File>,
 }
 
+/// Apply the portable microsecond timestamp to an already open file.
+fn setFileModifiedAt(file: &fs::File, modified: i64) -> HostResult<()> {
+    let micros = u64::try_from(modified).map_err(|e| HostError::new(e.to_string()))?;
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_micros(micros);
+    file.set_times(fs::FileTimes::new().set_modified(time))?;
+    Ok(())
+}
+
 impl NativeRuntimeStorageWriteSession {
     /// Closes and atomically renames one staged runtime storage file.
     fn commitInternal(&mut self, sync: bool, syncDirectory: bool) -> HostResult<()> {
@@ -608,7 +616,7 @@ impl NativeRuntimeStorageHost {
         &self,
         path: &str,
         privateCatalog: bool,
-    ) -> HostResult<Box<dyn RuntimeStorageWriteSession>> {
+    ) -> HostResult<Box<NativeRuntimeStorageWriteSession>> {
         let targetPath = self.resolveFile(path)?;
         let parent = targetPath
             .parent()
@@ -648,11 +656,28 @@ impl NativeRuntimeStorageHost {
 impl RuntimeStorageWriteHost for NativeRuntimeStorageHost {
     /// Opens one private streaming write session for a validated storage path.
     fn createWriteSession(&self, path: &str) -> HostResult<Box<dyn RuntimeStorageWriteSession>> {
-        self.createWriteSessionInternal(path, false)
+        Ok(self.createWriteSessionInternal(path, false)?)
     }
 }
 
 impl RuntimeStorageHost for NativeRuntimeStorageHost {
+    /// Overlaps independent file flushes with bounded concurrency and no detached writers.
+    fn runFileBatch(&self, files: &mut [Box<dyn FnMut() + Send + '_>]) -> HostResult<()> {
+        if files.is_empty() { return Ok(()); }
+        let width = files.len().div_ceil(8);
+        std::thread::scope(|scope| {
+            let mut groups = files.chunks_mut(width);
+            let local = groups.next().expect("nonempty file batch");
+            for group in groups {
+                std::thread::Builder::new().spawn_scoped(scope, move || {
+                    for file in group { file(); }
+                })?;
+            }
+            for file in local { file(); }
+            Ok(())
+        })
+    }
+
     /// Keeps native execution payloads and launch paths out of portable application data.
     fn isSnapshotExcludedPath(&self, path: &str) -> bool {
         Path::new(path).starts_with(operit_host_contract::RuntimeStorageLayout::LOCAL_WORKSPACES_DIR_PATH)
@@ -714,10 +739,18 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
 
     /// Preserves the source modification time on every native platform.
     fn setModifiedAt(&self, path: &str, modifiedAt: i64) -> HostResult<()> {
-        let micros = u64::try_from(modifiedAt).map_err(|e| HostError::new(e.to_string()))?;
         let file = fs::OpenOptions::new().write(true).open(self.resolveFile(path)?)?;
-        file.set_times(fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_micros(micros)))?;
-        Ok(())
+        setFileModifiedAt(&file, modifiedAt)
+    }
+
+    /// Stamp and sync the staging handle once before publishing the file.
+    fn writeSyncedFile(&self, path: &str, content: &[u8], modified: Option<i64>) -> HostResult<()> {
+        let mut session = self.createWriteSessionInternal(path, false)?;
+        session.writeChunk(content)?;
+        if let Some(time) = modified {
+            setFileModifiedAt(session.file.as_ref().expect("open staging file"), time)?;
+        }
+        session.commit()
     }
 
     /// Flushes and atomically replaces an identity-private catalog.
@@ -725,6 +758,13 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
         let mut session = self.createWriteSessionInternal(path, true)?;
         session.writeChunk(content)?;
         session.commit()
+    }
+
+    /// Moves a private runtime file into place without copying its contents.
+    fn publishFile(&self, source: &str, target: &str) -> HostResult<()> {
+        let target = self.resolveFile(target)?;
+        if let Some(parent) = target.parent() { fs::create_dir_all(storageFsPath(parent)?)?; }
+        publishStagedFile(&self.resolveFile(source)?, &target, false)
     }
 
     /// Appends bytes to a native runtime storage file.
@@ -1193,6 +1233,14 @@ struct RusqliteRuntimeTransaction<'a> {
 
 impl RuntimeSqliteTransaction for RusqliteRuntimeTransaction<'_> {
     sqlite_access!(transaction);
+
+    /// Keep SQLite's incremental cursor and overflow page cache alive for the entire scan.
+    fn openColumnReader<'a>(&'a mut self, table: &'a str, column: &'a str, row: i64)
+        -> HostResult<Box<dyn std::io::Read + 'a>> {
+        let blob = self.transaction.blob_open(rusqlite::DatabaseName::Main, table, column, row, true)
+            .map_err(|e| HostError::new(e.to_string()))?;
+        Ok(Box::new(blob))
+    }
 
     fn commit(self: Box<Self>) -> HostResult<()> {
         self.transaction

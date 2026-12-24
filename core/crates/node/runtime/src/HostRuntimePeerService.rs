@@ -253,7 +253,13 @@ pub struct PeerRuntimeLimits {
     pub automaticConnections: usize,
 }
 impl Default for PeerRuntimeLimits {
-    fn default() -> Self { Self { incomingSessions: 64, pendingPairings: 32, concurrentProbes: 4, maxMessageBytes: operit_peer_link::DEFAULT_MAX_PEER_MESSAGE_BYTES, maxFrameBytes: operit_peer_link::DEFAULT_MAX_PEER_MESSAGE_BYTES, maxConnections: 32, automaticConnections: 4 } }
+    /// Allow a logical synchronization page to span multiple authenticated transport frames.
+    fn default() -> Self {
+        Self { incomingSessions: 64, pendingPairings: 32, concurrentProbes: 4,
+            maxMessageBytes: operit_store::SyncOperationStore::DEFAULT_SYNC_PAGE_BYTES,
+            maxFrameBytes: operit_peer_link::DEFAULT_MAX_PEER_MESSAGE_BYTES,
+            maxConnections: 32, automaticConnections: 4 }
+    }
 }
 impl PeerRuntimeLimits {
     pub fn constrained() -> Self { Self { incomingSessions: 2, pendingPairings: 2, concurrentProbes: 1, maxMessageBytes: 8 * 1024, maxFrameBytes: 8 * 1024, maxConnections: 2, automaticConnections: 1 } }
@@ -569,7 +575,7 @@ impl HostRuntimePeerService {
         let scheduler = self.state.host.hostRuntimeTaskSchedulerHost.clone().ok_or_else(|| error("Host scheduler is not installed"))?;
         let source = PeerEndpoint { nodeId: self.state.nodeId.clone(), address: String::new() };
         let listener = self.timeout(std::time::Duration::from_secs(15),
-            operit_peer_link::relay::listen(self.state.host.clone(), source, config.clone(), self.state.limits.maxMessageBytes, self.state.store.announcedDeviceInfo(&self.state.info).displayName()))
+            operit_peer_link::relay::listen(self.state.host.clone(), source, config.clone(), self.state.limits.maxFrameBytes, self.state.store.announcedDeviceInfo(&self.state.info).displayName()))
             .await.map_err(|_| error("Relay registration timed out"))?.map_err(error)?;
         let accepting = listener.clone();
         let service = self.clone();

@@ -530,6 +530,16 @@ mod tests {
             &application_guard.packageManager(),
         ));
         let timeout = std::time::Duration::from_secs(2);
+        // The next page may inspect immutable content while the application owns the current page.
+        let app = LocalCoreProxy::generatedTargetForSchema("application").unwrap();
+        let references = serde_json::json!({"references":[{"contentHash":"0".repeat(64), "size":1}]});
+        for (method, expected) in [("syncBlobExists", serde_json::json!([{"Ok":false}])),
+            ("syncBlobOffsets", serde_json::json!([0]))] {
+            let request = CoreCallRequest::new(method, app, method, operit_link::toCoreValue(&references).unwrap());
+            let response = tokio::time::timeout(timeout, CoreLinkSharedClient::call(&proxy, request))
+                .await.expect("Blob probes must not wait for the application lock");
+            assert_eq!(operit_link::fromCoreValue::<serde_json::Value>(response.result.unwrap()).unwrap(), expected);
+        }
         for (method, args) in [
             ("getToolPkgNavigationEntries", serde_json::json!({"useEnglish": false})),
             ("getToolPkgUiRoutes", serde_json::json!({"useEnglish": false, "runtime": "compose_dsl"})),

@@ -1575,6 +1575,16 @@
   "settingsRuntimeRenameDevice": "Rename this device",
   "settingsRuntimeDeviceName": "Device name",
   "settingsRuntimeRenameSpace": "Rename device space",
+  "settingsRuntimeTransactionRetention": "Transaction retention",
+  "settingsRuntimeTransactionRetentionDays": "{days, plural, one{{days} day} other{{days} days}}",
+  "@settingsRuntimeTransactionRetentionDays": {
+    "placeholders": {
+      "days": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsRuntimeTransactionRetentionInvalid": "Enter a whole number from 1 to 4,294,967,295.",
   "settingsRuntimeResetTransactions": "Reset transaction baseline",
   "settingsRuntimeReplaceNodeIdentity": "Change node ID identity",
   "settingsRuntimeReplaceNodeIdentityDescription": "After restarting, this device will receive a new node ID and its device name will be refreshed. Local pairing and device space records will be cleared. Chats, model settings and other app data are kept. Pair devices again afterwards.",

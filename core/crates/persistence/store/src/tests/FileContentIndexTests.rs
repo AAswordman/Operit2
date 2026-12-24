@@ -31,10 +31,15 @@ fn active_blob_lease_does_not_compete_for_a_database_write_lock() {
     let mut connection = host.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap();
     connection.executeBatch("BEGIN IMMEDIATE").unwrap();
     assert!(files.hasBlob(&reference).unwrap());
+    let missing = RuntimeFileSyncReference { contentHash: "a".repeat(64), size: 12 };
+    let invalid = RuntimeFileSyncReference { contentHash: "bad".into(), size: 12 };
     connection.executeBatch("ROLLBACK; UPDATE sync_blob_leases SET expires_ms=0").unwrap();
-    assert!(files.hasBlob(&reference).unwrap());
+    let results = files.blobPresence(&[reference.clone(), invalid, missing, reference]).unwrap();
+    assert!(matches!(results.as_slice(), [Ok(true), Err(_), Ok(false), Ok(true)]));
     let rows = connection.query("SELECT expires_ms FROM sync_blob_leases", vec![]).unwrap();
-    assert!(rows[0].valueAt(0).unwrap().asI64().unwrap() > operit_host_api::TimeUtils::tryCurrentTimeMillis().unwrap());
+    assert_eq!(rows.len(), 2);
+    let now = operit_host_api::TimeUtils::tryCurrentTimeMillis().unwrap();
+    assert!(rows.iter().all(|row| row.valueAt(0).unwrap().asI64().unwrap() > now));
 }
 
 struct Node(std::path::PathBuf);
@@ -206,6 +211,32 @@ fn upgrade_preserves_legacy_blobs_when_live_files_cannot_replace_them() {
         collect(&files);
         assert!(!host.exists(&files.blobStoragePath(&reference).unwrap()).unwrap());
     }
+}
+
+/// Checkpoint expiry uses the latest block time and respects a newly resumed transfer.
+#[test]
+fn partial_blob_sweep_uses_file_times_and_transfer_leases() {
+    let node = Node::new();
+    let host = node.host();
+    let files = RuntimeFileSyncStore::new(host.clone(), ROOT);
+    let now = operit_host_api::TimeUtils::tryCurrentTimeMillis().unwrap();
+    let sweep = |time| files.syncOperationStore.withJournal(|journal|
+        journal.collect_blobs(host.as_ref(), ROOT, time, Some(&[]))).unwrap();
+    let reference = RuntimeFileSyncReference { contentHash: contentHash(b"large"), size: 3 * 1024 * 1024 };
+    let directory = files.partialBlobDirectory(&reference).unwrap();
+    let first = format!("{directory}/0");
+    let last = format!("{directory}/1048576");
+    host.writeBytes(&first, b"first").unwrap();
+    host.setModifiedAt(&first, 0).unwrap();
+    host.writeBytes(&last, b"last").unwrap();
+    sweep(now);
+    assert!(host.exists(&first).unwrap());
+    host.setModifiedAt(&last, 0).unwrap();
+    files.blobStoragePath(&reference).unwrap();
+    sweep(now);
+    assert!(host.exists(&last).unwrap());
+    sweep(now + 3_600_000);
+    assert!(!host.exists(&directory).unwrap());
 }
 
 #[test]

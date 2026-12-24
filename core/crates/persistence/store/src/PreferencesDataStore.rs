@@ -1511,11 +1511,6 @@ impl PartialEq for Preferences {
 impl Eq for Preferences {}
 
 impl Preferences {
-    /// Identifies an edit that can append contributions without loading historical increments.
-    pub(crate) fn onlyIntegerIncrements(&self) -> bool {
-        !self.pendingMutations.is_empty() && self.pendingMutations.values().all(|mutation| mutation.operation == "increment")
-    }
-
     pub(crate) fn setReplayContext(&mut self, source: &crate::Transaction::Data) {
         let mut context = crate::Transaction::Data::empty(source.owner.clone());
         context.revision = source.revision.clone();
@@ -2534,7 +2529,7 @@ impl PreferencesDataStore {
 
     #[allow(non_snake_case)]
     /// Returns whether the loaded snapshot already matches the schema declared by this store.
-    fn schemaIsCurrent(
+    pub(crate) fn schemaIsCurrent(
         &self,
         preferences: &Preferences,
     ) -> Result<bool, PreferencesDataStoreError> {
@@ -3303,7 +3298,8 @@ impl PreferencesSyncedEntry {
         Ok(Self { storagePath: owner.path, encrypted, schemaVersion: Some(owner.format), mutation: PreferencesSyncedMutation::Transaction(mutations), id: transaction.id, revision: transaction.revision })
     }
 
-    pub(crate) fn replay(entries: &[Self], preferences: &mut Preferences, compact: bool) -> Result<BTreeSet<String>, PreferencesDataStoreError> {
+    pub(crate) fn replay(entries: &[Self], preferences: &mut Preferences, compact: bool,
+        store: &PreferencesDataStore, replaced: Option<&mut BTreeSet<String>>) -> Result<BTreeSet<String>, PreferencesDataStoreError> {
         let transactions = entries.iter().map(Self::transaction).collect::<Result<Vec<_>, _>>()?;
         // Declarations carry an immutable, append-only contract even when their effective value was normalized.
         let retired = if compact {
@@ -3312,10 +3308,13 @@ impl PreferencesSyncedEntry {
                     !crate::PluginPreferenceSchema::reserved(edit.key()) && edit.key() != crate::PreferenceMerge::PLUGIN_MERGE_DECLARATION_KEY)))
                 .map_err(PreferencesDataStoreError::Message)?
         } else { BTreeSet::new() };
-        let mut data = preferences.view.clone().ok_or_else(|| PreferencesDataStoreError::Message("Owner replay context is missing".into()))?;
+        let mut data = preferences.view.take().ok_or_else(|| PreferencesDataStoreError::Message("Owner replay context is missing".into()))?;
         data.values = preferences.iterEntries()
             .filter(|(key, _)| *key != "__operit_preferences_schema_version")
             .map(|(key, value)| (key.to_owned(), value.clone())).collect();
+        if let Some(scopes) = replaced {
+            *scopes = crate::Transaction::preference::load_assigned(store, &mut data, &transactions)?;
+        }
         // Coverage permits payload reclamation only after the complete history
         // has been validated. Do not hide an invalid increment/path merely
         // because a later assignment would overwrite its final value.
