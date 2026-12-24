@@ -161,33 +161,53 @@ int? _xlsxColumnIndex(String? reference) {
   return value == 0 ? null : value - 1;
 }
 
+/// Slice fields directly and keep line breaks inside quoted fields.
 List<List<String>> _delimitedRows(String content, String delimiter) {
-  return const LineSplitter()
-      .convert(content)
-      .map((line) => _delimitedCells(line, delimiter))
-      .toList(growable: false);
-}
-
-List<String> _delimitedCells(String line, String delimiter) {
-  final cells = <String>[];
-  final buffer = StringBuffer();
+  final separator = delimiter.codeUnitAt(0);
+  final rows = <List<String>>[];
+  var row = <String>[];
+  var start = 0;
   var quoted = false;
-  for (var index = 0; index < line.length; index++) {
-    final char = line[index];
-    if (char == '"') {
-      if (quoted && index + 1 < line.length && line[index + 1] == '"') {
-        buffer.write('"');
-        index++;
+  var escaped = false;
+  for (var i = 0; i <= content.length; i++) {
+    final end = i == content.length;
+    final code = end ? -1 : content.codeUnitAt(i);
+    if (code == 34) {
+      if (i == start) {
+        quoted = true;
+      } else if (quoted &&
+          i + 1 < content.length &&
+          content.codeUnitAt(i + 1) == 34) {
+        escaped = true;
+        i++;
       } else {
-        quoted = !quoted;
+        quoted = false;
       }
-    } else if (char == delimiter && !quoted) {
-      cells.add(buffer.toString());
-      buffer.clear();
-    } else {
-      buffer.write(char);
+      continue;
     }
+    if (!end && (quoted || (code != separator && code != 10 && code != 13))) {
+      continue;
+    }
+    if (end && row.isEmpty && start == i) break;
+    final wrapped =
+        i - start >= 2 &&
+        content.codeUnitAt(start) == 34 &&
+        content.codeUnitAt(i - 1) == 34;
+    final field = wrapped
+        ? content.substring(start + 1, i - 1)
+        : content.substring(start, i);
+    row.add(escaped ? field.replaceAll('""', '"') : field);
+    escaped = false;
+    if (code != separator) {
+      rows.add(row);
+      row = <String>[];
+      if (code == 13 &&
+          i + 1 < content.length &&
+          content.codeUnitAt(i + 1) == 10) {
+        i++;
+      }
+    }
+    start = i + 1;
   }
-  cells.add(buffer.toString());
-  return cells;
+  return rows;
 }
