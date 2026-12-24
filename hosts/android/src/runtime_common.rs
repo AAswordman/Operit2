@@ -42,11 +42,11 @@ pub(crate) fn validateRootfsExecutable(executable: &str) -> HostResult<()> {
 #[allow(non_snake_case)]
 pub(crate) fn buildAndroidProotCommand(executable: &str, cwd: Option<&str>) -> HostResult<Command> {
     let rootfsDir = requiredAndroidRuntimePath("OPERIT_ANDROID_ROOTFS_DIR")?;
-    buildAndroidProotCommandWithRootfs(executable, cwd, &rootfsDir, &[])
+    buildAndroidProotCommandWithRootfs(executable, cwd, &rootfsDir, &[], false)
 }
 
 /// Builds proot with one explicit rootfs while preserving the standard app/workspace mounts.
-pub(crate) fn buildAndroidProotCommandWithRootfs(executable: &str, cwd: Option<&str>, rootfsDir: &Path, mounts: &[TerminalMount]) -> HostResult<Command> {
+pub(crate) fn buildAndroidProotCommandWithRootfs(executable: &str, cwd: Option<&str>, rootfsDir: &Path, mounts: &[TerminalMount], killOnExit: bool) -> HostResult<Command> {
     let runtimeDir = requiredAndroidRuntimePath("OPERIT_ANDROID_RUNTIME_DIR")?;
     let runtimeRoot = requiredAndroidRuntimePath("OPERIT_ANDROID_RUNTIME_ROOT")?;
     let workspaceRoot = requiredAndroidRuntimePath("OPERIT_ANDROID_WORKSPACE_ROOT")?;
@@ -122,6 +122,11 @@ pub(crate) fn buildAndroidProotCommandWithRootfs(executable: &str, cwd: Option<&
         command.arg("-b").arg(format!("{}:{}!", mount.source, mount.target));
     }
     command.arg("-w").arg(&workingDir);
+    if killOnExit {
+        // Termux proot long option (no short -k): terminate remaining tracees
+        // as soon as the session's main command exits instead of waiting on orphans.
+        command.arg("--kill-on-exit");
+    }
     command.arg(executable);
     Ok(command)
 }

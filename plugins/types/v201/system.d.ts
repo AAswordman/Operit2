@@ -778,6 +778,11 @@ export interface TerminalRunStreamRequest {
   profileId?: string;
   terminalType?: TerminalType;
   command: string;
+  /**
+   * Maximum command runtime in milliseconds. Omission applies a safe 30-minute ceiling;
+   * an explicit 0 disables the deadline for callers that manage cancellation themselves.
+   */
+  timeoutMs?: number;
 }
 
 /**
