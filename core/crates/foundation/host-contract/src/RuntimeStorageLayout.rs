@@ -463,6 +463,8 @@ pub const ONBOARDING_PREFERENCES_PATH: &str =
     "runtime/config/preferences/onboarding_preferences";
 pub const REMOTE_ANNOUNCEMENT_PREFERENCES_PATH: &str =
     "runtime/config/preferences/remote_announcement_preferences";
+pub const CHAT_REPLIES_PREFERENCES_PATH: &str =
+    "runtime/config/preferences/chat_replies.preferences.json";
 pub const SIDEBAR_DOCK_PREFERENCES_PATH: &str =
     "runtime/config/preferences/sidebar_dock.preferences.json";
 pub const PROVIDER_QUOTA_PREFERENCES_PATH: &str =

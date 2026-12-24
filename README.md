@@ -166,7 +166,8 @@ See [`BUILDING.md`](BUILDING.md) for complete environment, signing, release, and
 
 Terminal profiles and other application settings can be managed from the CLI.
 `operit2 acp` serves chats as an [ACP](https://agentclientprotocol.com) agent over stdio
-for editor clients.
+for editor clients. `operit2 a2a serve` exposes the same Core through an authenticated
+A2A 0.3 HTTP JSON-RPC endpoint; see [A2A server setup](docs/a2a-server.md).
 
 Run from the repository root:
 

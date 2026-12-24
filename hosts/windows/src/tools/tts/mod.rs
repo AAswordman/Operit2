@@ -386,7 +386,16 @@ fn startWindowsAudio(
             return Err(error);
         }
     };
-    if let Err(error) = mciCommand(&format!("open {escapedPath} alias {alias}")) {
+    // The default waveaudio driver rejects long TTS cache paths with MCI error 304.
+    let device = if std::path::Path::new(&path)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(std::ffi::OsStr::new("wav")))
+    {
+        " type mpegvideo"
+    } else {
+        ""
+    };
+    if let Err(error) = mciCommand(&format!("open {escapedPath}{device} alias {alias}")) {
         if ownedPath {
             removeTempFile(&PathBuf::from(&path))?;
         }

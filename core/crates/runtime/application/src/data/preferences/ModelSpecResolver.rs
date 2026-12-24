@@ -5,7 +5,9 @@
 //! catalog says of the model's id: the fixed list of a provider without a model-list
 //! endpoint, otherwise the models.dev catalog downloaded on this device. A field the catalog
 //! does not give takes what the provider's model list said when the model was added, then the
-//! default. Installed local models are described by their local runtime alone, which takes an
+//! default. Pricing can additionally use the model maker's original catalog price across
+//! channels when neither the channel catalog nor its model list supplies a price.
+//! Installed local models are described by their local runtime alone, which takes an
 //! on/off thinking switch for every model.
 //!
 //! Thinking controls are one field: the user's description of them replaces the catalog's
@@ -167,7 +169,7 @@ impl ModelSpecResolver {
     /// Returns what a configured model takes before what the user set.
     pub(crate) fn inherited(&self, model: &ModelProfile) -> InheritedSpec {
         let catalog = self.catalogSpec(&model.id);
-        self.inheritedFrom(catalog, model.listed.as_ref())
+        self.inheritedFrom(&model.id, catalog, model.listed.as_ref())
     }
 
     /// Sets addition-time defaults from the context window and known tool capabilities.
@@ -261,7 +263,7 @@ impl ModelSpecResolver {
             .as_ref()
             .map(|spec| spec.builtinTools.clone())
             .unwrap_or_default();
-        let inherited = self.inheritedFrom(catalog, listed.as_ref());
+        let inherited = self.inheritedFrom(&modelId, catalog, listed.as_ref());
         AvailableProviderModel {
             catalogModelId: inherited
                 .catalog
@@ -377,6 +379,7 @@ impl ModelSpecResolver {
     /// Combines the catalog's word with the provider list's, field by field.
     fn inheritedFrom(
         &self,
+        modelId: &str,
         catalog: Option<CatalogSpec>,
         listed: Option<&ModelListedSpec>,
     ) -> InheritedSpec {
@@ -385,7 +388,8 @@ impl ModelSpecResolver {
             pricing: catalog
                 .as_ref()
                 .and_then(|spec| spec.pricing.clone())
-                .or_else(|| listed.and_then(|listed| listed.pricing.clone())),
+                .or_else(|| listed.and_then(|listed| listed.pricing.clone()))
+                .or_else(|| self.catalog.as_ref().and_then(|catalog| catalog.originalPrice(modelId))),
             context: catalog
                 .as_ref()
                 .and_then(|spec| spec.context.clone())
@@ -400,5 +404,50 @@ impl ModelSpecResolver {
                 .or_else(|| listed.and_then(|listed| listed.supportsStructuredTools)),
             catalog,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use operit_model::ModelConfigData::PricingCurrency;
+
+    /// Preserves explicit and channel tariffs before using the maker's reference price.
+    #[test]
+    fn cross_channel_pricing_keeps_manual_and_channel_precedence() {
+        let catalog = ModelsDevCatalog::parse(br#"{
+            "openai": {"models": {"gpt-6.3-astra": {
+                "canonical_model_id": "openai/gpt-6.3-astra",
+                "cost": {"input": 8, "cache_read": 0.4, "output": 40}
+            }}},
+            "relay": {"models": {"gpt-6.3-astra": {
+                "cost": {"input": 2, "cache_read": 0.1, "output": 10}
+            }}}
+        }"#, b"{}").unwrap();
+        let mut resolver = ModelSpecResolver {
+            anthropicCache: AnthropicPromptCachePolicy::default(),
+            recognizesModels: true,
+            localRuntime: false,
+            fixedModels: Vec::new(),
+            catalog: Some(Arc::new(catalog)),
+            catalogProviderIds: Vec::new(),
+        };
+        let mut model = ModelProfile::new("gpt-6.3-astra".into());
+        let price = resolver.resolve(&model).pricing.unwrap();
+        assert_eq!(price.inputPricePerMillion, 8.0);
+        assert_eq!(price.cachedInputPricePerMillion, Some(0.4));
+        assert_eq!(price.outputPricePerMillion, 40.0);
+        model.listed = Some(ModelListedSpec {
+            pricing: Some(ModelPricing::token(3.0, Some(0.15), 15.0, PricingCurrency::USD)),
+            ..Default::default()
+        });
+        assert_eq!(resolver.resolve(&model).pricing.unwrap().inputPricePerMillion, 3.0);
+        resolver.catalogProviderIds = vec!["relay".into()];
+        assert_eq!(resolver.resolve(&model).pricing.unwrap().inputPricePerMillion, 2.0);
+        model.pricingOverride = Some(ModelPricing::token(1.0, None, 5.0, PricingCurrency::USD));
+        let resolved = resolver.resolve(&model);
+        assert_eq!(resolved.pricing.unwrap().inputPricePerMillion, 1.0);
+        assert!(resolved.pricingFromOverride);
+        assert!(resolver.resolve(&ModelProfile::new("gpt-6.3-astra-mini".into())).pricing.is_none());
     }
 }

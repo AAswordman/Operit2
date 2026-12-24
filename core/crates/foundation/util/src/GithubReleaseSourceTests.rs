@@ -25,7 +25,7 @@ async fn manual_source_is_exclusive_even_when_another_source_is_faster() {
         let output = format!("{RUNTIME_APPLICATION_UPDATES_DIR_PATH}/manual-test/{NAME}");
         let hash = format!("{:x}", Sha256::digest(MSI));
         let result = downloadUpdatePackageFromSource(
-            &original, &output, NAME, &context, HttpDownloadControl::new(), Some(&hash),
+            &original, &output, NAME, &context, HttpDownloadControl::new(), Some(&hash), Some(MSI.len() as u64),
             Some(selected), |_| {},
         ).await;
         assert_eq!(result.is_err(), interrupted);
@@ -83,7 +83,8 @@ impl HttpStreamHost for SourcesHost {
         onClosed: HttpStreamClosedCallback,
     ) -> HostResult<()> {
         self.opened.fetch_add(1, Ordering::SeqCst);
-        let probing = request.headers.iter().any(|(name, _)| name == "Range");
+        assert!(!request.headers.iter().any(|(name, _)| name == "Range"));
+        let probing = request.readTimeoutSeconds == 10;
         if !probing {
             self.downloads.lock().unwrap().push(request.url.clone());
         }
@@ -284,7 +285,7 @@ async fn cancellation_stops_parallel_probes_without_starting_a_download() {
     ));
     assertPending(pending.as_mut());
     assert_eq!(host.pending.lock().unwrap().len(), 2);
-    assert_eq!(host.opened.load(Ordering::SeqCst), 35);
+    assert_eq!(host.opened.load(Ordering::SeqCst), crate::UpdateSources::downloadSources().len());
     control.cancel();
     assert_eq!(pending.await.unwrap_err(), "UPDATE_CANCELLED");
     assert!(host.pending.lock().unwrap().is_empty());
@@ -355,6 +356,7 @@ async fn host_deadline_closes_a_stalled_probe() {
         &context,
         HttpDownloadControl::new(),
         false,
+        None,
     ));
     assertPending(pending.as_mut());
     assert_eq!(host.pending.lock().unwrap().len(), 1);
@@ -399,6 +401,7 @@ async fn timed_out_partial_200_sample_is_excluded_from_ranked_sources() {
         &context,
         HttpDownloadControl::new(),
         false,
+        None,
     ));
     assertPending(pending.as_mut());
     let callbacks = host
@@ -448,6 +451,7 @@ async fn truncated_200_sample_is_rejected_before_a_package_download() {
         &context,
         HttpDownloadControl::new(),
         false,
+        None,
     ));
     assertPending(pending.as_mut());
     let callbacks = host
@@ -469,7 +473,7 @@ async fn truncated_200_sample_is_rejected_before_a_package_download() {
     assert!(host.pending.lock().unwrap().is_empty());
 }
 
-/// A slow HTTP 200 response that ignores Range qualifies after delivering the entire bounded sample.
+/// A normal HTTP 200 response qualifies after delivering the entire bounded sample.
 #[tokio::test]
 async fn complete_200_sample_is_accepted_without_waiting_for_the_full_package() {
     let fixture = Fixture::new();
@@ -496,6 +500,7 @@ async fn complete_200_sample_is_accepted_without_waiting_for_the_full_package() 
         &context,
         HttpDownloadControl::new(),
         false,
+        None,
     ));
     assertPending(pending.as_mut());
     let callbacks = host
@@ -509,8 +514,10 @@ async fn complete_200_sample_is_accepted_without_waiting_for_the_full_package() 
     host.clock.0.fetch_add(9_000, Ordering::SeqCst);
     (callbacks.head)(head(1024 * 1024));
     let mut sample = MSI.to_vec();
-    sample.resize(65536, 0);
+    sample.resize(64 * 1024, 0);
     (callbacks.bytes)(sample);
+    assertPending(pending.as_mut());
+    (callbacks.bytes)(vec![0; (512 - 64) * 1024]);
     assert_eq!(pending.await.unwrap(), [url]);
     assert!(host.pending.lock().unwrap().is_empty());
     assert_eq!(
@@ -540,6 +547,7 @@ async fn public_preview48_android_update_uses_real_http_and_verified_patch() {
         &context,
         HttpDownloadControl::new(),
         false,
+        None,
     )
     .await
     .unwrap();

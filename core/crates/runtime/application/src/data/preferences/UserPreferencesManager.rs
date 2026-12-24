@@ -7,12 +7,16 @@ use operit_store::PreferencesDataStore::{
 };
 use operit_util::LocaleUtils::LanguageCodes;
 use operit_util::OperitPaths;
+use operit_providers::chat::config::SummaryPrompt::SummaryPromptConfig;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct UserPreferencesManager {
     dataStore: CoreNodeStateStore,
+    userStore: PreferencesDataStore,
 }
 
 #[derive(Clone)]
@@ -20,12 +24,118 @@ pub struct PreferencesManager {
     inner: UserPreferencesManager,
 }
 
+const SUMMARY_PROMPT_KEY: &str = "conversation_summary_prompt";
+
+/// Distinguishes the saved draft from the current built-in template for reset.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SummaryPromptSettings {
+    pub defaults: SummaryPromptConfig,
+    pub current: SummaryPromptConfig,
+}
+
+/// Only persist differences so untouched fields follow future template updates.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SummaryOverrides {
+    globalRules: String,
+    sections: BTreeMap<String, SectionOverride>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SectionOverride {
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    instruction: Option<String>,
+}
+
+/// Rejects malformed drafts before saving, previewing or sending them.
+fn validateSummary(config: &SummaryPromptConfig) -> Result<(), PreferencesDataStoreError> {
+    let defaults = SummaryPromptConfig::current_defaults();
+    if config.sections.iter().map(|s| &s.id).ne(defaults.sections.iter().map(|s| &s.id))
+        || !config.sections.iter().any(|s| s.enabled)
+        || config.sections.iter().any(|s| {
+            s.title.trim().is_empty() || s.title.contains(['\n', '\r']) || s.instruction.trim().is_empty()
+        })
+    {
+        return Err(PreferencesDataStoreError::Message("Invalid conversation summary sections".into()));
+    }
+    Ok(())
+}
+
 impl UserPreferencesManager {
+    /// Loads fresh preferences for both manual and automatic summary generation.
+    pub(crate) fn summaryPrompt(&self) -> Result<SummaryPromptConfig, PreferencesDataStoreError> {
+        let mut config = SummaryPromptConfig::current_defaults();
+        if let Some(mut saved) = self.userStore.data()?.getTyped::<SummaryOverrides>(
+            &stringPreferencesKey(SUMMARY_PROMPT_KEY),
+        )? {
+            config.globalRules = saved.globalRules;
+            for section in &mut config.sections {
+                if let Some(changes) = saved.sections.remove(&section.id) {
+                    section.enabled = changes.enabled;
+                    if let Some(title) = changes.title {
+                        section.title = title;
+                    }
+                    if let Some(instruction) = changes.instruction {
+                        section.instruction = instruction;
+                    }
+                }
+            }
+            validateSummary(&config)?;
+        }
+        Ok(config)
+    }
+
+    /// Opens the summary editor with the exact template used by this runtime.
+    pub fn getSummaryPromptSettings(&self) -> Result<SummaryPromptSettings, PreferencesDataStoreError> {
+        Ok(SummaryPromptSettings {
+            defaults: SummaryPromptConfig::current_defaults(),
+            current: self.summaryPrompt()?,
+        })
+    }
+
+    /// Renders an unsaved draft with the same composer as the final summary turn.
+    pub fn previewSummaryPrompt(&self, config: SummaryPromptConfig) -> Result<String, PreferencesDataStoreError> {
+        validateSummary(&config)?;
+        Ok(config.instruction(false))
+    }
+
+    /// Commits all edits together or removes the preference on reset.
+    pub fn saveSummaryPrompt(&self, config: SummaryPromptConfig) -> Result<(), PreferencesDataStoreError> {
+        validateSummary(&config)?;
+        let mut changes = SummaryOverrides {
+            globalRules: config.globalRules.trim().into(),
+            sections: BTreeMap::new(),
+        };
+        for (section, default) in config.sections.into_iter().zip(SummaryPromptConfig::current_defaults().sections) {
+            let title = section.title.trim();
+            let instruction = section.instruction.trim();
+            if !section.enabled || title != default.title || instruction != default.instruction {
+                changes.sections.insert(section.id, SectionOverride {
+                    enabled: section.enabled,
+                    title: (title != default.title).then(|| title.to_owned()),
+                    instruction: (instruction != default.instruction).then(|| instruction.to_owned()),
+                });
+            }
+        }
+        let key = stringPreferencesKey(SUMMARY_PROMPT_KEY);
+        if changes.sections.is_empty() && changes.globalRules.is_empty() {
+            self.userStore.edit(|preferences| { preferences.remove(&key); })
+        } else {
+            let value = serde_json::to_value(changes)?;
+            self.userStore.edit(|preferences| preferences.set(&key, value))
+        }
+    }
+
     pub const DEFAULT_LANGUAGE: &'static str = LanguageCodes::AUTO;
 
     /// Opens application language backed by an explicit runtime storage host.
     pub fn withStorage(storage: Arc<dyn RuntimeStorageHost>) -> Self {
         Self {
+            userStore: Self::store(storage.clone()),
             dataStore: Self::languageStore(storage),
         }
     }

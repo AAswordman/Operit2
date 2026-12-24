@@ -1,11 +1,11 @@
 use operit_host_api::*;
 use std::sync::Mutex;
 
-type ResponseCallbacks = (HttpStreamChunkCallback, HttpStreamClosedCallback);
+type PendingSummary = (HttpStreamChunkCallback, HttpStreamClosedCallback, Vec<u8>);
 
 /// Holds one actual provider response until the test changes the source conversation.
 #[derive(Default)]
-pub(crate) struct SummaryHttpHost(pub Mutex<Option<ResponseCallbacks>>, pub tokio::sync::Notify, pub std::sync::atomic::AtomicBool);
+pub(crate) struct SummaryHttpHost(pub Mutex<Option<PendingSummary>>, pub tokio::sync::Notify, pub std::sync::atomic::AtomicBool);
 
 impl HttpStreamHost for SummaryHttpHost {
     /// Requires the provider's metadata-aware HTTP boundary.
@@ -37,7 +37,7 @@ impl HttpStreamHost for SummaryHttpHost {
             statusMessage: if limit { "Bad Request" } else { "OK" }.into(),
             headers: vec![("Content-Type".into(), if limit { "application/json" } else { "text/event-stream" }.into())],
         });
-        assert!(self.0.lock().unwrap().replace((chunk, closed)).is_none());
+        assert!(self.0.lock().unwrap().replace((chunk, closed, request.body)).is_none());
         self.1.notify_one();
         Ok(())
     }

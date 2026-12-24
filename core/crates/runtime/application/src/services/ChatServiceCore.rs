@@ -1,6 +1,7 @@
 use crate::plugins::toolpkg::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use crate::core::chat::AIMessageManager::AIMessageManager;
+use crate::core::chat::ChatEnvironment;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::FunctionalConfigManager::{FunctionModelBinding, FunctionalConfigManager};
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
@@ -1526,6 +1527,11 @@ impl ChatServiceCore {
             .deleteMessagesInChatByTimestamps(chatId, messageTimestamps)
     }
 
+    /// Projects the displayed marker locally without requesting the remote history again.
+    pub fn chatSwitchInstruction(&self, message: ChatMessage) -> Result<String, String> {
+        ChatEnvironment::switchInstruction(&message)
+    }
+
     /// Replaces the content of one message and refreshes the stable context window.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
@@ -1538,15 +1544,15 @@ impl ChatServiceCore {
         let currentMessages = self
             .chatHistoryDelegate
             .chatMessagesSnapshotForChat(chatId.clone());
-        let Some(message) = currentMessages
+        let Some(mut editedMessage) = currentMessages
             .into_iter()
             .find(|message| message.timestamp == messageTimestamp)
         else {
             return false;
         };
-        let editedParts = match message.sender.as_str() {
+        match editedMessage.sender.as_str() {
             "ai" => match MessagePartCodec::parseAssistantMarkup(&editedContent) {
-                Ok(parts) => parts,
+                Ok(parts) => editedMessage.parts = parts,
                 Err(error) => {
                     AppLogger::e(
                         "ChatServiceCore",
@@ -1555,11 +1561,13 @@ impl ChatServiceCore {
                     return false;
                 }
             },
-            "user" | "summary" => vec![MessagePart::markdown(
-                "part-0".to_string(),
-                0,
-                editedContent,
-            )],
+            "user" | "summary" => editedMessage.replace_with_markdown(editedContent),
+            "switch" => {
+                if let Err(error) = ChatEnvironment::editSwitch(&mut editedMessage, &editedContent) {
+                    AppLogger::e("ChatServiceCore", &format!("cannot update switch: {error}"));
+                    return false;
+                }
+            }
             sender => {
                 AppLogger::e(
                     "ChatServiceCore",
@@ -1567,10 +1575,6 @@ impl ChatServiceCore {
                 );
                 return false;
             }
-        };
-        let editedMessage = ChatMessage {
-            parts: editedParts,
-            ..message
         };
         let depth = self.chatHistoryDelegate.chatHistoryManager
             .loadChatMessageDepths(&chatId, &[messageTimestamp])
@@ -1717,12 +1721,12 @@ impl ChatServiceCore {
             Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.unavailable".into()),
             Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error.to_string()),
         };
-        let summaryOptions = operit_providers::chat::EnhancedAIService::SummaryConversationOptions {
-            workspacePath: self.chatHistoryDelegate.primaryWorkspacePathForChat(&chat),
-            workspaceFolders: self.chatHistoryDelegate.workspaceFolderPathsForChat(&chat),
-            promptFunctionType: PromptFunctionType::CHAT,
+        let summaryOptions = match self.chatHistoryDelegate.summaryOptionsForChat(&chat, PromptFunctionType::CHAT) {
+            Ok(options) => options,
+            Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error),
         };
         let summaryToast = self.messageProcessingDelegate.toastEventFlow.clone();
+        let preview = self.chatHistoryDelegate.beginSummaryPreview(currentChatId.clone(), beforeTimestamp, afterTimestamp);
         let summaryMessage = match AIMessageManager::summarizeMemory(
             &mut enhancedAiService,
             messagesToSummarize,
@@ -1730,7 +1734,7 @@ impl ChatServiceCore {
             currentChatId.clone(),
             &configuration,
             summaryOptions,
-            None,
+            Some(preview.stream.clone()),
             None,
             std::sync::Arc::new(move |error| {
                 AppLogger::w("ChatSummary", &format!("Summary retry: {error}"));
@@ -1759,6 +1763,7 @@ impl ChatServiceCore {
             Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.position".to_string()),
             Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error),
         }
+        drop(preview);
         if let Some(delegate) = self.messageCoordinationDelegate.as_mut() {
             delegate.chatHistoryDelegate = self.chatHistoryDelegate.clone_for_core();
             delegate.messageProcessingDelegate = self.messageProcessingDelegate.clone_for_core();
@@ -2019,10 +2024,6 @@ impl ChatServiceCore {
             return Err(format!("Workspace folder name is already mounted: {alias}"));
         }
         let path = self.workspaceDirectoryPath(&workspace.name, shared)?;
-        let localPath = if shared { path.clone() } else {
-            let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.runtimeStorageHost()).initialize()?;
-            VfsPath::nodePath(&node.nodeId, &path)
-        };
         let existing = self.filesystem.fileExists(&path)?;
         if existing.exists && !existing.isDirectory {
             return Err(format!("Internal workspace path is not a directory: {path}"));
@@ -2030,10 +2031,10 @@ impl ChatServiceCore {
         if existing.exists {
             // Reattaching an explicitly requested existing internal area preserves its files.
             let claimed = self.chatHistoryDelegate.chatHistoryManager.listWorkspaces().map_err(|error| error.to_string())?
-                .iter().any(|other| other.id != workspace.id && other.folders.iter().any(|folder| folder.path == localPath));
+                .iter().any(|other| other.id != workspace.id && other.folders.iter().any(|folder| folder.path == path));
             if claimed { return Err("Internal folder belongs to another workspace".into()); }
         } else { self.createWorkspaceDirectory(&workspace.name, shared)?; }
-        self.chatHistoryDelegate.bindChatToNamedFolderPath(chatId, localPath, Some(alias)).map(|_| ())
+        self.chatHistoryDelegate.bindChatToNamedFolderPath(chatId, path, Some(alias)).map(|_| ())
     }
 
     /// Offers only the internal storage scopes absent from the registered workspace.
@@ -2074,9 +2075,8 @@ impl ChatServiceCore {
         if shared {
             return WorkspaceUtils::createAndGetDefaultWorkspace(storage, name.into(), Some("blank".into()));
         }
-        let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone()).initialize()?;
         self.filesystem.makeDirectory(&path, true)?;
-        Ok(VfsPath::nodePath(&node.nodeId, &path))
+        Ok(path)
     }
 
     /// Deletes a workspace's shared default area and bindings while preserving chats and mounted files.
@@ -2840,6 +2840,13 @@ impl ChatServiceCore {
         self.messageProcessingDelegate.activeStreamingChatIdsFlow()
     }
 
+    /// Observes only this target's live turns, never activity reported by other nodes.
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn nodeActiveStreamingChatIdsFlow(&self, targetNodeId: Option<String>) -> StateFlow<std::collections::HashSet<String>> {
+        let _ = targetNodeId;
+        self.activeStreamingChatIdsFlow()
+    }
+
     /// Returns the state flow of processing states keyed by chat id.
     pub fn inputProcessingStateByChatIdFlow(
         &self,
@@ -2974,7 +2981,8 @@ impl ChatServiceCore {
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub async fn chatMessagesFlow(&self, chatId: String) -> StateFlow<Vec<ChatMessage>> {
-        self.localChatMessagesFlow(chatId)
+        let source = self.localChatMessagesFlow(chatId.clone());
+        self.chatHistoryDelegate.withSummaryPreview(chatId, source)
     }
 
     /// Watches one bounded display window, addressed by an optional history cursor.

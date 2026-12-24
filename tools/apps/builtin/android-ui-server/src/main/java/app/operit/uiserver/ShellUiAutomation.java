@@ -112,7 +112,6 @@ final class ShellUiAutomation implements AutoCloseable {
         if (operation.equals("check_surface_video")) { checkVideoSurface(parameters.getString("source_id")); return new JSONObject(); }
         if (operation.equals("release_surface_input") || operation.equals("begin_surface_control")
                 || operation.equals("end_surface_control")) { releaseInput(); return new JSONObject(); }
-        if (operation.equals("end_ui_operation")) return new JSONObject();
         if (operation.equals("list_displays")) return listDisplays();
         if (operation.equals("interact_surface")) {
             JSONArray events = parameters.getJSONArray("inputs");

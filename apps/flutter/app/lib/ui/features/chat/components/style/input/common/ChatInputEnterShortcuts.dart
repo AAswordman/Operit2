@@ -15,6 +15,7 @@ class ChatInputEnterShortcuts extends StatelessWidget {
     required this.inputExpanded,
     required this.canSendMessage,
     required this.onSendMessage,
+    required this.onSendQueueHead,
     this.onMentionEnter,
     this.onMentionKeyEvent,
     required this.child,
@@ -24,6 +25,7 @@ class ChatInputEnterShortcuts extends StatelessWidget {
   final bool inputExpanded;
   final bool canSendMessage;
   final VoidCallback onSendMessage;
+  final VoidCallback onSendQueueHead;
   final bool Function()? onMentionEnter;
   final KeyEventResult Function(KeyEvent event)? onMentionKeyEvent;
   final Widget child;
@@ -80,10 +82,12 @@ class ChatInputEnterShortcuts extends StatelessWidget {
     );
   }
 
-  /// Sends the draft when there is content.
+  /// Sends the draft or interrupts with the queue head on an empty desktop input.
   void _sendIfReady() {
     if (canSendMessage) {
       onSendMessage();
+    } else if (HostInteraction.usesDesktopInteraction) {
+      onSendQueueHead();
     }
   }
 

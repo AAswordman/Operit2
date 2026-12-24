@@ -1112,6 +1112,114 @@ fn entity_conflict_order_is_persisted_and_total() {
     assert!(!reopened.shouldApplyOperation(&newer).unwrap());
 }
 
+/// Torn tails must not hide retained versions or acknowledge pending work.
+#[test]
+fn entity_version_migration_recovers_after_power_loss() {
+    let host = Arc::new(MemoryStorageHost::default());
+    let root = "version-upgrade";
+    let store = SyncOperationStore::new(host.clone(), root);
+    let make = |seq, id: &str| {
+        let mut op = operation(seq, "record", id, "upsert", SyncOperationSemantics::EntityState, json!({}));
+        op.domain = "usage".into();
+        op
+    };
+    let retained = make(1, "retained");
+    let archived = make(2, "archived");
+    let pending = make(3, "pending");
+    store.appendUnobservedOperation(&archived).unwrap();
+    store.receiveOperations(std::slice::from_ref(&pending)).unwrap();
+    drop(store);
+    let mut sql = host.openTransactionDatabase("version-upgrade/transactions.sqlite").unwrap();
+    sql.executeBatch("DELETE FROM journal_meta WHERE key='entity_versions_imported'; DROP TABLE entity_versions;").unwrap();
+    let mut bytes = serde_json::to_vec(&StoredSyncEntityVersion {
+        entityKey: syncEntityVersionKey(&retained).unwrap(), order: SyncOperationOrder::fromOperation(&retained),
+    }).unwrap();
+    bytes.push(b'\n');
+    bytes.extend([0; 1780]);
+    let path = "version-upgrade/entity_versions.jsonl";
+    host.writeBytes(path, &bytes).unwrap();
+    let store = SyncOperationStore::new(host.clone(), root);
+    assert_eq!(store.shouldApplyOperations(&[retained, archived, pending.clone()]).unwrap(), [false, true, true]);
+    store.recordAppliedOperation(&pending).unwrap();
+    drop(store);
+    assert_eq!(host.readBytes(path).unwrap(), bytes);
+    let reopened = SyncOperationStore::new(host.clone(), root);
+    assert!(!reopened.shouldApplyOperation(&pending).unwrap());
+    assert_eq!(host.readBytes(path).unwrap(), bytes);
+}
+
+/// Version migration failures leave independent operations usable and the import retryable.
+#[test]
+fn entity_version_import_is_isolated_and_retryable() {
+    let host = Arc::new(MemoryStorageHost::default());
+    let old = operation(1, "record", "old", "upsert", SyncOperationSemantics::EntityState, json!({}));
+    let bytes = serde_json::to_vec(&StoredSyncEntityVersion {
+        entityKey: syncEntityVersionKey(&old).unwrap(), order: SyncOperationOrder::fromOperation(&old),
+    }).unwrap();
+    host.writeBytes("isolated/entity_versions.jsonl", &bytes).unwrap();
+    host.forbidControlHistoryReads.store(true, Ordering::SeqCst);
+    let store = SyncOperationStore::new(host.clone(), "isolated");
+    assert_eq!(store.pendingOperationCount().unwrap(), 0);
+    assert!(store.shouldApplyOperation(&old).is_err());
+    let local = store.appendLocalOperation("local", NewSyncOperation {
+        domain: "usage".into(), entityType: "record".into(), entityId: "new".into(),
+        operation: "upsert".into(), semantics: SyncOperationSemantics::EntityState, payload: json!({}),
+    }).unwrap();
+    host.forbidControlHistoryReads.store(false, Ordering::SeqCst);
+    let mut sql = host.openTransactionDatabase("isolated/transactions.sqlite").unwrap();
+    sql.executeBatch("CREATE TRIGGER reject_import BEFORE INSERT ON entity_versions BEGIN SELECT RAISE(ABORT,'failed'); END").unwrap();
+    assert!(store.shouldApplyOperation(&old).is_err());
+    assert!(store.receipt().unwrap().containsSequence("local", local.sequence));
+    assert_eq!(host.readBytes("isolated/entity_versions.jsonl").unwrap(), bytes);
+    sql.executeBatch("DROP TRIGGER reject_import").unwrap();
+    assert_eq!(store.shouldApplyOperations(&[old, local]).unwrap(), [false, false]);
+    assert!(!host.exists("isolated/entity_versions.jsonl").unwrap());
+}
+
+/// A failed deletion must not block use or cause the legacy file to be imported again.
+#[test]
+fn entity_version_cleanup_retries_on_journal_reopen() {
+    let host = Arc::new(MemoryStorageHost::default());
+    let path = "retry/entity_versions.jsonl";
+    let op = operation(1, "record", "a", "upsert", SyncOperationSemantics::EntityState, json!({}));
+    host.writeBytes(path, &serde_json::to_vec(&StoredSyncEntityVersion {
+        entityKey: syncEntityVersionKey(&op).unwrap(), order: SyncOperationOrder::fromOperation(&op),
+    }).unwrap()).unwrap();
+    let store = SyncOperationStore::new(host.clone(), "retry");
+    assert_eq!(store.pendingOperationCount().unwrap(), 0);
+    assert!(host.exists(path).unwrap());
+    host.failDelete.store(1, Ordering::SeqCst);
+    assert!(!store.shouldApplyOperation(&op).unwrap());
+    assert!(host.exists(path).unwrap());
+    drop(store);
+    host.forbidControlHistoryReads.store(true, Ordering::SeqCst);
+    let reopened = SyncOperationStore::new(host.clone(), "retry");
+    assert_eq!(reopened.pendingOperationCount().unwrap(), 0);
+    assert!(!host.exists(path).unwrap());
+    assert!(!reopened.shouldApplyOperation(&op).unwrap());
+}
+
+/// A failed version write must roll back its local original and allow retry.
+#[test]
+fn entity_version_and_local_original_commit_together() {
+    let host = Arc::new(MemoryStorageHost::default());
+    let store = SyncOperationStore::new(host.clone(), "version-atomic");
+    assert_eq!(store.pendingOperationCount().unwrap(), 0);
+    let mut sql = host.openTransactionDatabase("version-atomic/transactions.sqlite").unwrap();
+    sql.executeBatch("CREATE TRIGGER reject_version BEFORE INSERT ON entity_versions BEGIN SELECT RAISE(ABORT,'failed'); END").unwrap();
+    let append = || store.appendLocalOperation("local", NewSyncOperation {
+        domain: "usage".into(), entityType: "record".into(), entityId: "a".into(),
+        operation: "upsert".into(), semantics: SyncOperationSemantics::EntityState, payload: json!({}),
+    });
+    assert!(append().is_err());
+    assert!(!store.receipt().unwrap().containsSequence("local", 1));
+    sql.executeBatch("DROP TRIGGER reject_version").unwrap();
+    let op = append().unwrap();
+    assert_eq!(op.sequence, 1);
+    assert!(!store.shouldApplyOperation(&op).unwrap());
+    assert!(!host.exists("version-atomic/entity_versions.jsonl").unwrap());
+}
+
 /// Verifies a local operation immediately becomes the applied entity version.
 #[test]
 fn local_operation_records_its_entity_version() {
@@ -2076,7 +2184,11 @@ fn endpoint_control_export_refuses_to_omit_unmigrated_journal_authority() {
     let expected = legacy.currentSpaceOperations().unwrap();
     let endpoint = NetworkControlStore::newNodeLocal(storage.clone()).unwrap();
     assert!(endpoint.spaceControlExport(&state.spaceId, None, None).unwrap_err().contains("MIGRATION_REQUIRED"));
+    let journal = SyncOperationStore::new(storage.clone(), operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+    journal.recordAppliedOperation(&expected[0]).unwrap();
+    assert!(!journal.shouldApplyOperation(&expected[0]).unwrap());
     endpoint.migrateNodeLocalProjection(storage.as_ref()).unwrap();
+    assert!(journal.shouldApplyOperation(&expected[0]).unwrap());
     let page = endpoint.spaceControlExport(&state.spaceId, None, None).unwrap();
     assert_eq!(page.count, expected.len());
     assert_eq!(page.operation, Some(expected[0].clone()));

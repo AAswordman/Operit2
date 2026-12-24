@@ -9,6 +9,17 @@ use operit_model::MessageEntity::{ChatMessageCount, MessageEntity};
 use operit_model::MessagePartEntity::MessagePartEntity;
 use operit_model::MessageVariantEntity::MessageVariantEntity;
 
+/// Text and attribution of the selected revision, without structured tool payloads.
+pub struct MessageTranscriptRow {
+    pub sender: String,
+    pub timestamp: i64,
+    pub variantIndex: i32,
+    pub variantCount: i32,
+    pub provider: String,
+    pub modelName: String,
+    pub content: String,
+}
+
 /// Message records and their revisions read from one SQLite snapshot.
 pub(crate) struct MessageSnapshot {
     pub messages: Vec<MessageEntity>,
@@ -183,6 +194,48 @@ impl MessageDao {
             "SELECT * FROM messages WHERE chatId = ?1 ORDER BY timestamp DESC LIMIT ?2",
             sqliteParams![chatId, limit],
         )
+    }
+
+    /// Pages before filtering summaries and reads only visible parts in one SQLite snapshot.
+    pub(crate) fn transcriptRange(
+        &self, chatId: &str, descending: bool, offset: i32, limit: i32,
+    ) -> Result<Vec<MessageTranscriptRow>, SqliteStoreError> {
+        let direction = if descending { "DESC" } else { "ASC" };
+        let sql = format!(r#"
+            WITH page AS (
+                SELECT chatId, timestamp, sender, selectedVariantIndex, provider, modelName
+                FROM messages WHERE chatId = ?1 ORDER BY timestamp {direction} LIMIT ?2 OFFSET ?3
+            )
+            SELECT m.sender, m.timestamp, m.selectedVariantIndex,
+                1 + (SELECT COUNT(*) FROM message_variants
+                     WHERE chatId = m.chatId AND messageTimestamp = m.timestamp) AS variantCount,
+                CASE WHEN m.selectedVariantIndex = 0 THEN m.provider ELSE v.provider END AS provider,
+                CASE WHEN m.selectedVariantIndex = 0 THEN m.modelName ELSE v.modelName END AS modelName,
+                (SELECT COALESCE(GROUP_CONCAT(content, ''), '') FROM (
+                    SELECT content FROM message_parts
+                    WHERE chatId = m.chatId AND messageTimestamp = m.timestamp
+                        AND variantIndex = m.selectedVariantIndex AND kind IN ('markdown', 'status')
+                    ORDER BY sequence
+                )) AS content, v.variantIndex AS revision
+            FROM page m LEFT JOIN message_variants v ON v.chatId = m.chatId
+                AND v.messageTimestamp = m.timestamp AND v.variantIndex = m.selectedVariantIndex
+            WHERE m.sender <> 'summary' ORDER BY m.timestamp {direction}
+        "#);
+        self.store.queryRows(&sql, sqliteParams![chatId, limit, offset])?
+            .into_iter().map(|row| {
+                let timestamp: i64 = row.get("timestamp")?;
+                let variantIndex: i32 = row.get("selectedVariantIndex")?;
+                if variantIndex != 0 && row.get::<_, Option<i64>>("revision")?.is_none() {
+                    return Err(SqliteStoreError::Message(format!(
+                        "Selected variant {variantIndex} does not exist for message {timestamp}"
+                    )));
+                }
+                Ok(MessageTranscriptRow {
+                    sender: row.get("sender")?, timestamp, variantIndex,
+                    variantCount: row.get("variantCount")?, provider: row.get("provider")?,
+                    modelName: row.get("modelName")?, content: row.get("content")?,
+                })
+            }).collect()
     }
 
     /// Loads an ascending message range using a zero-based offset and limit.

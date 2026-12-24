@@ -1055,18 +1055,6 @@ impl MessageCoordinationDelegate {
                         &format!("chat.summary.started chatId={workerChatId}"),
                         operit_util::AppLogger::VERBOSE_LEVEL_2,
                     );
-                    let progressDelegate = std::sync::Mutex::new(worker.messageProcessingDelegate.clone_for_core());
-                    let progressChatId = workerChatId.clone();
-                    let progressTaskId = workerTaskId.clone();
-                    let progress: operit_providers::chat::enhance::ConversationService::SummaryProgressCallback = Arc::new(move |stage| {
-                        let mut delegate = progressDelegate.lock().expect("summary progress mutex poisoned");
-                        let ownsTask = delegate.summaryTaskForChat(&progressChatId)
-                            .is_some_and(|task| Arc::ptr_eq(&task.taskId, &progressTaskId));
-                        if ownsTask {
-                            delegate.setInputProcessingStateForChat(progressChatId.clone(),
-                                InputProcessingState::Summarizing { message: stage.to_string() });
-                        }
-                    });
                     let errorDelegate = std::sync::Mutex::new(worker.messageProcessingDelegate.clone_for_core());
                     let errorChatId = workerChatId.clone();
                     let errorTaskId = workerTaskId.clone();
@@ -1080,7 +1068,7 @@ impl MessageCoordinationDelegate {
                         }
                     });
                     let outcome = Abortable::new(
-                        worker.generateAndStoreSummary(&mut service, messages, request, Some(progress), onNonFatalError),
+                        worker.generateAndStoreSummary(&mut service, messages, request, onNonFatalError),
                         registration,
                     )
                     .await;
@@ -1145,7 +1133,6 @@ impl MessageCoordinationDelegate {
         enhancedAiService: &mut EnhancedAIService,
         mut messages: Vec<ChatMessage>,
         mut request: ConversationSummaryRequest,
-        progress: Option<operit_providers::chat::enhance::ConversationService::SummaryProgressCallback>,
         onNonFatalError: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<(), String> {
         if let Some(trigger) = request.trigger.as_mut() {
@@ -1186,15 +1173,16 @@ impl MessageCoordinationDelegate {
         let chat = self.chatHistoryDelegate.chatHistoryManager
             .loadChatHistory(request.chatId.clone()).map_err(|error| error.to_string())?
             .ok_or_else(|| format!("Chat does not exist: {}", request.chatId))?;
-        let summaryOptions = operit_providers::chat::EnhancedAIService::SummaryConversationOptions {
-            workspacePath: self.chatHistoryDelegate.primaryWorkspacePathForChat(&chat),
-            workspaceFolders: self.chatHistoryDelegate.workspaceFolderPathsForChat(&chat),
-            promptFunctionType: request.promptFunctionType.clone(),
-        };
+        let summaryOptions = self.chatHistoryDelegate.summaryOptionsForChat(
+            &chat, request.promptFunctionType.clone(),
+        )?;
         let summaryInput = messages.clone();
+        self.messageProcessingDelegate.setInputProcessingStateForChat(request.chatId.clone(),
+            InputProcessingState::Summarizing { message: "summary_preparing".into() });
+        let preview = self.chatHistoryDelegate.beginSummaryPreview(request.chatId.clone(), beforeTimestamp, afterTimestamp);
         let summary =
             AIMessageManager::summarizeMemory(
-                enhancedAiService, messages, request.autoContinue, request.chatId.clone(), &request.configuration, summaryOptions, progress, request.trigger, onNonFatalError,
+                enhancedAiService, messages, request.autoContinue, request.chatId.clone(), &request.configuration, summaryOptions, Some(preview.stream.clone()), request.trigger, onNonFatalError,
             )
                 .await
                 .map_err(Self::summaryErrorMessage)?
@@ -1208,6 +1196,7 @@ impl MessageCoordinationDelegate {
         )?.is_none() {
             return Ok(());
         }
+        drop(preview);
         let window = Self::calculateStableWindowForHistoryFromDelegates(
             &self.chatHistoryDelegate, enhancedAiService, &request.chatId,
             request.participantId, request.promptFunctionType,

@@ -24,6 +24,7 @@ WorkspaceFileEntry _entry(String path, {bool folder = false}) =>
       isDirectory: folder,
       size: 0,
       lastModified: '',
+      syncPolicyValid: null,
     );
 
 Widget _app(Widget child, {double textScale = 1}) => OperitTheme(
@@ -89,6 +90,33 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('invalid workspace sync warning clears on repair', (
+    tester,
+  ) async {
+    final changes = ValueNotifier(0);
+    addTearDown(changes.dispose);
+    await mount(
+      tester,
+      protectWorkspaceRoots: true,
+      fileChanges: changes,
+      list: (_) async => [
+        WorkspaceFileEntry(
+          name: 'shared-folder',
+          path: '/operitapp/workspaces/shared-folder',
+          relativePath: 'shared-folder',
+          isDirectory: true,
+          size: 0,
+          lastModified: '',
+          syncPolicyValid: changes.value > 0,
+        ),
+      ],
+    );
+    expect(find.textContaining('.operit/sync.json'), findsOneWidget);
+    expect(find.text('shared-folder'), findsOneWidget);
+    changes.value++;
+    await tester.pumpAndSettle();
+    expect(find.textContaining('.operit/sync.json'), findsNothing);
+  });
   testWidgets('an unavailable preview displays the file operation error', (
     tester,
   ) async {
@@ -138,6 +166,7 @@ void main() {
               isDirectory: false,
               size: 0,
               lastModified: '',
+              syncPolicyValid: null,
             ),
           ],
           open: (_) async => previewOpened = true,

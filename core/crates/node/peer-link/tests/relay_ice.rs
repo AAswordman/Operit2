@@ -241,7 +241,7 @@ impl TcpConnection for StalledSession {
 /// A timeout after SDP exchange selects relay even when the receiver's direct channel is ready.
 #[tokio::test]
 async fn stalled_connectivity_checks_commit_relay_on_both_sides() {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(Duration::from_secs(3), async {
         let server = server().await;
         let (caller, receiver, listener) = pair(
             &server,
@@ -325,7 +325,7 @@ impl IceHost for ReverseOnly {
 
 /// Exercise the second channel with actual Link frames.
 #[tokio::test]
-async fn reverse_round_recovers_without_relaying_business_bytes() {
+async fn reverse_round_upgrades_a_live_relay() {
     tokio::time::timeout(Duration::from_secs(20), async {
         let server = server().await;
         let (a, b, listener) = pair(
@@ -334,7 +334,9 @@ async fn reverse_round_recovers_without_relaying_business_bytes() {
             host(Some(Arc::new(NativeIceHost))),
         )
         .await;
-        assert!(!a.usesRelay() && !b.usesRelay());
+        while a.usesRelay() || b.usesRelay() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         transfer(&a, &b).await;
         a.close().await;
         b.close().await;
@@ -362,4 +364,115 @@ async fn parallel_bindings_have_distinct_mapped_ports() {
         .filter_map(|line| line.split_whitespace().nth(5))
         .collect();
     assert!(ports.len() >= 2, "mapped port count {}", ports.len());
+}
+
+/// Force two failed initiations, then allow a real direct channel on the live Link.
+struct RecoveringIce(std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl IceHost for RecoveringIce {
+    /// The first two sessions supply valid SDP but never report ready.
+    async fn createSession(
+        &self,
+        urls: Vec<String>,
+        offer: Option<String>,
+    ) -> HostResult<Arc<dyn IceSession>> {
+        if self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
+            StalledIce.createSession(urls, offer).await
+        } else {
+            NativeIceHost.createSession(urls, offer).await
+        }
+    }
+
+    /// Both native endpoints use the shared-port strategy after the initial failure.
+    async fn createMappedSession(
+        &self,
+        urls: Vec<String>,
+        offer: Option<String>,
+    ) -> HostResult<Arc<dyn IceSession>> {
+        assert!(self.0.load(std::sync::atomic::Ordering::Relaxed) >= 2);
+        NativeIceHost.createMappedSession(urls, offer).await
+    }
+}
+
+/// A relay Link must remain usable during retries and preserve queued bytes at cutover.
+#[tokio::test]
+async fn live_relay_upgrades_without_reconnecting() {
+    tokio::time::timeout(Duration::from_secs(35), async {
+        let server = server().await;
+        let (a, b, listener) = pair(
+            &server,
+            host(Some(Arc::new(RecoveringIce(Default::default())))),
+            host(Some(Arc::new(NativeIceHost))),
+        )
+        .await;
+        assert!(a.usesRelay() && b.usesRelay());
+        transfer(&a, &b).await;
+        let message = PeerMessage::Request(CoreLinkRequest::Call(CoreCallRequest::new(
+            "before",
+            "$test",
+            "echo",
+            CoreValue::Bool(true),
+        )));
+        let expected = encodeLink(&message).unwrap();
+        a.send(message).await.unwrap();
+        while a.usesRelay() || b.usesRelay() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            encodeLink(b.receive().await.unwrap().unwrap()).unwrap(),
+            expected
+        );
+        transfer(&a, &b).await;
+        a.close().await;
+        b.close().await;
+        listener.close().await;
+    })
+    .await
+    .unwrap();
+}
+
+/// Two STUN responders see the very same port that subsequently carries the ICE session.
+#[tokio::test]
+async fn mapped_ice_preserves_the_observed_port_across_targets() {
+    let mut servers = Vec::new();
+    let mut responders = Vec::new();
+    for _ in 0..2 {
+        let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        servers.push(format!("stun:{}", udp.local_addr().unwrap()));
+        responders.push(tokio::spawn(async move {
+            let mut buf = [0; 1200];
+            let (n, peer) = udp.recv_from(&mut buf).await.unwrap();
+            let reply = operit_relay::stun::binding_response(&buf[..n], peer).unwrap();
+            udp.send_to(&reply, peer).await.unwrap();
+            peer.port()
+        }));
+    }
+    let session = NativeIceHost
+        .createMappedSession(servers, None)
+        .await
+        .unwrap();
+    let sdp = session.gatheredDescription().await.unwrap();
+    let ports: Vec<_> = sdp
+        .lines()
+        .filter(|line| line.starts_with("a=candidate:") && line.contains(" typ srflx"))
+        .map(|line| {
+            line.split_whitespace()
+                .nth(5)
+                .unwrap()
+                .parse::<u16>()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(ports.len(), 1);
+    for response in responders {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), response)
+                .await
+                .unwrap()
+                .unwrap(),
+            ports[0]
+        );
+    }
+    session.close().await;
 }

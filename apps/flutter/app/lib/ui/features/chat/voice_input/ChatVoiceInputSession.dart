@@ -190,8 +190,8 @@ class ChatVoiceInputSession extends ChangeNotifier {
   /// Audio delivered to Core per push, 160 ms of 16 kHz mono PCM16.
   static const int _pushBytes = LocalSpeechRecorder.sampleRate * 320 ~/ 1000;
 
-  /// Longest capture accepted from one voice session, 120 s.
-  static const int _maxCaptureMs = 120000;
+  /// Longest capture accepted from one voice session, 10 minutes.
+  static const int _maxCaptureMs = 600000;
 
   /// Time a transcript takes to land word by word when nothing streamed live.
   static const Duration _typedDuration = Duration(milliseconds: 2600);

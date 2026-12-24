@@ -47,11 +47,7 @@ impl HttpStreamHost for ControlledHttpHost {
         bytes: HttpStreamChunkCallback,
         closed: HttpStreamClosedCallback,
     ) -> HostResult<()> {
-        if request
-            .headers
-            .iter()
-            .any(|(key, _)| key.eq_ignore_ascii_case("range"))
-        {
+        if request.readTimeoutSeconds == 10 {
             if let Some(body) = self.probeBody.lock().unwrap().clone() {
                 if request.url.starts_with("https://github.com/") {
                     head(self::head(body.len()));

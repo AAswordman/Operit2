@@ -58,8 +58,9 @@ void RegisterWindowChromeChannel(flutter::FlutterEngine* engine, HWND view) {
   auto channel = std::make_shared<flutter::MethodChannel<EncodableValue>>(
       engine->messenger(), "operit/window_chrome",
       &flutter::StandardMethodCodec::GetInstance());
+  auto observed_window = std::make_shared<HWND>(nullptr);
   channel->SetMethodCallHandler(
-      [view](const auto& call, auto result) {
+      [view, channel, observed_window](const auto& call, auto result) {
         const HWND window = GetAncestor(view, GA_ROOT);
         if (!IsWindow(window)) {
           result->Error("window_unavailable", "Window is unavailable");
@@ -121,10 +122,15 @@ void RegisterWindowChromeChannel(flutter::FlutterEngine* engine, HWND view) {
           result->Error("window_frame_failed", "Cannot configure the client window frame");
           return;
         }
+        ObserveClientWindowZoom(window, channel);
+        *observed_window = window;
         result->Success(EncodableValue(32.0));
       });
-  RegisterOperitEngineChannelShutdown(engine, [channel]() {
+  RegisterOperitEngineChannelShutdown(engine, [channel, observed_window]() {
     channel->SetMethodCallHandler(nullptr);
+    if (*observed_window != nullptr) {
+      StopObservingClientWindowZoom(*observed_window);
+    }
   });
 }
 

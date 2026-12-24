@@ -557,6 +557,52 @@ bool ReadWindowsClipboardImages(HWND window,
   return true;
 }
 
+/// Reads the copied file paths from the Windows clipboard.
+bool ReadWindowsClipboardFiles(HWND window,
+                               flutter::EncodableValue* output,
+                               std::string* error) {
+  if (output == nullptr) {
+    if (error != nullptr) {
+      *error = "clipboard output is required";
+    }
+    return false;
+  }
+  flutter::EncodableList files;
+  if (!::OpenClipboard(window)) {
+    if (error != nullptr) {
+      *error = "Windows clipboard could not be opened";
+    }
+    return false;
+  }
+  ClipboardClose close_clipboard;
+  if (!::IsClipboardFormatAvailable(CF_HDROP)) {
+    *output = flutter::EncodableValue(std::move(files));
+    return true;
+  }
+  const HDROP drop = static_cast<HDROP>(::GetClipboardData(CF_HDROP));
+  if (drop == nullptr) {
+    if (error != nullptr) {
+      *error = "Windows clipboard file list is unavailable";
+    }
+    return false;
+  }
+  const UINT count = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+  for (UINT index = 0; index < count; ++index) {
+    const UINT length = ::DragQueryFileW(drop, index, nullptr, 0);
+    if (length == 0) {
+      continue;
+    }
+    std::wstring path(length + 1, L'\0');
+    const UINT copied =
+        ::DragQueryFileW(drop, index, path.data(), length + 1);
+    path.resize(copied);
+    files.emplace_back(
+        flutter::EncodableValue(PathToUtf8(std::filesystem::path(path))));
+  }
+  *output = flutter::EncodableValue(std::move(files));
+  return true;
+}
+
 class OperitRuntimePlatformTask {
  public:
   virtual ~OperitRuntimePlatformTask() = default;
@@ -1215,6 +1261,16 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
             return;
           }
           result->Success(images);
+          return;
+        }
+        if (method_call.method_name().compare("readClipboardFiles") == 0) {
+          flutter::EncodableValue files;
+          if (!ReadWindowsClipboardFiles(
+                  channel_owner->window, &files, &error)) {
+            result->Error("CLIPBOARD_FILE_READ_ERROR", error);
+            return;
+          }
+          result->Success(files);
           return;
         }
         if (method_call.method_name() == "readClipboardHtml") {

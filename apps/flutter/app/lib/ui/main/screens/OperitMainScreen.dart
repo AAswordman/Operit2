@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:desktop_widgets/desktop_widgets.dart';
 
 import '../../window/DesktopWindowChrome.dart';
+import '../../common/device/DeviceSpaceState.dart';
 import '../design/SoftwareDesignCatalog.dart';
 
 import '../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -89,6 +90,13 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
   _drawerHistoriesSubscription;
   StreamSubscription<String?>? _drawerCurrentChatSubscription;
   StreamSubscription<List<String>>? _drawerActiveStreamingChatIdsSubscription;
+  late final _drawerSpace = DeviceSpaceState.of(_clients);
+  late final _drawerActivity = DrawerChatActivity(
+    (id) => _clients.chatRuntimeHolderMain.nodeActiveStreamingChatIdsFlow(
+      targetNodeId: id,
+    ),
+    _publishDrawerActivity,
+  );
   late final ValueNotifier<bool> _drawerOpenState;
   bool _isTabletSidebarExpanded = true;
   final NavigationSidebarState _navigationSidebarState =
@@ -328,6 +336,11 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
     _drawerHistoriesSubscription?.cancel();
     _drawerCurrentChatSubscription?.cancel();
     _drawerActiveStreamingChatIdsSubscription?.cancel();
+    if (_drawerActiveStreamingChatIdsSubscription != null) {
+      _drawerSpace.removeListener(_updateDrawerPeers);
+      _drawerSpace.detach();
+      _drawerActivity.dispose();
+    }
     _drawerConversationState.removeListener(_prepareSidebarData);
     _sidebarPreparation.dispose();
     _drawerConversationState.dispose();
@@ -458,6 +471,27 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
     }
   }
 
+  /// Reconciles watches against the current device space membership.
+  void _updateDrawerPeers() {
+    _drawerActivity.updatePeers({
+      for (final device in _drawerSpace.otherDevices)
+        if (device.online) device.deviceId,
+    });
+  }
+
+  /// Updates only the live markers, preserving history and selection.
+  void _publishDrawerActivity(Set<String> ids) {
+    final state = _drawerConversationState.value;
+    if (setEquals(state.activeStreamingChatIds, ids)) return;
+    _drawerConversationState.value = DrawerConversationState(
+      histories: state.histories,
+      activeStreamingChatIds: ids,
+      currentChatId: state.currentChatId,
+      errorMessage: state.errorMessage,
+      loading: state.loading,
+    );
+  }
+
   /// Loads only canonical conversations and generic runtime selection state.
   Future<void> _loadDrawerConversations() async {
     final currentState = _drawerConversationState.value;
@@ -575,23 +609,16 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
           },
         );
 
-    _drawerActiveStreamingChatIdsSubscription?.cancel();
+    _drawerActivity.updateLocal(
+      _drawerConversationState.value.activeStreamingChatIds.toList(),
+    );
+    _drawerSpace.addListener(_updateDrawerPeers);
+    _drawerSpace.attach();
+    _updateDrawerPeers();
     _drawerActiveStreamingChatIdsSubscription = _clients.chatRuntimeHolderMain
         .activeStreamingChatIdsFlow()
         .listen(
-          (activeChatIds) {
-            if (!mounted) {
-              return;
-            }
-            final state = _drawerConversationState.value;
-            _drawerConversationState.value = DrawerConversationState(
-              histories: state.histories,
-              activeStreamingChatIds: Set<String>.unmodifiable(activeChatIds),
-              currentChatId: state.currentChatId,
-              errorMessage: state.errorMessage,
-              loading: state.loading,
-            );
-          },
+          _drawerActivity.updateLocal,
           onError: (Object error, StackTrace stackTrace) {
             debugPrint(
               'Failed to watch drawer active chat ids: $error\n$stackTrace',

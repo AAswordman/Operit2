@@ -1004,3 +1004,34 @@ async fn different_software_versions_still_synchronize_with_one_protocol_version
     assert!(synchronizedMethodCount(&peers[1], "protocol") > 0);
     assert_eq!(routers[1].networkControlStore.currentState().unwrap().policies.get("release-independent"), Some(&"synced".to_owned()));
 }
+
+/// A full page advances the exchange cursor, but only the final real clocks close the gate.
+#[tokio::test]
+async fn paged_exchange_reuses_receipts_and_verifies_the_final_boundary() {
+    let _guard = routeTestGlobalLock().lock().await;
+    installTestRuntimeScheduler();
+    let (routers, access, peers, _) = gateMesh("sync-page-cursor");
+    let worker = idleObserver(&routers[1]);
+    worker.synchronizeOnce().await.unwrap();
+    let calls = |method| synchronizedMethodCount(&peers[1], method);
+    let clocks = calls("syncClock");
+    let pages = calls("syncOperationsSince");
+    // Publish after the authority projection so these records exercise business paging.
+    let (arrived, resume) = peers[1].pauseResponse("syncClock");
+    let (result, ()) = tokio::join!(worker.synchronizeReachablePeer(routers[0].localNodeId(), 1), async {
+        arrived.await.unwrap();
+        for i in 0..5 {
+            access[0].updateDeviceSpacePolicy(format!("cursor-{i}"), "written".into()).unwrap();
+        }
+        resume.send(()).unwrap();
+    });
+    result.unwrap();
+    assert!(calls("syncOperationsSince") - pages >= 5);
+    assert_eq!(calls("syncClock") - clocks, 2);
+    let ids = |index: usize| routers[index].networkControlStore.currentSpaceOperations().unwrap()
+        .into_iter().map(|op| op.opId).collect::<BTreeSet<_>>();
+    assert_eq!(ids(0), ids(1));
+    let settled = fullPassMarkers(&peers[1]);
+    worker.synchronizeOnce().await.unwrap();
+    assert_eq!(fullPassMarkers(&peers[1]), settled);
+}

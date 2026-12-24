@@ -1,0 +1,18 @@
+{
+  "name": "@operit/deepseek-account",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "pack:toolpkg": "node pack.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.0.1",
+    "@scure/base": "2.0.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.10",
+    "fflate": "0.8.2",
+    "typescript": "5.9.2"
+  },
+  "packageManager": "pnpm@12.23.0"
+}

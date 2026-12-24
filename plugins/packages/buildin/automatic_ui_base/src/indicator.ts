@@ -21,8 +21,6 @@ const voiceTargets = new Map<string, string>();
 // Tool runtimes are per invocation. Retain only a bounded text receipt for
 // the next attempt on this chat's selected window, never frames or commands to run.
 const pausedHistory = new Map<string, string>();
-// An aborted planner must not be replaced by individual clicks in the same response.
-const failedTurns = new Set<string>();
 
 /** Publishes a single live tool receiver per chat, scoped to this invocation. */
 export function attachVoice(chatId: string, id: string): string {
@@ -65,11 +63,10 @@ function enqueue(action: () => Promise<void>): Promise<void> {
 }
 
 /** Keeps the chosen window across subsequent coordinate/key operations. */
-export function beginOperation(chatId: string, windowId?: string | null, sourceBounds?: string, checkOnly = false): Promise<void> {
+export function beginOperation(chatId: string, windowId?: string | null, sourceBounds?: string): Promise<void> {
   return enqueue(async () => {
     if (!chatId?.trim()) throw new Error("UI operation requires a chat context");
-    if (failedTurns.has(chatId)) throw Error("本轮 UI 自动化已停止，禁止改用基础工具或重新启动。请报告进度并等待用户下一条消息。");
-    if (checkOnly || visibility === "detached") return;
+    if (visibility === "detached") return;
     const target = windowId === null ? undefined : windowId?.trim() || activeChats.get(chatId);
     if (activeChats.get(chatId) !== target) {
       sources.delete(chatId);
@@ -87,11 +84,9 @@ export function beginOperation(chatId: string, windowId?: string | null, sourceB
 }
 
 /** Releases only this chat's target, including retries after host errors. */
-export function completeOperation(chatId: string, closeWindows = false, failed = false): Promise<void> {
+export function completeOperation(chatId: string, closeWindows = false): Promise<void> {
   return enqueue(async () => {
     if (!chatId?.trim()) throw new Error("UI operation requires a chat context");
-    // Selection can fail before an overlay is attached. It still ends this turn.
-    if (failed) failedTurns.add(chatId);
     closeWindowsPending ||= closeWindows || activeChats.has(chatId);
     voiceTargets.delete(chatId);
     activeChats.delete(chatId);
@@ -272,7 +267,6 @@ export async function onChatState(event: ToolPkg.ChatRuntimeHookEvent): Promise<
       if (receiver) await ToolPkg.ipc.call("ui_automation.stop." + receiver, {});
     } finally {
       if (!voiceTargets.has(chatId) || voiceTargets.get(chatId) === receiver) await completeOperation(chatId);
-      failedTurns.delete(chatId);
     }
   }
 }
@@ -285,7 +279,6 @@ export async function onAppLifecycle(event: ToolPkg.AppLifecycleHookEvent): Prom
     if (next === "detached") {
       closeWindowsPending ||= activeChats.size > 0;
       voiceTargets.clear();
-      failedTurns.clear();
       activeChats.clear();
       pausedHistory.clear();
       sources.clear();

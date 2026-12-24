@@ -377,6 +377,7 @@ pub struct ResumeRequest {
 /// Supplies ordinary chat preparation inputs for a conversation summary.
 #[derive(Clone, Debug)]
 pub struct SummaryConversationOptions {
+    pub summaryPrompt: crate::chat::config::SummaryPrompt::SummaryPromptConfig,
     pub workspacePath: Option<String>,
     pub workspaceFolders: Vec<String>,
     pub promptFunctionType: PromptFunctionType,
@@ -1102,7 +1103,7 @@ impl EnhancedAIService {
         chatId: String,
         configuration: &ChatConfigurationResult,
         options: SummaryConversationOptions,
-        progress: Option<crate::chat::enhance::ConversationService::SummaryProgressCallback>,
+        progress: Option<SharedAiResponseStream>,
         trigger: Option<crate::chat::enhance::ConversationService::SummaryTriggerContext>,
         onNonFatalError: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<(String, TokenCounts), AiServiceError> {
@@ -1122,7 +1123,7 @@ impl EnhancedAIService {
         )?;
         let mut manager = self.multi_service_manager.clone();
         ToolExecutionManager::scopeToolRuntimeContext(context,
-            self.conversation_service.generateSummaryWithProgress(prepared, previousSummary, &mut manager, progress, trigger, onNonFatalError),
+            self.conversation_service.generateSummaryWithProgress(prepared, previousSummary, options.summaryPrompt, &mut manager, progress, trigger, onNonFatalError),
         ).await
     }
 
@@ -3252,7 +3253,7 @@ fn resolve_workspace_path_mappings(
     workspace_folders: &[String],
 ) -> Vec<WorkspacePathMapping> {
     workspace_prompt_directories(workspace_path, workspace_folders).into_iter()
-        .filter_map(|path| filesystem.validatePath(path, "workspace").ok().and_then(|_| operit_vfs::VfsPath::canonicalizeVfsPath(path).ok()))
+        .filter_map(|path| filesystem.openWorkspacePath(path).ok())
         .map(|vfsPath| WorkspacePathMapping { vfsPath })
         .collect()
 }

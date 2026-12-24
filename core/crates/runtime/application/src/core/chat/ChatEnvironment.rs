@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 
-use operit_model::ChatMessage::{ChatMessage, ENVIRONMENT_EXTENSION as ENVIRONMENT};
+use operit_model::ChatMessage::{ChatMessage, ENVIRONMENT_EXTENSION as ENVIRONMENT, SWITCH_EXTENSION as SWITCH};
 use operit_model::ChatMessageTimestampAllocator::ChatMessageTimestampAllocator;
 use operit_model::MessagePart::MessagePart;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::services::core::ChatHistoryDelegate::ChatHistoryDelegate;
 
-const SWITCH: &str = "host.chat.switch";
+const INSTRUCTION: &str = "instruction";
 
 #[derive(Serialize, Deserialize, PartialEq)]
 struct Snapshot {
@@ -69,18 +69,12 @@ impl Snapshot {
     }
 }
 
-/// Reads the last effective snapshot in this participant's active summary interval.
-fn latest(
-    messages: &[ChatMessage],
-    configuration: &ChatConfigurationResult,
-) -> Result<Option<Snapshot>, String> {
+/// Reads the last executing device independently of its configuration owner or participant.
+fn latest(messages: &[ChatMessage]) -> Result<Option<Snapshot>, String> {
     for message in messages.iter().rev() {
         if let Some(value) = message.pluginExtensions.get(ENVIRONMENT) {
-            let snapshot: Snapshot =
-                serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-            if snapshot.matches(configuration) {
-                return Ok(Some(snapshot));
-            }
+            return serde_json::from_value(value.clone())
+                .map(Some).map_err(|error| error.to_string());
         }
         if message.sender == "summary" {
             break;
@@ -92,11 +86,10 @@ fn latest(
 /// Retains the device at the checkpoint without replaying compacted switches.
 pub(crate) fn checkpoint(
     messages: &[ChatMessage],
-    configuration: &ChatConfigurationResult,
     summary: &mut ChatMessage,
 ) -> Result<(), String> {
     if let Some(index) = messages.iter().rposition(|message| message.sender == "ai") {
-        if let Some(snapshot) = latest(&messages[..=index], configuration)? {
+        if let Some(snapshot) = latest(&messages[..=index])? {
             snapshot.attach(summary);
         }
     }
@@ -125,25 +118,92 @@ fn instruction(before: &Snapshot, after: &Snapshot) -> PromptTurn {
     ))
 }
 
-/// Pins the first source prompt once and replays each transition at its own history position.
+/// Decodes the saved endpoint for replay and validation.
+fn snapshot(message: &ChatMessage, key: &str) -> Result<Snapshot, String> {
+    let value = message.pluginExtensions.get(key)
+        .ok_or_else(|| format!("Missing {key} on switch {}", message.timestamp))?;
+    serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+}
+
+/// Uses the same instruction for the detail view and subsequent model turns.
+fn replay(message: &ChatMessage, before: &Snapshot) -> Result<PromptTurn, String> {
+    let transition = message.parts.iter().find(|part| part.partId == "direction")
+        .ok_or_else(|| format!("Missing transition on switch {}", message.timestamp))?;
+    match transition.attributes.get(INSTRUCTION) {
+        Some(text) => Ok(PromptTurn::new(PromptTurnKind::SWITCH, text.clone())),
+        None => Ok(instruction(before, &snapshot(message, ENVIRONMENT)?)),
+    }
+}
+
+/// Returns only the instruction that belongs to this switch.
+pub(crate) fn switchInstruction(message: &ChatMessage) -> Result<String, String> {
+    Ok(replay(message, &snapshot(message, SWITCH)?)?.content)
+}
+
+/// Keeps the arrow structural, even when a device label itself contains an arrow.
+fn switchParts(from: String, to: String, instruction: Option<String>) -> Vec<MessagePart> {
+    let mut transition = MessagePart::markdown("direction".into(), 1, " → ".into());
+    // A manual override belongs to the transition, independently of its snapshots.
+    if let Some(text) = instruction {
+        transition.attributes.insert(INSTRUCTION.into(), text);
+    }
+    vec![
+        MessagePart::markdown("from".into(), 0, from),
+        transition,
+        MessagePart::markdown("to".into(), 2, to),
+    ]
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum SwitchEdit {
+    Details { from: String, to: String, instruction: String },
+    Prompts { sourcePrompt: String, targetPrompt: String },
+}
+
+/// Edits either the visible transition or its historical prompts, never device identity.
+pub(crate) fn editSwitch(message: &mut ChatMessage, content: &str) -> Result<(), String> {
+    let edit: SwitchEdit = serde_json::from_str(content).map_err(|error| error.to_string())?;
+    match edit {
+        SwitchEdit::Details { from, to, instruction } => {
+            if from.trim().is_empty() || to.trim().is_empty() {
+                return Err("Switch labels cannot be empty".into());
+            }
+            // Renaming a device alone must not freeze an automatically calculated delta.
+            let automatic = self::instruction(&snapshot(message, SWITCH)?, &snapshot(message, ENVIRONMENT)?);
+            message.parts = switchParts(from, to, (instruction != automatic.content).then_some(instruction));
+        }
+        SwitchEdit::Prompts { sourcePrompt, targetPrompt } => {
+            snapshot(message, SWITCH)?;
+            snapshot(message, ENVIRONMENT)?;
+            for (key, prompt) in [(SWITCH, sourcePrompt), (ENVIRONMENT, targetPrompt)] {
+                message.pluginExtensions.get_mut(key).expect("validated endpoint")["prompt"] = prompt.into();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Replays nonempty instructions without letting a display-only switch pin an old system prompt.
 pub(crate) fn project(
     message: &ChatMessage,
     configuration: &ChatConfigurationResult,
     turns: &mut Vec<PromptTurn>,
 ) -> Result<(), String> {
-    let read = |key: &str| -> Result<Snapshot, String> {
-        let value = message
-            .pluginExtensions
-            .get(key)
-            .ok_or_else(|| format!("Missing {key} on switch {}", message.timestamp))?;
-        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
-    };
-    let before = read(SWITCH)?;
-    if !before.matches(configuration) {
+    let before = snapshot(message, SWITCH)?;
+    let after = snapshot(message, ENVIRONMENT)?;
+    if !after.matches(configuration) {
         return Ok(());
     }
-    let after = read(ENVIRONMENT)?;
-    if !turns
+    let turn = replay(message, &before)?;
+    let inheritsPrompt = before.matches(configuration);
+    if !inheritsPrompt || turn.content.trim().is_empty() {
+        turns.retain(|turn| !(turn.kind == PromptTurnKind::SYSTEM && turn.metadata.contains_key(SWITCH)));
+    }
+    if turn.content.trim().is_empty() {
+        return Ok(());
+    }
+    if inheritsPrompt && !turns
         .first()
         .is_some_and(|turn| turn.kind == PromptTurnKind::SYSTEM)
     {
@@ -151,7 +211,7 @@ pub(crate) fn project(
         prefix.metadata.insert(SWITCH.into(), true.into());
         turns.insert(0, prefix);
     }
-    turns.push(instruction(&before, &after));
+    turns.push(turn);
     Ok(())
 }
 
@@ -185,7 +245,7 @@ impl Submission {
             history: history.clone_for_core(),
             chatId: chatId.into(),
             timestamp: ChatMessageTimestampAllocator::next(),
-            previous: latest(messages, configuration)?,
+            previous: latest(messages)?,
             platform,
             owner: configuration.extensionOwner.clone(),
             participant: configuration.profile.id.clone(),
@@ -225,13 +285,10 @@ impl Submission {
             }
             return Ok(None);
         };
+        let inheritsPrompt = previous.owner == current.owner && previous.participant == current.participant;
         let mut marker = ChatMessage::new_with_timestamp(
             "switch".into(),
-            vec![
-                MessagePart::markdown("from".into(), 0, previous.label()),
-                MessagePart::markdown("direction".into(), 1, " → ".into()),
-                MessagePart::markdown("to".into(), 2, current.label()),
-            ],
+            switchParts(previous.label(), current.label(), (!inheritsPrompt).then(String::new)),
             self.timestamp,
         );
         marker.roleName = "system".into();
@@ -241,8 +298,12 @@ impl Submission {
         current.attach(&mut marker);
         let marker = self.history.commitSwitch(&self.chatId, marker)?;
         self.committed.store(Some(Arc::new(marker)));
-        system.clone_from(&previous.prompt);
-        Ok(Some(instruction(previous, &current)))
+        if inheritsPrompt {
+            system.clone_from(&previous.prompt);
+            Ok(Some(instruction(previous, &current)))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Saves new baseline data with the normal assistant commit, never as an extra visible row.

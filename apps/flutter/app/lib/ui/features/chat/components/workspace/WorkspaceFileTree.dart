@@ -425,6 +425,7 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
           isDirectory: folder,
           size: 0,
           lastModified: '',
+          syncPolicyValid: null,
         ),
         title: folder
             ? context.l10n.workspaceNewFolder

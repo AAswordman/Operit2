@@ -639,6 +639,17 @@
   "settingsGlobalBehaviorKeepScreenOn": "Keep the screen on while AI works",
   "settingsGlobalBehaviorKeepScreenOnDescription": "Normal screen timeout resumes when tasks finish or wait for your confirmation.",
   "settingsGlobalBehaviorChatInputSection": "Chat input",
+  "settingsSummarySection": "Conversation summary",
+  "settingsSummaryTitle": "Customize summary prompt",
+  "settingsSummaryHint": "Edit sections and rules for manual and automatic summaries.",
+  "settingsSummaryRules": "Additional rules (optional)",
+  "settingsSummaryExample": "For example, quote important user constraints verbatim.",
+  "settingsSummaryHeading": "Section title",
+  "settingsSummaryInstruction": "Instructions",
+  "settingsSummaryPreview": "Preview full prompt",
+  "settingsSummaryReset": "Restore defaults",
+  "settingsSummaryEmpty": "Enable at least one section.",
+  "settingsSummaryRequired": "Fill in the section title and instructions.",
   "settingsGlobalBehaviorChatLayoutSection": "Chat layout",
   "settingsGlobalBehaviorChatScrollNavigatorOnLeft": "Show message navigator on the left",
   "settingsGlobalBehaviorChatScrollNavigatorOnLeftDescription": "Mirror the navigator on the left side of the chat. It appears on the right by default.",
@@ -2539,6 +2550,12 @@
     }
   },
   "chatMessageInfoDialogTitle": "Message Details",
+  "chatDeviceSwitch": "Device switch",
+  "chatDeviceSwitchFrom": "Source device",
+  "chatDeviceSwitchTo": "Target device",
+  "chatDeviceSwitchInstruction": "Switch instruction",
+  "chatDeviceSwitchPrompts": "Past system prompts",
+  "chatDeviceSwitchDeleteConfirm": "Delete this device switch record?",
   "chatMessageDeleteConfirmTitle": "Confirm delete",
   "chatMessageDeleteConfirmMessage": "Delete this message?",
   "chatMessageSender": "Sender: {sender}",
@@ -3020,6 +3037,7 @@
       }
     }
   },
+  "workspaceSyncPolicyWarning": "Sync will skip workspace “{folder}” because .operit/sync.json is invalid or unreadable. Fix it manually or ask AI to help.",
   "workspaceMountStorageHint": "This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.",
   "peerProtocolVersion": "Protocol v{version}",
   "@chatFileDownloadCount": {
@@ -4459,6 +4477,18 @@
   "settingsUsageTokenMixLabel": "Token composition",
   "settingsUsageDirectInputLabel": "Direct input",
   "settingsUsageNoModelsInRange": "No model traffic in this window",
+  "settingsUsageKpiPartialSpend": "Estimated subtotal",
+  "settingsUsageKpiPricingCoverage": "{priced}/{total} requests priced",
+  "@settingsUsageKpiPricingCoverage": {
+    "placeholders": {
+      "priced": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
   "settingsUsageKpiNoPriceHint": "No model pricing matched",
   "settingsUsageKpiStreamHint": "Needs streamed reply ≥100ms",
   "settingsUsageHeatmapWeeks": "{weeks}-week activity",
@@ -7344,6 +7374,7 @@
   "folderPickerUseThisFolder": "Use this folder",
   "folderPickerFolderName": "Folder name",
   "folderPickerEnterValidFolderName": "Enter a valid folder name",
+  "drawerUnreadReply": "Unread reply",
   "drawerDragConversation": "Drag conversation",
   "workspaceUserscriptUnnamed": "Untitled script",
   "hostPermissionWindowsAdminTitle": "Administrator privileges",

@@ -2,7 +2,7 @@ import type { ComposeDslContext, ComposeNode, ComposeColor, TextProps } from '..
 import type { FileEntry } from '../../../../../types/v200/results';
 import { fileIdentity, reviewForMessage, type ReviewFile, type ReviewMessage } from '../model';
 import { parseDiff, diffItems, type DiffLine } from '../diff';
-import { resolvePath, resolveResource, openPath, loadWorkspaceChanges, loadFileDiff, type GitFile } from '../git';
+import { resolvePath, resolveResource, openPath, loadWorkspaceChanges, loadFileDiff, type GitFile, type WorkspaceFolder } from '../git';
 import { useUndo } from './undo';
 import { fileIcon } from '../icons';
 import { buildChangeTree, changeTreeRows, fileKey as key, type ChangeTreeRow } from '../change_tree';
@@ -31,6 +31,8 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   const [input] = ctx.useState<Input>('input', {});
   const [messages] = ctx.useState<ReviewMessage[]>('messages', []);
   const [workspace] = ctx.useState<string | null>('workspacePath', null);
+  const [workspaceId] = ctx.useState<string | null>('workspaceId', null);
+  const [folders] = ctx.useState<WorkspaceFolder[]>('workspaceFolders', []);
   const dark = ctx.Theme.getCurrent().brightness === 'dark';
   const lastTurn = ctx.useMemo('turn-files', () => {
     if (input.files !== undefined) return input.files;
@@ -59,6 +61,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   const diffSize = ctx.useRef('diff-size', { width: 578, height: 0 });
   const [size, setSize] = ctx.useState('size', { width: 800, height: 600 });
   const [catalog, setCatalog] = ctx.useState<GitFile[]>('catalog', []);
+  const [catalogError, setCatalogError] = ctx.useState('catalog-error', '');
   const [loading, setLoading] = ctx.useState('loading', false);
   const [error, setError] = ctx.useState('error', '');
   const [selectedPath, setSelectedPath] = ctx.useState('selected', '');
@@ -102,22 +105,24 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   ctx.useEffect('catalog-load', () => {
     let active = true;
     ++previewRequest.current;
-    setError(''); setCatalog([]); setSelectedPath(''); setPreview(null);
+    setCatalogError(''); setError(''); setCatalog([]); setSelectedPath(''); setPreview(null);
     if (source === 'lastTurn') { setLoading(false); return () => { active = false; }; }
-    if (workspace === null || workspace === '') { setLoading(false); return () => { active = false; }; }
+    if (!workspaceId || !folders.length) { setLoading(false); return () => { active = false; }; }
     setLoading(true);
-    loadWorkspaceChanges(workspace, source, base).then(files => { if (active) { setCatalog(files); setLoading(false); } }, failure => {
-      if (active) { setError(String(failure)); setLoading(false); }
+    loadWorkspaceChanges(workspaceId, folders, source, base).then(({ files, errors }) => {
+      if (active) { setCatalog(files); setCatalogError(errors.join('\n')); setLoading(false); }
+    }, failure => {
+      if (active) { setCatalogError(String(failure)); setLoading(false); }
     });
     return () => { active = false; };
-  }, [source, workspace, base, refresh]);
+  }, [source, workspaceId, JSON.stringify(folders), base, refresh]);
 
   /** Resolves Git's native root through the runtime mapper instead of removing VFS segments. */
   async function filePath(file: ReviewFile): Promise<string> {
     if (source === 'lastTurn') return (await resolveResource(workspace ?? '', file.path)).vfsPath;
     if (workspace === null || workspace === '') throw new Error('当前对话未绑定工作区');
     const gitFile = file as GitFile;
-    return (await resolvePath(join(gitFile.root, file.path), true, gitFile.workspace)).vfsPath;
+    return (await resolvePath(join(gitFile.root, file.path), true, gitFile.workspace.path)).vfsPath;
   }
 
   /** Loads only the selected file, without letting a late request overwrite a later selection. */
@@ -128,7 +133,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
     if (current === null || source === 'lastTurn' || workspace === null) return () => { active = false; };
     if ((current as GitFile).loaded) return () => { active = false; };
     setLoadingDiff(true);
-    loadFileDiff(workspace, current as GitFile, async () => (await Tools.Files.read(await filePath(current))).content).then(file => {
+    loadFileDiff(current as GitFile, async () => (await Tools.Files.read(await filePath(current))).content).then(file => {
       if (active) { setCatalog(catalog.map(entry => key(entry) === key(file) ? file : entry)); setLoadingDiff(false); }
     }, failure => { if (active) { setError(String(failure)); setLoadingDiff(false); } });
     return () => { active = false; };
@@ -420,16 +425,16 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
     ]);
   }
 
-  const noChanges = error || (!workspace ? t('projectChangesWillAppear') : source === 'git' ? t('noUncommittedGitChanges')
+  const noChanges = catalogError || error || (!workspace ? t('projectChangesWillAppear') : source === 'git' ? t('noUncommittedGitChanges')
     : source === 'branch' ? t('noDifferencesFromBase') : t('projectChangesWillAppear'));
-  const body = preview !== null ? filePreview() : effective === null ? empty(noChanges, error !== '')
+  const body = preview !== null ? filePreview() : effective === null ? empty(noChanges, catalogError !== '' || error !== '')
     : loadingDiff ? UI.Box({ fillMaxSize: true, contentAlignment: 'center' }, UI.CircularProgressIndicator({ width: 22, height: 22, strokeWidth: 2 }))
     : error !== '' ? empty(error, true) : diffBody(effective);
   const sidebar = pane === 'tree' ? treeError !== '' ? UI.Box({ modifier: M.padding(12) }, text({ text: treeError }))
     : treeLoading ? UI.Box({ fillMaxSize: true, contentAlignment: 'center' }, UI.CircularProgressIndicator({ width: 18, height: 18, strokeWidth: 2 }))
     : workspace === null || (tree[workspace] ?? []).length === 0 ? empty(t('noDirectoriesOrFiles'))
     : UI.LazyColumn({ contentPadding: { vertical: 4 } }, treeRows(workspace))
-    : rows.length === 0 ? empty(error || t('noMatchingChangedFiles'), error !== '') : UI.ScrollArea({ axis: 'horizontal', thumbVisibility: true }, UI.LazyColumn({
+    : rows.length === 0 ? empty(catalogError || error || t('noMatchingChangedFiles'), catalogError !== '' || error !== '') : UI.ScrollArea({ axis: 'horizontal', thumbVisibility: true }, UI.LazyColumn({
       width: visibleChanges.reduce((width, { node, depth }) => Math.max(width, 70 + depth * 14 + node.name.length * 12 + (node.kind === 'file' ? 24 + String(node.file.additions).length * 7 + String(node.file.deletions).length * 7 : 0)), sidebarWidth),
       height: Math.max(1, size.height - 80), contentPadding: { vertical: 2 },
     }, visibleChanges.map(changeRow)));
@@ -441,6 +446,9 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
         UI.TextField({ weight: 1, value: query, onValueChange: setQuery, singleLine: true, cursorWidth: 1.2, cursorHeight: 13, placeholder: t('filterFiles'), style: { inheritStyle: true, fontSize: 11.5, color: c.onSurface }, decoration: { isDense: true, borderless: true, contentPadding: { vertical: 5 }, hintStyle: { inheritStyle: true, fontSize: 11.5, color: c.outline.copy({ alpha: 0.5 }) } } }),
         ...(query === '' ? [] : [UI.InkWell({ onClick: () => setQuery(''), shape: { cornerRadius: 3 } }, UI.Box({ modifier: M.padding(6, 4) }, UI.Icon({ name: 'close', size: 12, tint: c.outline.copy({ alpha: 0.7 }) })))]),
       ]))), line(),
+      ...(pane === 'changes' && rows.length > 0 && catalogError !== '' ? [
+        text({ text: catalogError, style: 'bodySmall', color: c.error, modifier: M.padding(8) }),
+      ] : []),
       UI.Box({ weight: 1, fillMaxWidth: true }, sidebar),
     ]), UI.Box({ width: 1, fillMaxHeight: true, modifier: M.background(divider) })]),
     UI.Column({ weight: 1, fillMaxHeight: true }, [toolbar(), line(), ...(effective === null || preview !== null ? [] : [ribbon(effective), line(c.outlineVariant.copy({ alpha: 0.25 }))]), UI.Box({ weight: 1, fillMaxWidth: true }, body)]),

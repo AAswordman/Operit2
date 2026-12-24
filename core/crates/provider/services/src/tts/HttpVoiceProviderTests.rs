@@ -246,6 +246,46 @@ async fn catalog_binary_audio_responses_preserve_bytes() {
     }
 }
 
+/// Builds a mono 24 kHz PCM stream with unknown RIFF and data lengths.
+fn streaming_wav(extra: &[u8]) -> Vec<u8> {
+    let mut wav = b"RIFF\xff\xff\xff\xffWAVEfmt \x10\0\0\0\x01\0\x01\0\
+                    \xc0\x5d\0\0\x80\xbb\0\0\x02\0\x10\0".to_vec();
+    wav.extend_from_slice(extra);
+    wav.extend_from_slice(b"data\xff\xff\xff\xff\x01\x02\x03\x04");
+    wav
+}
+
+/// Finalizes streamed speech without changing audio, metadata, or already sized files.
+#[tokio::test]
+async fn catalog_streaming_wav_finalizes_only_unknown_sizes() {
+    let config = catalog_config("DEEPSEEK_TTS");
+    for extra in [b"".as_slice(), b"JUNK\x03\0\0\0abc\0"] {
+        let mut expected = streaming_wav(extra);
+        let riff_size = (expected.len() - 8) as u32;
+        let data_size = 40 + extra.len();
+        expected[4..8].copy_from_slice(&riff_size.to_le_bytes());
+        expected[data_size..data_size + 4].copy_from_slice(&4u32.to_le_bytes());
+        for bytes in [streaming_wav(extra), expected.clone()] {
+            let payload = BinaryPayload {
+                bytes,
+                contentType: Some("audio/wav".into()),
+            };
+            let audio = resolvePipelineAudio(payload, &config.responsePipeline).await.unwrap();
+            assert_eq!(audio.bytes, expected);
+        }
+    }
+}
+
+/// Rejects incomplete chunk headers and missing samples instead of publishing broken files.
+#[test]
+fn streaming_wav_rejects_truncated_chunks() {
+    for length in [18, 30, 36, 43, 44] {
+        assert!(finalizeStreamingWav(&mut streaming_wav(&[])[..length]).is_err());
+    }
+    let mut wav = streaming_wav(b"JUNK\xff\xff\xff\xff");
+    assert!(finalizeStreamingWav(&mut wav).is_err());
+}
+
 /// Extracts the signed Qwen audio URL without attaching the synthesis credentials to its download.
 #[test]
 fn qwen_audio_response_extracts_download_url() {

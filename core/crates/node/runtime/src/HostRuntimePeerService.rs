@@ -285,6 +285,7 @@ struct State {
     automaticSlots: Arc<tokio::sync::Semaphore>,
     mesh: Mutex<mesh::MeshState>,
     active: Mutex<BTreeSet<String>>, changes: broadcast::Sender<()>,
+    reconnect: Arc<tokio::sync::Notify>,
     availability: Mutex<Option<availability::AvailabilityWorker>>,
     discovery: discovery::DiscoveryState,
     lifecycle: AsyncMutex<()>,
@@ -380,6 +381,7 @@ impl HostRuntimePeerService {
                 active: Mutex::new(BTreeSet::new()),
                 changes: broadcast::channel(32).0,
                 availability: Mutex::new(None),
+                reconnect: Arc::default(),
                 discovery: discovery::DiscoveryState::default(),
                 lifecycle: AsyncMutex::new(()),
                 connectLocks: Mutex::new(BTreeMap::new()),
@@ -599,12 +601,32 @@ impl HostRuntimePeerService {
     where F: Fn(Arc<dyn PeerConnection>) -> Fut,
         Fut: std::future::Future<Output = Result<T, CoreLinkError>>,
     {
+        use futures_util::{stream, StreamExt};
+        use std::time::Duration;
+
+        // Race transports, not handshakes: a pairing code may only be consumed once.
         let multiple = endpoints.len() > 1;
+        let preferLan = endpoints.iter().any(|(_, transport)| *transport != PeerTransport::Relay);
+        let mut openings = stream::iter(endpoints.iter().cloned())
+            .map(|(address, transport)| async move {
+                if preferLan && transport == PeerTransport::Relay {
+                    if let Some(scheduler) = &self.state.host.hostRuntimeTaskSchedulerHost {
+                        let _ = scheduler.waitForHostRuntimeDelay(250).await;
+                    }
+                }
+                let seconds = match transport {
+                    PeerTransport::Relay => 25,
+                    _ if multiple => 5,
+                    _ => 10,
+                };
+                let endpoint = PeerEndpoint { nodeId: node.into(), address: address.clone() };
+                let opened = self.timeout(Duration::from_secs(seconds), self.raw(endpoint, transport)).await
+                    .unwrap_or_else(|_| Err(CoreLinkError::new("PEER_CONNECT_TIMEOUT", "Peer connection timed out")));
+                (address, transport, opened)
+            })
+            .buffer_unordered(3);
         let mut failure = error("No peer endpoint is available");
-        for (address, transport) in endpoints {
-            let opening = self.raw(PeerEndpoint { nodeId: node.into(), address: address.clone() }, *transport);
-            let opened = self.timeout(std::time::Duration::from_secs(if *transport == PeerTransport::Relay { 25 } else if multiple { 5 } else { 10 }), opening).await
-                .unwrap_or_else(|_| Err(CoreLinkError::new("PEER_CONNECT_TIMEOUT", "Peer connection timed out")));
+        while let Some((address, transport, opened)) = openings.next().await {
             let raw = match opened {
                 Ok(raw) => raw,
                 Err(error) => { failure = error; continue; }
@@ -612,7 +634,7 @@ impl HostRuntimePeerService {
             let result = self.timeout(std::time::Duration::from_secs(if multiple { 5 } else { 20 }), authenticate(raw.clone())).await
                 .unwrap_or_else(|_| Err(CoreLinkError::new("PEER_CONNECT_TIMEOUT", "Peer authentication timed out")));
             match result {
-                Ok(value) => return Ok((value, raw, address.clone(), *transport)),
+                Ok(value) => return Ok((value, raw, address, transport)),
                 Err(error) => {
                     raw.close().await;
                     if crate::PeerProtocol::PeerProtocol::rejectsConnection(&error) { return Err(error); }
@@ -740,6 +762,7 @@ impl HostRuntimePeerService {
         let changed = if available { active.insert(node.into()) } else { active.remove(node) };
         drop(active);
         if changed {
+            if !available { self.state.reconnect.notify_one(); }
             self.invalidateConnectionTopology();
             self.changed();
         }
@@ -1972,7 +1995,8 @@ mod single_channel_tests {
             advertisements: Mutex::default(), slots: Arc::new(tokio::sync::Semaphore::new(2)),
             connectionSlots: Arc::new(tokio::sync::Semaphore::new(32)),
             automaticSlots: Arc::new(tokio::sync::Semaphore::new(4)), mesh: Mutex::default(),
-            active: Mutex::default(), changes: broadcast::channel(32).0, availability: Mutex::new(None),
+            active: Mutex::default(), changes: broadcast::channel(32).0,
+            availability: Mutex::new(None), reconnect: Arc::default(),
             lifecycle: AsyncMutex::new(()), mutation: Mutex::new(()),
             connectLocks: Mutex::default(),
             protocolFailures: Mutex::default(),

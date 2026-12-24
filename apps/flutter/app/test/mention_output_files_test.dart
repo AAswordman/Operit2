@@ -45,6 +45,7 @@ class _ChatModel extends ChatViewModel {
     return const [WorkspaceFileEntry(
       name: 'report.md', path: '/operitapp/outputs/chat/report.md',
       relativePath: 'report.md', isDirectory: false, size: 12, lastModified: '',
+      syncPolicyValid: null,
     )];
   }
 }

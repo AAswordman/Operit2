@@ -58,6 +58,7 @@ final class ShellDisplayPower implements DisplayManager.DisplayListener {
         }
     }
 
+    /** Stops wake polling and releases the display lock after its last owner leaves. */
     private void releaseWakeLock() {
         main.removeCallbacks(poll);
         waking = false;
@@ -133,9 +134,9 @@ final class ShellDisplayPower implements DisplayManager.DisplayListener {
         releaseWakeLock();
     }
 
-    /** Rechecks readiness when Android changes the primary display state. */
+    /** Rechecks pending work without waking an idle session after the user turns the screen off. */
     @Override public void onDisplayChanged(int id) {
-        if (id == Display.DEFAULT_DISPLAY && failure == null && !leases.isEmpty()) advance();
+        if (id == Display.DEFAULT_DISPLAY && failure == null && !ready.isEmpty()) advance();
     }
 
     /** Leaves unrelated secondary display discovery to the automation endpoint. */

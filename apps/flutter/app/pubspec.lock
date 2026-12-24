@@ -236,10 +236,9 @@ packages:
   desktop_drop:
     dependency: "direct main"
     description:
-      name: desktop_drop
-      sha256: aa1e797255bfbc76f9eb5aa4f61e5b68dbf69962ab1be6495816d2f251bc0d1f
-      url: "https://pub.dev"
-    source: hosted
+      path: "../thirdparty/desktop_drop"
+      relative: true
+    source: path
     version: "0.7.1"
   desktop_multi_window:
     dependency: "direct main"

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.ui_automation",
-  "version": "1.2.99",
+  "version": "1.2.100",
   "api_version": "2.0.1",
   "main": "dist/main.js",
   "public_api": "src/api.ts",

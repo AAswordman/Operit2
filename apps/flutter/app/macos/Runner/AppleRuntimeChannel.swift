@@ -165,6 +165,8 @@ final class AppleRuntimeChannel: NSObject {
       localRuntimeStoragePaths(call: call, result: result)
     case "setLocalRuntimeStorage":
       setLocalRuntimeStorage(call: call, result: result)
+    case "readClipboardFiles":
+      readClipboardFiles(result: result)
     case "readClipboardImages":
       readClipboardImages(result: result)
     case "notificationActivationInitial":
@@ -432,6 +434,17 @@ final class AppleRuntimeChannel: NSObject {
         }
       }
       result(payloads)
+    }
+  }
+
+  /// Reads file URLs copied to the macOS pasteboard.
+  private func readClipboardFiles(result: @escaping FlutterResult) {
+    DispatchQueue.main.async {
+      let urls = NSPasteboard.general.readObjects(
+        forClasses: [NSURL.self],
+        options: [.urlReadingFileURLsOnly: true]
+      ) as? [URL] ?? []
+      result(urls.filter { $0.isFileURL }.map { $0.path })
     }
   }
 
