@@ -197,6 +197,50 @@ void main() {
     },
   );
 
+  testWidgets('companion charts pass wheel scrolling to the report', (
+    tester,
+  ) async {
+    await _pumpDashboard(
+      tester,
+      bridge: _UsageStatisticsBridge(),
+      size: const Size(1440, 1000),
+    );
+    final plot = find.byKey(const ValueKey('usage-timeline-spend-plot'));
+    await tester.ensureVisible(plot);
+    await tester.pumpAndSettle();
+    final before = _plotData(tester);
+    final position = tester.getCenter(plot);
+    await tester.sendEventToBinding(
+      PointerScrollEvent(position: position, scrollDelta: const Offset(0, 100)),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(plot).dy, lessThan(position.dy));
+    expect(_plotData(tester).start, before.start);
+    expect(_plotData(tester).end, before.end);
+  });
+
+  testWidgets('previews range changes and updates plots on release', (
+    tester,
+  ) async {
+    await _pumpDashboard(
+      tester,
+      bridge: _UsageStatisticsBridge(),
+      size: const Size(1440, 1000),
+    );
+    final slider = find.byType(RangeSlider);
+    final before = _plotData(tester);
+    const next = RangeValues(0.25, 0.75);
+    tester.widget<RangeSlider>(slider).onChanged!(next);
+    await tester.pump();
+    expect(tester.widget<RangeSlider>(slider).values, next);
+    expect(_plotData(tester), same(before));
+    tester.widget<RangeSlider>(slider).onChangeEnd!(next);
+    await tester.pumpAndSettle();
+    final after = _plotData(tester);
+    expect(after.end, lessThan(before.end));
+    expect(_plotData(tester, 'usage-timeline-spend-plot').end, after.end);
+  });
+
   testWidgets('keeps heatmap and one model timeline on phone and desktop', (
     tester,
   ) async {
