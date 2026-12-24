@@ -8,6 +8,12 @@ import '../link/CoreLinkCodec.dart';
 import '../link/CoreLinkProtocol.dart';
 import '../link/CoreLinkRequestId.dart';
 
+/// The chat watch ended without a terminal event from the producer.
+final class ChatWatchInterrupted extends StateError {
+  /// Preserves the watch diagnostic for logs and stream observers.
+  ChatWatchInterrupted() : super('Core watch closed before Completed');
+}
+
 abstract class OperitRuntimeBridge {
   const OperitRuntimeBridge();
 
@@ -203,7 +209,7 @@ class _EmbeddedCoreStream<T> {
             _failListener(
               controller,
               subscription,
-              StateError('Core watch closed before Completed'),
+              ChatWatchInterrupted(),
               StackTrace.current,
             );
             return;

@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 
+import '../../../../../core/bridge/OperitRuntimeBridge.dart'
+    show ChatWatchInterrupted;
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import '../../../../common/markdown/MarkdownNodeGrouper.dart';
@@ -735,7 +737,8 @@ class _StreamingStructuredMessageRendererState
         ),
       ),
     ];
-    if (_error != null) {
+    // Keep the interruption for reattachment without attributing it to the AI.
+    if (_error != null && _error is! ChatWatchInterrupted) {
       grouped.add(
         Text(
           _error.toString(),

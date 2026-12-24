@@ -322,7 +322,13 @@ void main() {
           );
 
           bridge.interrupt(interruption);
-          if (!immediateDescriptor) await _pumpOutput(tester);
+          if (!immediateDescriptor) {
+            await _pumpOutput(tester);
+            if (interruption == _Interruption.eofWithoutCompleted) {
+              expect(find.textContaining('Core watch closed'), findsNothing);
+              expect(_rendered(tester).collectedContent.toString(), 'before');
+            }
+          }
           bridge.produce(' after');
           await _pumpOutput(tester);
           // Use actual generated delta decoding plus the production renderer,
