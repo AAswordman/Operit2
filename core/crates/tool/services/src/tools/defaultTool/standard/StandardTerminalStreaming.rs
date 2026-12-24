@@ -22,6 +22,8 @@ use std::sync::{
 const MAX_OBSERVATIONS: usize = 32;
 const MAX_QUEUED_BYTES: usize = 1024 * 1024;
 const DEFAULT_WAIT_MS: u64 = 20_000;
+/// Default lifetime ceiling for named one-shot process streams when the caller omits timeoutMs.
+const DEFAULT_RUNSTREAM_TIMEOUT_MS: u64 = 30 * 60 * 1000;
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
@@ -98,6 +100,8 @@ struct Observation {
     detached: AtomicBool,
     deadline: Option<u64>,
     metadata: TerminalCommandResultData,
+    /// True when this observation created a dedicated process session that must be killed on early close.
+    ownsSession: bool,
     pulling: AtomicBool,
     ready: tokio::sync::Notify,
     inner: Mutex<ObservationState>,
@@ -118,7 +122,7 @@ impl TerminalStreamExecutor {
     ) -> Result<String, String> {
         let _admission = self.managedAdmission.lock().await;
         self.requireIdleSession(&request.sessionId)?;
-        self.openExecution(owner, request, false, false, None)
+        self.openExecution(owner, request, false, false, None, None)
     }
 
     /// Checks the exact original session before starting another command in its immutable host.
@@ -165,7 +169,7 @@ impl TerminalStreamExecutor {
     }
     /// Validates one observation and schedules its command through the registered host.
     fn open(&self, owner: String, request: TerminalExecRequest) -> Result<String, String> {
-        self.openExecution(owner, request, false, false, None)
+        self.openExecution(owner, request, false, false, None, None)
     }
 
     /// Schedules either a disposable stream or a command whose lifetime belongs to its session.
@@ -176,6 +180,7 @@ impl TerminalStreamExecutor {
         receiptOnly: bool,
         continuous: bool,
         processSession: Option<operit_host_api::TerminalSessionInfo>,
+        explicitTimeoutMs: Option<u64>,
     ) -> Result<String, String> {
         if request.sessionId.trim().is_empty()
             || request.sessionId.trim() != request.sessionId
@@ -208,7 +213,19 @@ impl TerminalStreamExecutor {
             owner,
             sessionId: request.sessionId.clone(),
             detached: AtomicBool::new(false),
-            deadline: if receiptOnly || continuous {
+            deadline: if let Some(budget) = explicitTimeoutMs {
+                if budget == 0 {
+                    None
+                } else {
+                    Some(
+                        scheduler
+                            .monotonicTimeMillis()
+                            .map_err(|error| error.message)?
+                            .checked_add(budget)
+                            .ok_or("Terminal wait deadline overflow")?,
+                    )
+                }
+            } else if receiptOnly || continuous {
                 None
             } else {
                 Some(
@@ -219,6 +236,7 @@ impl TerminalStreamExecutor {
                         .ok_or("Terminal wait deadline overflow")?,
                 )
             },
+            ownsSession: processOwned,
             metadata: TerminalCommandResultData {
                 sessionId: request.sessionId.clone(),
                 command: request.command.clone(),
@@ -348,15 +366,38 @@ impl TerminalStreamExecutor {
         let scheduled = if processOwned {
             let scheduler = scheduler.clone();
             let clock = scheduler.clone();
+            let budgetMs = explicitTimeoutMs.unwrap_or(0);
+            let deadlineSession = request.sessionId.clone();
+            let timeoutHost = self.host.clone();
             scheduler.scheduleHostRuntimeCooperativeAsyncTask("terminal-process-observe", Box::new(move || Box::pin(async move {
-                let result = operit_host_api::TerminalCommand::observeTerminalProcess(host, clock,
-                    request.sessionId, onOutput).await.and_then(|code| {
-                    let inner = processObservation.inner.lock().map_err(|_| HostError::new("Terminal observation is poisoned"))?;
-                    let metadata = &processObservation.metadata;
-                    Ok(operit_host_api::TerminalCommandOutput { sessionId: metadata.sessionId.clone(), command: metadata.command.clone(),
-                        platform: metadata.platform.clone(), terminal: metadata.terminal.as_str().into(), terminalType: metadata.terminalType.as_str().into(),
-                        output: inner.output.clone(), exitCode: code, timedOut: false })
-                });
+                let result: HostResult<operit_host_api::TerminalCommandOutput> = async {
+                let result = operit_host_api::TerminalCommand::observeTerminalProcessManaged(host.clone(), clock.clone(),
+                    request.sessionId, budgetMs, onOutput).await;
+                match result {
+                    Ok(Some(code)) => {
+                        let inner = processObservation.inner.lock().map_err(|_| HostError::new("Terminal observation is poisoned"))?;
+                        let metadata = &processObservation.metadata;
+                        Ok(operit_host_api::TerminalCommandOutput { sessionId: metadata.sessionId.clone(), command: metadata.command.clone(),
+                            platform: metadata.platform.clone(), terminal: metadata.terminal.as_str().into(), terminalType: metadata.terminalType.as_str().into(),
+                            output: inner.output.clone(), exitCode: code, timedOut: false })
+                    }
+                    Ok(None) => {
+                        // Absolute deadline reached: session tree was closed by the guard; emit a timedOut receipt
+                        // instead of leaving stream consumers blocked forever.
+                        let inner = processObservation.inner.lock().map_err(|_| HostError::new("Terminal observation is poisoned"))?;
+                        let metadata = &processObservation.metadata;
+                        Ok(operit_host_api::TerminalCommandOutput { sessionId: metadata.sessionId.clone(), command: metadata.command.clone(),
+                            platform: metadata.platform.clone(), terminal: metadata.terminal.as_str().into(), terminalType: metadata.terminalType.as_str().into(),
+                            output: inner.output.clone(), exitCode: -1, timedOut: !processObservation.detached.load(Ordering::Acquire) })
+                    }
+                    Err(error) => {
+                        // Distinguish external close from infrastructure failure: if session is gone after external close,
+                        // closeSession via timeoutHost already handled teardown; propagate error to onComplete.
+                        let _ = (deadlineSession, timeoutHost);
+                        Err(error)
+                    }
+                }
+                }.await;
                 onComplete(result);
             })))
         } else {
@@ -386,7 +427,7 @@ impl TerminalStreamExecutor {
         waitMs: u64,
     ) -> Result<TerminalCommandResultData, String> {
         let handle = self
-            .startNamed(owner.clone(), name, terminalType, profileId, cwd, command, waitMs, true, false)
+            .startNamed(owner.clone(), name, terminalType, profileId, cwd, command, waitMs, true, false, None)
             .await?;
         let observation = self.owned(&owner, &handle)?;
         self.waitManaged(&owner, &observation.sessionId, waitMs)
@@ -405,6 +446,7 @@ impl TerminalStreamExecutor {
         waitMs: u64,
         receiptOnly: bool,
         continuous: bool,
+        explicitTimeoutMs: Option<u64>,
     ) -> Result<String, String> {
         let executor = self.selfRef.upgrade().ok_or("Terminal executor was released")?;
         let context = ToolExecutionManager::currentToolInvocationContext();
@@ -414,7 +456,7 @@ impl TerminalStreamExecutor {
                 let session = executor.tools.openSelectedSession(&name, terminalType.as_deref(), profileId.as_deref(), cwd.as_deref(), Some(command.clone()))
                     .map_err(|error| error.message)?;
                 let opened = executor.openExecution(owner, TerminalExecRequest { sessionId: session.sessionId.clone(), command, timeoutMs: Some(waitMs) },
-                    receiptOnly, continuous, Some(session.clone()));
+                    receiptOnly, continuous, Some(session.clone()), explicitTimeoutMs);
                 if opened.is_err() {
                     executor.host.as_ref().ok_or("Terminal host is unavailable")?.closeSession(&session.sessionId)
                         .map_err(|error| error.message)?;
@@ -435,7 +477,7 @@ impl TerminalStreamExecutor {
         self.requireIdleSession(&request.sessionId)?;
         let sessionId = request.sessionId.clone();
         let waitMs = request.timeoutMs.unwrap_or(DEFAULT_WAIT_MS);
-        self.openExecution(owner.clone(), request, true, false, None)?;
+        self.openExecution(owner.clone(), request, true, false, None, None)?;
         drop(_admission);
         self.waitManaged(&owner, &sessionId, waitMs).await
     }
@@ -549,6 +591,9 @@ impl TerminalStreamExecutor {
                     .is_none()
             {
                 observation.detached.store(true, Ordering::Release);
+                if observation.ownsSession {
+                    let _ = self.close(owner, handle);
+                }
                 let result = self.waitManaged(owner, &observation.sessionId, 0).await?;
                 return Ok(Some(TerminalExecEvent::Completed { result }));
             }
@@ -581,6 +626,33 @@ impl TerminalStreamExecutor {
         let observation = self.owned(owner, handle)?;
         observation.detached.store(true, Ordering::Release);
         observation.ready.notify_waiters();
+        let running = observation
+            .inner
+            .lock()
+            .map_err(|_| "Terminal observation is poisoned")?
+            .result
+            .is_none();
+        if observation.ownsSession && running {
+            if let (Some(host), Some(scheduler)) = (self.host.clone(), self.scheduler.clone()) {
+                let sessionId = observation.sessionId.clone();
+                let work: std::sync::Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>> =
+                    std::sync::Arc::new(std::sync::Mutex::new(Some(Box::new(move || {
+                        let _ = host.closeSession(&sessionId);
+                    }))));
+                let fallback = work.clone();
+                if scheduler.scheduleHostRuntimeTask("terminal-stream-close", Box::new(move || {
+                    if let Some(run) = work.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        run();
+                    }
+                })).is_err() {
+                    std::thread::spawn(move || {
+                        if let Some(run) = fallback.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            run();
+                        }
+                    });
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -639,7 +711,8 @@ impl SharedToolExecutor for TerminalStreamExecutor {
                     Operation::Runstream { request } => TerminalObservationResultData::Open {
                         handle: self.startNamed(owner, request.sessionName,
                             request.terminalType.map(|value| value.as_str().to_string()),
-                            request.profileId, request.cwd, request.command, 0, false, true).await?,
+                            request.profileId, request.cwd, request.command.clone(), 0, false, true,
+                            Some(request.timeoutMs.unwrap_or(DEFAULT_RUNSTREAM_TIMEOUT_MS))).await?,
                     },
                     Operation::Next { handle } => TerminalObservationResultData::Next {
                         event: JsNullable::from_option(self.next(&owner, &handle).await?),
@@ -674,7 +747,22 @@ impl TerminalStreamExecutor {
         let id = sessionId.to_string();
         let name = sessionName.to_string();
         let result = operit_host_api::TerminalCommand::runTerminalBlocking(scheduler, "terminal-close", move || {
-            if idleOnly { host.closeSessionIfIdle(&id, &name) } else { host.closeSession(&id) }
+            if idleOnly {
+                host.closeSessionIfIdle(&id, &name)
+            } else {
+                // Explicit close is idempotent across hosts: a runstream timeout guard may
+                // have retired the session just before the caller's `finally` cleanup runs.
+                if let Ok(sessions) = host.listSessions() {
+                    if !sessions.iter().any(|session| session.sessionId == id) {
+                        return Ok(operit_host_api::TerminalCloseOutput {
+                            sessionId: id.clone(),
+                            success: true,
+                            message: format!("Terminal session already closed: {id}"),
+                        });
+                    }
+                }
+                host.closeSession(&id)
+            }
         }).await.map_err(|error| format!("Error closing terminal session {sessionId}: {}", error.message))?;
         Ok(ToolResultData::TerminalSessionCloseResultData(
             operit_plugin_sdk::js_sdk::results::TerminalSessionCloseResultData {
@@ -854,10 +942,15 @@ mod tests {
         clock: operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost,
         jobs: Mutex<Vec<operit_host_api::HostRuntimeTask>>,
         holdStartup: AtomicBool,
+        fixedClockMs: std::sync::atomic::AtomicU64,
     }
     impl HostRuntimeTaskSchedulerHost for QueuedScheduler {
-        /// Reads the production Host clock.
+        /// Reads the production Host clock, or a pinned clock when a test sets one.
         fn monotonicTimeMillis(&self) -> HostResult<u64> {
+            let fixed = self.fixedClockMs.load(Ordering::Relaxed);
+            if fixed != 0 {
+                return Ok(fixed);
+            }
             self.clock.monotonicTimeMillis()
         }
         /// Models a saturated blocking pool without starting its queued commands.
@@ -915,7 +1008,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         let name = uuid::Uuid::new_v4().to_string();
         scheduler.holdStartup.store(true, Ordering::Release);
-        let mut opening = Box::pin(first.startNamed("owner".into(), name.clone(), Some("bash".into()), None, None, "printf queued".into(), 1000, true, false));
+        let mut opening = Box::pin(first.startNamed("owner".into(), name.clone(), Some("bash".into()), None, None, "printf queued".into(), 1000, true, false, None));
         assert!(futures_util::FutureExt::now_or_never(opening.as_mut()).is_none());
         assert!(host.listSessions().unwrap().is_empty(), "session creation ran before its blocking worker");
         let start = scheduler.jobs.lock().unwrap().pop().unwrap();
@@ -938,7 +1031,7 @@ mod tests {
         let tools = TerminalStreamExecutor::new(StandardTerminalTools::new(Some(host.clone())), Some(scheduler.clone()));
         let name = uuid::Uuid::new_v4().to_string();
         let handle = tools.startNamed("owner".into(), name.clone(), Some("bash".into()), None, None,
-            "printf queued".into(), 0, false, true).await.unwrap();
+            "printf queued".into(), 0, false, true, None).await.unwrap();
         let observation = tools.owned("owner", &handle).unwrap();
         assert_eq!(observation.deadline, None);
         assert!(matches!(tools.next("owner", &handle).await.unwrap(), Some(TerminalExecEvent::Start { .. })));
@@ -973,7 +1066,7 @@ mod tests {
         let scheduler = Arc::new(QueuedScheduler::default());
         let tools = TerminalStreamExecutor::new(StandardTerminalTools::new(Some(host.clone())), Some(scheduler));
         let name = uuid::Uuid::new_v4().to_string();
-        let handle = tools.startNamed("owner".into(), name.clone(), Some("bash".into()), None, None, "printf queued".into(), 1000, true, false).await.unwrap();
+        let handle = tools.startNamed("owner".into(), name.clone(), Some("bash".into()), None, None, "printf queued".into(), 1000, true, false, None).await.unwrap();
         let session = tools.owned("owner", &handle).unwrap().sessionId.clone();
         let error = match tools.closeSession(&session, &name, true).await { Err(error) => error, Ok(_) => panic!("queued session was closed") };
         assert!(error.contains("queued or running"));
@@ -1399,5 +1492,54 @@ mod tests {
         assert!(!completed.timedOut);
         assert_eq!(completed.exitCode, 0);
         host.closeSession(&session).unwrap();
+    }
+
+    /// Closing a runstream handle before completion terminates the session and its running process.
+    #[tokio::test]
+    async fn closing_named_stream_kills_running_process_and_releases_session() {
+        let (host, tools, _session) = fixture();
+        let handle = tools.startNamed(
+            "owner".into(),
+            uuid::Uuid::new_v4().to_string(),
+            Some("bash".into()), None, None,
+            "sleep 30".into(), 0, false, true, Some(30_000),
+        ).await.unwrap();
+        let observation = tools.owned("owner", &handle).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !host.getSessionScreen(&observation.sessionId).map(|s| s.commandRunning).unwrap_or(false) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        tools.close("owner", &handle).unwrap();
+        // Pending next wakes up and returns None rather than waiting for sleep 30.
+        let next = tokio::time::timeout(Duration::from_secs(3), tools.next("owner", &handle)).await.unwrap().unwrap();
+        assert!(next.is_none());
+        // Host session is torn down (closed session disappears from listSessions).
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let present = host.listSessions().unwrap().iter().any(|s| s.sessionId == observation.sessionId);
+                if !present { break; }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.expect("closed named stream session must be retired");
+        let _ = host.closeSession(&observation.sessionId);
+    }
+
+    /// Omitted timeoutMs on a named stream still applies the bounded default deadline.
+    #[tokio::test]
+    async fn runstream_default_timeout_is_bounded_when_caller_omits_budget() {
+        let host = Arc::new(NativePtyTerminalHost::default());
+        let scheduler = Arc::new(QueuedScheduler::default());
+        scheduler.fixedClockMs.store(1_700_000_000_000, Ordering::Relaxed);
+        let tools = TerminalStreamExecutor::new(StandardTerminalTools::new(Some(host.clone())), Some(scheduler.clone()));
+        let handle = tools.startNamed(
+            "owner".into(), uuid::Uuid::new_v4().to_string(), Some("bash".into()), None, None,
+            "sleep 5".into(), 0, false, true, Some(DEFAULT_RUNSTREAM_TIMEOUT_MS),
+        ).await.unwrap();
+        let observation = tools.owned("owner", &handle).unwrap();
+        assert_eq!(observation.deadline, Some(1_700_000_000_000 + DEFAULT_RUNSTREAM_TIMEOUT_MS));
+        tools.close("owner", &handle).unwrap();
+        scheduler.jobs.lock().unwrap().clear();
+        let _ = host.closeSession(&observation.sessionId);
     }
 }

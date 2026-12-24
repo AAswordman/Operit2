@@ -261,6 +261,9 @@ pub struct TerminalRunStreamRequest {
     pub profileId: Option<String>,
     pub terminalType: Option<TerminalType>,
     pub command: String,
+    /// Maximum command runtime in milliseconds. Omission applies a safe 30-minute ceiling;
+    /// an explicit 0 disables the deadline for callers that manage cancellation themselves.
+    pub timeoutMs: Option<u64>,
 }
 
 /// Carries live PTY output followed by the complete execution receipt.

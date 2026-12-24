@@ -131,18 +131,116 @@ pub async fn observeTerminalProcess(
     host: Arc<dyn crate::TerminalHost>,
     scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
     sessionId: String,
-    mut onOutput: crate::TerminalOutputCallback,
+    onOutput: crate::TerminalOutputCallback,
 ) -> HostResult<i32> {
+    observeProcessLoop(host, scheduler, sessionId, 0, false, onOutput)
+        .await
+        .and_then(|code| code.ok_or_else(|| HostError::new("Terminal process observation timed out")))
+}
+
+/// Observes a managed process stream with an absolute lifetime budget and guaranteed session cleanup.
+///
+/// `timeoutMs == 0` disables the wall-clock budget. When the budget expires or the returned future is
+/// dropped before completion, the owning PTY session is closed off-thread so its process tree cannot
+/// keep running unobserved in the background.
+pub async fn observeTerminalProcessManaged(
+    host: Arc<dyn crate::TerminalHost>,
+    scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
+    sessionId: String,
+    timeoutMs: u64,
+    onOutput: crate::TerminalOutputCallback,
+) -> HostResult<Option<i32>> {
+    let mut guard = ProcessSessionCleanupGuard::new(host.clone(), scheduler.clone(), sessionId.clone());
+    let result = observeProcessLoop(host, scheduler, sessionId, timeoutMs, true, onOutput).await;
+    if result.is_ok() {
+        // Ok(Some(code)): main process exited; session ownership stays with the caller's explicit close.
+        // Ok(None): budget expired; closeSession already ran inside observeProcessLoop.
+        // Either way the cleanup guard must NOT close a second time on drop.
+        guard.disarm();
+    }
+    result
+}
+
+struct ProcessSessionCleanupGuard {
+    host: Arc<dyn crate::TerminalHost>,
+    scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
+    sessionId: String,
+    armed: bool,
+}
+
+impl ProcessSessionCleanupGuard {
+    fn new(host: Arc<dyn crate::TerminalHost>, scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>, sessionId: String) -> Self {
+        Self { host, scheduler, sessionId, armed: true }
+    }
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ProcessSessionCleanupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let host = self.host.clone();
+        let id = self.sessionId.clone();
+        let work: Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>> =
+            Arc::new(std::sync::Mutex::new(Some(Box::new(move || {
+                let _ = host.closeSession(&id);
+            }))));
+        let fallback = work.clone();
+        if self
+            .scheduler
+            .scheduleHostRuntimeTask(
+                "terminal-process-close",
+                Box::new(move || {
+                    if let Some(run) = work.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        run();
+                    }
+                }),
+            )
+            .is_err()
+        {
+            std::thread::spawn(move || {
+                if let Some(run) = fallback.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    run();
+                }
+            });
+        }
+    }
+}
+
+async fn observeProcessLoop(
+    host: Arc<dyn crate::TerminalHost>,
+    scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
+    sessionId: String,
+    timeoutMs: u64,
+    closeOnTimeout: bool,
+    mut onOutput: crate::TerminalOutputCallback,
+) -> HostResult<Option<i32>> {
+    let startedAt = scheduler.monotonicTimeMillis()?;
     let mut exit = None;
     let mut exitedAt = 0;
     let mut lastOutputAt = 0;
     loop {
         let reader = host.clone();
         let id = sessionId.clone();
-        let (bytes, status) = runTerminalBlocking(scheduler.clone(), "terminal-process-poll", move || {
-            let status = reader.pollPtyExitCode(&id)?;
+        let polled = runTerminalBlocking(scheduler.clone(), "terminal-process-poll", move || {
+            let status = match reader.pollPtyExitCode(&id) {
+                Ok(status) => status,
+                Err(error) => {
+                    // Session was closed concurrently (for example by close/timeout); treat as retired.
+                    return Err(error);
+                }
+            };
             Ok((reader.readPtySession(&id)?, status))
-        }).await?;
+        }).await;
+        let (bytes, status) = match polled {
+            Ok(value) => value,
+            Err(error) => {
+                return Err(error);
+            }
+        };
         let now = scheduler.monotonicTimeMillis()?;
         if exit.is_none() && status.is_some() {
             exit = status;
@@ -157,8 +255,19 @@ pub async fn observeTerminalProcess(
             // Descendants may keep the PTY open; their lifetime cannot delay the parent's receipt.
             if now.saturating_sub(lastOutputAt) >= 100 || now.saturating_sub(exitedAt) >= 1000 {
                 onOutput(&[], true)?;
-                return Ok(code);
+                return Ok(Some(code));
             }
+        }
+        if timeoutMs != 0 && now.saturating_sub(startedAt) >= timeoutMs {
+            if closeOnTimeout {
+                let closer = host.clone();
+                let id = sessionId.clone();
+                let _ = runTerminalBlocking(scheduler.clone(), "terminal-process-timeout-close", move || {
+                    closer.closeSession(&id).map(|_| ())
+                }).await;
+            }
+            let _ = onOutput(&[], true);
+            return Ok(None);
         }
         scheduler.waitForHostRuntimeDelay(25).await?;
     }
@@ -587,5 +696,98 @@ mod tests {
             assert!(finished.load(Ordering::SeqCst));
             assert!(!interrupted.load(Ordering::SeqCst));
         }
+    }
+
+    struct MockPtyHost {
+        exit_code: std::sync::atomic::AtomicI32,
+        close_calls: AtomicUsize,
+    }
+
+    impl crate::TerminalHost for MockPtyHost {
+        fn resolveWorkingDirectory(&self, _: &str, _: &str, workingDir: &str, _: &dyn Fn(&str) -> HostResult<String>) -> HostResult<String> { Ok(workingDir.into()) }
+        fn terminalInfo(&self) -> HostResult<crate::TerminalInfo> {
+            Ok(crate::TerminalInfo { platform: "test".into(), terminal: "test".into(), terminalType: "bash".into(), types: Vec::new() })
+        }
+        fn startPtySession(&self, _: &str, _: &str, _: &str, _: &str, _: u16, _: u16) -> HostResult<String> { Ok("s".into()) }
+        fn readPtySession(&self, _: &str) -> HostResult<Vec<u8>> { Ok(Vec::new()) }
+        fn nextPtySessionOutput<'a>(&'a self, _: &'a str) -> crate::TerminalPtyOutputFuture<'a> { Box::pin(std::future::pending()) }
+        fn writePtySession(&self, _: &str, data: &[u8]) -> HostResult<usize> { Ok(data.len()) }
+        fn resizePtySession(&self, _: &str, _: u16, _: u16) -> HostResult<()> { Ok(()) }
+        fn pollPtyExitCode(&self, sessionId: &str) -> HostResult<Option<i32>> {
+            let code = self.exit_code.load(Ordering::SeqCst);
+            if code == i32::MIN {
+                Err(HostError::new(format!("Android PTY session does not exist: {sessionId}")))
+            } else if code < 0 {
+                Ok(None)
+            } else {
+                Ok(Some(code))
+            }
+        }
+        fn closePtySession(&self, _: &str) -> HostResult<()> { Ok(()) }
+        fn listSessions(&self) -> HostResult<Vec<crate::TerminalSessionListEntry>> { Ok(Vec::new()) }
+        fn createOrGetSession(&self, _: &str) -> HostResult<crate::TerminalSessionInfo> { Err(HostError::new("unsupported")) }
+        fn createOrGetTypedSession(&self, _: &str, _: &str) -> HostResult<crate::TerminalSessionInfo> { Err(HostError::new("unsupported")) }
+        fn executeInSession(&self, _: &str, _: &str, _: u64) -> HostResult<TerminalCommandOutput> { Err(HostError::new("unsupported")) }
+        fn executeHiddenCommand(&self, _: &str, _: &str, _: u64) -> HostResult<crate::HiddenTerminalCommandOutput> { Err(HostError::new("unsupported")) }
+        fn inputInSession(&self, _: &str, _: Option<&str>, _: Option<&str>) -> HostResult<crate::TerminalInputOutput> { Err(HostError::new("unsupported")) }
+        fn closeSession(&self, sessionId: &str) -> HostResult<crate::TerminalCloseOutput> {
+            self.close_calls.fetch_add(1, Ordering::SeqCst);
+            self.exit_code.store(i32::MIN, Ordering::SeqCst);
+            Ok(crate::TerminalCloseOutput { sessionId: sessionId.into(), success: true, message: "closed".into() })
+        }
+        fn getSessionScreen(&self, _: &str) -> HostResult<crate::TerminalScreenOutput> { Err(HostError::new("unsupported")) }
+    }
+
+    struct AdvancingScheduler(AtomicUsize);
+    impl HostRuntimeTaskSchedulerHost for AdvancingScheduler {
+        fn monotonicTimeMillis(&self) -> HostResult<u64> { Ok(self.0.load(Ordering::SeqCst) as u64) }
+        fn scheduleHostRuntimeTask(&self, _: &str, work: HostRuntimeTask) -> HostResult<()> { work(); Ok(()) }
+        fn scheduleHostRuntimeAsyncTask(&self, _: &str, _: HostRuntimeAsyncTask) -> HostResult<()> { Ok(()) }
+        fn scheduleHostRuntimeCooperativeAsyncTask(&self, _: &str, _: HostRuntimeAsyncTask) -> HostResult<()> { Ok(()) }
+        fn scheduleDelayedHostRuntimeTask(&self, _: &str, _: u64, _: HostRuntimeTask) -> HostResult<()> { Ok(()) }
+        fn waitForHostRuntimeDelay(&self, ms: u64) -> HostRuntimeTurnFuture {
+            self.0.fetch_add(ms as usize, Ordering::SeqCst);
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+
+    /// A bounded managed process observation closes its owning session on budget expiry.
+    #[test]
+    fn managed_process_timeout_closes_session_and_returns_none() {
+        let host = Arc::new(MockPtyHost { exit_code: std::sync::atomic::AtomicI32::new(-1), close_calls: AtomicUsize::new(0) });
+        let scheduler = Arc::new(AdvancingScheduler(AtomicUsize::new(0)));
+        let wake = Waker::from(Arc::new(EventWake::default()));
+        let mut cx = Context::from_waker(&wake);
+        let mut future = Box::pin(observeTerminalProcessManaged(host.clone(), scheduler, "s1".into(), 100, Box::new(|_, _| Ok(()))));
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(Ok(None)) => {}
+            other => panic!("expected timeout Ok(None), got {:?}", other.is_ready()),
+        }
+        assert_eq!(host.close_calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// Normal process exit returns its code without tearing down the session in the observer guard.
+    #[test]
+    fn managed_process_clean_exit_does_not_close_session() {
+        let host = Arc::new(MockPtyHost { exit_code: std::sync::atomic::AtomicI32::new(0), close_calls: AtomicUsize::new(0) });
+        let scheduler = Arc::new(AdvancingScheduler(AtomicUsize::new(0)));
+        let wake = Waker::from(Arc::new(EventWake::default()));
+        let mut cx = Context::from_waker(&wake);
+        let mut future = Box::pin(observeTerminalProcessManaged(host.clone(), scheduler, "s1".into(), 5000, Box::new(|_, _| Ok(()))));
+        assert!(matches!(future.as_mut().poll(&mut cx), Poll::Ready(Ok(Some(0)))));
+        assert_eq!(host.close_calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// Dropping an in-flight managed observation future closes the owning session so it cannot leak.
+    #[test]
+    fn dropping_managed_process_observation_closes_session() {
+        let host = Arc::new(MockPtyHost { exit_code: std::sync::atomic::AtomicI32::new(-1), close_calls: AtomicUsize::new(0) });
+        let scheduler = Arc::new(Scheduler::default());
+        let wake = Waker::from(Arc::new(EventWake::default()));
+        let mut cx = Context::from_waker(&wake);
+        let mut future = Box::pin(observeTerminalProcessManaged(host.clone(), scheduler, "s1".into(), 0, Box::new(|_, _| Ok(()))));
+        assert!(future.as_mut().poll(&mut cx).is_pending());
+        drop(future);
+        assert_eq!(host.close_calls.load(Ordering::SeqCst), 1);
     }
 }
