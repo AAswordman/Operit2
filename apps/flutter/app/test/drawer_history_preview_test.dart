@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
+import 'package:operit2/ui/features/chat/components/WorkspaceShell.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatMessageLookupRequests.dart';
@@ -1603,6 +1604,58 @@ void main() {
     );
     await _pumpSidebar(tester);
     expect(find.text('删除工作区'), findsNothing);
+  });
+
+  testWidgets('create menu starts the first group and a new workspace', (
+    tester,
+  ) async {
+    final bridge = _DrawerBridge();
+    await _pumpDrawer(tester, bridge, _histories('A', 1), currentChatId: 'A-0');
+    final menu = find.byKey(const ValueKey('workspace-create-menu'));
+    await tester.tap(menu);
+    await _pumpSidebar(tester);
+    await tester.tap(find.text('新建分组'));
+    await _pumpSidebar(tester);
+    await tester.enterText(find.byType(TextFormField), 'Research');
+    await tester.tap(find.widgetWithText(FilledButton, '确认'));
+    await _pumpSidebar(tester);
+    final create = bridge.calls.singleWhere((c) => c.methodName == 'createNewChat');
+    expect((create.args as Map)['workspaceId'], isNull);
+    final group = bridge.calls.singleWhere((c) => c.methodName == 'updateChatGroups');
+    expect((group.args as Map)['groupName'], 'Research');
+    await tester.tap(menu);
+    await _pumpSidebar(tester);
+    await tester.tap(find.text('创建工作区'));
+    await _pumpSidebar(tester);
+    await tester.enterText(find.byType(TextField), 'Project');
+    await tester.tap(find.widgetWithText(FilledButton, '创建'));
+    await _pumpSidebar(tester);
+    final bind = bridge.calls.singleWhere((c) => c.methodName == 'createAndBindWorkspace');
+    expect(bind.args, {'chatId': 'created-chat-1', 'name': 'Project'});
+  });
+
+  testWidgets('workspace settings opens the selected project home', (tester) async {
+    final bridge = _DrawerBridge();
+    await _pumpDrawer(tester, bridge, [
+      _history('A', 0),
+      _history('B', 0),
+    ], currentChatId: 'A-0');
+    final sessions = WorkspaceShell.sessions;
+    final original = sessions.select(workspacePath: '/A', chatId: 'A-0');
+    await tester.tap(find.descendant(
+      of: find.byKey(const ValueKey('workspace-header:workspace:B')),
+      matching: find.byTooltip('项目操作'),
+    ));
+    await _pumpSidebar(tester);
+    await tester.tap(find.text('设置工作区'));
+    await _pumpSidebar(tester);
+    final activation = bridge.calls.singleWhere((c) => c.methodName == 'switchChat');
+    expect((activation.args as Map)['chatId'], 'B-0');
+    expect(original.isOpen, isFalse);
+    final selected = sessions.select(workspacePath: '/B', chatId: 'B-0');
+    expect(selected.isOpen, isTrue);
+    expect(selected.selectedIndex, 0);
+    sessions.select(workspacePath: null, chatId: null);
   });
 
   testWidgets('top project and group creation keep explicit ownership', (

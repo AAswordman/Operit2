@@ -83,6 +83,13 @@ extension _LazyWorkspaceContent on _DrawerContentState {
               SidebarDirectory.workspace(section.workspaceId),
             ),
           ),
+          onSettings: section.workspaceId != null && section.canCreate
+              ? () => unawaited(
+                  _runGroupMutation(
+                    () => _openWorkspaceSettings(section.workspaceId!),
+                  ),
+                )
+              : null,
           onDelete: section.workspaceId == null
               ? null
               : () => unawaited(_deleteWorkspace(section)),

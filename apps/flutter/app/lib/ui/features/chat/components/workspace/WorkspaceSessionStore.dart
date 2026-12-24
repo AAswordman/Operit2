@@ -9,6 +9,18 @@ class WorkspaceSessionStore {
 
   final Map<(String?, String?), WorkspaceSession> _sessions = {};
   WorkspaceSession? _current;
+  String? _boundChatId;
+  String? _pendingHomeChatId;
+
+  /// Handles sidebar requests arriving before or after the selected chat stream.
+  void openHomeForChat(String chatId) {
+    if (_boundChatId == chatId) {
+      _pendingHomeChatId = null;
+      current.openHome();
+    } else {
+      _pendingHomeChatId = chatId;
+    }
+  }
 
   /// Returns the active session, initially the unbound new-chat workspace.
   WorkspaceSession get current =>
@@ -21,6 +33,13 @@ class WorkspaceSessionStore {
   }) {
     final path = workspacePath?.trim();
     final key = path == null || path.isEmpty ? (null, chatId) : (path, null);
-    return _current = _sessions.putIfAbsent(key, WorkspaceSession.new);
+    final session = _sessions.putIfAbsent(key, WorkspaceSession.new);
+    _current = session;
+    _boundChatId = key.$1 == null ? null : chatId;
+    if (_boundChatId != null && _pendingHomeChatId == _boundChatId) {
+      _pendingHomeChatId = null;
+      session.openHome();
+    }
+    return session;
   }
 }

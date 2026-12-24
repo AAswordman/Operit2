@@ -17,6 +17,7 @@ import '../../features/chat/viewmodel/ChatReplyReceipts.dart';
 import '../../features/chat/viewmodel/ChatSelectionTransition.dart';
 import '../../features/chat/viewmodel/ChatMessageLookupRequests.dart';
 import '../../features/chat/components/NewChatIntro.dart';
+import '../../features/chat/components/WorkspaceShell.dart';
 import '../../features/chat/components/workspace/WorkspaceUnbindDialog.dart';
 import '../../features/chat/components/workspace/WorkspaceCreateDialog.dart';
 import '../navigation/AppNavigationModels.dart';
@@ -350,6 +351,79 @@ class _DrawerContentState extends State<DrawerContent> {
       rethrow;
     }
   }
+
+  /// Creates a fresh chat so workspace creation never moves an existing one.
+  Future<void> _createSidebarWorkspace() async {
+    String? createdChat;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => WorkspaceCreateDialog(
+        onCreateWorkspace: (name) async {
+          final id = await _chatCoreProxy.createNewChat(
+            setAsCurrentChat: false,
+            sourceChatId: null,
+            parentChatId: null,
+            workspaceId: null,
+            input: null,
+          );
+          try {
+            await _chatCoreProxy.createAndBindWorkspace(chatId: id, name: name);
+          } catch (_) {
+            await _chatCoreProxy.deleteChatHistory(chatId: id);
+            rethrow;
+          }
+          createdChat = id;
+        },
+      ),
+    );
+    final id = createdChat;
+    if (!mounted || id == null) return;
+    newChatIntroArmed.value = true;
+    await _runGroupMutation(() => _activateChat(id));
+  }
+
+  /// Opens the selected workspace's existing folder controls, independent of search.
+  Future<void> _openWorkspaceSettings(String workspaceId) async {
+    final chats = widget.histories.where(
+      (chat) => chat.workspaceId == workspaceId,
+    );
+    final current = widget.currentChatId;
+    final String id;
+    if (current != null && chats.any((chat) => chat.id == current)) {
+      id = current;
+      widget.onConversationActivated();
+    } else {
+      id = chats.isEmpty
+          ? await _chatCoreProxy.createNewChat(
+              setAsCurrentChat: false,
+              sourceChatId: null,
+              parentChatId: null,
+              workspaceId: workspaceId,
+              input: null,
+            )
+          : chats.first.id;
+      if (!mounted) return;
+      await _activateChat(id);
+    }
+    WorkspaceShell.sessions.openHomeForChat(id);
+  }
+
+  /// Keeps the same split button in desktop and drawer layouts.
+  Widget _workspaceCreateBar() => _WorkspaceCreateBar(
+    appearance: widget.appearance,
+    onCreateConversation: () =>
+        unawaited(_createConversation(inheritWorkspace: true)),
+    onCreateGroup: () => unawaited(_createWorkspaceGroup(_unboundSection())),
+    onCreateWorkspace: () => unawaited(_createSidebarWorkspace()),
+  );
+
+  /// Provides the group destination even before the first unbound chat exists.
+  _WorkspaceSection _unboundSection() => _WorkspaceSection(
+    key: 'workspace:unbound',
+    label: context.l10n.uiDrawerContentWorkspaceLabel,
+    canCreate: true,
+  );
 
   /// Creates in an explicit workspace or inherits the selected native location.
   Future<void> _createConversation({
@@ -738,11 +812,7 @@ class _DrawerContentState extends State<DrawerContent> {
     final unbound =
         historiesByWorkspace[null] ?? const <core_proxy.ChatHistoryListItem>[];
     if (unbound.any((history) => matchingIds.contains(history.id))) {
-      final section = _WorkspaceSection(
-        key: 'workspace:unbound',
-        label: context.l10n.uiDrawerContentWorkspaceLabel,
-        canCreate: true,
-      );
+      final section = _unboundSection();
       section.histories.addAll(
         unbound.where((history) => matchingIds.contains(history.id)),
       );
@@ -1090,14 +1160,7 @@ class _DrawerContentState extends State<DrawerContent> {
                   ),
                   child: Row(
                     children: <Widget>[
-                      Expanded(
-                        child: _WorkspaceCreateBar(
-                          appearance: widget.appearance,
-                          onCreateConversation: () => unawaited(
-                            _createConversation(inheritWorkspace: true),
-                          ),
-                        ),
-                      ),
+                      Expanded(child: _workspaceCreateBar()),
                       const SizedBox(width: 8),
                       _ToolbarIconButton(
                         icon: _searchExpanded
@@ -1252,9 +1315,13 @@ class _WorkspaceCreateBar extends StatelessWidget {
   /// Creates the production new-chat action with the sidebar button material.
   const _WorkspaceCreateBar({
     required this.onCreateConversation,
+    required this.onCreateGroup,
+    required this.onCreateWorkspace,
     required this.appearance,
   });
   final VoidCallback? onCreateConversation;
+  final VoidCallback onCreateGroup;
+  final VoidCallback onCreateWorkspace;
   final NavigationDrawerAppearance appearance;
 
   @override
@@ -1307,6 +1374,39 @@ class _WorkspaceCreateBar extends StatelessWidget {
                 ),
               ),
             ),
+            VerticalDivider(
+              width: 1,
+              thickness: 1,
+              indent: 8,
+              endIndent: 8,
+              color: contentColor.withValues(alpha: 0.3),
+            ),
+            SizedBox.square(
+              dimension: 34,
+              child: SidebarMoreMenuButton<VoidCallback>(
+                key: const ValueKey('workspace-create-menu'),
+                color: contentColor,
+                position: PopupMenuPosition.under,
+                onSelected: (create) => create(),
+                actions: [
+                  SidebarMenuAction(
+                    value: onCreateGroup,
+                    icon: Icons.create_new_folder_outlined,
+                    label: context.l10n.uiDrawerContentLabel,
+                  ),
+                  SidebarMenuAction(
+                    value: onCreateWorkspace,
+                    icon: Icons.workspaces_outline,
+                    label: context.l10n.workspaceCreateTitle,
+                  ),
+                ],
+                child: Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 18,
+                  color: contentColor,
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -1332,7 +1432,13 @@ class _WorkspaceSection {
       <core_proxy.ChatHistoryListItem>[];
 }
 
-enum _WorkspaceQuickAction { createChat, createGroup, togglePinned, delete }
+enum _WorkspaceQuickAction {
+  createChat,
+  createGroup,
+  settings,
+  togglePinned,
+  delete,
+}
 
 class _WorkspaceHeader extends StatelessWidget {
   const _WorkspaceHeader({
@@ -1348,6 +1454,7 @@ class _WorkspaceHeader extends StatelessWidget {
     required this.onToggleExpanded,
     required this.onCreateConversation,
     this.onCreateGroup,
+    this.onSettings,
     required this.onTogglePinned,
     this.onDelete,
   });
@@ -1363,6 +1470,7 @@ class _WorkspaceHeader extends StatelessWidget {
   final VoidCallback onToggleExpanded;
   final VoidCallback onCreateConversation;
   final VoidCallback? onCreateGroup;
+  final VoidCallback? onSettings;
   final VoidCallback onTogglePinned;
   final VoidCallback? onDelete;
 
@@ -1372,6 +1480,8 @@ class _WorkspaceHeader extends StatelessWidget {
         onCreateConversation();
       case _WorkspaceQuickAction.createGroup:
         onCreateGroup?.call();
+      case _WorkspaceQuickAction.settings:
+        onSettings?.call();
       case _WorkspaceQuickAction.togglePinned:
         onTogglePinned();
       case _WorkspaceQuickAction.delete:
@@ -1438,6 +1548,7 @@ class _WorkspaceHeader extends StatelessWidget {
               pinned: pinned,
               canCreate: canCreate,
               canCreateGroup: onCreateGroup != null,
+              canConfigure: onSettings != null,
               onSelected: _select,
               canDelete: onDelete != null,
             ),
@@ -1591,6 +1702,7 @@ class _WorkspaceActionsMenu extends StatelessWidget {
     required this.pinned,
     required this.canCreate,
     required this.canCreateGroup,
+    required this.canConfigure,
     required this.canDelete,
     required this.onSelected,
   });
@@ -1599,6 +1711,7 @@ class _WorkspaceActionsMenu extends StatelessWidget {
   final bool pinned;
   final bool canCreate;
   final bool canCreateGroup;
+  final bool canConfigure;
   final bool canDelete;
   final ValueChanged<_WorkspaceQuickAction> onSelected;
 
@@ -1622,6 +1735,12 @@ class _WorkspaceActionsMenu extends StatelessWidget {
               icon: Icons.create_new_folder_outlined,
               label: context.l10n.uiDrawerContentLabel,
               enabled: canCreate,
+            ),
+          if (canConfigure)
+            SidebarMenuAction(
+              value: _WorkspaceQuickAction.settings,
+              icon: Icons.settings_outlined,
+              label: context.l10n.workspaceSetupTitle,
             ),
           SidebarMenuAction(
             value: _WorkspaceQuickAction.togglePinned,

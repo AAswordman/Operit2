@@ -87,13 +87,7 @@ extension _DesktopWorkspaceContent on _DrawerContentState {
             padding: const EdgeInsetsDirectional.fromSTEB(14, 12, 12, 8),
             child: Row(
               children: <Widget>[
-                Expanded(
-                  child: _WorkspaceCreateBar(
-                    appearance: appearance,
-                    onCreateConversation: () =>
-                        unawaited(_createConversation(inheritWorkspace: true)),
-                  ),
-                ),
+                Expanded(child: _workspaceCreateBar()),
                 const SizedBox(width: 8),
                 _ToolbarIconButton(
                   icon: _searchExpanded
