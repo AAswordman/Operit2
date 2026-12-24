@@ -4,6 +4,21 @@ use operit_store::Transaction::{compare_manifests, digest, Manifest, Source};
 use operit_store::RuntimeFileSyncStore::{FileCorrectionReference, SnapshotSource};
 use operit_store::SyncOperationStore::SyncReceipt;
 
+/// A stale comparison has no verdict on the contents of the next exchange.
+#[derive(PartialEq, Eq)]
+pub(super) enum Consistency {
+    Complete,
+    Stale,
+    Unresolved,
+}
+
+impl Consistency {
+    /// Keep handoffs and outstanding repair evidence in the current pass.
+    pub(super) fn canDefer(&self, force: bool, urgent: bool, clean: bool) -> bool {
+        *self == Self::Stale && !force && !urgent && clean
+    }
+}
+
 #[derive(Deserialize)]
 struct Report {
     manifests: Vec<Manifest>,
@@ -32,14 +47,14 @@ impl SpacePersistenceSyncService {
         target: &str,
         (localClock, remoteClock): (&Value, &Value),
         failed: &mut BTreeMap<String, BTreeSet<String>>,
-    ) -> Result<bool, String> {
+    ) -> Result<Consistency, String> {
         let startedAt = currentTimeMillis();
         let (local, remote) = self.consistencyReports(target).await?;
         let localReceipt = SyncReceipt::deserialize(localClock).map_err(|e| e.to_string())?;
         let remoteReceipt = SyncReceipt::deserialize(remoteClock).map_err(|e| e.to_string())?;
         if !reportsAtExchange(&local, &remote, &localReceipt, &remoteReceipt)? {
             operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!("sync_consistency.recapture target={target} stage=exchange_boundary"));
-            return Ok(false);
+            return Ok(Consistency::Stale);
         }
         let plans = correctionPlans(&local, &remote, failed)?;
         let correctionCount = plans.len();
@@ -88,11 +103,11 @@ impl SpacePersistenceSyncService {
                     "sync_consistency.applied target={target} mode=snapshot owner={} source={choice:?}", source.owner.path)); },
                 Ok(false) => {
                     operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!("sync_consistency.recapture target={target} owner={} stage=replace", source.owner.path));
-                    return Ok(false);
+                    return Ok(Consistency::Stale);
                 },
                 Err(error) if snapshotChanged(&error) => {
                     operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!("sync_consistency.recapture target={target} owner={} stage=export", source.owner.path));
-                    return Ok(false);
+                    return Ok(Consistency::Stale);
                 },
                 Err(error) => return Err(error),
             }
@@ -107,7 +122,7 @@ impl SpacePersistenceSyncService {
         };
         operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
             "sync_consistency.done target={target} mode=snapshot corrections={correctionCount} complete={complete} elapsedMs={}", currentTimeMillis() - startedAt));
-        Ok(complete)
+        Ok(if complete { Consistency::Complete } else { Consistency::Unresolved })
     }
 
     /// Exchange receiver partitions and resolve the exact body for the caller's transfer batch.
@@ -306,6 +321,17 @@ mod tests {
         assert!(reportsAtExchange(&local,&remote,&a,&b).unwrap());
         a.observe("new",1);
         assert!(!reportsAtExchange(&local,&remote,&a,&b).unwrap());
+    }
+
+    /// Only stale background comparisons without outstanding failures may yield.
+    #[test]
+    fn stale_comparisons_yield_only_for_clean_background_work() {
+        assert!(Consistency::Stale.canDefer(false, false, true));
+        assert!(!Consistency::Stale.canDefer(true, false, true));
+        assert!(!Consistency::Stale.canDefer(false, true, true));
+        assert!(!Consistency::Stale.canDefer(false, false, false));
+        assert!(!Consistency::Unresolved.canDefer(false, false, true));
+        assert!(!Consistency::Complete.canDefer(false, false, true));
     }
 
     /// Only exact snapshot races restart the current exchange; corruption remains an explicit failure.
