@@ -50,6 +50,46 @@ void main() {
     },
   );
 
+  for (final target in [
+    'workspace-chat:B-0',
+    'workspace-header:workspace:B',
+    'workspace-chat:A-1',
+  ]) {
+    testWidgets('conversation drop on $target', (tester) async {
+      final bridge = _DrawerBridge();
+      await _pumpDrawer(
+        tester,
+        bridge,
+        [..._histories('A', 2), _history('B', 0)],
+        conversationsOnly: true,
+        viewportSize: const Size(500, 1200),
+      );
+      final handle = find.descendant(
+        of: find.byKey(const ValueKey('workspace-chat:A-0')),
+        matching: find.byType(Draggable<core.ChatHistoryListItem>),
+      );
+      final gesture = await tester.startGesture(tester.getCenter(handle));
+      await gesture.moveBy(const Offset(0, 24));
+      await tester.pump();
+      await gesture.moveTo(tester.getCenter(find.byKey(ValueKey(target))));
+      await tester.pump();
+      await gesture.up();
+      await _pumpSidebar(tester);
+      final call = bridge.calls.singleWhere(
+        (call) =>
+            call.methodName == 'moveChatToWorkspace' ||
+            call.methodName == 'updateChatOrder',
+      );
+      if (target == 'workspace-chat:A-1') {
+        expect(call.methodName, 'updateChatOrder');
+      } else {
+        expect(call.methodName, 'moveChatToWorkspace');
+        expect((call.args as Map)['chatId'], 'A-0');
+        expect((call.args as Map)['workspaceId'], 'B');
+      }
+    });
+  }
+
   for (final desktop in [false, true]) {
     testWidgets(
       'workspace and recent previews advance independently / desktop:$desktop',

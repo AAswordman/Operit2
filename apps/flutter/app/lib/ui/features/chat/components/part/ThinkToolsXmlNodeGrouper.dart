@@ -393,10 +393,8 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     final isLastContentGroup =
         widget.isLastNode || tailNodes.every(_isToolGroupingSeparatorNode);
     final executions = slice.map((node) => node.backgroundExecution).nonNulls;
-    _foreground =
-        hasLiveXmlStream &&
-        isLastContentGroup &&
-        (executions.isEmpty || slice.any((node) => node.isStreaming));
+    // The reply stays live between a final tool receipt and the next part.
+    _foreground = hasLiveXmlStream && isLastContentGroup;
     final isExecutionActive =
         _foreground ||
         hasLiveXmlStream && executions.any((execution) => execution.running);

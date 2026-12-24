@@ -47,6 +47,27 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     );
   }
 
+  /// Keeps collapsed and empty workspaces available as drop destinations.
+  Widget _workspaceDropTarget(_WorkspaceSection section, Widget header) {
+    final id = section.workspaceId;
+    if (id == null || !section.canCreate) return header;
+    return DragTarget<core_proxy.ChatHistoryListItem>(
+      onWillAcceptWithDetails: (details) =>
+          !_groupMutationPending && _workspaceKey(details.data) != section.key,
+      onAcceptWithDetails: (details) =>
+          unawaited(_moveConversationToWorkspace(details.data, id)),
+      builder: (context, candidates, rejected) => DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(8),
+          color: candidates.isEmpty
+              ? null
+              : widget.appearance.statusAvailableColor.withValues(alpha: 0.15),
+        ),
+        child: header,
+      ),
+    );
+  }
+
   /// Lists workspace chats directly and keeps groups under unbound conversations.
   Iterable<_SidebarRow> _workspaceSectionRows(
     _WorkspaceSection section,
@@ -60,39 +81,43 @@ extension _LazyWorkspaceContent on _DrawerContentState {
       'header:${section.key}',
       () => Padding(
         padding: EdgeInsets.only(top: topPadding),
-        child: _WorkspaceHeader(
-          key: ValueKey('workspace-header:${section.key}'),
-          label: section.label,
-          subtitle: section.subtitle,
-          unbound: section.workspaceId == null,
-          flat: widget.conversationsOnly,
-          expanded: expanded,
-          pinned: _pinnedDirectories.contains(
-            SidebarDirectory.workspace(section.workspaceId),
-          ),
-          appearance: widget.appearance,
-          canCreate: section.canCreate,
-          onToggleExpanded: () => _toggleWorkspace(section.key),
-          onCreateConversation: () =>
-              unawaited(_createConversation(workspaceId: section.workspaceId)),
-          onCreateGroup: section.workspaceId == null
-              ? () => unawaited(_createWorkspaceGroup(section))
-              : null,
-          onTogglePinned: () => unawaited(
-            _toggleDirectoryPinned(
+        child: _workspaceDropTarget(
+          section,
+          _WorkspaceHeader(
+            key: ValueKey('workspace-header:${section.key}'),
+            label: section.label,
+            subtitle: section.subtitle,
+            unbound: section.workspaceId == null,
+            flat: widget.conversationsOnly,
+            expanded: expanded,
+            pinned: _pinnedDirectories.contains(
               SidebarDirectory.workspace(section.workspaceId),
             ),
+            appearance: widget.appearance,
+            canCreate: section.canCreate,
+            onToggleExpanded: () => _toggleWorkspace(section.key),
+            onCreateConversation: () => unawaited(
+              _createConversation(workspaceId: section.workspaceId),
+            ),
+            onCreateGroup: section.workspaceId == null
+                ? () => unawaited(_createWorkspaceGroup(section))
+                : null,
+            onTogglePinned: () => unawaited(
+              _toggleDirectoryPinned(
+                SidebarDirectory.workspace(section.workspaceId),
+              ),
+            ),
+            onSettings: section.workspaceId != null && section.canCreate
+                ? () => unawaited(
+                    _runGroupMutation(
+                      () => _openWorkspaceSettings(section.workspaceId!),
+                    ),
+                  )
+                : null,
+            onDelete: section.workspaceId == null
+                ? null
+                : () => unawaited(_deleteWorkspace(section)),
           ),
-          onSettings: section.workspaceId != null && section.canCreate
-              ? () => unawaited(
-                  _runGroupMutation(
-                    () => _openWorkspaceSettings(section.workspaceId!),
-                  ),
-                )
-              : null,
-          onDelete: section.workspaceId == null
-              ? null
-              : () => unawaited(_deleteWorkspace(section)),
         ),
       ),
     );

@@ -99,6 +99,32 @@ Future<void> _openGroup(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('a final receipt does not stop the live tail clock', (
+    tester,
+  ) async {
+    final start = DateTime.now().millisecondsSinceEpoch - 12000;
+    final settled = MarkdownNodeStable(
+      type: MarkdownNodeType.xmlBlock,
+      content: _tool.content,
+      xmlTagName: 'tool',
+      xmlIsClosed: true,
+      isStreaming: false,
+      activityStartedAtMs: start,
+      backgroundExecution: (running: false, completedAtMs: start + 5000),
+    );
+    await tester.pumpWidget(_renderGroup([settled]));
+    expect(
+      find.textContaining(RegExp(r'Executing \(1[2-9]s\)')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(_renderGroup([settled, _tool]));
+    expect(
+      find.textContaining(RegExp(r'Executing \(1[2-9]s\)')),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'a narrow live header scrolls without moving the disclosure arrow',
     (tester) async {
