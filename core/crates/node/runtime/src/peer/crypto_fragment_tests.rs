@@ -71,6 +71,30 @@ fn message(size: usize, response: bool) -> PeerMessage {
     }
 }
 
+/// Measures actual encrypted frame size and verifies lossless delivery of a compressible request.
+#[tokio::test]
+async fn compressible_request_shrinks_on_the_wire() {
+    let (raw, sender, receiver) = channels(8192, true);
+    let request = message(6000, false);
+    let original = encodeLink(&request).unwrap();
+    sender.send(request).await.unwrap();
+    assert_eq!(raw.count.load(Ordering::Relaxed), 1);
+    assert!(raw.largest.load(Ordering::Relaxed) < original.len() / 2);
+    assert_eq!(receiver.receiveEncoded().await.unwrap().unwrap().intoBytes(), original);
+}
+
+/// Enforces the decoded size limit and rejects incomplete compressed streams.
+#[test]
+fn compressed_fragment_must_fit_and_finish() {
+    let mut frame = Vec::with_capacity(4096 + SESSION_CHUNK_HEADER_BYTES);
+    frame.resize(SESSION_CHUNK_HEADER_BYTES, 0);
+    appendPayload(&mut frame, &[42; 4096]).unwrap();
+    let payload = &frame[SESSION_CHUNK_HEADER_BYTES..];
+    assert_eq!(inflatePayload(payload, 4096).unwrap(), vec![42; 4096]);
+    assert!(inflatePayload(payload, 4095).is_err());
+    assert!(inflatePayload(&payload[..payload.len() / 2], 4096).is_err());
+}
+
 /// Large requests and replies in either key direction arrive once, unchanged, with bounded frames.
 #[tokio::test]
 async fn messages_above_four_mib_are_transparent_in_both_directions() {

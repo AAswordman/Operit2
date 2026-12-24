@@ -1,4 +1,5 @@
 //! Runtime 的密钥交换和 AEAD；PeerLink 始终只看到标准 Link Call。
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use operit_link::*;
 use operit_peer_link::{PeerConnection, PeerMessage};
 use rand_core::{CryptoRng, RngCore};
@@ -19,6 +20,41 @@ const CONTROL_TARGET: &str = "$peer.channel";
 const HEARTBEAT_TICK_MS: u64 = 1_000;
 const SESSION_CHUNK_BYTES: usize = 64 * 1024;
 const SESSION_CHUNK_HEADER_BYTES: usize = 16;
+
+// Offsets refer to uncompressed bytes. A Vec cannot reach the high bit of a u64.
+const DEFLATE_FLAG: u64 = 1 << 63;
+const MIN_DEFLATE_BYTES: usize = 1024;
+
+/// Appends one independent fragment, keeping its original encoding unless DEFLATE saves bytes.
+fn appendPayload(frame: &mut Vec<u8>, chunk: &[u8]) -> Result<(), CoreLinkError> {
+    if chunk.len() >= MIN_DEFLATE_BYTES {
+        let mut encoder = Compress::new(Compression::fast(), false);
+        let status = encoder.compress_vec(chunk, frame, FlushCompress::Finish)
+            .map_err(|_| error("Session fragment compression failed"))?;
+        if status == Status::StreamEnd && encoder.total_out() < chunk.len() as u64 {
+            frame[8] |= DEFLATE_FLAG.to_be_bytes()[0];
+            return Ok(());
+        }
+        frame.truncate(SESSION_CHUNK_HEADER_BYTES);
+    }
+    frame.extend_from_slice(chunk);
+    Ok(())
+}
+
+/// Decodes one authenticated stream within the negotiated plaintext fragment budget.
+fn inflatePayload(payload: &[u8], limit: usize) -> Result<Vec<u8>, CoreLinkError> {
+    let mut decoder = Decompress::new(false);
+    let mut output = vec![0; limit + 1];
+    let status = decoder.decompress(payload, &mut output, FlushDecompress::Finish)
+        .map_err(|_| error("Invalid compressed session fragment"))?;
+    let length = decoder.total_out() as usize;
+    if status != Status::StreamEnd || decoder.total_in() != payload.len() as u64
+        || length == 0 || length > limit {
+        return Err(error("Invalid compressed session fragment boundary"));
+    }
+    output.truncate(length);
+    Ok(output)
+}
 
 /// Creates a protocol security error at the authenticated channel boundary.
 pub(super) fn error(message: impl Into<String>) -> CoreLinkError {
@@ -352,7 +388,7 @@ impl Channel {
                 .map_err(|_| error("Insufficient memory for encrypted peer fragment"))?;
             frame.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
             frame.extend_from_slice(&((index * self.chunkBytes) as u64).to_be_bytes());
-            frame.extend_from_slice(chunk);
+            appendPayload(&mut frame, chunk)?;
             let sequence = writer.cipher.next;
             writer.cipher.seal(&mut frame)?;
             self.raw.send(sessionFrame(sequence, frame)).await
@@ -408,9 +444,18 @@ impl Channel {
             if length <= SESSION_CHUNK_HEADER_BYTES { return Err(error("Truncated session fragment header or empty fragment")); }
             let total = usize::try_from(u64::from_be_bytes(bytes[..8].try_into().unwrap()))
                 .map_err(|_| error("Session message length exceeds addressable memory"))?;
-            let offset = usize::try_from(u64::from_be_bytes(bytes[8..16].try_into().unwrap()))
+            let flagsAndOffset = u64::from_be_bytes(bytes[8..16].try_into().unwrap());
+            let offset = usize::try_from(flagsAndOffset & !DEFLATE_FLAG)
                 .map_err(|_| error("Session fragment offset exceeds addressable memory"))?;
-            let payload = &bytes[SESSION_CHUNK_HEADER_BYTES..];
+            let compressed = flagsAndOffset & DEFLATE_FLAG != 0;
+            if compressed {
+                if length - SESSION_CHUNK_HEADER_BYTES > self.chunkBytes {
+                    return Err(error("Oversized compressed session fragment"));
+                }
+                bytes = inflatePayload(&bytes[SESSION_CHUNK_HEADER_BYTES..], self.chunkBytes.min(total.saturating_sub(offset)))?;
+            }
+            let header = if compressed { 0 } else { SESSION_CHUNK_HEADER_BYTES };
+            let payload = &bytes[header..];
             if payload.len() > self.chunkBytes || offset.checked_add(payload.len()).is_none_or(|end| end > total) {
                 return Err(error("Session fragment exceeds its declared message boundary"));
             }
@@ -422,7 +467,7 @@ impl Channel {
             } else {
                 if offset != 0 { return Err(error("Session message must start at offset zero")); }
                 // Preserve the single-frame path without allocating another complete payload.
-                bytes.drain(..SESSION_CHUNK_HEADER_BYTES);
+                bytes.drain(..header);
                 if bytes.len() == total {
                     self.activityRevision.fetch_add(1, Ordering::Relaxed);
                     return Ok(Some(EncodedMessage::fromBytes(bytes)));
