@@ -105,6 +105,14 @@ impl WebSocketHost for AppleHttpHost {
         self.inner.sendWebSocketMessage(streamId, message)
     }
 
+    /// Propagates native queue backpressure to the peer writer.
+    #[allow(non_snake_case)]
+    fn sendWebSocketMessageAsync<'a>(
+        &'a self, streamId: &'a str, message: Vec<u8>,
+    ) -> operit_host_api::HostOperationFuture<'a, ()> {
+        self.inner.sendWebSocketMessageAsync(streamId, message)
+    }
+
     /// Sends one UTF-8 text frame through the shared Apple networking Host.
     #[allow(non_snake_case)]
     fn sendWebSocketText(&self, streamId: &str, text: String) -> HostResult<()> {

@@ -1,7 +1,6 @@
 //! Bounded byte-stream buffering between synchronous Host callbacks and async readers.
-use operit_host_api::{HostResult, HostRuntimeTaskSchedulerHost};
 use std::sync::{Arc, Mutex as StdMutex};
-use tokio::sync::{oneshot, Mutex, Notify};
+use tokio::sync::{Mutex, Notify};
 
 #[derive(Default)]
 struct InboxState {
@@ -83,25 +82,6 @@ impl Inbox {
             Some(Ok(())) => Err("Peer connection closed".into()),
         }
     }
-}
-
-/// Runs synchronous Host I/O on the installed scheduler without blocking the executor.
-pub(super) async fn hostTask<T: Send + 'static>(
-    scheduler: &Arc<dyn HostRuntimeTaskSchedulerHost>,
-    task: impl FnOnce() -> HostResult<T> + Send + 'static,
-) -> Result<T, String> {
-    let (tx, rx) = oneshot::channel();
-    scheduler
-        .scheduleHostRuntimeTask(
-            "peer-transport-io",
-            Box::new(move || {
-                let _ = tx.send(task());
-            }),
-        )
-        .map_err(|e| e.to_string())?;
-    rx.await
-        .map_err(|_| "Host transport task cancelled".to_string())?
-        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

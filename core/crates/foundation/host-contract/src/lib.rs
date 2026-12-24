@@ -1659,6 +1659,14 @@ pub trait WebSocketHost: Send + Sync {
     #[allow(non_snake_case)]
     fn sendWebSocketMessage(&self, streamId: &str, message: Vec<u8>) -> HostResult<()>;
 
+    /// Enqueues a binary frame in order. Hosts with bounded queues await capacity.
+    #[allow(non_snake_case)]
+    fn sendWebSocketMessageAsync<'a>(
+        &'a self, streamId: &'a str, message: Vec<u8>,
+    ) -> HostOperationFuture<'a, ()> {
+        Box::pin(async move { self.sendWebSocketMessage(streamId, message) })
+    }
+
     /// Sends one UTF-8 text frame through an opened WebSocket.
     #[allow(non_snake_case)]
     fn sendWebSocketText(&self, streamId: &str, text: String) -> HostResult<()>;
