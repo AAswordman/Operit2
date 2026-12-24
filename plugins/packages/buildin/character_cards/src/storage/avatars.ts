@@ -1,12 +1,12 @@
 import type { CharacterStorage } from "./preferences";
 import { recordPrefix } from "./preferences";
+import { saveAvatar } from "../image-source";
 import { assertObject } from "../validation";
 
-/** Copies legacy configuration avatars into shared data before publishing their new references. */
+/** Copies legacy configuration and Operit1 avatars into shared data before publishing their new references. */
 export async function migrateCharacterAvatars(storage: CharacterStorage): Promise<void> {
   const sourceDirectory = ToolPkg.getConfigDir().replace(/\/$/, "") + "/avatars/";
   const targetDirectory = ToolPkg.getSpaceDataDir().replace(/\/$/, "") + "/avatars";
-  if (sourceDirectory === targetDirectory + "/") return;
   const cards = storage.configuration.cards;
   const updates: { key: string; source: string; target: string }[] = [];
   const copied = new Map<string, string>();
@@ -14,9 +14,12 @@ export async function migrateCharacterAvatars(storage: CharacterStorage): Promis
     if (!key.startsWith(recordPrefix)) continue;
     assertObject(value, "saved character");
     const source = value.avatarUri;
-    if (typeof source !== "string" || !source.startsWith(sourceDirectory)) continue;
-    const name = source.slice(sourceDirectory.length);
-    if (!/^[^/\\\0]+$/.test(name) || name === "." || name === "..") throw new Error("Invalid legacy avatar path: " + source);
+    if (typeof source !== "string") continue;
+    const imported = /^\/operitapp\/data\/imported\/operit1\/(?:files|external_files)\/(.*)$/.exec(source);
+    if (!imported && (sourceDirectory === targetDirectory + "/" || !source.startsWith(sourceDirectory))) continue;
+    const name = imported ? imported[1] : source.slice(sourceDirectory.length);
+    const segments = imported ? name.split("/") : [name];
+    if (segments.some(part => !/^[^/\\\0]+$/.test(part) || part === "." || part === "..")) throw new Error("Invalid legacy avatar path: " + source);
     let target = copied.get(source);
     if (target === undefined) {
       const original = await Tools.Files.exists(source);
@@ -25,16 +28,20 @@ export async function migrateCharacterAvatars(storage: CharacterStorage): Promis
         continue;
       }
       if (original.isDirectory) throw new Error("Legacy avatar is a directory: " + source);
-      target = targetDirectory + "/" + name;
-      const existing = await Tools.Files.exists(target);
-      if (existing.exists) {
-        const [before, after] = await Promise.all([Tools.Files.readBinary(source), Tools.Files.readBinary(target)]);
-        if (before.contentBase64 !== after.contentBase64) throw new Error("Shared avatar conflicts with its legacy source: " + target);
+      if (imported) {
+        target = await saveAvatar((await Tools.Files.readBinary(source)).contentBase64);
       } else {
-        const created = await Tools.Files.mkdir(targetDirectory, true);
-        if (!created.successful) throw new Error(created.details);
-        const result = await Tools.Files.copy(source, target);
-        if (!result.successful) throw new Error(result.details);
+        target = targetDirectory + "/" + name;
+        const existing = await Tools.Files.exists(target);
+        if (existing.exists) {
+          const [before, after] = await Promise.all([Tools.Files.readBinary(source), Tools.Files.readBinary(target)]);
+          if (before.contentBase64 !== after.contentBase64) throw new Error("Shared avatar conflicts with its legacy source: " + target);
+        } else {
+          const created = await Tools.Files.mkdir(targetDirectory, true);
+          if (!created.successful) throw new Error(created.details);
+          const result = await Tools.Files.copy(source, target);
+          if (!result.successful) throw new Error(result.details);
+        }
       }
       copied.set(source, target);
     }
