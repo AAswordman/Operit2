@@ -44,6 +44,48 @@ const _workspaceKey = ValueKey('native-workspace-content');
 void main() {
   setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
   tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
+  testWidgets('desktop retains sidebar session across chat themes', (
+    tester,
+  ) async {
+    final bridge = _registry();
+    bridge.preferences[_tabPreference] = chatSidebarTabIdentity(
+      'owner.first',
+      'history',
+    );
+    final expanded = ValueNotifier(true);
+    final chats = [_chat('chat-a'), _chat('chat-b')];
+
+    /// Changes the selected chat without changing the chat catalog.
+    DrawerConversationState selected(String id) => DrawerConversationState(
+      histories: chats,
+      currentChatId: id,
+      loading: false,
+    );
+
+    final conversations = ValueNotifier(selected('chat-a'));
+    addTearDown(expanded.dispose);
+    addTearDown(conversations.dispose);
+    await tester.pumpWidget(_tabletSidebar(bridge, expanded, conversations));
+    await tester.pumpAndSettle();
+    final launcher = find.byType(ToolPkgUiLauncherScreen);
+    final session = tester.state(launcher);
+    final theme = OperitTheme.of(tester.element(find.byType(TabletLayout)));
+    final original = theme.themePreferenceSnapshot;
+    final frosted = ThemePreferenceSnapshot.fromJson({
+      ...original.toJson(),
+      'transparentSurfaceEnabled': true,
+      'sidebarSurfaceStyle': 'frosted',
+    });
+    for (final snapshot in [frosted, original]) {
+      conversations.value = selected(snapshot == frosted ? 'chat-b' : 'chat-a');
+      theme.setInitialThemePreferenceSnapshot(snapshot);
+      await tester.pumpWidget(_tabletSidebar(bridge, expanded, conversations));
+      expect(session.mounted, isTrue);
+      await tester.pumpAndSettle();
+      expect(tester.state(launcher), same(session));
+    }
+  });
+
   testWidgets(
     'desktop conversation panel animates beside a fixed navigation rail',
     (tester) async {
@@ -2614,6 +2656,9 @@ class _SidebarRegistryBridge extends OperitRuntimeBridge {
   Stream<CoreEvent> watchStream(CoreWatchRequest request) {
     if (request.propertyName == 'preferencesFlow') {
       final fileName = (request.args as Map)['fileName'];
+      if (fileName == 'chat_replies.preferences.json') {
+        return Stream.value(_event(request, <String, Object?>{}));
+      }
       if (fileName == 'sidebar_dock.preferences.json') {
         return Stream<CoreEvent>.value(
           _event(request, Map<String, Object?>.of(directoryPreferences)),
