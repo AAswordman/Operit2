@@ -8,6 +8,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
+import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../common/components/M3LoadingIndicator.dart';
@@ -25,6 +26,24 @@ part 'TtsProviderWorkspace.dart';
 part 'TtsSettingsModels.dart';
 part 'SttProviderWidgets.dart';
 part 'SttProviderWorkspace.dart';
+
+/// A failed selection read must leave the provider list available for repair.
+Future<String?> _readTtsSelection(
+  GeneratedPreferencesTtsConfigManagerCoreProxy manager,
+) async {
+  try {
+    return await manager.getCurrentTtsConfigId();
+  } on CoreLinkError catch (error) {
+    if (ClientLogger.isInitialized) {
+      ClientLogger.w(
+        'Cannot read the global TTS selection',
+        tag: 'TtsSettings',
+        error: error,
+      );
+    }
+    return null;
+  }
+}
 
 /// Section widget that manages TTS providers and voices.
 class TtsProviderSection extends StatefulWidget {
@@ -44,7 +63,7 @@ class TtsProviderSection extends StatefulWidget {
 
 class _TtsProviderSectionState extends State<TtsProviderSection> {
   Future<_TtsSectionData>? _future;
-  late String _currentTtsConfigId;
+  String? _currentTtsConfigId;
 
   @override
   void initState() {
@@ -65,7 +84,7 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
     final host = await widget.clients.servicesRuntimeHostInfoService
         .runtimeHostDescriptor();
     final ttsConfigs = await ttsManager.getAllTtsConfigs();
-    final currentTtsConfigId = await ttsManager.getCurrentTtsConfigId();
+    final currentTtsConfigId = await _readTtsSelection(ttsManager);
     final catalog = await ttsManager.getProviderCatalogEntries();
     final ttsProviderCatalogEntries = [
       for (final entry in catalog)
@@ -111,7 +130,7 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
   Future<void> _openProviderWorkspace(
     _TtsProviderGroup group,
     List<core_proxy.TtsProviderCatalogEntry> providerCatalogEntries,
-    String currentConfigId,
+    String? currentConfigId,
   ) async {
     await _TtsProviderWorkspace.open(
       context: context,

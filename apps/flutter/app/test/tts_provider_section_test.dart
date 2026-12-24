@@ -12,7 +12,6 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
-import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
 import 'package:operit2/ui/features/settings/components/SettingsSatinControls.dart';
 import 'package:operit2/ui/features/settings/tts/TtsSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
@@ -21,6 +20,55 @@ import 'tts_message_playback_test.dart' show testSpeechHost;
 
 /// Verifies global voice selection preserves the existing provider widget tree.
 void main() {
+  testWidgets('a deleted global voice can be replaced from TTS settings', (
+    tester,
+  ) async {
+    final bridge = _TtsSettingsBridge()..currentConfigId = 'deleted';
+    await _pumpSection(tester, bridge);
+    await tester.tap(find.text('TTS 供应商'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('添加 TTS 供应商'), findsOneWidget);
+    expect(find.text('系统 TTS'), findsOneWidget);
+    expect(find.text('全局当前'), findsNothing);
+    expect(bridge.currentConfigId, 'deleted');
+    expect(
+      bridge.calls.where((c) => c.methodName == 'setCurrentTtsConfigId'),
+      isEmpty,
+    );
+
+    await tester.tap(find.text('SiliconFlow'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('设为全局'));
+    bridge.completeSelection();
+    await tester.pumpAndSettle();
+    expect(bridge.currentConfigId, 'remote');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('全局当前'), findsOneWidget);
+    expect(find.text('remote-model · remote-voice'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('deleting a voice still refreshes a group with a stale selection', (
+    tester,
+  ) async {
+    final bridge = _TtsSettingsBridge()..currentConfigId = 'deleted';
+    await _pumpSection(tester, bridge);
+    await tester.tap(find.text('TTS 供应商'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('SiliconFlow'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('remote-model · remote-voice'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, '删除'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.text('TTS 供应商'), findsOneWidget);
+    expect(find.text('SiliconFlow'), findsNothing);
+    expect(bridge.currentConfigId, 'deleted');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('unsupported system voices stay saved but hidden', (tester) async {
     final bridge = _TtsSettingsBridge()..systemSpeech = false;
     await _pumpSection(tester, bridge);
@@ -374,6 +422,14 @@ class _TtsSettingsBridge extends OperitRuntimeBridge {
       case 'getAllTtsConfigs':
         result = configs.map((config) => config.toJson()).toList();
       case 'getCurrentTtsConfigId':
+        if (!configs.any((config) => config.id == currentConfigId)) {
+          return encodeCoreLink({
+            'Err': {
+              'code': 'COMMAND_ERROR',
+              'message': 'current tts config not found: $currentConfigId',
+            },
+          });
+        }
         result = currentConfigId;
       case 'getProviderCatalogEntries':
         result = <Object?>[
