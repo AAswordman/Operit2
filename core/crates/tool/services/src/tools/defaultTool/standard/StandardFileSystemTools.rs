@@ -50,6 +50,8 @@ use super::StandardWebVisitTool::StandardWebVisitTool;
 
 const IMAGE_RECOGNITION_SYSTEM_PROMPT: &str = "You are an image reader providing observations for the main assistant. Use the user context to focus on relevant visible content, text, and spatial relationships. Return a concise, factual description in the user's language, preserve transcribed text in its original language, and mark unclear details.";
 
+const AUDIO_RECOGNITION_SYSTEM_PROMPT: &str = "You are an audio reader providing observations for the main assistant. Transcribe spoken content in its original language, and describe non-speech audio such as music, ambience, or speaker characteristics when the user context makes them relevant. Return a concise, factual report in the user's language, and mark unclear segments.";
+
 /// Every file operation enters the same preparation and remote dispatch chain.
 macro_rules! route_file {
     ($service:expr, $tool:expr, $prepared:expr) => {
@@ -349,9 +351,11 @@ impl StandardFileSystemTools {
             "pdf" | "doc" | "docx" => self.handleDocumentFileRead(tool, path, fileExt, bytes),
             "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" => {
                 self.handleMediaFileRead(tool, path, fileExt, bytes, "audio")
+                    .await
             }
             "mp4" | "mkv" | "mov" | "webm" | "avi" | "m4v" => {
                 self.handleMediaFileRead(tool, path, fileExt, bytes, "video")
+                    .await
             }
             _ => toolError(
                 tool,
@@ -388,8 +392,10 @@ impl StandardFileSystemTools {
     }
 
     #[allow(non_snake_case)]
-    /// Returns a pool link or metadata for an audio or video file.
-    fn handleMediaFileRead(
+    /// Returns a pool link or metadata for an audio or video file. Audio reads
+    /// additionally fall back to recognition-model transcription with the caller
+    /// intent, mirroring the image intent chain.
+    async fn handleMediaFileRead(
         &self,
         tool: &AITool,
         path: &str,
@@ -398,7 +404,8 @@ impl StandardFileSystemTools {
         mediaType: &str,
     ) -> ToolResult {
         let mimeType = mediaMimeType(mediaType, fileExt);
-        let content = if parameterBool(tool, &format!("direct_{mediaType}")) {
+        let directRequested = parameterBool(tool, &format!("direct_{mediaType}"));
+        if directRequested {
             let mediaId = MediaPoolManager::add_media_bytes(bytes, mimeType);
             if mediaId == "error" {
                 return toolError(
@@ -407,13 +414,43 @@ impl StandardFileSystemTools {
                     format!("Error registering {mediaType} file: {path}"),
                 );
             }
-            MediaLinkBuilder::media(mediaType, &mediaId)
-        } else {
-            format!(
-                "{} file info:\n- path: {path}\n- size_bytes: {}\n- extension: {fileExt}\n- mime_type: {mimeType}",
-                titleCase(mediaType), bytes.len(),
-            )
-        };
+            let content = MediaLinkBuilder::media(mediaType, &mediaId);
+            return successData(
+                tool,
+                ToolResultData::FileContentData(FileContentData {
+                    path: path.to_string(),
+                    size: content.len() as i64,
+                    content,
+                }),
+            );
+        }
+
+        let intent = optionalParameterValue(tool, "intent")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        // Direct links cannot reach the model from tool results, so non-direct
+        // audio reads answer with recognition output instead of raw metadata.
+        if mediaType == "audio" && !intent.is_empty() {
+            if let Some(recognitionResult) =
+                self.recognizeAudioWithIntent(bytes, mimeType, path, &intent).await
+            {
+                return successData(
+                    tool,
+                    ToolResultData::FileContentData(FileContentData {
+                        path: path.to_string(),
+                        size: recognitionResult.len() as i64,
+                        content: recognitionResult,
+                    }),
+                );
+            }
+        }
+
+        let content = format!(
+            "{} file info:\n- path: {path}\n- size_bytes: {}\n- extension: {fileExt}\n- mime_type: {mimeType}",
+            titleCase(mediaType), bytes.len(),
+        );
         successData(
             tool,
             ToolResultData::FileContentData(FileContentData {
@@ -422,6 +459,67 @@ impl StandardFileSystemTools {
                 content,
             }),
         )
+    }
+
+    #[allow(non_snake_case)]
+    /// Transcribes one audio file under a system role with the registered
+    /// audio-recognition model, using caller intent only as observation context.
+    /// Returns the model result when media registration and recognition succeed.
+    async fn recognizeAudioWithIntent(
+        &self,
+        bytes: &[u8],
+        mimeType: &str,
+        path: &str,
+        intent: &str,
+    ) -> Option<String> {
+        let mediaId = MediaPoolManager::add_media_bytes(bytes, mimeType);
+        if mediaId == "error" {
+            operit_util::AppLogger::AppLogger::w(
+                "StandardFileSystemTools",
+                &format!("unable to register audio for intent recognition: {path}"),
+            );
+            return None;
+        }
+
+        let prompt = format!(
+            "{}\n\nUser context:\n{}",
+            MediaLinkBuilder::audio(&mediaId),
+            intent,
+        );
+        let request = RuntimeChatCallRequest {
+            snapshots: None,
+            functionType: FunctionType::AUDIO_RECOGNITION,
+            turns: vec![
+                PromptTurn::new(PromptTurnKind::SYSTEM, AUDIO_RECOGNITION_SYSTEM_PROMPT),
+                PromptTurn::new(PromptTurnKind::USER, prompt),
+            ],
+            recordTokenUsage: false,
+            enableThinking: false,
+        };
+        let result = self.runtimeSupport.callChatModel(request).await;
+        MediaPoolManager::remove_media(&mediaId);
+
+        match result {
+            Ok(output) => {
+                let output = ChatUtils::remove_thinking_content(&output);
+                if !output.trim().is_empty() {
+                    Some(output)
+                } else {
+                    operit_util::AppLogger::AppLogger::w(
+                        "StandardFileSystemTools",
+                        &format!("audio recognition returned an empty result: {path}"),
+                    );
+                    None
+                }
+            }
+            Err(error) => {
+                operit_util::AppLogger::AppLogger::w(
+                    "StandardFileSystemTools",
+                    &format!("audio recognition failed for {path}: {error}"),
+                );
+                None
+            }
+        }
     }
 
     #[allow(non_snake_case)]

@@ -277,6 +277,116 @@ fn audio_and_video_links_are_converted_to_openai_multimodal_parts() {
     assert!(!body.to_string().contains("<link"));
 }
 
+/// Audio links inside tool results are relayed as readable user audio inputs.
+#[test]
+fn tool_result_audio_links_are_relayed_as_readable_user_inputs() {
+    use crate::chat::llmprovider::MediaLinkBuilder::MediaLinkBuilder;
+    use operit_util::MediaPoolManager::MediaPoolManager;
+
+    let audio_id = MediaPoolManager::add_media_bytes(b"audio", "audio/wav");
+    let prompt = MediaLinkBuilder::audio(&audio_id);
+    let history = vec![
+        PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![MessagePart::nativeToolCall(
+            "call".into(),
+            "call-id".into(),
+            "read_file".into(),
+            operit_model::MessagePartData::ToolCallArguments::from_provider(
+                json!({"path":"/tmp/note.wav"}),
+            )
+            .unwrap(),
+        )]),
+        PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![MessagePart::toolResult(
+            "result".into(),
+            0,
+            Some("call-id".into()),
+            "read_file".into(),
+            "success".into(),
+            prompt,
+        )]),
+    ];
+    let audio_provider = OpenAIProvider::new_with_capabilities(
+        "https://example.test/v1/chat/completions".to_string(),
+        "test-key".to_string().into(),
+        "test-model".to_string(),
+        "OPENAI_GENERIC".to_string(),
+        Vec::new(),
+        false,
+        true,
+        false,
+        true,
+    );
+    let body = audio_provider.create_request_body(&send_request(history)).unwrap();
+    MediaPoolManager::remove_media(&audio_id);
+
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0]["role"], "assistant");
+    assert_eq!(messages[1]["role"], "tool");
+    assert_eq!(messages[1]["content"], json!("[Audio/Video omitted]"));
+    assert_eq!(messages[2]["role"], "user");
+    let content = messages[2]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[0]["type"], "text");
+    assert_eq!(
+        content[0]["text"],
+        "The previous tool result included this audio."
+    );
+    assert_eq!(content[1]["type"], "input_audio");
+    assert_eq!(content[1]["input_audio"]["format"], "wav");
+    assert_eq!(content[1]["input_audio"]["data"], "YXVkaW8=");
+    assert!(!body.to_string().contains("<link"));
+}
+
+/// Without audio capability the tool-result audio link keeps the omitted placeholder.
+#[test]
+fn tool_result_audio_links_stay_omitted_without_audio_capability() {
+    use crate::chat::llmprovider::MediaLinkBuilder::MediaLinkBuilder;
+    use operit_util::MediaPoolManager::MediaPoolManager;
+
+    let audio_id = MediaPoolManager::add_media_bytes(b"audio", "audio/wav");
+    let prompt = MediaLinkBuilder::audio(&audio_id);
+    let history = vec![
+        PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![MessagePart::nativeToolCall(
+            "call".into(),
+            "call-id".into(),
+            "read_file".into(),
+            operit_model::MessagePartData::ToolCallArguments::from_provider(
+                json!({"path":"/tmp/note.wav"}),
+            )
+            .unwrap(),
+        )]),
+        PromptTurn::from_parts(PromptTurnKind::TOOL_RESULT, vec![MessagePart::toolResult(
+            "result".into(),
+            0,
+            Some("call-id".into()),
+            "read_file".into(),
+            "success".into(),
+            prompt,
+        )]),
+    ];
+    let text_only_provider = OpenAIProvider::new_with_capabilities(
+        "https://example.test/v1/chat/completions".to_string(),
+        "test-key".to_string().into(),
+        "test-model".to_string(),
+        "OPENAI_GENERIC".to_string(),
+        Vec::new(),
+        false,
+        false,
+        false,
+        true,
+    );
+    let body = text_only_provider
+        .create_request_body(&send_request(history))
+        .unwrap();
+    MediaPoolManager::remove_media(&audio_id);
+
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1]["role"], "tool");
+    assert_eq!(messages[1]["content"], json!("[Audio/Video omitted]"));
+    assert!(!body.to_string().contains("<link"));
+}
+
 /// Tool results are identified by call IDs, including results synthesized for interrupted calls.
 #[test]
 fn tool_result_wire_messages_omit_unsupported_name_fields() {
