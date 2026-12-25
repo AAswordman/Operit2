@@ -588,9 +588,9 @@ Widget _withDirectModifierProps(
   if (padding != null) {
     current = Padding(padding: padding, child: current);
   }
-  // Put row ink above its decoration and inside its full padded hit region.
-  // Wrapping a decorated row afterwards hides the splash behind the background.
-  if (nodeType == 'Row' && _actionId(props['onClick']) != null) {
+  // Keep the full padded target interactive and its ink above the background.
+  if ((nodeType == 'Row' || nodeType == 'Box') &&
+      _actionId(props['onClick']) != null) {
     final clipArgs =
         _modifierOpByToken(props['modifier'], 'clip')?['args']
             as List<Object?>?;

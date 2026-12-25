@@ -223,6 +223,8 @@ pub struct ComposeGeneratedBoxProps {
     pub content: Option<ComposeChildren>,
     /// Alignment used to position child content within the available bounds.
     pub contentAlignment: Option<ComposeAlignment>,
+    /// Optional click action for the entire box, including padding.
+    pub onClick: Option<Arc<dyn Fn() -> ComposeGeneratedRowPropsOnClickOutput + Send + Sync>>,
     /// Passes the parent's minimum constraints through to child content when true.
     pub propagateMinConstraints: Option<bool>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
