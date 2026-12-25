@@ -4856,13 +4856,14 @@
   "extensionDependencyIncompatible": "Несовместимая версия",
   "extensionDependencyUnresolved": "Неразрешенная зависимость",
   "extensionDependencySuspended": "Зависимость приостановилась",
-  "extensionDependencySuspendedBy": "Задержка с другим плагином",
+  "extensionPauseReason": "Причина приостановки",
+  "extensionDependencySuspendedBy": "Приостановлен",
   "extensionDependencyMissingDescription": "Этот необходимый плагин не установлен.",
   "extensionDependencyDisabledDescription": "Требуемый плагин установлен, но не включен.",
   "extensionDependencyIncompatibleDescription": "Требуемая версия плагина не соответствует диапазону, заявленному в манифесте.",
   "extensionDependencyUnresolvedDescription": "Требуемый плагин имеет круговую или нереализованную зависимость. Текущий плагин прекратил загрузку.",
   "extensionDependencySuspendedDescription": "Требуемый плагин приостанавливается активным рабочим пространством. Отключение этого рабочего пространства восстанавливает его прежнее включенное состояние.",
-  "extensionDependencySuspendedByDescription": "Приостановлено рабочее пространство «{pluginName}». Данные плагина и предшествующее включенное состояние сохраняются.",
+  "extensionDependencySuspendedByDescription": "Этот плагин не работает, пока включён «{pluginName}». Отключите «{pluginName}», чтобы возобновить работу. Данные и настройки сохранятся.",
   "@extensionDependencySuspendedByDescription": {
     "placeholders": {
       "pluginName": {

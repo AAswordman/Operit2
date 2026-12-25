@@ -834,14 +834,16 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     return <Widget>[
       if (runtime.dependencyIssues.isNotEmpty)
         StoreDetailSection(
-          title: l10n.extensionDependencyIssues,
+          title: runtime.dependencyIssues.every((issue) => issue.code == 'suspended_by')
+              ? l10n.extensionPauseReason
+              : l10n.extensionDependencyIssues,
           count: runtime.dependencyIssues.length,
           child: Column(
             children: <Widget>[
               for (final issue in runtime.dependencyIssues)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: _dependencyIssueCard(context, issue, data.runtimes),
+                  child: _dependencyIssueCard(context, issue, data),
                 ),
             ],
           ),
@@ -1937,23 +1939,26 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
 Widget _dependencyIssueCard(
   BuildContext context,
   core_proxy.ToolPkgDependencyIssue issue,
-  List<core_proxy.ToolPkgContainerRuntime> runtimes,
+  _ToolPkgDetails data,
 ) {
   final l10n = context.l10n;
   // Missing dependencies have no installed manifest from which to read a name.
+  final languageCode = Localizations.localeOf(context).languageCode;
   final name = issue.code == 'missing'
       ? issue.id
       : localizedText(
-          runtimes
+          data.runtimes
               .singleWhere((runtime) => runtime.packageName == issue.id)
               .displayName,
-          languageCode: Localizations.localeOf(context).languageCode,
+          languageCode: languageCode,
         );
   return StoreNoticeCard(
     icon: Icons.link_off_rounded,
     tone: StoreNoticeTone.error,
     title: l10n.extensionDependencyIssueTitle(
-      name,
+      issue.code == 'suspended_by'
+          ? localizedText(data.runtime.displayName, languageCode: languageCode)
+          : name,
       _dependencyIssueStatus(issue, l10n),
     ),
     message: _dependencyIssueDescription(issue, name, l10n),
