@@ -34,7 +34,7 @@ import '../common/ChatInputEnterShortcuts.dart';
 import '../common/ChatMentionSuggestionPopup.dart';
 import '../common/ChatPendingMessageQueuePanel.dart';
 import '../common/ChatPastedImageHandler.dart';
-import '../common/InputProcessingStatusLane.dart';
+import '../common/InputProcessingStatus.dart';
 import '../../../../../../common/components/ValueListenableSelector.dart';
 import '../common/PendingQueueMessageItem.dart';
 import 'AgentInputMenuPopup.dart';

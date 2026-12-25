@@ -28,7 +28,6 @@ import 'package:operit2/ui/features/chat/components/ChatScrollNavigator.dart';
 import 'package:operit2/ui/features/chat/components/MessageContextMenu.dart';
 import 'package:operit2/ui/features/chat/components/part/StructuredMessagePartRenderer.dart';
 import 'package:operit2/ui/features/chat/components/part/ThinkToolsXmlNodeGrouper.dart';
-import 'package:operit2/ui/features/chat/components/style/input/common/InputProcessingStatusLane.dart';
 import 'package:operit2/ui/features/chat/components/style/cursor/CursorStyleChatMessage.dart';
 import 'package:operit2/ui/features/chat/components/style/common/ChatTimelineMarker.dart';
 import 'package:operit2/ui/features/chat/components/style/bubble/BubbleAiMessageComposable.dart';
@@ -2639,7 +2638,7 @@ void main() {
     });
   }
 
-  testWidgets('reserves transcript padding for the floating status lane', (
+  testWidgets('keeps standard transcript padding above the composer', (
     tester,
   ) async {
     final scrollController = ScrollController();
@@ -2668,7 +2667,6 @@ void main() {
         isLoading: false,
         scrollController: scrollController,
         autoScrollToBottom: autoScrollToBottom,
-        bottomContentInset: inputProcessingStatusLaneHeight,
       ),
     );
     await tester.pump();
@@ -2678,12 +2676,7 @@ void main() {
     );
     expect(
       (listView.slivers.last as SliverPadding).padding,
-      const EdgeInsets.fromLTRB(
-        16,
-        16,
-        16,
-        16 + inputProcessingStatusLaneHeight,
-      ),
+      const EdgeInsets.all(16),
     );
   });
 

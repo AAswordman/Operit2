@@ -1533,20 +1533,6 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                   );
                 },
               ),
-              _SatinToggleChip(
-                fullWidth: true,
-                icon: Icons.hourglass_top_outlined,
-                label: context.l10n.uiAppearanceSettingsPanelLabel4,
-                tooltip: l10n.settingsAppearanceShowInputProcessingStatus,
-                value: snapshot.showInputProcessingStatus,
-                onChanged: (value) {
-                  unawaited(
-                    themeController.saveThemeSettings(
-                      showInputProcessingStatus: value,
-                    ),
-                  );
-                },
-              ),
             ],
           ),
           const SizedBox(height: 10),
