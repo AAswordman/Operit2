@@ -12,7 +12,7 @@ use operit_link::{fromCoreValue, toCoreValue, CoreCallRequest, CorePushRequest, 
 use operit_store::sync::SPACE_SYNC_DOMAINS;
 use operit_store::SyncOperationStore::SyncReceipt;
 use operit_store::CoreSpaceStore::{CoreSpace, CoreSpaceStore};
-use operit_store::NetworkControlStore::NetworkControlStore;
+use operit_store::NetworkControlStore::{NetworkControlStore, SpaceControlManifest};
 use operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore;
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 use operit_store::RuntimeFileSyncStore::{BlobTransfer, RuntimeFileSyncReference, RuntimeFileSyncStore, SYNC_BLOB_CHUNK_BYTES};
@@ -78,6 +78,9 @@ pub(crate) struct PeerSyncStatus {
 /// without creating business operations.
 #[derive(Clone, Default)]
 struct PeerSyncGate {
+    /// Only a scheduling hint for older peers with byte-ordered export hashes.
+    /// Scoped by peer and by both revisions. Never used for authorization.
+    equivalentControl: Option<(SpaceControlManifest, String)>,
     /// Every caller uses the same peer pass, including route changes.
     execution: Arc<PeerQueue>,
     /// Summarized remote clock observed at the last completed full pass.
@@ -95,6 +98,10 @@ struct PeerSyncGate {
 }
 
 impl PeerSyncGate {
+    fn matchesExport(&self, local: &SpaceControlManifest, remote: &str) -> bool {
+        self.equivalentControl.as_ref().is_some_and(|(ours, theirs)| local == ours && remote == theirs)
+    }
+
     fn backoffElapsed(&self, now: i64) -> bool {
         if self.consecutiveFailures == 0 {
             return true;
@@ -815,6 +822,15 @@ impl SpacePersistenceSyncService {
         Ok(format!("digest:{digest}"))
     }
 
+    /// Advertise the same independently computed revision to the old reader.
+    /// A local change invalidates the mapping before another page can be read.
+    pub(crate) fn exportRevision(&self, peer: &str, manifest: &SpaceControlManifest) -> String {
+        let gates = self.state.peerGates.lock().unwrap_or_else(|err| err.into_inner());
+        gates.get(peer).and_then(|gate| gate.equivalentControl.as_ref())
+            .filter(|(ours, _)| ours == manifest)
+            .map(|(_, legacy)| legacy.clone()).unwrap_or_else(|| manifest.revision.clone())
+    }
+
     /// Checks pairing-authorized authority metadata before any Space-scoped clock probe.
     async fn pairedPeerPassRequired(
         &self,
@@ -833,7 +849,10 @@ impl SpacePersistenceSyncService {
         let local = self.state.spaceStore.space()?;
         let manifest = NetworkControlStore::new(self.state.localRuntime.runtimeStorageHost())?
             .spaceControlManifest(&local.spaceId)?;
-        if header.space != local || !header.departures.is_empty() || header.controlRevision != manifest.revision {
+        let sameControl = header.controlCount == manifest.count && (header.controlRevision == manifest.revision
+            || self.state.peerGates.lock().map_err(|error| error.to_string())?
+                .get(peer).is_some_and(|gate| gate.matchesExport(&manifest, &header.controlRevision)));
+        if header.space != local || !header.departures.is_empty() || !sameControl {
             // A changed authority boundary must be reconciled through the pairing.
             // A scoped clock RPC here would reject the very exit that repairs it.
             cycleDecisions.insert(peer.to_owned(), true);
@@ -1341,12 +1360,27 @@ impl SpacePersistenceSyncService {
         service.observePeerSpaceSnapshot(peerNodeId, remote)?;
         self.applyRemovedMemberEffects(&snapshotControlOperations)?;
         let local = crate::NodeSpaceService::peerSpaceSnapshotForPeer(&service, peerNodeId)?;
-        let useReference = protocol.as_ref().is_some_and(|protocol| protocol.projectionReference)
-            && referenceRevision.is_some() && local.space.spaceId == remoteSpaceId
+        let sameControl = referenceRevision.is_some() && local.space.spaceId == remoteSpaceId
             && !remoteHasDepartures && local.departures.is_empty()
             && crate::NodeSpaceService::space_projection::sameControlOperations(
                 &local.controlOperations, &snapshotControlOperations);
         drop(snapshotControlOperations);
+        // Bind an older peer's byte-sensitive digest to the exact snapshot we
+        // compared, never to a later store read that could include a new edit.
+        let equivalent = match referenceRevision.as_ref() {
+            Some(remote) if sameControl => {
+                let manifest = SpaceControlManifest::from_replica(&local.space.spaceId, &local.controlOperations)?;
+                if manifest.revision == *remote {
+                    None
+                } else {
+                    SpaceControlManifest::legacy_replica(&local.space.spaceId, &local.controlOperations, peerNodeId)
+                        .ok().filter(|legacy| legacy.revision == *remote)
+                        .map(|legacy| (manifest, legacy.revision))
+                }
+            }
+            _ => None,
+        };
+        let useReference = sameControl && protocol.as_ref().is_some_and(|protocol| protocol.projectionReference);
         let (method, arguments) = if useReference {
             use crate::NodeSpaceService::space_projection::ProjectionObservation;
             let observation = ProjectionObservation { controlRevision: referenceRevision.unwrap(),
@@ -1365,7 +1399,10 @@ impl SpacePersistenceSyncService {
         }
         let response = self.state.nodeRouter.callNode(peerNodeId.to_owned(), request).await;
         let remoteSpace: CoreSpace = decodeCoreResponse(response.result.map_err(syncLinkError)?)?;
-        Ok(self.state.spaceStore.space()?.spaceId == remoteSpace.spaceId)
+        let sameSpace = self.state.spaceStore.space()?.spaceId == remoteSpace.spaceId;
+        let mut gates = self.state.peerGates.lock().map_err(|error| error.to_string())?;
+        gates.entry(peerNodeId.to_owned()).or_default().equivalentControl = if sameSpace { equivalent } else { None };
+        Ok(sameSpace)
     }
 
     /// Validates that one reachable CoreNode belongs to the same synchronized Device Space.
@@ -2030,6 +2067,18 @@ fn pageAddsNewOperations(
 #[cfg(test)]
 mod page_budget_tests {
     use super::*;
+
+    #[test]
+    fn legacy_control_equivalence_requires_both_verified_revisions() {
+        let mut gate = PeerSyncGate::default();
+        let local = SpaceControlManifest { revision: "local".into(), count: 2 };
+        assert!(!gate.matchesExport(&local, "peer"));
+        gate.equivalentControl = Some((local.clone(), "peer".into()));
+        assert!(gate.matchesExport(&local, "peer"));
+        assert!(!gate.matchesExport(&local, "edited"));
+        let changed = SpaceControlManifest { revision: "changed".into(), count: 2 };
+        assert!(!gate.matchesExport(&changed, "peer"));
+    }
 
     #[test]
     fn borrowed_application_batch_preserves_wire_arguments() {

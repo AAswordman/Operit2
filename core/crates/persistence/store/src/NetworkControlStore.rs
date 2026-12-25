@@ -33,6 +33,68 @@ pub struct SpaceControlManifest {
     pub count: usize,
 }
 
+/// Replicas may have received the same JSON through different serializers.
+/// Preserve all payload fields and array order while normalizing object keys.
+fn replica_record(operation: &SyncOperation) -> Result<Box<serde_json::value::RawValue>, String> {
+    let canonical = operation.with_payload(crate::Transaction::CanonicalValue(&operation.payload));
+    serde_json::value::to_raw_value(&canonical).map_err(|error| error.to_string())
+}
+
+impl SpaceControlManifest {
+    /// Derives the scheduling boundary from a complete, unique replica snapshot.
+    pub fn from_replica(space: &str, commands: &[SyncOperation]) -> Result<Self, String> {
+        Self::replica_revision(space, commands, None)
+    }
+
+    /// Older replicas serialized local commands in declaration order and
+    /// received payloads in sorted map order. Reproduce that encoding only if
+    /// every typed round trip preserves the entire immutable payload.
+    pub fn legacy_replica(space: &str, commands: &[SyncOperation], author: &str) -> Result<Self, String> {
+        Self::replica_revision(space, commands, Some(author))
+    }
+
+    fn replica_revision(space: &str, commands: &[SyncOperation], author: Option<&str>) -> Result<Self, String> {
+        let sorted: BTreeMap<_, _> = commands.iter().map(|op| (&op.opId, op)).collect();
+        if sorted.len() != commands.len() { return Err("Duplicate control operation id".into()); }
+        let mut hash = Self::start(space);
+        for (id, op) in sorted {
+            let encoded = if author == Some(op.originDeviceId.as_str()) {
+                let record = decodeControlOperation(op)?;
+                if serde_json::to_value(&record).map_err(|e| e.to_string())? != op.payload {
+                    return Err("Legacy command encoding would change the payload".into());
+                }
+                serde_json::value::to_raw_value(&op.with_payload(record)).map_err(|e| e.to_string())?
+            } else {
+                replica_record(op)?
+            };
+            Self::record(&mut hash, id, &encoded);
+        }
+        Ok(Self::finish(hash, commands.len()))
+    }
+
+    fn start(space: &str) -> sha2::Sha256 {
+        use sha2::Digest;
+        let mut hash = sha2::Sha256::new();
+        hash.update(b"operit.endpoint-control-export.v1\0");
+        hash.update((space.len() as u64).to_be_bytes());
+        hash.update(space.as_bytes());
+        hash
+    }
+
+    fn record(hash: &mut sha2::Sha256, id: &str, json: &serde_json::value::RawValue) {
+        use sha2::Digest;
+        for bytes in [id.as_bytes(), json.get().as_bytes()] {
+            hash.update((bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
+        }
+    }
+
+    fn finish(hash: sha2::Sha256, count: usize) -> Self {
+        use sha2::Digest;
+        Self { revision: format!("{:x}", hash.finalize()), count }
+    }
+}
+
 /// Selects metadata or one explicit page from the same immutable export.
 enum ControlExportQuery<'a> {
     Manifest,
@@ -680,25 +742,37 @@ impl NetworkControlStore {
     #[inline(never)]
     fn readSpaceControlProjection(&self, spaceId: &str, query: ControlExportQuery<'_>)
         -> Result<(SpaceControlManifest, Option<Box<serde_json::value::RawValue>>), String> {
-        use sha2::{Digest, Sha256};
         validateSpaceId(spaceId)?;
-        if self.nodeLocalOnly && self.storage.list("runtime/sync/").map_err(|error| error.to_string())?
+        if !self.nodeLocalOnly {
+            let shared = self.syncOperationStore.networkControlReadModel(false).map_err(|e| e.to_string())?;
+            let mut model = lockControlReadModel(&shared).map_err(|e| e.to_string())?;
+            let (manifest, commands) = model.replica_export(spaceId)?;
+            let operation = match query {
+                ControlExportQuery::Manifest => None,
+                ControlExportQuery::Page { revision, after } => {
+                    if revision.is_some_and(|expected| expected != manifest.revision) {
+                        return Err("SPACE_EXPORT_CHANGED: Restart the endpoint export".into());
+                    }
+                    if after.is_some_and(|id| !commands.iter().any(|op| op.opId == id)) {
+                        return Err("SPACE_EXPORT_CURSOR_INVALID: Unknown operation cursor".into());
+                    }
+                    commands.iter().filter(|op| after.is_none_or(|id| op.opId.as_str() > id))
+                        .min_by_key(|op| &op.opId).map(replica_record).transpose()?
+                }
+            };
+            return Ok((manifest, operation));
+        }
+        // Endpoints retain byte-exact paging over the bounded encoded projection.
+        if self.storage.list("runtime/sync/").map_err(|error| error.to_string())?
             .iter().any(|entry| !entry.isDirectory) {
             return Err("SPACE_EXPORT_MIGRATION_REQUIRED: Endpoint journal is not retired".into());
         }
         let mut entries = Vec::new();
-        if self.nodeLocalOnly {
-            self.controlProjection.visitEncodedEntries(|_, json| {
-                let (envelope, record, _) = decodeEncodedControlOperation(json)?;
-                if record.spaceId == spaceId { entries.push((envelope.opId.into_owned(), json.to_owned())); }
-                Ok(())
-            }).map_err(|error| error.to_string())?;
-        } else {
-            for operation in self.spaceOperations(spaceId)? {
-                let json = serde_json::value::to_raw_value(&operation).map_err(|error| error.to_string())?;
-                entries.push((operation.opId, json));
-            }
-        }
+        self.controlProjection.visitEncodedEntries(|_, json| {
+            let (envelope, record, _) = decodeEncodedControlOperation(json)?;
+            if record.spaceId == spaceId { entries.push((envelope.opId.into_owned(), json.to_owned())); }
+            Ok(())
+        }).map_err(|error| error.to_string())?;
         let mut records: BTreeMap<String, Box<serde_json::value::RawValue>> = BTreeMap::new();
         for (id, json) in entries {
             if let Some(old) = records.get(&id) {
@@ -707,17 +781,9 @@ impl NetworkControlStore {
                 if old != incoming { return Err("Conflicting immutable Space control operation".into()); }
             } else { records.insert(id, json); }
         }
-        let mut hash = Sha256::new();
-        hash.update(b"operit.endpoint-control-export.v1\0");
-        hash.update((spaceId.len() as u64).to_be_bytes());
-        hash.update(spaceId.as_bytes());
-        for (id, json) in &records {
-            for bytes in [id.as_bytes(), json.get().as_bytes()] {
-                hash.update((bytes.len() as u64).to_be_bytes());
-                hash.update(bytes);
-            }
-        }
-        let manifest = SpaceControlManifest { revision: format!("{:x}", hash.finalize()), count: records.len() };
+        let mut hash = SpaceControlManifest::start(spaceId);
+        for (id, json) in &records { SpaceControlManifest::record(&mut hash, id, json); }
+        let manifest = SpaceControlManifest::finish(hash, records.len());
         let operation = match query {
             ControlExportQuery::Manifest => None,
             ControlExportQuery::Page { revision, after } => {

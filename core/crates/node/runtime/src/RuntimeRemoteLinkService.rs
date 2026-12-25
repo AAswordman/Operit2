@@ -1582,6 +1582,9 @@ impl crate::NodeSpaceService::NodeSpaceContext for RuntimeRemoteLinkService {
     fn storage(&self) -> Arc<dyn operit_host_api::RuntimeStorageHost> { self.localRuntime.runtimeStorageHost() }
     fn spaceStore(&self) -> &CoreSpaceStore { &self.spaceStore }
     fn networkControlStore(&self) -> &NetworkControlStore { &self.networkControlStore }
+    fn controlExportRevision(&self, peer: &str, manifest: &operit_store::NetworkControlStore::SpaceControlManifest) -> String {
+        self.persistenceSync.exportRevision(peer, manifest)
+    }
     fn peers(&self) -> Result<Arc<dyn crate::RuntimePeerService::RuntimePeerService>, String> {
         Ok(self.nodeServices()?.peers())
     }
