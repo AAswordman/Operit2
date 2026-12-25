@@ -75,6 +75,51 @@ fn process_token(process: windows_sys::Win32::Foundation::HANDLE) -> io::Result<
     Ok(unsafe { OwnedHandle::from_raw_handle(token) })
 }
 
+/// Reports whether the current process token is elevated by UAC.
+pub fn process_is_elevated() -> io::Result<bool> {
+    elevated(unsafe { GetCurrentProcess() })
+}
+
+/// Detects the locked or pre-logon desktop whose capture and input need a system token.
+pub fn secure_desktop_active() -> io::Result<bool> {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTSFreeMemory, WTSQuerySessionInformationW, WTSINFOEXW, WTSSessionInfoEx,
+        WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSUserName,
+    };
+    let mut buffer = std::ptr::null_mut();
+    let mut size = 0;
+    unsafe {
+        if WTSQuerySessionInformationW(
+            std::ptr::null_mut(), WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buffer, &mut size,
+        ) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let info = buffer.cast::<WTSINFOEXW>();
+        let flags = if size as usize >= size_of::<WTSINFOEXW>() && (*info).Level == 1 {
+            Ok((*info).Data.WTSInfoExLevel1.SessionFlags)
+        } else {
+            Err(io::Error::other("Invalid Windows session information"))
+        };
+        WTSFreeMemory(buffer.cast());
+        let flags = flags?;
+        if flags == WTS_SESSIONSTATE_LOCK as i32 {
+            return Ok(true);
+        }
+        let mut user = std::ptr::null_mut();
+        let mut user_size = 0;
+        if WTSQuerySessionInformationW(
+            std::ptr::null_mut(), WTS_CURRENT_SESSION, WTSUserName, &mut user, &mut user_size,
+        ) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let name = std::slice::from_raw_parts(user.cast::<u16>(), user_size as usize / 2);
+        let text = String::from_utf16_lossy(name);
+        let username = text.trim_end_matches('\0');
+        WTSFreeMemory(user.cast());
+        Ok(username.is_empty() || username == "SYSTEM")
+    }
+}
+
 /// Checks the actual UAC token rather than membership in the Administrators group.
 fn elevated(process: windows_sys::Win32::Foundation::HANDLE) -> io::Result<bool> {
     use windows_sys::Win32::Security::{TokenElevation, TOKEN_ELEVATION};

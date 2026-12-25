@@ -136,6 +136,7 @@ public static class OperitUiTree {
     }
 }
 public static partial class OperitUiInput {
+    private const uint GENERIC_ALL = 0x10000000;
     /// Reads process names once per observation, without a system scan per HWND.
     public static Dictionary<int, string> ProcessNames() {
         var names = new Dictionary<int, string>();
@@ -371,8 +372,26 @@ public static partial class OperitUiInput {
     [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT {
         public ushort key, scan; public uint flags, time; public UIntPtr extra;
     }
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetThreadDesktop(IntPtr desktop);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
+    private static IntPtr selectedInputDesktop = IntPtr.Zero;
+    /// Attaches this input thread to the desktop Windows currently routes user input to (including Winlogon).
+    private static void SelectInputDesktop() {
+        IntPtr input = OpenInputDesktop(0, false, GENERIC_ALL);
+        if (input == IntPtr.Zero)
+            throw new InvalidOperationException("Windows denied access to the active input desktop (error " + Marshal.GetLastWin32Error() + "); grant administrator authorization for lock screen input");
+        if (!SetThreadDesktop(input)) {
+            int error = Marshal.GetLastWin32Error();
+            CloseDesktop(input);
+            throw new InvalidOperationException("Windows rejected the active input desktop (error " + error + ")");
+        }
+        if (selectedInputDesktop != IntPtr.Zero) CloseDesktop(selectedInputDesktop);
+        selectedInputDesktop = input;
+    }
     /// Sends input only when Windows accepts every event in the batch.
     private static void Send(INPUT[] events) {
+        SelectInputDesktop();
         if (SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(INPUT))) != events.Length)
             throw new InvalidOperationException("Windows rejected UI input; check target process privileges and the interactive desktop");
     }
@@ -502,6 +521,7 @@ public static partial class OperitUiInput {
         }
         var desktop = DisplayFrame(displayId);
         var point = SurfacePoint(new[] { desktop.Left, desktop.Top, desktop.Width, desktop.Height }, x, y);
+        SelectInputDesktop();
         if (!SetCursorPos(point.x, point.y)) throw new InvalidOperationException("SetCursorPos failed");
         if (phase == "down") { Mouse(desktopDown[button]); desktopButtons.Add(button); }
         if (phase == "up") { Mouse(desktopUp[button]); desktopButtons.Remove(button); }
@@ -569,7 +589,7 @@ public static partial class OperitUiInput {
     /// Copies the requested HWND or desktop pixels for both PNG and JPEG capture.
     private static void CapturePixels(IntPtr window, int[] frame, Bitmap source) {
         using (var graphics = Graphics.FromImage(source)) {
-            if (window == IntPtr.Zero) graphics.CopyFromScreen(frame[0], frame[1], 0, 0, source.Size);
+            if (window == IntPtr.Zero) { SelectInputDesktop(); graphics.CopyFromScreen(frame[0], frame[1], 0, 0, source.Size); }
             else { var dc = graphics.GetHdc(); try { if (!PrintWindow(window, dc, 2)) throw new InvalidOperationException("Windows could not capture the requested window"); } finally { graphics.ReleaseHdc(dc); } }
         }
     }
