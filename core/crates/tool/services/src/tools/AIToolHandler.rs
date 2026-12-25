@@ -2468,10 +2468,19 @@ mod tests {
         request: RuntimeChatSendRequest,
     ) -> ToolRuntimeSupportFuture<'a, Result<operit_plugin_sdk::js_sdk::results::MessageSendResultData, String>> { panic!("Unexpected runtime service: sendChatMessage") }
         /// Rejects unexpected application service access in execution pipeline tests.
+    /// Verifies that the audio reader supplies a live M4A link and the current question.
     fn callChatModel<'a>(
         &'a self,
         request: RuntimeChatCallRequest,
-    ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> { panic!("Unexpected runtime service: callChatModel") }
+    ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> {
+        assert_eq!(request.functionType, operit_model::FunctionType::FunctionType::AUDIO_RECOGNITION);
+        let id = request.turns[1].content.strip_prefix("<link type=\"audio\" id=\"")
+            .and_then(|text| text.strip_suffix("\"></link>\n\nUser context:\nTranscribe this"))
+            .expect("audio link and user context");
+        let audio = operit_util::MediaPoolManager::MediaPoolManager::get_media(id).unwrap();
+        assert_eq!(audio.mime_type, "audio/mp4");
+        Box::pin(async { Ok("<think>internal</think>hello".into()) })
+    }
     }
 
     /// Bounds verification through the configured platform timer instead of a Tokio-specific deadline.
@@ -2967,6 +2976,33 @@ mod tests {
         assert_eq!(files.readFile(&path).unwrap(), "updated");
         files.writeFile(&path, "application", false).unwrap();
         assert_eq!(files.readFile(&path).unwrap(), "application");
+    }
+
+    /// Reads M4A through the audio binding, direct input, and metadata-only paths.
+    #[tokio::test]
+    async fn read_file_routes_audio() {
+        use operit_util::MediaPoolManager::MediaPoolManager;
+        let fixture = TransferFixture::new();
+        let path = "/operitapp/data/recording.m4a";
+        fixture.files.writeFileBytes(path, b"sample").unwrap();
+        for (direct, intent) in [(false, "Transcribe this"), (true, "Transcribe this"), (false, "")] {
+            let result = fixture.tools.readFile(&transfer_call("read_file", &[
+                ("path", path), ("direct_audio", &direct.to_string()), ("audio_intent", intent),
+            ])).await;
+            let ToolResultData::FileContentData(data) = result.result else {
+                panic!("Expected audio content: {:?}", result.error);
+            };
+            if direct {
+                let id = data.content.strip_prefix("<link type=\"audio\" id=\"")
+                    .and_then(|tag| tag.strip_suffix("\"></link>")).unwrap();
+                assert!(MediaPoolManager::get_media(id).is_some());
+                MediaPoolManager::remove_media(id);
+            } else if intent.is_empty() {
+                assert!(data.content.starts_with("Audio file info:"));
+            } else {
+                assert_eq!(data.content.trim(), "hello");
+            }
+        }
     }
 
     /// Routes both HEIF extensions through model image registration and host OCR.

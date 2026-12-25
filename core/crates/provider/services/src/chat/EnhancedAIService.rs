@@ -2668,26 +2668,20 @@ impl EnhancedAIService {
             ));
         }
 
-        let recognitionIntent = if (runtime.hasImageRecognition && !runtime.chatModelHasDirectImage)
-            || (runtime.hasAudioRecognition && !runtime.chatModelHasDirectAudio)
-            || (runtime.hasVideoRecognition && !runtime.chatModelHasDirectVideo)
-        {
-            context
-                .conversationHistory
-                .iter()
-                .rev()
-                .find(|turn| turn.kind == PromptTurnKind::USER)
-                .map(|turn| turn.content.as_str())
-        } else {
-            None
-        };
+        let userContext = context
+            .conversationHistory
+            .iter()
+            .rev()
+            .find(|turn| turn.kind == PromptTurnKind::USER)
+            .map(|turn| turn.content.as_str());
         for invocation in &mut toolInvocations {
             configureModelFileRead(
                 &mut invocation.tool,
                 runtime.chatModelHasDirectImage,
                 runtime.chatModelHasDirectAudio,
                 runtime.chatModelHasDirectVideo,
-                recognitionIntent,
+                userContext.filter(|_| runtime.hasImageRecognition && !runtime.chatModelHasDirectImage),
+                userContext.filter(|_| runtime.hasAudioRecognition && !runtime.chatModelHasDirectAudio),
             );
         }
 
@@ -3104,11 +3098,12 @@ fn configureModelFileRead(
     directImage: bool,
     directAudio: bool,
     directVideo: bool,
-    recognitionIntent: Option<&str>,
+    imageIntent: Option<&str>,
+    audioIntent: Option<&str>,
 ) {
     if tool.name != "read_file" { return; }
     tool.parameters.retain(|parameter| !matches!(parameter.name.as_str(),
-        "direct_image" | "direct_audio" | "direct_video" | "intent"));
+        "direct_image" | "direct_audio" | "direct_video" | "intent" | "audio_intent"));
     for (name, value) in [
         ("direct_image", directImage), ("direct_audio", directAudio), ("direct_video", directVideo),
     ] {
@@ -3116,10 +3111,12 @@ fn configureModelFileRead(
             name: name.into(), value: value.to_string(),
         });
     }
-    if let Some(intent) = recognitionIntent {
-        tool.parameters.push(operit_tools::ToolExecutionManager::ToolParameter {
-            name: "intent".into(), value: intent.into(),
-        });
+    for (name, intent) in [("intent", imageIntent), ("audio_intent", audioIntent)] {
+        if let Some(value) = intent {
+            tool.parameters.push(operit_tools::ToolExecutionManager::ToolParameter {
+                name: name.into(), value: value.into(),
+            });
+        }
     }
 }
 
@@ -3138,12 +3135,13 @@ mod model_file_read_tests {
                 ToolParameter { name: "intent".into(), value: "old".into() },
             ] };
             let before = tool.clone();
-            configureModelFileRead(&mut tool, true, false, false, Some("current question"));
+            configureModelFileRead(&mut tool, true, false, false, None, Some("current question"));
             if name == "read_file" {
                 let values = tool.parameters.iter().map(|p| (p.name.as_str(), p.value.as_str())).collect::<std::collections::BTreeMap<_, _>>();
                 assert_eq!(values["direct_image"], "true");
                 assert_eq!(values["direct_audio"], "false");
-                assert_eq!(values["intent"], "current question");
+                assert_eq!(values["audio_intent"], "current question");
+                assert!(!values.contains_key("intent"));
                 assert_eq!(tool.parameters.len(), 5);
             } else {
                 assert_eq!(tool, before);
