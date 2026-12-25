@@ -415,7 +415,7 @@ async fn output_disarms_deadline(harness: &mut Harness, protocol: Protocol, kind
         first.bytes(protocol.output(kind));
         deadline.expired.closed().await;
         let mut idle = timers.recv().await.unwrap();
-        assert_eq!(idle.delay_ms, 90_000);
+        assert_eq!(idle.delay_ms, 45_000);
         provider.cancel_streaming();
         idle.expired.closed().await;
     };
@@ -493,7 +493,7 @@ async fn retries_discard_partial_output(harness: &mut Harness, protocol: Protoco
         first.bytes(protocol.output(kind));
         deadline.expired.closed().await;
         let mut idle = harness.timers.recv().await.unwrap();
-        assert_eq!(idle.delay_ms, 90_000);
+        assert_eq!(idle.delay_ms, 45_000);
         (first.closed)(Err("fixture connection interrupted".into()));
         idle.expired.closed().await;
         let retry = harness.timers.recv().await.unwrap();
@@ -521,7 +521,7 @@ async fn retries_after_stream_idle(harness: &mut Harness, protocol: Protocol) {
         first.bytes(&protocol.output(0).replace("\"ok\"", "\"partial\""));
         first_output.expired.closed().await;
         let mut idle = harness.timers.recv().await.unwrap();
-        assert_eq!(idle.delay_ms, 90_000);
+        assert_eq!(idle.delay_ms, 45_000);
         first.bytes(": heartbeat\n\n");
         idle.expired.closed().await;
         let renewed = harness.timers.recv().await.unwrap();
@@ -542,25 +542,33 @@ async fn retries_after_stream_idle(harness: &mut Harness, protocol: Protocol) {
     assert_eq!(text.unwrap().trim(), "ok", "{protocol:?}");
 }
 
-/// Slow Chat Completions calls stay open until output or explicit cancellation.
+/// Chat Completions shares the first-output deadline; header receipt plus a byte
+/// watchdog keeps buffering relays alive, and byte silence still retries.
 async fn waits_for_openai(harness: &mut Harness, protocol: Protocol, stream: bool, cancel: bool) {
     let mut provider = protocol.provider();
     let errors = Arc::new(Mutex::new(Vec::new()));
     let output = provider.send_message(request(stream, true, errors.clone())).await.unwrap();
     let drive = async {
+        let deadline = harness.timers.recv().await.unwrap();
+        assert_eq!(deadline.delay_ms, 120_000);
         let opened = harness.requests.recv().await.unwrap();
-        assert!(harness.timers.try_recv().is_err());
         if cancel {
             provider.cancel_streaming();
+            deadline.expired.closed().await;
             return Some(opened);
         }
         opened.headers(stream);
+        let idle = harness.timers.recv().await.unwrap();
+        assert_eq!(idle.delay_ms, 45_000);
         if stream {
             opened.bytes(protocol.metadata());
+            deadline.expired.closed().await;
             opened.bytes(&format!("{}{}", protocol.output(0), protocol.completion()));
         } else {
             opened.bytes(protocol.json());
+            deadline.expired.closed().await;
         }
+        idle.expired.closed().await;
         (opened.closed)(Ok(()));
         None
     };
@@ -572,9 +580,74 @@ async fn waits_for_openai(harness: &mut Harness, protocol: Protocol, stream: boo
     }
     assert!(errors.lock().unwrap().is_empty());
     assert!(harness.requests.try_recv().is_err());
-    while let Ok(timer) = harness.timers.try_recv() {
-        assert_eq!(timer.delay_ms, 90_000);
-    }
+}
+
+/// A buffering relay that keeps sending heartbeat bytes never trips the byte
+/// watchdog, however long the model takes to produce its first output.
+async fn heartbeat_bytes_keep_buffering_relay_alive(harness: &mut Harness, protocol: Protocol) {
+    harness.http.cancelled.lock().unwrap().clear();
+    let mut provider = protocol.provider();
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let output = provider.send_message(request(true, true, errors.clone())).await.unwrap();
+    let drive = async {
+        let deadline = harness.timers.recv().await.unwrap();
+        assert_eq!(deadline.delay_ms, 120_000);
+        let opened = harness.requests.recv().await.unwrap();
+        opened.headers(true);
+        // Three full idle windows of pure heartbeat: the relay is buffering, not dead.
+        for _ in 0..3 {
+            let idle = harness.timers.recv().await.unwrap();
+            assert_eq!(idle.delay_ms, 45_000);
+            opened.bytes(": heartbeat\n\n");
+            idle.expired.closed().await;
+        }
+        opened.bytes(protocol.metadata());
+        deadline.expired.closed().await;
+        opened.bytes(&format!("{}{}", protocol.output(0), protocol.completion()));
+        (opened.closed)(Ok(()));
+    };
+    let (text, ()) = futures_util::future::join(collect_response_text(output), drive).await;
+    assert_eq!(text.unwrap().trim(), "ok", "{protocol:?}");
+    assert!(errors.lock().unwrap().is_empty());
+    assert!(harness.http.cancelled.lock().unwrap().is_empty());
+}
+
+/// Byte silence after headers retries with a visible stall message and a flat
+/// delay, without consuming the ordinary failure budget.
+async fn stall_retry_keeps_failure_budget(harness: &mut Harness, protocol: Protocol) {
+    harness.http.cancelled.lock().unwrap().clear();
+    let errors = Arc::new(Mutex::new(Vec::new()));
+    let mut provider = protocol.provider();
+    let output = provider.send_message(request(true, true, errors.clone())).await.unwrap();
+    let drive = async {
+        let deadline = harness.timers.recv().await.unwrap();
+        assert_eq!(deadline.delay_ms, 120_000);
+        let first = harness.requests.recv().await.unwrap();
+        first.headers(true);
+        let idle = harness.timers.recv().await.unwrap();
+        assert_eq!(idle.delay_ms, 45_000);
+        idle.expired.send(()).unwrap();
+        deadline.expired.closed().await;
+        let retry = harness.timers.recv().await.unwrap();
+        assert_eq!(retry.delay_ms, 1000);
+        assert!(harness.http.cancelled.lock().unwrap().contains(&first.id));
+        assert_eq!(
+            errors.lock().unwrap().as_slice(),
+            ["连接停滞（长时间无数据），可能已中断，正在进行第 1 次重试..."]
+        );
+        retry.expired.send(()).unwrap();
+        let deadline = harness.timers.recv().await.unwrap();
+        assert_eq!(deadline.delay_ms, 120_000);
+        let second = harness.requests.recv().await.unwrap();
+        second.headers(true);
+        let _idle = harness.timers.recv().await.unwrap();
+        second.bytes(&format!("{}{}", protocol.output(0), protocol.completion()));
+        deadline.expired.closed().await;
+        (second.closed)(Ok(()));
+    };
+    let (text, ()) = futures_util::future::join(collect_response_text(output), drive).await;
+    assert_eq!(text.unwrap().trim(), "ok", "{protocol:?}");
+    provider.cancel_streaming();
 }
 
 /// Runs serially because each case intentionally owns the process-wide Host contracts.
@@ -588,6 +661,8 @@ async fn model_first_output_deadline_covers_missing_headers_and_retries() {
                     waits_for_openai(&mut harness, Protocol::OpenAi(name), stream, cancel).await;
                 }
             }
+            heartbeat_bytes_keep_buffering_relay_alive(&mut harness, Protocol::OpenAi(name)).await;
+            stall_retry_keeps_failure_budget(&mut harness, Protocol::OpenAi(name)).await;
         }
         for protocol in [Protocol::OpenAi("XAI"), Protocol::Claude, Protocol::Gemini] {
             for stream in [false, true] {
