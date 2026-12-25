@@ -37,6 +37,48 @@ void main() {
   setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
   tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
 
+  testWidgets(
+    'request parameters save numeric overrides and clear independently',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(850, 940);
+      addTearDown(tester.view.reset);
+      final bridge = _ModelSettingsBridge();
+      final key = GlobalKey<ModelSettingsPanelState>();
+      await _pumpModelSettings(tester, bridge, key);
+      final l = AppLocalizations.of(key.currentContext!)!;
+      await tester.tap(find.text('Test Provider'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Test Model').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.settingsModelRequestParameters));
+      await tester.pumpAndSettle();
+      Future<void> enter(String label, String text) async {
+        final row = find
+            .ancestor(of: find.text(label), matching: find.byType(Column))
+            .first;
+        final field = find
+            .descendant(of: row, matching: find.byType(TextField))
+            .first;
+        await tester.enterText(field, text);
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+      }
+
+      await enter(l.settingsModelMaxTokens, '0');
+      expect(bridge.parameters, isEmpty);
+      await enter(l.settingsModelMaxTokens, '65536');
+      await enter(l.settingsModelTemperature, '0.7');
+      expect((bridge.parameters.first as Map)['apiName'], 'max_tokens');
+      expect((bridge.parameters.first as Map)['currentValue'], isA<int>());
+      expect((bridge.parameters.first as Map)['currentValue'], 65536);
+      await enter(l.settingsModelMaxTokens, '');
+      expect((bridge.parameters.first as Map)['isEnabled'], false);
+      expect((bridge.parameters.last as Map)['currentValue'], 0.7);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('same-name models show and retain their full namespace', (
     tester,
   ) async {
@@ -1408,6 +1450,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
 
   final _bindings = StreamController<Object?>.broadcast();
   final _profiles = StreamController<Object?>.broadcast();
+  List<Object?> parameters = const [];
   bool transferredSnapshots = false;
   List<core.ProviderQuotaSnapshot> quotaSnapshots = const [];
 
@@ -1543,7 +1586,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         listed: null,
         thinkingOverride: null,
         thinkingLevel: null,
-        parameters: const [],
+        parameters: parameters,
         summary: summarySettings,
         localRuntime: localRuntime,
       );
@@ -1601,7 +1644,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       'supportsStructuredTools': true,
       'anthropicPromptCachePolicy': 'FiveMinutes',
     }),
-    parameters: const [],
+    parameters: parameters,
     thinking: const core.ModelThinkingSpec(
       supported: false,
       toggle: false,
@@ -1826,6 +1869,9 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
           (request.args as Map)['capabilities'] as Map<String, Object?>,
         );
         result = model.toJson();
+      case 'updateParametersForModel':
+        parameters = (request.args as Map)['parameters'] as List<Object?>;
+        result = null;
       case 'updateContextForModel':
       case 'updateSummaryForModel':
       case 'updateBuiltinToolsForModel':
@@ -1987,6 +2033,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       case 'updateCapabilitiesForModel':
       case 'updateContextForModel':
       case 'updateSummaryForModel':
+      case 'updateParametersForModel':
       case 'updateBuiltinToolsForModel':
         emitProfiles();
     }

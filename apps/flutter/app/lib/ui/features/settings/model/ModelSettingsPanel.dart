@@ -31,6 +31,8 @@ import 'ProviderPluginAuthDialog.dart';
 import 'ProviderTypePicker.dart';
 import '../tts/TtsSettingsPanel.dart';
 
+part 'ModelRequestParameters.dart';
+
 class ModelSettingsPanel extends StatefulWidget {
   const ModelSettingsPanel({super.key, GeneratedCoreProxyClients? clients})
     : clients =
@@ -6769,6 +6771,7 @@ class _ModelInlineSettingsFormState extends State<_ModelInlineSettingsForm> {
   late final TextEditingController _summaryController;
   final FocusNode _contextFocus = FocusNode();
   final FocusNode _summaryFocus = FocusNode();
+  late List<Object?> _parameters;
   late String _savedContext;
   late String _savedSummary;
   late double _summaryRatio;
@@ -6782,6 +6785,7 @@ class _ModelInlineSettingsFormState extends State<_ModelInlineSettingsForm> {
   void initState() {
     super.initState();
     final config = widget.initialConfig;
+    _parameters = config.parameters;
     _applyCapabilities(config.capabilities);
     _cachePolicy = config.request.anthropicPromptCachePolicy;
     _builtinTools = config.builtinTools;
@@ -6935,6 +6939,24 @@ class _ModelInlineSettingsFormState extends State<_ModelInlineSettingsForm> {
       },
     );
   }
+
+  /// Merge each edit with the last successful write, including custom parameters.
+  void _saveParameter(_RequestParameter spec, num? value) {
+    final manager = widget.clients.preferencesModelConfigManager;
+    final providerId = widget.provider.id;
+    final modelId = widget.model.id;
+    _persist(() async {
+      final next = spec.update(_parameters, value);
+      await manager.updateParametersForModel(
+        providerId: providerId,
+        modelId: modelId,
+        parameters: next,
+      );
+      _parameters = next;
+    }, undo: () => _parameterRevision++);
+  }
+
+  int _parameterRevision = 0;
 
   /// Saves a normalized context window and shows the effective kilo-token value.
   void _commitContext({bool disposing = false}) {
@@ -7160,6 +7182,12 @@ class _ModelInlineSettingsFormState extends State<_ModelInlineSettingsForm> {
           children: <Widget>[
             formLayout,
             const SizedBox(height: 12),
+            _RequestParameters(
+              key: ValueKey(_parameterRevision),
+              parameters: _parameters,
+              onSave: _saveParameter,
+            ),
+            const SizedBox(height: 10),
             ModelCustomPricingSection(
               provider: widget.provider,
               model: widget.model,
@@ -8345,12 +8373,16 @@ class _ModernNumberField extends StatelessWidget {
     required this.controller,
     required this.suffix,
     this.focusNode,
+    this.hint,
+    this.keyboardType = TextInputType.number,
     this.invalid = false,
     this.onSubmitted,
   });
 
   final TextEditingController controller;
   final String suffix;
+  final String? hint;
+  final TextInputType keyboardType;
   final FocusNode? focusNode;
 
   /// Whether the entry is not a value the field takes; the border turns red.
@@ -8390,7 +8422,7 @@ class _ModernNumberField extends StatelessWidget {
         height: 18 / 12.5,
         color: colorScheme.onSurface,
       ),
-      keyboardType: TextInputType.number,
+      keyboardType: keyboardType,
       textInputAction: TextInputAction.done,
       onSubmitted: onSubmitted,
       decoration: InputDecoration(
@@ -8403,6 +8435,7 @@ class _ModernNumberField extends StatelessWidget {
           horizontal: 10,
           vertical: verticalPadding,
         ),
+        hintText: hint,
         suffixText: suffix,
         suffixStyle: theme.textTheme.labelSmall?.copyWith(
           color: colorScheme.onSurfaceVariant,
