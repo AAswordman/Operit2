@@ -11,6 +11,9 @@
     <string name="operit_documents_workspaces">Operit2 Workspaces</string>
     <string name="data_rescue_shortcut_short">Data Rescue</string>
     <string name="data_rescue_shortcut_long">Open standalone Data Rescue</string>
+    <string name="data_rescue_handoff_busy">Data Rescue is still using the app data. Let the current operation finish, then try again.</string>
+    <string name="data_rescue_runtime_busy">Operit is still using the app data. Let any active work finish and exit Operit before opening Data Rescue.</string>
+    <string name="data_rescue_handoff_retry">Try again</string>
     <string name="operit_core_service_name">Operit Core</string>
     <string name="operit_core_service_status">Core runtime is available in the background</string>
     <string name="background_task_settings">Background tasks</string>

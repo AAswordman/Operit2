@@ -678,6 +678,19 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
         })
     }
 
+    /// Native identities share the application secret store across sibling runtimes.
+    fn sharesSnapshotSecrets(&self) -> HostResult<bool> {
+        let Some(parent) = self.runtimeRoot.parent() else { return Ok(false) };
+        if parent.file_name() != Some(std::ffi::OsStr::new("identities")) { return Ok(false); }
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            if entry.path() != self.runtimeRoot && entry.file_name().to_str().is_some_and(|name| name.starts_with("identity-")) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Keeps native execution payloads and launch paths out of portable application data.
     fn isSnapshotExcludedPath(&self, path: &str) -> bool {
         Path::new(path).starts_with(operit_host_contract::RuntimeStorageLayout::LOCAL_WORKSPACES_DIR_PATH)
@@ -1157,6 +1170,14 @@ fn prefixedPath(prefix: &str, relative: &Path) -> String {
     } else {
         format!("{prefix}/{relative}")
     }
+}
+
+/// Reads an offline identity's chat count without creating or migrating its database.
+pub fn read_only_chat_count(path: &Path) -> HostResult<i64> {
+    let connection = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| HostError::new(error.to_string()))?;
+    connection.query_row("SELECT count(*) FROM chats", [], |row| row.get(0))
+        .map_err(|error| HostError::new(error.to_string()))
 }
 
 /// Opens a SQLite database under the native runtime storage root.

@@ -3,6 +3,7 @@ const accessLock = 'operit2.data.access';
 const globals = globalThis as typeof globalThis & { __operitDataRescue?: (request: string) => Promise<string> };
 let runtimeAccess: Promise<void> | null = null;
 let maintenanceWorker: Worker | null = null;
+let openedWorker: Worker | null = null;
 let nextRequest = 0;
 let nextJob = 0;
 interface Job { id: number; requestId: number; progress: unknown; done: boolean; completion: Promise<void>; response?: Record<string, unknown>; }
@@ -42,15 +43,20 @@ export function acquireRuntimeAccess(): Promise<void> {
   return runtimeAccess;
 }
 
-/** Captures raw Operit browser values including bootstrap bytes and Host secrets. */
-function localSnapshot(): Record<string, string> {
+/** Captures bootstrap bytes and, for export, the selected identity's secret namespace. */
+function localSnapshot(request: Record<string, unknown>): Record<string, string> {
+  const key = 'operit2.client.runtime.local_storage';
+  const bootstrap = localStorage.getItem(key);
   const values: Record<string, string> = {};
+  if (bootstrap !== null) values[key] = bootstrap;
+  if (request.operation !== 'export' || typeof request.identityId !== 'string' || !/^identity-[a-z0-9-]+$/.test(request.identityId)) return values;
+  const prefix = `operit2.identities.${request.identityId}.secrets.`;
   for (let index = 0; index < localStorage.length; index += 1) {
-    const key = localStorage.key(index);
-    if (key !== null && key.startsWith('operit2.')) {
-      const value = localStorage.getItem(key);
-      if (value === null) throw new Error(`Browser storage changed: ${key}`);
-      values[key] = value;
+    const name = localStorage.key(index);
+    if (name !== null && name.startsWith(prefix)) {
+      const value = localStorage.getItem(name);
+      if (value === null) throw new Error(`Browser storage changed: ${name}`);
+      values[name] = value;
     }
   }
   return values;
@@ -89,7 +95,8 @@ function send(request: Record<string, unknown>): Promise<Record<string, unknown>
   const target = worker();
   const id = ++nextRequest;
   if (job !== null) job.requestId = id;
-  const response = new Promise<Record<string, unknown>>((resolve, reject) => { pending.set(id, { resolve, reject }); target.postMessage({ id, request, localStorage: localSnapshot() }); });
+  const localStorage = localSnapshot(request);
+  const response = new Promise<Record<string, unknown>>((resolve, reject) => { pending.set(id, { resolve, reject }); target.postMessage({ id, request, localStorage }); });
   return response.catch(error => {
     target.terminate();
     if (maintenanceWorker === target) maintenanceWorker = null;
@@ -97,30 +104,48 @@ function send(request: Record<string, unknown>): Promise<Record<string, unknown>
   });
 }
 
-/** Publishes browser values after the full import has been durably prepared. */
-function publishLocalStorage(values: Record<string, string>): void {
-  for (const key of Object.keys(values)) if (!key.startsWith('operit2.') || typeof values[key] !== 'string') throw new Error('Invalid browser record');
-  const previous = Object.keys(localSnapshot());
-  const entries = Object.entries(values);
+/** Applies only the registered secret changes returned by the maintenance worker. */
+function publishLocalStorage(identity: unknown, changes: unknown): void {
+  if (typeof identity !== 'string' || !/^identity-[a-z0-9-]+$/.test(identity) || !Array.isArray(changes)) {
+    throw new Error('Invalid Web identity secret publication');
+  }
+  for (const entry of changes) {
+    if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || !/^[a-z0-9_.-]+$/.test(entry[0]) ||
+        (entry[1] !== null && typeof entry[1] !== 'string')) throw new Error('Invalid Web identity secret change');
+  }
   let completed = 0;
-  const total = previous.length + entries.length;
+  const total = changes.length;
   if (job !== null) job.progress = { phase: 'publishSettings', completed, total, unit: 'items' };
-  for (const key of previous) { localStorage.removeItem(key); completed += 1; }
-  for (const [key, value] of entries) { localStorage.setItem(key, value); completed += 1; }
+  for (const [key, value] of changes) {
+    const name = `operit2.identities.${identity}.secrets.${key}`;
+    if (value === null) localStorage.removeItem(name);
+    else localStorage.setItem(name, value);
+    completed += 1;
+  }
   if (job !== null) job.progress = { phase: 'publishSettings', completed, total, unit: 'items' };
 }
 
 /** Completes worker publication and preserves its structured operation result. */
 async function executeWorker(request: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const plugins = request.operation === 'listRescuePlugins' || request.operation === 'setRescuePlugin';
+  if (plugins && (openedWorker === null || openedWorker !== maintenanceWorker)) {
+    throw new Error('Open browser data rescue first');
+  }
+  const target = worker();
   let response = await send(request);
+  if (request.operation === 'open' && response.ok === true && maintenanceWorker === target) openedWorker = target;
   if (response.ok === true && typeof response.value === 'object' && response.value !== null) {
     const result = response.value as Record<string, unknown>;
     if (result.requiresLocalStorageCommit === true) {
-      publishLocalStorage(result.localStorage as Record<string, string>);
-      response = await send({ operation: 'finishPublication' });
+      if (request.identityId !== undefined && result.identityId !== request.identityId) throw new Error('Web import identity mismatch');
+      publishLocalStorage(result.identityId, result.secretChanges);
+      response = await send({ operation: 'finishPublication', identityId: result.identityId });
     }
   }
-  if (request.operation === 'close' && response.ok === true) { maintenanceWorker?.terminate(); maintenanceWorker = null; }
+  if ((request.operation === 'close' || request.operation === 'open' && response.ok !== true) && maintenanceWorker === target) {
+    target.terminate();
+    maintenanceWorker = null;
+  }
   return response;
 }
 
@@ -151,7 +176,7 @@ async function execute(encoded: string): Promise<string> {
     if (job !== null) throw new Error('A maintenance job is already active');
     if (request.operation === 'start') {
       const operation = request.request as Record<string, unknown>;
-      if (!['export', 'inspect', 'restore', 'resumeRestore', 'configureAutomatic'].includes(operation.operation as string)) throw new Error('Unsupported background maintenance operation');
+      if (!['export', 'inspect', 'restore', 'resumeRestore', 'configureAutomatic', 'listRescuePlugins', 'setRescuePlugin'].includes(operation.operation as string)) throw new Error('Unsupported background maintenance operation');
       let complete!: () => void;
       const completion = new Promise<void>(resolve => { complete = resolve; });
       const started: Job = { id: ++nextJob, requestId: 0, progress: null, done: false, completion };

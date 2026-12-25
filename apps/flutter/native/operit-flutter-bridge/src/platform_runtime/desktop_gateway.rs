@@ -105,6 +105,7 @@ pub(super) fn switch_identity(
     if runtime_base != initial_runtime || workspace_base != initial_workspace {
         return Err("Live identity switching must retain its configured storage profile".into());
     }
+    operit_host_data_rescue::bootstrap::check_identity(runtime, workspace)?;
     let client = bridge
         .gatewayClient
         .as_ref()
@@ -212,6 +213,17 @@ mod tests {
         }
         first.call(request("write".into(), "saveAiPermissionMode", serde_json::json!({"mode":"Full"}))).await.result.unwrap();
         let expected = first.call(request("read".into(), "getAiPermissionMode", serde_json::json!({}))).await.result.unwrap();
+        // A new identity must be registered before the gateway can initialize its database.
+        let mut registry = profile.clone();
+        registry["confirmed"] = true.into();
+        registry["updatedAt"] = 1.into();
+        let link = root.join("client/link");
+        std::fs::create_dir_all(&link).unwrap();
+        std::fs::write(link.join("local_runtime_storage.json"), registry.to_string()).unwrap();
+        registry["identities"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": "identity-second", "name": "second", "createdAt": 2
+        }));
+        operit_host_data_rescue::bootstrap::write(&root.join("runtime"), &registry.to_string()).unwrap();
         switch_identity(&bridge, &root.join("runtime/identities/identity-second"), &root.join("workspaces/identities/identity-second")).unwrap();
         let second = bridge.dispatchClient();
         assert_ne!(second.call(request("second".into(), "getAiPermissionMode", serde_json::json!({}))).await.result.unwrap(), expected);

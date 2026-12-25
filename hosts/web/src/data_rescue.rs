@@ -1,13 +1,26 @@
 //! Browser-only Host distribution for the shared offline rescue engine.
-use std::sync::{Arc, Mutex, OnceLock};
-use operit_data_rescue::{DataRescue, RescueFile, RescueHost, RescueManifest};
+use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::sync::Arc;
+use operit_data_rescue::{secrets, snapshot, DataRescue, RescueFile, RescueHost, RescueManifest};
+use operit_host_api::RuntimeStorageHost;
 use serde_json::{json, Value};
 use wasm_bindgen::JsValue;
 use js_sys::Uint8Array;
 use crate::common::{bytes_to_js, call_data_rescue, js_string};
 
 struct WebRescueHost;
-static SESSION: OnceLock<Mutex<Option<DataRescue>>> = OnceLock::new();
+thread_local! {
+    static OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Applies the app Host exclusions and the shared transient-path rules to a logical file.
+fn excluded(path: &str) -> bool {
+    let storage = crate::WebRuntimeStorageHost::new();
+    storage.isSnapshotExcludedPath(path)
+        || snapshot::excluded(path)
+        || path.match_indices('/').any(|(end, _)| snapshot::excluded(&path[..end]))
+}
 
 /// Invokes a structured browser storage operation without requiring Core or SQLite.
 fn json_call(method: &str, args: &[JsValue]) -> Result<Value, String> {
@@ -20,28 +33,55 @@ fn json_call(method: &str, args: &[JsValue]) -> Result<Value, String> {
 pub fn executeDataRescue(encoded: &str) -> String {
     let result = (|| -> Result<Value, String> {
         let request: Value = serde_json::from_str(encoded).map_err(|error| error.to_string())?;
-        if request["operation"] == "preferencesExportPath" {
-            let path = request["path"].as_str().ok_or("Missing preference storage path")?;
-            return Ok(Value::Bool(operit_store::PreferencesExport::isPreferencesPath(path)));
-        }
-        if request["operation"] == "exportPreferences" {
-            let path = request["path"].as_str().ok_or("Missing preference storage path")?;
-            let bytes: Vec<u8> = serde_json::from_value(request["bytes"].clone()).map_err(|error| error.to_string())?;
-            let plaintext = operit_store::PreferencesExport::exportPreferences(path, bytes, || {
-                serde_json::from_value::<Vec<u8>>(request["key"].clone())
-                    .map_err(|error| format!("Cannot read the existing preferences key: {error}"))
-            })?;
-            return serde_json::to_value(plaintext).map_err(|error| error.to_string());
-        }
-        let mut session = SESSION.get_or_init(|| Mutex::new(None)).lock().map_err(|error| error.to_string())?;
-        match request["operation"].as_str() {
-            Some("open") => {
-                *session = Some(DataRescue { host: Arc::new(WebRescueHost), archives: Arc::new(crate::WebArchiveStagingHost::new()) });
-                json_call("startup", &[])
+        let operation = request["operation"].as_str().ok_or("Missing rescue operation")?;
+        match operation {
+            "snapshotContract" => return Ok(json!({
+                "layout": snapshot::LAYOUT,
+                "secretPath": secrets::SYSTEM_SECRETS,
+                "secretKeys": secrets::SECRET_KEYS,
+            })),
+            "snapshotExclusions" => {
+                let paths: Vec<String> = serde_json::from_value(request["paths"].clone())
+                    .map_err(|error| error.to_string())?;
+                return Ok(json!(paths.into_iter().filter(|path| excluded(path)).collect::<Vec<_>>()));
             }
-            Some("configure") | Some("configureAutomatic") => json_call("describe", &[]),
-            Some("close") => { *session = None; Ok(Value::Null) }
-            _ => session.as_ref().ok_or("Open browser data rescue first")?.execute(request),
+            "validateSnapshotSecrets" => {
+                let values: secrets::PortableSecrets = serde_json::from_value(request["secrets"].clone())
+                    .map_err(|error| error.to_string())?;
+                secrets::validate_secrets(&values)?;
+                return Ok(Value::Null);
+            }
+            "open" => {
+                let startup = json_call("startup", &[])?;
+                OPEN.set(true);
+                return Ok(startup);
+            }
+            "close" => {
+                OPEN.set(false);
+                return Ok(Value::Null);
+            }
+            _ => {}
+        }
+        if !OPEN.get() {
+            return Err("Open browser data rescue first".into());
+        }
+        match operation {
+            "configureAutomatic" | "configure" => {
+                if request["scope"] != "identity" {
+                    return Err("Web data rescue requires scope: identity".into());
+                }
+                json_call("describe", &[])
+            }
+            "listRescuePlugins" | "setRescuePlugin" => {
+                let records: BTreeMap<String, Vec<u8>> = serde_json::from_value(request["records"].clone())
+                    .map_err(|error| error.to_string())?;
+                let (value, update) = operit_data_rescue::plugins::process(records, &request)?;
+                Ok(json!({"result": value, "update": update}))
+            }
+            _ => DataRescue {
+                host: Arc::new(WebRescueHost),
+                archives: Arc::new(crate::WebArchiveStagingHost::new()),
+            }.execute(request),
         }
     })();
     match result {
@@ -56,8 +96,8 @@ impl RescueHost for WebRescueHost {
         json_call("reportProgress", &[JsValue::from_str(&serde_json::to_string(&progress).expect("Serializable rescue progress"))]).expect("Rescue progress Host is available");
     }
 
-    /// Keeps browser physical storage distinct from native directory publication.
-    fn layout(&self) -> &str { "operit.browser.v1" }
+    /// Uses the same logical runtime archive layout as the app.
+    fn layout(&self) -> &str { snapshot::LAYOUT }
     /// Describes all origin-owned identities without reading their application configuration.
     fn describe(&self) -> Result<Value, String> { json_call("describe", &[]) }
     /// Enumerates raw OPFS files and serialized browser metadata independently of SQLite.
@@ -73,10 +113,18 @@ impl RescueHost for WebRescueHost {
     fn read_export_file(&self, path: &str, offset: u64, length: usize) -> Result<Vec<u8>, operit_data_rescue::archive::ArchiveReadError> {
         self.read_file(path, offset, length).map_err(operit_data_rescue::archive::ArchiveReadError::Fatal)
     }
-    /// Uses browser metadata captured independently of POSIX filesystem node ownership.
-    fn export_metadata(&self, _files: &[RescueFile]) -> Result<Value, String> { self.describe() }
-    /// Uses preferences already converted while the browser Host captures its snapshot.
+    /// Emits the metadata required by the app snapshot reader.
+    fn export_metadata(&self, _files: &[RescueFile]) -> Result<Value, String> {
+        Ok(json!({"createdAt": js_sys::Date::now() as i64, "skippedFiles": []}))
+    }
+    /// Preserves opaque runtime bytes together with their registered Host secrets.
     fn export_preferences(&self, _path: &str) -> Result<Option<Vec<u8>>, String> { Ok(None) }
+    /// Enforces the app runtime namespace after verifying the complete archive.
+    fn filter_import_manifest(&self, manifest: &mut RescueManifest) -> Result<(), String> {
+        snapshot::validate(manifest, &crate::WebRuntimeStorageHost::new())?;
+        manifest.files.retain(|file| !excluded(&file.path));
+        Ok(())
+    }
     /// Creates a private import staging tree after the shared engine verifies the entire archive.
     fn begin_restore(&self, id: &str, manifest: &RescueManifest) -> Result<(), String> {
         json_call("beginRestore", &[JsValue::from_str(id), JsValue::from_str(&serde_json::to_string(manifest).map_err(|error| error.to_string())?)])?;

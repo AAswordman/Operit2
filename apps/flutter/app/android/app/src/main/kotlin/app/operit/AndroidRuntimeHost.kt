@@ -28,7 +28,12 @@ class AndroidRuntimeHost(context: Context) {
     private val runtimeCreationLock = Any()
     private val runtimeExecutor: ExecutorService = HostTaskExecutor()
     private var runtimeHandle: Long = 0
-    private var runtimeStarting = false
+    @Volatile private var runtimeStarting = false
+    @Volatile private var activeWork = false
+
+    /** Rejects automatic exit while startup or a reported Core execution is in progress. */
+    fun canExitForRescue(): Boolean = !runtimeStarting && !activeWork && !runtimeExecutor.isShutdown
+
     private val pendingRuntimeEvents = ArrayDeque<String>()
     private var configuredRuntimeRoot: File? = null
     private var configuredWorkspaceRoot: File? = null
@@ -85,6 +90,8 @@ class AndroidRuntimeHost(context: Context) {
 
     /** Publishes Core-owned work revisions even when no Flutter engine is attached. */
     fun publishBackgroundWork(encoded: String) {
+        val works = JSONObject(encoded).getJSONArray("works")
+        activeWork = (0 until works.length()).any { works.getJSONObject(it).isNull("endedAtMillis") }
         mainHandler.post {
             try {
                 app.operit.keep_alive.KeepAliveServiceHost.publishWorkSnapshot(encoded)
@@ -144,6 +151,7 @@ class AndroidRuntimeHost(context: Context) {
                 if (!JSONObject(leaseResponse).optBoolean("ok", false)) {
                     throw IllegalStateException("Runtime storage lease was not acquired: $leaseResponse")
                 }
+                mainHandler.post { DataRescueHandoff.listenForRescue(applicationContext, this) }
                 val paths = prepareAndroidRuntimePaths(storageRoots.first, storageRoots.second)
                 updateRuntimeStartupStatus("initializingCore", applicationContext.getString(app.operit.R.string.operit_runtime_initializing))
                 Log.i(

@@ -66,12 +66,85 @@ void main() {
     expect(find.byType(TextField), findsNothing);
     expect(find.textContaining('备份密码'), findsNothing);
     expect(find.text('确认数据目录'), findsNothing);
-    expect(find.text('备份与恢复'), findsOneWidget);
+    expect(find.text('完整备份与恢复'), findsOneWidget);
+    expect(find.textContaining('.opsnapshot'), findsOneWidget);
+    expect(find.textContaining('identity-a'), findsOneWidget);
     final export = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, '导出全部数据'),
+      find.widgetWithText(FilledButton, '导出完整快照'),
     );
     expect(export.onPressed, isNotNull);
-    expect(find.text('已准备就绪，可以导出全部数据或选择备份恢复。'), findsOneWidget);
+    expect(find.text('已准备就绪'), findsOneWidget);
+  });
+
+  /// Exercises the phone layout and keeps filtering local to the standalone list.
+  testWidgets('manages plugins without running the application', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(360, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final host = _MaintenanceHost();
+    await tester.pumpWidget(
+      DataRescueApp(request: host.request, canManageFiles: true),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('插件管理'));
+    await tester.pumpAndSettle();
+    expect(find.text('built_in'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'BROKEN');
+    await tester.pumpAndSettle();
+    expect(find.text('built_in'), findsNothing);
+    expect(host.operations, [
+      'open',
+      'configureAutomatic',
+      'listRescuePlugins',
+    ]);
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(host.operations.last, 'setRescuePlugin');
+    expect(host.pluginIdentity, 'identity-a');
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+    expect(find.text('已保存，重新启动后生效。'), findsOneWidget);
+    await tester.tap(find.byType(BackButtonIcon));
+    await tester.pumpAndSettle();
+    expect(find.text('完整备份与恢复'), findsOneWidget);
+  });
+
+  /// Requires a separate confirmation and re-registers only the selected identity.
+  testWidgets('recovers a verified identity after startup is paused', (
+    tester,
+  ) async {
+    final host = _MaintenanceHost()
+      ..candidates = [
+        {
+          'id': 'identity-old',
+          'name': 'Original',
+          'chatCount': 7,
+          'databaseBytes': 1048576,
+        },
+        {'id': 'identity-broken', 'error': 'unreadable database'},
+      ];
+    await tester.pumpWidget(
+      DataRescueApp(request: host.request, startupError: 'missing registry'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('missing registry'), findsOneWidget);
+    expect(find.textContaining('1.00 MiB'), findsOneWidget);
+    await tester.tap(find.text('unreadable database'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.tap(find.textContaining('identity-old'));
+    await tester.pumpAndSettle();
+    expect(host.operations, ['open', 'configureAutomatic']);
+    await tester.tap(find.widgetWithText(FilledButton, '找回本地身份'));
+    await tester.pumpAndSettle();
+    expect(host.operations, [
+      'open',
+      'configureAutomatic',
+      'recoverIdentity',
+      'close',
+    ]);
+    expect(host.recovered, 'identity-old');
+    expect(find.textContaining('已登记所选身份'), findsOneWidget);
   });
 
   /// Keeps raw file rescue available when damaged startup data prevents automatic configuration.
@@ -152,7 +225,7 @@ void main() {
     expect(host.operations, ['open', 'configureAutomatic']);
     expect(find.byType(TextField), findsNothing);
     final export = tester.widget<FilledButton>(
-      find.widgetWithText(FilledButton, '导出全部数据'),
+      find.widgetWithText(FilledButton, '导出完整快照'),
     );
     expect(export.onPressed, isNull);
     await tester.ensureVisible(find.text('完成中断的导入'));
@@ -171,7 +244,7 @@ void main() {
       expect(find.textContaining('无法自动定位数据'), findsOneWidget);
       expect(find.byType(TextField), findsNothing);
       final export = tester.widget<FilledButton>(
-        find.widgetWithText(FilledButton, '导出全部数据'),
+        find.widgetWithText(FilledButton, '导出完整快照'),
       );
       expect(export.onPressed, isNull);
       await tester.ensureVisible(find.text('重新打开维护会话'));
@@ -186,7 +259,7 @@ void main() {
       ]);
       expect(find.textContaining('无法自动定位数据'), findsNothing);
       final readyExport = tester.widget<FilledButton>(
-        find.widgetWithText(FilledButton, '导出全部数据'),
+        find.widgetWithText(FilledButton, '导出完整快照'),
       );
       expect(readyExport.onPressed, isNotNull);
     },
@@ -295,8 +368,12 @@ void main() {
       final host = _MaintenanceHost();
       await tester.pumpWidget(DataRescueApp(request: host.request));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('从备份恢复'));
-      await tester.tap(find.text('从备份恢复'));
+      await tester.tap(find.byType(DropdownButton<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('identity-b').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('恢复完整快照'));
+      await tester.tap(find.text('恢复完整快照'));
       await tester.pumpAndSettle();
       expect(file.ranges, [1048576, 1048576, 402848]);
       expect(
@@ -306,7 +383,20 @@ void main() {
       expect(picker.released, [file]);
       expect(host.operations.last, 'inspect');
       expect(host.uploaded, 2500000);
-      expect(find.textContaining('完整性校验通过'), findsOneWidget);
+      expect(host.inspectedIdentity, 'identity-b');
+      expect(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.textContaining('identity-b'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('2500000'), findsOneWidget);
+      expect(host.restoredIdentity, isNull);
+      await tester.tap(find.text('确认恢复'));
+      await tester.pumpAndSettle();
+      expect(host.restoredIdentity, 'identity-b');
+      expect(host.operations.last, 'discardArchive');
     },
   );
 
@@ -328,6 +418,7 @@ void main() {
             calls.add(op);
             if (op == 'beginUpload') expect(request['byteLength'], file.size);
             if (op == 'moveSelectedFile') {
+              expect(request['identityId'], 'identity-a');
               expect(request['path'], file.path);
               expect(request['archiveId'], 'selected-archive');
               if (fail) throw StateError('Transfer rejected');
@@ -339,8 +430,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('从备份恢复'));
-      await tester.tap(find.text('从备份恢复'));
+      await tester.ensureVisible(find.text('恢复完整快照'));
+      await tester.tap(find.text('恢复完整快照'));
       await tester.pumpAndSettle();
       expect(file.ranges, isEmpty);
       expect(picker.released, [file]);
@@ -356,7 +447,7 @@ void main() {
       expect(host.operations.contains('inspect'), !fail);
       expect(host.operations, isNot(contains('restore')));
       expect(
-        find.textContaining(fail ? 'Transfer rejected' : '完整性校验通过'),
+        find.textContaining(fail ? 'Transfer rejected' : '确认恢复'),
         findsOneWidget,
       );
     });
@@ -372,8 +463,8 @@ void main() {
     final host = _MaintenanceHost()..failUpload = true;
     await tester.pumpWidget(DataRescueApp(request: host.request));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('从备份恢复'));
-    await tester.tap(find.text('从备份恢复'));
+    await tester.ensureVisible(find.text('恢复完整快照'));
+    await tester.tap(find.text('恢复完整快照'));
     await tester.pumpAndSettle();
     expect(picker.released, [file]);
     expect(host.operations, isNot(contains('inspect')));
@@ -392,8 +483,8 @@ void main() {
     final host = _MaintenanceHost();
     await tester.pumpWidget(DataRescueApp(request: host.request));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('从备份恢复'));
-    await tester.tap(find.text('从备份恢复'));
+    await tester.ensureVisible(find.text('恢复完整快照'));
+    await tester.tap(find.text('恢复完整快照'));
     await tester.pumpAndSettle();
     expect(picker.released, [file]);
     expect(host.operations, isNot(contains('beginUpload')));
@@ -471,6 +562,11 @@ class _MaintenanceHost {
   int uploaded = 0;
   bool failUpload = false;
   bool configured = false;
+  List<Map<String, Object?>> candidates = [];
+  String? recovered;
+  String? restoredIdentity;
+  String? inspectedIdentity;
+  String? pluginIdentity;
 
   /// Accepts only automatic preparation and the maintenance operations exercised by these tests.
   Future<Object?> request(Map<String, Object?> request) async {
@@ -513,7 +609,10 @@ class _MaintenanceHost {
       case 'stopNormalProcess':
         return null;
       case 'configureAutomatic':
-        expect(request.keys, ['operation']);
+        expect(request, {
+          'operation': 'configureAutomatic',
+          'scope': 'identity',
+        });
         if (configured) {
           throw StateError(
             'Close the maintenance session before changing selected roots',
@@ -524,7 +623,42 @@ class _MaintenanceHost {
           prepareFailures -= 1;
           throw StateError('应用的数据位置记录损坏，无法自动定位数据。');
         }
-        return <String, Object?>{'commitPending': pending};
+        return <String, Object?>{
+          'commitPending': pending,
+          'identities': [
+            {'id': 'identity-a', 'name': '个人'},
+            {'id': 'identity-b', 'name': '工作'},
+          ],
+          'activeIdentityId': 'identity-a',
+          if (pending) 'pendingIdentityId': 'identity-b',
+          'recoverableIdentities': candidates,
+        };
+      case 'listRescuePlugins':
+      case 'setRescuePlugin':
+        pluginIdentity = request['identityId'] as String;
+        if (operation == 'setRescuePlugin') {
+          expect(request['id'], 'broken');
+          expect(request['enabled'], false);
+        }
+        return {
+          'plugins': [
+            {
+              'id': 'broken',
+              'enabled': operation == 'listRescuePlugins',
+              'scope': 'device',
+              'builtin': false,
+            },
+            {
+              'id': 'built_in',
+              'enabled': null,
+              'scope': 'space',
+              'builtin': true,
+            },
+          ],
+        };
+      case 'recoverIdentity':
+        recovered = request['identityId'] as String;
+        return {'activeIdentityId': recovered};
       case 'beginUpload':
         return <String, Object?>{'archiveId': 'selected-archive'};
       case 'uploadChunk':
@@ -535,8 +669,14 @@ class _MaintenanceHost {
         return null;
       case 'sealUpload':
         return <String, Object?>{'byteLength': 2500000};
+      case 'restore':
+        restoredIdentity = request['identityId'] as String;
+        return {'restored': true};
       case 'inspect':
+        inspectedIdentity = request['identityId'] as String;
         return <String, Object?>{
+          'version': 1,
+          'metadata': {'createdAt': 1715000000000},
           'files': <Object?>[
             <String, Object?>{'path': 'runtime/data.bin'},
           ],
@@ -544,6 +684,7 @@ class _MaintenanceHost {
       case 'describe':
         return <String, Object?>{'commitPending': pending};
       case 'resumeRestore':
+        expect(request['identityId'], 'identity-b');
         if (failResume) throw StateError('备份完整性检查失败');
         return <String, Object?>{'restored': true};
       default:
@@ -574,6 +715,7 @@ class _BackupPicker extends FileSelectorPlatform {
     required void Function(int completed, int? total) onProgress,
     List<XTypeGroup>? acceptedTypeGroups,
   }) async {
+    expect(acceptedTypeGroups!.single.extensions, ['opsnapshot', 'zip']);
     onProgress(65536, null);
     return file;
   }

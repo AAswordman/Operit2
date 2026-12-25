@@ -332,7 +332,7 @@ fn legacy_extra_file_resume_preserves_local_data() {
         publications.push(extra.clone());
         let mut journal = Journal {
             id, runtime_root: host.roots["runtime"].clone(), workspace_root: host.roots["workspaces"].clone(),
-            cli_config_root: None, managed_roots_only: false, publications, storage_nodes, verified_files,
+            cli_config_root: None, managed_roots_only: false, identity_id: None, publications, storage_nodes, verified_files,
             secret_envelope: None, secret_index: 0,
         };
         host.save_journal(&journal).unwrap();
@@ -1136,4 +1136,228 @@ fn storage_leases_share_runtime_access_and_release_maintenance() {
     drop(maintenance);
     let normal = StorageLease::acquire(&runtime, false).unwrap();
     drop(normal);
+}
+
+/// An explicit first identity is allowed once. Losing its established database cannot recreate it.
+#[test]
+fn bootstrap_first_launch_and_lost_database() {
+    use operit_host_api::RuntimeSqliteHost;
+    let fixture = Fixture::new();
+    let runtime = fixture.0.join("runtime");
+    let identity = runtime.join("identities/identity-a");
+    let config = json!({"confirmed": true, "runtimeRoot":runtime, "workspaceRoot":fixture.0.join("workspaces"),
+        "activeIdentityId":"identity-a", "identities":[{"id":"identity-a","name":"First","createdAt":123}],
+        "updatedAt":123, "startupThemeMode":"dark"});
+    assert!(bootstrap::read(&runtime).unwrap().is_none());
+    bootstrap::write(&runtime, &config.to_string()).unwrap();
+    bootstrap::check_startup(&runtime).unwrap();
+    assert!(identity.join("identity.json").is_file());
+    let db = identity.join("data/database/operit2.sqlite");
+    assert!(!db.exists());
+    let host = NativeRuntimeStorageHost::new(identity.clone(), fixture.0.join("workspaces"));
+    host.openSqliteDatabase("runtime/data/database/operit2.sqlite").unwrap()
+        .execute("CREATE TABLE chats(id TEXT)", vec![]).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&bootstrap::read(&runtime).unwrap().unwrap()).unwrap(), config);
+    let mut added = config.clone();
+    added["identities"].as_array_mut().unwrap().push(json!({"id":"identity-b","createdAt":456,"name":"Second"}));
+    bootstrap::write(&runtime, &added.to_string()).unwrap();
+    added["activeIdentityId"] = json!("identity-b");
+    bootstrap::write(&runtime, &added.to_string()).unwrap();
+    bootstrap::check_startup(&runtime).unwrap();
+    bootstrap::write(&runtime, &config.to_string()).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&bootstrap::read(&runtime).unwrap().unwrap()).unwrap(), config);
+    assert!(runtime.join("identities/identity-b/identity.json").is_file());
+    let workspace = fixture.0.join("workspaces/identities/identity-a");
+    fs::create_dir_all(&workspace).unwrap();
+    bootstrap::read(&runtime).unwrap();
+    fs::rename(&workspace, fixture.0.join("original-workspace")).unwrap();
+    assert!(bootstrap::check_startup(&runtime).is_err());
+    fs::rename(fixture.0.join("original-workspace"), &workspace).unwrap();
+    fs::rename(identity.join("data"), fixture.0.join("preserved")).unwrap();
+    let before = fs::read(fixture.0.join("client/link/local_runtime_storage.json")).unwrap();
+    assert!(bootstrap::check_startup(&runtime).is_err());
+    assert!(bootstrap::read(&runtime).is_err());
+    assert!(!db.exists());
+    assert_eq!(fs::read(fixture.0.join("client/link/local_runtime_storage.json")).unwrap(), before);
+}
+
+/// Reads a legacy database, recovers its metadata and never creates a new registry automatically.
+#[test]
+fn bootstrap_rescue_preserves_existing_users() {
+    use operit_host_api::RuntimeSqliteHost;
+    let fixture = Fixture::new();
+    let runtime = fixture.0.join("runtime");
+    let identity = runtime.join("identities/identity-old");
+    let host = NativeRuntimeStorageHost::new(identity.clone(), fixture.0.join("workspaces"));
+    let mut db = host.openSqliteDatabase("runtime/data/database/operit2.sqlite").unwrap();
+    db.execute("CREATE TABLE chats(id TEXT)", vec![]).unwrap();
+    db.execute("INSERT INTO chats VALUES ('original')", vec![]).unwrap();
+    drop(db);
+    let db_path = identity.join("data/database/operit2.sqlite");
+    let original = fs::read(&db_path).unwrap();
+    let registry = fixture.0.join("client/link/local_runtime_storage.json");
+    let config = json!({"confirmed":true,"runtimeRoot":runtime,"workspaceRoot":fixture.0.join("workspaces"),
+        "activeIdentityId":"identity-old","identities":[{"id":"identity-old","name":"Alice","createdAt":7}],"updatedAt":8});
+    fixture.write("client/link/local_runtime_storage.json",config.to_string().as_bytes());
+    bootstrap::read(&runtime).unwrap();
+    assert!(identity.join("identity.json").exists());
+    fs::remove_file(&registry).unwrap();
+    assert!(bootstrap::read(&runtime).is_err());
+    let mut new_user = config.clone();
+    new_user["confirmed"] = json!(false);
+    assert!(bootstrap::write(&runtime, &new_user.to_string()).is_err());
+    assert!(!registry.exists());
+    for damaged in [None, Some(b"{invalid".as_slice())] {
+        if let Some(bytes) = damaged { fs::write(&registry, bytes).unwrap(); }
+        assert!(bootstrap::check_startup(&runtime).is_err());
+        let mut session = NativeRescueSession::open(runtime.clone(), None).unwrap();
+        let description = session.execute(json!({"operation":"configureAutomatic"})).unwrap();
+        let candidate = &description["recoverableIdentities"][0];
+        assert_eq!(candidate["chatCount"], 1);
+        assert_eq!(candidate["name"], "Alice");
+        assert_eq!(candidate["databaseBytes"], original.len());
+        assert!(session.execute(json!({"operation":"recoverIdentity","identityId":"../identity-old"})).is_err());
+        assert_eq!(fs::read(&registry).ok().as_deref(), damaged);
+        session.execute(json!({"operation":"recoverIdentity","identityId":"identity-old"})).unwrap();
+        let restored: Value = serde_json::from_str(&bootstrap::read(&runtime).unwrap().unwrap()).unwrap();
+        assert_eq!(restored["activeIdentityId"], "identity-old");
+        assert_eq!(restored["identities"], config["identities"]);
+        assert_eq!(fs::read(&db_path).unwrap(), original);
+    }
+}
+
+/// Proves the offline path can change activation without opening the missing package script.
+#[test]
+fn offline_plugin_activation() {
+    use sha2::{Digest, Sha256};
+    let fixture = Fixture::new();
+    let runtime = fixture.0.join("runtime");
+    let config = json!({"confirmed":true,"runtimeRoot":runtime,"workspaceRoot":fixture.0.join("workspaces"),
+        "activeIdentityId":"identity-a","identities":[{"id":"identity-a","name":"First","createdAt":1}],"updatedAt":1});
+    bootstrap::write(&runtime, &config.to_string()).unwrap();
+    let mut session = fixture.session(None);
+    let path = format!("runtime/identities/identity-a/extensions/device/records/package-{:x}.json", Sha256::digest(b"broken"));
+    let record = json!({"kind":"package","schemaVersion":1,"id":"broken","scope":"device","sourceName":"missing.js",
+        "settings":{"builtin":true,"members":["broken","child"],"enabledNames":["broken","child"],"disabledNames":[],"subpackageStates":{"child":true}}});
+    fixture.write(&path, record.to_string().as_bytes());
+    let list = json!({"operation":"listRescuePlugins"});
+    assert_eq!(session.execute(list.clone()).unwrap()["plugins"][0]["enabled"], true);
+    let toggle = json!({"operation":"setRescuePlugin","id":"broken","enabled":false});
+    session.execute(toggle.clone()).unwrap();
+    assert_eq!(session.execute(list).unwrap()["plugins"][0]["enabled"], false);
+    let saved: Value = serde_json::from_slice(&fs::read(fixture.0.join(&path)).unwrap()).unwrap();
+    assert_eq!(saved["settings"]["enabledNames"], json!([]));
+    assert_eq!(saved["settings"]["disabledNames"], json!(["broken"]));
+    assert_eq!(saved["settings"]["subpackageStates"]["child"], true);
+    let on = json!({"operation":"setRescuePlugin","id":"broken","enabled":true});
+    assert_eq!(session.execute(on).unwrap()["plugins"][0]["enabled"], true);
+    fixture.write("data-rescue/commit.json", b"{}");
+    assert!(session.execute(toggle).is_err());
+}
+
+/// Writes a registry without initializing any runtime or rewriting its descriptors.
+fn write_identity_registry(fixture: &Fixture, ids: &[&str]) {
+    let identities: Vec<_> = ids.iter().map(|id| json!({"id": id, "name": id, "createdAt": 1})).collect();
+    let registry = json!({"confirmed": true, "runtimeRoot": fixture.0.join("runtime"),
+        "workspaceRoot": fixture.0.join("workspaces"), "activeIdentityId": ids[0],
+        "identities": identities, "updatedAt": 1});
+    fixture.write("client/link/local_runtime_storage.json", &serde_json::to_vec(&registry).unwrap());
+}
+
+/// Exports one runtime, guards shared keys, and preserves identity and Host-owned files on replacement.
+#[test]
+fn identity_snapshot_replaces_only_the_selected_runtime() {
+    let fixture = Fixture::new();
+    write_identity_registry(&fixture, &["identity-a", "identity-b"]);
+    for (path, contents) in [
+        ("runtime/identities/identity-a/data/record", "source"),
+        ("runtime/identities/identity-a/identity.json", "source descriptor"),
+        ("runtime/identities/identity-a/logs/log", "temporary"),
+        ("runtime/identities/identity-b/data/old", "old payload"),
+        ("runtime/identities/identity-b/identity.json", "destination descriptor"),
+        ("runtime/identities/identity-b/terminal/rootfs/data", "destination environment"),
+        ("runtime/identities/identity-b/data/local_workspaces/file", "private project"),
+        ("workspaces/identities/identity-b/project", "destination workspace"),
+    ] { fixture.write(path, contents.as_bytes()); }
+    let plugin = format!("extensions/device/records/package-{:x}.json", Sha256::digest(b"broken"));
+    let plugin_json = br#"{"kind":"package","schemaVersion":1,"id":"broken","scope":"device","sourceName":"missing.js","settings":{"builtin":true,"members":["broken"],"enabledNames":["broken"],"disabledNames":[],"subpackageStates":{}}}"#;
+    fixture.write(&format!("runtime/identities/identity-a/{plugin}"), plugin_json);
+    fixture.write(&format!("runtime/identities/identity-b/{plugin}"), plugin_json);
+    let secrets = Arc::new(Secrets::default());
+    secrets.writeSecret(SECRET_KEYS[0], b"shared").unwrap();
+    let mut session = NativeRescueSession::open(fixture.0.join("runtime"), Some(secrets.clone())).unwrap();
+    let description = session.execute(json!({"operation":"configureAutomatic","scope":"identity"})).unwrap();
+    assert_eq!(description["activeIdentityId"], "identity-a");
+    assert_eq!(description["identities"].as_array().unwrap().len(), 2);
+    assert!(description["recoverableIdentities"].is_array());
+    assert!(session.execute(json!({"operation":"export"})).is_err());
+    assert!(session.execute(json!({"operation":"export","identityId":"../identity-a"})).is_err());
+    let export = session.execute(json!({"operation":"export","identityId":"identity-a"})).unwrap();
+    let archive = &export["archiveId"];
+    let inspect = session.execute(json!({"operation":"inspect","identityId":"identity-b","archiveId":archive})).unwrap();
+    assert_eq!(inspect["layout"], operit_data_rescue::snapshot::LAYOUT);
+    assert_eq!(inspect["files"].as_array().unwrap().len(), 3);
+    assert!(inspect["files"].as_array().unwrap().iter().any(|file| file["path"] == "runtime/data/record"));
+    let restore = json!({"operation":"restore","identityId":"identity-b","archiveId":archive});
+    secrets.writeSecret(SECRET_KEYS[0], b"other live key").unwrap();
+    assert!(session.execute(restore.clone()).unwrap_err().contains("shared by other identities"));
+    assert!(fixture.0.join("runtime/identities/identity-b/data/old").exists());
+    secrets.writeSecret(SECRET_KEYS[0], b"shared").unwrap();
+    assert_eq!(session.execute(restore).unwrap()["restored"], true);
+    assert!(!fixture.0.join("runtime/identities/identity-b/data/old").exists());
+    for (path, contents) in [
+        ("runtime/identities/identity-a/data/record", "source"),
+        ("runtime/identities/identity-a/identity.json", "source descriptor"),
+        ("runtime/identities/identity-b/data/record", "source"),
+        ("runtime/identities/identity-b/identity.json", "destination descriptor"),
+        ("runtime/identities/identity-b/terminal/rootfs/data", "destination environment"),
+        ("runtime/identities/identity-b/data/local_workspaces/file", "private project"),
+        ("workspaces/identities/identity-b/project", "destination workspace"),
+    ] { assert_eq!(fs::read(fixture.0.join(path)).unwrap(), contents.as_bytes()); }
+    let destination = fixture.0.join("runtime/identities/identity-a/identity.json");
+    assert!(session.execute(json!({"operation":"saveArchive","identityId":"identity-b","archiveId":archive,"destination":destination})).is_err());
+    session.execute(json!({"operation":"setRescuePlugin","identityId":"identity-b","id":"broken","enabled":false})).unwrap();
+    assert_eq!(fs::read(fixture.0.join(format!("runtime/identities/identity-a/{plugin}"))).unwrap(), plugin_json);
+    let listed = session.execute(json!({"operation":"listRescuePlugins","identityId":"identity-b"})).unwrap();
+    assert_eq!(listed["plugins"][0]["enabled"], false);
+}
+
+/// Persists the selected identity across an interrupted secret publication and a new session.
+#[test]
+fn identity_snapshot_resumes_for_the_journal_identity() {
+    let source = Fixture::new();
+    write_identity_registry(&source, &["identity-source"]);
+    source.write("runtime/identities/identity-source/data/record", b"source");
+    let source_secrets = Arc::new(Secrets::default());
+    source_secrets.writeSecret(SECRET_KEYS[0], b"restored key").unwrap();
+    let setup = json!({"operation":"configureAutomatic","scope":"identity"});
+    let mut exporting = NativeRescueSession::open(source.0.join("runtime"), Some(source_secrets)).unwrap();
+    exporting.execute(setup.clone()).unwrap();
+    let archive = exporting.execute(json!({"operation":"export","identityId":"identity-source"})).unwrap();
+    let bytes = fs::read(archive["fileReference"].as_str().unwrap()).unwrap();
+
+    let target = Fixture::new();
+    write_identity_registry(&target, &["identity-target"]);
+    target.write("runtime/identities/identity-target/identity.json", b"destination descriptor");
+    let secrets = Arc::new(Secrets::default());
+    let open = || NativeRescueSession::open(target.0.join("runtime"), Some(secrets.clone())).unwrap();
+    let mut session = open();
+    session.execute(setup.clone()).unwrap();
+    let upload = session.execute(json!({"operation":"beginUpload","identityId":"identity-target","byteLength":bytes.len()})).unwrap();
+    let archive = &upload["archiveId"];
+    session.execute(json!({"operation":"uploadChunk","identityId":"identity-target","archiveId":archive,"bytes":STANDARD.encode(bytes)})).unwrap();
+    session.execute(json!({"operation":"sealUpload","identityId":"identity-target","archiveId":archive})).unwrap();
+    secrets.fail_writes.store(true, Ordering::SeqCst);
+    assert!(session.execute(json!({"operation":"restore","identityId":"identity-target","archiveId":archive})).unwrap_err().contains("injected"));
+    drop(session);
+    assert!(StorageLease::acquire(&target.0.join("runtime"), false).is_err());
+
+    let mut session = open();
+    assert_eq!(session.execute(setup).unwrap()["pendingIdentityId"], "identity-target");
+    assert!(session.execute(json!({"operation":"resumeRestore","identityId":"identity-other"})).is_err());
+    secrets.fail_writes.store(false, Ordering::SeqCst);
+    assert_eq!(session.execute(json!({"operation":"resumeRestore","identityId":"identity-target"})).unwrap()["restored"], true);
+    assert_eq!(secrets.readSecret(SECRET_KEYS[0]).unwrap().unwrap(), b"restored key");
+    assert_eq!(fs::read(target.0.join("runtime/identities/identity-target/identity.json")).unwrap(), b"destination descriptor");
+    assert!(!target.0.join("data-rescue/commit.json").exists());
 }

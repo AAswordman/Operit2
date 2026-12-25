@@ -2215,6 +2215,9 @@ pub trait RuntimeStorageHost: Send + Sync {
     /// Paths use the logical runtime namespace; exclusions include the entire addressed subtree.
     fn isSnapshotExcludedPath(&self, _path: &str) -> bool { false }
 
+    /// Reports whether another identity relies on this runtime's registered Host keys.
+    fn sharesSnapshotSecrets(&self) -> HostResult<bool> { Ok(false) }
+
     /// Opens a private sequential writer; commit publishes the complete file atomically.
     /// Returning None allows small legacy hosts to use their ordinary bounded write path.
     fn openWriteSession(&self, _path: &str) -> HostResult<Option<Box<dyn RuntimeStorageWriteSession>>> {
@@ -2322,6 +2325,10 @@ macro_rules! delegate_runtime_storage {
             /// Delegates portable snapshot ownership to the underlying storage Host.
             fn isSnapshotExcludedPath(&self, path: &str) -> bool {
                 $crate::RuntimeStorageHost::isSnapshotExcludedPath(&self.$field, path)
+            }
+            /// Keeps the underlying identity's secret ownership across storage wrappers.
+            fn sharesSnapshotSecrets(&self) -> $crate::HostResult<bool> {
+                $crate::RuntimeStorageHost::sharesSnapshotSecrets(&self.$field)
             }
             fn openWriteSession(&self, path: &str) -> $crate::HostResult<Option<Box<dyn $crate::RuntimeStorageWriteSession>>> {
                 $crate::RuntimeStorageHost::openWriteSession(&self.$field, path)

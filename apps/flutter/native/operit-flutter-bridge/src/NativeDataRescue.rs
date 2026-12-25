@@ -13,14 +13,25 @@ static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
 
 /// Retains the process-wide storage lease that excludes offline rescue.
 pub(crate) fn acquire_runtime_lease(default_runtime: &Path) -> Result<(), String> {
+    prepare_runtime(default_runtime, false).map(|_| ())
+}
+
+/// Retains shared access only if this launch can safely enter the normal runtime.
+fn prepare_runtime(default_runtime: &Path, check_bootstrap: bool) -> Result<Value, String> {
     let mut lease = RUNTIME_LEASE
         .get_or_init(|| Mutex::new(None))
         .lock()
         .map_err(|error| error.to_string())?;
     if lease.is_none() {
-        *lease = Some(StorageLease::acquire(default_runtime, false)?);
+        let acquired = StorageLease::acquire(default_runtime, false)?;
+        if check_bootstrap {
+            if let Err(reason) = operit_host_data_rescue::bootstrap::check_startup(default_runtime) {
+                return Ok(json!({"rescue": true, "reason": reason}));
+            }
+        }
+        *lease = Some(acquired);
     }
-    Ok(())
+    Ok(Value::Null)
 }
 
 /// Retains one task result independently of the long-running session lock.
@@ -37,7 +48,7 @@ fn start_job(default_runtime: PathBuf, request: Value) -> Result<Value, String> 
     match operation["operation"].as_str() {
         Some(
             "export" | "inspect" | "restore" | "resumeRestore" | "saveArchive"
-            | "configureAutomatic",
+            | "configureAutomatic" | "recoverIdentity" | "listRescuePlugins" | "setRescuePlugin",
         ) => (),
         _ => return Err("Unsupported background maintenance operation".into()),
     }
@@ -137,8 +148,7 @@ fn dispatch(default_runtime: PathBuf, request: Value) -> Result<Value, String> {
         return Ok(json!({"rescue": false}));
     }
     if request["operation"] == "runtimeLease" {
-        acquire_runtime_lease(&default_runtime)?;
-        return Ok(Value::Null);
+        return prepare_runtime(&default_runtime, request["checkBootstrap"] == true);
     }
     if request["operation"] == "stopNormalProcess" {
         return Err(

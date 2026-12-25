@@ -3,6 +3,7 @@ package app.operit
 import app.operit.shizuku.EmbeddedShizukuActivity
 
 import android.Manifest
+import android.app.AlertDialog
 import android.app.AppOpsManager
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
@@ -53,6 +54,7 @@ class AndroidPlatformChannel(
                         val command = org.json.JSONObject(request)
                         when (command.getString("operation")) {
                             "launchMode" -> result.success("{\"ok\":true,\"value\":{\"rescue\":false,\"canManageFiles\":true}}")
+                            "runtimeLease" -> acquireRuntimeLease(request, result)
                             "manageFiles" -> {
                                 OperitDocumentManagement.open(activity)
                                 result.success("{\"ok\":true,\"value\":null}")
@@ -87,6 +89,47 @@ class AndroidPlatformChannel(
             else -> return false
         }
         return true
+    }
+
+    /** Acquires the native lease, coordinating an idle rescue release when it owns the lock. */
+    private fun acquireRuntimeLease(request: String, result: MethodChannel.Result, requestRelease: Boolean = true) {
+        runtimeHost.runBackground {
+            try {
+                val response = OperitRuntimeNative.dataRescue(runtimeHost.defaultRuntimeRootPath(), request, runtimeHost)
+                val outcome = org.json.JSONObject(response)
+                val blocked = DataRescueHandoff.runtimeBlockedByRescue(outcome)
+                activity.runOnUiThread {
+                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                    when {
+                        !blocked -> {
+                            if (outcome.getBoolean("ok") && outcome.isNull("value")) {
+                                DataRescueHandoff.listenForRescue(activity.applicationContext, runtimeHost)
+                            }
+                            result.success(response)
+                        }
+                        requestRelease -> DataRescueHandoff.requestRelease(activity.applicationContext) { released ->
+                            if (activity.isFinishing || activity.isDestroyed) return@requestRelease
+                            if (released) acquireRuntimeLease(request, result, requestRelease = false)
+                            else showRescueBusy(request, result)
+                        }
+                        else -> showRescueBusy(request, result)
+                    }
+                }
+            } catch (error: Throwable) {
+                activity.runOnUiThread { result.error("DATA_RESCUE_ERROR", error.message, null) }
+            }
+        }
+    }
+
+    /** Keeps bootstrap suspended while the user waits for rescue work or closes the launch. */
+    private fun showRescueBusy(request: String, result: MethodChannel.Result) {
+        AlertDialog.Builder(activity)
+            .setTitle(R.string.data_rescue_shortcut_short)
+            .setMessage(R.string.data_rescue_handoff_busy)
+            .setPositiveButton(R.string.data_rescue_handoff_retry) { _, _ -> acquireRuntimeLease(request, result) }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> activity.finishAndRemoveTask() }
+            .setOnCancelListener { activity.finishAndRemoveTask() }
+            .show()
     }
 
     /** Obtains shared-storage authorization before opening the in-application folder browser. */

@@ -19,7 +19,10 @@ use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
 
 pub use operit_data_rescue::RescueProgress;
 
-const BOOTSTRAP: &str = "runtime/link/local_runtime_storage.json";
+pub mod bootstrap;
+mod identity;
+#[cfg(any(target_os = "ios", test))]
+mod ios_roots;
 use operit_data_rescue::secrets::{self, SECRET_KEYS, SYSTEM_SECRETS};
 
 /// Holds the operating-system file lock until every user of this lease has stopped.
@@ -64,6 +67,7 @@ pub struct NativeRescueSession {
     secret_store: Option<Arc<dyn HostSecretStore>>,
     profile_file_secrets: bool,
     service: Option<DataRescue>,
+    identity_scope: Option<RescueRoots>,
     archives: Arc<NativeArchiveStagingHost>,
     progress: Arc<Mutex<Option<RescueProgress>>>,
 }
@@ -73,7 +77,7 @@ impl NativeRescueSession {
         let default_runtime = absolute_root(&default_runtime)?;
         let lease = StorageLease::acquire(&default_runtime, true)?;
         let archives = Arc::new(NativeArchiveStagingHost::new(application_root(&default_runtime)?.join("data-rescue/staging")));
-        Ok(Self { _lease: lease, archives, default_runtime, secret_store, profile_file_secrets: false, service: None, progress: Arc::new(Mutex::new(None)) })
+        Ok(Self { _lease: lease, archives, default_runtime, secret_store, profile_file_secrets: false, service: None, identity_scope: None, progress: Arc::new(Mutex::new(None)) })
     }
 
     /// Opens maintenance with the CLI profile-file secret contract for every identity.
@@ -96,19 +100,19 @@ impl NativeRescueSession {
             Err(error) => return Err(format!("Cannot read bootstrap configuration at {}: {error}", path.display())),
         };
         let commit_path = application.join("data-rescue/commit.json");
-        let (recovery_roots, recovery_error, recovery_journal_base64) = match fs::read(&commit_path) {
+        let (recovery_roots, recovery_error, recovery_journal_base64, pending_identity) = match fs::read(&commit_path) {
             Ok(bytes) => match serde_json::from_slice::<Journal>(&bytes) {
                 Ok(journal) if !journal.runtime_root.as_os_str().is_empty() && !journal.workspace_root.as_os_str().is_empty() => (
                     Some(json!({
                         "runtimeRoot": journal.runtime_root,
                         "workspaceRoot": journal.workspace_root,
                         "cliConfigRoot": journal.cli_config_root,
-                    })), None, Some(STANDARD.encode(bytes)),
+                    })), None, Some(STANDARD.encode(bytes)), journal.identity_id,
                 ),
-                Ok(_) => (None, Some("The pending import journal has no recorded recovery roots".to_string()), Some(STANDARD.encode(bytes))),
-                Err(error) => (None, Some(format!("The pending import journal is invalid: {error}")), Some(STANDARD.encode(bytes))),
+                Ok(_) => (None, Some("The pending import journal has no recorded recovery roots".to_string()), Some(STANDARD.encode(bytes)), None),
+                Err(error) => (None, Some(format!("The pending import journal is invalid: {error}")), Some(STANDARD.encode(bytes)), None),
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None, None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None, None, None),
             Err(error) => return Err(format!("Cannot read pending import journal: {error}")),
         };
         Ok(json!({
@@ -117,6 +121,7 @@ impl NativeRescueSession {
             "commitPending": commit_path.exists(),
             "recoveryRoots": recovery_roots,
             "recoveryError": recovery_error,
+            "pendingIdentityId": pending_identity,
             "recoveryJournalBase64": recovery_journal_base64,
             "layout": "operit.files.v1"
         }))
@@ -132,14 +137,32 @@ impl NativeRescueSession {
             return serde_json::from_value(startup["recoveryRoots"].clone())
                 .map_err(|error| format!("中断的导入记录无法确定数据位置：{error}"));
         }
-        let encoded = startup["bootstrapBase64"].as_str()
-            .ok_or("找不到应用的数据位置记录，无法自动定位数据。")?;
-        let bytes = STANDARD.decode(encoded).map_err(text)?;
-        let config: RecordedRescueRoots = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("应用的数据位置记录损坏，无法自动定位数据：{error}"))?;
-        if !config.confirmed {
-            return Err("应用尚未完成数据位置设置，无法自动定位数据。".into());
-        }
+        let recorded = startup["bootstrapBase64"].as_str()
+            .ok_or_else(|| "找不到应用的数据位置记录，无法自动定位数据。".to_string())
+            .and_then(|encoded| STANDARD.decode(encoded).map_err(text))
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes)
+                .map_err(|error| format!("应用的数据位置记录损坏，无法自动定位数据：{error}")))
+            .and_then(|mut value| {
+                bootstrap::map_roots(&self.default_runtime, &mut value, false)?;
+                serde_json::from_value::<RecordedRescueRoots>(value)
+                    .map_err(|error| format!("应用的数据位置记录损坏，无法自动定位数据：{error}"))
+            });
+        let config = match recorded {
+            Ok(record) if record.confirmed => record,
+            damaged => {
+                // Offline discovery is scoped to actual identity directories. It never admits Core.
+                if !bootstrap::candidates(&self.default_runtime)?.is_empty() {
+                    return Ok(RescueRoots {
+                        runtime_root: self.default_runtime.clone(),
+                        workspace_root: self.default_runtime.with_file_name("workspaces"), cli_config_root: None,
+                    });
+                }
+                return Err(match damaged {
+                    Err(error) => error,
+                    Ok(_) => "应用尚未完成数据位置设置，无法自动定位数据。".into(),
+                });
+            }
+        };
         if config.runtime_root.as_os_str().is_empty() || config.workspace_root.as_os_str().is_empty() {
             return Err("应用的数据位置记录为空，无法自动定位数据。".into());
         }
@@ -152,9 +175,32 @@ impl NativeRescueSession {
 
     /// Configures recorded or explicitly requested roots and executes an offline rescue command.
     pub fn execute(&mut self, request: Value) -> Result<Value, String> {
+        if request["operation"] == "configureAutomatic" && request["scope"] == "identity" {
+            return self.configure_identities();
+        }
+        if let Some(roots) = &self.identity_scope {
+            return self.execute_identity(roots, request);
+        }
         if request["operation"] == "configureAutomatic" {
             let roots = self.automatic_roots()?;
-            return self.execute(json!({"operation": "configure", "roots": roots}));
+            let mut description = self.execute(json!({"operation": "configure", "roots": &roots}))?;
+            if description["commitPending"] != true {
+                description["recoverableIdentities"] = json!(bootstrap::candidates(&roots.runtime_root)?);
+            }
+            return Ok(description);
+        }
+        if matches!(request["operation"].as_str(), Some("listRescuePlugins" | "setRescuePlugin")) {
+            if self.service.is_none() || self.describe_startup()?["commitPending"] == true {
+                return Err("Plugin management requires an idle maintenance session".into());
+            }
+            return bootstrap::plugins(&self.default_runtime, &request);
+        }
+        if request["operation"] == "recoverIdentity" {
+            if self.service.is_none() || self.describe_startup()?["commitPending"] == true {
+                return Err("Identity recovery requires an idle maintenance session".into());
+            }
+            let id = request["identityId"].as_str().ok_or("Missing identity selection")?;
+            return bootstrap::recover(&self.default_runtime, self.automatic_roots()?, id, false);
         }
         if request["operation"] == "configure" {
             if self.service.is_some() { return Err("Close the maintenance session before changing selected roots".into()); }
@@ -174,34 +220,119 @@ impl NativeRescueSession {
             let id = request["archiveId"].as_str().ok_or("Missing archive identifier")?;
             return serde_json::to_value(self.archives.claimImportPath(id).map_err(text)?).map_err(text);
         }
+        let service = self.service.as_ref().ok_or("Prepare the data rescue storage session before continuing")?;
+        self.execute_service(service, request, None)
+    }
+
+    /// Prepares the registry and discovery data without selecting a runtime or loading Core.
+    fn configure_identities(&mut self) -> Result<Value, String> {
+        if self.service.is_some() || self.identity_scope.is_some() {
+            return Err("Close the maintenance session before changing selected roots".into());
+        }
+        let startup = self.describe_startup()?;
+        let pending = startup["commitPending"] == true;
+        let registry = bootstrap::rescue_identities(&self.default_runtime);
+        let (mut roots, mut description) = match registry {
+            Ok(registry) => registry,
+            Err(error) if !pending => (self.automatic_roots()?, json!({
+                "identities": [], "activeIdentityId": null, "identityRegistryError": error,
+            })),
+            Err(error) => return Err(error),
+        };
+        if pending && startup["pendingIdentityId"].is_null() {
+            return Err("Resume this pending import through the application-wide rescue entry point".into());
+        }
+        roots.runtime_root = absolute_root(&roots.runtime_root)?;
+        roots.workspace_root = absolute_root(&roots.workspace_root)?;
+        let recoverable = if pending { Vec::new() } else { bootstrap::candidates(&roots.runtime_root)? };
+        description["recoverableIdentities"] = json!(recoverable);
+        description["layout"] = json!(operit_data_rescue::snapshot::LAYOUT);
+        description["commitPending"] = startup["commitPending"].clone();
+        description["pendingIdentityId"] = startup["pendingIdentityId"].clone();
+        self.archives.cleanupAbandonedArchivesDuringMaintenance().map_err(text)?;
+        self.identity_scope = Some(roots);
+        Ok(description)
+    }
+
+    /// Validates the selection for every command, including archive transfers and plugin records.
+    fn execute_identity(&self, roots: &RescueRoots, request: Value) -> Result<Value, String> {
+        let id = request["identityId"].as_str().ok_or("Missing identity selection")?;
+        let operation = request["operation"].as_str().ok_or("Missing rescue operation")?;
+        let commit_pending = self.application().join("data-rescue/commit.json").try_exists().map_err(text)?;
+        if operation == "recoverIdentity" {
+            if commit_pending { return Err("Identity recovery requires an idle maintenance session".into()); }
+            return bootstrap::recover(&self.default_runtime, roots.clone(), id, true);
+        }
+        let selection = bootstrap::rescue_selection(&self.default_runtime, id)?;
+        if matches!(operation, "listRescuePlugins" | "setRescuePlugin") {
+            if commit_pending { return Err("Plugin management requires an idle maintenance session".into()); }
+            return bootstrap::plugins_at(selection.runtime, selection.workspace, &request);
+        }
+        if operation == "claimImportPath" {
+            let archive = request["archiveId"].as_str().ok_or("Missing archive identifier")?;
+            return serde_json::to_value(self.archives.claimImportPath(archive).map_err(text)?).map_err(text);
+        }
+        let save_roots = [&selection.runtime_base, &selection.workspace_base, &self.default_runtime]
+            .map(|path| path.clone());
+        let host = NativeRescueHost::for_identity(self, selection);
+        let service = DataRescue { host: Arc::new(host), archives: self.archives.clone() };
+        self.execute_service(&service, request, Some(&save_roots))
+    }
+
+    /// Returns the application directory associated with the canonical leased runtime.
+    fn application(&self) -> &Path {
+        self.default_runtime.parent().expect("leased runtime has an application directory")
+    }
+
+    /// Runs a maintenance command with the already validated Host scope.
+    fn execute_service(&self, service: &DataRescue, request: Value, save_roots: Option<&[PathBuf]>) -> Result<Value, String> {
         if request["operation"] == "saveArchive" {
-            let service = self.service.as_ref().ok_or("Prepare the data rescue storage session before continuing")?;
             let id = request["archiveId"].as_str().ok_or("Missing archive identifier")?;
             uuid::Uuid::parse_str(id).map_err(text)?;
             let destination = PathBuf::from(request["destination"].as_str().ok_or("Missing selected save destination")?);
             let source = PathBuf::from(service.archives.archiveFileReference(id).map_err(text)?);
-            if archive_file_path(&source)? == archive_file_path(&destination)? { return Err("Save destination is the staged archive".into()); }
-            let length = service.archives.sealArchive(id).map_err(text)?;
-            let mut output = File::create(destination).map_err(text)?;
-            let mut progress = RescueProgress::new("save", Some(length), "bytes");
-            service.host.report_progress(progress.clone());
-            while progress.completed < length {
-                let count = (length - progress.completed).min(operit_data_rescue::CHUNK_BYTES as u64) as usize;
-                let bytes = service.archives.readArchive(id, progress.completed, count).map_err(text)?;
-                if bytes.len() != count { return Err("Truncated exported archive".into()); }
-                output.write_all(&bytes).map_err(text)?;
-                progress.advance(service.host.as_ref(), count as u64);
+            let destination = archive_file_path(&destination)?;
+            if archive_file_path(&source)? == destination { return Err("Save destination is the staged archive".into()); }
+            if let Some(roots) = save_roots {
+                if roots.iter().any(|root| destination.starts_with(root)) || destination.starts_with(self.application()) {
+                    return Err("Save destination overlaps live application storage".into());
+                }
+                let parent = destination.parent().ok_or("Save destination has no parent")?;
+                let filename = destination.file_name().and_then(|name| name.to_str()).ok_or("Invalid save filename")?;
+                let storage = NativeRuntimeStorageHost::new(parent.to_path_buf(), parent.to_path_buf());
+                let mut output = storage.openWriteSession(&format!("runtime/{filename}")).map_err(text)?.ok_or("Atomic save is unavailable")?;
+                Self::copy_archive(service, id, |bytes| output.writeChunk(bytes).map_err(text))?;
+                output.commit().map_err(text)?;
+            } else {
+                let mut output = File::create(destination).map_err(text)?;
+                Self::copy_archive(service, id, |bytes| output.write_all(bytes).map_err(text))?;
+                output.sync_all().map_err(text)?;
             }
-            output.sync_all().map_err(text)?;
             return Ok(Value::Null);
         }
-        self.service.as_ref().ok_or("Prepare the data rescue storage session before continuing")?.execute(request)
+        service.execute(request)
+    }
+
+    /// Copies sealed archive bytes through a bounded writer and reports save progress.
+    fn copy_archive(service: &DataRescue, id: &str, mut write: impl FnMut(&[u8]) -> Result<(), String>) -> Result<(), String> {
+        let length = service.archives.sealArchive(id).map_err(text)?;
+        let mut progress = RescueProgress::new("save", Some(length), "bytes");
+        service.host.report_progress(progress.clone());
+        while progress.completed < length {
+            let count = (length - progress.completed).min(operit_data_rescue::CHUNK_BYTES as u64) as usize;
+            let bytes = service.archives.readArchive(id, progress.completed, count).map_err(text)?;
+            if bytes.len() != count { return Err("Truncated exported archive".into()); }
+            write(&bytes)?;
+            progress.advance(service.host.as_ref(), count as u64);
+        }
+        Ok(())
     }
 }
 
 /// Maps backup namespaces to Host-owned files while keeping every archive outside the data tree.
 struct NativeRescueHost {
     application: PathBuf,
+    identity: Option<identity::Selection>,
     roots: BTreeMap<String, PathBuf>,
     publication_roots: BTreeMap<String, PathBuf>,
     restore_writers: Mutex<BTreeMap<String, BTreeMap<String, bool>>>,
@@ -224,6 +355,8 @@ struct Journal {
     cli_config_root: Option<PathBuf>,
     #[serde(default)]
     managed_roots_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity_id: Option<String>,
     publications: Vec<Publication>,
     secret_envelope: Option<SecretEnvelope>,
     secret_index: usize,
@@ -290,7 +423,11 @@ impl NativeRescueHost {
             return bytes.get(start..end).map(<[u8]>::to_vec).ok_or_else(|| HostError::new("Invalid secret range"));
         }
         let path = self.source_path(logical).map_err(HostError::new)?;
-        if is_storage_link(&fs::symlink_metadata(&path)?) {
+        let metadata = fs::symlink_metadata(&path)?;
+        if self.identity.is_some() && !metadata.is_file() {
+            return Err(HostError::new(format!("Snapshot payload is not a regular file: {logical}")));
+        }
+        if is_storage_link(&metadata) {
             return Err(HostError::new(format!("Filesystem links are not accepted at the rescue boundary: {}", path.display())));
         }
         let mut input = File::open(path)?;
@@ -313,7 +450,8 @@ impl NativeRescueHost {
 
     /// Validates every filesystem destination and its exact authenticated node type.
     fn manifest_nodes(&self, manifest: &RescueManifest) -> Result<Vec<StorageNode>, String> {
-        let nodes: Vec<StorageNode> = serde_json::from_value(manifest.metadata["storageNodes"].clone()).map_err(text)?;
+        let nodes: Vec<StorageNode> = if self.identity.is_some() { identity::nodes(&manifest.files) }
+            else { serde_json::from_value(manifest.metadata["storageNodes"].clone()).map_err(text)? };
         if nodes.len() > 1_000_000 { return Err("Archive exceeds the filesystem node limit".into()); }
         let mut paths = BTreeMap::new();
         let mut destinations = BTreeSet::new();
@@ -383,7 +521,16 @@ impl NativeRescueHost {
             }
         }
         let publication_roots = Self::publication_targets(&application, &roots, false)?;
-        Ok(Self { application, roots, publication_roots, restore_writers: Mutex::new(BTreeMap::new()), secrets, profile_file_secrets: false, progress: Arc::new(Mutex::new(None)), skipped: Mutex::new(BTreeMap::new()) })
+        Ok(Self { application, identity: None, roots, publication_roots, restore_writers: Mutex::new(BTreeMap::new()), secrets, profile_file_secrets: false, progress: Arc::new(Mutex::new(None)), skipped: Mutex::new(BTreeMap::new()) })
+    }
+
+    /// Limits both source paths and same-volume publication to one verified runtime.
+    fn for_identity(session: &NativeRescueSession, identity: identity::Selection) -> Self {
+        let roots = BTreeMap::from([(String::from("runtime"), identity.runtime.clone())]);
+        Self { application: session.application().to_path_buf(), identity: Some(identity),
+            publication_roots: roots.clone(), roots, restore_writers: Mutex::new(BTreeMap::new()),
+            secrets: session.secret_store.clone(), profile_file_secrets: false,
+            progress: session.progress.clone(), skipped: Mutex::new(BTreeMap::new()) }
     }
 
     /// Groups only overlapping roots. Historical journals staged entire top-level parents.
@@ -419,6 +566,11 @@ impl NativeRescueHost {
     /// Resolves one archive path only inside a declared source namespace.
     fn source_path(&self, path: &str) -> Result<PathBuf, String> {
         validate_path(path)?;
+        if let Some(selection) = &self.identity {
+            if !Path::new(path).starts_with("runtime") || identity::excluded(path, &selection.storage()) {
+                return Err("Archive addresses storage outside the identity snapshot".into());
+            }
+        }
         if let Some(root) = self.roots.get(path) { return Ok(root.clone()); }
         let (role, relative) = path.split_once('/').ok_or("A rescue path needs a namespace")?;
         if role == "application" {
@@ -439,6 +591,14 @@ impl NativeRescueHost {
         [".operit-data.lock", "data-rescue", ARCHIVE_STAGING_DIRECTORY_NAME, "android-runtime"].contains(&name)
             || name.starts_with(".operit-rescue-") || name.starts_with(".operit-retained-")
             || self.roots.values().any(|root| root == &path)
+    }
+
+    /// Records the selected workspace for recovery identity checks without publishing it.
+    fn journal_workspace(&self) -> &PathBuf {
+        match &self.identity {
+            Some(identity) => &identity.workspace,
+            None => &self.roots["workspaces"],
+        }
     }
 
     /// Reads only registered persistent Host secrets into the portable backup payload.
@@ -556,6 +716,11 @@ impl NativeRescueHost {
     fn publish(&self, mut journal: Journal) -> Result<Value, String> {
         self.verify_publication(&journal)?;
         let secrets = self.open_journal_secrets(&journal)?;
+        if secrets.is_some() && self.identity.as_ref().map(|selection| {
+            selection.shares_host_secrets(&self.application.join("runtime"))
+        }).transpose()? == Some(true) {
+            return Err("The pending import would change Host secrets shared by other identities".into());
+        }
         if !journal.managed_roots_only {
             self.skip_legacy_extras(&mut journal)?;
         }
@@ -608,7 +773,7 @@ impl NativeRescueHost {
         let Ok(relative) = self.roots["runtime"].strip_prefix(&plan.target) else { return Ok(()); };
         let retained_runtime = plan.retained.join(relative);
         let staged_runtime = plan.staged.join(relative);
-        for source in host_private_runtime_roots(&retained_runtime).map_err(text)? {
+        for source in self.preserved_paths(&retained_runtime)? {
             let destination = staged_runtime.join(source.strip_prefix(&retained_runtime).map_err(text)?);
             reject_linked_descendants(&plan.retained, source.parent().ok_or("Host storage source has no parent")?)?;
             reject_linked_descendants(&plan.staged, &destination)?;
@@ -626,6 +791,22 @@ impl NativeRescueHost {
             durable_rename(&source, &destination)?;
         }
         Ok(())
+    }
+
+    /// Enumerates destination-owned entries without traversing their contents.
+    fn preserved_paths(&self, runtime: &Path) -> Result<Vec<PathBuf>, String> {
+        let mut paths = host_private_runtime_roots(runtime).map_err(text)?;
+        if self.identity.is_some() {
+            for relative in identity::preserved_runtime_entries() {
+                let path = runtime.join(relative);
+                match fs::symlink_metadata(&path) {
+                    Ok(_) => paths.push(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(text(error)),
+                }
+            }
+        }
+        Ok(paths)
     }
 
     /// Resolves metadata and payloads against the same verified state, including legacy file targets.
@@ -652,6 +833,10 @@ impl NativeRescueHost {
             format: "operit.data-rescue".into(), version: 1, layout: self.layout().into(),
             files, metadata: json!({"storageNodes": journal.storage_nodes}),
         })?;
+        if self.identity.is_some() && serde_json::to_value(identity::nodes(&journal.verified_files)).map_err(text)?
+            != serde_json::to_value(&journal.storage_nodes).map_err(text)? {
+            return Err("The pending snapshot journal has inconsistent runtime nodes".into());
+        }
         let mut seen = BTreeSet::new();
         let mut node_paths = BTreeMap::new();
         for node in &journal.storage_nodes {
@@ -660,7 +845,7 @@ impl NativeRescueHost {
             if node_paths.insert(key, node).is_some() { return Err(format!("Duplicate publication node: {}", node.path)); }
             let path = self.publication_path(journal, &node.path)?;
             let metadata = fs::symlink_metadata(&path).map_err(text)?;
-            if is_storage_link(&metadata) || metadata.is_dir() != node.directory || (!node.directory && !metadata.is_file()) || node_mode(&metadata) != node.unix_mode {
+            if is_storage_link(&metadata) || metadata.is_dir() != node.directory || (!node.directory && !metadata.is_file()) || (self.identity.is_none() && node_mode(&metadata) != node.unix_mode) {
                 return Err(format!("Publication node metadata changed: {}", node.path));
             }
         }
@@ -680,6 +865,7 @@ impl NativeRescueHost {
 impl RescueHost for NativeRescueHost {
     /// Filters legacy application extras and device-local data after full archive verification.
     fn filter_import_manifest(&self, manifest: &mut RescueManifest) -> Result<(), String> {
+        if self.identity.is_some() { return identity::validate(manifest, self); }
         let excluded = |path: &str| {
             path.split_once('/').is_some_and(|(role, relative)| {
                 role == "application" || self.roots.get(role)
@@ -700,10 +886,16 @@ impl RescueHost for NativeRescueHost {
     }
 
     /// Uses a portable directory layout for every native desktop and mobile Host.
-    fn layout(&self) -> &str { "operit.files.v1" }
+    fn layout(&self) -> &str {
+        if self.identity.is_some() { operit_data_rescue::snapshot::LAYOUT } else { "operit.files.v1" }
+    }
 
     /// Reports explicit data roots and the durable maintenance journal state.
     fn describe(&self) -> Result<Value, String> {
+        if let Some(identity) = &self.identity {
+            return Ok(json!({"layout": self.layout(), "identityId": identity.id, "roots": self.roots,
+                "commitPending": self.application.join("data-rescue/commit.json").exists()}));
+        }
         let (_, nodes) = self.inventory()?;
         Ok(json!({"roots": self.roots, "applicationRoot": self.application, "commitPending": self.application.join("data-rescue/commit.json").exists(), "storageNodes": nodes}))
     }
@@ -712,7 +904,21 @@ impl RescueHost for NativeRescueHost {
     fn list_files(&self) -> Result<Vec<RescueFile>, String> {
         if self.application.join("data-rescue/commit.json").exists() { return Err("Complete the interrupted import before exporting live data".into()); }
         self.skipped.lock().expect("Rescue scan omissions lock poisoned").clear();
-        let (mut files, _) = self.inventory()?;
+        let mut files = if let Some(identity) = &self.identity {
+            if !identity.runtime.is_dir() { return Err("The selected identity runtime is missing".into()); }
+            let storage = identity.storage();
+            let mut skipped = Vec::new();
+            let mut files = operit_data_rescue::snapshot::collect(&storage, "runtime", &mut skipped)?;
+            files.retain(|file| !identity::excluded(&file.path, &storage)
+                && !Path::new(&file.path).starts_with(Path::new("runtime").join(ARCHIVE_STAGING_DIRECTORY_NAME)));
+            let mut omissions = self.skipped.lock().map_err(text)?;
+            for item in skipped {
+                let path = item["path"].as_str().ok_or("Invalid snapshot scan path")?;
+                let reason = item["reason"].as_str().ok_or("Invalid snapshot scan error")?;
+                omissions.insert(path.into(), reason.into());
+            }
+            files
+        } else { self.inventory()?.0 };
         let payload = self.secret_payload()?;
         files.push(RescueFile { path: SYSTEM_SECRETS.into(), byte_length: payload.len() as u64, sha256: String::new() });
         Ok(files)
@@ -736,11 +942,16 @@ impl RescueHost for NativeRescueHost {
 
     /// Omits uncopied file nodes so a partial export still passes native restore validation.
     fn export_metadata(&self, files: &[RescueFile]) -> Result<Value, String> {
-        let mut metadata = self.describe()?;
         let paths = files.iter().map(|file| file.path.as_str()).collect::<BTreeSet<_>>();
-        let mut nodes: Vec<StorageNode> = serde_json::from_value(metadata["storageNodes"].take()).map_err(text)?;
-        nodes.retain(|node| node.directory || paths.contains(node.path.as_str()));
-        metadata["storageNodes"] = serde_json::to_value(nodes).map_err(text)?;
+        let mut metadata = if self.identity.is_some() {
+            json!({"createdAt": operit_host_api::TimeUtils::currentTimeMillis()})
+        } else {
+            let mut metadata = self.describe()?;
+            let mut nodes: Vec<StorageNode> = serde_json::from_value(metadata["storageNodes"].take()).map_err(text)?;
+            nodes.retain(|node| node.directory || paths.contains(node.path.as_str()));
+            metadata["storageNodes"] = serde_json::to_value(nodes).map_err(text)?;
+            metadata
+        };
         metadata["skippedFiles"] = serde_json::to_value(self.skipped.lock().expect("Rescue scan omissions lock poisoned")
             .iter().filter(|(path, _)| !paths.contains(path.as_str()))
             .map(|(path, reason)| json!({"path": path, "reason": reason})).collect::<Vec<_>>()).map_err(text)?;
@@ -750,7 +961,7 @@ impl RescueHost for NativeRescueHost {
     /// Decrypts preference payloads using existing Host secrets without changing source files.
     fn export_preferences(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
         use operit_store::PreferencesExport::{exportPreferences, isPreferencesPath, readPreferencesExportKey, MAX_PREFERENCES_EXPORT_BYTES};
-        if path == SYSTEM_SECRETS { return Ok(None); }
+        if self.identity.is_some() || path == SYSTEM_SECRETS { return Ok(None); }
         let source = self.source_path(path)?;
         let Ok(relative) = source.strip_prefix(&self.roots["runtime"]) else { return Ok(None); };
         let relative = relative.to_str().ok_or("Preferences path is not UTF-8")?.replace('\\', "/");
@@ -828,25 +1039,28 @@ impl RescueHost for NativeRescueHost {
         let secret_path = self.staged_path(id, SYSTEM_SECRETS)?;
         let secrets: BTreeMap<String, String> = serde_json::from_slice(&fs::read(secret_path).map_err(text)?).map_err(text)?;
         secrets::validate_destination(&secrets, self.secrets.as_deref())?;
-        let bootstrap = self.staged_path(id, "client/link/local_runtime_storage.json")?;
-        if bootstrap.is_file() {
-            let mut value: Value = serde_json::from_slice(&fs::read(&bootstrap).map_err(text)?).map_err(|error| format!("Imported startup configuration is invalid: {error}"))?;
-            value["runtimeRoot"] = json!(self.roots["runtime"]);
-            value["workspaceRoot"] = json!(self.roots["workspaces"]);
-            let bytes = serde_json::to_vec(&value).map_err(text)?;
-            let mut file = OpenOptions::new().write(true).truncate(true).open(bootstrap).map_err(text)?;
-            file.write_all(&bytes).map_err(text)?;
-            file.sync_all().map_err(text)?;
-        }
-        if self.roots.get("cli-config").is_some() {
-            let config = self.staged_path(id, "cli-config/storage.json")?;
-            if config.is_file() {
-                let mut value: Value = serde_json::from_slice(&fs::read(&config).map_err(text)?).map_err(text)?;
+        if self.identity.is_none() {
+            let bootstrap = self.staged_path(id, "client/link/local_runtime_storage.json")?;
+            if bootstrap.is_file() {
+                let mut value: Value = serde_json::from_slice(&fs::read(&bootstrap).map_err(text)?).map_err(|error| format!("Imported startup configuration is invalid: {error}"))?;
                 value["runtimeRoot"] = json!(self.roots["runtime"]);
                 value["workspaceRoot"] = json!(self.roots["workspaces"]);
-                let mut file = OpenOptions::new().write(true).truncate(true).open(config).map_err(text)?;
-                file.write_all(&serde_json::to_vec(&value).map_err(text)?).map_err(text)?;
+                bootstrap::map_roots(&self.application.join("runtime"), &mut value, true)?;
+                let bytes = serde_json::to_vec(&value).map_err(text)?;
+                let mut file = OpenOptions::new().write(true).truncate(true).open(bootstrap).map_err(text)?;
+                file.write_all(&bytes).map_err(text)?;
                 file.sync_all().map_err(text)?;
+            }
+            if self.roots.get("cli-config").is_some() {
+                let config = self.staged_path(id, "cli-config/storage.json")?;
+                if config.is_file() {
+                    let mut value: Value = serde_json::from_slice(&fs::read(&config).map_err(text)?).map_err(text)?;
+                    value["runtimeRoot"] = json!(self.roots["runtime"]);
+                    value["workspaceRoot"] = json!(self.roots["workspaces"]);
+                    let mut file = OpenOptions::new().write(true).truncate(true).open(config).map_err(text)?;
+                    file.write_all(&serde_json::to_vec(&value).map_err(text)?).map_err(text)?;
+                    file.sync_all().map_err(text)?;
+                }
             }
         }
         let mut publications = Vec::new();
@@ -871,14 +1085,33 @@ impl RescueHost for NativeRescueHost {
             sync_directory(&path)?;
             apply_node_mode(&path, mode)?;
         }
-        let secret_envelope = self.seal_journal_secrets(id, secrets)?;
+        let secret_envelope = if let Some(selection) = &self.identity {
+            let plan = &publications[0];
+            for source in self.preserved_paths(&selection.runtime)? {
+                reject_linked_descendants(&selection.runtime, &source)?;
+                let destination = plan.staged.join(source.strip_prefix(&selection.runtime).map_err(text)?);
+                for path in destination.ancestors().take_while(|path| *path != plan.staged) {
+                    if path.is_file() || (path == destination && path.try_exists().map_err(text)?) {
+                        return Err(format!("Imported data conflicts with a destination-owned entry: {}", source.display()));
+                    }
+                }
+            }
+            if secrets == self.read_secrets()? { None }
+            else {
+                if selection.shares_host_secrets(&self.application.join("runtime"))? {
+                    return Err("The snapshot's Host secrets differ from the secrets shared by other identities".into());
+                }
+                self.seal_journal_secrets(id, secrets)?
+            }
+        } else { self.seal_journal_secrets(id, secrets)? };
         fs::remove_file(self.staged_path(id, SYSTEM_SECRETS)?).map_err(text)?;
         let journal = Journal {
             id: id.into(),
             runtime_root: self.roots["runtime"].clone(),
-            workspace_root: self.roots["workspaces"].clone(),
+            workspace_root: self.journal_workspace().clone(),
             cli_config_root: self.roots.get("cli-config").cloned(),
             managed_roots_only: true,
+            identity_id: self.identity.as_ref().map(|identity| identity.id.clone()),
             publications,
             secret_envelope,
             secret_index: 0,
@@ -899,7 +1132,10 @@ impl RescueHost for NativeRescueHost {
     fn resume_restore(&self) -> Result<Value, String> {
         let journal: Journal = serde_json::from_slice(&self.catalog().readBytes("runtime/commit.json").map_err(text)?).map_err(text)?;
         uuid::Uuid::parse_str(&journal.id).map_err(text)?;
-        if self.roots["runtime"] != journal.runtime_root || self.roots["workspaces"] != journal.workspace_root || self.roots.get("cli-config") != journal.cli_config_root.as_ref() {
+        if self.identity.as_ref().map(|identity| identity.id.as_str()) != journal.identity_id.as_deref()
+            || (self.identity.is_some() && !journal.managed_roots_only)
+            || self.roots["runtime"] != journal.runtime_root || *self.journal_workspace() != journal.workspace_root
+            || self.roots.get("cli-config") != journal.cli_config_root.as_ref() {
             return Err("The selected roots do not match the pending import journal".into());
         }
         if journal.secret_index > SECRET_KEYS.len() { return Err("Invalid publication secret progress".into()); }

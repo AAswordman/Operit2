@@ -1,5 +1,3 @@
-import 'package:operit2/l10n/AppLocalization.dart';
-import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 // ignore_for_file: file_names
 
 import 'dart:async';
@@ -7,7 +5,12 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit2/l10n/AppLocalization.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, ThemePreferenceDefaults, buildOperitThemeData;
+import '../features/settings/components/SettingsControlStyles.dart';
+import '../common/RawSnapshot.dart';
 import '../../core/bridge/PlatformCoreProxy.dart';
 import '../../core/host/FileSaveService.dart';
 
@@ -27,17 +30,33 @@ bool isDataRescueLaunch({
       uri.queryParameters['mode'] == 'data-rescue';
 }
 
-/// Runs a fixed, standalone Flutter interface with no application services or plugin UI.
+/// Uses the app's default colors and typography without reading any identity data.
+ThemeData _rescueTheme(Brightness brightness) {
+  final colors = ColorScheme.fromSeed(
+    seedColor: const Color(0xff3b82f6),
+    brightness: brightness,
+  );
+  return buildOperitThemeData(
+    colors,
+    ThemePreferenceDefaults.snapshot,
+    fontFamily: 'HarmonyOS Sans SC',
+    fontFamilyFallback: const [],
+  ).copyWith(scaffoldBackgroundColor: colors.surface);
+}
+
+/// Runs a standalone Flutter interface without application services or plugin scripts.
 class DataRescueApp extends StatelessWidget {
   /// Creates the standalone maintenance app with an injectable offline request boundary.
   const DataRescueApp({
     super.key,
     this.request,
+    this.startupError,
     this.canStopNormalProcess = false,
     this.canManageFiles = false,
     this.canMoveSelectedFile = false,
   });
   final DataRescueRequest? request;
+  final String? startupError;
   final bool canStopNormalProcess;
   final bool canManageFiles;
   final bool canMoveSelectedFile;
@@ -50,12 +69,11 @@ class DataRescueApp extends StatelessWidget {
     locale: UserPreferencesManager.resolvedAppLocale,
     title: AppLocalizationContext.current.uiDataRescueAppTitle,
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff245f9e)),
-      useMaterial3: true,
-    ),
+    theme: _rescueTheme(Brightness.light),
+    darkTheme: _rescueTheme(Brightness.dark),
     home: _DataRescueScreen(
       request: request ?? platformCoreProxy.dataRescue,
+      startupError: startupError,
       canStopNormalProcess: canStopNormalProcess,
       canManageFiles: canManageFiles,
       canMoveSelectedFile: canMoveSelectedFile,
@@ -67,11 +85,13 @@ class _DataRescueScreen extends StatefulWidget {
   /// Receives the independent Host request function without acquiring any business dependency.
   const _DataRescueScreen({
     required this.request,
+    required this.startupError,
     required this.canStopNormalProcess,
     required this.canManageFiles,
     required this.canMoveSelectedFile,
   });
   final DataRescueRequest request;
+  final String? startupError;
   final bool canStopNormalProcess;
   final bool canManageFiles;
   final bool canMoveSelectedFile;
@@ -83,17 +103,27 @@ class _DataRescueScreen extends StatefulWidget {
 
 class _DataRescueScreenState extends State<_DataRescueScreen> {
   Map<String, Object?>? _startup;
-  Map<String, Object?>? _manifest;
+  final _identities = <String, String>{};
+  String? _identityId;
+
+  /// Identifies the selected owner even when two identities share a display name.
+  String _identityLabel(String id) {
+    final name = _identities[id]!;
+    return name.isEmpty ? id : '$name\n$id';
+  }
+
   String? _archiveId;
   String? _error;
   String _status = AppLocalizationContext.current.uiDataRescueAppMessage;
+  List<Map>? _plugins;
+  String _query = '';
   bool _busy = true;
   bool _configured = false;
   bool _closed = false;
   double? _progress;
   String? _progressDetail;
 
-  /// Acquires exclusive storage access without initializing Core or reading a database.
+  /// Acquires exclusive storage access without initializing Core.
   @override
   void initState() {
     super.initState();
@@ -200,7 +230,13 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
 
   /// Polls a Host-owned task while the platform executes its storage work independently.
   Future<Object?> _task(Map<String, Object?> request) async {
-    final started = await _map({'operation': 'start', 'request': request});
+    final started = await _map({
+      'operation': 'start',
+      'request': {
+        if (_identityId != null) 'identityId': _identityId,
+        ...request,
+      },
+    });
     while (true) {
       final response = await _map({
         'operation': 'poll',
@@ -227,17 +263,37 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
         _startup = null;
         _configured = false;
         _archiveId = null;
-        _manifest = null;
+        _identities.clear();
+        _identityId = null;
       }
       if (stopNormalProcess) {
         await widget.request({'operation': 'stopNormalProcess'});
       }
       final startup = await _map({'operation': 'open'});
       _startup = startup;
-      final description = await _taskMap({'operation': 'configureAutomatic'});
+      final description = await _taskMap({
+        'operation': 'configureAutomatic',
+        'scope': 'identity',
+      });
+      for (final identity in (description['identities'] as List).cast<Map>()) {
+        _identities[identity['id'] as String] = identity['name'] as String;
+      }
+      final pending = description['commitPending'] == true;
+      final target =
+          description[pending ? 'pendingIdentityId' : 'activeIdentityId']
+              as String?;
+      if (_identities.containsKey(target)) _identityId = target;
+      if (pending && _identityId == null)
+        throw StateError(context.l10n.rescueNoIdentity);
       _startup = {...startup, ...description};
       _configured = true;
-      _status = AppLocalizationContext.current.uiDataRescueAppOpen2;
+      _status = _startup?['commitPending'] == true
+          ? AppLocalizationContext.current.rescueImportPending
+          : _identities.isEmpty
+          ? AppLocalizationContext.current.rescueNoIdentity
+          : _identityId == null
+          ? AppLocalizationContext.current.rescueSelectIdentity
+          : AppLocalizationContext.current.uiDataRescueAppOpen2;
     });
   }
 
@@ -269,9 +325,12 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
       await action();
     } catch (error) {
       var diagnostic = '$error';
-      if (_configured && !_closed) {
+      if (_configured && !_closed && _identityId != null) {
         try {
-          final description = await _map({'operation': 'describe'});
+          final description = await _map({
+            'operation': 'describe',
+            'identityId': _identityId,
+          });
           _startup = {
             ...?_startup,
             'commitPending': description['commitPending'] == true,
@@ -304,8 +363,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   Future<void> _export() async {
     await _run(AppLocalizationContext.current.uiDataRescueAppExport, () async {
       Map<String, Object?>? archive;
-      final name =
-          'operit-data-rescue-${DateTime.now().toUtc().toIso8601String().replaceAll(':', '-')}.zip';
+      final name = rawSnapshotSuggestedName();
       try {
         final saved = await FileSaveService.saveGeneratedFileWithProgress(
           onChooseDestination: () {
@@ -341,13 +399,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
             'unit': 'bytes',
           }),
           name: name,
-          acceptedTypeGroups: const [
-            XTypeGroup(
-              label: 'Operit data rescue',
-              extensions: ['zip'],
-              mimeTypes: ['application/zip'],
-            ),
-          ],
+          acceptedTypeGroups: const [rawSnapshotFileTypeGroup],
         );
         _status = saved == null
             ? AppLocalizationContext.current.uiDataRescueAppExport2
@@ -359,6 +411,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
         if (id != null) {
           await widget.request({
             'operation': 'discardArchive',
+            'identityId': _identityId,
             'archiveId': id,
           });
         }
@@ -381,6 +434,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
           final bytes = Uint8List.sublistView(chunk, offset, limit);
           await widget.request({
             'operation': 'uploadChunk',
+            'identityId': _identityId,
             'archiveId': _archiveId,
             'bytes': base64Encode(bytes),
           });
@@ -417,29 +471,25 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
           'total': total,
           'unit': 'bytes',
         }),
-        acceptedTypeGroups: const [
-          XTypeGroup(
-            label: 'Operit data rescue',
-            extensions: ['zip'],
-            mimeTypes: ['application/zip'],
-          ),
-        ],
+        acceptedTypeGroups: const [rawSnapshotFileTypeGroup],
       );
       if (file == null) {
         _status = AppLocalizationContext.current.uiDataRescueAppInspect2;
         return;
       }
+      final int length;
       try {
-        await _discardArchive();
-        final length = await file.length();
+        length = await file.length();
         final upload = await _map({
           'operation': 'beginUpload',
+          'identityId': _identityId,
           'byteLength': length,
         });
         _archiveId = upload['archiveId']! as String;
         if (widget.canMoveSelectedFile) {
           await widget.request({
             'operation': 'moveSelectedFile',
+            'identityId': _identityId,
             'archiveId': _archiveId,
             'path': file.path,
           });
@@ -448,6 +498,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
         }
         await widget.request({
           'operation': 'sealUpload',
+          'identityId': _identityId,
           'archiveId': _archiveId,
         });
       } catch (_) {
@@ -463,60 +514,197 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
         });
       }
       try {
-        _manifest = await _taskMap({
+        final manifest = await _taskMap({
           'operation': 'inspect',
           'archiveId': _archiveId,
         });
-      } catch (_) {
+        if (!mounted) return;
+        final l = context.l10n;
+        setState(() {
+          _status = l.uiDataRescueAppInspect6;
+          _progress = 1;
+          _progressDetail = null;
+        });
+        final accepted = await confirmRawSnapshotRestore(
+          context: context,
+          identity: _identityLabel(_identityId!),
+          version: manifest['version'] as int,
+          fileCount: (manifest['files'] as List)
+              .where((file) => file['path'] != 'system/host-secrets.json')
+              .length,
+          createdAt: (manifest['metadata'] as Map)['createdAt'] as int,
+          byteCount: length,
+        );
+        if (accepted != true || !mounted) {
+          _status = l.uiDataRescueAppInspect2;
+          return;
+        }
+        setState(() {
+          _status = l.uiDataRescueAppRestore;
+          _progress = null;
+        });
+        await _task({'operation': 'restore', 'archiveId': _archiveId});
+        _status = l.rescueSnapshotRestored;
+      } finally {
         await _discardArchive();
-        rethrow;
       }
-      _status = AppLocalizationContext.current.uiDataRescueAppInspect6;
     });
   }
 
-  /// Requires an explicit destructive-action confirmation before publishing a verified archive.
-  Future<void> _restore() async {
+  /// Selects a verified identity without copying or replacing the database.
+  Future<void> _recoverIdentity(String id, String label) async {
+    final l10n = context.l10n;
     final accepted = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(AppLocalizationContext.current.uiDataRescueAppTitle2),
-        content: Text(AppLocalizationContext.current.uiDataRescueAppContent),
+        title: Text(l10n.confirmRecoverIdentity),
+        content: Text('$label\n\n${l10n.recoverIdentityDescription}'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: Text(AppLocalizationContext.current.cancel),
+            child: Text(l10n.cancel),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(
-              AppLocalizationContext.current.settingsDataImportAction,
-            ),
+            child: Text(l10n.recoverIdentity),
           ),
         ],
       ),
     );
-    if (accepted != true) return;
-    await _run(AppLocalizationContext.current.uiDataRescueAppRestore, () async {
-      final result = await _taskMap({
-        'operation': 'restore',
-        'archiveId': _archiveId,
-      });
-      await _discardArchive();
-      _manifest = null;
-      _status = AppLocalizationContext.current.uiDataRescueAppRestore2(
-        (jsonEncode(result)).toString(),
-      );
+    if (accepted != true || !mounted) return;
+    await _run(l10n.recoverIdentity, () async {
+      await _task({'operation': 'recoverIdentity', 'identityId': id});
+      await widget.request({'operation': 'close'});
+      _closed = true;
+      _status = l10n.recoverIdentityDone;
     });
+  }
+
+  /// Selects a maintenance target without changing the application's active identity.
+  Widget _identitySelector() {
+    final l = context.l10n;
+    return _section(
+      children: [
+        DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            value: _identityId,
+            isExpanded: true,
+            itemHeight: null,
+            hint: Text(l.rescueSelectIdentity),
+            icon: const Icon(Icons.unfold_more_rounded),
+            onChanged: _busy
+                ? null
+                : (id) => setState(() {
+                    _identityId = id;
+                    _error = null;
+                    _status = l.uiDataRescueAppOpen2;
+                  }),
+            items: [
+              for (final id in _identities.keys)
+                DropdownMenuItem(
+                  value: id,
+                  child: Row(
+                    children: [
+                      _toolIcon(
+                        Icons.person_outline_rounded,
+                        Theme.of(context).colorScheme.primary,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              l.rescueIdentity,
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.primary,
+                                  ),
+                            ),
+                            Text(
+                              _identityLabel(id),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Shows the exact directory identity and read-only database statistics before selection.
+  Widget _identityTile(Map identity) {
+    final id = identity['id'] as String;
+    final name = identity['name'] as String?;
+    final label = name == null || name.isEmpty ? id : '$name\n$id';
+    final error = identity['error'] as String?;
+    final size = identity['databaseBytes'] as int?;
+    final t = Theme.of(context);
+    final named = name != null && name.isNotEmpty;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: _toolIcon(
+        error == null
+            ? Icons.person_outline_rounded
+            : Icons.warning_amber_rounded,
+        error == null ? t.colorScheme.primary : t.colorScheme.error,
+      ),
+      title: Text(
+        named ? name : id,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: t.textTheme.titleSmall,
+      ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (named)
+            Text(
+              id,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: t.textTheme.bodySmall?.copyWith(
+                color: t.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          Text(
+            error ??
+                context.l10n.recoverIdentityStats(
+                  identity['chatCount'] as int,
+                  (size! / (1024 * 1024)).toStringAsFixed(2),
+                ),
+            style: t.textTheme.bodySmall?.copyWith(
+              color: error == null
+                  ? t.colorScheme.primary
+                  : t.colorScheme.error,
+            ),
+          ),
+        ],
+      ),
+      trailing: error == null ? const Icon(Icons.chevron_right) : null,
+      enabled: !_busy && error == null,
+      onTap: () => _recoverIdentity(id, label),
+    );
   }
 
   /// Explicitly completes an interrupted Host publication while normal startup stays blocked.
   Future<void> _resume() async {
     await _run(AppLocalizationContext.current.uiDataRescueAppResume, () async {
-      final result = await _task({'operation': 'resumeRestore'});
+      await _task({'operation': 'resumeRestore'});
       _startup = {...?_startup, 'commitPending': false};
       _status = AppLocalizationContext.current.uiDataRescueAppResume2(
-        (jsonEncode(result)).toString(),
+        _identityLabel(_identityId!),
       );
     });
   }
@@ -525,9 +713,12 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   Future<void> _discardArchive() async {
     final id = _archiveId;
     if (id == null) return;
-    await widget.request({'operation': 'discardArchive', 'archiveId': id});
+    await widget.request({
+      'operation': 'discardArchive',
+      'identityId': _identityId,
+      'archiveId': id,
+    });
     _archiveId = null;
-    _manifest = null;
   }
 
   /// Closes maintenance access without entering normal application initialization.
@@ -540,124 +731,456 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
     });
   }
 
-  /// Builds an accessible, scrollable maintenance screen independent of custom user themes.
-  @override
-  Widget build(BuildContext context) {
-    final ready = _configured && !_busy && !_closed;
-    final pending = _startup?['commitPending'] == true;
-    final files = _manifest?['files'] as List<Object?>?;
-    return PopScope(
-      canPop: !_busy,
-      child: Scaffold(
-        appBar: AppBar(
-          title: Text(context.l10n.uiDataRescueAppTitle),
-          automaticallyImplyLeading: false,
+  /// Reads or edits activation records without starting the application package manager.
+  Future<void> _managePlugins({String? id, bool? enabled}) async {
+    final l = context.l10n;
+    await _run(
+      id == null ? l.rescuePluginReading : l.rescuePluginSaving,
+      () async {
+        final response = await _taskMap(
+          id == null
+              ? {'operation': 'listRescuePlugins'}
+              : {'operation': 'setRescuePlugin', 'id': id, 'enabled': enabled},
+        );
+        _plugins = (response['plugins'] as List).cast<Map>();
+        _status = id == null ? l.rescuePluginHint : l.rescuePluginSaved;
+      },
+    );
+  }
+
+  /// Leaves the offline plugin list and clears its filter.
+  void _showHome() {
+    setState(() {
+      _plugins = null;
+      _query = '';
+      if (_error == null && _status == context.l10n.rescuePluginHint) {
+        _status = context.l10n.uiDataRescueAppOpen2;
+      }
+    });
+  }
+
+  /// Keeps package ids readable and distinguishes inherited defaults from explicit settings.
+  Widget _pluginRow(Map plugin) {
+    final l = context.l10n;
+    final id = plugin['id'] as String;
+    final enabled = plugin['enabled'] as bool?;
+    final details = [
+      if (plugin['builtin'] == true) l.rescueBuiltin,
+      plugin['scope'] == 'space' ? l.rescueSpace : l.rescueDevice,
+      if (enabled == null) l.rescueDefault,
+    ];
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(id, style: Theme.of(context).textTheme.titleSmall),
+      subtitle: Text(
+        details.join(' · '),
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+      trailing: enabled == null
+          ? OutlinedButton(
+              onPressed: _busy
+                  ? null
+                  : () => _managePlugins(id: id, enabled: false),
+              child: Text(l.rescueDisable),
+            )
+          : Switch(
+              value: enabled,
+              onChanged: _busy
+                  ? null
+                  : (value) => _managePlugins(id: id, enabled: value),
+            ),
+    );
+  }
+
+  /// Filters locally so typing cannot execute a Host operation.
+  Widget _pluginList(List<Map> plugins) {
+    final l = context.l10n;
+    final filtered = plugins
+        .where((p) => (p['id'] as String).toLowerCase().contains(_query))
+        .toList();
+    return ListView(
+      key: const ValueKey('plugins'),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+      children: [
+        _statusCard(),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Text(
+            _identityLabel(_identityId!),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
         ),
-        body: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 800),
-            child: ListView(
-              padding: const EdgeInsets.all(24),
-              children: [
-                Text(
-                  context.l10n.settingsDataBackupSection,
-                  style: const TextStyle(
-                    fontSize: 26,
-                    fontWeight: OperitFontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(context.l10n.uiDataRescueAppChildren),
-                const SizedBox(height: 16),
-                Text(context.l10n.uiDataRescueAppChildren2),
-                const SizedBox(height: 12),
-                Text(context.l10n.dataRescueZipOnly),
-                const SizedBox(height: 20),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
+        if (plugins.isNotEmpty) ...[
+          TextField(
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search_rounded),
+              hintText: l.rescueSearch,
+            ),
+            onChanged: (value) =>
+                setState(() => _query = value.trim().toLowerCase()),
+          ),
+          const SizedBox(height: 12),
+        ],
+        if (filtered.isEmpty)
+          Center(
+            child: Text(
+              plugins.isEmpty ? l.rescuePluginEmpty : l.rescueNoMatch,
+            ),
+          ),
+        if (filtered.isNotEmpty)
+          _section(
+            children: [for (final plugin in filtered) _pluginRow(plugin)],
+          ),
+      ],
+    );
+  }
+
+  /// Groups related controls using the settings page surface, spacing and type scale.
+  Widget _section({
+    String? title,
+    IconData? icon,
+    Color? color,
+    required List<Widget> children,
+  }) {
+    final c = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Material(
+        color: color ?? c.surfaceContainerHighest.withValues(alpha: .36),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: c.outlineVariant.withValues(alpha: .18)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (title != null) ...[
+                Row(
                   children: [
-                    FilledButton.icon(
-                      onPressed: ready && !pending ? _export : null,
-                      icon: const Icon(Icons.save_alt),
-                      label: Text(context.l10n.uiDataRescueAppLabel),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: ready && !pending ? _inspect : null,
-                      icon: const Icon(Icons.fact_check_outlined),
-                      label: Text(context.l10n.uiDataRescueAppLabel2),
-                    ),
-                    if (widget.canManageFiles)
-                      OutlinedButton.icon(
-                        onPressed: _busy ? null : _manageFiles,
-                        icon: const Icon(Icons.folder_open),
-                        label: Text(context.l10n.uiDataRescueAppLabel3),
-                      ),
-                    if (files != null)
-                      FilledButton.icon(
-                        onPressed: ready ? _restore : null,
-                        icon: const Icon(Icons.restore),
-                        label: Text(
-                          context.l10n.uiDataRescueAppLabel4(
-                            (files.length).toString(),
-                          ),
+                    Icon(icon, color: c.primary, size: 21),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: SettingsControlStyles.sectionTitleTextStyle(
+                          context,
                         ),
                       ),
-                    if (pending)
-                      FilledButton(
-                        onPressed: ready ? _resume : null,
-                        child: Text(context.l10n.uiDataRescueAppChild),
-                      ),
+                    ),
                   ],
                 ),
-                const SizedBox(height: 20),
-                if (_busy) ...[
-                  LinearProgressIndicator(
-                    value: _progress,
-                    semanticsLabel: context.l10n.uiDataRescueAppSemanticsLabel,
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                SelectableText(_status),
-                if (_busy && _progressDetail != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    _progressDetail!,
-                    semanticsLabel: context.l10n.uiDataRescueAppSemanticsLabel2,
-                  ),
-                ],
-                if (_error != null) ...[
-                  const SizedBox(height: 16),
-                  SelectableText(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 20),
-                if (!_configured && !_closed && !_busy)
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 12,
+                const SizedBox(height: 10),
+              ],
+              ...children,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Keeps diagnostic text, measured progress and recovery actions together.
+  Widget _statusCard() {
+    final l = context.l10n;
+    final c = Theme.of(context).colorScheme;
+    final pending = _startup?['commitPending'] == true;
+    return _section(
+      color: _error != null
+          ? c.errorContainer.withValues(alpha: .55)
+          : c.primaryContainer.withValues(alpha: .45),
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              _error != null
+                  ? Icons.error_outline_rounded
+                  : _busy
+                  ? Icons.sync_rounded
+                  : pending
+                  ? Icons.pending_actions_rounded
+                  : _status == l.uiDataRescueAppOpen2 ||
+                        _status == l.rescuePluginSaved
+                  ? Icons.check_circle_rounded
+                  : Icons.info_outline_rounded,
+              size: 20,
+              color: _error != null ? c.error : c.primary,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: SelectableText(
+                _status,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
+          ],
+        ),
+        if (_busy) ...[
+          const SizedBox(height: 12),
+          LinearProgressIndicator(
+            value: _progress,
+            semanticsLabel: l.uiDataRescueAppSemanticsLabel,
+          ),
+          if (_progressDetail != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _progressDetail!,
+              semanticsLabel: l.uiDataRescueAppSemanticsLabel2,
+            ),
+          ],
+        ],
+        if (_error != null) ...[
+          const SizedBox(height: 8),
+          SelectableText(
+            _error!,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: c.error),
+          ),
+        ],
+        if (!_configured && !_closed && !_busy) ...[
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              FilledButton(
+                onPressed: _open,
+                child: Text(l.uiDataRescueAppChild2),
+              ),
+              if (widget.canStopNormalProcess)
+                OutlinedButton(
+                  onPressed: _stopNormalProcess,
+                  child: Text(l.uiDataRescueAppChild3),
+                ),
+            ],
+          ),
+        ],
+        if (_configured && !_closed && pending) ...[
+          const SizedBox(height: 10),
+          Text(
+            _identityLabel(_identityId!),
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          FilledButton.icon(
+            onPressed: _busy ? null : _resume,
+            icon: const Icon(Icons.restore_rounded),
+            label: Text(l.uiDataRescueAppChild),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// Associates each backup precaution with its action and adapts to the available width.
+  Widget _backup(bool ready) {
+    final l = context.l10n;
+    final t = Theme.of(context);
+    final detail = t.textTheme.bodySmall?.copyWith(
+      color: t.colorScheme.onSurfaceVariant,
+      height: 1.5,
+    );
+    return _section(
+      title: l.settingsDataSnapshotBackupTitle,
+      icon: Icons.backup_outlined,
+      children: [
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth >= 540
+                ? (constraints.maxWidth - 20) / 2
+                : constraints.maxWidth;
+            return Wrap(
+              spacing: 20,
+              runSpacing: 12,
+              children: [
+                SizedBox(
+                  width: width,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      OutlinedButton(
-                        onPressed: _open,
-                        child: Text(context.l10n.uiDataRescueAppChild2),
+                      FilledButton.icon(
+                        onPressed: ready ? _export : null,
+                        icon: const Icon(Icons.upload_file_outlined),
+                        label: Text(l.settingsDataExportRawSnapshot),
                       ),
-                      if (widget.canStopNormalProcess)
-                        OutlinedButton(
-                          onPressed: _stopNormalProcess,
-                          child: Text(context.l10n.uiDataRescueAppChild3),
-                        ),
+                      const SizedBox(height: 6),
+                      Text(l.uiDataRescueAppChildren2, style: detail),
                     ],
                   ),
-                if (!_closed && _startup != null)
-                  TextButton(
-                    onPressed: _busy ? null : _close,
-                    child: Text(context.l10n.uiDataRescueAppChild4),
+                ),
+                SizedBox(
+                  width: width,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: ready ? _inspect : null,
+                        icon: const Icon(Icons.folder_zip_outlined),
+                        label: Text(l.settingsDataImportRawSnapshot),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(l.rescueSnapshotHint, style: detail),
+                    ],
                   ),
+                ),
               ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  /// Uses tonal icons to align the offline tools with the settings list.
+  Widget _toolIcon(IconData icon, Color color) => Container(
+    width: 40,
+    height: 40,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: .10),
+      borderRadius: BorderRadius.circular(12),
+    ),
+    child: Icon(icon, size: 22, color: color),
+  );
+
+  /// Gives each maintenance tool the same touch target and text hierarchy.
+  Widget _tool({
+    required IconData icon,
+    required String title,
+    required String summary,
+    required VoidCallback? onTap,
+    bool external = false,
+  }) {
+    final t = Theme.of(context);
+    final color = onTap == null ? t.disabledColor : t.colorScheme.primary;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: _toolIcon(icon, color),
+      title: Text(
+        title,
+        style: t.textTheme.titleSmall?.copyWith(
+          fontWeight: OperitFontWeight.bold,
+        ),
+      ),
+      subtitle: Text(
+        summary,
+        style: t.textTheme.bodySmall?.copyWith(
+          color: t.colorScheme.onSurfaceVariant,
+        ),
+      ),
+      trailing: Icon(
+        external ? Icons.open_in_new_rounded : Icons.chevron_right_rounded,
+        size: external ? 18 : 22,
+      ),
+      onTap: onTap,
+      enabled: onTap != null,
+    );
+  }
+
+  /// Presents recovery tools separately from session controls and startup diagnostics.
+  @override
+  Widget build(BuildContext context) {
+    final l = context.l10n;
+    final pending = _startup?['commitPending'] == true;
+    final ready =
+        _configured && !_busy && !_closed && !pending && _identityId != null;
+    final candidates = _startup?['recoverableIdentities'] as List?;
+    final plugins = _plugins;
+    final t = Theme.of(context);
+    return PopScope(
+      canPop: !_busy && plugins == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_busy && plugins != null) _showHome();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+            plugins == null ? l.uiDataRescueAppTitle : l.rescuePlugins,
+            style: t.textTheme.titleLarge?.copyWith(
+              fontWeight: OperitFontWeight.bold,
+            ),
+          ),
+          automaticallyImplyLeading: false,
+          leading: plugins == null
+              ? null
+              : IconButton(
+                  onPressed: _busy ? null : _showHome,
+                  tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                  icon: const BackButtonIcon(),
+                ),
+        ),
+        body: SafeArea(
+          top: false,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: plugins != null
+                  ? _pluginList(plugins)
+                  : ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+                      children: [
+                        _statusCard(),
+                        if (!_closed) ...[
+                          if (widget.startupError != null)
+                            _section(
+                              title: l.identityStartupPaused,
+                              icon: Icons.warning_amber_rounded,
+                              children: [SelectableText(widget.startupError!)],
+                            ),
+                          if (!pending && _identities.isNotEmpty)
+                            _identitySelector(),
+                          if (!pending &&
+                              (widget.startupError != null ||
+                                  _identities.isEmpty) &&
+                              candidates != null &&
+                              candidates.isNotEmpty)
+                            _section(
+                              title: l.recoverIdentity,
+                              icon: Icons.manage_accounts_outlined,
+                              children: [
+                                for (final entry in candidates)
+                                  _identityTile(entry as Map),
+                              ],
+                            ),
+                          _section(
+                            children: [
+                              _tool(
+                                icon: Icons.extension_outlined,
+                                title: l.rescuePlugins,
+                                summary: l.rescuePluginSummary,
+                                onTap: ready ? _managePlugins : null,
+                              ),
+                              if (widget.canManageFiles) ...[
+                                Divider(
+                                  height: 8,
+                                  indent: 56,
+                                  color: t.colorScheme.outlineVariant
+                                      .withValues(alpha: .5),
+                                ),
+                                _tool(
+                                  icon: Icons.folder_open_rounded,
+                                  title: l.uiDataRescueAppLabel3,
+                                  summary: l.rescueFilesSummary,
+                                  external: true,
+                                  onTap: _busy ? null : _manageFiles,
+                                ),
+                              ],
+                            ],
+                          ),
+                          _backup(ready),
+                          if (_startup != null)
+                            TextButton.icon(
+                              onPressed: _busy ? null : _close,
+                              icon: const Icon(Icons.logout_rounded),
+                              label: Text(l.uiDataRescueAppChild4),
+                            ),
+                        ],
+                      ],
+                    ),
             ),
           ),
         ),

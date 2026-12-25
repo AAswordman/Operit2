@@ -25,6 +25,7 @@ import '../../../../core/runtime/RuntimeBootstrapManager.dart';
 import '../../../../core/snapshot/SnapshotImportUploader.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/StorageDirectorySelectionError.dart';
+import '../../../common/RawSnapshot.dart';
 import '../../../common/Operit1SnapshotImportFlow.dart';
 import '../../../common/ChatBackupRestorePanel.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
@@ -34,11 +35,6 @@ import 'StorageUsagePage.dart';
 
 part 'AdvancedDataTransferSection.dart';
 part 'JsonExportPicker.dart';
-
-const XTypeGroup _rawSnapshotFileTypeGroup = XTypeGroup(
-  label: 'Operit snapshot',
-  extensions: <String>['opsnapshot', 'zip'],
-);
 
 const XTypeGroup _diagnosticLogFileTypeGroup = XTypeGroup(
   label: 'Diagnostic log',
@@ -248,7 +244,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
   /// Saves a streamed raw snapshot and releases its host-owned staging file.
   Future<void> _exportRawSnapshot() {
     final l10n = context.l10n;
-    final suggestedName = _rawSnapshotSuggestedName();
+    final suggestedName = rawSnapshotSuggestedName();
     return _runTransfer(
       l10n.settingsDataExportRawSnapshot,
       l10n.settingsDataSnapshotExportError,
@@ -268,7 +264,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
               );
             },
             name: suggestedName,
-            acceptedTypeGroups: const <XTypeGroup>[_rawSnapshotFileTypeGroup],
+            acceptedTypeGroups: const <XTypeGroup>[rawSnapshotFileTypeGroup],
           );
           if (savedPath != null && mounted) {
             _showMessage(l10n.savedTo(savedPath));
@@ -305,9 +301,11 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
           final manifest = await session.completeRaw();
           if (!mounted) return;
           final confirmed = await _reviewTransfer(
-            () => _RawSnapshotRestoreDialog.show(
+            () => confirmRawSnapshotRestore(
               context: context,
-              manifest: manifest,
+              version: manifest.formatVersion,
+              fileCount: manifest.includes.length,
+              createdAt: manifest.createdAt,
               byteCount: session.byteLength,
             ),
           );
@@ -1700,70 +1698,3 @@ class _StorageRootEditField extends StatelessWidget {
     );
   }
 }
-
-class _RawSnapshotRestoreDialog extends StatelessWidget {
-  const _RawSnapshotRestoreDialog({
-    required this.manifest,
-    required this.byteCount,
-  });
-
-  final RawSnapshotManifest manifest;
-  final int byteCount;
-
-  static Future<bool?> show({
-    required BuildContext context,
-    required RawSnapshotManifest manifest,
-    required int byteCount,
-  }) {
-    return showDialog<bool>(
-      context: context,
-      builder: (context) =>
-          _RawSnapshotRestoreDialog(manifest: manifest, byteCount: byteCount),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return AlertDialog(
-      title: Text(l10n.settingsDataSnapshotRestoreConfirmTitle),
-      scrollable: true,
-      content: Text(
-        l10n.settingsDataSnapshotRestoreConfirmMessage(
-          manifest.formatVersion,
-          manifest.includes.length,
-          _formatSnapshotCreatedAt(manifest.createdAt),
-          byteCount,
-        ),
-      ),
-      actions: <Widget>[
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: Text(l10n.cancel),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(true),
-          child: Text(l10n.settingsDataSnapshotRestoreConfirmAction),
-        ),
-      ],
-    );
-  }
-}
-
-String _rawSnapshotSuggestedName() {
-  final now = DateTime.now();
-  return 'operit-snapshot-${now.year}${_twoDigits(now.month)}'
-      '${_twoDigits(now.day)}-${_twoDigits(now.hour)}'
-      '${_twoDigits(now.minute)}${_twoDigits(now.second)}.opsnapshot';
-}
-
-String _formatSnapshotCreatedAt(int millisecondsSinceEpoch) {
-  final createdAt = DateTime.fromMillisecondsSinceEpoch(
-    millisecondsSinceEpoch,
-  ).toLocal();
-  return '${createdAt.year}-${_twoDigits(createdAt.month)}'
-      '-${_twoDigits(createdAt.day)} ${_twoDigits(createdAt.hour)}'
-      ':${_twoDigits(createdAt.minute)}';
-}
-
-String _twoDigits(int value) => value.toString().padLeft(2, '0');
