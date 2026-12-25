@@ -1672,6 +1672,10 @@ fn buildAndroidProcessCommand(profile: Option<&operit_host_api::TerminalProfile>
     }
     let args = match script { Some(script) => vec!["--noprofile", "--norc", "-c", script], None => vec!["--noprofile", "--norc", "-i"] };
     let mut command = buildAndroidProotPtyCommand(&rootfs, directory, &mounts, &args)?;
+    if script.is_some() {
+        command.envp.retain(|entry| !entry.as_bytes().starts_with(b"GIT_PAGER="));
+        command.envp.push(cstring("GIT_PAGER=cat")?);
+    }
     command.envp.retain(|entry| !entry.as_bytes().starts_with(b"PROMPT_COMMAND=") && !entry.as_bytes().starts_with(b"PS1="));
     Ok(command)
 }
@@ -1763,6 +1767,7 @@ fn buildAndroidSystemShellProcess(
             "LANG=en_US.UTF-8".to_string(),
         ]
     };
+    if command.is_some() { environment.push("GIT_PAGER=cat".into()); }
     let mut startDirectory = workDir.clone();
     let endpoint = match &workspace {
         Some(endpoint) => Some(endpoint.clone()),

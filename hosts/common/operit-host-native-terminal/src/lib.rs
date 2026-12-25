@@ -1053,6 +1053,7 @@ fn createPtySessionForProcess(
         command.env_remove("PROMPT_COMMAND");
         command.env_remove("PS1");
         if let Some(script) = script {
+            command.env("GIT_PAGER", "cat");
             command.get_argv_mut().pop();
             command.args(["-c", script]);
         }

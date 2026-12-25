@@ -148,6 +148,7 @@ pub fn enter(rootfs: &str, request: &str) -> HostResult<()> {
         "operit-chroot".into(),
         launch.directory,
     ];
+    let pager = launch.script.is_some().then(|| String::from("GIT_PAGER=cat"));
     match launch.script {
         Some(script) => arguments.extend(["-c".into(), script]),
         None => arguments.push("-i".into()),
@@ -171,7 +172,7 @@ pub fn enter(rootfs: &str, request: &str) -> HostResult<()> {
         "PATH=/run/operit/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into(),
         format!("PROMPT_COMMAND={}", launch.prompt),
     ]
-    .into_iter().chain(bridgeEnvironment)
+    .into_iter().chain(pager).chain(bridgeEnvironment)
     .map(|text| encode(&text))
     .collect::<HostResult<Vec<_>>>()?;
     let argv = arguments
