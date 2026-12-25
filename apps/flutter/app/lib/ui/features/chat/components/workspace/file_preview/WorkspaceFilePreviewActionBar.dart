@@ -46,11 +46,13 @@ class WorkspaceFilePreviewActionBar extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.end,
           children: <Widget>[
             if (canOpenWorkspaceFile)
-              WorkspaceLocalFileAction(
-                tab: tab,
-                identity: workspaceFileIdentity ?? 'workspace-open',
-                open: onOpenWorkspaceFile,
-                compact: true,
+              Flexible(
+                child: WorkspaceLocalFileAction(
+                  tab: tab,
+                  identity: workspaceFileIdentity ?? 'workspace-open',
+                  open: onOpenWorkspaceFile,
+                  compact: true,
+                ),
               ),
             IconButton(
               tooltip: openInBrowserTooltip ?? l10n.openInBrowser,

@@ -201,6 +201,20 @@ ToolDisplayDeclaration? toolDisplayFromAttributes(
   return ToolDisplayDeclaration.fromJson(json);
 }
 
+/// Resolves the tool identity and argument scope shared by the row and group header.
+(String, core_proxy.ToolCallArguments?) structuredToolTarget(
+  String name,
+  core_proxy.ToolCallArguments? arguments,
+) {
+  if (name != 'package_proxy') return (name, arguments);
+  final target = arguments?.values['tool_name'];
+  final payload = arguments?.values['params'];
+  if (target?.tag != 'string' || target!.text.trim().isEmpty) {
+    return (name, null);
+  }
+  return (target.text, payload?.tag == 'object' ? payload!.fields : null);
+}
+
 class ToolPresentation {
   const ToolPresentation({
     required this.toolName,
@@ -251,21 +265,7 @@ class ToolPresentation {
     ToolDisplayDeclaration? display,
     Map<String, dynamic>? resultData,
   }) {
-    var name = toolName;
-    core_proxy.ToolCallArguments? parameters = arguments;
-    var detailsUnavailable = false;
-    if (toolName == 'package_proxy') {
-      final target = arguments.values['tool_name'];
-      final payload = arguments.values['params'];
-      final targetName = target?.tag == 'string' ? target!.text.trim() : '';
-      name = targetName.isEmpty ? toolName : target!.text;
-      if (targetName.isEmpty || payload?.tag != 'object') {
-        parameters = null;
-        detailsUnavailable = true;
-      } else {
-        parameters = payload!.fields;
-      }
-    }
+    final (name, parameters) = structuredToolTarget(toolName, arguments);
     return ToolPresentation(
       toolName: name,
       callId: callId,
@@ -275,7 +275,7 @@ class ToolPresentation {
       isSuccess: isSuccess,
       display: display,
       resultData: resultData,
-      detailsStatus: detailsUnavailable ? detailsUnavailableStatus : null,
+      detailsStatus: parameters == null ? detailsUnavailableStatus : null,
       fileDiffs: fileDiffsForResult(result, resultData, display: display),
     );
   }

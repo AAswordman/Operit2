@@ -4,6 +4,11 @@ use crate::SyncOperationStore::{SyncOperation, SyncOperationSemantics};
 use operit_host_api::{HostError, HostResult, RuntimeSqliteTransaction, SqliteValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "full")]
+use crate::{
+    SqliteStore::{SqliteStore, SqliteStoreError, SqliteTransaction},
+    SyncOperationStore::{SyncOperationKnowledge, SyncReceipt},
+};
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS _operit_compacted(
@@ -17,7 +22,10 @@ CREATE INDEX IF NOT EXISTS _operit_compaction_ids ON _operit_compaction_scopes(i
 CREATE TABLE IF NOT EXISTS _operit_transaction_initialization(id INTEGER PRIMARY KEY CHECK(id=1),
  operation_id TEXT NOT NULL,origin TEXT NOT NULL,sequence INTEGER NOT NULL,original TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS _operit_initialization_metadata(id INTEGER PRIMARY KEY CHECK(id=1), data TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS _operit_initialization_coverage(id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS _operit_initialization_coverage(id TEXT PRIMARY KEY) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS _operit_initialization_coverage_ranges(
+ origin TEXT NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
+ PRIMARY KEY(origin,first)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS _operit_compaction_progress(version INTEGER PRIMARY KEY);";
 
 fn text(value: &str) -> SqliteValue {
@@ -536,14 +544,7 @@ pub(crate) fn save_initialization(
         ON CONFLICT(id) DO UPDATE SET operation_id=excluded.operation_id,origin=excluded.origin,sequence=excluded.sequence,original=excluded.original",
         vec![text(&operation.opId),text(&operation.originDeviceId),SqliteValue::Integer(operation.sequence),SqliteValue::Text(original)])?;
     tx.execute("INSERT INTO _operit_initialization_metadata VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data",vec![text(&serde_json::to_string(&serde_json::json!({"owner":data.owner,"revision":data.revision,"restoration":data.restoration,"originalFingerprint":super::digest(operation).map_err(fail)?})).map_err(|e|fail(e.to_string()))?)])?;
-    tx.execute("DELETE FROM _operit_initialization_coverage", vec![])?;
-    for id in covered {
-        tx.execute(
-            "INSERT INTO _operit_initialization_coverage VALUES(?1)",
-            vec![text(id)],
-        )?;
-    }
-    Ok(())
+    Coverage::from_ids(covered).replace(tx)
 }
 
 #[cfg(feature = "full")]
@@ -553,6 +554,58 @@ pub(crate) fn initialization_identity(
     use crate::SqliteStore::SqliteRowGet;
     store.queryOne("SELECT operation_id,origin,sequence FROM _operit_transaction_initialization WHERE id=1",vec![])?.map(|row|
         Ok((row.get(0)?,row.get(1)?,row.get(2)?))).transpose()
+}
+
+/// Check the peer receipt before expanding a frozen correction into a transferable file.
+#[cfg(feature = "full")]
+pub(crate) fn coverage_gap<K: SyncOperationKnowledge>(store: &SqliteStore, clock: &K) -> Result<Option<&'static str>, SqliteStoreError> {
+    // Checkpoint ids rotate. Only missing originals require a transfer, unless coverage is empty.
+    migrate_coverage(store)?;
+    let mut empty = true;
+    let mut missing = false;
+    store.visitRows(COVERAGE_ROWS, vec![], &mut |row| {
+        let key = row.valueAt(0)?.asString()?;
+        let first = row.valueAt(1)?.asI64()?;
+        if missing || initializer_id(&key, first) { return Ok(()); }
+        empty = false;
+        missing = if first == 0 {
+            !key.rsplit_once(':').is_some_and(|(device, n)|
+                n.parse().is_ok_and(|n| clock.containsSequence(device, n)))
+        } else {
+            let last = row.valueAt(2)?.asI64()?;
+            let mut cursor = first - 1;
+            loop {
+                match clock.nextMissingSequence(&key, cursor) {
+                    Some(next) if next <= last && clock.containsSequence(&key, next) => cursor = next,
+                    Some(next) => break next <= last,
+                    None => break false,
+                }
+            }
+        };
+        Ok(())
+    })?;
+    Ok(if empty { Some("empty-coverage") } else { missing.then_some("missing-covered") })
+}
+
+/// Bind the sealed chat metadata to the indexed raw rows without serializing their bodies.
+#[cfg(feature = "full")]
+pub(super) fn correction_fingerprint(snapshot: &Snapshot, root: &str) -> Result<String, SqliteStoreError> {
+    let data = &snapshot.data;
+    digest(&(&data.owner, &data.revision, &data.restoration, &snapshot.covered, root)).map_err(SqliteStoreError::Message)
+}
+
+/// Persist the exact correction boundary without reading unchanged business rows.
+#[cfg(feature = "full")]
+pub(super) fn freeze_correction(tx: &mut SqliteTransaction<'_>, snapshot: &Snapshot, root: &str) -> Result<(), SqliteStoreError> {
+    let data = &snapshot.data;
+    let fingerprint = correction_fingerprint(snapshot, root)?;
+    let metadata = serde_json::json!({"owner":data.owner,"revision":data.revision,"restoration":data.restoration,
+        "frozenCorrection":fingerprint});
+    tx.execute("UPDATE _operit_compacted SET retired=1 WHERE id IN (SELECT operation_id FROM _operit_transaction_initialization)", vec![])?;
+    tx.execute("DELETE FROM _operit_transaction_initialization", vec![])?;
+    tx.execute("INSERT INTO _operit_initialization_metadata VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+        vec![text(&metadata.to_string())])?;
+    Coverage::from_ids(&snapshot.covered).replace(tx)
 }
 
 /// Inventory and payload planning must agree even when a new seal rotates only the identity.
@@ -565,24 +618,14 @@ pub(crate) fn initialization_for_peer<K: crate::SyncOperationStore::SyncOperatio
     let Some((id, origin, sequence)) = initialization_identity(store)? else { return Ok(None); };
     if clock.containsSequence(&origin, sequence) { return Ok(None); }
 
-    // Checkpoint ids rotate. Only missing originals require a transfer, unless coverage is empty.
-    let mut empty = true;
-    let mut missing = false;
-    store.visitRows(SEALED_ORIGINALS, vec![], &mut |row| {
-        empty = false;
-        let key = row.valueAt(0)?.asString()?;
-        missing |= !key.rsplit_once(':').is_some_and(|(device, n)|
-            n.parse().is_ok_and(|n| clock.containsSequence(device, n)));
-        Ok(())
-    })?;
-    let required = empty || missing;
-    let Some(path) = export_path else { return Ok(required.then_some((id, origin, sequence))); };
     let short = origin.trim_start_matches("~init:");
-    if !required {
-        AppLogger::trace("CoreSyncTrace", &format!("sync_checkpoint.covered path={path} origin={short:.12}"));
+    let Some(reason) = coverage_gap(store, clock)? else {
+        if let Some(path) = export_path {
+            AppLogger::trace("CoreSyncTrace", &format!("sync_checkpoint.covered path={path} origin={short:.12}"));
+        }
         return Ok(None);
-    }
-    let reason = if empty { "empty-coverage" } else { "missing-covered" };
+    };
+    let Some(path) = export_path else { return Ok(Some((id, origin, sequence))); };
     let bytes: i64 = store.queryOne("SELECT length(CAST(original AS BLOB)) FROM _operit_transaction_initialization WHERE id=1", vec![])?
         .ok_or_else(||crate::SqliteStore::SqliteStoreError::Message("Missing initialization".into()))?.get(0)?;
     AppLogger::i("CoreSyncTrace", &format!(
@@ -590,8 +633,161 @@ pub(crate) fn initialization_for_peer<K: crate::SyncOperationStore::SyncOperatio
     Ok(Some((id, origin, sequence)))
 }
 
+// A zero first sequence identifies a verbatim ID from the legacy table.
 #[cfg(feature = "full")]
-pub(crate) const SEALED_ORIGINALS: &str = "SELECT id FROM _operit_initialization_coverage WHERE id NOT GLOB '~init:*'";
+const COVERAGE_ROWS: &str = "SELECT origin,first,last FROM _operit_initialization_coverage_ranges
+    UNION ALL SELECT id,0,0 FROM _operit_initialization_coverage";
+
+#[cfg(feature = "full")]
+const COVERAGE_MIGRATED: &str = "SELECT 1 FROM _operit_compaction_progress WHERE version=3";
+
+#[cfg(feature = "full")]
+#[derive(Default)]
+struct Coverage {
+    ranges: SyncReceipt,
+    raw: BTreeSet<String>,
+}
+
+#[cfg(feature = "full")]
+impl Coverage {
+    /// Compresses canonical positive IDs while preserving every other spelling verbatim.
+    fn from_ids(ids: &BTreeSet<String>) -> Self {
+        let mut coverage = Self::default();
+        for id in ids {
+            coverage.insert(id);
+        }
+        coverage
+    }
+
+    /// Adds an exact ID, splitting origins at the final colon.
+    fn insert(&mut self, id: &str) {
+        if let Some((origin, sequence)) = canonical_id(id) {
+            self.ranges.observe(origin, sequence);
+        } else {
+            self.raw.insert(id.to_owned());
+        }
+    }
+
+    /// Loads sparse ranges and verbatim IDs with one transaction-local query.
+    fn read(tx: &mut SqliteTransaction<'_>) -> Result<Self, SqliteStoreError> {
+        let mut coverage = Self::default();
+        tx.visitRows(COVERAGE_ROWS, vec![], &mut |row| {
+            let key = row.valueAt(0)?.asString()?;
+            let first = row.valueAt(1)?.asI64()?;
+            if first == 0 { coverage.insert(&key); }
+            else { coverage.ranges.observeRange(&key, first, row.valueAt(2)?.asI64()?); }
+            Ok(())
+        })?;
+        Ok(coverage)
+    }
+
+    /// Replaces both representations within the caller's transaction.
+    fn replace(&self, tx: &mut SqliteTransaction<'_>) -> Result<(), SqliteStoreError> {
+        let rows: Vec<_> = self.ranges.ranges.iter().flat_map(|(origin, ranges)| {
+            ranges.iter().map(move |[first, last]| (origin, *first, *last))
+        }).collect();
+        tx.execute("DELETE FROM _operit_initialization_coverage_ranges", vec![])?;
+        for batch in rows.chunks(300) {
+            tx.execute(&format!("INSERT INTO _operit_initialization_coverage_ranges VALUES {}",
+                vec!["(?,?,?)"; batch.len()].join(",")), batch.iter().flat_map(|(origin, first, last)| {
+                [text(origin), SqliteValue::Integer(*first), SqliteValue::Integer(*last)]
+            }).collect())?;
+        }
+        tx.execute("DELETE FROM _operit_initialization_coverage", vec![])?;
+        let raw: Vec<_> = self.raw.iter().map(|id| text(id)).collect();
+        for batch in raw.chunks(900) {
+            tx.execute(&format!("INSERT INTO _operit_initialization_coverage VALUES {}",
+                vec!["(?)"; batch.len()].join(",")), batch.to_vec())?;
+        }
+        Ok(())
+    }
+}
+
+/// Accepts only IDs that can be regenerated byte-for-byte from their sequence.
+#[cfg(feature = "full")]
+fn canonical_id(id: &str) -> Option<(&str, i64)> {
+    let (origin, sequence) = id.rsplit_once(':')?;
+    if !matches!(sequence.as_bytes().first(), Some(b'1'..=b'9')) {
+        return None;
+    }
+    Some((origin, sequence.parse().ok()?))
+}
+
+/// Matches the original initializer prefix for both verbatim IDs and range origins.
+#[cfg(feature = "full")]
+fn initializer_id(key: &str, first: i64) -> bool {
+    key.starts_with("~init:") || (first > 0 && key == "~init")
+}
+
+/// Converts old coverage once, including databases with a pending restoration.
+#[cfg(feature = "full")]
+fn migrate_coverage(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+    if store.queryOne(COVERAGE_MIGRATED, vec![])?.is_some() { return Ok(()); }
+    store.transaction(|tx| {
+        if tx.queryOne(COVERAGE_MIGRATED, vec![])?.is_some() { return Ok(()); }
+        Coverage::read(tx)?.replace(tx)?;
+        tx.execute("INSERT INTO _operit_compaction_progress VALUES(3)", vec![])?;
+        Ok(())
+    })
+}
+
+/// Expands coverage only for callers that need the original snapshot ID set.
+#[cfg(feature = "full")]
+pub(crate) fn collect_coverage(tx: &mut SqliteTransaction<'_>, covered: &mut BTreeSet<String>) -> Result<(), SqliteStoreError> {
+    tx.visitRows(COVERAGE_ROWS, vec![], &mut |row| {
+        let key = row.valueAt(0)?.asString()?;
+        let first = row.valueAt(1)?.asI64()?;
+        if first == 0 { covered.insert(key); }
+        else { covered.extend((first..=row.valueAt(2)?.asI64()?).map(|sequence| format!("{key}:{sequence}"))); }
+        Ok(())
+    })
+}
+
+/// Tests the previous sealed originals against an incoming initializer's exact coverage.
+#[cfg(feature = "full")]
+pub(crate) fn covers_sealed_originals(tx: &mut SqliteTransaction<'_>, ids: &BTreeSet<String>) -> Result<bool, SqliteStoreError> {
+    let source = Coverage::from_ids(ids);
+    let mut includes = true;
+    tx.visitRows(COVERAGE_ROWS, vec![], &mut |row| {
+        if !includes { return Ok(()); }
+        let key = row.valueAt(0)?.asString()?;
+        let first = row.valueAt(1)?.asI64()?;
+        if initializer_id(&key, first) { return Ok(()); }
+        includes = if first == 0 {
+            ids.contains(&key)
+        } else if let Some(ranges) = source.ranges.ranges.get(&key) {
+            let index = ranges.partition_point(|range| range[0] <= first);
+            index > 0 && ranges[index - 1][1] >= row.valueAt(2)?.asI64()?
+        } else { false };
+        Ok(())
+    })?;
+    Ok(includes)
+}
+
+/// Seals retained SQL operations and the old initializer during restoration.
+#[cfg(feature = "full")]
+pub(crate) fn extend_restoration_coverage(tx: &mut SqliteTransaction<'_>, id: &str) -> Result<(), SqliteStoreError> {
+    let mut coverage = Coverage::read(tx)?;
+    tx.visitRows("SELECT opId FROM sync_sql_operations UNION ALL
+        SELECT operation_id FROM _operit_transaction_initialization", vec![], &mut |row| {
+        coverage.insert(&row.valueAt(0)?.asString()?);
+        Ok(())
+    })?;
+    coverage.insert(id);
+    coverage.replace(tx)
+}
+
+/// Tests exact membership using an indexed range predecessor and the verbatim IDs.
+#[cfg(feature = "full")]
+pub(crate) fn contains_coverage(tx: &mut SqliteTransaction<'_>, id: &str) -> Result<bool, SqliteStoreError> {
+    let Some((origin, sequence)) = canonical_id(id) else {
+        return Ok(tx.queryOne("SELECT 1 FROM _operit_initialization_coverage WHERE id=?1", vec![text(id)])?.is_some());
+    };
+    Ok(tx.queryOne("SELECT 1 WHERE EXISTS(SELECT 1 FROM _operit_initialization_coverage WHERE id=?3)
+        OR (SELECT last>=?2 FROM _operit_initialization_coverage_ranges
+            WHERE origin=?1 AND first<=?2 ORDER BY first DESC LIMIT 1)",
+        vec![text(origin), SqliteValue::Integer(sequence), text(id)])?.is_some())
+}
 
 #[cfg(all(test, feature = "full"))]
 #[path = "CompactionTests.rs"]
@@ -620,8 +816,12 @@ pub(crate) fn observe_coverage(
     store: &crate::SqliteStore::SqliteStore,
     receipt: &mut crate::SyncOperationStore::SyncReceipt,
 ) -> Result<(), crate::SqliteStore::SqliteStoreError> {
-    store.visitRows("SELECT id FROM _operit_initialization_coverage", vec![], &mut |row| {
-        observe_id(receipt, &row.valueAt(0)?.asString()?);
+    migrate_coverage(store)?;
+    store.visitRows(COVERAGE_ROWS, vec![], &mut |row| {
+        let key = row.valueAt(0)?.asString()?;
+        let first = row.valueAt(1)?.asI64()?;
+        if first == 0 { observe_id(receipt, &key); }
+        else { receipt.observeRange(&key, first, row.valueAt(2)?.asI64()?); }
         Ok(())
     })
 }
@@ -642,5 +842,6 @@ pub(crate) fn prepare(
     store: &crate::SqliteStore::SqliteStore,
 ) -> Result<(), crate::SqliteStore::SqliteStoreError> {
     store.executeBatch(SCHEMA)?;
-    super::sql_snapshot::migrate_initialization(store)
+    super::sql_snapshot::migrate_initialization(store)?;
+    migrate_coverage(store)
 }

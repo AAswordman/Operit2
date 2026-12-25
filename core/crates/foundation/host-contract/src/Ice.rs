@@ -8,6 +8,10 @@ use std::sync::Arc;
 pub trait IceSession: TcpConnection {
     /// Returns local SDP with candidates gathered within the Host's 1500 ms gathering window.
     async fn localDescription(&self) -> HostResult<String>;
+    /// Allows background checks to wait for late mappings without delaying the initial Link.
+    async fn gatheredDescription(&self) -> HostResult<String> {
+        self.localDescription().await
+    }
     /// Installs the answer on the offering session.
     async fn setRemoteDescription(&self, description: String) -> HostResult<()>;
     /// Waits until the reliable data channel is open, or reports terminal failure.
@@ -23,6 +27,15 @@ pub trait IceHost: Send + Sync {
         stunServers: Vec<String>,
         offer: Option<String>,
     ) -> HostResult<Arc<dyn IceSession>>;
+
+    /// Request a shared-port check when the Host can bind and map its own UDP socket.
+    async fn createMappedSession(
+        &self,
+        stunServers: Vec<String>,
+        offer: Option<String>,
+    ) -> HostResult<Arc<dyn IceSession>> {
+        self.createSession(stunServers, offer).await
+    }
 
     /// Starts ICE with the time budget of a human-operated signaling exchange.
     async fn createVisualSession(

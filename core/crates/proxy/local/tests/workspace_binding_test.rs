@@ -225,6 +225,12 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
             assert_eq!(restored.id, workspace.id);
             assert_eq!(restored.folders, workspace.folders);
             core.moveChatToWorkspace(inherited_chat_id.clone(), original_workspace.id.clone()).unwrap();
+            let mounted = core.mountWorkspaceFolder(workspace.id.clone(), "/operitapp/workspaces/extra".into()).unwrap();
+            assert_eq!(mounted.folders.len(), 3);
+            let extra = mounted.folders.last().unwrap();
+            assert!(core.unmountWorkspaceFolder(workspace.id.clone(), extra.name.clone(), workspace.folders[1].path.clone()).is_err());
+            let detached = core.unmountWorkspaceFolder(workspace.id.clone(), extra.name.clone(), extra.path.clone()).unwrap();
+            assert_eq!(detached.folders, workspace.folders);
             core.deleteWorkspace(workspace.id).unwrap();
             assert!(!shared.exists());
             assert!(!local.exists());

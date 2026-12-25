@@ -8,6 +8,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
+import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../common/components/M3LoadingIndicator.dart';
@@ -25,6 +26,24 @@ part 'TtsProviderWorkspace.dart';
 part 'TtsSettingsModels.dart';
 part 'SttProviderWidgets.dart';
 part 'SttProviderWorkspace.dart';
+
+/// A failed selection read must leave the provider list available for repair.
+Future<String?> _readTtsSelection(
+  GeneratedPreferencesTtsConfigManagerCoreProxy manager,
+) async {
+  try {
+    return await manager.getCurrentTtsConfigId();
+  } on CoreLinkError catch (error) {
+    if (ClientLogger.isInitialized) {
+      ClientLogger.w(
+        'Cannot read the global TTS selection',
+        tag: 'TtsSettings',
+        error: error,
+      );
+    }
+    return null;
+  }
+}
 
 /// Section widget that manages TTS providers and voices.
 class TtsProviderSection extends StatefulWidget {
@@ -44,7 +63,7 @@ class TtsProviderSection extends StatefulWidget {
 
 class _TtsProviderSectionState extends State<TtsProviderSection> {
   Future<_TtsSectionData>? _future;
-  late String _currentTtsConfigId;
+  String? _currentTtsConfigId;
 
   @override
   void initState() {
@@ -65,7 +84,7 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
     final host = await widget.clients.servicesRuntimeHostInfoService
         .runtimeHostDescriptor();
     final ttsConfigs = await ttsManager.getAllTtsConfigs();
-    final currentTtsConfigId = await ttsManager.getCurrentTtsConfigId();
+    final currentTtsConfigId = await _readTtsSelection(ttsManager);
     final catalog = await ttsManager.getProviderCatalogEntries();
     final ttsProviderCatalogEntries = [
       for (final entry in catalog)
@@ -111,7 +130,7 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
   Future<void> _openProviderWorkspace(
     _TtsProviderGroup group,
     List<core_proxy.TtsProviderCatalogEntry> providerCatalogEntries,
-    String currentConfigId,
+    String? currentConfigId,
   ) async {
     await _TtsProviderWorkspace.open(
       context: context,
@@ -192,6 +211,7 @@ class SttProviderSection extends StatefulWidget {
 
 class _SttProviderSectionState extends State<SttProviderSection> {
   Future<_SttSectionData>? _future;
+  String? _currentSttConfigId;
 
   @override
   void initState() {
@@ -227,22 +247,20 @@ class _SttProviderSectionState extends State<SttProviderSection> {
       modelsByProviderType[providerType] = await sttManager
           .getAvailableSttModels(providerTypeId: providerType);
     }
+    _currentSttConfigId = currentSttConfigId;
     return _SttSectionData(
       sttConfigs: sttConfigs,
-      currentSttConfigId: currentSttConfigId,
       sttProviderCatalogEntries: sttProviderCatalogEntries,
       modelsByProviderType: modelsByProviderType,
     );
   }
 
-  /// Selects the global STT provider configuration.
+  /// Updates the selection without reloading providers or their models.
   Future<void> _setCurrentSttConfigId(String id) async {
-    await _runSttOperation(() async {
-      await widget.clients.preferencesSttConfigManager.setCurrentSttConfigId(
-        id: id,
-      );
-      _reload();
-    });
+    final currentId = await widget.clients.preferencesSttConfigManager
+        .setCurrentSttConfigId(id: id);
+    if (!mounted) return;
+    setState(() => _currentSttConfigId = currentId);
   }
 
   /// Creates or updates one STT provider configuration.
@@ -266,7 +284,7 @@ class _SttProviderSectionState extends State<SttProviderSection> {
     final result = await _SttProviderWorkspace.open(
       context: context,
       config: config,
-      isCurrent: config != null && config.id == data.currentSttConfigId,
+      isCurrent: config != null && config.id == _currentSttConfigId,
       configuredProviderTypeIds: data.sttConfigs
           .map((item) => item.providerType)
           .toSet(),
@@ -281,17 +299,14 @@ class _SttProviderSectionState extends State<SttProviderSection> {
       case _SttWorkspaceSaved(:final config):
         await _saveSttConfig(config);
       case _SttWorkspaceDeleted(:final config):
-        await _deleteSttProviderConfig(config, data.currentSttConfigId);
+        await _deleteSttProviderConfig(config);
     }
   }
 
   /// Deletes one inactive STT provider configuration confirmed in the workspace.
-  Future<void> _deleteSttProviderConfig(
-    core_proxy.SttConfig config,
-    String? currentConfigId,
-  ) async {
+  Future<void> _deleteSttProviderConfig(core_proxy.SttConfig config) async {
     final l10n = context.l10n;
-    if (config.id == currentConfigId) {
+    if (config.id == _currentSttConfigId) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.speechSttCurrentCannotDelete)),
       );
@@ -350,7 +365,7 @@ class _SttProviderSectionState extends State<SttProviderSection> {
           children: <Widget>[
             _SttProviderManager(
               configs: data.sttConfigs,
-              currentConfigId: data.currentSttConfigId,
+              currentConfigId: _currentSttConfigId,
               providerCatalogEntries: data.sttProviderCatalogEntries,
               modelsByProviderType: data.modelsByProviderType,
               onOpenProvider: (config) =>

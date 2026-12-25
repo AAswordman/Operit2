@@ -1287,6 +1287,13 @@ void main() {
         find.textContaining('activation is already running'),
         findsOneWidget,
       );
+      await tester.pump(const Duration(seconds: 2));
+      final log = await tester.runAsync(ClientLogger.readText);
+      expect(
+        log,
+        contains('operation=sidebar.onActivateChat chatId=chat-a phase=pending'),
+      );
+      expect(log, contains('ChatSidebarTabHost.dart:'));
       release.complete();
       await tester.pumpAndSettle();
     },

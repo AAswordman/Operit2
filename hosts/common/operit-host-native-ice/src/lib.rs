@@ -1,5 +1,6 @@
 //! Native ICE/STUN and SCTP over DTLS. Only this Host owns OS sockets and timers.
 #![allow(non_snake_case)]
+mod mapping;
 mod nat64;
 use async_trait::async_trait;
 use operit_host_api::{HostError, HostResult, IceHost, IceSession, TcpConnection};
@@ -23,6 +24,7 @@ use webrtc::{
 pub struct NativeIceHost;
 
 struct Session {
+    binding: Option<mapping::Binding>,
     peer: Arc<RTCPeerConnection>,
     channel: Arc<RTCDataChannel>,
     incoming: Mutex<mpsc::Receiver<Vec<u8>>>,
@@ -72,7 +74,16 @@ impl IceHost for NativeIceHost {
         stunServers: Vec<String>,
         offer: Option<String>,
     ) -> HostResult<Arc<dyn IceSession>> {
-        Self::open(stunServers, offer, None).await
+        Self::open(stunServers, offer, None, false).await
+    }
+
+    /// Try a gateway-assisted, single-port path independently of the ordinary dual-stack rounds.
+    async fn createMappedSession(
+        &self,
+        stunServers: Vec<String>,
+        offer: Option<String>,
+    ) -> HostResult<Arc<dyn IceSession>> {
+        Self::open(stunServers, offer, None, true).await
     }
 
     /// Keeps native checks alive while the user exchanges visual codes.
@@ -86,6 +97,7 @@ impl IceHost for NativeIceHost {
             stunServers,
             offer,
             Some(std::time::Duration::from_millis(windowMillis)),
+            false,
         )
         .await
     }
@@ -97,12 +109,22 @@ impl NativeIceHost {
         stunServers: Vec<String>,
         offer: Option<String>,
         visualWindow: Option<std::time::Duration>,
+        mapped: bool,
     ) -> HostResult<Arc<dyn IceSession>> {
         let mut settings = SettingEngine::default();
         settings.set_include_loopback_candidate(true);
+        // A verified reflexive pair must be eligible inside the 750 ms direct window.
+        // Host pairs still have priority; do not wait another 500/1000 ms for nomination.
+        settings.set_srflx_acceptance_min_wait(Some(std::time::Duration::ZERO));
+        settings.set_prflx_acceptance_min_wait(Some(std::time::Duration::ZERO));
         if let Some(window) = visualWindow {
             settings.set_ice_timeouts(None, Some(window), None);
         }
+        let binding = if mapped {
+            mapping::Binding::gather(&stunServers, &mut settings).await
+        } else {
+            None
+        };
         let api = APIBuilder::new().with_setting_engine(settings).build();
         let peer = Arc::new(
             api.new_peer_connection(RTCConfiguration {
@@ -138,6 +160,7 @@ impl NativeIceHost {
         let (messages, incoming) = mpsc::channel(128);
         let (state, _) = watch::channel(0);
         let session = Arc::new(Session {
+            binding,
             peer: peer.clone(),
             channel: channel.clone(),
             incoming: Mutex::new(incoming),
@@ -222,17 +245,32 @@ impl NativeIceHost {
     }
 }
 
-#[async_trait]
-impl IceSession for Session {
-    /// Keeps gathered host candidates usable even when a configured STUN origin is unreachable.
-    async fn localDescription(&self) -> HostResult<String> {
+impl Session {
+    /// Read a single SDP snapshot within the caller's gathering budget.
+    async fn description(&self, millis: u64) -> HostResult<String> {
         let mut gathered = self.gathered.lock().await;
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(1500), gathered.recv()).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(millis), gathered.recv()).await;
         self.peer
             .local_description()
             .await
             .map(|s| s.sdp)
             .ok_or_else(|| HostError::new("Missing local ICE description"))
+    }
+}
+
+#[async_trait]
+impl IceSession for Session {
+    /// Keeps gathered host candidates usable even when a configured STUN origin is unreachable.
+    async fn localDescription(&self) -> HostResult<String> {
+        self.description(1500).await
+    }
+    /// Background negotiation can afford the full native STUN timeout.
+    async fn gatheredDescription(&self) -> HostResult<String> {
+        let sdp = self.description(5100).await?;
+        Ok(match &self.binding {
+            Some(binding) => binding.advertise(sdp),
+            None => sdp,
+        })
     }
     /// Applies a peer answer containing its own ICE candidates and DTLS fingerprint.
     async fn setRemoteDescription(&self, description: String) -> HostResult<()> {

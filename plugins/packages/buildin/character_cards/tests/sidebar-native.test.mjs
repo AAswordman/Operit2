@@ -263,7 +263,7 @@ test('search matches workspace animation and input decoration and retains an act
 });
 
 /** Checks transport growth and backend isolation through the actual compiled sidebar and SDK. */
-test('expanded conversations recycle bounded windows without catalog IO and refill immediately after collapse', async () => {
+test('expanded conversations recycle bounded windows without catalog IO and restore the preview after search', async () => {
   const chats = Array.from({ length: 2000 }, (_, i) => summary('c' + i, { group: null }));
   const data = catalog(chats);
   data.sections[0].conversationGroups = []; data.sections[0].ungroupedChats = chats;
@@ -273,9 +273,10 @@ test('expanded conversations recycle bounded windows without catalog IO and refi
   const expanded = await screen.click(loaded.tree, 'sidebar-preview-ungrouped:card:travel');
   const targets = composeNodes(expanded.tree, node => node.type === 'DragTarget');
   const visibleChats = composeNodes(expanded.tree, node => /^sidebar-chat-c\d+$/.test(node.props.key ?? '')).length;
-  assert.equal(visibleChats, 22);
+  assert.equal(visibleChats, 14);
+  assert.equal(composeNodes(expanded.tree, node => node.type === 'Text' && node.props.text === '展开更多 1986').length, 1);
   assert.equal(expanded.tree.type, 'LazyColumn');
-  assert.equal(expanded.tree.props.viewport.itemCount, chats.length + 3);
+  assert.equal(expanded.tree.props.viewport.itemCount, 14 + 3);
   assert.equal(expanded.tree.props.viewport.variableExtent, true);
   assert.ok(keyedNode(expanded.tree, 'sidebar-chat-c0'));
   assert.equal(composeNodes(expanded.tree, node => node.props.key === 'sidebar-chat-c1999').length, 0);
@@ -287,26 +288,27 @@ test('expanded conversations recycle bounded windows without catalog IO and refi
   const update = screen.events[before].response.update;
   assert.ok(update.instances.every(node => node.id.length < 12), 'Transport handles must not carry ancestor paths');
   assert.ok(JSON.stringify(update).length < 24 * 8000, 'Expansion transport is bounded by the live window');
-  const originalAction = keyedNode(expanded.tree, 'sidebar-chat-menu-c0').props.onSelected;
-  const toolbar = keyedNode(expanded.tree, 'sidebar-search-toggle');
-  const middle = await screen.dispatch(expanded.tree.props.viewport.onRangeChanged, { firstIndex: 998, lastIndex: 1022 });
+  const next = await screen.click(expanded.tree, 'sidebar-preview-ungrouped:card:travel');
+  assert.equal(next.tree.props.viewport.itemCount, 24 + 3);
+  const opened = await screen.click(next.tree, 'sidebar-search-toggle');
+  const search = keyedNode(opened.tree, 'sidebar-search');
+  const results = await screen.dispatch(search.props.onValueChange, '对话');
+  const originalAction = keyedNode(results.tree, 'sidebar-chat-menu-c0').props.onSelected;
+  const toolbar = keyedNode(results.tree, 'sidebar-search-toggle');
+  const middle = await screen.dispatch(results.tree.props.viewport.onRangeChanged, { firstIndex: 998, lastIndex: 1022 });
   assert.equal(middle.tree.props.viewport.firstIndex, 998);
   assert.equal(composeNodes(middle.tree, node => /^sidebar-chat-c\d+$/.test(node.props.key ?? '')).length, 24);
   assert.ok(keyedNode(middle.tree, 'sidebar-chat-c1000'));
   assert.equal(keyedNode(middle.tree, 'sidebar-search-toggle').props.onClick.__actionId, toolbar.props.onClick.__actionId);
   await assert.rejects(async () => screen.dispatch(originalAction, 0), /not found/);
+  const total = middle.tree.props.viewport.itemCount;
   const end = await screen.dispatch(middle.tree.props.viewport.onRangeChanged,
-    { firstIndex: chats.length - 21, lastIndex: chats.length + 3 });
+    { firstIndex: total - 24, lastIndex: total });
   assert.ok(keyedNode(end.tree, 'sidebar-chat-c1999'));
-  const collapsed = await screen.click(end.tree, 'sidebar-preview-ungrouped:card:travel');
-  assert.equal(composeNodes(collapsed.tree, node => /^sidebar-chat-c\d+$/.test(node.props.key ?? '')).length, 4);
-  assert.equal(screen.calls.length, calls);
-  assert.equal(collapsed.tree.props.viewport.firstIndex, 0);
-  assert.equal(collapsed.tree.props.viewport.itemCount, 7);
-  const again = await screen.click(collapsed.tree, 'sidebar-preview-ungrouped:card:travel');
-  assert.equal(again.tree.props.viewport.firstIndex, 0);
-  assert.equal(composeNodes(again.tree, node => /^sidebar-chat-c\d+$/.test(node.props.key ?? '')).length, 22);
-  assert.ok(keyedNode(again.tree, 'sidebar-chat-c0'), 'Top rows must arrive in the expansion commit');
+  const restored = await screen.dispatch(keyedNode(end.tree, 'sidebar-search').props.onValueChange, '');
+  assert.equal(restored.tree.props.viewport.firstIndex, 27 - 24);
+  assert.equal(restored.tree.props.viewport.itemCount, 24 + 3);
+  assert.ok(keyedNode(restored.tree, 'sidebar-chat-c23'));
   assert.equal(screen.calls.length, calls);
 });
 

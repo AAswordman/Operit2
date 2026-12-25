@@ -23,7 +23,8 @@ use operit_providers::runtime_support::{
 };
 use operit_store::PreferencesDataStore::{MutableStateFlow, StateFlow, mutableStateFlow};
 use operit_store::SyncOperationStore::SyncClock;
-use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
+use operit_store::repository::ChatHistoryManager::{anchoredMessageTimestamp, ChatHistoryManager};
+use operit_model::AiResponseStream::SharedAiResponseStream;
 use operit_vfs::VfsPath;
 use operit_util::AppLogger::AppLogger;
 use operit_util::ChainLogger::{self, MESSAGE_STORE_CHAIN};
@@ -137,6 +138,52 @@ fn preserveLiveMessageStreams(
     }
 }
 
+/// A display-only insertion. Never feed partial summaries back into the model or storage.
+#[derive(Clone, PartialEq)]
+struct SummaryPreview {
+    before: Option<i64>,
+    after: Option<i64>,
+    message: ChatMessage,
+}
+
+impl SummaryPreview {
+    /// Insert only while the source anchors are visible and the slot is still available.
+    fn project(&self, messages: &mut Vec<ChatMessage>) {
+        let index = match (self.before, self.after) {
+            (Some(left), _) => messages.iter().position(|m| m.timestamp == left).map(|i| i + 1),
+            (None, Some(right)) => messages.iter().position(|m| m.timestamp == right),
+            _ => None,
+        };
+        let Some(index) = index else { return; };
+        let left = index.checked_sub(1).and_then(|i| messages.get(i));
+        let right = messages.get(index);
+        if self.after.is_some() && right.map(|m| m.timestamp) != self.after { return; }
+        if left.into_iter().chain(right).any(|m| m.sender == "summary") { return; }
+        if let Some(timestamp) = anchoredMessageTimestamp(left.map(|m| m.timestamp), right.map(|m| m.timestamp)) {
+            messages.insert(index, ChatMessage { timestamp, ..self.message.clone() });
+        }
+    }
+}
+
+/// Owns the preview until the persistence attempt completes, including cancellation.
+pub(crate) struct SummaryPreviewGuard {
+    pub stream: SharedAiResponseStream,
+    chatId: String,
+    owner: i64,
+    previews: MutableStateFlow<HashMap<String, SummaryPreview>>,
+}
+
+impl Drop for SummaryPreviewGuard {
+    fn drop(&mut self) {
+        self.stream.close();
+        self.previews.update(|active| {
+            if active.get(&self.chatId).is_some_and(|p| p.message.timestamp == self.owner) {
+                active.remove(&self.chatId);
+            }
+        });
+    }
+}
+
 /// Coordinates chat history persistence, current-chat state, and display-window updates.
 pub struct ChatHistoryDelegate {
     pub chatHistoryManager: ChatHistoryManager,
@@ -154,6 +201,7 @@ pub struct ChatHistoryDelegate {
     pub chatHistoryListItemsFlow: StateFlow<Vec<ChatHistoryListItem>>,
     pub currentChatIdFlow: MutableStateFlow<Option<String>>,
     pub chatConfigurationsFlow: MutableStateFlow<HashMap<String, ChatConfigurationDisplayResult>>,
+    summaryPreviews: MutableStateFlow<HashMap<String, SummaryPreview>>,
     pub isInitialized: bool,
     pub allowAddMessage: bool,
     pub beforeDestructiveHistoryMutation: Option<Arc<dyn Fn(String) + Send + Sync>>,
@@ -215,6 +263,7 @@ impl ChatHistoryDelegate {
             chatHistoryListItemsFlow,
             currentChatIdFlow,
             chatConfigurationsFlow: mutableStateFlow(HashMap::new()),
+            summaryPreviews: mutableStateFlow(HashMap::new()),
             isInitialized: false,
             allowAddMessage: true,
             beforeDestructiveHistoryMutation: None,
@@ -244,6 +293,7 @@ impl ChatHistoryDelegate {
             chatHistoryListItemsFlow: self.chatHistoryListItemsFlow.clone(),
             currentChatIdFlow: self.currentChatIdFlow.clone(),
             chatConfigurationsFlow: self.chatConfigurationsFlow.clone(),
+            summaryPreviews: self.summaryPreviews.clone(),
             isInitialized: self.isInitialized,
             allowAddMessage: self.allowAddMessage,
             beforeDestructiveHistoryMutation: self.beforeDestructiveHistoryMutation.clone(),
@@ -296,6 +346,27 @@ impl ChatHistoryDelegate {
     /// Returns the independently addressable message-window flow for one chat id.
     pub fn chatMessageFlowForChat(&self, chatId: String) -> StateFlow<Vec<ChatMessage>> {
         self.mutableChatMessageFlowForChat(chatId).asStateFlow()
+    }
+
+    /// Only the display stream sees previews. Chunks travel through the row's own stream.
+    pub(crate) fn withSummaryPreview(&self, chatId: String, source: StateFlow<Vec<ChatMessage>>) -> StateFlow<Vec<ChatMessage>> {
+        operit_store::PreferencesDataStore::combine2(&source, &self.summaryPreviews.asStateFlow(), move |mut messages, previews| {
+            if let Some(preview) = previews.get(&chatId) { preview.project(&mut messages); }
+            messages
+        })
+    }
+
+    /// Shares the same live response transport as normal chat Markdown.
+    pub(crate) fn beginSummaryPreview(&self, chatId: String, before: Option<i64>, after: Option<i64>) -> SummaryPreviewGuard {
+        let mut message = ChatMessage::new("summary".into());
+        let owner = message.timestamp;
+        let stream = SharedAiResponseStream::new();
+        let key = format!("chat-summary-stream:{chatId}:{owner}");
+        let source = super::MessageProcessingDelegate::coreResponseStreamSource(stream.clone(), key.clone(), None);
+        message.contentStream = Some(operit_link::CoreStream::fromSourceWithId(key, source));
+        let preview = SummaryPreview { before, after, message };
+        self.summaryPreviews.update(|active| { active.insert(chatId.clone(), preview.clone()); });
+        SummaryPreviewGuard { stream, chatId, owner, previews: self.summaryPreviews.clone() }
     }
 
     /// Returns the current chat message snapshot from its shared in-memory flow.
@@ -582,17 +653,10 @@ impl ChatHistoryDelegate {
     #[allow(non_snake_case)]
     /// Builds the main chat surface event using the shared chat runtime identifier.
     fn buildChatViewHookParams(&self, chatId: &str) -> ChatViewHookParams {
-        let chat = self
-            .chatHistoryManager
-            .loadChatHistory(chatId.to_string())
-            .expect("ChatHistoryManager.loadChatHistory must succeed");
-        let (workspacePath, title) = match chat.as_ref() {
-            Some(chat) => (
-                self.primaryWorkspacePathForChat(chat),
-                Some(chat.title.clone()),
-            ),
-            None => (None, None),
-        };
+        let histories = self.chatHistoriesFlow.value();
+        let chat = histories.iter().find(|chat| chat.id == chatId);
+        let workspacePath = chat.and_then(|chat| self.primaryWorkspacePathForChat(chat));
+        let title = chat.map(|chat| chat.title.clone());
         ChatViewHookParams {
             viewId: format!("chat:{chatId}"),
             chatId: chatId.to_string(),
@@ -1231,10 +1295,10 @@ impl ChatHistoryDelegate {
         );
         self.currentChatIdFlow.set_value(Some(chatId.clone()));
         self.setCurrentChatMessagesInMemory(messages, Some(hasOlder), Some(false));
-        self.dispatchChatViewEvent(ChatViewEvent::ViewOpened, &chatId);
         self.emitDisplayWindowState();
         self.allowAddMessage = true;
         self.isInitialized = true;
+        self.dispatchChatViewEvent(ChatViewEvent::ViewOpened, &chatId);
         AppLogger::trace(
             "ChatFlowTrace",
             &format!("load_chat.done chatId={} hasOlder={}", chatId, hasOlder),
@@ -1349,6 +1413,11 @@ impl ChatHistoryDelegate {
         sourceMessageTimestamp: Option<i64>,
         input: Option<Value>,
     ) -> Result<String, String> {
+        // Capture the selection before hooks can change it, without making it a content source.
+        let bindingSourceChatId = match &sourceChatId {
+            Some(id) => Some(id.clone()),
+            None => self.currentChatIdFlow.value(),
+        };
         let source = match &sourceChatId {
             Some(id) => Some(
                 self.chatHistoryManager
@@ -1515,7 +1584,7 @@ impl ChatHistoryDelegate {
         };
         let committed = self
             .chatHistoryManager
-            .commitChatDraft(draft, cloneSource)
+            .commitChatDraftWithBinding(draft, cloneSource, bindingSourceChatId.as_deref())
             .map_err(|error| error.to_string())?;
         api.commitDraft(&committed.id).await?;
         self.chatHistoryManager
@@ -1563,27 +1632,49 @@ impl ChatHistoryDelegate {
         Ok(())
     }
 
-    /// Initializes a true source branch through the same hook and draft transaction as a new conversation.
-    pub async fn createBranch(
+    /// Captures the selected source before returning an owned branch-creation future.
+    pub fn createBranch(
         &mut self,
         service: &EnhancedAIService,
         upToMessageTimestamp: Option<i64>,
-    ) -> Result<String, String> {
-        let sourceChatId = self
-            .currentChatIdFlow
-            .value()
-            .ok_or_else(|| "Branch creation requires a selected chat".to_string())?;
-        self.createChatDraft(
-            service,
-            ToolPkgChatCreationKind::Branch,
-            true,
-            Some(sourceChatId.clone()),
-            Some(sourceChatId),
-            None,
-            upToMessageTimestamp,
-            None,
-        )
-        .await
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let sourceChatId = self.currentChatIdFlow.value()
+            .ok_or_else(|| "Branch creation requires a selected chat".to_string());
+        let service = service.clone();
+        let mut history = self.clone_for_core();
+        async move {
+            let sourceChatId = sourceChatId?;
+            history.createChatDraft(
+                &service,
+                ToolPkgChatCreationKind::Branch,
+                true,
+                Some(sourceChatId.clone()),
+                Some(sourceChatId),
+                None,
+                upToMessageTimestamp,
+                None,
+            ).await
+        }
+    }
+
+    /// Restores the live selection's token flows without discarding a computed context window.
+    pub(crate) fn syncTokenStatisticsForCurrentChat(
+        &self,
+        statistics: &mut crate::services::core::TokenStatisticsDelegate::TokenStatisticsDelegate,
+    ) {
+        let chatId = self.currentChatIdFlow.value();
+        statistics.setActiveChatId(chatId.clone());
+        if let Some(chatId) = chatId {
+            if let Some(chat) = self.chatHistoriesFlow().value().into_iter()
+                .find(|chat| chat.id == chatId)
+            {
+                let (windowSize, breakdown) = statistics.windowFlow(chat.id.clone()).value().1
+                    .unwrap_or((chat.currentWindowSize, None));
+                statistics.setTokenCountsWithBreakdown(
+                    Some(chat.id), chat.inputTokens, chat.outputTokens, windowSize, breakdown,
+                );
+            }
+        }
     }
 
     #[allow(non_snake_case)]
@@ -1890,6 +1981,30 @@ impl ChatHistoryDelegate {
         folderPath: String,
         name: Option<String>,
     ) -> Result<operit_model::Workspace::Workspace, String> {
+        let folder = self.resolveWorkspaceFolder(folderPath, name)?;
+        let workspace = match self.chatHistoryManager.getWorkspaceForChat(&chatId)
+            .map_err(|error| error.to_string())?
+        {
+            Some(existing) => self.chatHistoryManager.addWorkspaceFolder(existing.id, folder)
+                .map_err(|error| error.to_string())?,
+            None => {
+                let created = self.chatHistoryManager.createWorkspace(folder.name.clone(), vec![folder])
+                    .map_err(|error| error.to_string())?;
+                self.chatHistoryManager.updateChatWorkspaceId(chatId.clone(), Some(created.id.clone()))
+                    .map_err(|error| error.to_string())?;
+                created
+            }
+        };
+        self.notifyChatWorkspaceChanged(&chatId);
+        Ok(workspace)
+    }
+
+    /// Registers a host selection and resolves its canonical workspace address.
+    pub(crate) fn resolveWorkspaceFolder(
+        &self,
+        folderPath: String,
+        name: Option<String>,
+    ) -> Result<operit_model::Workspace::WorkspaceFolder, String> {
         let selection = folderPath.trim();
         let source = if let Some(json) =
             selection.strip_prefix(operit_vfs::MountRegistry::MOUNT_SOURCE_PREFIX)
@@ -1935,49 +2050,23 @@ impl ChatHistoryDelegate {
             None => operit_model::Workspace::Workspace::folderNameFromPath(&path)?,
         };
         let folderPath = VfsPath::workspaceBindingAddress(&VfsPath::nodePath(&nodeId, &path))?;
-        let workspace = match self
-            .chatHistoryManager
-            .getWorkspaceForChat(&chatId)
-            .map_err(|error| error.to_string())?
-        {
-            Some(existing) => {
-                if existing
-                    .folders
-                    .iter()
-                    .any(|folder| folder.path == folderPath)
-                {
-                    existing
-                } else {
-                    self.chatHistoryManager
-                        .addWorkspaceFolder(
-                            existing.id,
-                            operit_model::Workspace::WorkspaceFolder {
-                                name: folderName,
-                                path: folderPath,
-                            },
-                        )
-                        .map_err(|error| error.to_string())?
-                }
-            }
-            None => {
-                let created = self
-                    .chatHistoryManager
-                    .createWorkspace(
-                        folderName.clone(),
-                        vec![operit_model::Workspace::WorkspaceFolder {
-                            name: folderName,
-                            path: folderPath,
-                        }],
-                    )
-                    .map_err(|error| error.to_string())?;
-                self.chatHistoryManager
-                    .updateChatWorkspaceId(chatId.clone(), Some(created.id.clone()))
-                    .map_err(|error| error.to_string())?;
-                created
-            }
-        };
-        self.notifyChatWorkspaceChanged(&chatId);
-        Ok(workspace)
+        Ok(operit_model::Workspace::WorkspaceFolder { name: folderName, path: folderPath })
+    }
+
+    /// Resolves the same workspace and summary preferences for every trigger.
+    pub(crate) fn summaryOptionsForChat(
+        &self,
+        chat: &ChatHistory,
+        promptFunctionType: PromptFunctionType,
+    ) -> Result<operit_providers::chat::EnhancedAIService::SummaryConversationOptions, String> {
+        use crate::data::preferences::UserPreferencesManager::UserPreferencesManager;
+        let preferences = UserPreferencesManager::withStorage(self.chatHistoryManager.storageHost());
+        Ok(operit_providers::chat::EnhancedAIService::SummaryConversationOptions {
+            workspacePath: self.primaryWorkspacePathForChat(chat),
+            workspaceFolders: self.workspaceFolderPathsForChat(chat),
+            promptFunctionType,
+            summaryPrompt: preferences.summaryPrompt().map_err(|error| error.to_string())?,
+        })
     }
 
     /// Returns the primary folder path for a chat history row.
@@ -2031,6 +2120,16 @@ impl ChatHistoryDelegate {
             .getWorkspaceForChat(&chatId)
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "Chat has no workspace".to_string())?;
+        self.detachWorkspaceFolder(workspace, folderName, folderPath).map(|_| ())
+    }
+
+    /// Detaches only the exact mount selected before confirmation.
+    pub(crate) fn detachWorkspaceFolder(
+        &mut self,
+        workspace: operit_model::Workspace::Workspace,
+        folderName: String,
+        folderPath: String,
+    ) -> Result<operit_model::Workspace::Workspace, String> {
         let folder = workspace
             .folderByName(&folderName)
             .ok_or_else(|| format!("workspace folder not found: {folderName}"))?;
@@ -2041,13 +2140,19 @@ impl ChatHistoryDelegate {
             .chatHistoryManager
             .removeWorkspaceFolder(workspace.id, folderName)
             .map_err(|error| error.to_string())?;
+        self.notifyWorkspaceFoldersChanged(&workspace.id)?;
+        Ok(workspace)
+    }
+
+    /// Refreshes each conversation sharing the edited workspace.
+    pub(crate) fn notifyWorkspaceFoldersChanged(&self, workspaceId: &str) -> Result<(), String> {
         let chats = self
             .chatHistoryManager
             .loadChatHistories()
             .map_err(|error| error.to_string())?;
         for chat in chats
             .iter()
-            .filter(|chat| chat.workspaceId.as_deref() == Some(workspace.id.as_str()))
+            .filter(|chat| chat.workspaceId.as_deref() == Some(workspaceId))
         {
             self.notifyChatWorkspaceChanged(&chat.id);
         }
@@ -2465,8 +2570,9 @@ impl ChatHistoryDelegate {
                 expectedHistory,
             )
             .map_err(|error| error.to_string())?;
-        if persistedSummaryMessage.is_some() && self.currentChatIdFlow.value().as_ref() == Some(&chatId) {
-            self.reloadCurrentChatDisplayHistory(chatId);
+        if let Some(summary) = &persistedSummaryMessage {
+            self.dispatchMessagePersisted(&chatId, summary);
+            self.refreshChatMessagesFromPersistence(chatId);
         }
         Ok(persistedSummaryMessage)
     }

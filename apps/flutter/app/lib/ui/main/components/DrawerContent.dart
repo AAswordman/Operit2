@@ -13,6 +13,7 @@ import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../common/contributions/ChatSidebarTabHost.dart';
+import '../../features/chat/viewmodel/ChatReplyReceipts.dart';
 import '../../features/chat/viewmodel/ChatSelectionTransition.dart';
 import '../../features/chat/viewmodel/ChatMessageLookupRequests.dart';
 import '../../features/chat/components/NewChatIntro.dart';
@@ -27,6 +28,7 @@ import '../../theme/OperitTheme.dart';
 import '../../window/DetachedChatWindowLauncher.dart';
 import '../../window/OperitWindowPlatform.dart';
 import 'CollapsedDrawerContent.dart';
+import 'DrawerConversationState.dart';
 import 'ChatHistoryTree.dart';
 import '../../common/components/M3LoadingIndicator.dart';
 import 'DrawerContentDialogs.dart';
@@ -50,6 +52,7 @@ class DrawerContent extends StatefulWidget {
     required this.appearance,
     required this.histories,
     required this.activeStreamingChatIds,
+    this.attention = const {},
     required this.currentChatId,
     required this.errorMessage,
     required this.loading,
@@ -67,6 +70,7 @@ class DrawerContent extends StatefulWidget {
   final NavigationDrawerAppearance appearance;
   final List<core_proxy.ChatHistoryListItem> histories;
   final Set<String> activeStreamingChatIds;
+  final Map<String, DrawerAttention> attention;
   final String? currentChatId;
   final String? errorMessage;
   final bool loading;
@@ -86,25 +90,29 @@ class DrawerContent extends StatefulWidget {
 
 class _DrawerContentState extends State<DrawerContent> {
   static const int _previewLimit = 4;
+  static const int _previewStep = 10;
   static final Set<String> _rememberedCollapsedWorkspaces = <String>{};
   final ScrollController _historyScrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   final Set<String> _collapsedWorkspaces = Set<String>.of(
     _rememberedCollapsedWorkspaces,
   );
-  final Set<String> _expandedWorkspaces = <String>{};
+  // Null identifies the recent list, separate from every directory.
+  final _previewExtras = <String?, int>{};
   final Set<String> _expandedChatBranches = <String>{};
   final Set<String> _collapsedGroups = <String>{};
   Set<SidebarDirectory> _pinnedDirectories = const <SidebarDirectory>{};
   bool _searchExpanded = false;
   bool _recentHistoryCollapsed = false;
-  bool _recentHistoryExpanded = false;
   String? _errorMessage;
   bool _groupMutationPending = false;
   List<core_proxy.Workspace> _workspaces = const <core_proxy.Workspace>[];
   int _workspaceLoadGeneration = 0;
   StreamSubscription<List<core_proxy.Workspace>>? _workspacesSubscription;
   StreamSubscription<Set<SidebarDirectory>>? _directoryPinsSubscription;
+
+  late final StreamSubscription<Map<String, String>> _repliesSubscription;
+  Set<String> _unreadChatIds = const {};
 
   /// Uses the actual receiving bridge for native conversation operations.
   GeneratedCoreProxyClients get _clients =>
@@ -121,6 +129,10 @@ class _DrawerContentState extends State<DrawerContent> {
   @override
   void initState() {
     super.initState();
+    _repliesSubscription = ChatReplyReceipts(_clients).watch().listen(
+      (replies) => setState(() => _unreadChatIds = replies.keys.toSet()),
+      onError: (Object error) => debugPrint('Failed to watch chat replies: $error'),
+    );
     if (widget.conversationsOnly) _collapsedWorkspaces.clear();
     _searchController.addListener(_onSearchChanged);
     unawaited(_loadWorkspaces());
@@ -203,6 +215,7 @@ class _DrawerContentState extends State<DrawerContent> {
     unawaited(_workspacesSubscription?.cancel());
     unawaited(_directoryPinsSubscription?.cancel());
     _searchController.removeListener(_onSearchChanged);
+    _repliesSubscription.cancel();
     _searchController.dispose();
     _historyScrollController.dispose();
     super.dispose();
@@ -337,6 +350,53 @@ class _DrawerContentState extends State<DrawerContent> {
       rethrow;
     }
   }
+
+  /// Creates a fresh chat so workspace creation never moves an existing one.
+  Future<void> _createSidebarWorkspace() async {
+    String? createdChat;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => WorkspaceCreateDialog(
+        onCreateWorkspace: (name) async {
+          final id = await _chatCoreProxy.createNewChat(
+            setAsCurrentChat: false,
+            sourceChatId: null,
+            parentChatId: null,
+            workspaceId: null,
+            input: null,
+          );
+          try {
+            await _chatCoreProxy.createAndBindWorkspace(chatId: id, name: name);
+          } catch (_) {
+            await _chatCoreProxy.deleteChatHistory(chatId: id);
+            rethrow;
+          }
+          createdChat = id;
+        },
+      ),
+    );
+    final id = createdChat;
+    if (!mounted || id == null) return;
+    newChatIntroArmed.value = true;
+    await _runGroupMutation(() => _activateChat(id));
+  }
+
+  /// Keeps the same split button in desktop and drawer layouts.
+  Widget _workspaceCreateBar() => _WorkspaceCreateBar(
+    appearance: widget.appearance,
+    onCreateConversation: () =>
+        unawaited(_createConversation(inheritWorkspace: true)),
+    onCreateGroup: () => unawaited(_createWorkspaceGroup(_unboundSection())),
+    onCreateWorkspace: () => unawaited(_createSidebarWorkspace()),
+  );
+
+  /// Provides the group destination even before the first unbound chat exists.
+  _WorkspaceSection _unboundSection() => _WorkspaceSection(
+    key: 'workspace:unbound',
+    label: context.l10n.uiDrawerContentWorkspaceLabel,
+    canCreate: true,
+  );
 
   /// Creates in an explicit workspace or inherits the selected native location.
   Future<void> _createConversation({
@@ -513,7 +573,15 @@ class _DrawerContentState extends State<DrawerContent> {
       ),
     );
     if (!mounted || workspaceId == null) return;
-    await _runGroupMutation(
+    await _moveConversationToWorkspace(history, workspaceId);
+  }
+
+  /// Persists the workspace selected by the picker or a sidebar drop.
+  Future<void> _moveConversationToWorkspace(
+    core_proxy.ChatHistoryListItem history,
+    String workspaceId,
+  ) {
+    return _runGroupMutation(
       () => _chatCoreProxy.moveChatToWorkspace(
         chatId: history.id,
         workspaceId: workspaceId,
@@ -542,7 +610,7 @@ class _DrawerContentState extends State<DrawerContent> {
       setState(() {
         _collapsedWorkspaces.remove(section.key);
         _rememberedCollapsedWorkspaces.remove(section.key);
-        _expandedWorkspaces.remove(section.key);
+        _previewExtras.remove(section.key);
       });
       await _loadWorkspaces();
     });
@@ -725,11 +793,7 @@ class _DrawerContentState extends State<DrawerContent> {
     final unbound =
         historiesByWorkspace[null] ?? const <core_proxy.ChatHistoryListItem>[];
     if (unbound.any((history) => matchingIds.contains(history.id))) {
-      final section = _WorkspaceSection(
-        key: 'workspace:unbound',
-        label: context.l10n.uiDrawerContentWorkspaceLabel,
-        canCreate: true,
-      );
+      final section = _unboundSection();
       section.histories.addAll(
         unbound.where((history) => matchingIds.contains(history.id)),
       );
@@ -758,6 +822,7 @@ class _DrawerContentState extends State<DrawerContent> {
       final section = _WorkspaceSection(
         key: 'workspace:$workspaceId',
         label: workspace.name,
+        workspace: workspace,
         workspaceId: workspaceId,
         subtitle: workspace.folders.isEmpty
             ? null
@@ -814,9 +879,13 @@ class _DrawerContentState extends State<DrawerContent> {
     }
   });
 
-  /// Expands the native preview independently of its workspace header collapse state.
-  void _togglePreview(String key) => setState(() {
-    if (!_expandedWorkspaces.remove(key)) _expandedWorkspaces.add(key);
+  /// Reveals one more page or resets the preview after the last page.
+  void _advancePreview(String? key, bool complete) => setState(() {
+    if (complete) {
+      _previewExtras.remove(key);
+    } else {
+      _previewExtras[key] = (_previewExtras[key] ?? 0) + _previewStep;
+    }
   });
 
   /// Stores group expansion outside the recycled row widgets.
@@ -826,10 +895,6 @@ class _DrawerContentState extends State<DrawerContent> {
 
   void _toggleRecentHistory() => setState(() {
     _recentHistoryCollapsed = !_recentHistoryCollapsed;
-  });
-
-  void _toggleRecentPreview() => setState(() {
-    _recentHistoryExpanded = !_recentHistoryExpanded;
   });
 
   /// Limits native reordering to conversations within the same workspace.
@@ -857,14 +922,14 @@ class _DrawerContentState extends State<DrawerContent> {
     await _saveOrder(reordered, history);
   }
 
-  /// Accepts native row drops only inside the same workspace projection.
+  /// Reorders within a workspace or changes the binding across workspaces.
   Future<void> _moveConversationTo(
     core_proxy.ChatHistoryListItem moved,
     core_proxy.ChatHistoryListItem target,
   ) async {
-    if (moved.id == target.id ||
-        _workspaceKey(moved) != _workspaceKey(target)) {
-      return;
+    if (moved.id == target.id) return;
+    if (_workspaceKey(moved) != _workspaceKey(target)) {
+      return _moveConversationToWorkspace(moved, target.workspaceId!.trim());
     }
     final from = widget.histories.indexWhere((item) => item.id == moved.id);
     final to = widget.histories.indexWhere((item) => item.id == target.id);
@@ -873,7 +938,7 @@ class _DrawerContentState extends State<DrawerContent> {
     }
     final reordered = List<core_proxy.ChatHistoryListItem>.of(widget.histories);
     reordered.insert(to, reordered.removeAt(from));
-    await _saveOrder(reordered, moved);
+    await _runGroupMutation(() => _saveOrder(reordered, moved));
   }
 
   /// Persists native ordering through the generic canonical conversation operation.
@@ -906,7 +971,10 @@ class _DrawerContentState extends State<DrawerContent> {
     history: history,
     title: history.title,
     selected: _isChatRouteSelected && widget.currentChatId == history.id,
-    isRunning: widget.activeStreamingChatIds.contains(history.id),
+    isRunning: widget.activeStreamingChatIds.contains(history.id) &&
+        !widget.attention.containsKey(history.id),
+    attention: widget.attention[history.id],
+    unread: _unreadChatIds.contains(history.id),
     appearance: widget.appearance,
     nested: false,
     childToggle: childCount == 0
@@ -962,10 +1030,15 @@ class _DrawerContentState extends State<DrawerContent> {
     ),
     onMoveTo: (moved) {
       if (recent) return;
-      unawaited(_runGroupMutation(() => _moveConversationTo(moved, history)));
+      unawaited(_moveConversationTo(moved, history));
     },
     canAcceptDrop: (moved) =>
-        !recent && _workspaceKey(moved) == _workspaceKey(history),
+        !recent &&
+        !_groupMutationPending &&
+        (_workspaceKey(moved) == _workspaceKey(history) ||
+            _workspaces.any(
+              (workspace) => workspace.id.trim() == history.workspaceId?.trim(),
+            )),
   );
 
   Widget _sidebarHeader(Widget tabs) {
@@ -1074,14 +1147,7 @@ class _DrawerContentState extends State<DrawerContent> {
                   ),
                   child: Row(
                     children: <Widget>[
-                      Expanded(
-                        child: _WorkspaceCreateBar(
-                          appearance: widget.appearance,
-                          onCreateConversation: () => unawaited(
-                            _createConversation(inheritWorkspace: true),
-                          ),
-                        ),
-                      ),
+                      Expanded(child: _workspaceCreateBar()),
                       const SizedBox(width: 8),
                       _ToolbarIconButton(
                         icon: _searchExpanded
@@ -1241,9 +1307,13 @@ class _WorkspaceCreateBar extends StatelessWidget {
   /// Creates the production new-chat action with the sidebar button material.
   const _WorkspaceCreateBar({
     required this.onCreateConversation,
+    required this.onCreateGroup,
+    required this.onCreateWorkspace,
     required this.appearance,
   });
   final VoidCallback? onCreateConversation;
+  final VoidCallback onCreateGroup;
+  final VoidCallback onCreateWorkspace;
   final NavigationDrawerAppearance appearance;
 
   @override
@@ -1296,6 +1366,39 @@ class _WorkspaceCreateBar extends StatelessWidget {
                 ),
               ),
             ),
+            VerticalDivider(
+              width: 1,
+              thickness: 1,
+              indent: 8,
+              endIndent: 8,
+              color: contentColor.withValues(alpha: 0.3),
+            ),
+            SizedBox.square(
+              dimension: 34,
+              child: SidebarMoreMenuButton<VoidCallback>(
+                key: const ValueKey('workspace-create-menu'),
+                color: contentColor,
+                position: PopupMenuPosition.under,
+                onSelected: (create) => create(),
+                actions: [
+                  SidebarMenuAction(
+                    value: onCreateGroup,
+                    icon: Icons.create_new_folder_outlined,
+                    label: context.l10n.uiDrawerContentLabel,
+                  ),
+                  SidebarMenuAction(
+                    value: onCreateWorkspace,
+                    icon: Icons.workspaces_outline,
+                    label: context.l10n.workspaceCreateTitle,
+                  ),
+                ],
+                child: Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 18,
+                  color: contentColor,
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -1309,19 +1412,27 @@ class _WorkspaceSection {
     required this.key,
     required this.label,
     this.workspaceId,
+    this.workspace,
     this.subtitle,
     required this.canCreate,
   });
   final String key;
   final String label;
   final String? workspaceId;
+  final core_proxy.Workspace? workspace;
   final String? subtitle;
   final bool canCreate;
   final List<core_proxy.ChatHistoryListItem> histories =
       <core_proxy.ChatHistoryListItem>[];
 }
 
-enum _WorkspaceQuickAction { createChat, createGroup, togglePinned, delete }
+enum _WorkspaceQuickAction {
+  createChat,
+  createGroup,
+  settings,
+  togglePinned,
+  delete,
+}
 
 class _WorkspaceHeader extends StatelessWidget {
   const _WorkspaceHeader({
@@ -1337,6 +1448,7 @@ class _WorkspaceHeader extends StatelessWidget {
     required this.onToggleExpanded,
     required this.onCreateConversation,
     this.onCreateGroup,
+    this.onSettings,
     required this.onTogglePinned,
     this.onDelete,
   });
@@ -1352,6 +1464,7 @@ class _WorkspaceHeader extends StatelessWidget {
   final VoidCallback onToggleExpanded;
   final VoidCallback onCreateConversation;
   final VoidCallback? onCreateGroup;
+  final VoidCallback? onSettings;
   final VoidCallback onTogglePinned;
   final VoidCallback? onDelete;
 
@@ -1361,6 +1474,8 @@ class _WorkspaceHeader extends StatelessWidget {
         onCreateConversation();
       case _WorkspaceQuickAction.createGroup:
         onCreateGroup?.call();
+      case _WorkspaceQuickAction.settings:
+        onSettings?.call();
       case _WorkspaceQuickAction.togglePinned:
         onTogglePinned();
       case _WorkspaceQuickAction.delete:
@@ -1427,6 +1542,7 @@ class _WorkspaceHeader extends StatelessWidget {
               pinned: pinned,
               canCreate: canCreate,
               canCreateGroup: onCreateGroup != null,
+              canConfigure: onSettings != null,
               onSelected: _select,
               canDelete: onDelete != null,
             ),
@@ -1586,6 +1702,7 @@ class _WorkspaceActionsMenu extends StatelessWidget {
     required this.pinned,
     required this.canCreate,
     required this.canCreateGroup,
+    required this.canConfigure,
     required this.canDelete,
     required this.onSelected,
   });
@@ -1594,6 +1711,7 @@ class _WorkspaceActionsMenu extends StatelessWidget {
   final bool pinned;
   final bool canCreate;
   final bool canCreateGroup;
+  final bool canConfigure;
   final bool canDelete;
   final ValueChanged<_WorkspaceQuickAction> onSelected;
 
@@ -1617,6 +1735,12 @@ class _WorkspaceActionsMenu extends StatelessWidget {
               icon: Icons.create_new_folder_outlined,
               label: context.l10n.uiDrawerContentLabel,
               enabled: canCreate,
+            ),
+          if (canConfigure)
+            SidebarMenuAction(
+              value: _WorkspaceQuickAction.settings,
+              icon: Icons.settings_outlined,
+              label: context.l10n.workspaceSetupTitle,
             ),
           SidebarMenuAction(
             value: _WorkspaceQuickAction.togglePinned,

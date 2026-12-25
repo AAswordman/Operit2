@@ -138,7 +138,25 @@ void main() {
     expect(find.text('Next Model'), findsWidgets);
     expect(find.text('Loading...'), findsNothing);
     expect(tester.takeException(), isNull);
+
+    await mount('remote');
+    await tester.pump();
+    bridge.sync.add(SpaceSyncStatus.syncing);
+    bridge.bindings.last.completeError(StateError('Chat does not exist: remote'));
+    await tester.pumpAndSettle();
+    expect(find.text('Model config unavailable'), findsOneWidget);
+    bridge.sync.add(SpaceSyncStatus.completed);
+    await tester.pumpAndSettle();
+    expect(bridge.chats.skip(4), ['remote', 'remote']);
+    bridge.complete(5, 'remote-model');
+    await tester.pumpAndSettle();
+    expect(find.text('Remote Model'), findsWidgets);
+    bridge.sync.add(SpaceSyncStatus.syncing);
+    bridge.sync.add(SpaceSyncStatus.completed);
+    await tester.pumpAndSettle();
+    expect(bridge.bindings, hasLength(6));
     await tester.pumpWidget(const SizedBox.shrink());
+    await bridge.sync.close();
   });
 }
 
@@ -146,6 +164,7 @@ void main() {
 class _ModelBridge extends OperitRuntimeBridge {
   final bindings = <Completer<Uint8List>>[];
   final chats = <String>[];
+  final sync = StreamController<SpaceSyncStatus>.broadcast();
 
   /// Returns a controllable binding and the valid empty configuration-owner catalog.
   @override
@@ -180,8 +199,21 @@ class _ModelBridge extends OperitRuntimeBridge {
 
   /// Keeps unrelated preference streams idle during this scheduling test.
   @override
-  Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
-      const Stream.empty();
+  Stream<CoreEvent> watchStream(CoreWatchRequest request) {
+    if (request.propertyName != 'spaceSyncProgressFlow') {
+      return const Stream.empty();
+    }
+    return sync.stream.map((status) => CoreEvent.raw(
+      requestId: request.requestId,
+      target: request.target,
+      propertyName: request.propertyName,
+      kind: 'Changed',
+      valueBytes: encodeCoreLink([
+        {'spaceId': 'space', 'peerNodeId': 'windows', 'status': status.toJson()},
+      ]),
+      decodeValue: decodeCoreLink<Object?>,
+    ));
+  }
 
   /// Rejects unrelated snapshot requests.
   @override

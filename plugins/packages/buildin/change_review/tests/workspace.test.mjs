@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { screen } from './runtime.mjs';
 
+const binding = {
+  workspaceId: 'w-1', workspacePath: '/workspace',
+  workspaceFolders: [{ name: 'project-a', path: '/workspace/a' }, { name: 'project-b', path: '/workspace/b' }],
+};
 const review = { path: 'src/a.ts', diffContent: '@@ -3 +3 @@\n-old\n+new', additions: 1, deletions: 1 };
 
 /** Invokes any callback through its real compiled action address. */
@@ -50,7 +54,11 @@ function host({ deferredDiff, read } = {}) {
       }
       if (command === 'open-path') return JSON.stringify({ opened: true });
       assert.equal(command, 'exec');
-      const workspace = args[3], git = args.slice(6);
+      assert.equal(args[3], binding.workspaceId);
+      assert.equal(args[4], '--folder');
+      assert.equal(args[6], 'git');
+      assert.equal(args[7], '--no-optional-locks');
+      const workspace = binding.workspaceFolders.find(folder => folder.name === args[5]).path, git = args.slice(8);
       let stdout = '';
       if (git[0] === 'rev-parse') stdout = git.includes('--show-toplevel') ? workspace + '\n' : 'head\n';
       else if (git[0] === 'for-each-ref') stdout = 'refs/heads/main\0 \0\nrefs/heads/feature\0*\0\n';
@@ -77,7 +85,7 @@ test('workspace mounts the original review controls with plugin-owned diff and s
 
 test('equal filenames from different mounts retain distinct selections and branch bases', async () => {
   const native = host();
-  const page = await screen('../src/ui/workspace.ui.ts', { workspacePath: '/workspace', input: { files: [] } }, { tools: native.tools });
+  const page = await screen('../src/ui/workspace.ui.ts', { ...binding, input: { files: [] } }, { tools: native.tools });
   await page.settle();
   assert.ok(page.nodes().some(node => node.type === 'CodeText' && node.props.text === 'repo-a'));
   const second = page.nodes().find(node => node.type === 'InkWell' && node.props.key === JSON.stringify(['/workspace/b', 'same.ts']));
@@ -116,14 +124,15 @@ test('a node-qualified Linux workspace loads Git, untracked content and external
           return JSON.stringify({ vfsPath: '/virtual/linux/home/harmoon/projects/Operit2/new.ts' });
         }
         if (args[2] === 'open-path') return JSON.stringify({ opened: true });
-        assert.equal(args[3], '/virtual/linux/home/harmoon/projects/Operit2');
+        assert.deepEqual(Array.from(args.slice(2, 7)), ['exec', 'w-1', '--folder', 'linux', 'git']);
         if (args.includes('--show-toplevel')) return JSON.stringify({ exitCode: 0, stdout: '/home/harmoon/projects/Operit2\n', stderr: '' });
         if (args.includes('status')) return JSON.stringify({ exitCode: 0, stdout: '?? new.ts\0', stderr: '' });
-        return native.tools.SoftwareSettings.exec(args);
+        assert.ok(args.includes('--verify') || args.includes('--numstat'));
+        return JSON.stringify({ exitCode: 0, stdout: '', stderr: '' });
       } } };
     },
   };
-  const page = await screen('../src/ui/workspace.ui.ts', { workspacePath: workspace, input: { files: [] } }, { tools });
+  const page = await screen('../src/ui/workspace.ui.ts', { workspaceId: 'w-1', workspaceFolders: [{ name: 'linux', path: workspace }], workspacePath: workspace, input: { files: [] } }, { tools });
   await page.settle();
   assert.ok(page.nodes().some(node => node.type === 'CodeText' && node.props.text === 'owner-content'));
   assert.equal(reads.length, 1);
@@ -133,10 +142,35 @@ test('a node-qualified Linux workspace loads Git, untracked content and external
   assert.deepEqual(page.errors, []);
 });
 
+test('a shared primary directory and an offline mount do not hide changes on another owner', async () => {
+  const native = host();
+  const primary = '/operitapp/workspaces/Operit2';
+  const repo = 'core-pc://virtual/local/folders/repo';
+  const folders = [{ name: 'shared', path: primary }, { name: 'old', path: 'core-old://virtual/local/data' },
+    { name: 'project-b', path: repo }];
+  const tools = {
+    Files: { list: async path => {
+      if (path === primary) return { entries: [{ name: '.operit', isDirectory: true }] };
+      if (path === folders[1].path) throw new Error('unreachable');
+      assert.equal(path, repo);
+      return { entries: [{ name: '.git', isDirectory: true }] };
+    } },
+    device(node) { assert.equal(node, 'core-pc'); return native.tools; },
+  };
+  const page = await screen('../src/ui/workspace.ui.ts', { workspacePath: primary, input: { files: [] } }, { tools });
+  await page.settle();
+  assert.equal(native.calls.length, 0);
+  await page.update({ workspaceId: binding.workspaceId, workspaceFolders: folders });
+  await page.settle();
+  assert.ok(page.nodes().some(node => node.type === 'CodeText' && node.props.text === 'repo-b'));
+  assert.ok(page.nodes().some(node => node.props.text === 'old: Error: unreachable'));
+  assert.ok(native.calls.every(args => args[3] === 'w-1' && args[5] === 'project-b'));
+});
+
 test('a catalog failure is shown as a load failure instead of an empty Git catalog', async () => {
   const native = host();
   native.tools.SoftwareSettings.exec = async () => { throw new Error('Device is currently unreachable'); };
-  const page = await screen('../src/ui/workspace.ui.ts', { workspacePath: '/workspace', input: { files: [] } }, { tools: native.tools });
+  const page = await screen('../src/ui/workspace.ui.ts', { ...binding, input: { files: [] } }, { tools: native.tools });
   await page.settle();
   assert.ok(page.nodes().some(node => node.props.text === '无法加载文件变更'));
   assert.ok(page.nodes().some(node => node.type === 'Text' && node.props.text.includes('Device is currently unreachable')));
@@ -149,7 +183,7 @@ test('late selected-file replies cannot replace a newer selection', async () => 
     if (workspace.endsWith('/a')) await new Promise(resolve => { release = resolve; });
     return JSON.stringify({ exitCode: 0, stdout: `@@ -1 +1 @@\n-old\n+${workspace}`, stderr: '' });
   } });
-  const page = await screen('../src/ui/workspace.ui.ts', { workspacePath: '/workspace', input: { files: [] } }, { tools: native.tools });
+  const page = await screen('../src/ui/workspace.ui.ts', { ...binding, input: { files: [] } }, { tools: native.tools });
   await page.settle();
   await page.click(page.nodes().find(node => node.type === 'InkWell' && node.props.key === JSON.stringify(['/workspace/b', 'same.ts'])));
   await page.settle();
@@ -161,7 +195,7 @@ test('late selected-file replies cannot replace a newer selection', async () => 
 test('a selected-file failure remains visible but cannot poison another file', async () => {
   const native = host({ deferredDiff: async workspace => JSON.stringify({ exitCode: workspace.endsWith('/a') ? 128 : 0,
     stdout: workspace.endsWith('/a') ? '' : '@@ -1 +1 @@\n-old\n+healthy-file', stderr: 'read failed' }) });
-  const page = await screen('../src/ui/workspace.ui.ts', { workspacePath: '/workspace', input: { files: [] } }, { tools: native.tools });
+  const page = await screen('../src/ui/workspace.ui.ts', { ...binding, input: { files: [] } }, { tools: native.tools });
   await page.settle();
   assert.ok(page.nodes().some(node => node.type === 'Text' && node.props.text.includes('read failed')));
   await page.click(page.nodes().find(node => node.type === 'InkWell' && node.props.key === JSON.stringify(['/workspace/b', 'same.ts'])));
@@ -186,7 +220,7 @@ test('full-file display reads lazily, compact gaps are inert and toggling off di
 
 test('new review input switches the source without resetting layout choices', async () => {
   const native = host();
-  const page = await screen('../src/ui/workspace.ui.ts', { workspacePath: '/workspace', input: { files: [] } }, { tools: native.tools });
+  const page = await screen('../src/ui/workspace.ui.ts', { ...binding, input: { files: [] } }, { tools: native.tools });
   await page.settle();
   await page.click(control(page, '分栏视图 (Split)')); await page.settle();
   await page.update({ input: { files: [review] } }); await page.settle();
@@ -270,6 +304,7 @@ test('changed files form shared collapsible directories and filtering reveals ma
   assert.equal(page.nodes().filter(node => node.type === 'Text' && node.props.text === 'src').length, 1);
   assert.equal(page.nodes().filter(node => node.type === 'Text' && node.props.text === 'a.ts').length, 2);
   assert.ok(!page.nodes().some(node => node.type === 'Text' && node.props.text === 'src/features/chat'));
+  assert.ok(page.nodes().some(node => node.props.text === 'features/chat'));
   const folderKey = 'change-dir:' + JSON.stringify(['', 'src/features']);
   await page.click(page.nodes().find(node => node.props.key === folderKey)); await page.settle();
   assert.ok(!page.nodes().some(node => node.props.key === files[0].path));
@@ -286,16 +321,17 @@ test('changed files form shared collapsible directories and filtering reveals ma
 
 test('sidebar can shrink, clamps to the viewport and starts the next drag at its rendered width', async () => {
   const page = await screen('../src/ui/workspace.ui.ts', { input: { files: [review] } });
+  await page.update({ size: { width: 900, height: 600 } }); await page.settle();
   await drag(page, 'sidebar-splitter', -1000);
   assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 120));
   await drag(page, 'sidebar-splitter', 1000);
   assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 500));
-  await page.update({ size: { width: 400, height: 600 } }); await page.settle();
-  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 239));
+  await page.update({ size: { width: 640, height: 600 } }); await page.settle();
+  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 339));
   await drag(page, 'sidebar-splitter', -20);
-  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 219));
+  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 319));
   await drag(page, 'sidebar-splitter', -20, false);
-  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 199));
+  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 299));
   assert.deepEqual(page.errors, []);
 });
 
@@ -305,12 +341,39 @@ test('sidebar header constraints stay valid through zero-width layout and recove
     await page.update({ size: { width, height: 600 } }); await page.settle();
     const constraints = page.nodes().flatMap(node => node.props.modifier?.__modifierOps ?? [])
       .filter(op => op.name === 'widthIn');
+    if (width < 600) {
+      assert.equal(constraints.length, 0);
+      continue;
+    }
     assert.equal(constraints.length, 1);
-    const sidebarWidth = Math.min(220, Math.max(0, width - 161));
+    const sidebarWidth = 220;
     assert.equal(constraints[0].args[0], Math.max(0, sidebarWidth - 16), `Header at viewport width ${width}`);
   }
   await drag(page, 'sidebar-splitter', -20);
   assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 200));
+  assert.deepEqual(page.errors, []);
+});
+
+test('narrow review overlays the file pane and keeps selection when docked again', async () => {
+  const files = [review, { ...review, path: 'src/b.ts' }];
+  const page = await screen('../src/ui/workspace.ui.ts', { input: { files } });
+  await page.update({ size: { width: 400, height: 600 } }); await page.settle();
+  const byKey = key => page.nodes().find(node => node.props.key === key);
+  const open = () => page.click(page.nodes().find(node => node.props.tooltip === '展开文件区'));
+  assert.equal(byKey('sidebar-splitter'), undefined);
+  assert.equal(byKey('src/b.ts'), undefined);
+  assert.ok(page.nodes().some(node => node.type === 'CodeEditor' && node.props.wrapToViewport));
+  await open();
+  assert.ok(page.nodes().some(node => node.type === 'Column' && node.props.width === 340));
+  await page.click(byKey('drawer-scrim'));
+  assert.equal(byKey('src/b.ts'), undefined);
+  await open();
+  await page.click(byKey('src/b.ts')); await page.settle();
+  assert.equal(byKey('drawer-scrim'), undefined);
+  assert.ok(byKey('diff-viewport:lastTurn:src/b.ts'));
+  await page.update({ size: { width: 800, height: 600 } }); await page.settle();
+  assert.ok(byKey('sidebar-splitter'));
+  assert.ok(byKey('diff-viewport:lastTurn:src/b.ts'));
   assert.deepEqual(page.errors, []);
 });
 
@@ -461,7 +524,7 @@ test('review workspace reverses the reviewed turn by diff without workspace back
 
 test('review workspace keeps undo disabled for git and branch sources', async () => {
   const native = host();
-  const page = await screen('../src/ui/workspace.ui.ts', { workspacePath: '/workspace', input: { files: [] } }, { tools: native.tools });
+  const page = await screen('../src/ui/workspace.ui.ts', { ...binding, input: { files: [] } }, { tools: native.tools });
   await page.settle();
   const undo = page.nodes().find(node => node.type === 'IconButton' && node.props.tooltip === '切换到“上一轮变更”后可撤销');
   assert.ok(undo, 'undo stays visible but disabled without a reviewed turn');

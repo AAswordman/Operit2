@@ -8,6 +8,8 @@ import 'package:operit_ui/operit_ui.dart';
 
 import '../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../core/proxy/generated/CoreProxyModels.g.dart'
+    show SummaryPromptConfig, SummaryPromptSettings;
 import 'AppLanguage.dart';
 
 export 'package:operit_ui/operit_ui.dart' show ThemePreferenceSnapshot;
@@ -97,6 +99,20 @@ class UserPreferencesManager {
   static const String _languageFileName = 'app_language.preferences.json';
   static const String _KEY_CHAT_SIDEBAR_TAB = 'chat_sidebar_tab_v1';
   static const String _KEY_APP_LANGUAGE = 'app_language';
+
+  /// Loads the current draft and the built-in summary fields from the core.
+  Future<SummaryPromptSettings> loadSummaryPrompt() =>
+      _clients.preferencesUserPreferencesManager.getSummaryPromptSettings();
+
+  /// Composes the unsaved draft without persisting it or contacting a model.
+  Future<String> previewSummaryPrompt(SummaryPromptConfig config) => _clients
+      .preferencesUserPreferencesManager
+      .previewSummaryPrompt(config: config);
+
+  /// Commits the selected summary sections and rules for all conversations.
+  Future<void> saveSummaryPrompt(SummaryPromptConfig config) => _clients
+      .preferencesUserPreferencesManager
+      .saveSummaryPrompt(config: config);
 
   /// Loads the language before mounting the configured application.
   Future<AppLanguage> loadAppLanguage() async {

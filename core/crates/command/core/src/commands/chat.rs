@@ -78,7 +78,7 @@ async fn list_chats(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let chats = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         holder
             .getCore(ChatRuntimeSlot::MAIN)
             .chatHistoriesFlow()
@@ -111,19 +111,20 @@ async fn show_chat(
         .get(0)
         .ok_or_else(|| "usage: operit2 chat show <chat-id> [--runtime]".to_string())?
         .clone();
-    let (chat, messages) = async {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+    let (pending, history) = {
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
-        core.switchChat(chatId.clone()).await?;
-        let chat = core
-            .chatHistoriesFlow()
-            .value()
-            .into_iter()
-            .find(|chat| chat.id == chatId)
-            .ok_or_else(|| format!("chat not found: {chatId}"))?;
-        Ok::<_, String>((chat, core.chatHistory()))
-    }
-    .await?;
+        let pending = core.switchChat(chatId.clone());
+        (pending, core.chatHistoryDelegate.clone_for_core())
+    };
+    pending.await?;
+    let chat = history
+        .chatHistoriesFlow()
+        .value()
+        .into_iter()
+        .find(|chat| chat.id == chatId)
+        .ok_or_else(|| format!("chat not found: {chatId}"))?;
+    let messages = history.chatMessagesSnapshotForChat(chatId);
     print_chat_history_header(&chat, output);
     for message in &messages {
         print_chat_message(&message, output);
@@ -145,14 +146,13 @@ async fn delete_chat(
         .get(0)
         .ok_or_else(|| "usage: operit2 chat delete <chat-id>".to_string())?
         .clone();
-    let deleted = async {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+    let pending = {
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         holder
             .getCore(ChatRuntimeSlot::MAIN)
             .deleteChatHistory(chatId.clone())
-            .await
-    }
-    .await?;
+    };
+    let deleted = pending.await?;
     output.push_stdout_line(format!("Deleted chat {chatId}: {deleted}"));
     output.setJsonStdout(json!({
         "chatId": chatId,
@@ -172,18 +172,18 @@ async fn delete_chat_message(
         .ok_or_else(|| "usage: operit2 chat delete-message <message-timestamp>".to_string())?
         .parse::<i64>()
         .map_err(|error| error.to_string())?;
-    let chatId = async {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+    let (chatId, pending) = {
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         let chatId = core
             .chatHistoryDelegate
             .currentChatIdFlow()
             .value()
             .ok_or_else(|| "core has no active chat".to_string())?;
-        core.deleteMessage(chatId.clone(), messageTimestamp).await;
-        Ok::<_, String>(chatId)
-    }
-    .await?;
+        let pending = core.deleteMessage(chatId.clone(), messageTimestamp);
+        (chatId, pending)
+    };
+    pending.await;
     output.push_stdout_line(format!("Deleted message {messageTimestamp} from {chatId}"));
     output.setJsonStdout(json!({
         "chatId": chatId,
@@ -216,7 +216,7 @@ async fn rollback_chat(
         .parse::<i64>()
         .map_err(|error| error.to_string())?;
     let (chatId, pending) = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         let chatId = core
             .chatHistoryDelegate
@@ -255,13 +255,13 @@ async fn create_chat_branch(
         application.toolHandler.clone(),
         application.providerRuntimeContext.clone(),
     );
-    let chatId = async {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+    let pending = {
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         core.enhancedAiService = Some(service);
-        core.createBranch(upToMessageTimestamp).await
-    }
-    .await?;
+        core.createBranch(upToMessageTimestamp)
+    };
+    let chatId = pending.await?;
     output.push_stdout_line(format!("Created chat branch {chatId}"));
     output.setJsonStdout(json!({
         "chatId": chatId,
@@ -361,14 +361,13 @@ async fn switch_chat_command(
         .get(0)
         .ok_or_else(|| "usage: operit2 chat switch <chat-id>".to_string())?
         .clone();
-    async {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+    let pending = {
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         holder
             .getCore(ChatRuntimeSlot::MAIN)
             .switchChat(chatId.clone())
-            .await
-    }
-    .await?;
+    };
+    pending.await?;
     output.push_stdout_line(format!("Current chat: {chatId}"));
     output.setJsonStdout(json!({
         "chatId": chatId,
@@ -429,8 +428,8 @@ async fn create_chat(
         application.toolHandler.clone(),
         application.providerRuntimeContext.clone(),
     );
-    let chatId = async {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+    let pending = {
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         core.enhancedAiService = Some(service);
         core.createNewChat(
@@ -440,9 +439,8 @@ async fn create_chat(
             options.workspaceId.clone(),
             options.input.clone(),
         )
-        .await
-    }
-    .await?;
+    };
+    let chatId = pending.await?;
     output.push_stdout_line(format!("Created chat {chatId}"));
     output.setJsonStdout(json!({ "chatId": chatId, "setAsCurrentChat": options.setAsCurrentChat, "sourceChatId": options.sourceChatId, "workspaceId": options.workspaceId, "input": options.input }));
     Ok(())
@@ -568,6 +566,10 @@ fn parse_chat_send_args(args: &[String]) -> Result<ChatSendArgs, String> {
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--" => {
+                messageParts.extend_from_slice(&args[index + 1..]);
+                break;
+            }
             "--strict" => strict = true,
             "--chat" => {
                 index += 1;
@@ -628,6 +630,17 @@ fn chat_send_completed(result: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod strict_send_tests {
     use super::*;
+
+    /// Keeps remote message text from being interpreted as command flags.
+    #[test]
+    fn chat_send_separator_preserves_literal_message_text() {
+        let args = ["--chat", "conversation", "--", "--chat", "--strict"]
+            .map(str::to_string);
+        let parsed = parse_chat_send_args(&args).unwrap();
+        assert_eq!(parsed.chatId.as_deref(), Some("conversation"));
+        assert_eq!(parsed.message, "--chat --strict");
+        assert!(!parsed.strict);
+    }
 
     /// Distinguishes completed responses from cancelled, intercepted, and empty turns.
     #[test]
@@ -709,7 +722,7 @@ async fn send_chat_message_with_application(
         application.providerRuntimeContext.clone(),
     );
     let chatId = {
-        let mut holder = application.chatRuntimeHolder.lock().await;
+        let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         if core.enhancedAiService.is_none() {
             core.enhancedAiService = Some(service);

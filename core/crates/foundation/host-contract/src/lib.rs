@@ -1659,6 +1659,14 @@ pub trait WebSocketHost: Send + Sync {
     #[allow(non_snake_case)]
     fn sendWebSocketMessage(&self, streamId: &str, message: Vec<u8>) -> HostResult<()>;
 
+    /// Enqueues a binary frame in order. Hosts with bounded queues await capacity.
+    #[allow(non_snake_case)]
+    fn sendWebSocketMessageAsync<'a>(
+        &'a self, streamId: &'a str, message: Vec<u8>,
+    ) -> HostOperationFuture<'a, ()> {
+        Box::pin(async move { self.sendWebSocketMessage(streamId, message) })
+    }
+
     /// Sends one UTF-8 text frame through an opened WebSocket.
     #[allow(non_snake_case)]
     fn sendWebSocketText(&self, streamId: &str, text: String) -> HostResult<()>;
@@ -2197,6 +2205,12 @@ pub struct RuntimeStorageEntry {
 }
 
 pub trait RuntimeStorageHost: Send + Sync {
+    /// Completes each independent file operation once before returning to the storage owner.
+    fn runFileBatch(&self, files: &mut [Box<dyn FnMut() + Send + '_>]) -> HostResult<()> {
+        for file in files { file(); }
+        Ok(())
+    }
+
     /// Excludes Host-private storage from portable snapshots before traversal or replacement.
     /// Paths use the logical runtime namespace; exclusions include the entire addressed subtree.
     fn isSnapshotExcludedPath(&self, _path: &str) -> bool { false }
@@ -2253,8 +2267,19 @@ pub trait RuntimeStorageHost: Send + Sync {
         let _ = (path, content);
         Err(HostError::new("Runtime storage host does not expose atomic catalog writes"))
     }
+    /// Atomically publishes a private file without copying its contents.
+    fn publishFile(&self, _source: &str, _target: &str) -> HostResult<()> {
+        Err(HostError::new("Storage host cannot publish staged files"))
+    }
+
     /// Appends bytes to a virtual runtime storage path.
     fn appendBytes(&self, path: &str, content: &[u8]) -> HostResult<()>;
+    /// Persist a synchronized file and its source timestamp before acknowledging it.
+    fn writeSyncedFile(&self, path: &str, content: &[u8], modified: Option<i64>) -> HostResult<()> {
+        self.writeBytes(path, content)?;
+        if let Some(time) = modified { self.setModifiedAt(path, time)?; }
+        self.flushFile(path)
+    }
     /// Makes preceding file writes durable before their recovery intent is removed.
     /// Each host must flush its backing storage without reading or rewriting the file.
     fn flushFile(&self, path: &str) -> HostResult<()>;
@@ -2274,6 +2299,14 @@ pub trait RuntimeStorageHost: Send + Sync {
     /// Lists committed logical entries under a virtual runtime storage prefix.
     /// Host-owned write staging files are private and must not be exposed.
     fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>>;
+
+    /// Lists file stamps in the same units as modifiedAt, keeping errors local to each file.
+    fn listForScan(&self, prefix: &str) -> HostResult<Vec<(RuntimeStorageEntry, HostResult<i64>)>> {
+        Ok(self.list(prefix)?.into_iter().map(|entry| {
+            let stamp = if entry.isDirectory { Ok(0) } else { self.modifiedAt(&entry.path) };
+            (entry, stamp)
+        }).collect())
+    }
 }
 
 /// Implements the shared native storage boundary for a platform wrapper.
@@ -2282,6 +2315,10 @@ pub trait RuntimeStorageHost: Send + Sync {
 macro_rules! delegate_runtime_storage {
     ($host:ty, $field:ident) => {
         impl $crate::RuntimeStorageHost for $host {
+            /// Uses the storage host's file concurrency and publication boundary.
+            fn runFileBatch(&self, files: &mut [Box<dyn FnMut() + Send + '_>]) -> $crate::HostResult<()> {
+                $crate::RuntimeStorageHost::runFileBatch(&self.$field, files)
+            }
             /// Delegates portable snapshot ownership to the underlying storage Host.
             fn isSnapshotExcludedPath(&self, path: &str) -> bool {
                 $crate::RuntimeStorageHost::isSnapshotExcludedPath(&self.$field, path)
@@ -2320,8 +2357,16 @@ macro_rules! delegate_runtime_storage {
             fn writeBytesAtomically(&self, path: &str, content: &[u8]) -> $crate::HostResult<()> {
                 $crate::RuntimeStorageHost::writeBytesAtomically(&self.$field, path, content)
             }
+            /// Publishes a staged file through the owning host.
+            fn publishFile(&self, source: &str, target: &str) -> $crate::HostResult<()> {
+                $crate::RuntimeStorageHost::publishFile(&self.$field, source, target)
+            }
             fn appendBytes(&self, path: &str, content: &[u8]) -> $crate::HostResult<()> {
                 $crate::RuntimeStorageHost::appendBytes(&self.$field, path, content)
+            }
+            /// Forward the complete publication to the backing host.
+            fn writeSyncedFile(&self, path: &str, content: &[u8], modified: Option<i64>) -> $crate::HostResult<()> {
+                $crate::RuntimeStorageHost::writeSyncedFile(&self.$field, path, content, modified)
             }
             fn flushFile(&self, path: &str) -> $crate::HostResult<()> {
                 $crate::RuntimeStorageHost::flushFile(&self.$field, path)
@@ -2340,6 +2385,10 @@ macro_rules! delegate_runtime_storage {
             }
             fn list(&self, prefix: &str) -> $crate::HostResult<Vec<$crate::RuntimeStorageEntry>> {
                 $crate::RuntimeStorageHost::list(&self.$field, prefix)
+            }
+            /// Preserve the storage backend's single-pass metadata enumeration.
+            fn listForScan(&self, prefix: &str) -> $crate::HostResult<Vec<($crate::RuntimeStorageEntry, $crate::HostResult<i64>)>> {
+                $crate::RuntimeStorageHost::listForScan(&self.$field, prefix)
             }
         }
         impl $crate::RuntimeSqliteHost for $host {
@@ -2522,6 +2571,32 @@ pub trait RuntimeSqliteConnection: Send {
     fn beginTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>>;
 }
 
+/// Sequential view for Hosts exposing column contents through bounded byte ranges.
+struct SqliteColumnReader<'a, T: ?Sized> {
+    tx: &'a mut T,
+    table: &'a str,
+    column: &'a str,
+    row: i64,
+    offset: usize,
+    length: usize,
+}
+
+impl<T: RuntimeSqliteTransaction + ?Sized> std::io::Read for SqliteColumnReader<'_, T> {
+    /// Request only the bytes remaining in the same transaction's cell.
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        let length = bytes.len().min(64 * 1024).min(self.length - self.offset);
+        if length == 0 { return Ok(0); }
+        let data = self.tx.readColumnRange(self.table, self.column, self.row, self.offset, length)
+            .map_err(std::io::Error::other)?;
+        if data.is_empty() || data.len() > length {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "Invalid SQLite column range"));
+        }
+        bytes[..data.len()].copy_from_slice(&data);
+        self.offset += data.len();
+        Ok(data.len())
+    }
+}
+
 pub trait RuntimeSqliteTransaction {
     fn execute(&mut self, sql: &str, params: Vec<SqliteValue>) -> HostResult<usize>;
     fn query(&mut self, sql: &str, params: Vec<SqliteValue>) -> HostResult<Vec<SqliteRow>>;
@@ -2529,6 +2604,12 @@ pub trait RuntimeSqliteTransaction {
     /// Reads a TEXT/BLOB column incrementally without copying the complete cell.
     fn readColumnRange(&mut self, _table:&str, _column:&str, _row:i64, _offset:usize, _length:usize) -> HostResult<Vec<u8>> {
         Err(HostError::new("SQLite host does not support incremental column reads"))
+    }
+    /// Open a sequential read of one TEXT or BLOB cell for the lifetime of this transaction.
+    fn openColumnReader<'a>(&'a mut self, table: &'a str, column: &'a str, row: i64)
+        -> HostResult<Box<dyn std::io::Read + 'a>> {
+        let length = self.columnSize(table, column, row)?;
+        Ok(Box::new(SqliteColumnReader { tx: self, table, column, row, offset: 0, length }))
     }
     /// Visits owned rows without retaining the complete result set.
     fn visitRows(&mut self, sql: &str, params: Vec<SqliteValue>, visitor: &mut dyn FnMut(SqliteRow) -> HostResult<()>) -> HostResult<()> {
@@ -2844,9 +2925,11 @@ pub trait HostRuntimeTaskSchedulerHost: Send + Sync {
     ///
     /// The closure is synchronous, so hosts with dedicated blocking capacity should
     /// execute it there instead of on the coordination executor.
+    #[track_caller]
     fn scheduleHostRuntimeTask(&self, taskName: &str, task: HostRuntimeTask) -> HostResult<()>;
 
     /// Schedules a named asynchronous runtime task through the platform executor.
+    #[track_caller]
     fn scheduleHostRuntimeAsyncTask(
         &self,
         taskName: &str,
@@ -2859,6 +2942,7 @@ pub trait HostRuntimeTaskSchedulerHost: Send + Sync {
     /// coordination executor, so one blocked call cannot delay runtime deadlines,
     /// promise pumps, notification dispatch, or engine steps. Platforms without a
     /// separate blocking executor may reuse the asynchronous executor.
+    #[track_caller]
     fn scheduleHostRuntimeBlockingAsyncTask(
         &self,
         taskName: &str,
@@ -2869,6 +2953,7 @@ pub trait HostRuntimeTaskSchedulerHost: Send + Sync {
 
     /// Schedules a nonblocking task on the host's reusable affine executor.
     /// Callers must not block the executor or rely on exclusive thread-local state.
+    #[track_caller]
     fn scheduleHostRuntimeCooperativeAsyncTask(
         &self,
         taskName: &str,
@@ -2877,6 +2962,7 @@ pub trait HostRuntimeTaskSchedulerHost: Send + Sync {
 
     /// Admits movable work; an optional affine opener reserves both stages atomically.
     /// Native Hosts use coordination capacity without an opener, blocking capacity with one.
+    #[track_caller]
     fn scheduleHostRuntimePooledTask(
         &self,
         _taskName: &str,
@@ -2887,6 +2973,7 @@ pub trait HostRuntimeTaskSchedulerHost: Send + Sync {
     }
 
     /// Schedules a named runtime task after a platform-owned delay.
+    #[track_caller]
     fn scheduleDelayedHostRuntimeTask(
         &self,
         taskName: &str,

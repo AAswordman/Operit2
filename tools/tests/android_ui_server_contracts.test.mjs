@@ -120,6 +120,31 @@ test('sessions wake without blanking the panel or forcing sleep and preserve sec
   assert.match(main, /displayPower\.close\(/);
 });
 
+test('ordinary UI requests release distinct power leases without an explicit automation completion', () => {
+  const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
+  const prepare = main.slice(main.indexOf('private void prepareAutomation('), main.indexOf('private void respondAutomation('));
+  assert.match(prepare, /default: lease = "request:" \+ java\.util\.UUID\.randomUUID\(\); break;/);
+  assert.match(prepare, /case "begin_surface_control": case "interact_surface": lease = "manual"/);
+  assert.match(prepare, /case "prepare_surface_video": case "check_surface_video": lease = "video"/);
+  const response = main.slice(main.indexOf('private void automationResponse('), main.indexOf('private void videoSurface('));
+  assert.match(response, /finally \{\s*boolean failed = !succeeded;\s*main\.post\(\(\) -> \{\s*if \(lease != null && lease\.startsWith\("request:"\)\) displayPower\.release\(lease\);/);
+  for (const path of [
+    payload + 'src/main/java/app/operit/uiserver/UiServerMain.java',
+    payload + 'src/main/java/app/operit/uiserver/ShellUiAutomation.java',
+    android + 'AndroidUiServer.kt',
+    android + 'AndroidUiAutomation.kt',
+  ]) {
+    assert.doesNotMatch(source(path), /end_ui_operation|finishAutomation|lease = "automation"|displayPower\.release\("automation"\)/);
+  }
+});
+
+test('idle display sessions do not undo a user screen-off transition', () => {
+  const power = source(payload + 'src/main/java/app/operit/uiserver/ShellDisplayPower.java');
+  const changed = power.slice(power.indexOf('@Override public void onDisplayChanged('), power.indexOf('@Override public void onDisplayAdded('));
+  assert.match(changed, /id == Display\.DEFAULT_DISPLAY && failure == null && !ready\.isEmpty\(\)\) advance\(\)/);
+  assert.doesNotMatch(changed, /leases\.isEmpty/);
+});
+
 test('nonce, caller identity and Binder death bind all windows to one live owner', () => {
   const client = source(android + 'AndroidUiServer.kt');
   const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');

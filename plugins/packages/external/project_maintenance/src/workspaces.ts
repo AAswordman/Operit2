@@ -17,7 +17,7 @@ export async function chatWorkspace(chatId: string): Promise<string> {
   const chat = (await workspaceChats()).find(chat => chat.id === chatId);
   if (!chat?.workspaceId || !chat.workspacePath) throw Error("该聊天尚未绑定工作区，请先在软件中绑定工作区。");
   const result = JSON.parse(await Tools.SoftwareSettings.exec([
-    "--json", "workspace", "exec", chat.workspacePath, "git", "rev-parse", "--show-toplevel", "--show-prefix",
+    "--json", "workspace", "exec", chat.workspaceId, "git", "rev-parse", "--show-toplevel", "--show-prefix",
   ]));
   if (result.exitCode !== 0 || typeof result.stdout !== "string") {
     const detail = typeof result.stderr === "string" ? result.stderr.trim() : "";

@@ -589,10 +589,16 @@ impl OperitApplication {
 
     /// Fetches and validates an Agent Card before the user saves a connection.
     #[allow(non_snake_case)]
-    pub async fn discoverA2AAgent(&self, configJson: String) -> Result<String, String> {
-        let config = serde_json::from_str(&configJson).map_err(|e| e.to_string())?;
-        let config = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(self.hostManager.clone())?.discover(config).await?;
-        serde_json::to_string(&config).map_err(|e| e.to_string())
+    pub fn discoverA2AAgent(
+        &self,
+        configJson: String,
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let repository = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(self.hostManager.clone());
+        async move {
+            let config = serde_json::from_str(&configJson).map_err(|e| e.to_string())?;
+            let config = repository?.discover(config).await?;
+            serde_json::to_string(&config).map_err(|e| e.to_string())
+        }
     }
 
     /// Enables or disables an installed A2A package through its canonical owner record.
@@ -613,10 +619,18 @@ impl OperitApplication {
 
     /// Executes the same A2A operations used by the installed package's tools.
     #[allow(non_snake_case)]
-    pub async fn invokeA2A(&self, id: String, operation: String, argumentsJson: String) -> Result<String, String> {
-        let arguments = serde_json::from_str(&argumentsJson).map_err(|e| e.to_string())?;
-        let result = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(self.hostManager.clone())?.invoke(&id, &operation, arguments).await?;
-        serde_json::to_string(&result).map_err(|e| e.to_string())
+    pub fn invokeA2A(
+        &self,
+        id: String,
+        operation: String,
+        argumentsJson: String,
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let repository = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(self.hostManager.clone());
+        async move {
+            let arguments = serde_json::from_str(&argumentsJson).map_err(|e| e.to_string())?;
+            let result = repository?.invoke(&id, &operation, arguments).await?;
+            serde_json::to_string(&result).map_err(|e| e.to_string())
+        }
     }
 
     /// Creates a skill repository with this runtime's host and tool support.
@@ -1063,23 +1077,28 @@ impl OperitApplication {
     /// Advertises exact durable receipts and separately reports unapplied data.
     #[allow(non_snake_case)]
     pub fn syncClock(&self) -> Result<serde_json::Value, String> {
+        let started = currentTimeMillis();
         let storage = self
             .hostManager
             .runtimeStorageHost
             .clone()
             .ok_or("RuntimeStorageHost is not registered for persistent sync")?;
         let mut errors = PreferenceSpaceMerge::prepare(storage);
-        if let Err(error) = self
-            .runtimeWorkspaceFileSyncStore()
-            .and_then(|store| store.materializeDeferred())
-        {
+        let managedFiles = self.runtimeWorkspaceFileSyncStore()?;
+        if let Err(error) = managedFiles.materializeDeferred() {
             errors.push(format!("workspace materialization: {error}"));
         }
         let store = self.runtimeSyncOperationStore()?;
         errors.extend(store.publishPreferenceOutboxes().map_err(|error| error.to_string())?);
+        if errors.is_empty() {
+            self.sealExpiredTransactions(started)?;
+        }
+        let prepared = currentTimeMillis();
         let registry = self.transactionSourceRegistry()?;
-        let summary = store.synchronizationSummary(self.runtimeChatSyncStore().and_then(|store| store.localClock().map_err(|error| error.to_string()))).map_err(|e|e.to_string())?;
+        let summary = store.synchronizationSummary(self.chatSyncClock()).map_err(|e|e.to_string())?;
+        let summarized = currentTimeMillis();
         let (receipt,failures) = registry.receipt()?;
+        let received = currentTimeMillis();
         errors.extend(failures);
         let pending = store.applicationOperations().map_err(|e|e.to_string())?;
         let mut states = BTreeMap::<&str, &SyncOperation>::new();
@@ -1090,10 +1109,7 @@ impl OperitApplication {
             }
         }
         let mut blobs = BTreeMap::new();
-        let managedFiles = self.runtimeWorkspaceFileSyncStore()?;
         for reference in managedFiles.deferredBlobs()? {
-            operit_util::AppLogger::AppLogger::trace("CoreSyncTrace", &format!(
-                "sync_clock.blob hash={} bytes={} source=deferred", syncTraceHashPrefix(&reference.contentHash), reference.size));
             blobs.insert(reference.contentHash.clone(), reference);
         }
         for operation in states.into_values() {
@@ -1110,6 +1126,8 @@ impl OperitApplication {
                 Err(error) => errors.push(format!("pending blob op={}: {error}", operation.opId)),
             }
         }
+        let planned = currentTimeMillis();
+        let blobCount = blobs.len();
         let mut result = serde_json::to_value(&receipt).map_err(|error| error.to_string())?;
         self.chatMessageSync.advertise(&receipt, &mut result);
         result["stateSummary"] = serde_json::json!(format!("digest:{summary}"));
@@ -1118,6 +1136,11 @@ impl OperitApplication {
         result["pendingBlobs"] = serde_json::to_value(blobs.into_values().collect::<Vec<_>>())
             .map_err(|error| error.to_string())?;
         result["errors"] = serde_json::json!(errors);
+        let finished = currentTimeMillis();
+        operit_util::AppLogger::AppLogger::trace("CoreSyncTrace", &format!(
+            "sync_clock.done prepareMs={} summaryMs={} receiptMs={} pendingMs={} encodeMs={} blobs={blobCount} elapsedMs={}",
+            prepared - started, summarized - prepared, received - summarized,
+            planned - received, finished - planned, finished - started));
         Ok(result)
     }
 
@@ -1146,23 +1169,42 @@ impl OperitApplication {
         self.consistencyManifest()
     }
 
-    pub fn syncReadSnapshot(&self, owner: serde_json::Value, token: String) -> Result<serde_json::Value, String> {
-        self.exportConsistencySnapshot(serde_json::from_value(owner).map_err(|e| e.to_string())?, &token, false)
+    /// Export a live or sealed snapshot relative to the receiver's verified coverage.
+    pub fn syncReadSnapshot(&self, source: serde_json::Value, superseded: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+        let base = superseded.map(serde_json::from_value).transpose().map_err(|e| e.to_string())?;
+        self.exportConsistencySnapshot(serde_json::from_value(source).map_err(|e| e.to_string())?, false, base)
     }
 
-    pub fn syncReadCoverage(&self, owner: serde_json::Value, token: String) -> Result<serde_json::Value, String> {
-        self.exportConsistencySnapshot(serde_json::from_value(owner).map_err(|e| e.to_string())?, &token, true)
+    /// Advertise the receiver partitions for the same transport in both directions.
+    pub fn syncReadCoverage(&self, source: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.exportConsistencySnapshot(serde_json::from_value(source).map_err(|e| e.to_string())?, true, None)
     }
 
+    /// Stage the verified original without publishing a receipt or changing live SQL rows.
+    pub fn syncStageInitialization(&self, operation: serde_json::Value, coverage: serde_json::Value,
+        delta: serde_json::Value) -> Result<(), String> {
+        self.runtimeFileSyncStore()?.stageInitialization(
+            &serde_json::from_value(operation).map_err(|e|e.to_string())?,
+            &serde_json::from_value(coverage).map_err(|e|e.to_string())?,
+            &serde_json::from_value(delta).map_err(|e|e.to_string())?)
+    }
+
+    /// Apply the verified authority at the captured version.
     pub fn syncRepairSnapshot(&self, owner: serde_json::Value, expected: String, reference: serde_json::Value) -> Result<bool, String> {
         self.repairConsistencySnapshot(serde_json::from_value(owner).map_err(|e| e.to_string())?, &expected,
             serde_json::from_value(reference).map_err(|e| e.to_string())?)
     }
 
+    /// Reads the live SQL clock without repeating schema setup or compaction on every probe.
+    fn chatSyncClock(&self) -> Result<operit_store::SyncOperationStore::SyncClock, String> {
+        self.toolRuntimeDependencies.runtime_support().chatHistoryManager()?
+            .syncClock().map_err(|error| error.to_string())
+    }
+
     /// Returns the same change boundary carried by the ordinary synchronization receipt.
     #[allow(non_snake_case)]
     pub fn syncClockDigest(&self) -> Result<serde_json::Value, String> {
-        let digest = self.runtimeSyncOperationStore()?.synchronizationSummary(self.runtimeChatSyncStore().and_then(|store| store.localClock().map_err(|error| error.to_string()))).map_err(|e|e.to_string())?;
+        let digest = self.runtimeSyncOperationStore()?.synchronizationSummary(self.chatSyncClock()).map_err(|e|e.to_string())?;
         Ok(serde_json::json!({"digest":digest}))
     }
 
@@ -1184,6 +1226,7 @@ impl OperitApplication {
         &self, clock: serde_json::Value, domains: Vec<String>, limit: usize,
     ) -> Result<serde_json::Value,String> {
         let include_progress = clock.get("includeProgress").and_then(serde_json::Value::as_bool) == Some(true);
+        let handoff = clock["handoff"] == true;
         let chatBases = self.chatMessageSync.peerBases(&clock);
         let receipt: SyncReceipt = serde_json::from_value(clock).map_err(|e|e.to_string())?;
         receipt.validate()?;
@@ -1199,13 +1242,17 @@ impl OperitApplication {
             };
             files.prepareTransactionForTransport(operation)
         })?;
-        let errors = failures;
-        let (ids,progress_errors) = inventory.unwrap_or_default();
-        let remaining = (include_progress && progress_errors.is_empty() && errors.is_empty()).then_some(ids.len());
+        let (mut ids, progress_errors) = inventory.unwrap_or_default();
+        let remaining = (include_progress && progress_errors.is_empty() && failures.is_empty())
+            .then_some(ids.len());
+        // A page of the right size can still omit an original when writes race the export.
+        // Compare identities here so the inventory never crosses the link.
+        let covered = handoff && remaining.is_some() && ids.len() == operations.len()
+            && operations.iter().all(|op| ids.remove(&op.opId)) && registry.skipped()?.is_empty();
         let operations = operations.into_iter().map(SyncOperation::intoValue)
             .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
-        let mut report = serde_json::json!({"remaining":remaining,
-            "progressErrors":progress_errors,"errors":errors,"owners":owners});
+        let mut report = serde_json::json!({"remaining":remaining, "inventoryCovered":covered,
+            "progressErrors":progress_errors,"errors":failures,"owners":owners});
         report["operations"] = serde_json::Value::Array(operations);
         Ok(report)
     }
@@ -1229,29 +1276,31 @@ impl OperitApplication {
             }
         }).collect::<Vec<_>>();
         let journal = self.runtimeSyncOperationStore()?;
-        let application = journal.lockApplication().map_err(|e|e.to_string())?;
-        let pending = journal.receiveOperations(&operations).map_err(|e|e.to_string())?;
-        if pending.is_empty() {
+        let applied = journal.applyDeliveryPage(operations.len(), || {
+            let pending = journal.receiveOperations(&operations).map_err(|e|e.to_string())?;
+            if pending.is_empty() { return Ok(None); }
+            journal.observeOperations(pending.iter().filter(|op| op.domain == "preferences")).map_err(|e|e.to_string())?;
+            files.prepareSyncedOperations(&pending)?;
+            // Observe once per batch before individual owners confirm application.
+            if pending.iter().any(|operation| operation.domain == BINDING_SYNC_DOMAIN) {
+                self.runtimeBindingStore()?.prepareSyncedOperations(&pending)?;
+            }
+            let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
+            if let Err(error) = PreferenceSpaceMerge::prepareLayout(storage.clone()) { errors.push(format!("layout: {error}")); }
+            let schema = PreferenceSpaceMerge::schema();
+            let registry = self.transactionRegistry(&schema,&pending)?;
+            let pending_owners = pending.iter().map(|op| (op.opId.clone(), registry.target(op)))
+                .collect::<std::collections::BTreeMap<_,_>>();
+            let mut report = registry.apply_pending_with(pending)?;
+            errors.append(&mut report.errors);
+            let pending_owners = report.pending.iter().filter_map(|id|pending_owners.get(id).cloned())
+                .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+            Ok(Some((report, pending_owners, storage)))
+        })?;
+        let Some((report, pending_owners, storage)) = applied else {
             return Ok(serde_json::json!({"received":received,"applied":0,"skipped":0,"pending":0,
                 "pendingOperationIds":[],"pendingOwners":[],"failedOperationIds":failedOperationIds,"errors":errors}));
-        }
-        journal.observeOperations(pending.iter().filter(|op| op.domain == "preferences")).map_err(|e|e.to_string())?;
-        files.prepareSyncedOperations(&pending)?;
-        // Observe once per batch before individual owners confirm application.
-        if pending.iter().any(|operation| operation.domain == BINDING_SYNC_DOMAIN) {
-            self.runtimeBindingStore()?.prepareSyncedOperations(&pending)?;
-        }
-        let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
-        if let Err(error) = PreferenceSpaceMerge::prepareLayout(storage.clone()) { errors.push(format!("layout: {error}")); }
-        let schema = PreferenceSpaceMerge::schema();
-        let registry = self.transactionRegistry(&schema,&pending)?;
-        let pending_owners = pending.iter().map(|op| (op.opId.clone(), registry.target(op)))
-            .collect::<std::collections::BTreeMap<_,_>>();
-        let mut report = registry.apply_pending_with(pending)?;
-        errors.append(&mut report.errors);
-        let pending_owners = report.pending.iter().filter_map(|id|pending_owners.get(id).cloned())
-            .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
-        drop(application);
+        };
         self.chatMessageSync.committed(report.applied.iter().filter(|op| op.domain == CHAT_SYNC_DOMAIN));
         operit_store::SyncAppliedChanges::publish(&storage,&report.applied);
         let chats = report.applied.iter().filter_map(synchronizedChatId).collect();
@@ -1282,14 +1331,23 @@ impl OperitApplication {
     }
 
     /// Installs the inspected file and refreshes open chat windows belonging to this runtime.
-    pub async fn restoreChatDatabase(&self, path: String, preview: ChatBackupPreview) -> Result<(), String> {
-        let backup = ChatBackupDirectoryService::getInstance(&self.hostManager)?;
-        let mut holder = self.chatRuntimeHolder.lock().await;
-        backup.restoreSelectedFile(path, preview)?;
-        for core in holder.cores.values_mut() {
-            core.chatHistoryDelegate.reloadRestoredChats()?;
+    /// Captures services before waiting for the holder, then restores and reloads without async hooks.
+    pub fn restoreChatDatabase(
+        &self,
+        path: String,
+        preview: ChatBackupPreview,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let backup = ChatBackupDirectoryService::getInstance(&self.hostManager);
+        let holder = self.chatRuntimeHolder.clone();
+        async move {
+            let backup = backup?;
+            let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
+            backup.restoreSelectedFile(path, preview)?;
+            for core in holder.cores.values_mut() {
+                core.chatHistoryDelegate.reloadRestoredChats()?;
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     /// Opens the database owned by this application, independent of process defaults.
@@ -1300,12 +1358,10 @@ impl OperitApplication {
         ).map_err(|error| error.to_string())
     }
 
-    /// Opens synchronization against this application's own database and storage.
+    /// Shares the initialized store across receipt, page and consistency requests.
     pub(super) fn runtimeChatSyncStore(&self) -> Result<SqlChatSyncStore, String> {
-        SqlChatSyncStore::newWithStorage(
-            self.hostManager.runtimeStorageHost.clone().ok_or("Application runtime storage is unavailable")?,
-            RuntimeStorePaths::default(), self.runtimeDatabase()?.as_ref(),
-        ).map_err(|error| error.to_string())
+        let manager = self.toolRuntimeDependencies.runtime_support().chatHistoryManager()?;
+        Ok(manager.into_sync_store())
     }
 
     /// Consumes committed chat changes through the runtime queue, independently of sync results.
@@ -1318,17 +1374,24 @@ impl OperitApplication {
         let holder = self.chatRuntimeHolder.clone();
         scheduler.scheduleHostRuntimeAsyncTask("operit-chat-sync-refresh", Box::new(move || {
             Box::pin(async move {
-                let mut holder = holder.lock().await;
-                for core in holder.cores.values_mut() {
-                    let active = core.activeStreamingChatIds();
-                    for (chatId, deleted) in &changes {
-                        if *deleted {
-                            if let Err(error) = core.applySynchronizedChatDeletion(chatId.clone()).await {
-                                AppLogger::e("CoreSyncTrace", &format!("sync_apply.chat_deletion_cleanup chatId={chatId}: {error}"));
+                let cleanups = {
+                    let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
+                    let mut cleanups = Vec::new();
+                    for core in holder.cores.values_mut() {
+                        let active = core.activeStreamingChatIds();
+                        for (chatId, deleted) in &changes {
+                            if *deleted {
+                                cleanups.push((chatId.clone(), core.applySynchronizedChatDeletion(chatId.clone())));
+                            } else if !active.iter().any(|id| id == chatId) {
+                                core.chatHistoryDelegate.refreshChatMessagesFromPersistence(chatId.clone());
                             }
-                        } else if !active.iter().any(|id| id == chatId) {
-                            core.chatHistoryDelegate.refreshChatMessagesFromPersistence(chatId.clone());
                         }
+                    }
+                    cleanups
+                };
+                for (chatId, cleanup) in cleanups {
+                    if let Err(error) = cleanup.await {
+                        AppLogger::e("CoreSyncTrace", &format!("sync_apply.chat_deletion_cleanup chatId={chatId}: {error}"));
                     }
                 }
             }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
@@ -1341,8 +1404,16 @@ impl OperitApplication {
     pub fn syncBlobExists(&self, references: serde_json::Value) -> Result<serde_json::Value, String> {
         let references: Vec<RuntimeFileSyncReference> = serde_json::from_value(references).map_err(|e|e.to_string())?;
         let store = self.runtimeFileSyncStore()?;
-        let presence: Vec<Result<bool, String>> = references.iter().map(|reference|store.hasBlob(reference)).collect();
+        let presence = store.blobPresence(&references)?;
         serde_json::to_value(presence).map_err(|error|error.to_string())
+    }
+
+    /// Return durable byte offsets in manifest order without advertising any partial object as present.
+    pub fn syncBlobOffsets(&self, references: serde_json::Value) -> Result<serde_json::Value, String> {
+        let references: Vec<RuntimeFileSyncReference> = serde_json::from_value(references).map_err(|e| e.to_string())?;
+        let files = self.runtimeFileSyncStore()?;
+        let offsets = references.iter().map(|reference| files.blobResumeOffset(reference)).collect::<Result<Vec<_>, _>>()?;
+        serde_json::to_value(offsets).map_err(|e| e.to_string())
     }
 
     /// Reads one bounded synchronization blob chunk for transfer to another CoreNode.
@@ -1513,7 +1584,7 @@ impl OperitApplication {
             (domain, _, _)
                 if domain == operit_store::repository::UsageStatisticsStore::USAGE_SYNC_DOMAIN =>
             {
-                operit_store::repository::UsageStatisticsStore::applySyncedUsageOperation(self.runtimeDatabase()?.as_ref(), operation)
+                operit_store::repository::UsageStatisticsStore::applySyncedUsageReset(self.runtimeDatabase()?.as_ref(), operation)
             }
             (domain, entityType, operationName) => Err(format!(
                 "unsupported sync operation: {domain}/{entityType}/{operationName}"

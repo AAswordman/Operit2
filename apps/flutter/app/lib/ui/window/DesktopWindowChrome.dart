@@ -41,6 +41,7 @@ class _DesktopWindowChromeState extends State<DesktopWindowChrome>
     with WidgetsBindingObserver {
   static const _channel = MethodChannel('operit/window_chrome');
   double _topInset = 0;
+  bool _maximized = false;
 
   @override
   void initState() {
@@ -90,6 +91,8 @@ class _DesktopWindowChromeState extends State<DesktopWindowChrome>
   Future<void> _handleNativeCall(MethodCall call) async {
     if (call.method == 'topInsetChanged' && call.arguments is num) {
       _updateInset(call.arguments as num);
+    } else if (call.method == 'maximizedChanged' && call.arguments is bool) {
+      _updateMaximized(call.arguments as bool);
     }
   }
 
@@ -97,6 +100,13 @@ class _DesktopWindowChromeState extends State<DesktopWindowChrome>
     final inset = value.toDouble();
     if (mounted && inset.isFinite && inset >= 0 && inset != _topInset) {
       setState(() => _topInset = inset);
+    }
+  }
+
+  /// Stores the native zoom state that chooses the caption's maximize action.
+  void _updateMaximized(bool maximized) {
+    if (mounted && maximized != _maximized) {
+      setState(() => _maximized = maximized);
     }
   }
 
@@ -108,18 +118,26 @@ class _DesktopWindowChromeState extends State<DesktopWindowChrome>
   }
 
   @override
-  Widget build(BuildContext context) =>
-      _DesktopCaptionInset(topInset: _topInset, child: widget.child);
+  Widget build(BuildContext context) => _DesktopCaptionInset(
+    topInset: _topInset,
+    maximized: _maximized,
+    child: widget.child,
+  );
 }
 
 class _DesktopCaptionInset extends InheritedWidget {
-  const _DesktopCaptionInset({required this.topInset, required super.child});
+  const _DesktopCaptionInset({
+    required this.topInset,
+    required this.maximized,
+    required super.child,
+  });
 
   final double topInset;
+  final bool maximized;
 
   @override
   bool updateShouldNotify(_DesktopCaptionInset oldWidget) =>
-      topInset != oldWidget.topInset;
+      topInset != oldWidget.topInset || maximized != oldWidget.maximized;
 }
 
 /// Shares one surrounding material across the caption, navigation and content margins.
@@ -422,6 +440,11 @@ class _DesktopWindowCaption extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final foreground = Theme.of(context).colorScheme.onSurface;
+    final maximized =
+        context
+            .dependOnInheritedWidgetOfExactType<_DesktopCaptionInset>()
+            ?.maximized ??
+        false;
     return Material(
       type: MaterialType.transparency,
       child: Row(
@@ -451,7 +474,7 @@ class _DesktopWindowCaption extends StatelessWidget {
             ),
             (
               method: 'toggleMaximize',
-              icon: Icons.filter_none,
+              icon: maximized ? Icons.filter_none : Icons.crop_square,
               label: l10n.windowMaximizeRestore,
             ),
             (method: 'close', icon: Icons.close, label: l10n.close),

@@ -5,12 +5,14 @@ import type { CharacterSidebarSection, ConversationSidebarGroup, CurrentSidebar,
 import { text, format } from "./lang.js";
 
 export interface SidebarLayoutState {
-  data: SidebarCatalog; query: string; collapsed: string[]; expandedGroups: string[]; busy: boolean;
+  data: SidebarCatalog; query: string; collapsed: string[]; expandedGroups: string[]; previewExtras: Record<string, number>; busy: boolean;
 }
 export interface SidebarLayoutActions {
   activate(chatId: string): { type: string; chatId: string };
   toggleSection(id: string): void;
   toggleGroup(id: string): void;
+  /** Sets the number of additional chats in one preview. */
+  setPreviewExtra(id: string, count: number): void;
   menu(kind: "group" | "chat" | "ungrouped", id: string): ComposeNode;
   longPress(id: string): void;
   rename(id: string): void;
@@ -35,7 +37,7 @@ export const legacySidebarMetrics = Object.freeze({
   categoryStart: 20, categoryEnd: 12, categoryAvatar: 22, categoryRadius: 18,
   groupStart: 46, groupEnd: 12, groupRadius: 12,
   chatStart: 56, chatEnd: 12, chatHeight: 34, chatRadius: 8, railWidth: 20, swipeIconSize: 18,
-  createHeight: 34, createRadius: 17, previewLimit: 4,
+  createHeight: 34, createRadius: 17, previewLimit: 4, previewStep: 10,
 });
 
 type SidebarRowBuilder = () => ComposeNode;
@@ -136,9 +138,13 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
   /** Renders the preview subset and counts hidden chats directly from its size. */
   function chats(values: SidebarChatSummary[], id: string, section: CharacterSidebarSection, groupId: string | null, matchAll = false): SidebarRowBuilder[] {
     const matches = values.filter(chat => tree.roots.has(chat.id) && (matchAll || matching.has(chat.id)));
-    const expanded = expandedGroups.has('preview:' + id);
-    const preview = query !== '' || expanded ? matches : matches.filter((chat, index) => index < m.previewLimit || chat.pinned
-      || current.chatSidebar.currentChatId === chat.id || streaming.has(chat.id));
+    const extra = state.previewExtras[id] ?? 0;
+    let optional = 0;
+    const preview = query !== '' ? matches : matches.filter((chat, index) => {
+      if (index < m.previewLimit || chat.pinned || current.chatSidebar.currentChatId === chat.id || streaming.has(chat.id)) return true;
+      optional++;
+      return optional <= extra;
+    });
     const result: SidebarRowBuilder[] = [];
     /** Flattens only visible branches into the existing lazy row surface. */
     function append(chat: SidebarChatSummary, depth: number): void {
@@ -151,10 +157,11 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
     }
     for (const chat of preview) append(chat, 0);
     const hidden = matches.length - preview.length;
-    if (query === '' && (hidden > 0 || expanded && matches.length > m.previewLimit)) result.push(() => ctx.UI.Row({
+    const expanded = hidden === 0;
+    if (optional > 0) result.push(() => ctx.UI.Row({
       key: 'sidebar-preview-' + id, fillMaxWidth: true, paddingStart: m.chatStart, paddingEnd: m.chatEnd, paddingTop: 2,
       height: 34, verticalAlignment: 'center', spacing: 8,
-      onClick: () => actions.toggleGroup('preview:' + id),
+      onClick: () => actions.setPreviewExtra(id, expanded ? 0 : extra + m.previewStep),
     }, [ctx.UI.Icon({ name: expanded ? 'ExpandLess' : 'ExpandMore', size: 18, tint: colors.onSurfaceVariant.copy({ alpha: 0.72 }) }),
       ctx.UI.Text({ text: expanded ? (text("showLess")) : (format("showMore", hidden)), style: 'labelMedium', fontWeight: '600', color: colors.onSurfaceVariant.copy({ alpha: 0.72 }) })]));
     return result;
@@ -252,7 +259,7 @@ export function nativeSidebarItems(ctx: ComposeDslContext, current: CurrentSideb
   actions: SidebarLayoutActions, defaultAvatar: string | null): ComposeLazyItems {
   const rows = ctx.useMemo('native-sidebar-row-builders',
     () => sidebarRowBuilders(ctx, current, state, actions, defaultAvatar),
-    [current.chatSidebar, state.data, state.query, state.collapsed, state.expandedGroups, state.busy,
+    [current.chatSidebar, state.data, state.query, state.collapsed, state.expandedGroups, state.previewExtras, state.busy,
       defaultAvatar, ctx.MaterialTheme.colorScheme]);
   return ctx.lazyItems({ key: 'native-sidebar-rows', itemCount: rows.length,
     itemExtent: legacySidebarMetrics.chatHeight, initialItemCount: 24, variableExtent: true },

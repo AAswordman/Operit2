@@ -2,8 +2,15 @@
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 
-String toolPackageDisplayName(core_proxy.ToolPackage package) {
-  final displayName = localizedText(package.displayName).trim();
+/// Resolves the package label in the requested interface language.
+String toolPackageDisplayName(
+  core_proxy.ToolPackage package, {
+  String languageCode = 'zh',
+}) {
+  final displayName = localizedText(
+    package.displayName,
+    languageCode: languageCode,
+  ).trim();
   if (displayName.isNotEmpty) {
     return displayName;
   }

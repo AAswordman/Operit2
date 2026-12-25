@@ -377,6 +377,7 @@ pub struct ResumeRequest {
 /// Supplies ordinary chat preparation inputs for a conversation summary.
 #[derive(Clone, Debug)]
 pub struct SummaryConversationOptions {
+    pub summaryPrompt: crate::chat::config::SummaryPrompt::SummaryPromptConfig,
     pub workspacePath: Option<String>,
     pub workspaceFolders: Vec<String>,
     pub promptFunctionType: PromptFunctionType,
@@ -856,13 +857,13 @@ impl EnhancedAIService {
         publishEstimate: bool,
     ) -> Result<(i64, Option<ContextWindowBreakdown>), AiServiceError> {
         let windowSize = {
-            let service = serviceForFunction.lock().await;
-            service
-                .calculate_input_tokens(preparedHistory, availableTools)
-                .await?
+            let service = operit_host_api::tracked_lock!("aiService", serviceForFunction);
+            operit_host_api::anr::observe("context.calculateInputTokens",
+                service.calculate_input_tokens(preparedHistory, availableTools)).await?
         };
-        let breakdown =
-            calculate_context_window_breakdown(preparedHistory, availableTools, windowSize);
+        let breakdown = operit_host_api::anr::run("context.calculateBreakdown", || {
+            calculate_context_window_breakdown(preparedHistory, availableTools, windowSize)
+        });
         if publishEstimate {
             self.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown);
         }
@@ -1102,7 +1103,7 @@ impl EnhancedAIService {
         chatId: String,
         configuration: &ChatConfigurationResult,
         options: SummaryConversationOptions,
-        progress: Option<crate::chat::enhance::ConversationService::SummaryProgressCallback>,
+        progress: Option<SharedAiResponseStream>,
         trigger: Option<crate::chat::enhance::ConversationService::SummaryTriggerContext>,
         onNonFatalError: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<(String, TokenCounts), AiServiceError> {
@@ -1122,7 +1123,7 @@ impl EnhancedAIService {
         )?;
         let mut manager = self.multi_service_manager.clone();
         ToolExecutionManager::scopeToolRuntimeContext(context,
-            self.conversation_service.generateSummaryWithProgress(prepared, previousSummary, &mut manager, progress, trigger, onNonFatalError),
+            self.conversation_service.generateSummaryWithProgress(prepared, previousSummary, options.summaryPrompt, &mut manager, progress, trigger, onNonFatalError),
         ).await
     }
 
@@ -1361,7 +1362,7 @@ impl EnhancedAIService {
         publishEstimate: bool,
         runtime: SendMessageRuntime,
     ) -> Result<(i64, Option<ContextWindowBreakdown>), AiServiceError> {
-        let (preparedHistory, finalization) = self
+        let (preparedHistory, finalization) = operit_host_api::anr::observe("context.prepareHistory", self
             .prepareConversationHistory(
                 chatHistory,
                 message.clone(),
@@ -1374,12 +1375,11 @@ impl EnhancedAIService {
                 false,
                 PromptPreparationPurpose::Estimate,
                 &runtime,
-            )
-            .await?;
-        let availableTools = self.composeAvailableTools(
+            )).await?;
+        let availableTools = operit_host_api::anr::observe("context.composeTools", self.composeAvailableTools(
             FunctionType::CHAT, chatId.clone(), promptFunctionType.clone(),
             workspacePath.clone(), workspaceFolders, &runtime,
-        ).await?;
+        )).await?;
         let mut metadata = btree_to_value_map(&runtime.promptMetadata);
         metadata.extend(self.buildPromptFinalizeMetadata(
             chatId.clone(),
@@ -1405,7 +1405,7 @@ impl EnhancedAIService {
         };
         let finalized = {
             let prompt_hooks = self.provider_runtime_context.prompt_hooks();
-            finalize_estimate_prompt(context, &prompt_hooks)
+            operit_host_api::anr::observe("context.finalizeHooks", finalize_estimate_prompt(context, &prompt_hooks))
                 .await.map_err(AiServiceError::RequestFailed)?
         };
         let processedInput = finalized.processed_input
@@ -1697,7 +1697,7 @@ impl EnhancedAIService {
         // Cancellation can occur while waiting for the provider handle. Do not
         // register or launch a task from a generation that has already been cancelled.
         let executionGeneration = self.shared_state().execution_generation;
-        let providerModel = runtime.aiService.lock().await.provider_model();
+        let providerModel = operit_host_api::tracked_lock!("aiService", runtime.aiService).provider_model();
         let execContext = {
             let mut shared = self.shared_state();
             let context = shared.createExecutionContext(executionGeneration, &options)?;
@@ -1914,7 +1914,7 @@ impl EnhancedAIService {
         )?;
         let requestHistory = &context.conversationHistory;
         let requestWindowSize =
-            runtime.aiService.lock().await.calculate_input_tokens(requestHistory, &availableTools).await?;
+            operit_host_api::tracked_lock!("aiService", runtime.aiService).calculate_input_tokens(requestHistory, &availableTools).await?;
         let mut window = PreparedRequestWindow::default();
         window.advance(requestHistory, availableTools);
         self.publishRequestWindowEstimateWithBreakdown(
@@ -1955,7 +1955,7 @@ impl EnhancedAIService {
         let logChatId = options.chatId.as_deref().unwrap_or("__DEFAULT_CHAT__");
         let requestStartTime = runtimeSupport.messageTimingNow();
         let providerModel = {
-            let service = runtime.aiService.lock().await;
+            let service = operit_host_api::tracked_lock!("aiService", runtime.aiService);
             service.provider_model()
         };
         AppLogger::v_with_level(
@@ -1965,7 +1965,7 @@ impl EnhancedAIService {
         );
         let (turnUsage, tokenRequest);
         let providerResult = {
-            let mut service = runtime.aiService.lock().await;
+            let mut service = operit_host_api::tracked_lock!("aiService", runtime.aiService);
             if !self.isExecutionContextActive(&execContext) {
                 self.unregisterExecutionContext(&execContext);
                 return Ok(());
@@ -2416,7 +2416,7 @@ impl EnhancedAIService {
         );
         let (turnUsage, tokenRequest);
         let responseResult = {
-            let mut service = runtime.aiService.lock().await;
+            let mut service = operit_host_api::tracked_lock!("aiService", runtime.aiService);
             if !self.isExecutionContextActive(context) {
                 return Ok(false);
             }
@@ -3252,7 +3252,7 @@ fn resolve_workspace_path_mappings(
     workspace_folders: &[String],
 ) -> Vec<WorkspacePathMapping> {
     workspace_prompt_directories(workspace_path, workspace_folders).into_iter()
-        .filter_map(|path| filesystem.validatePath(path, "workspace").ok().and_then(|_| operit_vfs::VfsPath::canonicalizeVfsPath(path).ok()))
+        .filter_map(|path| filesystem.openWorkspacePath(path).ok())
         .map(|vfsPath| WorkspacePathMapping { vfsPath })
         .collect()
 }

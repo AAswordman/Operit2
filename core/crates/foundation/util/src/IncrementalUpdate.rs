@@ -1,6 +1,6 @@
 //! Byte-exact package reconstruction over Host HTTP, VFS and transactional storage.
 use crate::GithubReleaseUtil::{
-    downloadOptionalUpdatePackage, downloadUpdatePackageFromSource, ensureDownloadActive, updateHttpRequest,
+    downloadOptionalUpdatePackage, downloadUpdatePackageFromSource, ensureDownloadActive,
     validateDownloadedUpdatePackage, validateUpdatePackageSource, DownloadAttempt,
     FullUpdateProgressEvent, FullUpdateStage, FullUpdateTarget, GithubReleaseUtil, ReleaseInfo,
     UpdatePreparationPhase,
@@ -183,16 +183,14 @@ async fn fetchManifest(
     let expectedHash = githubHash(&asset.digest)?;
     let sources = match source {
         Some(source) => vec![crate::UpdateSources::selectedUrl(&asset.url, &asset.name, source)?],
-        None => crate::UpdateSources::ranked(&asset.url, &asset.name, context, control.clone(), true).await?,
+        None => crate::UpdateSources::ranked(&asset.url, &asset.name, context, control.clone(), true, None).await?,
     };
     let mut lastError = None;
     for source in sources {
         let result: Result<Option<UpdateManifest>, String> = async {
             let body = Arc::new(Mutex::new(Vec::new()));
             let sink = body.clone();
-            let mut request = updateHttpRequest(&source, "GET");
-            request.connectTimeoutSeconds = 8;
-            request.readTimeoutSeconds = 15;
+            let request = crate::UpdateSources::AssetRequest::Full(None).get(&source);
             let present = requestOptional(
                 context
                     .httpHost
@@ -1108,6 +1106,7 @@ where
                 context,
                 control.clone(),
                 Some(&patch.sha256),
+                Some(patchSize),
                 source.as_deref(),
                 move |event| {
                     progress(match event {
@@ -1217,6 +1216,7 @@ where
             context,
             control.clone(),
             expectedHash,
+            manifest.as_ref().map(|manifest| manifest.size),
             source.as_deref(),
             move |event| progress(event),
         )

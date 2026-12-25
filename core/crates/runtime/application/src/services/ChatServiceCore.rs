@@ -1,6 +1,10 @@
+#[path = "ChatAttachmentTask.rs"]
+mod attachment_task;
+use attachment_task::ChatAttachmentTask;
 use crate::plugins::toolpkg::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use crate::core::chat::AIMessageManager::AIMessageManager;
+use crate::core::chat::ChatEnvironment;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::FunctionalConfigManager::{FunctionModelBinding, FunctionalConfigManager};
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
@@ -261,7 +265,7 @@ pub struct ChatServiceCore {
     pub onEnhancedAiServiceReady: Option<fn(&EnhancedAIService)>,
     pub additionalOnTurnComplete: Option<fn(Option<String>, i32, i32, i32)>,
     pub uiBridge: EmptyChatServiceUiBridge,
-    pub attachments: Vec<AttachmentInfo>,
+    attachments: MutableStateFlow<Vec<AttachmentInfo>>,
     pendingQueueStore: Arc<PendingChatQueueStore>,
     chatEnhancedAiServicesByChatId: Arc<Mutex<HashMap<String, EnhancedAIService>>>,
 }
@@ -430,7 +434,7 @@ impl ChatServiceCore {
             onEnhancedAiServiceReady: None,
             additionalOnTurnComplete: None,
             uiBridge: EmptyChatServiceUiBridge,
-            attachments: Vec::new(),
+            attachments: MutableStateFlow::new(Vec::new()),
             pendingQueueStore,
             chatEnhancedAiServicesByChatId: Arc::new(Mutex::new(HashMap::new())),
         };
@@ -512,8 +516,11 @@ impl ChatServiceCore {
     /// Executes a decorated plugin method through the ordinary Binding route catalog.
     #[operit_route_macros::operit_core_route(binding = bindingKey, permission = "target:runtime.execute")]
     #[operit_route_macros::operit_core_internal]
-    pub async fn callToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>) -> Result<serde_json::Value, String> {
-        operit_tools::tools::packTool::ToolPkgRouteRuntime::invoke(self.runtimeToolHandler(), packageName, serde_json::json!({ "op": "call", "bindingKey": bindingKey, "methodName": methodName, "arguments": arguments })).await
+    pub fn callToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        let handler = self.runtimeToolHandler();
+        async move {
+            operit_tools::tools::packTool::ToolPkgRouteRuntime::invoke(handler, packageName, serde_json::json!({ "op": "call", "bindingKey": bindingKey, "methodName": methodName, "arguments": arguments })).await
+        }
     }
 
     /// Returns a captured Core stream for a decorated plugin async generator.
@@ -530,11 +537,14 @@ impl ChatServiceCore {
     /// Consumes a typed ReverseStream in the decorated plugin's owning runtime.
     #[operit_route_macros::operit_core_route(binding = bindingKey, permission = "target:runtime.execute")]
     #[operit_route_macros::operit_core_internal]
-    pub async fn pushToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>, inputIndex: usize, input: operit_util::stream::ReverseStream::ReverseStream<serde_json::Value>) -> Result<(), String> {
-        operit_tools::tools::packTool::ToolPkgRouteRuntime::consume(
-            self.runtimeToolHandler(), packageName,
-            serde_json::json!({ "op":"pushOpen", "bindingKey":bindingKey, "methodName":methodName, "arguments":arguments, "inputIndex":inputIndex }), input,
-        ).await
+    pub fn pushToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>, inputIndex: usize, input: operit_util::stream::ReverseStream::ReverseStream<serde_json::Value>) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let handler = self.runtimeToolHandler();
+        async move {
+            operit_tools::tools::packTool::ToolPkgRouteRuntime::consume(
+                handler, packageName,
+                serde_json::json!({ "op":"pushOpen", "bindingKey":bindingKey, "methodName":methodName, "arguments":arguments, "inputIndex":inputIndex }), input,
+            ).await
+        }
     }
 
     /// Returns the persistent AI service instance owned by one chat id.
@@ -877,61 +887,65 @@ impl ChatServiceCore {
             result.error.as_deref(), hasSubmittedInput && result.userMessageTimestamp.is_some(), lastAssistant.as_ref(), notifyReply)
     }
 
-    /// Resumes an AI round on the CoreNode that already owns the chat Binding.
+    /// Captures shared chat state before resuming an AI round without retaining Holder.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn resume(&mut self, chatId: String) -> Result<(), String> {
-        self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let Some(mut service) = self.newEnhancedAiServiceForChat(&chatId) else {
-            return Err(format!(
+    pub fn resume(&mut self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let captured = self.chatHistoryDelegate.requireChatExists(&chatId).map(|()| {
+            (
+                self.newEnhancedAiServiceForChat(&chatId),
+                MessageCoordinationDelegate::forBackgroundWork(
+                    self.chatHistoryDelegate.clone_for_core(),
+                    self.messageProcessingDelegate.clone_for_core(),
+                ),
+                self.messageCoordinationDelegate.is_some(),
+            )
+        });
+        async move {
+            let (service, mut delegate, coordinationAvailable) = captured?;
+            let mut service = service.ok_or_else(|| format!(
                 "resume EnhancedAIService is not initialized chatId={chatId}"
-            ));
-        };
-        let configuration = service.resolveChatConfigurationForOptions(
-            &operit_providers::chat::EnhancedAIService::SendMessageOptions {
-                chatId: Some(chatId.clone()),
-                ..operit_providers::chat::EnhancedAIService::SendMessageOptions::new()
-            },
-        ).await.map_err(|error| error.to_string())?;
-        self.chatHistoryDelegate.openChatHistory(chatId.clone(), false)?;
-        let Some(delegate) = self.messageCoordinationDelegate.as_mut() else {
-            return Err(format!("resume MessageCoordinationDelegate is not initialized chatId={chatId}"));
-        };
-        delegate.chatHistoryDelegate = self.chatHistoryDelegate.clone_for_core();
-        delegate.messageProcessingDelegate = self.messageProcessingDelegate.clone_for_core();
-        let runtimeChatHistory = self
-            .chatHistoryDelegate
-            .getRuntimeChatHistory(chatId.clone());
-        delegate
-            .sendMessageInternal(
-                &mut service,
-                PromptFunctionType::CHAT,
-                false,
-                true,
-                true,
-                None,
-                Some(chatId.clone()),
-                String::new(),
-                None,
-                None,
-                None,
-                Vec::new(),
-                None,
-                true,
-                Some(runtimeChatHistory),
-                ChatTurnOptions::default(), None)
-            .await?;
-        self.chatHistoryDelegate = delegate.chatHistoryDelegate.clone_for_core();
-        self.messageProcessingDelegate = delegate.messageProcessingDelegate.clone_for_core();
-        Ok(())
+            ))?;
+            service.resolveChatConfigurationForOptions(
+                &operit_providers::chat::EnhancedAIService::SendMessageOptions {
+                    chatId: Some(chatId.clone()),
+                    ..operit_providers::chat::EnhancedAIService::SendMessageOptions::new()
+                },
+            ).await.map_err(|error| error.to_string())?;
+            delegate.chatHistoryDelegate.openChatHistory(chatId.clone(), false)?;
+            if !coordinationAvailable {
+                return Err(format!("resume MessageCoordinationDelegate is not initialized chatId={chatId}"));
+            }
+            let runtimeChatHistory = delegate.chatHistoryDelegate.getRuntimeChatHistory(chatId.clone());
+            delegate
+                .sendMessageInternal(
+                    &mut service,
+                    PromptFunctionType::CHAT,
+                    false,
+                    true,
+                    true,
+                    None,
+                    Some(chatId.clone()),
+                    String::new(),
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    true,
+                    Some(runtimeChatHistory),
+                    ChatTurnOptions::default(), None)
+                .await?;
+            Ok(())
+        }
     }
 
-    /// Resumes a route continuation using the context transported with the route change.
+    /// Captures the explicit route continuation before configuration or model waits.
     #[allow(non_snake_case)]
-    async fn resumeFromRouteContext(
+    fn resumeFromRouteContext(
         &mut self,
         chatId: String,
         resumeContext: CoreRouteResumeContext,
-    ) -> Result<(), String> {
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         AppLogger::v_with_level(
             "ChatServiceCore",
             &format!(
@@ -943,82 +957,82 @@ impl ChatServiceCore {
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
-        let Some(mut service) = self.newEnhancedAiServiceForChat(&chatId) else {
-            return Err(format!(
+        let captured = (|| {
+            let service = self.newEnhancedAiServiceForChat(&chatId).ok_or_else(|| format!(
                 "route resume EnhancedAIService is not initialized chatId={chatId}"
-            ));
-        };
-        let Some(delegate) = self.messageCoordinationDelegate.as_mut() else {
-            return Err(format!(
-                "route resume MessageCoordinationDelegate is not initialized chatId={chatId}"
-            ));
-        };
-        self.chatHistoryDelegate.openChatHistory(chatId.clone(), false)?;
-        delegate.chatHistoryDelegate = self.chatHistoryDelegate.clone_for_core();
-        delegate.messageProcessingDelegate = self.messageProcessingDelegate.clone_for_core();
-        let executionLease = ChatModelBindingService::beginExecution(
-            &self.chatHistoryDelegate.chatHistoryManager, &chatId,
-        )?;
-        let mut api = ChatConfigurationApi::ready(&service.tool_handler).await;
-        let support = service.provider_runtime_context.support();
-        let configuration = api
-            .resolve(ChatConfigurationRequest {
-                purpose: ChatConfigurationPurpose::Execution,
-                chatId: Some(chatId.clone()),
-                chatExtension: None,
-                participantId: Some(resumeContext.participantId.clone()),
-                promptFunctionType: resumeContext.promptFunctionType.clone(),
-                defaultModelBinding: support
-                    .modelBindingForChat(Some(&chatId), FunctionType::CHAT)?,
-                defaultTtsConfigId: support.defaultTtsConfigId()?,
-            })
-            .await?;
-        delegate
-            .sendRoutedContinuation(
-                &mut service,
-                chatId.clone(),
-                configuration,
-                executionLease,
-                resumeContext,
-            )
-            .await?;
-        self.chatHistoryDelegate = delegate.chatHistoryDelegate.clone_for_core();
-        self.messageProcessingDelegate = delegate.messageProcessingDelegate.clone_for_core();
-        Ok(())
+            ))?;
+            if self.messageCoordinationDelegate.is_none() {
+                return Err(format!(
+                    "route resume MessageCoordinationDelegate is not initialized chatId={chatId}"
+                ));
+            }
+            // Route continuation owns an explicit chat ID and must not change UI selection.
+            self.chatHistoryDelegate.requireChatExists(&chatId)?;
+            let delegate = MessageCoordinationDelegate::forBackgroundWork(
+                self.chatHistoryDelegate.clone_for_core(),
+                self.messageProcessingDelegate.clone_for_core(),
+            );
+            let executionLease = ChatModelBindingService::beginExecution(
+                &self.chatHistoryDelegate.chatHistoryManager, &chatId,
+            )?;
+            Ok::<_, String>((service, delegate, executionLease))
+        })();
+        async move {
+            let (mut service, mut delegate, executionLease) = captured?;
+            let mut api = ChatConfigurationApi::ready(&service.tool_handler).await;
+            let support = service.provider_runtime_context.support();
+            let configuration = api
+                .resolve(ChatConfigurationRequest {
+                    purpose: ChatConfigurationPurpose::Execution,
+                    chatId: Some(chatId.clone()),
+                    chatExtension: None,
+                    participantId: Some(resumeContext.participantId.clone()),
+                    promptFunctionType: resumeContext.promptFunctionType.clone(),
+                    defaultModelBinding: support
+                        .modelBindingForChat(Some(&chatId), FunctionType::CHAT)?,
+                    defaultTtsConfigId: support.defaultTtsConfigId()?,
+                })
+                .await?;
+            delegate
+                .sendRoutedContinuation(
+                    &mut service,
+                    chatId,
+                    configuration,
+                    executionLease,
+                    resumeContext,
+                )
+                .await
+        }
     }
 
-    /// Checks execution ownership before the Binding moves, preserving the current context.
+    /// Checks execution ownership synchronously while preserving the awaitable route API.
     #[operit_route_macros::before_change_route]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn beforeChangeRoute(&mut self, chatId: String) -> Result<(), String> {
+    pub fn beforeChangeRoute(&mut self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         AppLogger::i(
             "ChatServiceCore",
             &format!("route change preparing chatId={chatId}"),
         );
-        let executionLease = self
-            .chatHistoryDelegate
-            .chatHistoryManager
+        let result = self.chatHistoryDelegate.chatHistoryManager
             .beginChatExecution(&chatId)
-            .map_err(|error| error.to_string())?;
-        executionLease
-            .release()
-            .map_err(|error| error.to_string())?;
-        Ok(())
+            .map_err(|error| error.to_string())
+            .and_then(|executionLease| executionLease.release().map_err(|error| error.to_string()));
+        std::future::ready(result)
     }
 
-    /// Resumes the target chat after the route change reaches the selected Core.
+    /// Returns the owned target-chat continuation after the route reaches this Core.
     #[operit_route_macros::after_change_route]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn afterChangeRoute(
+    pub fn afterChangeRoute(
         &mut self,
         chatId: String,
         resumeContext: CoreRouteResumeContext,
-    ) -> Result<(), String> {
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         AppLogger::i(
             "ChatServiceCore",
             &format!("route change reached target chatId={chatId}"),
         );
-        self.resumeFromRouteContext(chatId, resumeContext).await
+        self.resumeFromRouteContext(chatId, resumeContext)
     }
 
     /// Reserves the current generation under Holder and completes cancellation after releasing it.
@@ -1075,7 +1089,7 @@ impl ChatServiceCore {
         // The caller may have added/replaced attachments or switched chats while this call
         // was in transit. Only this chat's exact submitted records belong to the queue.
         if self.chatHistoryDelegate.currentChatIdFlow.value().as_deref() == Some(chatId.as_str()) {
-            self.attachments.retain(|attachment| !attachments.contains(attachment));
+            self.attachments.update(|pending| pending.retain(|attachment| !attachments.contains(attachment)));
         }
         queueState.messages.push(PendingQueueMessageItem {
             id: messageId,
@@ -1255,59 +1269,65 @@ impl ChatServiceCore {
 
     /// Creates a new chat and makes it available through chat history state.
     #[operit_route_macros::operit_core_route(binding = chatId, create_binding = "runtime.execute")]
-    pub async fn ensureRoutedChat(&mut self, chatId: String) -> Result<(), String> {
-        self.chatHistoryDelegate
-            .chatHistoryManager
-            .ensureRoutedChat(chatId)
-            .map_err(|error| error.to_string())
+    pub fn ensureRoutedChat(&mut self, chatId: String)
+        -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let manager = self.chatHistoryDelegate.chatHistoryManager.clone();
+        async move { manager.ensureRoutedChat(chatId).map_err(|error| error.to_string()) }
     }
 
-    /// Creates an unpublished draft from an explicit source and opaque plugin input.
-    pub async fn createNewChat(
+    /// Captures shared history and token state before awaiting creation hooks.
+    pub fn createNewChat(
         &mut self,
         setAsCurrentChat: bool,
         sourceChatId: Option<String>,
         parentChatId: Option<String>,
         workspaceId: Option<String>,
         input: Option<serde_json::Value>,
-    ) -> Result<String, String> {
-        let service = self
-            .enhancedAiService
-            .as_ref()
-            .ok_or_else(|| "Chat creation requires an initialized AI runtime".to_string())?
-            .clone();
-        let chatId = self
-            .chatHistoryDelegate
-            .createNewChat(
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let captured = (|| {
+            let service = self.enhancedAiService.clone()
+                .ok_or_else(|| "Chat creation requires an initialized AI runtime".to_string())?;
+            if setAsCurrentChat {
+                self.initializeChatHistory()?;
+            }
+            Ok::<_, String>((service, self.chatHistoryDelegate.clone_for_core(),
+                self.getTokenStatisticsDelegate().cloned()))
+        })();
+        async move {
+            let (service, mut history, mut statistics) = captured?;
+            let chatId = history.createNewChat(
                 &service,
                 setAsCurrentChat,
                 sourceChatId,
                 parentChatId,
                 workspaceId,
                 input,
-            )
-            .await?;
-        if setAsCurrentChat {
-            self.initialized = true;
+            ).await?;
+            if let Some(statistics) = statistics.as_mut() {
+                history.syncTokenStatisticsForCurrentChat(statistics);
+            }
+            Ok(chatId)
         }
-        self.syncTokenStatisticsForCurrentChat();
-        Ok(chatId)
     }
 
     /// Opens canonical history without requiring or synthesizing a plugin execution configuration.
-    pub async fn switchChat(&mut self, chatId: String) -> Result<(), String> {
-        self.chatHistoryDelegate.openChatHistory(chatId, true)?;
-        self.initialized = true;
-        self.syncTokenStatisticsForCurrentChat();
-        Ok(())
+    pub fn switchChat(&mut self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        std::future::ready((|| {
+            self.chatHistoryDelegate.openChatHistory(chatId, true)?;
+            self.initialized = true;
+            self.syncTokenStatisticsForCurrentChat();
+            Ok(())
+        })())
     }
 
     /// Opens canonical history without requiring or synthesizing a plugin execution configuration.
-    pub async fn switchChatLocal(&mut self, chatId: String) -> Result<(), String> {
-        self.chatHistoryDelegate.openChatHistory(chatId, false)?;
-        self.initialized = true;
-        self.syncTokenStatisticsForCurrentChat();
-        Ok(())
+    pub fn switchChatLocal(&mut self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        std::future::ready((|| {
+            self.chatHistoryDelegate.openChatHistory(chatId, false)?;
+            self.initialized = true;
+            self.syncTokenStatisticsForCurrentChat();
+            Ok(())
+        })())
     }
 
     /// Returns the effective conversation model without modifying the global chat binding.
@@ -1369,78 +1389,86 @@ impl ChatServiceCore {
         }
     }
 
-    /// Resolves the message author through the current chat configuration for model and voice playback.
+    /// Resolves the message author using owned runtime handles without retaining Holder.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn chatConfigurationForMessage(
+    pub fn chatConfigurationForMessage(
         &self,
         chatId: String,
         messageTimestamp: i64,
         variantIndex: i32,
-    ) -> Result<ChatConfigurationResult, String> {
-        self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let service = self.enhancedAiService.as_ref().ok_or_else(|| {
-            "Message configuration requires an initialized AI runtime".to_string()
-        })?;
-        let mut api = ChatConfigurationApi::ready(&service.tool_handler).await;
-        let target = operit_model::PluginExtensionTarget::PluginExtensionTarget::Message {
-            chatId: chatId.clone(),
-            messageTimestamp,
-            variantIndex,
-        };
-        let extensions = self.chatHistoryDelegate.chatHistoryManager.readPluginExtensions(&target).map_err(|error| error.to_string())?;
-        let participantId = extensions.get(MODEL_CONFIGURATION_OWNER)
-            .or_else(|| extensions.get(api.extensionOwner()))
-            .and_then(|identity| identity.get("participantId"))
-            .and_then(serde_json::Value::as_str)
-            .filter(|id| !id.trim().is_empty())
-            .map(str::to_string);
-        let support = service.provider_runtime_context.support();
-        api.resolve(ChatConfigurationRequest {
-            purpose: ChatConfigurationPurpose::Execution,
-            chatId: Some(chatId.clone()),
-            chatExtension: None,
-            participantId,
-            promptFunctionType: PromptFunctionType::CHAT,
-            defaultModelBinding: support
-                .modelBindingForChat(Some(&chatId), FunctionType::CHAT)?,
-            defaultTtsConfigId: support.defaultTtsConfigId()?,
-        })
-        .await
+    ) -> impl std::future::Future<Output = Result<ChatConfigurationResult, String>> + 'static {
+        let captured = self.chatHistoryDelegate.requireChatExists(&chatId).and_then(|()| {
+            let service = self.enhancedAiService.clone().ok_or_else(|| {
+                "Message configuration requires an initialized AI runtime".to_string()
+            })?;
+            Ok((service, self.chatHistoryDelegate.chatHistoryManager.clone()))
+        });
+        async move {
+            let (service, historyManager) = captured?;
+            let mut api = ChatConfigurationApi::ready(&service.tool_handler).await;
+            let target = operit_model::PluginExtensionTarget::PluginExtensionTarget::Message {
+                chatId: chatId.clone(),
+                messageTimestamp,
+                variantIndex,
+            };
+            let extensions = historyManager.readPluginExtensions(&target).map_err(|error| error.to_string())?;
+            let participantId = extensions.get(MODEL_CONFIGURATION_OWNER)
+                .or_else(|| extensions.get(api.extensionOwner()))
+                .and_then(|identity| identity.get("participantId"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_string);
+            let support = service.provider_runtime_context.support();
+            api.resolve(ChatConfigurationRequest {
+                purpose: ChatConfigurationPurpose::Execution,
+                chatId: Some(chatId.clone()),
+                chatExtension: None,
+                participantId,
+                promptFunctionType: PromptFunctionType::CHAT,
+                defaultModelBinding: support
+                    .modelBindingForChat(Some(&chatId), FunctionType::CHAT)?,
+                defaultTtsConfigId: support.defaultTtsConfigId()?,
+            })
+            .await
+        }
     }
 
-    /// Resolves the exact execution participant without matching display names or changing the active binding.
+    /// Captures the exact participant and runtime before resolving its execution configuration.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn chatConfigurationForParticipant(
+    pub fn chatConfigurationForParticipant(
         &self,
         chatId: String,
         participantId: String,
-    ) -> Result<ChatConfigurationResult, String> {
-        self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        if participantId.trim().is_empty() {
-            return Err("Chat execution participant id is empty".to_string());
+    ) -> impl std::future::Future<Output = Result<ChatConfigurationResult, String>> + 'static {
+        let captured = (|| {
+            self.chatHistoryDelegate.requireChatExists(&chatId)?;
+            if participantId.trim().is_empty() {
+                return Err("Chat execution participant id is empty".to_string());
+            }
+            self.enhancedAiService.clone()
+                .ok_or_else(|| "Chat configuration requires an initialized AI runtime".to_string())
+        })();
+        async move {
+            let service = captured?;
+            let configuration = service
+                .resolveChatConfigurationForOptions(
+                    &operit_providers::chat::EnhancedAIService::SendMessageOptions {
+                        chatId: Some(chatId),
+                        executionParticipantId: Some(participantId.clone()),
+                        ..operit_providers::chat::EnhancedAIService::SendMessageOptions::new()
+                    },
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            if configuration.profile.id != participantId
+                && configuration.extensionOwner != MODEL_CONFIGURATION_OWNER
+            {
+                return Err(
+                    "Resolved profile does not match the requested execution participant".to_string(),
+                );
+            }
+            Ok(configuration)
         }
-        let service = self
-            .enhancedAiService
-            .as_ref()
-            .ok_or_else(|| "Chat configuration requires an initialized AI runtime".to_string())?;
-        let configuration = service
-            .resolveChatConfigurationForOptions(
-                &operit_providers::chat::EnhancedAIService::SendMessageOptions {
-                    chatId: Some(chatId),
-                    executionParticipantId: Some(participantId.clone()),
-                    ..operit_providers::chat::EnhancedAIService::SendMessageOptions::new()
-                },
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        if configuration.profile.id != participantId
-            && configuration.extensionOwner != MODEL_CONFIGURATION_OWNER
-        {
-            return Err(
-                "Resolved profile does not match the requested execution participant".to_string(),
-            );
-        }
-        Ok(configuration)
     }
 
     /// Persists a real local history selection without requiring an execution configuration.
@@ -1457,165 +1485,185 @@ impl ChatServiceCore {
             .map_err(|error| error.to_string())
     }
 
-    /// Deletes a conversation through its configuration owner and history lifecycle.
-    pub async fn deleteChatHistory(&mut self, chatId: String) -> Result<bool, String> {
-        let service = self
-            .enhancedAiService
-            .as_ref()
-            .ok_or("Chat deletion requires an initialized runtime")?;
-        if !self.chatHistoryDelegate.chatHistoryManager
-            .canDeleteChatHistory(chatId.clone())
-            .map_err(|error| error.to_string())?
-        {
-            return Err(format!("Chat is locked or does not exist: {chatId}"));
-        }
-        self.messageProcessingDelegate
-            .cancelMessageForDestructiveMutation(chatId.clone())
-            .await?;
-        let backupChatId = chatId.clone();
-        let backupWorkspacePath = self
-            .chatHistoryDelegate
-            .chatHistoryManager
-            .loadChatHistory(chatId.clone())
-            .map_err(|error| error.to_string())?
-            .and_then(|chat| self.chatHistoryDelegate.primaryWorkspacePathForChat(&chat));
-        let deleted = self
-            .chatHistoryDelegate
-            .deleteChatHistory(service, chatId.clone())
-            .await?;
-        self.pendingQueueStateFlow().update(|queues| {
-            queues.remove(&chatId);
-        });
-        if deleted {
-            if let Some(workspacePath) = backupWorkspacePath {
-                WorkspaceBackupManager::getInstance(self.runtimeToolHandler().getContext())
-                    .deleteChatState(workspacePath, Some(backupChatId));
+    /// Captures shared cancellation and history state before awaiting conversation deletion.
+    pub fn deleteChatHistory(&mut self, chatId: String)
+        -> impl std::future::Future<Output = Result<bool, String>> + 'static {
+        let service = self.enhancedAiService.clone()
+            .ok_or_else(|| "Chat deletion requires an initialized runtime".to_string());
+        let mut history = self.chatHistoryDelegate.clone_for_core();
+        let mut processing = self.messageProcessingDelegate.clone_for_core();
+        let mut statistics = self.getTokenStatisticsDelegate().cloned();
+        let pendingQueues = self.pendingQueueStateFlow();
+        async move {
+            let service = service?;
+            if !history.chatHistoryManager.canDeleteChatHistory(chatId.clone())
+                .map_err(|error| error.to_string())?
+            {
+                return Err(format!("Chat is locked or does not exist: {chatId}"));
             }
+            processing.cancelMessageForDestructiveMutation(chatId.clone()).await?;
+            let backupWorkspacePath = history.chatHistoryManager.loadChatHistory(chatId.clone())
+                .map_err(|error| error.to_string())?
+                .and_then(|chat| history.primaryWorkspacePathForChat(&chat));
+            let deleted = history.deleteChatHistory(&service, chatId.clone()).await?;
+            pendingQueues.update(|queues| {
+                queues.remove(&chatId);
+            });
+            if deleted {
+                if let Some(workspacePath) = backupWorkspacePath {
+                    WorkspaceBackupManager::getInstance(service.tool_handler.getContext())
+                        .deleteChatState(workspacePath, Some(chatId));
+                }
+            }
+            if let Some(statistics) = statistics.as_mut() {
+                history.syncTokenStatisticsForCurrentChat(statistics);
+            }
+            Ok(deleted)
         }
-        self.syncTokenStatisticsForCurrentChat();
-        Ok(deleted)
     }
 
-    /// Stops deleted conversations without saving partial output or repeating plugin-owned deletion.
-    pub(crate) async fn applySynchronizedChatDeletion(&mut self, chatId: String) -> Result<(), String> {
-        self.chatHistoryDelegate.prepareChatForDestructiveMutation(chatId.clone());
-        self.messageProcessingDelegate
-            .cancelMessageForDestructiveMutation(chatId.clone())
-            .await?;
-        self.pendingQueueStateFlow().update(|queues| {
-            queues.remove(&chatId);
-        });
-        self.chatHistoryDelegate.clearDeletedChatState(chatId)?;
-        self.syncTokenStatisticsForCurrentChat();
-        Ok(())
+    /// Captures shared state to stop synchronized deletions without holding the chat runtime.
+    pub(crate) fn applySynchronizedChatDeletion(&mut self, chatId: String)
+        -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let mut history = self.chatHistoryDelegate.clone_for_core();
+        let mut processing = self.messageProcessingDelegate.clone_for_core();
+        let mut statistics = self.getTokenStatisticsDelegate().cloned();
+        let pendingQueues = self.pendingQueueStateFlow();
+        async move {
+            history.prepareChatForDestructiveMutation(chatId.clone());
+            processing.cancelMessageForDestructiveMutation(chatId.clone()).await?;
+            pendingQueues.update(|queues| {
+                queues.remove(&chatId);
+            });
+            history.clearDeletedChatState(chatId)?;
+            if let Some(statistics) = statistics.as_mut() {
+                history.syncTokenStatisticsForCurrentChat(statistics);
+            }
+            Ok(())
+        }
     }
 
     /// Deletes one message from an explicit chat by message timestamp.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn deleteMessage(&mut self, chatId: String, messageTimestamp: i64) {
-        self.chatHistoryDelegate
-            .deleteMessageInChatByTimestamp(chatId, messageTimestamp);
+    pub fn deleteMessage(&mut self, chatId: String, messageTimestamp: i64) -> impl std::future::Future<Output = ()> + 'static {
+        std::future::ready((|| {
+            self.chatHistoryDelegate
+                .deleteMessageInChatByTimestamp(chatId, messageTimestamp);
+        })())
     }
 
     /// Deletes multiple messages from an explicit chat by message timestamps.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn deleteMessages(&mut self, chatId: String, messageTimestamps: Vec<i64>) -> bool {
-        self.chatHistoryDelegate
-            .deleteMessagesInChatByTimestamps(chatId, messageTimestamps)
+    pub fn deleteMessages(&mut self, chatId: String, messageTimestamps: Vec<i64>) -> impl std::future::Future<Output = bool> + 'static {
+        std::future::ready((|| {
+            self.chatHistoryDelegate
+                .deleteMessagesInChatByTimestamps(chatId, messageTimestamps)
+        })())
     }
 
-    /// Replaces the content of one message and refreshes the stable context window.
+    /// Projects the displayed marker locally without requesting the remote history again.
+    pub fn chatSwitchInstruction(&self, message: ChatMessage) -> Result<String, String> {
+        ChatEnvironment::switchInstruction(&message)
+    }
+
+    /// Captures one edit and shared delegates before plugin transformation or context refresh waits.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn updateMessage(
+    pub fn updateMessage(
         &mut self,
         chatId: String,
         messageTimestamp: i64,
         editedContent: String,
-    ) -> bool {
-        let currentMessages = self
-            .chatHistoryDelegate
-            .chatMessagesSnapshotForChat(chatId.clone());
-        let Some(message) = currentMessages
-            .into_iter()
-            .find(|message| message.timestamp == messageTimestamp)
-        else {
-            return false;
-        };
-        let editedParts = match message.sender.as_str() {
-            "ai" => match MessagePartCodec::parseAssistantMarkup(&editedContent) {
-                Ok(parts) => parts,
-                Err(error) => {
+    ) -> impl std::future::Future<Output = bool> + 'static {
+        let captured = (|| {
+            let mut editedMessage = self.chatHistoryDelegate
+                .chatMessagesSnapshotForChat(chatId.clone())
+                .into_iter()
+                .find(|message| message.timestamp == messageTimestamp)?;
+            match editedMessage.sender.as_str() {
+                "ai" => match MessagePartCodec::parseAssistantMarkup(&editedContent) {
+                    Ok(parts) => editedMessage.parts = parts,
+                    Err(error) => {
+                        AppLogger::e(
+                            "ChatServiceCore",
+                            &format!("cannot update assistant message: invalid markup: {error}"),
+                        );
+                        return None;
+                    }
+                },
+                "user" | "summary" => editedMessage.replace_with_markdown(editedContent),
+                "switch" => {
+                    if let Err(error) = ChatEnvironment::editSwitch(&mut editedMessage, &editedContent) {
+                        AppLogger::e("ChatServiceCore", &format!("cannot update switch: {error}"));
+                        return None;
+                    }
+                }
+                sender => {
                     AppLogger::e(
                         "ChatServiceCore",
-                        &format!("cannot update assistant message: invalid markup: {error}"),
+                        &format!("cannot update message from unsupported sender: {sender}"),
                     );
-                    return false;
+                    return None;
                 }
-            },
-            "user" | "summary" => vec![MessagePart::markdown(
-                "part-0".to_string(),
-                0,
-                editedContent,
-            )],
-            sender => {
-                AppLogger::e(
-                    "ChatServiceCore",
-                    &format!("cannot update message from unsupported sender: {sender}"),
-                );
+            };
+            let depth = self.chatHistoryDelegate.chatHistoryManager
+                .loadChatMessageDepths(&chatId, &[messageTimestamp])
+                .expect("message depth query must succeed")[0];
+            let transformHandler = self.runtimeToolHandler();
+            self.chatHistoryDelegate.prepareChatForDestructiveMutation(chatId.clone());
+            let history = self.chatHistoryDelegate.clone_for_core();
+            let service = self.newEnhancedAiServiceForChat(&chatId);
+            let coordinator = self.messageCoordinationDelegate.as_ref().map(|delegate| {
+                let mut coordinator = delegate.clone_for_core();
+                coordinator.chatHistoryDelegate = history.clone_for_core();
+                coordinator.messageProcessingDelegate = self.messageProcessingDelegate.clone_for_core();
+                coordinator
+            });
+            Some((editedMessage, depth, transformHandler, history, service, coordinator))
+        })();
+        async move {
+            let Some((editedMessage, depth, transformHandler, mut history, service, coordinator)) = captured else {
                 return false;
-            }
-        };
-        let editedMessage = ChatMessage {
-            parts: editedParts,
-            ..message
-        };
-        let depth = self.chatHistoryDelegate.chatHistoryManager
-            .loadChatMessageDepths(&chatId, &[messageTimestamp])
-            .expect("message depth query must succeed")[0];
-        let transformHandler = self.runtimeToolHandler();
-        self.chatHistoryDelegate.prepareChatForDestructiveMutation(chatId.clone());
-        let editedMessage = match ToolPkgMessageTransformBridge::transform(
-            &transformHandler, &chatId, editedMessage, "before_persist", depth, true,
-        ).await {
-            Ok(message) => message,
-            Err(error) => { AppLogger::e("ChatServiceCore", &error); return false; }
-        };
-        self.chatHistoryDelegate
-            .addMessageToChat(editedMessage, Some(chatId.clone()));
-        if let Some(mut service) = self.newEnhancedAiServiceForChat(&chatId) {
-            if let Some(delegate) = self.messageCoordinationDelegate.as_mut() {
-                delegate.chatHistoryDelegate = self.chatHistoryDelegate.clone_for_core();
+            };
+            let editedMessage = match ToolPkgMessageTransformBridge::transform(
+                &transformHandler, &chatId, editedMessage, "before_persist", depth, true,
+            ).await {
+                Ok(message) => message,
+                Err(error) => { AppLogger::e("ChatServiceCore", &error); return false; }
+            };
+            history.addMessageToChat(editedMessage, Some(chatId.clone()));
+            if let (Some(mut service), Some(mut delegate)) = (service, coordinator) {
                 delegate
                     .refreshStableContextWindow(
                         &mut service,
-                        Some(chatId.clone()),
+                        Some(chatId),
                         None,
                         Some(PromptFunctionType::CHAT),
                         None,
                         None)
                     .await;
-                self.chatHistoryDelegate = delegate.chatHistoryDelegate.clone_for_core();
             }
+            true
         }
-        true
     }
 
     /// Deletes the selected message and every following message in an explicit chat.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn deleteMessagesFrom(&mut self, chatId: String, messageTimestamp: i64) -> bool {
-        let deleted = self
-            .chatHistoryDelegate
-            .deleteMessagesFromTimestamp(chatId.clone(), messageTimestamp);
-        if deleted {
-            if let Some(delegate) = self.getTokenStatisticsDelegate() {
-                delegate.clearContextBreakdown(Some(chatId));
+    pub fn deleteMessagesFrom(&mut self, chatId: String, messageTimestamp: i64) -> impl std::future::Future<Output = bool> + 'static {
+        std::future::ready((|| {
+            let deleted = self
+                .chatHistoryDelegate
+                .deleteMessagesFromTimestamp(chatId.clone(), messageTimestamp);
+            if deleted {
+                if let Some(delegate) = self.getTokenStatisticsDelegate() {
+                    delegate.clearContextBreakdown(Some(chatId));
+                }
             }
-        }
-        deleted
+            deleted
+        })())
     }
 
     /// Deletes one alternate response variant from a message timestamp.
@@ -1642,160 +1690,42 @@ impl ChatServiceCore {
         }
     }
 
-    /// Creates and resolves a branch with its source's persisted opaque binding before selecting it.
-    pub async fn createBranch(
+    /// Captures the branch source and shared state before awaiting configuration hooks.
+    pub fn createBranch(
         &mut self,
         upToMessageTimestamp: Option<i64>,
-    ) -> Result<String, String> {
-        let service = self
-            .enhancedAiService
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| "Branch creation requires an initialized AI runtime".to_string())?;
-        let chatId = self
-            .chatHistoryDelegate
-            .createBranch(&service, upToMessageTimestamp)
-            .await?;
-        self.initialized = true;
-        self.syncTokenStatisticsForCurrentChat();
-        self.messageProcessingDelegate.scrollToBottom();
-        Ok(chatId)
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        let captured = (|| {
+            let service = self.enhancedAiService.as_ref()
+                .ok_or_else(|| "Branch creation requires an initialized AI runtime".to_string())?;
+            let branch = self.chatHistoryDelegate.createBranch(service, upToMessageTimestamp);
+            self.initializeChatHistory()?;
+            Ok::<_, String>((branch, self.chatHistoryDelegate.clone_for_core(),
+                self.getTokenStatisticsDelegate().cloned(),
+                self.messageProcessingDelegate.clone_for_core()))
+        })();
+        async move {
+            let (branch, history, mut statistics, mut processing) = captured?;
+            let chatId = branch.await?;
+            if let Some(statistics) = statistics.as_mut() {
+                history.syncTokenStatisticsForCurrentChat(statistics);
+            }
+            processing.scrollToBottom();
+            Ok(chatId)
+        }
     }
 
-    /// Generates and inserts a summary message around the selected user or AI message.
+    /// Captures the originating chat and shared delegates before any summary configuration or model wait.
     #[allow(non_snake_case)]
-    pub async fn insertSummary(&mut self, message: ChatMessage) -> bool {
-        if message.sender != "user" && message.sender != "ai" {
-            return self.summaryInsertionFailed(None, "chat.summary.position".to_string());
-        }
-        let Some(currentChatId) = self.chatHistoryDelegate.currentChatIdFlow.value() else {
-            return self.summaryInsertionFailed(None, "chat.summary.unavailable".to_string());
-        };
-        let Some(mut enhancedAiService) = self.newEnhancedAiServiceForChat(&currentChatId) else {
-            return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.unavailable".to_string());
-        };
-        self.messageProcessingDelegate
-            .setInputProcessingStateForChat(
-                currentChatId.clone(),
-                InputProcessingState::Summarizing {
-                    message: String::new(),
-                },
-            );
-        let beforeTimestamp = if message.sender == "ai" {
-            Some(message.timestamp)
-        } else {
-            None
-        };
-        let afterTimestamp = if message.sender == "user" {
-            Some(message.timestamp)
-        } else {
-            None
-        };
-        let messagesToSummarize = self
-            .chatHistoryDelegate
-            .loadMessagesForSummaryInsertion(currentChatId.clone(), afterTimestamp, beforeTimestamp)
-            .into_iter()
-            .filter(|message| matches!(message.sender.as_str(), "user" | "ai" | "switch"))
-            .collect::<Vec<_>>();
-        if messagesToSummarize.is_empty() {
-            return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.position".to_string());
-        }
-        let configuration = match enhancedAiService.resolveChatConfigurationForOptions(
-            &operit_providers::chat::EnhancedAIService::SendMessageOptions {
-                chatId: Some(currentChatId.clone()),
-                ..operit_providers::chat::EnhancedAIService::SendMessageOptions::new()
-            },
-        ).await {
-            Ok(configuration) => configuration,
-            Err(error) => {
-                return self.summaryInsertionFailed(Some(currentChatId), error.to_string());
-            }
-        };
-        // Generation must not persist a summary boundary before valid content exists.
-        let chat = match self.chatHistoryDelegate.chatHistoryManager.loadChatHistory(currentChatId.clone()) {
-            Ok(Some(chat)) => chat,
-            Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.unavailable".into()),
-            Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error.to_string()),
-        };
-        let summaryOptions = operit_providers::chat::EnhancedAIService::SummaryConversationOptions {
-            workspacePath: self.chatHistoryDelegate.primaryWorkspacePathForChat(&chat),
-            workspaceFolders: self.chatHistoryDelegate.workspaceFolderPathsForChat(&chat),
-            promptFunctionType: PromptFunctionType::CHAT,
-        };
-        let summaryToast = self.messageProcessingDelegate.toastEventFlow.clone();
-        let summaryMessage = match AIMessageManager::summarizeMemory(
-            &mut enhancedAiService,
-            messagesToSummarize,
-            false,
-            currentChatId.clone(),
-            &configuration,
-            summaryOptions,
-            None,
-            None,
-            std::sync::Arc::new(move |error| {
-                AppLogger::w("ChatSummary", &format!("Summary retry: {error}"));
-                summaryToast.set_value(Some("chat.summary.retry".into()));
-            }),
-        )
-        .await
-        .map_err(MessageCoordinationDelegate::summaryErrorMessage)
-        .and_then(|summary| summary.ok_or_else(|| "No valid conversation summary was generated".to_string()))
-        {
-            Ok(summaryMessage) => summaryMessage,
-            Err(error) => {
-                AppLogger::e("ChatSummary", &format!("Summary insertion failed for {currentChatId}: {error}"));
-                return self.summaryInsertionFailed(Some(currentChatId), error);
-            }
-        };
-
-        match self.chatHistoryDelegate.addSummaryMessage(
-            summaryMessage,
-            beforeTimestamp,
-            afterTimestamp,
-            currentChatId.clone(),
-            None,
-        ) {
-            Ok(Some(_)) => {},
-            Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.position".to_string()),
-            Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error),
-        }
-        if let Some(delegate) = self.messageCoordinationDelegate.as_mut() {
-            delegate.chatHistoryDelegate = self.chatHistoryDelegate.clone_for_core();
-            delegate.messageProcessingDelegate = self.messageProcessingDelegate.clone_for_core();
-            let _ = delegate
-                .refreshStableContextWindow(
-                    &mut enhancedAiService,
-                    Some(currentChatId.clone()),
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .await;
-            self.chatHistoryDelegate = delegate.chatHistoryDelegate.clone_for_core();
-            self.messageProcessingDelegate = delegate.messageProcessingDelegate.clone_for_core();
-        }
-        self.messageProcessingDelegate
-            .setInputProcessingStateForChat(currentChatId, InputProcessingState::Idle);
-        true
-    }
-
-    /// Reports manual-summary failures through the application's notice surface.
-    #[allow(non_snake_case)]
-    fn summaryInsertionFailed(&mut self, chatId: Option<String>, reason: String) -> bool {
-        if let Some(chatId) = chatId {
-            self.messageProcessingDelegate
-                .setInputProcessingStateForChat(chatId, InputProcessingState::Idle);
-        }
-        AppLogger::e("ChatSummary", &format!("Summary insertion failed: {reason}"));
-        self.messageProcessingDelegate.showToast(
-            if reason.starts_with("chat.summary.") || reason.starts_with("chat.context.limit:") {
-                reason
-            } else {
-                "chat.summary.failed".into()
-            },
+    pub fn insertSummary(&mut self, message: ChatMessage)
+        -> impl std::future::Future<Output = bool> + 'static {
+        let currentChatId = self.chatHistoryDelegate.currentChatIdFlow.value();
+        let service = currentChatId.as_ref().and_then(|chatId| self.newEnhancedAiServiceForChat(chatId));
+        let mut delegate = MessageCoordinationDelegate::forBackgroundWork(
+            self.chatHistoryDelegate.clone_for_core(),
+            self.messageProcessingDelegate.clone_for_core(),
         );
-        false
+        async move { delegate.insertSummary(message, currentChatId, service).await }
     }
 
     /// Returns branch chats that were derived from the requested parent chat.
@@ -1926,6 +1856,44 @@ impl ChatServiceCore {
             .unmountWorkspaceFolder(chatId, folderName, folderPath)
     }
 
+    /// Looks up the selected workspace without requiring a bound conversation.
+    fn selectedWorkspace(&self, workspaceId: &str) -> Result<operit_model::Workspace::Workspace, String> {
+        self.chatHistoryDelegate.chatHistoryManager.getWorkspace(workspaceId)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("Workspace does not exist: {workspaceId}"))
+    }
+
+    /// Adds a picker selection without replacing a different folder with the same name.
+    pub fn mountWorkspaceFolder(
+        &mut self,
+        workspaceId: String,
+        source: String,
+    ) -> Result<operit_model::Workspace::Workspace, String> {
+        let workspace = self.selectedWorkspace(&workspaceId)?;
+        let folder = self.chatHistoryDelegate.resolveWorkspaceFolder(source, None)?;
+        if workspace.folders.iter().any(|item| item.path == folder.path) {
+            return Ok(workspace);
+        }
+        if workspace.folderByName(&folder.name).is_some() {
+            return Err(format!("Workspace folder name is already mounted: {}", folder.name));
+        }
+        let updated = self.chatHistoryDelegate.chatHistoryManager.addWorkspaceFolder(workspaceId, folder)
+            .map_err(|error| error.to_string())?;
+        self.chatHistoryDelegate.notifyWorkspaceFoldersChanged(&updated.id)?;
+        Ok(updated)
+    }
+
+    /// Removes a workspace mount while retaining the underlying files.
+    pub fn unmountWorkspaceFolder(
+        &mut self,
+        workspaceId: String,
+        folderName: String,
+        folderPath: String,
+    ) -> Result<operit_model::Workspace::Workspace, String> {
+        let workspace = self.selectedWorkspace(&workspaceId)?;
+        self.chatHistoryDelegate.detachWorkspaceFolder(workspace, folderName, folderPath)
+    }
+
     /// Moves a chat to an existing workspace without changing mounted folders.
     #[allow(non_snake_case)]
     pub fn moveChatToWorkspace(
@@ -2019,10 +1987,6 @@ impl ChatServiceCore {
             return Err(format!("Workspace folder name is already mounted: {alias}"));
         }
         let path = self.workspaceDirectoryPath(&workspace.name, shared)?;
-        let localPath = if shared { path.clone() } else {
-            let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.runtimeStorageHost()).initialize()?;
-            VfsPath::nodePath(&node.nodeId, &path)
-        };
         let existing = self.filesystem.fileExists(&path)?;
         if existing.exists && !existing.isDirectory {
             return Err(format!("Internal workspace path is not a directory: {path}"));
@@ -2030,10 +1994,10 @@ impl ChatServiceCore {
         if existing.exists {
             // Reattaching an explicitly requested existing internal area preserves its files.
             let claimed = self.chatHistoryDelegate.chatHistoryManager.listWorkspaces().map_err(|error| error.to_string())?
-                .iter().any(|other| other.id != workspace.id && other.folders.iter().any(|folder| folder.path == localPath));
+                .iter().any(|other| other.id != workspace.id && other.folders.iter().any(|folder| folder.path == path));
             if claimed { return Err("Internal folder belongs to another workspace".into()); }
         } else { self.createWorkspaceDirectory(&workspace.name, shared)?; }
-        self.chatHistoryDelegate.bindChatToNamedFolderPath(chatId, localPath, Some(alias)).map(|_| ())
+        self.chatHistoryDelegate.bindChatToNamedFolderPath(chatId, path, Some(alias)).map(|_| ())
     }
 
     /// Offers only the internal storage scopes absent from the registered workspace.
@@ -2074,9 +2038,8 @@ impl ChatServiceCore {
         if shared {
             return WorkspaceUtils::createAndGetDefaultWorkspace(storage, name.into(), Some("blank".into()));
         }
-        let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone()).initialize()?;
         self.filesystem.makeDirectory(&path, true)?;
-        Ok(VfsPath::nodePath(&node.nodeId, &path))
+        Ok(path)
     }
 
     /// Deletes a workspace's shared default area and bindings while preserving chats and mounted files.
@@ -2141,32 +2104,36 @@ impl ChatServiceCore {
     /// Returns `None` when the snapshot for that message is no longer retained.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn previewWorkspaceChangesForMessage(
+    pub fn previewWorkspaceChangesForMessage(
         &mut self,
         chatId: String,
         messageTimestamp: i64,
-    ) -> Result<Option<Vec<WorkspaceFileChange>>, String> {
-        let Some((chatId, workspacePath)) =
-            self.resolveWorkspaceRewindTarget(chatId, messageTimestamp)?
-        else {
-            return Ok(Some(Vec::new()));
-        };
-        Ok(WorkspaceBackupManager::getInstance(self.runtimeToolHandler().getContext())
-            .previewChangesForMessage(workspacePath, messageTimestamp, Some(chatId)))
+    ) -> impl std::future::Future<Output = Result<Option<Vec<WorkspaceFileChange>>, String>> + 'static {
+        std::future::ready((|| {
+            let Some((chatId, workspacePath)) =
+                self.resolveWorkspaceRewindTarget(chatId, messageTimestamp)?
+            else {
+                return Ok(Some(Vec::new()));
+            };
+            Ok(WorkspaceBackupManager::getInstance(self.runtimeToolHandler().getContext())
+                .previewChangesForMessage(workspacePath, messageTimestamp, Some(chatId)))
+        })())
     }
 
     /// Restores the bound workspace to the snapshot before one message timestamp.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn rewindWorkspaceForMessage(
+    pub fn rewindWorkspaceForMessage(
         &mut self,
         chatId: String,
         messageTimestamp: i64,
-    ) -> Result<bool, String> {
-        Ok(!matches!(
-            self.rewindWorkspaceForMessageTimestamp(chatId, messageTimestamp)?,
-            WorkspaceRewindOutcome::Unavailable
-        ))
+    ) -> impl std::future::Future<Output = Result<bool, String>> + 'static {
+        std::future::ready((|| {
+            Ok(!matches!(
+                self.rewindWorkspaceForMessageTimestamp(chatId, messageTimestamp)?,
+                WorkspaceRewindOutcome::Unavailable
+            ))
+        })())
     }
 
     /// Restores the bound workspace before one timestamp without crossing route again.
@@ -2255,29 +2222,30 @@ impl ChatServiceCore {
         }
     }
 
-    /// Regenerates one AI message in place while preserving the surrounding chat history.
+    /// Regenerates an explicit chat message with owned shared delegates outside Holder.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn regenerateSingleAiMessage(
+    pub fn regenerateSingleAiMessage(
         &mut self,
         chatId: String,
         messageTimestamp: i64,
-    ) -> Result<(), String> {
-        let Some(mut service) = self.newEnhancedAiServiceForChat(&chatId) else {
-            return Err("EnhancedAIService is not initialized".to_string());
-        };
-        let Some(delegate) = self.messageCoordinationDelegate.as_mut() else {
-            return Err("MessageCoordinationDelegate is not initialized".to_string());
-        };
-        delegate.chatHistoryDelegate = self.chatHistoryDelegate.clone_for_core();
-        delegate.messageProcessingDelegate = self.messageProcessingDelegate.clone_for_core();
-        delegate
-            .regenerateSingleAiMessage(&mut service, chatId, messageTimestamp)
-            .await?;
-        self.chatHistoryDelegate = delegate.chatHistoryDelegate.clone_for_core();
-        self.messageProcessingDelegate = delegate.messageProcessingDelegate.clone_for_core();
-        self.syncTokenStatisticsForCurrentChat();
-        Ok(())
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let captured = (|| {
+            let service = self.newEnhancedAiServiceForChat(&chatId)
+                .ok_or_else(|| "EnhancedAIService is not initialized".to_string())?;
+            let mut delegate = self.messageCoordinationDelegate.as_ref()
+                .ok_or_else(|| "MessageCoordinationDelegate is not initialized".to_string())?
+                .clone_for_core();
+            delegate.chatHistoryDelegate = self.chatHistoryDelegate.clone_for_core();
+            delegate.messageProcessingDelegate = self.messageProcessingDelegate.clone_for_core();
+            Ok::<_, String>((service, delegate))
+        })();
+        async move {
+            let (mut service, mut delegate) = captured?;
+            delegate.regenerateSingleAiMessage(&mut service, chatId, messageTimestamp).await?;
+            delegate.chatHistoryDelegate.syncTokenStatisticsForCurrentChat(&mut delegate.tokenStatisticsDelegate);
+            Ok(())
+        }
     }
 
     #[allow(non_snake_case)]
@@ -2328,416 +2296,10 @@ impl ChatServiceCore {
         }
     }
 
-    /// Adds a file, pasted text, pasted image, package, screen capture, notification capture, or location capture as an attachment.
-    pub async fn handleAttachment(&mut self, _filePath: String) {
-        if let Some(content) = _filePath.strip_prefix(PASTED_TEXT_ATTACHMENT_PREFIX) {
-            self.attachPastedText(content.to_string());
-            return;
-        }
-        if let Some(payloadJson) = _filePath.strip_prefix(PASTED_IMAGE_ATTACHMENT_PREFIX) {
-            self.attachPastedImage(payloadJson).await;
-            return;
-        }
-
-        let filePath = _filePath.trim();
-        if filePath.is_empty() {
-            self.messageProcessingDelegate
-                .showToast("无法添加空附件路径".to_string());
-            return;
-        }
-
-        if filePath == "screen_capture" {
-            self.captureScreenContent().await;
-            return;
-        }
-        if filePath == "notifications_capture" {
-            self.captureNotifications(10).await;
-            return;
-        }
-        if filePath == "location_capture" {
-            self.captureLocation(true).await;
-            return;
-        }
-        if let Some(packageName) = filePath.strip_prefix(PACKAGE_ATTACHMENT_PREFIX) {
-            self.attachPackageInternal(packageName.trim()).await;
-            return;
-        }
-        if let Some(relativePath) = filePath.strip_prefix(WORKSPACE_MENTION_ATTACHMENT_PREFIX) {
-            match self.attachWorkspaceMentionInternal(relativePath).await {
-                Ok(fileName) => {
-                    self.messageProcessingDelegate
-                        .showToast(format!("已添加工作区引用: {fileName}"));
-                }
-                Err(message) => {
-                    self.messageProcessingDelegate.showToast(message);
-                }
-            }
-            return;
-        }
-
-        match self.createAttachmentInfo(filePath) {
-            Ok(attachmentInfo) => {
-                let currentPath = attachmentInfo.filePath.clone();
-                if !self
-                    .attachments
-                    .iter()
-                    .any(|attachment| attachment.filePath == currentPath)
-                {
-                    let fileName = attachmentInfo.fileName.clone();
-                    self.attachments.push(attachmentInfo);
-                    self.messageProcessingDelegate
-                        .showToast(format!("已添加附件: {fileName}"));
-                }
-            }
-            Err(message) => {
-                self.messageProcessingDelegate.showToast(message);
-            }
-        }
-    }
-
-    /// Adds the supplied pasted text as an in-memory plain-text attachment.
-    #[allow(non_snake_case)]
-    fn attachPastedText(&mut self, content: String) {
-        let attachmentInfo = AttachmentInfo {
-            vfsPath: None,
-            nodeId: None,
-            filePath: format!(
-                "pasted_text_{}_{}",
-                currentTimeMillis(),
-                self.attachments.len()
-            ),
-            fileName: "pasted_text.txt".to_string(),
-            mimeType: "text/plain".to_string(),
-            fileSize: content.len() as i64,
-            content,
-        };
-        self.attachments.push(attachmentInfo);
-        self.messageProcessingDelegate
-            .showToast("已添加粘贴文本附件".to_string());
-    }
-
-    /// Adds the supplied pasted image as a persisted chat-attachment file.
-    #[allow(non_snake_case)]
-    async fn attachPastedImage(&mut self, payloadJson: &str) {
-        let payload: PastedImageAttachmentPayload = match serde_json::from_str(payloadJson) {
-            Ok(value) => value,
-            Err(error) => {
-                self.messageProcessingDelegate
-                    .showToast(format!("添加粘贴图片失败: {error}"));
-                return;
-            }
-        };
-        let fileName = payload.file_name.trim().replace('"', "'");
-        if fileName.is_empty() {
-            self.messageProcessingDelegate
-                .showToast("添加粘贴图片失败: 文件名为空".to_string());
-            return;
-        }
-        let mimeType = payload.mime_type.trim().to_ascii_lowercase();
-        if !mimeType.starts_with("image/") {
-            self.messageProcessingDelegate
-                .showToast(format!("添加粘贴图片失败: 不支持的类型 {mimeType}"));
-            return;
-        }
-        let decoded = match STANDARD.decode(payload.base64_content.trim().as_bytes()) {
-            Ok(bytes) if !bytes.is_empty() => bytes,
-            Ok(_) => {
-                self.messageProcessingDelegate
-                    .showToast("添加粘贴图片失败: 图片内容为空".to_string());
-                return;
-            }
-            Err(error) => {
-                self.messageProcessingDelegate
-                    .showToast(format!("添加粘贴图片失败: {error}"));
-                return;
-            }
-        };
-        let fileSize = decoded.len() as i64;
-        if payload.file_size > 0 && payload.file_size != fileSize {
-            self.messageProcessingDelegate
-                .showToast("添加粘贴图片失败: 图片大小不一致".to_string());
-            return;
-        }
-        let chatId = match self.attachmentChatId() {
-            Ok(value) => value,
-            Err(message) => {
-                self.messageProcessingDelegate.showToast(message);
-                return;
-            }
-        };
-        let result = async {
-            let context = self.enhancedAiService.as_ref()
-                .ok_or("Chat runtime is not ready for file attachments")?.tool_handler.getContext();
-            super::AttachmentTransferManager::AttachmentTransferManager::getInstance(&context)?
-                .importBytesAttachment(chatId, fileName, &decoded).await
-        }.await;
-        let mut attachmentInfo = match result {
-            Ok(value) => value,
-            Err(message) => {
-                self.messageProcessingDelegate.showToast(message);
-                return;
-            }
-        };
-        if !attachmentInfo.fileName.ends_with(operit_store::FileSyncPolicy::REFERENCE_SUFFIX) {
-            attachmentInfo.mimeType = mimeType;
-        }
-        self.attachments.push(attachmentInfo);
-        self.messageProcessingDelegate
-            .showToast("已添加粘贴图片附件".to_string());
-    }
-
-    /// Captures and recognizes screen text through the configured system host.
-    #[allow(non_snake_case)]
-    async fn captureScreenContent(&mut self) {
-        let mut toolHandler = self.runtimeToolHandler();
-        let result = toolHandler
-            .executeTool(AITool {
-                name: "capture_screenshot".to_string(),
-                parameters: Vec::new(),
-            })
-            .await;
-        if !result.success {
-            self.messageProcessingDelegate
-                .showToast(format!("添加屏幕内容失败: {}", toolFailureMessage(&result)));
-            return;
-        }
-
-        let screenshotPath = result.result.toString().trim().to_string();
-        if screenshotPath.is_empty() {
-            self.messageProcessingDelegate
-                .showToast("添加屏幕内容失败: 截图失败".to_string());
-            return;
-        }
-
-        let screenshotBytes = match self.filesystem.readFileBytes(&screenshotPath) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.messageProcessingDelegate
-                    .showToast(format!("添加屏幕内容失败: {}", error.to_string()));
-                return;
-            }
-        };
-        let positionInfo = match image::load_from_memory(&screenshotBytes) {
-            Ok(image) if image.width() > 0 && image.height() > 0 => {
-                let width = image.width();
-                let height = image.height();
-                format!("【位置】full_screen; image_px={}x{}", width, height)
-            }
-            _ => "【位置】full_screen".to_string(),
-        };
-
-        let ocrText =
-            OCRUtils::recognizeText(&toolHandler.getContext(), &screenshotPath, OCRQuality::HIGH).await;
-        let ocrText = ocrText.trim().to_string();
-        if ocrText.is_empty() {
-            self.messageProcessingDelegate
-                .showToast("添加屏幕内容失败: 未识别到屏幕文字".to_string());
-            return;
-        }
-
-        let captureId = format!("screen_ocr_{}", currentTimeMillis());
-        let content = format!("屏幕内容{positionInfo}\n\n{ocrText}\n\n{OCR_INLINE_INSTRUCTION}");
-        self.attachments.push(AttachmentInfo {
-            vfsPath: None,
-            nodeId: None,
-            filePath: captureId,
-            fileName: "screen_content.txt".to_string(),
-            mimeType: "text/plain".to_string(),
-            fileSize: content.len() as i64,
-            content,
-        });
-        self.messageProcessingDelegate
-            .showToast("已添加屏幕内容".to_string());
-
-        if let Err(error) = self.filesystem.deleteFile(&screenshotPath, false) {
-            AppLogger::w(
-                "ChatServiceCore",
-                &format!("cannot remove captured screenshot: {}", error.to_string()),
-            );
-        }
-    }
-
-    #[allow(non_snake_case)]
-    async fn captureNotifications(&mut self, limit: i32) {
-        let mut toolHandler = self.runtimeToolHandler();
-        let result = toolHandler
-            .executeTool(AITool {
-                name: "get_notifications".to_string(),
-                parameters: vec![
-                    ToolParameter {
-                        name: "limit".to_string(),
-                        value: limit.to_string(),
-                    },
-                    ToolParameter {
-                        name: "include_ongoing".to_string(),
-                        value: "true".to_string(),
-                    },
-                ],
-            })
-            .await;
-        if !result.success {
-            self.messageProcessingDelegate
-                .showToast(format!("添加当前通知失败: {}", toolFailureMessage(&result)));
-            return;
-        }
-
-        let content = result.result.toString();
-        let attachmentInfo = AttachmentInfo {
-            vfsPath: None,
-            nodeId: None,
-            filePath: format!("notifications_{}", currentTimeMillis()),
-            fileName: "notifications.json".to_string(),
-            mimeType: "application/json".to_string(),
-            fileSize: content.len() as i64,
-            content,
-        };
-        self.attachments.push(attachmentInfo);
-        self.messageProcessingDelegate
-            .showToast("已添加当前通知".to_string());
-    }
-
-    /// Attaches current coordinates without requesting an implicit reverse-geocoding service.
-    #[allow(non_snake_case)]
-    async fn captureLocation(&mut self, highAccuracy: bool) {
-        let mut toolHandler = self.runtimeToolHandler();
-        let result = toolHandler
-            .executeTool(AITool {
-                name: "get_device_location".to_string(),
-                parameters: vec![
-                    ToolParameter {
-                        name: "high_accuracy".to_string(),
-                        value: highAccuracy.to_string(),
-                    },
-                    ToolParameter {
-                        name: "timeout".to_string(),
-                        value: "10".to_string(),
-                    },
-                    ToolParameter {
-                        name: "include_address".to_string(),
-                        value: "false".to_string(),
-                    },
-                ],
-            })
-            .await;
-        if !result.success {
-            self.messageProcessingDelegate
-                .showToast(format!("添加当前位置失败: {}", toolFailureMessage(&result)));
-            return;
-        }
-
-        let content = result.result.toString();
-        let attachmentInfo = AttachmentInfo {
-            vfsPath: None,
-            nodeId: None,
-            filePath: format!("location_{}", currentTimeMillis()),
-            fileName: "location.json".to_string(),
-            mimeType: "application/json".to_string(),
-            fileSize: content.len() as i64,
-            content,
-        };
-        self.attachments.push(attachmentInfo);
-        self.messageProcessingDelegate
-            .showToast("已添加当前位置".to_string());
-    }
-
-    #[allow(non_snake_case)]
-    async fn attachPackageInternal(&mut self, packageName: &str) {
-        if packageName.is_empty() {
-            self.messageProcessingDelegate
-                .showToast(format!("添加包失败: {packageName}"));
-            return;
-        }
-
-        let toolHandler = self.runtimeToolHandler();
-        let packageManager = toolHandler.getOrCreatePackageManager();
-        if RuntimePackageManager::prepareMcpPackage(&packageManager, packageName).await.is_err() {
-            self.messageProcessingDelegate.showToast(format!("添加包失败: {packageName}"));
-            return;
-        }
-        let isStandardPackage;
-        let isSkillPackage;
-        let isMcpPackage;
-        {
-            let packageManagerGuard = packageManager
-                .lock()
-                .expect("package manager mutex poisoned");
-            isStandardPackage = packageManagerGuard
-                .getAvailablePackages()
-                .contains_key(packageName)
-                && !packageManagerGuard.isToolPkgContainer(packageName);
-            isMcpPackage = packageManagerGuard
-                .getAvailableServerPackages()
-                .contains_key(packageName);
-        }
-        isSkillPackage =
-            SkillRepository::getInstance(&toolHandler.getContext(), toolHandler.runtimeSupport())
-                .getAiVisibleSkillPackages()
-                .contains_key(packageName);
-
-        if !isStandardPackage && !isSkillPackage && !isMcpPackage {
-            self.messageProcessingDelegate
-                .showToast(format!("添加包失败: {packageName}"));
-            return;
-        }
-
-        if isStandardPackage {
-            let enabled = packageManager.lock().expect("package manager mutex poisoned")
-                .enablePackage(packageName);
-            enabled.await;
-        }
-        {
-            let mut packageManagerGuard = packageManager
-                .lock()
-                .expect("package manager mutex poisoned");
-            let packageContent = packageManagerGuard.usePackage(packageName);
-            if isPackageAttachmentError(packageName, &packageContent) {
-                self.messageProcessingDelegate
-                    .showToast(format!("添加包失败: {packageName}"));
-                return;
-            }
-
-            let attachmentInfo = AttachmentInfo {
-                vfsPath: None,
-                nodeId: None,
-                filePath: packageAttachmentPath(packageName),
-                fileName: packageAttachmentDisplayName(packageName),
-                mimeType: "text/plain".to_string(),
-                fileSize: packageContent.len() as i64,
-                content: packageContent,
-            };
-            self.attachments
-                .retain(|attachment| attachment.filePath != attachmentInfo.filePath);
-            self.attachments.push(attachmentInfo);
-        }
-
-        self.messageProcessingDelegate
-            .showToast(format!("已添加包: {packageName}"));
-    }
-
-    /// Adds a workspace mention as an in-memory plain-text attachment.
-    #[allow(non_snake_case)]
-    async fn attachWorkspaceMentionInternal(&mut self, relativePath: &str) -> Result<String, String> {
-        let normalizedRelativePath = VfsPath::normalizeRelativePath(relativePath)?;
-        if normalizedRelativePath.is_empty() {
-            return Err("无法添加工作区引用: 路径为空".to_string());
-        }
-        let chatId = self.attachmentChatId()?;
-        let handler = self.runtimeToolHandler();
-        let service = super::WorkspaceService::WorkspaceService::new(&handler.getContext(), handler.clone());
-        let (mimeType, content) = service.workspaceMentionContent(&chatId, &normalizedRelativePath).await?;
-        let attachmentInfo = AttachmentInfo {
-            vfsPath: None,
-            nodeId: None,
-            filePath: workspaceMentionAttachmentPath(&normalizedRelativePath),
-            fileName: normalizedRelativePath.clone(),
-            mimeType,
-            fileSize: content.len() as i64,
-            content,
-        };
-        self.attachments
-            .retain(|attachment| attachment.filePath != attachmentInfo.filePath);
-        self.attachments.push(attachmentInfo);
-        Ok(normalizedRelativePath)
+    /// Prepares an attachment without retaining a borrow of the chat core or its holder.
+    pub fn handleAttachment(&mut self, _filePath: String) -> impl std::future::Future<Output = ()> + 'static {
+        let mut task = ChatAttachmentTask::new(self);
+        async move { task.handleAttachment(_filePath).await }
     }
 
     /// Creates a VFS instance for chat workspace attachment reads.
@@ -2753,15 +2315,6 @@ impl ChatServiceCore {
             .ok_or("File attachments require a selected chat")?;
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
         Ok(chatId)
-    }
-
-    /// Copies a selected file into its chat-owned attachment directory.
-    #[allow(non_snake_case)]
-    fn createAttachmentInfo(&self, filePath: &str) -> Result<AttachmentInfo, String> {
-        let chatId = self.attachmentChatId()?;
-        let source = resolveAttachmentPath(filePath)?.to_string_lossy().into_owned();
-        let context = self.enhancedAiService.as_ref().ok_or("Chat runtime is not ready for file attachments")?.tool_handler.getContext();
-        super::AttachmentTransferManager::AttachmentTransferManager::getInstance(&context)?.importNativeAttachment(chatId, source)
     }
 
     /// Registers an attachment already committed to this chat's final attachment directory.
@@ -2803,27 +2356,30 @@ impl ChatServiceCore {
         if resolved != attachment.filePath {
             return Err("Attachment VFS locator does not match its stored file".into());
         }
-        if !self
-            .attachments
-            .iter()
-            .any(|item| item.filePath == attachment.filePath)
-        {
-            let message = format!("已添加附件: {}", attachment.fileName);
-            self.attachments.push(attachment);
-            self.messageProcessingDelegate.showToast(message);
+        let mut added = false;
+        self.attachments.update(|attachments| {
+            added = false;
+            if !attachments.iter().any(|item| item.filePath == attachment.filePath) {
+                attachments.push(attachment.clone());
+                added = true;
+            }
+        });
+        if added {
+            self.messageProcessingDelegate.showToast(format!("已添加附件: {}", attachment.fileName));
         }
         Ok(())
     }
 
     /// Removes one attachment by its stored file path.
     pub fn removeAttachment(&mut self, _filePath: String) {
-        self.attachments
-            .retain(|attachment| attachment.filePath != _filePath);
+        self.attachments.update(|attachments| {
+            attachments.retain(|attachment| attachment.filePath != _filePath);
+        });
     }
 
     /// Removes every pending attachment from the chat input.
     pub fn clearAttachments(&mut self) {
-        self.attachments.clear();
+        self.attachments.update(|attachments| attachments.clear());
     }
 
     /// Returns chat ids that currently have active streaming turns.
@@ -2838,6 +2394,30 @@ impl ChatServiceCore {
     /// Returns the state flow of chat ids that currently have active streaming turns.
     pub fn activeStreamingChatIdsFlow(&self) -> StateFlow<std::collections::HashSet<String>> {
         self.messageProcessingDelegate.activeStreamingChatIdsFlow()
+    }
+
+    /// Reports this node's drawer activity without exposing error text or tool arguments.
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn nodeChatActivityFlow(&self, targetNodeId: Option<String>) -> StateFlow<HashMap<String, String>> {
+        let _ = targetNodeId;
+        let approvals = crate::services::RuntimeHostInteractionService::pendingApprovalChatIdsFlow(
+            &self.runtimeToolHandler().getContext().ownerInteractionScope,
+        );
+        combine2(&self.messageProcessingDelegate.executionStateByChatIdFlow(), &approvals, |states, pending| {
+            let mut activity = HashMap::new();
+            for (id, state) in states {
+                if id == "__DEFAULT_CHAT__" { continue; }
+                if state.isLoading {
+                    activity.insert(id, "running".to_string());
+                } else if matches!(state.inputProcessingState, InputProcessingState::Error { .. }) {
+                    activity.insert(id, "failed".to_string());
+                }
+            }
+            for id in pending {
+                activity.insert(id, "approval".to_string());
+            }
+            activity
+        })
     }
 
     /// Returns the state flow of processing states keyed by chat id.
@@ -2929,9 +2509,11 @@ impl ChatServiceCore {
 
     /// Returns the state flow of the currently selected chat id.
     #[allow(non_snake_case)]
-    pub async fn currentChatIdFlow(&mut self) -> Result<StateFlow<Option<String>>, String> {
-        self.initializeChatConfiguration().await?;
-        Ok(self.chatHistoryDelegate.currentChatIdFlow())
+    pub fn currentChatIdFlow(&mut self) -> impl std::future::Future<Output = Result<StateFlow<Option<String>>, String>> + 'static {
+        std::future::ready((|| {
+            self.initializeChatHistory()?;
+            Ok(self.chatHistoryDelegate.currentChatIdFlow())
+        })())
     }
 
     /// Returns a current snapshot of all persisted chat histories.
@@ -2953,51 +2535,58 @@ impl ChatServiceCore {
 
     /// Lists conversation metadata at the executor of the requesting chat.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn routedChatListFlow(&self, chatId: String) -> StateFlow<Vec<ChatHistoryListItem>> {
-        let _ = chatId;
-        self.chatHistoryDelegate
-            .chatHistoryListItemsFlow()
-            .map(crate::services::core::EdgeChatProjection::compactEdgeHistories)
+    pub fn routedChatListFlow(&self, chatId: String) -> impl std::future::Future<Output = StateFlow<Vec<ChatHistoryListItem>>> + 'static {
+        std::future::ready((|| {
+            let _ = chatId;
+            self.chatHistoryDelegate
+                .chatHistoryListItemsFlow()
+                .map(crate::services::core::EdgeChatProjection::compactEdgeHistories)
+        })())
     }
 
     /// Creates a conversation from a real routed source without altering another device's current chat.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn createRoutedChat(
+    pub fn createRoutedChat(
         &mut self,
         chatId: String,
         input: Option<serde_json::Value>,
-    ) -> Result<String, String> {
-        self.createNewChat(false, Some(chatId), None, None, input).await
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        self.createNewChat(false, Some(chatId), None, None, input)
     }
 
     /// Returns messages from the Core selected by Binding for one explicit chat.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn chatMessagesFlow(&self, chatId: String) -> StateFlow<Vec<ChatMessage>> {
-        self.localChatMessagesFlow(chatId)
+    pub fn chatMessagesFlow(&self, chatId: String) -> impl std::future::Future<Output = StateFlow<Vec<ChatMessage>>> + 'static {
+        std::future::ready((|| {
+            let source = self.localChatMessagesFlow(chatId.clone());
+            self.chatHistoryDelegate.withSummaryPreview(chatId, source)
+        })())
     }
 
     /// Watches one bounded display window, addressed by an optional history cursor.
     /// Paging uses the message index; it never transfers complete history or tool payloads.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn chatMessagesWindowFlow(&self, chatId: String, beforeTimestamp: Option<i64>, beforeTextOffset: Option<u32>, textBytes: u32, textLines: u32) -> StateFlow<operit_edge_contract::chat_display::ChatDisplayWindow> {
-        let manager = self.chatHistoryDelegate.chatHistoryManager.clone();
-        self.localChatMessagesFlow(chatId.clone()).map(move |live| {
-            let messages = if let Some(timestamp) = beforeTimestamp {
-                let mut page = match manager.loadChatMessagesDescUpTo(chatId.clone(), timestamp, 14) {
-                    Ok(page) => page,
-                    Err(error) => return operit_edge_contract::chat_display::ChatDisplayWindow { messages:Vec::new(), older:None, error:Some(error.to_string()) },
-                };
-                page.reverse(); page
-            } else { live };
-            crate::services::core::EdgeChatProjection::chatMessageWindow(messages, beforeTimestamp, beforeTextOffset, textBytes, textLines)
-        })
+    pub fn chatMessagesWindowFlow(&self, chatId: String, beforeTimestamp: Option<i64>, beforeTextOffset: Option<u32>, textBytes: u32, textLines: u32) -> impl std::future::Future<Output = StateFlow<operit_edge_contract::chat_display::ChatDisplayWindow>> + 'static {
+        std::future::ready((|| {
+            let manager = self.chatHistoryDelegate.chatHistoryManager.clone();
+            self.localChatMessagesFlow(chatId.clone()).map(move |live| {
+                let messages = if let Some(timestamp) = beforeTimestamp {
+                    let mut page = match manager.loadChatMessagesDescUpTo(chatId.clone(), timestamp, 14) {
+                        Ok(page) => page,
+                        Err(error) => return operit_edge_contract::chat_display::ChatDisplayWindow { messages:Vec::new(), older:None, error:Some(error.to_string()) },
+                    };
+                    page.reverse(); page
+                } else { live };
+                crate::services::core::EdgeChatProjection::chatMessageWindow(messages, beforeTimestamp, beforeTextOffset, textBytes, textLines)
+            })
+        })())
     }
 
     /// Authorizes image access before generic media processing. Display limits belong to callers.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn chatImagePreviewChunk(
+    pub fn chatImagePreviewChunk(
         &self,
         chatId: String,
         imageId: String,
@@ -3006,78 +2595,70 @@ impl ChatServiceCore {
         height: u32,
         format: String,
         chunkSize: u32,
-    ) -> Result<CoreValue, String> {
-        use crate::services::media::images::{self, PixelFormat, PreviewOptions};
+    ) -> impl std::future::Future<Output = Result<CoreValue, String>> + 'static {
         let messages = self.localChatMessagesFlow(chatId).value();
-        authorizeChatImage(&messages, &imageId)?;
-        let pixel_format = match format.as_str() {
-            "rgb565le" => PixelFormat::Rgb565Le,
-            _ => return Err("Unsupported preview format".into()),
-        };
-        let chunk = images::preview_chunk(
-            &imageId,
-            PreviewOptions {
-                width,
-                height,
-                format: pixel_format,
-            },
-            offset as usize,
-            chunkSize as usize,
-        )?;
-        Ok(CoreValue::Map(std::collections::BTreeMap::from([
-            ("format".into(), CoreValue::String(format)),
-            ("width".into(), CoreValue::Unsigned(chunk.width as u64)),
-            ("height".into(), CoreValue::Unsigned(chunk.height as u64)),
-            ("offset".into(), CoreValue::Unsigned(chunk.offset as u64)),
-            ("bytes".into(), CoreValue::Bytes(chunk.bytes.into())),
-        ])))
+        async move {
+            use crate::services::media::images::{self, PixelFormat, PreviewOptions};
+            authorizeChatImage(&messages, &imageId)?;
+            let pixel_format = match format.as_str() {
+                "rgb565le" => PixelFormat::Rgb565Le,
+                _ => return Err("Unsupported preview format".into()),
+            };
+            let chunk = images::preview_chunk(
+                &imageId,
+                PreviewOptions {
+                    width,
+                    height,
+                    format: pixel_format,
+                },
+                offset as usize,
+                chunkSize as usize,
+            )?;
+            Ok(CoreValue::Map(std::collections::BTreeMap::from([
+                ("format".into(), CoreValue::String(format)),
+                ("width".into(), CoreValue::Unsigned(chunk.width as u64)),
+                ("height".into(), CoreValue::Unsigned(chunk.height as u64)),
+                ("offset".into(), CoreValue::Unsigned(chunk.offset as u64)),
+                ("bytes".into(), CoreValue::Bytes(chunk.bytes.into())),
+            ])))
+        }
     }
 
     /// Registers validated image input and projects its pool ID into chat markup.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn registerChatImage(
+    pub fn registerChatImage(
         &self,
         chatId: String,
         imageBytes: Vec<u8>,
         mimeType: String,
-    ) -> Result<String, String> {
-        let _ = chatId;
-        let id = crate::services::media::images::register(&imageBytes, &mimeType)?;
-        Ok(MediaLinkBuilder::image(&id))
+    ) -> impl std::future::Future<Output = Result<String, String>> + 'static {
+        async move {
+            let _ = chatId;
+            let id = crate::services::media::images::register(&imageBytes, &mimeType)?;
+            Ok(MediaLinkBuilder::image(&id))
+        }
     }
 
     /// Builds a routed diagnostic chat message flow with one embedded response stream.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn routeProbeChatMessagesFlow(
+    pub fn routeProbeChatMessagesFlow(
         &self,
         chatId: String,
         streamText: String,
-    ) -> StateFlow<Vec<ChatMessage>> {
-        let streamKey = format!("route-probe:{chatId}");
-        let streamId = format!("route-probe-stream:{chatId}");
-        let source = Arc::new(CoreStreamSource::new({
-            let streamKey = streamKey.clone();
-            move |request| {
-                let (sender, receiver) = CoreEventStream::channel();
+    ) -> impl std::future::Future<Output = StateFlow<Vec<ChatMessage>>> + 'static {
+        std::future::ready((|| {
+            let streamKey = format!("route-probe:{chatId}");
+            let streamId = format!("route-probe-stream:{chatId}");
+            let source = Arc::new(CoreStreamSource::new({
                 let streamKey = streamKey.clone();
-                let chunkOne = format!("{streamText} / chunk-one");
-                let chunkTwo = " / chunk-two".to_string();
-                let mut markdownStream = MarkdownRenderEventStream::new(streamKey.clone());
-                for event in markdownStream.beginSnapshot("") {
-                    sender
-                        .send(CoreEvent {
-                            requestId: Some(request.requestId.clone()),
-                            target: request.target.clone(),
-                            propertyName: request.propertyName.clone(),
-                            kind: CoreEventKind::Changed,
-                            value: operit_link::toCoreValue(event)
-                                .expect("MarkdownStreamEvent must serialize"),
-                        })
-                        .expect("route probe stream receiver must be open");
-                }
-                for chunk in [chunkOne, chunkTwo] {
-                    for event in markdownStream.pushChunk(&chunk) {
+                move |request| {
+                    let (sender, receiver) = CoreEventStream::channel();
+                    let streamKey = streamKey.clone();
+                    let chunkOne = format!("{streamText} / chunk-one");
+                    let chunkTwo = " / chunk-two".to_string();
+                    let mut markdownStream = MarkdownRenderEventStream::new(streamKey.clone());
+                    for event in markdownStream.beginSnapshot("") {
                         sender
                             .send(CoreEvent {
                                 requestId: Some(request.requestId.clone()),
@@ -3089,31 +2670,45 @@ impl ChatServiceCore {
                             })
                             .expect("route probe stream receiver must be open");
                     }
+                    for chunk in [chunkOne, chunkTwo] {
+                        for event in markdownStream.pushChunk(&chunk) {
+                            sender
+                                .send(CoreEvent {
+                                    requestId: Some(request.requestId.clone()),
+                                    target: request.target.clone(),
+                                    propertyName: request.propertyName.clone(),
+                                    kind: CoreEventKind::Changed,
+                                    value: operit_link::toCoreValue(event)
+                                        .expect("MarkdownStreamEvent must serialize"),
+                                })
+                                .expect("route probe stream receiver must be open");
+                        }
+                    }
+                    for event in markdownStream.finish() {
+                        let kind = if event.isRootCompletion() {
+                            CoreEventKind::Completed
+                        } else {
+                            CoreEventKind::Changed
+                        };
+                        sender
+                            .send(CoreEvent {
+                                requestId: Some(request.requestId.clone()),
+                                target: request.target.clone(),
+                                propertyName: request.propertyName.clone(),
+                                kind,
+                                value: operit_link::toCoreValue(event)
+                                    .expect("MarkdownStreamEvent must serialize"),
+                            })
+                            .expect("route probe stream receiver must be open");
+                    }
+                    Ok(receiver)
                 }
-                for event in markdownStream.finish() {
-                    let kind = if event.isRootCompletion() {
-                        CoreEventKind::Completed
-                    } else {
-                        CoreEventKind::Changed
-                    };
-                    sender
-                        .send(CoreEvent {
-                            requestId: Some(request.requestId.clone()),
-                            target: request.target.clone(),
-                            propertyName: request.propertyName.clone(),
-                            kind,
-                            value: operit_link::toCoreValue(event)
-                                .expect("MarkdownStreamEvent must serialize"),
-                        })
-                        .expect("route probe stream receiver must be open");
-                }
-                Ok(receiver)
-            }
-        }));
-        let mut message = ChatMessage::new("ai".to_string());
-        message.contentStream = Some(CoreStream::fromSourceWithId(streamId, source));
-        let flow = mutableStateFlow(vec![message]).asStateFlow();
-        flow
+            }));
+            let mut message = ChatMessage::new("ai".to_string());
+            message.contentStream = Some(CoreStream::fromSourceWithId(streamId, source));
+            let flow = mutableStateFlow(vec![message]).asStateFlow();
+            flow
+        })())
     }
 
     fn pluginPageManager(&self) -> operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager {
@@ -3176,49 +2771,55 @@ impl ChatServiceCore {
     /// Runs only the plugin-owned diagnostic export in its existing main runtime.
     /// This is execution, not a read-only module-existence check or generic invoke API.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn chatPluginStatus(&self, chatId: String, packageName: String, testKind: Option<String>) -> ChatPluginTestResult {
-        // Expected diagnostic failures are bounded data, not a service exception
-        // which could attach a large JS stack/source to a constrained Link frame.
-        let result = self.runChatPluginTest(chatId, packageName, testKind).await;
-        ChatPluginTestResult {
-            success: result.is_ok(),
-            message: result.err().unwrap_or_default().chars().take(80).collect(),
+    pub fn chatPluginStatus(&self, chatId: String, packageName: String, testKind: Option<String>) -> impl std::future::Future<Output = ChatPluginTestResult> + 'static {
+        let pending = self.runChatPluginTest(chatId, packageName, testKind);
+        async move {
+            // Expected diagnostic failures are bounded data, not a service exception
+            // which could attach a large JS stack/source to a constrained Link frame.
+            let result = pending.await;
+            ChatPluginTestResult {
+                success: result.is_ok(),
+                message: result.err().unwrap_or_default().chars().take(80).collect(),
+            }
         }
     }
 
-    async fn runChatPluginTest(&self, chatId: String, packageName: String, testKind: Option<String>) -> Result<(), String> {
-        let function = match testKind.as_deref().unwrap_or("connection") {
-            "connection" => "test_connection",
-            "tool" => "test_tool_call",
-            _ => return Err("不支持的插件测试类型".into()),
-        };
+    /// Runs a fixed plugin diagnostic outside the shared chat holder.
+    fn runChatPluginTest(&self, chatId: String, packageName: String, testKind: Option<String>) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         let manager = self.pluginPageManager();
-        let plugin = manager.getToolPkgContainerRuntimes().into_iter()
-            .find(|plugin| plugin.packageName == packageName)
-            .ok_or_else(|| "插件未在 Core 注册".to_string())?;
-        if !manager.isPackageEnabled(&packageName) { return Err("插件已关闭".into()); }
-        if !plugin.dependencyIssues.is_empty() { return Err("插件依赖不可用".into()); }
-        if manager.getRegisteredToolPkgMainScript(&packageName).is_none() {
-            return Err("插件主模块不可用".into());
+        async move {
+            let function = match testKind.as_deref().unwrap_or("connection") {
+                "connection" => "test_connection",
+                "tool" => "test_tool_call",
+                _ => return Err("不支持的插件测试类型".into()),
+            };
+            let plugin = manager.getToolPkgContainerRuntimes().into_iter()
+                .find(|plugin| plugin.packageName == packageName)
+                .ok_or_else(|| "插件未在 Core 注册".to_string())?;
+            if !manager.isPackageEnabled(&packageName) { return Err("插件已关闭".into()); }
+            if !plugin.dependencyIssues.is_empty() { return Err("插件依赖不可用".into()); }
+            if manager.getRegisteredToolPkgMainScript(&packageName).is_none() {
+                return Err("插件主模块不可用".into());
+            }
+            // Fixed export names and no user-supplied tool name/arguments. Existing
+            // ToolPkg hook runtime and nested tool permission checks remain in force.
+            let raw = manager.runToolPkgMainHook(
+                &packageName, function,
+                operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_CORE_COMMAND,
+                Some("core_command"), None, None,
+                serde_json::json!({"chatId":chatId,"diagnostic":true}),
+                None, None, None,
+            ).await.map_err(|error| format!("插件测试函数执行失败：{error}"))?
+                .ok_or_else(|| "插件未提供测试结果".to_string())?;
+            let value: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|_| "插件测试结果格式错误".to_string())?;
+            // Do not use the JS engine's reserved `success` result-envelope field
+            // for a negative diagnostic: it promotes false to an execution exception.
+            if value["passed"] != true {
+                return Err(value["message"].as_str().unwrap_or("插件测试未通过").chars().take(80).collect());
+            }
+            Ok(())
         }
-        // Fixed export names and no user-supplied tool name/arguments. Existing
-        // ToolPkg hook runtime and nested tool permission checks remain in force.
-        let raw = manager.runToolPkgMainHook(
-            &packageName, function,
-            operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_CORE_COMMAND,
-            Some("core_command"), None, None,
-            serde_json::json!({"chatId":chatId,"diagnostic":true}),
-            None, None, None,
-        ).await.map_err(|error| format!("插件测试函数执行失败：{error}"))?
-            .ok_or_else(|| "插件未提供测试结果".to_string())?;
-        let value: serde_json::Value = serde_json::from_str(&raw)
-            .map_err(|_| "插件测试结果格式错误".to_string())?;
-        // Do not use the JS engine's reserved `success` result-envelope field
-        // for a negative diagnostic: it promotes false to an execution exception.
-        if value["passed"] != true {
-            return Err(value["message"].as_str().unwrap_or("插件测试未通过").chars().take(80).collect());
-        }
-        Ok(())
     }
 
     fn inputMenuBridge(&self) -> ToolPkgInputMenuToggleBridge {
@@ -3231,80 +2832,89 @@ impl ChatServiceCore {
 
     /// Reads all composer behavior settings from the chat's execution Core.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn chatInputMenuSettings(
+    pub fn chatInputMenuSettings(
         &self,
         chatId: Option<String>,
-    ) -> Result<ChatInputMenuSettings, String> {
-        let preferences = self.apiPreferences();
-        let bridge = self.inputMenuBridge();
-        Ok(ChatInputMenuSettings {
-            permissionMode: ToolPermissionSystem::withStorage(self.runtimeStorageHost())
-                .getAiPermissionMode()
-                .map_err(|e| e.to_string())?,
-            disableStreamOutput: preferences
-                .disableStreamOutputFlow()
-                .first()
-                .map_err(|e| e.to_string())?,
-            disableUserPreferenceDescription: preferences
-                .disableUserPreferenceDescriptionFlow()
-                .first()
-                .map_err(|e| e.to_string())?,
-            pluginChangeVersion: bridge.changeVersion(),
-            pluginToggles: bridge.createToggleDefinitionsForFlutter(
-                chatId,
-                Default::default(),
-                Some("main".into()),
-            ),
-        })
+    ) -> impl std::future::Future<Output = Result<ChatInputMenuSettings, String>> + 'static {
+        std::future::ready((|| {
+            let preferences = self.apiPreferences();
+            let bridge = self.inputMenuBridge();
+            Ok(ChatInputMenuSettings {
+                permissionMode: ToolPermissionSystem::withStorage(self.runtimeStorageHost())
+                    .getAiPermissionMode()
+                    .map_err(|e| e.to_string())?,
+                disableStreamOutput: preferences
+                    .disableStreamOutputFlow()
+                    .first()
+                    .map_err(|e| e.to_string())?,
+                disableUserPreferenceDescription: preferences
+                    .disableUserPreferenceDescriptionFlow()
+                    .first()
+                    .map_err(|e| e.to_string())?,
+                pluginChangeVersion: bridge.changeVersion(),
+                pluginToggles: bridge.createToggleDefinitionsForFlutter(
+                    chatId,
+                    Default::default(),
+                    Some("main".into()),
+                ),
+            })
+        })())
     }
 
     /// Writes only the supplied fields, preserving concurrent changes to other settings.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn saveChatInputMenuSettings(
+    pub fn saveChatInputMenuSettings(
         &self,
         chatId: Option<String>,
         permissionMode: Option<AiPermissionMode>,
         disableStreamOutput: Option<bool>,
         disableUserPreferenceDescription: Option<bool>,
-    ) -> Result<(), String> {
-        let _ = chatId;
-        let preferences = self.apiPreferences();
-        if let Some(value) = permissionMode {
-            ToolPermissionSystem::withStorage(self.runtimeStorageHost())
-                .saveAiPermissionMode(value)
-                .map_err(|e| e.to_string())?;
-        }
-        if let Some(value) = disableStreamOutput {
-            preferences
-                .saveDisableStreamOutput(value)
-                .map_err(|e| e.to_string())?;
-        }
-        if let Some(value) = disableUserPreferenceDescription {
-            preferences
-                .saveDisableUserPreferenceDescription(value)
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        std::future::ready((|| {
+            let _ = chatId;
+            let preferences = self.apiPreferences();
+            if let Some(value) = permissionMode {
+                ToolPermissionSystem::withStorage(self.runtimeStorageHost())
+                    .saveAiPermissionMode(value)
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(value) = disableStreamOutput {
+                preferences
+                    .saveDisableStreamOutput(value)
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(value) = disableUserPreferenceDescription {
+                preferences
+                    .saveDisableUserPreferenceDescription(value)
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })())
     }
 
+    /// Invokes a composer toggle without introducing an asynchronous receiver borrow.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn triggerChatInputMenuToggle(
+    pub fn triggerChatInputMenuToggle(
         &self,
         chatId: Option<String>,
         toggleId: String,
-    ) -> bool {
-        self.inputMenuBridge()
-            .triggerToggleForFlutter(toggleId, chatId, Some("main".into()))
+    ) -> impl std::future::Future<Output = bool> + 'static {
+        std::future::ready((|| {
+            self.inputMenuBridge()
+                .triggerToggleForFlutter(toggleId, chatId, Some("main".into()))
+        })())
     }
 
     /// Invalidates the selected chat's summary after each live or persisted window change.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn chatContextRevisionFlow(&self, chatId: String) -> StateFlow<i64> {
-        match self.getTokenStatisticsDelegate() {
-            Some(stats) => stats.windowFlow(chatId).asStateFlow().map(|state| state.0),
-            None => mutableStateFlow(0).asStateFlow(),
-        }
+    pub fn chatContextRevisionFlow(&self, chatId: String) -> impl std::future::Future<Output = StateFlow<i64>> + 'static {
+        std::future::ready((|| {
+            match self.getTokenStatisticsDelegate() {
+                Some(stats) => stats.windowFlow(chatId).asStateFlow().map(|state| state.0),
+                None => mutableStateFlow(0).asStateFlow(),
+            }
+        })())
     }
 
     /// Captures shared accounting handles and releases the receiver before cold prompt estimation.
@@ -3425,13 +3035,15 @@ impl ChatServiceCore {
     /// Responds to a tool permission request through the owning chat route.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn respondChatToolPermission(
+    pub fn respondChatToolPermission(
         &self,
         chatId: String,
         requestId: String,
         result: String,
-    ) -> Result<(), String> {
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        std::future::ready(
         respondChatToolPermission(&self.runtimeToolHandler().getContext().ownerInteractionScope, chatId, requestId, result)
+        )
     }
 
     /// Returns messages from this local Core for one explicit chat.
@@ -3458,8 +3070,10 @@ impl ChatServiceCore {
     /// Returns runtime state from the Core selected by Binding for one explicit chat.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn chatStateFlow(&self, chatId: String) -> StateFlow<ChatState> {
-        self.localChatStateFlow(chatId)
+    pub fn chatStateFlow(&self, chatId: String) -> impl std::future::Future<Output = StateFlow<ChatState>> + 'static {
+        std::future::ready((|| {
+            self.localChatStateFlow(chatId)
+        })())
     }
 
     /// Returns runtime state from this local Core for one explicit chat.
@@ -3546,7 +3160,7 @@ impl ChatServiceCore {
 
     /// Returns a snapshot of pending input attachments.
     pub fn attachments(&self) -> Vec<AttachmentInfo> {
-        self.attachments.clone()
+        self.attachments.value()
     }
 
     /// Returns mutable access to chat history operations for host-side integrations.
@@ -4506,6 +4120,7 @@ mod edge_plugin_metadata_tests {
 #[cfg(test)]
 mod pending_queue_attachment_tests {
     use super::*;
+    use futures_util::FutureExt;
     use crate::services::core::MessageProcessingDelegate::ChatExecutionState;
     use operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost;
     use operit_host_api::{
@@ -4605,6 +4220,75 @@ mod pending_queue_attachment_tests {
         assert_eq!(restored.attachments, vec![sampleAttachment()]);
     }
 
+    /// A detached attachment future owns its state and remains usable after the core is dropped.
+    #[test]
+    fn attachment_future_does_not_borrow_the_core() {
+        let mut core = queueTestCore();
+        core.chatHistoryDelegate.currentChatIdFlow.set_value(None);
+        let attachments = core.attachments.clone();
+        let completion = core.handleAttachment("pasted_text:owned content".into());
+        drop(core);
+
+        assert!(completion.now_or_never().is_some());
+        assert_eq!(attachments.value().len(), 1);
+        assert_eq!(attachments.value()[0].content, "owned content");
+    }
+
+    /// Multiple delayed completions preserve both a concurrent removal and a newer composer pick.
+    #[test]
+    fn attachment_completions_preserve_live_additions_and_removals() {
+        let mut core = queueTestCore();
+        core.chatHistoryDelegate.currentChatIdFlow.set_value(None);
+        let removed = sampleAttachment();
+        core.attachments.set_value(vec![removed.clone()]);
+        let first = core.handleAttachment("pasted_text:first".into());
+        let second = core.handleAttachment("pasted_text:second".into());
+
+        core.removeAttachment(removed.filePath);
+        let mut newer = sampleAttachment();
+        newer.filePath = "/tmp/newer-pick.png".into();
+        core.attachments.update(|attachments| attachments.push(newer.clone()));
+        assert!(second.now_or_never().is_some());
+        assert!(first.now_or_never().is_some());
+
+        let attachments = core.attachments();
+        assert_eq!(attachments.len(), 3);
+        assert_eq!(attachments[0], newer);
+        assert_eq!(attachments[1].content, "second");
+        assert_eq!(attachments[2].content, "first");
+        assert_ne!(attachments[1].filePath, attachments[2].filePath);
+    }
+
+    /// Clearing the composer during preparation must not resurrect its previous attachments.
+    #[test]
+    fn attachment_completion_preserves_clear() {
+        let mut core = queueTestCore();
+        core.chatHistoryDelegate.currentChatIdFlow.set_value(None);
+        core.attachments.set_value(vec![sampleAttachment()]);
+        let completion = core.handleAttachment("pasted_text:after clear".into());
+        core.clearAttachments();
+
+        assert!(completion.now_or_never().is_some());
+        let attachments = core.attachments();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].content, "after clear");
+    }
+
+    /// A completion belongs to the chat captured when the attachment request was created.
+    #[test]
+    fn attachment_completion_rejects_a_changed_chat() {
+        let mut core = queueTestCore();
+        core.chatHistoryDelegate.currentChatIdFlow.set_value(Some("origin-chat".into()));
+        let completion = core.handleAttachment("pasted_text:origin content".into());
+        core.chatHistoryDelegate.currentChatIdFlow.set_value(Some("other-chat".into()));
+        let selected = sampleAttachment();
+        core.attachments.set_value(vec![selected.clone()]);
+
+        assert!(completion.now_or_never().is_some());
+        assert_eq!(core.attachments(), vec![selected]);
+        assert_eq!(core.toastEventFlow().value().as_deref(), Some("Chat changed while preparing the attachment"));
+    }
+
     /// A newer pick must survive while the accepted attachment moves into the queue.
     #[test]
     fn enqueue_consumes_submitted_attachments_and_preserves_new_picks() {
@@ -4614,7 +4298,7 @@ mod pending_queue_attachment_tests {
         let submitted = sampleAttachment();
         let mut newer = sampleAttachment();
         newer.filePath = "/tmp/newer-image.png".into();
-        core.attachments = vec![submitted.clone(), newer.clone()];
+        core.attachments.set_value(vec![submitted.clone(), newer.clone()]);
 
         core.enqueuePendingQueueMessage(chatId.clone(), "queued".into(), vec![submitted.clone()]);
 
@@ -4624,7 +4308,7 @@ mod pending_queue_attachment_tests {
         // An upload finishing after enqueue also has no delayed Flutter clear to race with.
         let mut later = newer.clone();
         later.filePath = "/tmp/later-image.png".into();
-        core.attachments.push(later.clone());
+        core.attachments.update(|attachments| attachments.push(later.clone()));
         assert_eq!(core.attachments(), vec![newer, later]);
     }
 
@@ -4634,7 +4318,7 @@ mod pending_queue_attachment_tests {
         let mut core = queueTestCore();
         core.chatHistoryDelegate.currentChatIdFlow.set_value(Some("selected-chat".into()));
         let attachment = sampleAttachment();
-        core.attachments = vec![attachment.clone()];
+        core.attachments.set_value(vec![attachment.clone()]);
 
         core.enqueuePendingQueueMessage("previous-chat".into(), "queued".into(), vec![attachment.clone()]);
 
@@ -4653,7 +4337,7 @@ mod pending_queue_attachment_tests {
         submitted.nodeId = Some("node-a".into());
         let mut replacement = submitted.clone();
         replacement.nodeId = Some("node-b".into());
-        core.attachments = vec![replacement.clone()];
+        core.attachments.set_value(vec![replacement.clone()]);
 
         core.enqueuePendingQueueMessage(chatId, "queued".into(), vec![submitted]);
 
@@ -4667,7 +4351,7 @@ mod pending_queue_attachment_tests {
         let chatId = "queue-chat".to_string();
         core.chatHistoryDelegate.currentChatIdFlow.set_value(Some(chatId.clone()));
         let attachment = sampleAttachment();
-        core.attachments = vec![attachment.clone()];
+        core.attachments.set_value(vec![attachment.clone()]);
 
         core.enqueuePendingQueueMessage(chatId, "queued".into(), vec![]);
 

@@ -2,21 +2,69 @@
 use super::*;
 use crate::Transaction::Revision;
 
-// Separate scopes keep every lookup constrained by kind and, where relevant, timestamp.
-const ACCEPTS_SQL: &str = "SELECT createdAt,origin,sequence FROM sync_sql_versions
-    WHERE chatId=?1 AND kind IN (?2,'delete:'||?2) AND timestamp=?3 AND variantIndex=?4 AND (?5 OR kind!=?2)
-    UNION ALL SELECT createdAt,origin,sequence FROM sync_sql_versions
-    WHERE ?2 IN ('messages','message_variants') AND chatId=?1 AND kind='delete:messages_for_chat'
-    UNION ALL SELECT createdAt,origin,sequence FROM sync_sql_versions
-    WHERE ?2 IN ('messages','message_variants') AND chatId=?1 AND kind='delete:messages_from' AND timestamp<=?3
-    UNION ALL SELECT createdAt,origin,sequence FROM sync_sql_versions
-    WHERE ?2='message_variants' AND chatId=?1 AND kind='delete:messages' AND timestamp=?3
-    UNION ALL SELECT createdAt,origin,sequence FROM sync_sql_versions
-    WHERE ?2='message_variants' AND chatId=?1 AND kind='delete:message_variants_for_chat'
-    UNION ALL SELECT createdAt,origin,sequence FROM sync_sql_versions
-    WHERE ?2='message_variants' AND chatId=?1 AND kind='delete:message_variants_from' AND timestamp<=?3
-    UNION ALL SELECT createdAt,origin,sequence FROM sync_sql_versions
-    WHERE ?2='message_variants' AND chatId=?1 AND kind='delete:message_variants_for_message' AND timestamp=?3";
+// Expand the deletion scopes once, not once per message. The comparison is
+// written from the write's perspective in both the lookup and the dirty trigger.
+macro_rules! deletion_scopes {
+    ($(($write:literal, $delete:literal $(, $op:literal)?)),+ $(,)?) => {
+        const DELETION_SCOPES: &[(&str, &str, &str)] = &[$(($write, $delete, concat!($($op)?))),+];
+        const ACCEPTS_SQL: &str = concat!("SELECT createdAt,origin,sequence FROM sync_sql_versions
+            WHERE chatId=?1 AND kind IN (?2,'delete:'||?2) AND timestamp=?3 AND variantIndex=?4 AND (?5 OR kind!=?2)",
+            $(" UNION ALL SELECT createdAt,origin,sequence FROM sync_sql_versions WHERE ?2='", $write,
+              "' AND chatId=?1 AND kind='", $delete, "'" $(, " AND ?3", $op, "timestamp")?),+);
+    };
+}
+deletion_scopes! {
+    ("messages", "delete:messages_for_chat"),
+    ("message_variants", "delete:messages_for_chat"),
+    ("messages", "delete:messages_from", ">="),
+    ("message_variants", "delete:messages_from", ">="),
+    ("message_variants", "delete:messages", "="),
+    ("message_variants", "delete:message_variants_for_chat"),
+    ("message_variants", "delete:message_variants_from", ">="),
+    ("message_variants", "delete:message_variants_for_message", "="),
+}
+
+/// Tests the same exact and broader scope boundaries for an in-memory SQL snapshot.
+pub(crate) fn deletion_covers(kind: &str, time: i64, index: i64, deletion: &str, from: i64, variant: i64) -> bool {
+    if !matches!(kind, "chats" | "messages" | "message_variants") { return false; }
+    if deletion.strip_prefix("delete:") == Some(kind) && time == from && index == variant { return true; }
+    DELETION_SCOPES.iter().any(|(write, scope, comparison)| *write == kind && *scope == deletion && match *comparison {
+        "=" => time == from,
+        ">=" => time >= from,
+        _ => true,
+    })
+}
+
+/// Excludes only write clocks superseded by a deletion accepted by the existing scope ordering.
+pub(crate) fn content_visible(tx: &mut SqliteTransaction<'_>, kind: &str, chat: &str, time: i64, index: i64, revision: &Revision) -> Result<bool, SqliteStoreError> {
+    if !matches!(kind, "chats" | "messages" | "message_variants") { return Ok(true); }
+    // A deleted conversation ID cannot be reused, even by a later writer.
+    if chatDeletedInTransaction(tx, chat)? { return Ok(false); }
+    for row in tx.queryRows(ACCEPTS_SQL, sqliteParams![chat, kind, time, index, false])? {
+        let deletion = Revision { createdAt: row.get(0)?, originDeviceId: row.get(1)?, sequence: row.get(2)? };
+        if crate::Transaction::newer(&deletion, revision) { return Ok(false); }
+    }
+    Ok(true)
+}
+
+/// Marks only indexed write keys covered by a changed tombstone, including its old scope on update.
+pub(crate) fn content_dirty_sql(qualifier: &str) -> String {
+    let mut sql = format!("INSERT INTO _operit_state_dirty SELECT 'sync_sql_versions',json_array(kind,chatId,timestamp,variantIndex)
+        FROM sync_sql_versions WHERE {qualifier}kind='delete:chats' AND chatId={qualifier}chatId
+        AND kind IN ('chats','messages','message_variants') ON CONFLICT(name,key) DO NOTHING;");
+    for kind in ["messages", "message_variants"] {
+        sql.push_str(&format!("INSERT INTO _operit_state_dirty SELECT 'sync_sql_versions',json_array(kind,chatId,timestamp,variantIndex)
+            FROM sync_sql_versions WHERE {qualifier}kind='delete:{kind}' AND chatId={qualifier}chatId AND kind='{kind}'
+            AND timestamp={qualifier}timestamp AND variantIndex={qualifier}variantIndex ON CONFLICT(name,key) DO NOTHING;"));
+    }
+    for (write, deletion, comparison) in DELETION_SCOPES {
+        let boundary = if comparison.is_empty() { String::new() } else { format!(" AND timestamp{comparison}{qualifier}timestamp") };
+        sql.push_str(&format!("INSERT INTO _operit_state_dirty SELECT 'sync_sql_versions',json_array(kind,chatId,timestamp,variantIndex)
+            FROM sync_sql_versions WHERE {qualifier}kind='{deletion}' AND chatId={qualifier}chatId AND kind='{write}'{boundary}
+            ON CONFLICT(name,key) DO NOTHING;"));
+    }
+    sql
+}
 
 /// Prepares scope metadata and lookup indices for both existing and new databases.
 pub(super) fn prepare(store: &SqliteStore) -> Result<(), SqliteStoreError> {

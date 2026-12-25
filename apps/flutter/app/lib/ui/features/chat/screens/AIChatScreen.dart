@@ -58,6 +58,7 @@ import '../components/workspace/WorkspaceTopBarButton.dart';
 import '../voice_input/ChatVoiceInputSession.dart';
 import '../voice_input/CoreChatVoiceInput.dart';
 import '../viewmodel/ChatSelectionTransition.dart';
+import '../viewmodel/ChatReplyReceipts.dart';
 import '../viewmodel/ChatViewModel.dart';
 
 const String _packageAttachmentPrefix = 'package_attach:';
@@ -404,10 +405,56 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   String _mentionSearchQuery = '';
   String? _mentionSuggestionTriggerChar;
 
+  late final _receipts = ChatReplyReceipts(_viewModel.clients);
+  late final StreamSubscription<Map<String, String>> _replySubscription;
+  late final AppLifecycleListener _replyLifecycle;
+  Map<String, String> _unreadReplies = const {};
+  bool _receiptScheduled = false;
+
+  /// Waits for a rendered frame, since messages and peer receipts arrive independently.
+  void _scheduleReplyReceipt() {
+    if (_receiptScheduled || !_unreadReplies.containsKey(_currentChatId)) return;
+    _receiptScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _receiptScheduled = false;
+      if (!mounted ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          (!widget.embedded && !_isCurrentMainScreen) ||
+          !TickerMode.valuesOf(context).enabled ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      final id = _currentChatId;
+      if (id == null || id != _requestedChatFlowChatId) return;
+      final revision = _unreadReplies[id];
+      if (revision == null) return;
+      for (final message in _chatMessagesNotifier.value.reversed) {
+        if (message.sender == 'ai' &&
+            '${message.timestamp}:${message.selectedVariantIndex}' == revision) {
+          _unreadReplies.remove(id);
+          unawaited(_receipts.acknowledge(id, revision).catchError((Object error) {
+            debugPrint('Failed to acknowledge reply: $error');
+          }));
+          break;
+        }
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   /// Initializes chat state and subscriptions.
   @override
   void initState() {
     super.initState();
+    _replyLifecycle = AppLifecycleListener(onResume: _scheduleReplyReceipt);
+    _chatMessagesNotifier.addListener(_scheduleReplyReceipt);
+    _replySubscription = _receipts.watch().listen(
+      (replies) {
+        _unreadReplies = replies;
+        _scheduleReplyReceipt();
+      },
+      onError: (Object error) => debugPrint('Failed to watch chat replies: $error'),
+    );
     _inputDraftsByChatId = _chatInputDraftStores.putIfAbsent(
       widget.draftStoreKey,
       () => <String?, TextEditingValue>{},
@@ -465,6 +512,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _scheduleReplyReceipt();
     if (widget.embedded) {
       _isCurrentMainScreen = false;
       return;
@@ -499,6 +547,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _scrollController.dispose();
     _messageNavigation.dispose();
     _chatContentDataNotifier.dispose();
+    _replyLifecycle.dispose();
+    _replySubscription.cancel();
     _chatMessagesNotifier.dispose();
     _autoScrollToBottomNotifier.dispose();
     _toastMessageNotifier.dispose();

@@ -379,10 +379,38 @@ async fn workspace_file_actions_worker() {
         let there: WorkspaceFileInfo = fromCoreValue(file_action!("inspectWorkspaceFile", &address).unwrap()).unwrap();
         assert!(there.remote);
         assert_eq!(there.size, 14);
-        assert!(requests.lock().unwrap()[before..].iter().all(|request| request.tool_name == "file_exists"));
+        assert!(requests.lock().unwrap()[before..].iter().all(|request| request.tool_name == "file_info"));
         let apk = format!("{remote_address}/release.apk");
         let sample = vec![0x5au8; 2 * 524288 + 17];
         std::fs::write(remote_project.join("release.apk"), &sample).unwrap();
+        use operit_runtime::services::WorkspaceService::WorkspaceDownloadProgress;
+        let info: WorkspaceFileInfo = fromCoreValue(file_action!("inspectWorkspaceFile", &apk).unwrap()).unwrap();
+        let key = info.downloadKey.unwrap();
+        macro_rules! step {
+            ($offset:expr) => {{
+                let result = Box::pin(CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("chunk", service,
+                    "downloadWorkspaceFileChunk", toCoreValue(json!({"path": &apk, "downloadKey": &key,
+                        "offset": $offset, "size": info.size})).unwrap()))).await.result.unwrap();
+                fromCoreValue::<WorkspaceDownloadProgress>(result).unwrap()
+            }};
+        }
+        let first = step!(0);
+        assert_eq!(first.downloadedBytes, 524288);
+        assert!(first.localPath.is_none());
+        let paused: WorkspaceFileInfo = fromCoreValue(file_action!("inspectWorkspaceFile", &apk).unwrap()).unwrap();
+        assert_eq!(paused.downloadedBytes, first.downloadedBytes);
+        let part = runtime_root.join(format!("temp/clean_on_exit/workspace_downloads/{key}.part"));
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), 524288);
+        Box::pin(CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("discard", service,
+            "discardWorkspaceDownload", toCoreValue(json!({"downloadKey": &key})).unwrap()))).await.result.unwrap();
+        assert!(!part.exists());
+        let first = step!(0);
+        let second = step!(first.downloadedBytes);
+        let last = step!(second.downloadedBytes);
+        let copy = last.localPath.unwrap();
+        assert!(!part.exists());
+        assert_eq!(std::fs::read(runtime_root.join(copy.strip_prefix("/operitapp/data/").unwrap())).unwrap(), sample);
+        assert_eq!(std::fs::read(remote_project.join("release.apk")).unwrap(), sample);
         let before = requests.lock().unwrap().len();
         let downloaded: String = fromCoreValue(file_action!("downloadWorkspaceFile", &apk).unwrap()).unwrap();
         assert!(downloaded.starts_with("/operitapp/data/temp/clean_on_exit/workspace_downloads/"));
@@ -431,7 +459,7 @@ async fn workspace_file_actions_worker() {
             let mut holder = holder.lock().await;
             let core = holder.coreForTarget(chat_target).unwrap();
             core.handleAttachment(format!("workspace_mention:{}", remote_path("report.txt"))).await;
-            assert!(core.attachments.iter().any(|entry| entry.content.contains("File content:\nremote content")));
+            assert!(core.attachments().iter().any(|entry| entry.content.contains("File content:\nremote content")));
         }
         assert!(!requests.lock().unwrap().iter().any(|request| request.tool_name == "open_file"));
         macro_rules! read_bytes {

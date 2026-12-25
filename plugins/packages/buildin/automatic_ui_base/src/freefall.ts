@@ -203,7 +203,7 @@ function command(line: string, frame?: UI.Frame, keys = COMMAND_KEYS, space: Coo
         const ms = +m[1];
         return { line, wait: true, run: () => Tools.System.sleep(ms) };
     }
-    throw new InvalidCommand("无法执行指令 " + line.slice(0, 80) + "。请结束本轮自动化，不要重复调用 operate_ui。");
+    throw new InvalidCommand("无法执行指令 " + line.slice(0, 80));
 }
 
 /** Handles an explicit single operation locally without opening a model connection. */
@@ -634,7 +634,7 @@ export class AutomationSession {
     private pause(reason: string): string {
         this.status = "paused";
         return "任务暂停。" + reason + "。已收到 " + this.metrics.actions +
-            " 次输入回执。请调用 complete_ui_operation 并报告进度，等待用户决定。本轮禁止重试、手动补点、启动应用或切换窗口。";
+            " 次输入回执。";
     }
     private correctedFormat = false;
     private stopped = false;
@@ -1333,7 +1333,7 @@ export class AutomationSession {
                     if (error instanceof ChangeLimitReached) return this.pause(error.message);
                     if (error instanceof RepeatedCycle) {
                         this.cycleDetected = true;
-                        return this.pause(error.message + "。请报告进度，本轮不要重试或手动补点");
+                        return this.pause(error.message);
                     }
                     const missing = String(error).includes("UI_TARGET_NOT_FOUND:");
                     let message: string, hint: string;

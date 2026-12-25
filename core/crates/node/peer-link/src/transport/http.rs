@@ -2,7 +2,7 @@
 //! 连接标识仅用于关联 HTTP 请求，不作为节点身份或配对授权。
 use super::{
     http_outbox::HttpOutbox,
-    inbox::{hostTask, Inbox},
+    inbox::Inbox,
     stream::{ByteConnection, FramedPeerConnection},
 };
 use crate::{PeerConnection, PeerEndpoint, PeerListener, PeerTransport};

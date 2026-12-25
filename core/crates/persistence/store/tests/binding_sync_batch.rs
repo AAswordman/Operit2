@@ -1,5 +1,5 @@
 //! Binding clock preparation must not acknowledge application or lose replayable originals.
-use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}}};
+use std::{collections::BTreeMap, path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}}};
 use operit_host_api::{HostError, HostResult, RuntimeSqliteConnection, RuntimeStorageEntry, RuntimeStorageHost};
 use operit_host_native_storage::NativeRuntimeStorageHost;
 use operit_store::{CoreNodeBindingStore::CoreNodeBindingStore, SyncOperationStore::{SyncOperation, SyncOperationSemantics, SyncOperationStore}};
@@ -48,6 +48,15 @@ fn operation(sequence: i64, key: &str) -> SyncOperation {
         payload: json!({"key":key,"nodeId":"remote-node","generation":sequence}), createdAt: sequence, schemaVersion: 1 }
 }
 
+/// Groups durably received operations in delivery order for the Binding store.
+fn binding_owners(operations: &[SyncOperation]) -> BTreeMap<String, Vec<SyncOperation>> {
+    let mut owners = BTreeMap::<String, Vec<SyncOperation>>::new();
+    for operation in operations {
+        owners.entry(operation.entityId.clone()).or_default().push(operation.clone());
+    }
+    owners
+}
+
 #[test]
 fn received_batch_publishes_one_clock_and_keeps_owner_application_independent() {
     let f = Fixture::new();
@@ -62,12 +71,15 @@ fn received_batch_publishes_one_clock_and_keeps_owner_application_independent() 
     assert_eq!(journal.pendingOperations().unwrap().len(), 3);
     assert!(journal.shouldApplyOperation(&operations[0]).unwrap());
     assert!(bindings.bindingOptional("first").unwrap().is_none());
-    for operation in &operations { bindings.applySyncedOperation(operation).unwrap(); }
-    assert_eq!(f.host.clock_writes.load(Ordering::SeqCst), 1, "per-owner application must reuse the durable batch clock");
+    let outcomes = bindings.applyReceivedOperations(binding_owners(&operations)).unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert!(outcomes.values().all(Result::is_ok));
+    assert_eq!(journal.pendingOperations().unwrap().len(), 3);
+    assert_eq!(f.host.clock_writes.load(Ordering::SeqCst), 1, "application must reuse the durable batch clock");
     assert_eq!(bindings.binding("first").unwrap().generation, 3);
     journal.completeOperations(&operations).unwrap();
     bindings.prepareSyncedOperations(&operations).unwrap();
-    for operation in operations.iter().rev() { bindings.applySyncedOperation(operation).unwrap(); }
+    assert!(bindings.applyReceivedOperations(binding_owners(&operations)).unwrap().values().all(Result::is_ok));
     assert_eq!(f.host.clock_writes.load(Ordering::SeqCst), 1, "replay must not rewrite an unchanged clock");
     assert_eq!(bindings.binding("first").unwrap().generation, 3);
     assert!(journal.pendingOperations().unwrap().is_empty());
@@ -95,7 +107,7 @@ fn failed_clock_publication_retains_pending_originals_for_restart_and_retry() {
     let pending = journal.pendingOperations().unwrap();
     assert_eq!(pending.len(), operations.len());
     bindings.prepareSyncedOperations(&pending).unwrap();
-    for operation in &pending { bindings.applySyncedOperation(operation).unwrap(); }
+    assert!(bindings.applyReceivedOperations(binding_owners(&pending)).unwrap().values().all(Result::is_ok));
     journal.completeOperations(&pending).unwrap();
     assert!(journal.pendingOperations().unwrap().is_empty());
     assert_eq!(bindings.binding("second").unwrap().generation, 2);
@@ -106,18 +118,84 @@ fn invalid_binding_does_not_prevent_preparing_and_applying_other_owners() {
     let f = Fixture::new();
     let bindings = CoreNodeBindingStore::new(f.host.clone()).unwrap();
     let journal = f.journal();
-    let valid = operation(1, "valid");
+    let prefix = operation(1, "invalid");
     let mut invalid = operation(2, "invalid");
+    invalid.originDeviceId = "invalid-origin".into();
+    invalid.opId = "invalid-origin:2".into();
     invalid.payload["key"] = json!("different-key");
-    journal.receiveOperations(&[valid.clone(), invalid.clone()]).unwrap();
-    bindings.prepareSyncedOperations(&journal.pendingOperations().unwrap()).unwrap();
-    assert_eq!(journal.currentLocalClock().unwrap().sequenceFor("remote"), 1);
-    assert!(bindings.applySyncedOperation(&invalid).is_err());
-    bindings.applySyncedOperation(&valid).unwrap();
+    let valid = operation(3, "valid");
+    let suffix = operation(4, "invalid");
+    let operations = [prefix.clone(), invalid, valid.clone(), suffix.clone()];
+    journal.receiveOperations(&operations).unwrap();
+    bindings.prepareSyncedOperations(&operations).unwrap();
+    assert_eq!(journal.currentLocalClock().unwrap().sequenceFor("invalid-origin"), 0);
+    let outcomes = bindings.applyReceivedOperations(binding_owners(&operations)).unwrap();
+    assert!(outcomes["invalid"].is_err());
+    assert!(outcomes["valid"].is_ok());
+    assert_eq!(bindings.binding("invalid").unwrap().generation, prefix.sequence);
+    assert!(!journal.shouldApplyOperation(&prefix).unwrap());
     assert!(!journal.shouldApplyOperation(&valid).unwrap());
+    assert!(journal.shouldApplyOperation(&suffix).unwrap());
     journal.completeOperations(&[valid]).unwrap();
-    assert_eq!(journal.pendingOperations().unwrap().len(), 1);
-    assert_eq!(journal.pendingOperations().unwrap()[0].opId, invalid.opId);
+    assert_eq!(journal.pendingOperations().unwrap(), vec![operations[1].clone(), prefix, suffix]);
+}
+
+/// A restart between version commit and owner acknowledgment retains the CAS-visible state.
+#[test]
+fn committed_binding_versions_recover_before_kernel_acknowledgment() {
+    let f = Fixture::new();
+    let bindings = CoreNodeBindingStore::new(f.host.clone()).unwrap();
+    let journal = f.journal();
+    let previous = operation(1, "deleted");
+    journal.receiveOperations(std::slice::from_ref(&previous)).unwrap();
+    assert!(bindings.applyReceivedOperations(binding_owners(std::slice::from_ref(&previous))).unwrap()["deleted"].is_ok());
+    journal.completeOperations(&[previous]).unwrap();
+
+    let mut deletion = operation(2, "deleted");
+    deletion.operation = "delete".into();
+    deletion.payload = serde_json::Value::Null;
+    let incoming = operation(3, "route");
+    let operations = [deletion, incoming.clone()];
+    journal.receiveOperations(&operations).unwrap();
+    assert!(bindings.bindingOptional("route").unwrap().is_none());
+    assert!(bindings.bindingOptional("deleted").unwrap().is_some());
+    assert!(bindings.applyReceivedOperations(binding_owners(&operations)).unwrap().values().all(Result::is_ok));
+    assert_eq!(journal.pendingOperations().unwrap(), operations);
+
+    let host = Fixture::host(&f.root);
+    let reopened = CoreNodeBindingStore::new(host.clone()).unwrap();
+    let recovered_journal = SyncOperationStore::new(host, "runtime/sync");
+    assert!(reopened.bindingOptional("deleted").unwrap().is_none());
+    assert!(reopened.compareAndSet("route", "wrong-node", "local-node").is_err());
+    assert_eq!(reopened.compareAndSet("route", "remote-node", "remote-node").unwrap().operation, incoming);
+    let local = reopened.compareAndSet("route", "remote-node", "local-node").unwrap();
+    assert_eq!(local.binding.generation, incoming.sequence + 1);
+    assert!(reopened.applyReceivedOperations(binding_owners(&operations)).unwrap().values().all(Result::is_ok));
+    recovered_journal.completeOperations(&operations).unwrap();
+    assert_eq!(reopened.binding("route").unwrap(), local.binding);
+    assert!(recovered_journal.pendingOperations().unwrap().is_empty());
+}
+
+/// A failed metadata transaction leaves every original pending and the cache untouched.
+#[test]
+fn failed_binding_version_batch_keeps_pending_and_cache_unchanged() {
+    let f = Fixture::new();
+    let bindings = CoreNodeBindingStore::new(f.host.clone()).unwrap();
+    let journal = f.journal();
+    let operations = [operation(1, "first"), operation(2, "second")];
+    journal.receiveOperations(&operations).unwrap();
+    assert!(bindings.bindingOptional("first").unwrap().is_none());
+    let mut connection = f.host.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap();
+    connection.executeBatch("CREATE TRIGGER fail_second_binding BEFORE INSERT ON entity_versions
+        WHEN NEW.sequence=2 BEGIN SELECT RAISE(ABORT, 'injected version failure'); END;").unwrap();
+    assert!(bindings.applyReceivedOperations(binding_owners(&operations)).unwrap_err().contains("injected version failure"));
+    assert!(bindings.bindingOptional("first").unwrap().is_none());
+    assert!(journal.shouldApplyOperation(&operations[0]).unwrap());
+    assert_eq!(journal.pendingOperations().unwrap(), operations);
+    connection.executeBatch("DROP TRIGGER fail_second_binding;").unwrap();
+    assert!(bindings.applyReceivedOperations(binding_owners(&operations)).unwrap().values().all(Result::is_ok));
+    journal.completeOperations(&operations).unwrap();
+    assert_eq!(bindings.binding("second").unwrap().generation, 2);
 }
 
 #[test]

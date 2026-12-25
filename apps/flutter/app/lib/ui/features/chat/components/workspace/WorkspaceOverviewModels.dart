@@ -155,7 +155,10 @@ class WorkspaceMountedFolder {
   final String relativePath;
 
   /// Labels declared internal namespaces independently of their platform backing directory.
-  bool? get shared {
+  bool? get shared => sharedForPath(path);
+
+  /// Classifies a workspace path without requiring a chat-relative alias.
+  static bool? sharedForPath(String path) {
     final address = Uri.parse(path);
     final local = address.hasAuthority
         ? '/${address.host}${address.path}'

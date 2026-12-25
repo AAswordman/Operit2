@@ -164,6 +164,8 @@ Rust Core、平台 Host、节点连接、持久化同步和插件运行时已经
 
 ### CLI/TUI
 
+`operit2 acp` 通过 stdio 提供 ACP Agent；`operit2 a2a serve` 通过需要认证的 HTTP JSON-RPC 提供 A2A 0.3 服务端。两者都连接现有 Core。启动和调用方式见 [A2A 服务端](docs/a2a-server.md)。
+
 从仓库根目录执行：
 
 ```powershell

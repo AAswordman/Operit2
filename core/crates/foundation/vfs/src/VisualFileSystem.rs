@@ -17,9 +17,27 @@ pub struct VisualFileSystem {
 }
 
 impl VisualFileSystem {
+    /// Opens a directory, materializing only direct project roots in the local namespace.
+    fn openDirectory(&self, path: &str) -> Result<ResolvedVfsPath, String> {
+        let resolved = self.resolvePath(path)?;
+        let root = operit_host_contract::RuntimeStorageLayout::VFS_LOCAL_WORKSPACES_ROOT;
+        if crate::VfsPath::relativePath(root, &resolved.vfsPath)?
+            .is_some_and(|name| !name.is_empty() && !name.contains('/')) {
+            self.makeDirectory(&resolved.vfsPath, true)?;
+        }
+        Ok(resolved)
+    }
+
+    /// Opens a workspace directory and returns its validated virtual address.
+    pub fn openWorkspacePath(&self, path: &str) -> Result<String, String> {
+        let resolved = self.openDirectory(path)?;
+        self.host.validatePath(&resolved.physicalPath, "workspace").map_err(hostErrorMessage)?;
+        crate::VfsPath::canonicalizeVfsPath(&resolved.vfsPath)
+    }
+
     /// Observes successful VFS writes, removals and replacements under one directory.
     pub fn watchChanges(&self, root: &str, changed: Arc<dyn Fn() + Send + Sync>) -> Result<crate::FileChanges::FileChangeSubscription, String> {
-        Ok(crate::FileChanges::subscribe(self.resolvePath(root)?.physicalPath, changed))
+        Ok(crate::FileChanges::subscribe(self.openDirectory(root)?.physicalPath, changed))
     }
 
     /// Identifies namespace-only directories whose children are provided by the VFS mapper.
@@ -156,7 +174,7 @@ impl VisualFileSystem {
         host: &dyn operit_host_contract::TerminalHost,
         path: &str,
     ) -> Result<String, String> {
-        self.resolvePath(path)?.terminalDirectory(host)
+        self.openDirectory(path)?.terminalDirectory(host)
     }
 
     /// Returns the guest path and the native binding, if the profile requested one.
@@ -165,7 +183,7 @@ impl VisualFileSystem {
     ) -> operit_host_contract::HostResult<(String, Option<String>)> {
         let native = std::cell::Cell::new(None);
         let guest = host.resolveWorkspaceDirectory(terminal, kind, path, primary, &|directory| {
-            let resolved = self.resolvePath(directory).map_err(operit_host_contract::HostError::new)?;
+            let resolved = self.openDirectory(directory).map_err(operit_host_contract::HostError::new)?;
             native.set(resolved.nativePath().ok());
             Ok(resolved.physicalPath)
         })?;
@@ -264,7 +282,7 @@ impl VisualFileSystem {
             }
             return Ok(entries);
         }
-        let resolved = self.resolvePath(path)?;
+        let resolved = self.openDirectory(path)?;
         self.host
             .listFiles(&resolved.physicalPath)
             .map_err(hostErrorMessage)

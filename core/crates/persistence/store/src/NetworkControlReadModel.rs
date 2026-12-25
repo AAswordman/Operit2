@@ -63,6 +63,20 @@ impl NetworkControlReadModel {
         }
     }
 
+    /// The first valid bootstrap in replay order defines a single SQL checkpoint lineage.
+    pub(crate) fn bootstrap_node(&self, space_id: &str) -> Result<Option<String>, String> {
+        self.check(space_id)?;
+        for operation in self.commands.get(space_id).into_iter().flatten() {
+            let record = decodeControlOperation(operation)?;
+            if let crate::NetworkControlStore::NetworkControlCommand::Bootstrap { initialAdminNodeId } = record.command {
+                if initialAdminNodeId == record.issuerNodeId && record.issuerNodeId == operation.originDeviceId {
+                    return Ok(Some(initialAdminNodeId));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn commands(&self, space_id: &str) -> Result<Vec<SyncOperation>, String> {
         self.check(space_id)?;
         Ok(self.commands.get(space_id).cloned().unwrap_or_default())

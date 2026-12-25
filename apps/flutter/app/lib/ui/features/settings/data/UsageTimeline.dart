@@ -278,8 +278,10 @@ class UsageTimelineData {
                 record.inputTokens + record.outputTokens,
               UsageTimelineMetric.input => record.inputTokens,
               UsageTimelineMetric.output => record.outputTokens,
-              UsageTimelineMetric.cached =>
-                record.cachedInputTokens.clamp(0, record.inputTokens),
+              UsageTimelineMetric.cached => record.cachedInputTokens.clamp(
+                0,
+                record.inputTokens,
+              ),
               UsageTimelineMetric.requests => 1,
               _ => 0,
             };
@@ -408,6 +410,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
   late int _end;
   int? _selected;
   String _selectedPlot = 'usage-timeline-plot';
+  RangeValues? _rangePreview;
   int _gestureStart = 0;
   int _gestureEnd = 0;
   double _gestureX = 0;
@@ -893,7 +896,9 @@ class _UsageTimelineState extends State<UsageTimeline> {
           label: '${_metricLabel(l10n, data.metric)}, $bucketLabel',
           child: Listener(
             onPointerSignal: (event) {
-              if (event is PointerScrollEvent &&
+              if (plotKey == 'usage-timeline-plot' &&
+                  event is PointerScrollEvent &&
+                  event.scrollDelta.dy != 0 &&
                   plot.contains(event.localPosition)) {
                 GestureBinding.instance.pointerSignalResolver.register(event, (
                   _,
@@ -1271,23 +1276,34 @@ class _UsageTimelineState extends State<UsageTimeline> {
           ),
           Semantics(
             label: l10n.settingsDataTimelineRange,
-            child: RangeSlider(
-              values: RangeValues(
-                ((_start - _lower) / (_upper - _lower)).clamp(0, 1),
-                ((_end - _lower) / (_upper - _lower)).clamp(0, 1),
-              ),
-              labels: RangeLabels(
-                _dateTime(_start, seconds: data.bucketMs < _minuteMs),
-                _dateTime(_end, seconds: data.bucketMs < _minuteMs),
-              ),
-              onChanged: (values) {
+            child: StatefulBuilder(
+              builder: (context, updateSlider) {
                 final lower = _lower;
                 final span = _upper - lower;
-                setState(
-                  () => _setWindow(
-                    lower + (values.start * span).round(),
-                    lower + (values.end * span).round(),
+                final values =
+                    _rangePreview ??
+                    RangeValues(
+                      ((_start - lower) / span).clamp(0, 1),
+                      ((_end - lower) / span).clamp(0, 1),
+                    );
+
+                /// Maps a slider position to the shared timeline bounds.
+                int timeAt(double fraction) =>
+                    lower + (fraction * span).round();
+
+                final seconds = data.bucketMs < _minuteMs;
+                return RangeSlider(
+                  values: values,
+                  labels: RangeLabels(
+                    _dateTime(timeAt(values.start), seconds: seconds),
+                    _dateTime(timeAt(values.end), seconds: seconds),
                   ),
+                  // Keep the six chart aggregates intact while moving a thumb.
+                  onChanged: (next) => updateSlider(() => _rangePreview = next),
+                  onChangeEnd: (next) => setState(() {
+                    _rangePreview = null;
+                    _setWindow(timeAt(next.start), timeAt(next.end));
+                  }),
                 );
               },
             ),
@@ -1566,6 +1582,7 @@ class _TimelinePainter extends CustomPainter {
               : Offset(xAt(index), yAt(series.values[index]!)),
       ];
       final color = colorFor(series);
+      final strokePath = Path();
       var segStart = -1;
       for (var index = 0; index <= points.length; index++) {
         final hasPoint = index < points.length && points[index] != null;
@@ -1574,7 +1591,9 @@ class _TimelinePainter extends CustomPainter {
         } else if (!hasPoint && segStart != -1) {
           if (index - segStart >= 2) {
             final segment = points.sublist(segStart, index);
-            final fillPath = buildUsageTimelineCurve(segment)
+            final curve = buildUsageTimelineCurve(segment);
+            strokePath.addPath(curve, Offset.zero);
+            final fillPath = curve
               ..lineTo(segment.last!.dx, plot.bottom)
               ..lineTo(segment.first!.dx, plot.bottom)
               ..close();
@@ -1595,7 +1614,7 @@ class _TimelinePainter extends CustomPainter {
         }
       }
       canvas.drawPath(
-        buildUsageTimelineCurve(points),
+        strokePath,
         Paint()
           ..color = color
           ..style = PaintingStyle.stroke

@@ -32,6 +32,7 @@ pub struct WorkspaceFileEntry {
     pub isDirectory: bool,
     pub size: i64,
     pub lastModified: String,
+    pub syncPolicyValid: Option<bool>,
 }
 
 /// Base64-encoded file bytes returned through the workspace bridge.
@@ -45,6 +46,15 @@ pub struct WorkspaceFileBytes {
 pub struct WorkspaceFileInfo {
     pub size: i64,
     pub remote: bool,
+    pub downloadKey: Option<String>,
+    pub downloadedBytes: i64,
+}
+
+/// Acknowledges the local write without passing file contents through Flutter.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceDownloadProgress {
+    pub downloadedBytes: i64,
+    pub localPath: Option<String>,
 }
 
 /// A bounded VFS read and the source length observed during that read.
@@ -146,7 +156,7 @@ impl WorkspaceService {
                 .ok_or_else(|| PreferencesDataStoreError::Message(format!("Workspace does not exist: {workspaceId}")))?;
             Ok(workspace.folders.into_iter().map(|folder| WorkspaceFileEntry {
                 name: folder.name.clone(), path: folder.path, relativePath: folder.name,
-                isDirectory: true, size: 0, lastModified: String::new(),
+                isDirectory: true, size: 0, lastModified: String::new(), syncPolicyValid: None,
             }).collect())
         })
     }
@@ -194,11 +204,48 @@ impl WorkspaceService {
                 Some(node) => VfsPath::nodePath(node, &inner),
                 None => inner,
             };
-            let info = service.fileExists(&address).await?;
-            if !info.exists || info.isDirectory || info.size < 0 {
+            if owner.is_none() {
+                let info = service.fileExists(&address).await?;
+                if !info.exists || info.isDirectory || info.size < 0 {
+                    return Err("Cannot inspect workspace file".into());
+                }
+                return Ok(WorkspaceFileInfo { size: info.size, remote: false, downloadKey: None, downloadedBytes: 0 });
+            }
+            let ToolResultData::FileInfoData(info) = service.fileTool("file_info", &[("path", &address)]).await? else {
+                return Err("File tool returned invalid metadata".into());
+            };
+            if !info.exists || info.fileType == "directory" || info.size < 0 {
                 return Err("Cannot inspect workspace file".into());
             }
-            Ok(WorkspaceFileInfo { size: info.size, remote: owner.is_some() })
+            use sha2::{Digest, Sha256};
+            let version = format!("{address}\0{}\0{}", info.size, info.lastModified);
+            let key = format!("{:x}", Sha256::digest(version.as_bytes()));
+            let downloadedBytes = tools.workspacePartSize(&key)?;
+            Ok(WorkspaceFileInfo { size: info.size, remote: true, downloadKey: Some(key), downloadedBytes })
+        }
+    }
+
+    /// Transfers one range so the preview can stop between acknowledged writes.
+    pub fn downloadWorkspaceFileChunk(&self, path: String, downloadKey: String, offset: i64, size: i64)
+        -> impl std::future::Future<Output = Result<WorkspaceDownloadProgress, String>> + 'static {
+        let handler = self.toolHandler.clone();
+        async move {
+            let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
+                .ok_or("File system is unavailable")?;
+            let target = Self::fileTarget(VfsPath::normalizeAddress(&path)?, None, false);
+            let (downloadedBytes, localPath) = tools.pullWorkspaceChunk(&target, &downloadKey, offset, size).await?;
+            Ok(WorkspaceDownloadProgress { downloadedBytes, localPath })
+        }
+    }
+
+    /// Discards a staged download without resolving or mutating the source file.
+    pub fn discardWorkspaceDownload(&self, downloadKey: String)
+        -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let handler = self.toolHandler.clone();
+        async move {
+            let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
+                .ok_or("File system is unavailable")?;
+            tools.discardWorkspacePart(&downloadKey).await
         }
     }
 
@@ -382,6 +429,12 @@ impl WorkspaceService {
                     isDirectory: true,
                     size: 0,
                     lastModified: String::new(),
+                    syncPolicyValid: VfsPath::managedStoragePath(&folder.path).map(|root| {
+                        let host = self.runtimeStorageHost.as_ref();
+                        operit_store::FileSyncPolicy::FileSyncPolicy::load(host, &root)
+                            .and_then(|policy| policy.rules(host, &root))
+                            .is_ok()
+                    }),
                 })
                 .collect::<Vec<_>>();
             workspaceEntries
@@ -430,7 +483,7 @@ impl WorkspaceService {
                             score,
                             entry: WorkspaceFileEntry {
                                 name: entry.name, path: childPath.clone(), relativePath: childRelative.clone(),
-                                isDirectory: entry.isDirectory, size: entry.size, lastModified: entry.lastModified,
+                                isDirectory: entry.isDirectory, size: entry.size, lastModified: entry.lastModified, syncPolicyValid: None,
                             },
                         });
                     }
@@ -497,6 +550,7 @@ impl WorkspaceService {
                 isDirectory: entry.isDirectory,
                 size: entry.size,
                 lastModified: entry.lastModified,
+                syncPolicyValid: None,
             });
         }
         browserEntries.sort_by(|left, right| {

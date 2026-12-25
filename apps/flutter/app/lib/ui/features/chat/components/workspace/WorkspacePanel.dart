@@ -1377,7 +1377,14 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   Widget _buildTabContent(WorkspaceTab tab, {int paneIndex = 0}) {
     return WorkspaceTabContent(
       tab: tab,
-      pluginHostState: _session.pluginHostState,
+      pluginHostState: {
+        ..._session.pluginHostState,
+        'workspaceId': _workspaceOverviewChatScope?.chats.firstOrNull?.workspaceId,
+        'workspaceFolders': [
+          for (final folder in _workspaceOverviewMountedFolders)
+            {'name': folder.name, 'path': folder.path},
+        ],
+      },
       workspacePath: widget.workspacePath,
       fileDirectory: widget.fileDirectory,
       workspaceUsage: _workspaceOverviewUsage(),
@@ -1959,14 +1966,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
               !identical(_session, session)) {
             throw StateError(l10n.workspaceUnbindChanged);
           }
-          if ([...session.tabs, ...session.secondaryTabs]
-              .where(affected)
-              .any(
-                (tab) =>
-                    session.dirtyPluginFiles.contains(tab) ||
-                    tab.textDocument?.isDirty == true ||
-                    tab.textDocument?.isSaving == true,
-              )) {
+          if (session.hasUnsavedFolderEdits(path)) {
             throw StateError(l10n.workspacePluginUnsavedChanges);
           }
           await widget.chatCore.unmountChatWorkspaceFolder(

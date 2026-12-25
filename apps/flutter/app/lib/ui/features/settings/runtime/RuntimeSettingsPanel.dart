@@ -26,6 +26,18 @@ import 'DeviceSpaceConnectionLabels.dart';
 import 'NetworkControlPanel.dart';
 import 'SpaceIdentityLabels.dart';
 
+const _transactionRetentionPolicy = 'sync.transactionRetentionDays';
+const _updatePolicyCapability = 'network.policy.update';
+const _defaultTransactionRetentionDays = '7';
+
+/// Parses a positive decimal value within the unsigned 32-bit range.
+int? _parseTransactionRetentionDays(String value) {
+  final decimal = value.trim();
+  if (!RegExp(r'^[0-9]+$').hasMatch(decimal)) return null;
+  final days = int.tryParse(decimal, radix: 10);
+  return days != null && days > 0 && days <= 0xffffffff ? days : null;
+}
+
 String _deviceInfoName(generated.LinkDeviceInfo info) {
   if (info.customName != null) return info.customName!;
   final parts = [
@@ -1066,6 +1078,91 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     }
   }
 
+  /// Shows the current space's retention policy to all members.
+  Widget? _transactionRetentionSetting(AppLocalizations l10n) {
+    final control = _control;
+    if (control == null || control.spaceId != _currentDeviceSpace?.spaceId) {
+      return null;
+    }
+    final value =
+        control.policies[_transactionRetentionPolicy] ??
+        _defaultTransactionRetentionDays;
+    final days = _parseTransactionRetentionDays(value);
+    final canEdit = _localHasCapability(_updatePolicyCapability);
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.history_outlined),
+      title: Text(l10n.settingsRuntimeTransactionRetention),
+      subtitle: Text(
+        days == null
+            ? l10n.settingsRuntimeTransactionRetentionInvalid
+            : l10n.settingsRuntimeTransactionRetentionDays(days),
+      ),
+      trailing: canEdit ? const Icon(Icons.edit_outlined) : null,
+      onTap: canEdit && !_busy
+          ? () => _editTransactionRetention(control.spaceId, value)
+          : null,
+    );
+  }
+
+  /// Validates and updates the current space's retention policy.
+  Future<void> _editTransactionRetention(String spaceId, String value) async {
+    final l10n = context.l10n;
+    final form = GlobalKey<FormState>();
+    final days = await showDialog<int>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.settingsRuntimeTransactionRetention),
+        content: Form(
+          key: form,
+          child: TextFormField(
+            initialValue: value,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(errorMaxLines: 3),
+            validator: (text) => _parseTransactionRetentionDays(text!) == null
+                ? l10n.settingsRuntimeTransactionRetentionInvalid
+                : null,
+            onSaved: (text) => Navigator.of(
+              dialogContext,
+            ).pop(_parseTransactionRetentionDays(text!)),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(l10n.cancel),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState!.validate()) form.currentState!.save();
+            },
+            child: Text(l10n.save),
+          ),
+        ],
+      ),
+    );
+    if (days == null ||
+        !mounted ||
+        !isPageActive ||
+        _busy ||
+        _currentDeviceSpace?.spaceId != spaceId ||
+        !_localHasCapability(_updatePolicyCapability)) {
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await _clients.server.runtimeRemoteLinkService.updateDeviceSpacePolicy(
+        policyId: _transactionRetentionPolicy,
+        value: days.toString(),
+      );
+      await _pullDeviceSpaceControl();
+    } catch (error) {
+      if (mounted) _showDeviceFeedback(error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   /// Rebuilds synchronization history from this device's current content.
   Future<void> _resetTransactions() async {
     if (_busy) return;
@@ -1363,6 +1460,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
         onRenameDevice: () => _rename(device: true),
         onLeave: _leaveCurrentDeviceSpace,
         onResetTransactions: _resetTransactions,
+        transactionRetentionSetting: _transactionRetentionSetting(l10n),
         onReplaceNodeIdentity: _replaceNodeIdentity,
         onOpenProfile: widget.onOpenProfile,
         onDisconnectDevice: _disconnectDeviceSpaceConnection,
@@ -1539,6 +1637,7 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
     required this.onRenameDevice,
     required this.onLeave,
     required this.onResetTransactions,
+    required this.transactionRetentionSetting,
     required this.onReplaceNodeIdentity,
     required this.onOpenProfile,
     required this.onDisconnectDevice,
@@ -1553,6 +1652,7 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
   final VoidCallback onRenameDevice;
   final VoidCallback onLeave;
   final VoidCallback onResetTransactions;
+  final Widget? transactionRetentionSetting;
   final VoidCallback onReplaceNodeIdentity;
   final VoidCallback onOpenProfile;
   final Future<generated.RuntimeDeviceSpaceTopology> Function(String deviceId)
@@ -1712,6 +1812,7 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
                     onDisconnectDevice: onDisconnectDevice,
                     busy: busy,
                   ),
+                  ?transactionRetentionSetting,
                   if (connectionMessage != null) ...<Widget>[
                     const SizedBox(height: 8),
                     _InlineStatus(

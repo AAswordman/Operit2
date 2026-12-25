@@ -9,9 +9,12 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::ptr;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_PIPE_BUSY};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_PIPE_BUSY, ERROR_PIPE_LISTENING};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -134,6 +137,46 @@ fn create_pipe(path: &Path, first: bool) -> io::Result<NamedPipeServer> {
     server
 }
 
+/// Mio registers a read before ConnectNamedPipe completes. Its completion can
+/// still report the listening state after connect() has admitted the client.
+struct AcceptedPipe<T> {
+    pipe: T,
+    first_read: bool,
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for AcceptedPipe<T> {
+    /// Consume only the stale pre-connect completion. Mio has already armed
+    /// the connected read, whose readiness, EOF and errors must pass through.
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 { return Poll::Ready(Ok(())); }
+        let result = Pin::new(&mut self.pipe).poll_read(cx, buf);
+        if self.first_read && result.is_ready() {
+            self.first_read = false;
+            if matches!(&result, Poll::Ready(Err(error)) if error.raw_os_error() == Some(ERROR_PIPE_LISTENING as i32)) {
+                return Pin::new(&mut self.pipe).poll_read(cx, buf);
+            }
+        }
+        result
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for AcceptedPipe<T> {
+    /// Forward writes to the same connected instance.
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.pipe).poll_write(cx, bytes)
+    }
+
+    /// Forward flush readiness without waiting on the caller thread.
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.pipe).poll_flush(cx)
+    }
+
+    /// Preserve Tokio's shutdown semantics.
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.pipe).poll_shutdown(cx)
+    }
+}
+
 /// Owns the pending pipe instance while accepted clients execute independently.
 pub struct ControlListener {
     path: PathBuf,
@@ -154,7 +197,7 @@ impl ControlListener {
         self.pending.connect().await?;
         let next = create_pipe(&self.path, false)?;
         let connected = std::mem::replace(&mut self.pending, next);
-        Ok(Box::new(connected))
+        Ok(Box::new(AcceptedPipe { pipe: connected, first_read: true }))
     }
 }
 
@@ -209,6 +252,28 @@ mod tests {
 
     use super::transport_tests::TestEndpoint;
     use super::{connect, spawn_detached, termination_signal, ControlListener};
+
+    /// Injects the delayed Windows completion before data and again after it.
+    #[tokio::test]
+    async fn only_preconnect_listening_completion_is_consumed() {
+        use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
+        use std::{io, pin::Pin, task::{Context, Poll}};
+        struct Completions(u8);
+        impl AsyncRead for Completions {
+            /// Emit listening, pending, data, then a real transport failure.
+            fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+                self.0 += 1;
+                match self.0 {
+                    2 => { cx.waker().wake_by_ref(); Poll::Pending }
+                    3 => { buf.put_slice(b"x"); Poll::Ready(Ok(())) }
+                    _ => Poll::Ready(Err(io::Error::from_raw_os_error(536))),
+                }
+            }
+        }
+        let mut pipe = super::AcceptedPipe { pipe: Completions(0), first_read: true };
+        assert_eq!(pipe.read_u8().await.unwrap(), b'x');
+        assert_eq!(pipe.read_u8().await.unwrap_err().raw_os_error(), Some(536));
+    }
 
     /// Checks that an existing named pipe cannot be taken over by another listener.
     #[tokio::test]

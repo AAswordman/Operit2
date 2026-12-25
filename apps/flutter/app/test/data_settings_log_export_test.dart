@@ -85,12 +85,74 @@ void main() {
     expect(visits, 1);
   });
 
+  testWidgets('advanced JSON expands inline and keeps picks across searches', (
+    tester,
+  ) async {
+    final l = await _pumpPanel(tester, _JsonPickerBridge(), showLogs: false);
+    final advanced = find.text(l.settingsDataAdvancedBackupOptions);
+    await _reveal(tester, advanced);
+    expect(find.text(l.settingsDataJsonScope), findsOneWidget);
+    expect(find.text(l.settingsDataExportChatJson), findsNothing);
+    expect(find.text(l.settingsDataJsonImport), findsNothing);
+    await tester.tap(advanced);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(DataSettingsPanel),
+        matching: find.text(l.settingsDataJsonImport),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(l.settingsDataExportModelJson), findsOneWidget);
+    expect(
+      find.text(l.settingsDataAdvancedBackupOptionsDescription),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(find.text(l.settingsDataJsonImport));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l.settingsDataExportChatJson));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Notes'));
+    await tester.enterText(find.byType(TextField), 'plan');
+    await tester.pumpAndSettle();
+    expect(find.text('Notes'), findsNothing);
+    await tester.tap(find.text(l.settingsDataJsonSelectAll));
+    await tester.pumpAndSettle();
+    expect(find.text(l.settingsDataJsonExportSelected(3)), findsOneWidget);
+    await tester.tap(find.text(l.settingsDataJsonClear));
+    await tester.pumpAndSettle();
+    expect(find.text(l.settingsDataJsonExportSelected(0)), findsOneWidget);
+    await tester.tap(find.text(l.cancel));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l.settingsDataExportModelJson));
+    await tester.pumpAndSettle();
+    expect(find.text('alpha'), findsOneWidget);
+    expect(find.text('beta'), findsOneWidget);
+    await tester.tap(find.text(l.settingsDataJsonSelectAll));
+    await tester.pumpAndSettle();
+    expect(find.text(l.settingsDataJsonExportSelected(2)), findsOneWidget);
+    await tester.tap(find.text(l.cancel));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    await tester.tap(advanced);
+    await tester.pumpAndSettle();
+    expect(find.text(l.settingsDataExportChatJson), findsNothing);
+    expect(find.text(l.settingsDataJsonImport), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Operit1 import opens the shared page before choosing a file', (
     tester,
   ) async {
     final l10n = await _pumpPanel(tester, _LogBridge(), showLogs: false);
     final action = find.text(l10n.settingsDataImportOperit1Snapshot);
-    await _reveal(tester, action);
+    expect(action.hitTestable(), findsOneWidget);
+    expect(
+      tester.getTopLeft(action).dy,
+      lessThan(
+        tester.getTopLeft(find.text(l10n.settingsDataDatabaseBackup)).dy,
+      ),
+    );
     await tester.tap(action);
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text(l10n.onboardingPickSnapshotFile), findsOneWidget);
@@ -118,7 +180,8 @@ void main() {
       final bridge = _StorageBridge()..pendingScan = pending.future;
       final l = await _pumpPanel(tester, bridge, showLogs: false);
       expect(bridge.scans, 0);
-      expect(find.text(l.settingsDataImportChatJson), findsNothing);
+      await _openMaintenance(tester, l);
+      await _reveal(tester, find.text(l.storageUsageTitle));
       await tester.tap(find.text(l.storageUsageTitle));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 450));
@@ -315,9 +378,18 @@ Future<AppLocalizations> _pumpPanel(
     tester.element(find.byType(DataSettingsPanel)),
   )!;
   if (showLogs) {
+    await _openMaintenance(tester, l10n);
     await _reveal(tester, find.text(l10n.settingsDataExportLogs));
   }
   return l10n;
+}
+
+/// Expands the storage and diagnostics section below the transfer actions.
+Future<void> _openMaintenance(WidgetTester tester, AppLocalizations l) async {
+  final section = find.text(l.settingsDataMaintenance);
+  await _reveal(tester, section);
+  await tester.tap(section);
+  await tester.pumpAndSettle();
 }
 
 /// Reads the effective typography after inherited and list tile styles merge.
@@ -377,6 +449,52 @@ class _LogSavePlatform extends FileSelectorPlatform {
     }
     text = utf8.decode(await file.readAsBytes());
     return FileSaveLocation('/selected/diagnostics.log');
+  }
+}
+
+class _JsonPickerBridge extends _LogBridge {
+  /// Returns only the model labels and identities used by the export picker.
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName != 'listJsonModels') return super.callBytes(request);
+    return encodeCoreLink({
+      'Ok': [
+        for (final id in ['alpha', 'beta'])
+          {
+            'providerName': 'Example',
+            'selection': {'providerId': 'example', 'modelId': id},
+          },
+      ],
+    });
+  }
+
+  /// Offers only summaries so the picker cannot load any message content.
+  @override
+  Stream<CoreEvent> watchStream(CoreWatchRequest request) {
+    expect(request.propertyName, 'chatHistoryListItemsFlow');
+    return Stream.value(
+      CoreEvent.raw(
+        requestId: request.requestId,
+        target: request.target,
+        propertyName: request.propertyName,
+        kind: 'Snapshot',
+        valueBytes: encodeCoreLink([
+          for (final title in ['Notes', 'Plan A', 'Plan B', 'Journal'])
+            {
+              'id': title,
+              'title': title,
+              'updatedAt': '1750000000000',
+              'displayOrder': 0,
+              'messageCount': 12,
+              'workspaceId': null,
+              'workspaceName': null,
+              'locked': false,
+              'pinned': false,
+            },
+        ]),
+        decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
+      ),
+    );
   }
 }
 

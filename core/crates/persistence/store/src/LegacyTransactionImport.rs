@@ -1,11 +1,8 @@
-//! The JSONL journal owns record locations and routing metadata, never payload trees.
-//! Every reader uses bounded Host ranges; payloads are opened only by their owner.
+//! Bounded legacy file readers and routing headers for the SQL journal.
 use std::io::{self, BufRead, BufReader, Read};
 
 use operit_host_api::RuntimeStorageHost;
-use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::value::RawValue;
+use serde::{Deserialize, Serialize};
 
 use crate::PreferenceMerge::PLUGIN_MERGE_DECLARATION_KEY;
 use crate::SyncOperationStore::{
@@ -44,7 +41,7 @@ impl Read for JournalReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let length = buffer
             .len()
-            .min(JOURNAL_READ_BYTES)
+            .min(1024 * 1024)
             .min(self.remaining.min(usize::MAX as u64) as usize);
         if length == 0 {
             return Ok(0);
@@ -109,192 +106,6 @@ pub(crate) struct PayloadRoute {
     initial: bool,
 }
 
-#[derive(Default)]
-struct RouteFields<'a> {
-    format: Option<&'a RawValue>,
-    storage_path: Option<&'a RawValue>,
-    key: Option<&'a RawValue>,
-    entries: Option<&'a RawValue>,
-    contract_version: Option<&'a RawValue>,
-    logical_time: Option<&'a RawValue>,
-    initial: Option<&'a RawValue>,
-}
-
-impl<'de> Deserialize<'de> for RouteFields<'de> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Fields;
-        impl<'de> Visitor<'de> for Fields {
-            type Value = RouteFields<'de>;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("payload routing fields")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut fields = RouteFields::default();
-                while let Some(key) = map.next_key::<String>()? {
-                    // Like Value, payload objects use their last duplicate key.
-                    match key.as_str() {
-                        "format" => fields.format = map.next_value()?,
-                        "storagePath" => fields.storage_path = map.next_value()?,
-                        "key" => fields.key = map.next_value()?,
-                        "entries" => fields.entries = map.next_value()?,
-                        "contractVersion" => fields.contract_version = map.next_value()?,
-                        "logicalTime" => fields.logical_time = map.next_value()?,
-                        "initial" => fields.initial = map.next_value()?,
-                        _ => {
-                            map.next_value::<serde::de::IgnoredAny>()?;
-                        }
-                    }
-                }
-                Ok(fields)
-            }
-        }
-        deserializer.deserialize_map(Fields)
-    }
-}
-
-/// Validate Value's number/depth rules without allocating its object/array tree.
-struct ValidatePayload;
-impl<'de> DeserializeSeed<'de> for ValidatePayload {
-    type Value = ();
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        struct Value;
-        impl<'de> Visitor<'de> for Value {
-            type Value = ();
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a JSON value")
-            }
-            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
-                Ok(())
-            }
-            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
-                Ok(())
-            }
-            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
-                Ok(())
-            }
-            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
-                Ok(())
-            }
-            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<(), E> {
-                Ok(())
-            }
-            fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
-                Ok(())
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-                while seq.next_element_seed(ValidatePayload)?.is_some() {}
-                Ok(())
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-                while map.next_key::<serde::de::IgnoredAny>()?.is_some() {
-                    map.next_value_seed(ValidatePayload)?;
-                }
-                Ok(())
-            }
-        }
-        deserializer.deserialize_any(Value)
-    }
-}
-
-struct ValidateOperationPayload;
-impl<'de> DeserializeSeed<'de> for ValidateOperationPayload {
-    type Value = ();
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        struct Operation;
-        impl<'de> Visitor<'de> for Operation {
-            type Value = ();
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a synchronization operation")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-                while let Some(key) = map.next_key::<String>()? {
-                    if key == "payload" {
-                        map.next_value_seed(ValidatePayload)?;
-                    } else {
-                        map.next_value::<serde::de::IgnoredAny>()?;
-                    }
-                }
-                Ok(())
-            }
-        }
-        deserializer.deserialize_map(Operation)
-    }
-}
-
-fn string_field(raw: Option<&RawValue>) -> Option<String> {
-    raw.and_then(|value| serde_json::from_str(value.get()).ok())
-}
-
-struct MergeEntries;
-impl<'de> DeserializeSeed<'de> for MergeEntries {
-    type Value = bool;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<bool, D::Error> {
-        struct Entries;
-        impl<'de> Visitor<'de> for Entries {
-            type Value = bool;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("preference transaction entries")
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut entries: A) -> Result<bool, A::Error> {
-                let mut found = false;
-                while let Some(raw) = entries.next_element::<&RawValue>()? {
-                    let fields =
-                        serde_json::from_str::<RouteFields<'_>>(raw.get()).unwrap_or_default();
-                    found |=
-                        string_field(fields.key).as_deref().is_some_and(|key| [PLUGIN_MERGE_DECLARATION_KEY,crate::PluginPreferenceSchema::KEY].contains(&key));
-                }
-                Ok(found)
-            }
-        }
-        deserializer.deserialize_seq(Entries)
-    }
-}
-
-impl PayloadRoute {
-    fn parse(raw: &RawValue) -> Self {
-        let fields = serde_json::from_str::<RouteFields<'_>>(raw.get()).unwrap_or_default();
-        let encrypted = string_field(fields.format).as_deref() == Some(ENCRYPTED_FORMAT);
-        let merge_entries = fields.entries.is_some_and(|entries| {
-            MergeEntries
-                .deserialize(&mut serde_json::Deserializer::from_str(entries.get()))
-                .unwrap_or(false)
-        });
-        Self {
-            encrypted,
-            storage_path: string_field(fields.storage_path),
-            merge_metadata: string_field(fields.key).as_deref().is_some_and(|key| [PLUGIN_MERGE_DECLARATION_KEY,crate::PluginPreferenceSchema::KEY].contains(&key))
-                || merge_entries,
-            contract_version: fields
-                .contract_version
-                .and_then(|v| serde_json::from_str(v.get()).ok()),
-            logical_time: fields
-                .logical_time
-                .and_then(|v| serde_json::from_str(v.get()).ok()),
-            initial: fields.initial.is_some_and(|v| v.get() == "true"),
-        }
-    }
-
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RecordFields<'a> {
-    op_id: String,
-    origin_device_id: String,
-    sequence: i64,
-    domain: String,
-    entity_type: String,
-    entity_id: String,
-    operation: String,
-    semantics: SyncOperationSemantics,
-    #[serde(borrow)]
-    payload: &'a RawValue,
-    created_at: i64,
-    // Required even though the index does not need to retain it.
-    #[serde(rename = "schemaVersion")]
-    _schema_version: i32,
-}
-
 /// An immutable location; no JSON business value is retained in an index.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct JournalRecord {
@@ -338,27 +149,7 @@ impl JournalRecord {
         }
     }
 
-    pub(crate) fn parse(bytes: &[u8], offset: u64) -> Result<Self, serde_json::Error> {
-        let fields: RecordFields<'_> = serde_json::from_slice(bytes)?;
-        // Validate in the enclosing operation so payload recursion has exactly
-        // the same limit as decoding SyncOperation, including its outer object.
-        ValidateOperationPayload.deserialize(&mut serde_json::Deserializer::from_slice(bytes))?;
-        Ok(Self {
-            offset,
-            length: bytes.len() as u64,
-            op_id: fields.op_id,
-            origin_device_id: fields.origin_device_id,
-            sequence: fields.sequence,
-            domain: fields.domain,
-            entity_type: fields.entity_type,
-            entity_id: fields.entity_id,
-            operation: fields.operation,
-            semantics: fields.semantics,
-            route: PayloadRoute::parse(fields.payload),
-            created_at: fields.created_at,
-        })
-    }
-
+    /// Derives conflict order from the routing header without opening the payload.
     pub(crate) fn order(&self) -> Result<SyncOperationOrder, SyncOperationStoreError> {
         let created_at = match (self.domain.as_str(), self.route.contract_version) {
             ("preferences", Some(1)) => self.route.logical_time.ok_or_else(|| {
@@ -383,22 +174,26 @@ impl JournalRecord {
 mod tests {
     use super::*;
 
-    /// SQL headers preserve legacy routing and business order without rescanning payload contents.
+    /// Check SQL header routing and ordering against the original operation.
     #[test]
     fn decoded_operation_headers_match_legacy_routing() {
-        for payload in [serde_json::json!({"storagePath":"runtime/config/test.preferences.json",
-            "contractVersion":1,"logicalTime":9,"entries":[{"key":PLUGIN_MERGE_DECLARATION_KEY}]}),
-            serde_json::json!({"format":ENCRYPTED_FORMAT,"initial":true}), serde_json::json!(null)] {
+        let path = "runtime/config/test.preferences.json";
+        for (domain, payload, storage_path, merge, encrypted) in [
+            ("preferences", serde_json::json!({"storagePath":path, "contractVersion":1,
+                "logicalTime":9,"entries":[{"key":PLUGIN_MERGE_DECLARATION_KEY}]}), Some(path), true, false),
+            ("runtime_file", serde_json::json!({"format":ENCRYPTED_FORMAT,"initial":true}), None, false, true),
+            ("preferences", serde_json::Value::Null, None, false, false),
+        ] {
             let operation = crate::SyncOperationStore::SyncOperation {
-                opId:"source:1".into(),originDeviceId:"source".into(),sequence:1,domain:"preferences".into(),
-                entityType:"transaction".into(),entityId:"test".into(),operation:"commit".into(),
-                semantics:SyncOperationSemantics::Transaction,payload,createdAt:3,schemaVersion:1,
+                opId: "source:1".into(), originDeviceId: "source".into(), sequence: 1, domain: domain.into(),
+                entityType: "transaction".into(), entityId: "test".into(), operation: "commit".into(),
+                semantics: SyncOperationSemantics::Transaction, payload, createdAt: 3, schemaVersion: 1,
             };
-            let legacy = JournalRecord::parse(&serde_json::to_vec(&operation).unwrap(),0).unwrap();
-            let current = JournalRecord::from_operation(&operation);
-            let mut legacy = serde_json::to_value(legacy).unwrap();
-            legacy["length"] = serde_json::json!(0);
-            assert_eq!(serde_json::to_value(current).unwrap(),legacy);
+            let header = JournalRecord::from_operation(&operation);
+            assert_eq!(header.route.storage_path.as_deref(), storage_path);
+            assert_eq!(header.route.merge_metadata, merge);
+            assert_eq!(header.route.encrypted, encrypted);
+            assert_eq!(header.order().unwrap(), SyncOperationOrder::fromOperation(&operation));
         }
     }
 }

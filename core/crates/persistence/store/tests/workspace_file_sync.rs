@@ -202,13 +202,13 @@ fn copied_database_trees_sync_without_policy_or_repeated_inventory_changes() {
     assert_eq!(b.host.readBytes("workspaces/healthy/note.txt").unwrap(), b"independent user file");
     for node in [&a, &b] {
         let history = node.ops();
-        let versions = node.host.readBytes("runtime/sync/entity_versions.jsonl").unwrap();
+        let versions = node.log().shouldApplyOperations(&history).unwrap();
         for _ in 0..5 {
             // Each call creates a fresh store, including reloading its durable inventory.
             assert_eq!(node.workspace().scan().unwrap(), 0);
         }
         assert_eq!(node.ops(), history);
-        assert_eq!(node.host.readBytes("runtime/sync/entity_versions.jsonl").unwrap(), versions);
+        assert_eq!(node.log().shouldApplyOperations(&history).unwrap(), versions);
     }
 
     let path = &copied_files[0].0;
@@ -504,6 +504,10 @@ fn file_to_directory_and_back_replicate_in_order() {
 struct CountingHost {
     inner: Arc<NativeRuntimeStorageHost>,
     workspaceReads: AtomicUsize,
+    subscriptionReads: AtomicUsize,
+    subscriptionChecks: AtomicUsize,
+    policyChecks: AtomicUsize,
+    ignoreChecks: AtomicUsize,
     inventoryWrites: AtomicUsize,
     failInventoryAt: AtomicUsize,
     failFlush: std::sync::atomic::AtomicBool,
@@ -527,6 +531,9 @@ impl RuntimeStorageHost for CountingHost {
         self.inner.workspaceRootDir()
     }
     fn readBytes(&self, path: &str) -> HostResult<Vec<u8>> {
+        if path == "runtime/sync/workspace_subscriptions.json" {
+            self.subscriptionReads.fetch_add(1, Ordering::SeqCst);
+        }
         if path.starts_with("workspaces/") {
             self.workspaceReads.fetch_add(1, Ordering::SeqCst);
         }
@@ -579,6 +586,11 @@ impl RuntimeStorageHost for CountingHost {
         self.inner.delete(path, recursive)
     }
     fn exists(&self, path: &str) -> HostResult<bool> {
+        if path == "runtime/sync/workspace_subscriptions.json" {
+            self.subscriptionChecks.fetch_add(1, Ordering::SeqCst);
+        }
+        if path.ends_with("/.operit/sync.json") { self.policyChecks.fetch_add(1, Ordering::SeqCst); }
+        if path.ends_with("/.gitignore") { self.ignoreChecks.fetch_add(1, Ordering::SeqCst); }
         if self.deniedExists.lock().unwrap().contains(path) {
             return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
         }
@@ -605,7 +617,7 @@ impl CountedNode {
     /// Reuses the native node fixture while instrumenting only workspace content reads.
     fn new() -> Self {
         let node = Node::new();
-        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
+        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), subscriptionReads: AtomicUsize::new(0), subscriptionChecks: AtomicUsize::new(0), policyChecks: AtomicUsize::new(0), ignoreChecks: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
         let journal = SyncOperationStore::new(host.clone(), SYNC);
         Self { host, _node: node, _journal: journal }
     }
@@ -616,6 +628,49 @@ impl CountedNode {
         self.host.workspaceReads.load(Ordering::SeqCst)
     }
 
+}
+
+/// Deferred refresh reads consent once per batch and observes new consent on the next batch.
+#[test]
+fn deferred_materialization_reuses_subscriptions_only_within_each_batch() {
+    let source = Node::new();
+    source.write("workspaces/project/report.txt", b"report");
+    source.workspace().scan().unwrap();
+    let operation = source.ops().pop().unwrap();
+    let reference = RuntimeFileSyncStore::requiredBlob(&operation).unwrap().unwrap();
+    let target = CountedNode::new();
+    RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&reference, b"report").unwrap();
+    let mut deferred = serde_json::Map::new();
+    for index in 0..3900 {
+        deferred.insert(format!("workspaces/unopened/{index}.txt"), operation.payload.clone());
+    }
+    for path in ["workspaces/project/report.txt", "workspaces/later/report.txt"] {
+        deferred.insert(path.into(), operation.payload.clone());
+    }
+    for index in 0..8 {
+        deferred.insert(format!("workspaces/project/absent/{index}.txt"), serde_json::Value::Null);
+    }
+    let state = serde_json::json!({"files": {}, "deferred": deferred, "pending": null});
+    target.host.writeBytes("runtime/sync/workspace_inventory.json", &serde_json::to_vec(&state).unwrap()).unwrap();
+    target.workspace().subscribe(&["workspaces/project".into()]).unwrap();
+
+    for (batch, roots) in [vec!["workspaces/project".into()], vec!["workspaces/later".into()]].into_iter().enumerate() {
+        if batch == 1 { target.workspace().subscribe(&roots).unwrap(); }
+        let reads = target.host.subscriptionReads.load(Ordering::SeqCst);
+        let checks = target.host.subscriptionChecks.load(Ordering::SeqCst);
+        target.host.directoryListings.lock().unwrap().clear();
+        let checkpoints = target.host.inventoryWrites.load(Ordering::SeqCst);
+        target.workspace().materializeDeferred().unwrap();
+        assert_eq!(target.host.inventoryWrites.load(Ordering::SeqCst) - checkpoints, if batch == 0 { 3 } else { 2 });
+        assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 0);
+        assert_eq!(target.host.subscriptionReads.load(Ordering::SeqCst) - reads, 1);
+        assert_eq!(target.host.subscriptionChecks.load(Ordering::SeqCst) - checks, 1);
+        assert_eq!(target.host.readBytes(&format!("{}/report.txt", roots[0])).unwrap(), b"report");
+        assert_eq!(target.workspace().pendingFileCount(&["workspaces/unopened".into()]).unwrap(), 3900);
+        assert!(!target.host.exists("workspaces/unopened").unwrap());
+        assert!(!target.host.directoryListings.lock().unwrap().iter().any(|path| path.starts_with("workspaces/unopened")));
+        assert_eq!(target.workspace().downloadPending("workspaces/later/report.txt").unwrap(), batch == 0);
+    }
 }
 
 /// Inaccessible files and trees retain their observations while readable siblings keep syncing.
@@ -872,6 +927,33 @@ fn ignored_incoming_file_is_restored_when_rule_is_removed() {
     b.write("workspaces/p/.operit/sync.json", b"{}");
     b.workspace().scan().unwrap();
     assert_eq!(b.host.readBytes("workspaces/p/a.txt").unwrap(), b"arrived while ignored");
+}
+
+/// Incoming rules affect later files in the same application page.
+#[test]
+fn incoming_ignore_update_applies_to_later_files_in_the_same_batch() {
+    let source = Node::new();
+    let target = Node::new();
+    let path = "workspaces/project/sub/report.txt";
+    let ignore = "workspaces/project/sub/.gitignore";
+    source.write(path, b"report");
+    source.workspace().scan().unwrap();
+    source.write(ignore, b"*.txt\n");
+    source.workspace().scan().unwrap();
+    let operations = source.ops();
+    let sourceFiles = RuntimeFileSyncStore::new(source.host.clone(), SYNC);
+    let targetFiles = RuntimeFileSyncStore::new(target.host.clone(), SYNC);
+    for operation in &operations {
+        let reference = RuntimeFileSyncStore::requiredBlob(operation).unwrap().unwrap();
+        targetFiles.writeBlob(&reference, &sourceFiles.readBlob(&reference).unwrap()).unwrap();
+    }
+    let rule = operations.iter().find(|operation| operation.entityId == ignore).unwrap();
+    let report = operations.iter().find(|operation| operation.entityId == path).unwrap();
+    target.workspace().subscribe(&["workspaces/project".into()]).unwrap();
+    target.workspace().materializeOperations(&[rule, report], true).unwrap();
+    assert_eq!(target.host.readBytes(ignore).unwrap(), b"*.txt\n");
+    assert!(target.workspace().downloadPending(path).unwrap());
+    assert!(!target.host.exists(path).unwrap());
 }
 
 #[test]
@@ -1132,7 +1214,7 @@ fn pending_excluded_originals_are_retired_and_cannot_be_requeued() {
 #[test]
 fn batch_inventory_uses_two_checkpoints_and_recovers_after_final_publication_failure() {
     let source = Node::new();
-    for i in 0..8 { source.write(&format!("workspaces/batch/{i}.txt"), format!("data-{i}").as_bytes()); }
+    for i in 0..8 { source.write(&format!("workspaces/batch/sub/{i}.txt"), format!("data-{i}").as_bytes()); }
     source.workspace().scan().unwrap();
     let operations = source.ops();
     let target = CountedNode::new();
@@ -1143,16 +1225,23 @@ fn batch_inventory_uses_two_checkpoints_and_recovers_after_final_publication_fai
     }
     target._node.log().receiveOperations(&operations).unwrap();
     target.workspace().subscribe(&["workspaces/batch".into()]).unwrap();
+    let reads = target.host.subscriptionReads.load(Ordering::SeqCst);
+    let policies = target.host.policyChecks.load(Ordering::SeqCst);
+    let ignores = target.host.ignoreChecks.load(Ordering::SeqCst);
     target.host.failInventoryAt.store(2, Ordering::SeqCst);
     assert!(target.workspace().materializeOperations(&operations.iter().collect::<Vec<_>>(), false).unwrap_err().contains("injected"));
     assert_eq!(target.host.inventoryWrites.load(Ordering::SeqCst), 2);
+    // The discovery scan and the incoming batch each read consent once for all eight files.
+    assert_eq!(target.host.subscriptionReads.load(Ordering::SeqCst) - reads, 2);
+    assert_eq!(target.host.policyChecks.load(Ordering::SeqCst) - policies, 1);
+    assert_eq!(target.host.ignoreChecks.load(Ordering::SeqCst) - ignores, 2);
     let saved: serde_json::Value = serde_json::from_slice(&target.host.readBytes("runtime/sync/workspace_inventory.json").unwrap()).unwrap();
     assert_eq!(saved["pendingBatch"].as_array().unwrap().len(), 8);
     // Reopen through a different host and recover before scanning local edits.
     let reopened = WorkspaceFileSyncStore::new(target._node.host.clone(), SYNC);
     assert_eq!(reopened.scan().unwrap(), 0);
     for i in 0..8 {
-        assert_eq!(target.host.readBytes(&format!("workspaces/batch/{i}.txt")).unwrap(), format!("data-{i}").as_bytes());
+        assert_eq!(target.host.readBytes(&format!("workspaces/batch/sub/{i}.txt")).unwrap(), format!("data-{i}").as_bytes());
     }
     let saved: serde_json::Value = serde_json::from_slice(&target.host.readBytes("runtime/sync/workspace_inventory.json").unwrap()).unwrap();
     assert!(saved.get("pendingBatch").is_none());
@@ -1521,9 +1610,9 @@ fn remote_directories_download_only_after_local_consent_and_resume_after_restart
 #[test]
 fn download_plan_reserves_total_budget_before_fetching_many_small_files() {
     let source = Node::new();
-    let target = Node::new();
-    for name in ["a", "b", "c"] {
-        source.write(&format!("workspaces/project/{name}.txt"), b"123456");
+    let target = CountedNode::new();
+    for (name, bytes) in [("a", b"aaaaaa"), ("b", b"bbbbbb"), ("c", b"cccccc")] {
+        source.write(&format!("workspaces/project/sub/{name}.txt"), bytes);
     }
     source.workspace().scan().unwrap();
     for op in source.ops() { target.workspace().applyOperation(&op, false).unwrap(); }
@@ -1531,16 +1620,26 @@ fn download_plan_reserves_total_budget_before_fetching_many_small_files() {
         maxTotalBytes: 10,
         ..Default::default()
     };
-    target.write("workspaces/project/.operit/sync.json", &serde_json::to_vec(&policy).unwrap());
+    target.host.writeBytes("workspaces/project/.operit/sync.json", &serde_json::to_vec(&policy).unwrap()).unwrap();
     let roots = vec!["workspaces/project".into()];
     let summary = target.workspace().downloadSummary(&roots).unwrap();
     assert_eq!((summary.fileCount, summary.downloadBytes), (1, 6));
     target.workspace().subscribe(&roots).unwrap();
-    assert_eq!(target.workspace().deferredBlobs().unwrap().len(), 1);
+    let policyChecks = target.host.policyChecks.load(Ordering::SeqCst);
+    let ignoreChecks = target.host.ignoreChecks.load(Ordering::SeqCst);
+    let first = target.workspace().deferredBlobs().unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(target.host.policyChecks.load(Ordering::SeqCst) - policyChecks, 1);
+    assert_eq!(target.host.ignoreChecks.load(Ordering::SeqCst) - ignoreChecks, 2);
+    target.host.writeBytes("workspaces/project/sub/.gitignore", b"a.txt\n").unwrap();
+    let second = target.workspace().deferredBlobs().unwrap();
+    let b = source.ops().into_iter().find(|op| op.entityId.ends_with("/b.txt")).unwrap();
+    assert_eq!(second, vec![RuntimeFileSyncStore::requiredBlob(&b).unwrap().unwrap()]);
+    assert_ne!(first, second);
     // Rebuilding the log must not broadcast deletion of an undownloaded file.
     RuntimeFileSyncStore::new(target.host.clone(), SYNC).resetTransactions().unwrap();
     target.workspace().scan().unwrap();
-    assert!(target.ops().iter().all(|op| op.operation != "delete"));
+    assert!(target._node.ops().iter().all(|op| op.operation != "delete"));
 }
 
 #[test]
@@ -1602,4 +1701,67 @@ fn opening_chat_does_not_publish_a_seeded_policy_over_the_remote_policy() {
     target.workspace().scan().unwrap();
     assert_eq!(target.host.readBytes("workspaces/project/.operit/sync.json").unwrap(), custom);
     assert_eq!(target.workspace().deferredBlobs().unwrap()[0].size, 6);
+}
+
+/// A suspended walk must neither lock out a writer nor commit its stale snapshot.
+#[test]
+fn batched_scan_preserves_concurrent_writes_and_nested_ignores() {
+    let node = Node::new();
+    let store = node.workspace();
+    for i in 0..32 {
+        node.host.writeBytes(&format!("workspaces/project/d{i}/file.txt"), b"old").unwrap();
+    }
+    let mut pending = None;
+    assert_eq!(store.scanBatch(&mut pending).unwrap(), None);
+    let path = "workspaces/project/d0/file.txt";
+    RuntimeFileSyncStore::new(node.host.clone(), SYNC).writeBytes(path, b"new").unwrap();
+    while store.scanBatch(&mut pending).unwrap().is_none() {}
+    assert!(node.ops().is_empty());
+    node.host.writeBytes("workspaces/project/d1/.gitignore", b"file.txt\n").unwrap();
+    while store.scanBatch(&mut pending).unwrap().is_none() {}
+    assert!(node.ops().iter().any(|op| op.entityId == path));
+    assert!(!node.ops().iter().any(|op| op.entityId == "workspaces/project/d1/file.txt"));
+    assert_eq!(store.scan().unwrap(), 0);
+}
+
+/// A chat receipt must not walk, delete or acknowledge pending edits in another workspace.
+#[test]
+fn scoped_discovery_preserves_other_roots_and_pending_writes() {
+    let node = CountedNode::new();
+    let store = node.workspace();
+    let other = "workspaces/other/nested/file.txt";
+    node.host.writeBytes(other, b"old").unwrap();
+    node.host.writeBytes("workspaces/chat/a.txt", b"old").unwrap();
+    store.scan().unwrap();
+    store.trackPaths(&[other], || node.host.delete(other, false).map_err(|e| e.to_string())).unwrap();
+    node.host.directoryListings.lock().unwrap().clear();
+    store.fileReceipt(&["workspaces/chat".into()]).unwrap();
+    assert!(!node.host.directoryListings.lock().unwrap().iter().any(|path| path.starts_with("workspaces/other")));
+    assert!(node.host.exists("runtime/sync/workspace_dirty.json").unwrap());
+    assert!(!node._node.ops().iter().any(|op| op.entityId == other && op.operation == "delete"));
+    let mut pending = None;
+    while store.scanDueBatch(&mut pending).unwrap().is_none() {}
+    assert!(node._node.ops().iter().any(|op| op.entityId == other && op.operation == "delete"));
+    assert!(!node.host.exists("runtime/sync/workspace_dirty.json").unwrap());
+}
+
+/// Opening a chat prioritizes its roots without authorizing downloads or walking every idle tree.
+#[test]
+fn background_discovery_prioritizes_opened_and_rotates_idle_roots() {
+    let node = CountedNode::new();
+    let store = node.workspace();
+    for root in ["a", "b", "cold", "opened"] {
+        node.host.writeBytes(&format!("workspaces/{root}/.operit/sync.json"), b"{}").unwrap();
+    }
+    store.subscribe(&["workspaces/a".into(), "workspaces/b".into()]).unwrap();
+    store.prepareDownload(&["workspaces/opened".into()]).unwrap();
+    for expected in [["opened", "a", "cold"].as_slice(), &["opened", "b"]] {
+        node.host.directoryListings.lock().unwrap().clear();
+        let mut pending = None;
+        while store.scanDueBatch(&mut pending).unwrap().is_none() {}
+        let listed = node.host.directoryListings.lock().unwrap();
+        let roots = listed.iter().filter_map(|s| s.strip_prefix("workspaces/")).filter(|s| !s.contains('/')).collect::<Vec<_>>();
+        assert_eq!(roots, expected);
+    }
+    assert!(!store.subscribedRoots().unwrap().contains("workspaces/opened"));
 }

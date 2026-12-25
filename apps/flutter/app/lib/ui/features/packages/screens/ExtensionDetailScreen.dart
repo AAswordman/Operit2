@@ -25,7 +25,9 @@ import '../dialogs/MCPConfigDialogs.dart';
 import '../dialogs/A2AImportDialog.dart';
 import '../dialogs/A2ATaskDialog.dart';
 import '../dialogs/MCPToolRunDialog.dart';
+import '../dialogs/PackageEnvironmentVariablesDialog.dart';
 import '../dialogs/PackageToolRunDialog.dart';
+import '../dialogs/ToolPkgSubpackageDialog.dart';
 import '../../../common/device/DeviceSpaceState.dart';
 import '../model/ExtensionCatalogController.dart';
 import '../model/ToolPkgDependencyGraph.dart';
@@ -889,7 +891,21 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                                 (subpackage.packageName).toString(),
                                 (subpackage.toolCount).toString(),
                               ),
-                        trailing: _subpackageSwitch(subpackage, enabled),
+                        onTap: () => _openSubpackageDialog(subpackage),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            _subpackageSwitch(subpackage, enabled),
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 18,
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.onSurfaceVariant,
+                            ),
+                          ],
+                        ),
                       ),
                   ],
                 ),
@@ -970,6 +986,15 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         ),
       ),
     ];
+  }
+
+  /// Opens the subpackage dialog that explains what the child contributes.
+  void _openSubpackageDialog(core_proxy.ToolPkgSubpackageInfo subpackage) {
+    showDialog<void>(
+      context: context,
+      builder: (context) =>
+          ToolPkgSubpackageDialog(clients: _clients, subpackage: subpackage),
+    );
   }
 
   Widget _subpackageSwitch(
@@ -1085,10 +1110,51 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
 
   // ------------------------------------------------------------------- script
 
+  /// Places configuration before the tools that use it.
   List<Widget> _scriptSections(_ScriptDetails data) {
     final package = data.package;
     final colorScheme = Theme.of(context).colorScheme;
+
+    /// Opens the current package and focuses the tapped declaration.
+    Future<void> editEnvironment([String? variable]) =>
+        PackageEnvironmentVariablesDialog.show(
+          context: context,
+          clients: _clients,
+          package: package,
+          focusVariable: variable,
+        );
+
     return <Widget>[
+      if (package.env.isNotEmpty)
+        StoreDetailSection(
+          title: context.l10n.environmentVariables,
+          count: package.env.length,
+          trailing: TextButton.icon(
+            style: SettingsControlStyles.sectionTextButton(),
+            onPressed: () => editEnvironment(),
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: Text(context.l10n.edit),
+          ),
+          child: StoreGroupedList(
+            children: <Widget>[
+              for (final env in package.env)
+                StoreListRow(
+                  leading: const StoreRowGlyph(icon: Icons.key_outlined),
+                  title: env.name,
+                  onTap: () => editEnvironment(env.name),
+                  monospaceTitle: true,
+                  subtitle: localizedText(env.description),
+                  trailing: env.requiredValue
+                      ? StoreBadge(
+                          label: context.l10n.required,
+                          color: colorScheme.errorContainer,
+                          foreground: colorScheme.onErrorContainer,
+                        )
+                      : null,
+                ),
+            ],
+          ),
+        ),
       StoreDetailSection(
         title: context.l10n.toolApprovalToolLabel,
         count: package.tools.length,
@@ -1124,29 +1190,6 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
                 ],
               ),
       ),
-      if (package.env.isNotEmpty)
-        StoreDetailSection(
-          title: context.l10n.environmentVariables,
-          count: package.env.length,
-          child: StoreGroupedList(
-            children: <Widget>[
-              for (final env in package.env)
-                StoreListRow(
-                  leading: const StoreRowGlyph(icon: Icons.key_outlined),
-                  title: env.name,
-                  monospaceTitle: true,
-                  subtitle: localizedText(env.description),
-                  trailing: env.requiredValue
-                      ? StoreBadge(
-                          label: context.l10n.required,
-                          color: colorScheme.errorContainer,
-                          foreground: colorScheme.onErrorContainer,
-                        )
-                      : null,
-                ),
-            ],
-          ),
-        ),
       if (package.states.isNotEmpty)
         StoreDetailSection(
           title: context.l10n.states,

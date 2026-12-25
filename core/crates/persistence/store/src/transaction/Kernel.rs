@@ -4,6 +4,22 @@ use serde::{Deserialize, Serialize};
 use crate::SyncOperationStore::{PlannedSyncOperation, SyncOperation, SyncOperationStore, SyncReceipt};
 use super::{Snapshot, Owner, Revision};
 
+/// One file correction, including the exact history sealed by the authority.
+#[derive(Serialize, Deserialize)]
+pub struct CorrectionFile {
+    pub snapshot: Snapshot,
+    pub content: Option<String>,
+    pub definition: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// Present only when reconstructing an immutable initialization payload.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub initialization_encrypted: Option<bool>,
+    #[cfg(feature = "full")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reuse: Option<super::sql_snapshot::Reuse>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OwnerState {
     /// One-time compatibility input; replay starts from an exported initialization transaction.
@@ -32,6 +48,9 @@ pub struct FileCommit {
     /// New contributions append to relational state; older file intents contain a complete list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub append_additions: bool,
+    /// Scopes whose old contributions must be removed before appending the surviving effects.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub replaced_additions: BTreeSet<String>,
     pub generation: u64,
     #[serde(default, rename = "reset_baseline", skip_serializing_if = "std::ops::Not::not")]
     pub legacy_reset: bool,
@@ -151,7 +170,7 @@ impl<'a> Registry<'a> {
     /// Routes and orders the pending originals already loaded by the application.
     fn pending_groups_from(&self, pending: Vec<SyncOperation>, report: &mut ApplyReport) -> Result<BTreeMap<String, Vec<SyncOperation>>, String> {
         let mut groups = BTreeMap::<String, Vec<SyncOperation>>::new();
-        for operation in super::ordered(pending.into_iter().filter(|op|self.domains.contains(&op.domain)), |op| &op.opId, Revision::fromOperation)? {
+        for operation in crate::SyncOperationStore::orderForDelivery(pending.into_iter().filter(|op|self.domains.contains(&op.domain)))? {
             match self.target(&operation) {
                 Ok(path) => groups.entry(path).or_default().push(operation),
                 Err(error) => self.failure(&operation.opId, std::slice::from_ref(&operation), ApplyError::Capability(error), report)?,
@@ -420,18 +439,60 @@ impl<'a> Registry<'a> {
 
     /// Applies the shared authority rule and CAS before atomically publishing a replacement.
     pub fn repair_file(&self, owner: &Owner, expected: &str, source: &Snapshot, file: Option<&str>, definition: Option<&serde_json::Value>) -> Result<bool, String> {
-        if &source.data.owner != owner { return Err("Snapshot owner differs".into()); }
-        let participant = self.owners.get(&owner.path).ok_or("Unknown transaction owner")?;
+        self.repair_correction(owner, expected, CorrectionFile {
+            snapshot: source.clone(), content: file.map(str::to_owned), definition: definition.cloned(), base: None, initialization_encrypted: None,
+            #[cfg(feature = "full")]
+            reuse: None,
+        })
+    }
+
+    /// Apply a correction under the same pending-work and retirement rules for every owner.
+    pub fn repair_correction(&self, owner: &Owner, expected: &str, correction: CorrectionFile) -> Result<bool, String> {
+        self.commit_correction(owner, correction, |correction| self.replace_snapshot(owner, expected, correction))
+    }
+
+    /// A partition repair verifies its authority and resulting root inside the chat transaction.
+    #[cfg(feature = "full")]
+    pub fn repair_chat(&self, owner: &Owner, expected: &str, correction: CorrectionFile,
+        chat: &crate::sync::SqlChatSyncStore::SqlChatSyncStore) -> Result<bool, String> {
+        self.commit_correction(owner, correction, |file| {
+            let plan = file.reuse.as_ref().ok_or("Missing chat partition plan")?;
+            chat.repairChatPartitions(expected, &file.snapshot, plan)
+        })
+    }
+
+    /// Retire covered work only after the owner has committed and verified the correction.
+    fn commit_correction(&self, owner: &Owner, mut correction: CorrectionFile,
+        apply: impl FnOnce(&mut CorrectionFile) -> Result<bool, String>) -> Result<bool, String> {
+        if &correction.snapshot.data.owner != owner { return Err("Snapshot owner differs".into()); }
+        let source = &correction.snapshot;
         let mut pending = self.journal.pendingOperations().map_err(|e|e.to_string())?.into_iter()
             .filter(|operation|self.target(operation).as_ref() == Ok(&owner.path)).collect::<Vec<_>>();
         self.discard_covered(&owner.path,&mut pending)?;
         if pending.iter().any(|operation|!source.covered.contains(&operation.opId)) {
             return Err("Dataset has uncovered pending transactions".into());
         }
+        if !apply(&mut correction)? { return Ok(false); }
+        let source = &correction.snapshot;
+        self.journal.retireCoveredOperations(&pending).map_err(|e|e.to_string())?;
+        let skipped = self.skipped()?.remove(&owner.path).unwrap_or_default();
+        let covered = skipped.into_iter().filter(|operation|source.covered.contains(&operation.opId)).collect::<Vec<_>>();
+        self.journal.retireCoveredOperations(&covered).map_err(|e|e.to_string())?;
+        Ok(true)
+    }
+
+    /// Verify a complete snapshot before and after replacing the owner.
+    fn replace_snapshot(&self, owner: &Owner, expected: &str, correction: &mut CorrectionFile) -> Result<bool, String> {
+        let source = &mut correction.snapshot;
+        let participant = self.owners.get(&owner.path).ok_or("Unknown transaction owner")?;
         let capture = || (participant.snapshot.as_ref().ok_or("Owner has no snapshot capability")?)();
         if !expected.is_empty() {
             let current = capture()?;
             if current.token()? != expected { return Ok(false); }
+            #[cfg(feature = "full")]
+            if let Some(reuse) = correction.reuse.take() {
+                reuse.complete(source, &current)?;
+            }
             if current.damage.is_none() {
                 if let Ok(content) = (participant.content_summary)(&current) {
                     let local = current.manifest_with_content(content)?;
@@ -443,13 +504,11 @@ impl<'a> Registry<'a> {
             }
         }
         let repair = participant.repair.as_ref().ok_or("Owner cannot replace files")?;
-        if !repair(expected, source, file, definition)? { return Ok(false); }
+        #[cfg(feature = "full")]
+        if correction.reuse.is_some() { return Err("SQL partition reuse requires an existing owner".into()); }
+        if !repair(expected, source, correction.content.as_deref(), correction.definition.as_ref())? { return Ok(false); }
         let verified = capture()?;
         if verified.damage.is_some() || verified.data != source.data { return Err("Snapshot verification failed after replacement".into()); }
-        self.journal.retireCoveredOperations(&pending).map_err(|e|e.to_string())?;
-        let skipped = self.skipped()?.remove(&owner.path).unwrap_or_default();
-        let covered = skipped.into_iter().filter(|operation|source.covered.contains(&operation.opId)).collect::<Vec<_>>();
-        self.journal.retireCoveredOperations(&covered).map_err(|e|e.to_string())?;
         Ok(true)
     }
 }

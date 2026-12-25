@@ -395,13 +395,14 @@ void main() {
       controller.dispose();
     },
   );
-  for (final (trackpad, fixed) in [
-    (false, false),
-    (true, false),
-    (true, true),
+  for (final (trackpad, fixed, vertical) in [
+    (false, false, false),
+    (false, false, true),
+    (true, false, true),
+    (true, true, true),
   ]) {
     testWidgets(
-      'parallel fingers ${trackpad ? 'scroll remotely' : 'pan locally'} with fixed=$fixed without rebuilding video',
+      'parallel fingers ${vertical ? 'scroll remotely' : 'pan locally'} with trackpad=$trackpad fixed=$fixed without rebuilding video',
       (tester) async {
         final bridge = _VideoBridge();
         late DeviceSurfaceController controller;
@@ -449,7 +450,7 @@ void main() {
         final layout = tester.getSize(video);
         final builds = presenter.builds;
         bridge.sink.items.clear();
-        // Move along the fingers' separation axis: the first packet alone looks like a pinch.
+        // The first vertical packet alone looks like a pinch.
         final first = await tester.startGesture(
           before.center - const Offset(0, 50),
         );
@@ -457,21 +458,16 @@ void main() {
           before.center + const Offset(0, 50),
           pointer: 2,
         );
+        final step = vertical ? const Offset(0, 24) : const Offset(24, 0);
         for (var sample = 0; sample < 4; sample++) {
-          await first.moveBy(const Offset(0, 24));
-          await second.moveBy(const Offset(0, 24));
+          await first.moveBy(step);
+          await second.moveBy(step);
           await tester.pump(const Duration(milliseconds: 16));
         }
-        if (!trackpad) {
-          expect(tester.getRect(video).size, before.size);
-          expect(
-            tester.getRect(video).center - before.center,
-            const Offset(0, 96),
-          );
-        }
-        // Uneven movement keeps scrolling locked in trackpad mode and transforms direct touch.
-        await first.moveBy(const Offset(0, 30));
-        await second.moveBy(const Offset(0, 10));
+        expect(tester.getRect(video), vertical ? before : before.shift(step * 4));
+        // Changing the distance between fingers must not steal an active scroll.
+        await first.moveBy(const Offset(0, -10));
+        await second.moveBy(const Offset(0, -30));
         await tester.pump(const Duration(milliseconds: 16));
         final transformed = tester.getRect(video);
         await first.up();
@@ -480,28 +476,23 @@ void main() {
         final events = bridge.sink.items
             .expand((item) => decodeCoreLink(item as Uint8List) as List)
             .toList();
-        if (trackpad) {
+        if (vertical) {
           expect(events, isNotEmpty);
           expect(events.every((event) => event['type'] == 'scroll'), isTrue);
-          expect(
-            events.fold<double>(
-              0,
-              (sum, event) => sum + (event['dy'] as num).toDouble(),
-            ),
-            lessThan(0),
-          );
+          expect(events.first['dy'], lessThan(0));
+          expect(events.last['dy'], greaterThan(0));
           expect(tester.getRect(video), before);
         } else {
           expect(events, isEmpty);
           expect(
             transformed.center - before.center,
-            offsetMoreOrLessEquals(const Offset(0, 116)),
+            offsetMoreOrLessEquals(const Offset(96, -20)),
           );
           expect(transformed.width, lessThan(before.width));
         }
         expect(tester.getSize(video), layout);
         expect(presenter.builds, builds);
-        if (!trackpad) {
+        if (!vertical) {
           await tester.pumpAndSettle();
           final drag = await tester.startGesture(before.center);
           for (var sample = 0; sample < 8; sample++) {
@@ -551,6 +542,7 @@ void main() {
       await tester.pump();
       bridge.complete(epoch: 1, key: true, sequence: 1);
       await tester.pumpAndSettle();
+      controller.cursorMode = 'separate';
       controller.startControl();
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('远控操作（控制中）'));
@@ -565,6 +557,12 @@ void main() {
       final move =
           (decodeCoreLink(bridge.sink.items.single as Uint8List) as List).single
               as Map;
+      final dynamic painter = tester
+          .widget<CustomPaint>(
+            find.byKey(const ValueKey('device-pointer-overlay')),
+          )
+          .painter;
+      expect(painter.cursor, Offset(move['x'], move['y']));
       expect(move['phase'], 'move');
       expect(move['x'], closeTo(960 + 1920 / rect.width, .001));
       expect((bridge.pushRequest!.args as Map)['windowId'], 'window-7');
@@ -585,11 +583,6 @@ void main() {
       await mouse.addPointer(location: rect.center);
       await mouse.moveTo(rect.center + const Offset(20, 10));
       await tester.pump(const Duration(milliseconds: 10));
-      final dynamic painter = tester
-          .widget<CustomPaint>(
-            find.byKey(const ValueKey('device-pointer-overlay')),
-          )
-          .painter;
       expect(
         painter.cursor,
         Offset(960 + 20 * 1920 / rect.width, 540 + 10 * 1080 / rect.height),

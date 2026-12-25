@@ -109,52 +109,59 @@ extension _ComposeRendererSlots on _ComposeProgramExecutorState {
     required String pathPrefix,
     _ComposeDslModifierScope modifierScope = _ComposeDslModifierScope.normal,
   }) {
-    return nodes
-        .asMap()
-        .entries
-        .map(
-          (entry) => _ComposeProgramExecutor(
-            key: entry.value.props['key'] == null
-                ? null
-                : ValueKey(entry.value.props['key']),
-            node: entry.value,
-            onAction: onAction,
-            onTextInput: onTextInput,
-            webViewHostContext: webViewHostContext,
-            splitMarkdownContent: splitMarkdownContent,
-            dispatchOnLoad: widget.dispatchOnLoad,
-            nodePath: '$pathPrefix/${entry.key}',
-            modifierScope: modifierScope,
-          ),
-        )
-        .toList(growable: false);
+    return List<Widget>.generate(nodes.length, (index) {
+      final child = nodes[index];
+      return _nodeWidget(
+        child,
+        '$pathPrefix/$index',
+        modifierScope,
+        key: child.props['key'] == null ? null : ValueKey(child.props['key']),
+      );
+    }, growable: false);
   }
 
-  /// Uses loose text flex so rows shrink-wrap unbounded axes and support intrinsic measurement.
-  List<Widget> _buildRowChildren(
-    List<_ComposeProgramNode> nodes, {
-    required String pathPrefix,
-  }) {
-    final widgets = _buildNodeWidgets(
-      nodes,
-      pathPrefix: pathPrefix,
-      modifierScope: _ComposeDslModifierScope.row,
-    );
-    if (_nodesRequireRowFlex(nodes)) {
-      return widgets;
-    }
-    return nodes
-        .asMap()
-        .entries
-        .map((entry) {
-          final child = entry.value;
-          if ((child.type == 'Text' || child.type == 'BasicText') &&
-              _rowFlexSpec(child.props, nodeType: child.type) == null) {
-            return Flexible(fit: FlexFit.loose, child: widgets[entry.key]);
-          }
-          return widgets[entry.key];
-        })
-        .toList(growable: false);
+  /// Builds a child executor using the current host and action bindings.
+  Widget _nodeWidget(
+    _ComposeProgramNode child,
+    String path,
+    _ComposeDslModifierScope scope, {
+    Key? key,
+  }) => _ComposeProgramExecutor(
+    key: key,
+    node: child,
+    onAction: onAction,
+    onTextInput: onTextInput,
+    webViewHostContext: webViewHostContext,
+    splitMarkdownContent: splitMarkdownContent,
+    dispatchOnLoad: widget.dispatchOnLoad,
+    nodePath: path,
+    modifierScope: scope,
+  );
+
+  /// Builds each flex child and its keyed layout metadata in one pass.
+  List<Widget> _buildFlexChildren(
+    List<_ComposeProgramNode> nodes,
+    _ComposeDslModifierScope scope,
+  ) {
+    final looseText =
+        scope == _ComposeDslModifierScope.row && !_nodesRequireRowFlex(nodes);
+    final keys = <Object>{};
+    return List<Widget>.generate(nodes.length, (index) {
+      final child = nodes[index];
+      final props = child.props;
+      final key = props['key'];
+      if (key != null && !keys.add(key)) {
+        throw StateError('Duplicate Compose flex key: $key at $nodePath');
+      }
+      final content = _nodeWidget(child, '$nodePath:content/$index', scope);
+      return _ComposeFlexChild(
+        key: key == null ? null : ValueKey<Object?>(key),
+        props: props,
+        child: looseText && (child.type == 'Text' || child.type == 'BasicText')
+            ? Flexible(fit: FlexFit.loose, child: content)
+            : content,
+      );
+    }, growable: false);
   }
 
   /// Evaluates nodes require row flex for the Compose DSL renderer.

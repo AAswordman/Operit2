@@ -82,7 +82,7 @@ impl Journal {
     pub(crate) fn compact_file(tx: &mut dyn RuntimeSqliteTransaction, operation: &SyncOperation) -> Result<(), Error> {
         if !crate::RuntimeFileSyncStore::RuntimeFileSyncStore::isCompleteState(operation) { return Ok(()); }
         let order = Revision::fromOperation(operation);
-        let ids = tx.query("SELECT id FROM originals WHERE domain='runtime_file' AND target=?1 AND pending=0 AND id<>?2
+        let ids = tx.query("SELECT id FROM applied_originals WHERE domain='runtime_file' AND target=?1 AND id<>?2
             AND (business_time,origin,sequence)<=(?3,?4,?5)", vec![text(&operation.entityId), text(&operation.opId),
                 SqliteValue::Integer(order.createdAt), text(&order.originDeviceId), SqliteValue::Integer(order.sequence)])?
             .iter().map(|row| Ok(row.valueAt(0)?.asString()?)).collect::<Result<Vec<_>,Error>>()?;
@@ -105,9 +105,9 @@ impl Journal {
 
     /// Include live metadata even when the file body has not been downloaded.
     pub(crate) fn live_file_paths(&mut self, directory: &str) -> Result<BTreeSet<String>, Error> {
-        self.0.query("SELECT target FROM originals a WHERE domain='runtime_file' AND pending=0
+        self.0.query("SELECT target FROM applied_originals a WHERE domain='runtime_file'
             AND target>=?1 AND target<?2 AND json_extract(original,'$.operation')='upsert'
-            AND NOT EXISTS(SELECT 1 FROM originals b WHERE b.domain=a.domain AND b.target=a.target AND b.pending=0
+            AND NOT EXISTS(SELECT 1 FROM applied_originals b WHERE b.domain=a.domain AND b.target=a.target
                 AND (b.business_time,b.origin,b.sequence)>(a.business_time,a.origin,a.sequence))",
             vec![text(&format!("{directory}/")), text(&format!("{directory}0"))])?.into_iter()
             .map(|row| Ok(row.valueAt(0)?.asString()?)).collect()
@@ -127,8 +127,8 @@ impl Journal {
             Ok(())
         })?;
         // Select one small replacement header per file, without loading historical content.
-        let rows = self.0.query("SELECT original FROM originals a WHERE domain='runtime_file' AND pending=0
-            AND NOT EXISTS(SELECT 1 FROM originals b WHERE b.domain=a.domain AND b.target=a.target AND b.pending=0
+        let rows = self.0.query("SELECT original FROM applied_originals a WHERE domain='runtime_file'
+            AND NOT EXISTS(SELECT 1 FROM applied_originals b WHERE b.domain=a.domain AND b.target=a.target
                 AND (b.business_time,b.origin,b.sequence)>(a.business_time,a.origin,a.sequence))", vec![])?;
         for row in rows {
             let operation: SyncOperation = serde_json::from_str(&row.valueAt(0)?.asString()?)?;
@@ -168,6 +168,19 @@ impl Journal {
             hashes(&serde_json::from_slice(&host.readBytes(&inventory)?)?, &mut workspace);
         }
         if let Some(paths) = sql_paths {
+            // Virtual directories have no timestamps. A live transfer lease protects its entire prefix.
+            'uploads: for entry in host.list(&format!("{root}/partial"))?.into_iter().filter(|e| e.isDirectory) {
+                let Some((hash, _)) = entry.path.rsplit('/').next().and_then(|name| name.split_once('-')) else { continue };
+                if crate::SyncBlobIo::validateContentHash(hash).is_err() { continue; }
+                if !self.0.query("SELECT 1 FROM sync_blob_leases WHERE hash=?1 AND expires_ms>?2",
+                    vec![text(hash), SqliteValue::Integer(now)])?.is_empty() { continue; }
+                for block in host.list(&entry.path)? {
+                    if block.isDirectory || now.saturating_sub(host.modifiedAt(&block.path)? / 1000) <= 86_400_000 {
+                        continue 'uploads;
+                    }
+                }
+                host.delete(&entry.path, true)?;
+            }
             let mut roots = Vec::new();
             for path in paths {
                 if !host.exists(path)? { continue; }
@@ -198,7 +211,7 @@ impl Journal {
         let candidates = self.0.query("SELECT hash FROM sync_file_garbage g WHERE after_ms<=?1
             AND hash NOT IN (SELECT hash FROM sync_blob_leases WHERE expires_ms>?1)
             AND NOT EXISTS (SELECT 1 FROM sync_blob_references r JOIN originals o ON o.id=r.operation_id
-                WHERE r.hash=g.hash AND (o.pending<>0 OR o.domain<>'runtime_file') UNION ALL
+                WHERE r.hash=g.hash AND (o.domain<>'runtime_file' OR EXISTS(SELECT 1 FROM journal_work WHERE id=o.id)) UNION ALL
                 SELECT 1 FROM sync_owner_blob_references WHERE hash=g.hash)", vec![SqliteValue::Integer(now)])?;
         let started = operit_host_api::TimeUtils::tryCurrentTimeMillis().map_err(Error::Message)?;
         let mut removed = Vec::new();
@@ -218,15 +231,23 @@ impl Journal {
             tx.execute("DELETE FROM sync_blob_leases WHERE expires_ms<=?1",vec![SqliteValue::Integer(now)])?;
             Ok(())
         })?;
-        Ok(crate::SqliteMaintenance::reclaim(self.0.as_mut())?)
+        crate::SqliteMaintenance::reclaim(self.0.as_mut())?;
+        // Publish reclaimed pages to the main file without waiting for readers.
+        self.0.executeBatch("PRAGMA wal_checkpoint(PASSIVE)")?;
+        Ok(())
     }
 
-    pub(crate) fn lease_blob(&mut self, hash: &str) -> Result<(), Error> {
+    /// Pin the entire page with one durable write. An already active page only needs a read.
+    pub(crate) fn lease_blobs(&mut self, hashes: &[&str]) -> Result<(), Error> {
+        if hashes.is_empty() { return Ok(()); }
         let expires = operit_host_api::TimeUtils::tryCurrentTimeMillis().map_err(Error::Message)? + TRANSFER_GRACE_MS;
-        if !self.0.query("SELECT 1 FROM sync_blob_leases WHERE hash=?1 AND expires_ms>=?2",
-            vec![text(hash),SqliteValue::Integer(expires-60000)])?.is_empty() { return Ok(()); }
-        self.0.execute("INSERT INTO sync_blob_leases VALUES(?1,?2) ON CONFLICT(hash) DO UPDATE SET expires_ms=excluded.expires_ms WHERE expires_ms<?2-60000",
-            vec![text(hash),SqliteValue::Integer(expires)])?;
+        let hashes = SqliteValue::Text(serde_json::to_string(hashes)?);
+        if self.0.query("SELECT 1 FROM json_each(?1) j WHERE NOT EXISTS (
+                SELECT 1 FROM sync_blob_leases WHERE hash=j.value AND expires_ms>=?2) LIMIT 1",
+            vec![hashes.clone(),SqliteValue::Integer(expires-60000)])?.is_empty() { return Ok(()); }
+        self.0.execute("INSERT INTO sync_blob_leases SELECT value,?2 FROM json_each(?1) WHERE true
+            ON CONFLICT(hash) DO UPDATE SET expires_ms=excluded.expires_ms WHERE expires_ms<?2-60000",
+            vec![hashes,SqliteValue::Integer(expires)])?;
         Ok(())
     }
 
@@ -267,8 +288,10 @@ fn verify_source(host: &dyn RuntimeStorageHost, source: &FileSource) -> Result<b
     let mut digest = Sha256::new();
     let mut offset = 0;
     loop {
-        let bytes = host.readBytesRange(&source.path, offset, 64 * 1024)?;
+        let remaining = source.reference.size as u64 - offset;
+        let bytes = host.readBytesRange(&source.path, offset, (remaining + 1).min(64 * 1024) as usize)?;
         if bytes.is_empty() { break; }
+        if bytes.len() as u64 > remaining { return Ok(false); }
         offset += bytes.len() as u64;
         digest.update(&bytes);
     }

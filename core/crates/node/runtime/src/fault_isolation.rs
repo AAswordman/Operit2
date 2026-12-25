@@ -13,7 +13,7 @@ fn panicMessage(context: &str, payload: Box<dyn std::any::Any + Send>) -> String
 }
 
 pub(crate) fn run<T>(context: &str, operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    catch_unwind(AssertUnwindSafe(operation))
+    catch_unwind(AssertUnwindSafe(|| operit_host_api::anr::run(context, operation)))
         .map_err(|payload| panicMessage(context, payload))?
         .map_err(|error| format!("{context}: {error}"))
 }
@@ -24,7 +24,7 @@ pub(crate) async fn link<T>(context: &str, operation: impl Future<Output = Resul
 }
 
 pub(crate) async fn operation<T>(context: &str, operation: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-    AssertUnwindSafe(operation).catch_unwind().await
+    AssertUnwindSafe(operit_host_api::anr::observe(context, operation)).catch_unwind().await
         .map_err(|payload| panicMessage(context, payload))?
         .map_err(|error| format!("{context}: {error}"))
 }

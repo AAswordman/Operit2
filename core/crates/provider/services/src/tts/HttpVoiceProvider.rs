@@ -296,11 +296,46 @@ async fn resolvePipelineAudio(
         };
     }
     match current {
-        PipelineValue::Binary(payload) => Ok(payload),
+        PipelineValue::Binary(mut payload) => {
+            finalizeStreamingWav(&mut payload.bytes)?;
+            Ok(payload)
+        }
         PipelineValue::Json(_) => {
             Err("http tts response pipeline result is not binary audio".to_string())
         }
     }
+}
+
+/// Replaces unknown RIFF and data sizes once the complete WAV stream is buffered.
+fn finalizeStreamingWav(bytes: &mut [u8]) -> Result<(), String> {
+    if !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WAVE") {
+        return Ok(());
+    }
+    let (riff, mut chunks) = bytes.split_at_mut(12);
+    let riffSize = u32::try_from(chunks.len() + 4).map_err(|_| "TTS WAV exceeds RIFF size limit")?;
+    while chunks.len() >= 8 {
+        let (header, rest) = chunks.split_at_mut(8);
+        let size = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        if &header[..4] == b"data" {
+            if rest.is_empty() || size == 0 || (size != u32::MAX && size as usize > rest.len()) {
+                return Err("Empty or truncated TTS WAV data".into());
+            }
+            // An unknown-size data chunk extends to the end of the stream.
+            if size == u32::MAX {
+                header[4..8].copy_from_slice(&(rest.len() as u32).to_le_bytes());
+            }
+            if riff[4..8] == u32::MAX.to_le_bytes() {
+                riff[4..8].copy_from_slice(&riffSize.to_le_bytes());
+            }
+            return Ok(());
+        }
+        // RIFF chunks are word-aligned, but their size excludes the padding byte.
+        chunks = rest
+            .get_mut(size as usize..)
+            .and_then(|next| next.get_mut((size & 1) as usize..))
+            .ok_or("Truncated TTS WAV chunk")?;
+    }
+    Err("Missing TTS WAV data chunk".into())
 }
 
 fn parseJsonPayload(current: PipelineValue, stepIndex: usize) -> Result<Value, String> {

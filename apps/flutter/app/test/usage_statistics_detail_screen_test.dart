@@ -52,6 +52,83 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('spend KPI distinguishes complete, partial and unknown pricing', (
+    tester,
+  ) async {
+    final priced = {
+      ..._UsageStatisticsBridge._records.first,
+      'estimatedCost': 0.41,
+      'currency': 'USD',
+      'reasoningTokens': 1200,
+    };
+    final unpriced = {
+      ..._UsageStatisticsBridge._records.first,
+      'id': 'astra',
+      'providerModel': 'OPENAI_RESPONSES/gpt-6.3-astra',
+      'provider': 'OPENAI_RESPONSES',
+      'modelName': 'gpt-6.3-astra',
+      'inputTokens': 58000000,
+      'cachedInputTokens': 57000000,
+      'reasoningTokens': 1200,
+    };
+    for (final scenario in [
+      (records: [priced], label: 'Est. Cost', value: r'$0.41', coverage: 1.0),
+      (
+        records: [priced, unpriced],
+        label: 'Estimated subtotal',
+        value: r'$0.41',
+        coverage: 0.5,
+      ),
+      (records: [unpriced], label: 'Est. Cost', value: '—', coverage: 0.0),
+    ]) {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _pumpDashboard(
+        tester,
+        bridge: _UsageStatisticsBridge(
+          includeDefaultRecords: false,
+          extraRecords: scenario.records,
+        ),
+        size: const Size(1440, 1200),
+      );
+      final spend = find.byKey(const ValueKey('usage-kpi-spend'));
+      expect(
+        find.descendant(of: spend, matching: find.text(scenario.label)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: spend, matching: find.text(scenario.value)),
+        findsOneWidget,
+      );
+      final progress = tester.widget<BentoAnimatedProgressBar>(
+        find.descendant(
+          of: spend,
+          matching: find.byType(BentoAnimatedProgressBar),
+        ),
+      );
+      expect(progress.value, scenario.coverage);
+      if (scenario.coverage == 0.5) {
+        expect(
+          find.descendant(
+            of: spend,
+            matching: find.text(
+              '1/2 requests priced · 1 requests have unknown cost',
+            ),
+          ),
+          findsOneWidget,
+        );
+      } else if (scenario.coverage == 0) {
+        expect(
+          find.descendant(
+            of: spend,
+            matching: find.text('No model pricing matched'),
+          ),
+          findsOneWidget,
+        );
+      }
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   testWidgets('exports CSV through the shared file save service', (
     tester,
   ) async {
@@ -119,6 +196,50 @@ void main() {
       }
     },
   );
+
+  testWidgets('companion charts pass wheel scrolling to the report', (
+    tester,
+  ) async {
+    await _pumpDashboard(
+      tester,
+      bridge: _UsageStatisticsBridge(),
+      size: const Size(1440, 1000),
+    );
+    final plot = find.byKey(const ValueKey('usage-timeline-spend-plot'));
+    await tester.ensureVisible(plot);
+    await tester.pumpAndSettle();
+    final before = _plotData(tester);
+    final position = tester.getCenter(plot);
+    await tester.sendEventToBinding(
+      PointerScrollEvent(position: position, scrollDelta: const Offset(0, 100)),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(plot).dy, lessThan(position.dy));
+    expect(_plotData(tester).start, before.start);
+    expect(_plotData(tester).end, before.end);
+  });
+
+  testWidgets('previews range changes and updates plots on release', (
+    tester,
+  ) async {
+    await _pumpDashboard(
+      tester,
+      bridge: _UsageStatisticsBridge(),
+      size: const Size(1440, 1000),
+    );
+    final slider = find.byType(RangeSlider);
+    final before = _plotData(tester);
+    const next = RangeValues(0.25, 0.75);
+    tester.widget<RangeSlider>(slider).onChanged!(next);
+    await tester.pump();
+    expect(tester.widget<RangeSlider>(slider).values, next);
+    expect(_plotData(tester), same(before));
+    tester.widget<RangeSlider>(slider).onChangeEnd!(next);
+    await tester.pumpAndSettle();
+    final after = _plotData(tester);
+    expect(after.end, lessThan(before.end));
+    expect(_plotData(tester, 'usage-timeline-spend-plot').end, after.end);
+  });
 
   testWidgets('keeps heatmap and one model timeline on phone and desktop', (
     tester,

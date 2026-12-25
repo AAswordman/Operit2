@@ -99,6 +99,14 @@ impl NativeHttpHost {
 }
 
 impl NativeHttpHost {
+    /// Returns the sender for the current registration only.
+    fn websocket_commands(&self, id: &str) -> HostResult<tokio::sync::mpsc::Sender<tungstenite::Message>> {
+        self.state.webSockets.lock()
+            .map_err(|error| HostError::new(format!("WebSocket lock poisoned: {error}")))?
+            .get(id).map(|entry| entry.commands.clone())
+            .ok_or_else(|| HostError::new(format!("WebSocket is not open: {id}")))
+    }
+
     /// Opens one socket on the Host's shared four-worker network executor.
     #[allow(non_snake_case)]
     fn openNativeWebSocket(
@@ -109,7 +117,8 @@ impl NativeHttpHost {
         onMessage: WebSocketMessageCallback,
         onClosed: WebSocketClosedCallback,
     ) -> HostResult<()> {
-        let (commands, receiver) = tokio::sync::mpsc::channel(64);
+        // Allow two bursts of 64 peer fragments while keeping per-socket buffering bounded.
+        let (commands, receiver) = tokio::sync::mpsc::channel(128);
         let (cancel, cancelled) = tokio::sync::watch::channel(false);
         let registration = NativeWebSocketRegistration { commands, cancel };
         {
@@ -170,27 +179,29 @@ impl WebSocketHost for NativeHttpHost {
         self.openNativeWebSocket(streamId, request, onOpened, onMessage, onClosed)
     }
 
-    /// Sends one binary message through a native WebSocket.
+    /// Enqueues a binary frame immediately for synchronous tool callers.
     #[allow(non_snake_case)]
     fn sendWebSocketMessage(&self, streamId: &str, message: Vec<u8>) -> HostResult<()> {
-        let sender = self.state.webSockets
-            .lock()
-            .map_err(|error| HostError::new(format!("WebSocket lock poisoned: {error}")))?
-            .get(streamId)
-            .cloned()
-            .ok_or_else(|| HostError::new(format!("WebSocket is not open: {streamId}")))?;
-        sender
-            .commands
-            .try_send(tungstenite::Message::Binary(message))
+        self.websocket_commands(streamId)?.try_send(tungstenite::Message::Binary(message))
             .map_err(|error| HostError::new(error.to_string()))
+    }
+
+    /// Waits for a free slot without holding the registry lock or blocking the network worker.
+    #[allow(non_snake_case)]
+    fn sendWebSocketMessageAsync<'a>(
+        &'a self, streamId: &'a str, message: Vec<u8>,
+    ) -> operit_host_api::HostOperationFuture<'a, ()> {
+        Box::pin(async move {
+            self.websocket_commands(streamId)?.send(tungstenite::Message::Binary(message)).await
+                .map_err(|_| HostError::new("WebSocket send queue closed"))
+        })
     }
 
     /// Sends one UTF-8 text frame through a native WebSocket.
     #[allow(non_snake_case)]
     fn sendWebSocketText(&self, streamId: &str, text: String) -> HostResult<()> {
-        let sender = self.state.webSockets.lock().map_err(|error| HostError::new(error.to_string()))?
-            .get(streamId).cloned().ok_or_else(|| HostError::new(format!("WebSocket is not open: {streamId}")))?;
-        sender.commands.try_send(tungstenite::Message::Text(text)).map_err(|error| HostError::new(error.to_string()))
+        self.websocket_commands(streamId)?.try_send(tungstenite::Message::Text(text))
+            .map_err(|error| HostError::new(error.to_string()))
     }
 
     /// Closes one native WebSocket.
@@ -204,6 +215,24 @@ impl WebSocketHost for NativeHttpHost {
         sender.cancel.send_replace(true);
         Ok(())
     }
+}
+
+/// Flush a ready burst together, preserving WebSocket message boundaries and FIFO order.
+/// Never wait for another frame or let a busy producer monopolize the socket.
+async fn flush_websocket_batch(
+    socket: &mut (impl futures_util::Sink<tungstenite::Message, Error = tungstenite::Error> + Unpin),
+    commands: &mut tokio::sync::mpsc::Receiver<tungstenite::Message>,
+    first: tungstenite::Message,
+) -> tungstenite::Result<()> {
+    let mut bytes = first.len();
+    socket.feed(first).await?;
+    for _ in 1..32 {
+        if bytes >= 128 * 1024 { break; }
+        let Ok(message) = commands.try_recv() else { break };
+        bytes += message.len();
+        socket.feed(message).await?;
+    }
+    socket.flush().await
 }
 
 /// Drives a socket and its command queue without blocking a network worker.
@@ -250,11 +279,10 @@ async fn executeNativeWebSocket(
     onOpened();
     let closeDeadline = loop {
         tokio::select! {
-            biased;
             _ = cancelled.changed() => break tokio::time::Instant::now() + Duration::from_millis(250),
             command = commands.recv() => match command {
                 Some(message) => {
-                    let sending = socket.send(message);
+                    let sending = flush_websocket_batch(&mut socket, &mut commands, message);
                     tokio::pin!(sending);
                     tokio::select! {
                         biased;
@@ -289,7 +317,7 @@ async fn executeNativeWebSocket(
     commands.close();
     tokio::time::timeout_at(closeDeadline, async {
         while let Some(message) = commands.recv().await {
-            socket.send(message).await?;
+            flush_websocket_batch(&mut socket, &mut commands, message).await?;
         }
         socket.close(None).await
     }).await.map_err(|_| HostError::timeout("WebSocket close deadline exceeded"))?
@@ -1341,6 +1369,25 @@ mod tests {
         let _ = fs::remove_dir_all(directory);
     }
 
+    /// A full queue delays a peer frame without dropping it or closing the connection.
+    #[tokio::test]
+    async fn websocket_peer_waits_for_capacity() {
+        let host = NativeHttpHost::new();
+        let (commands, mut frames) = tokio::sync::mpsc::channel(1);
+        let (cancel, _closed) = tokio::sync::watch::channel(false);
+        host.state.webSockets.lock().unwrap().insert(
+            "peer".into(), NativeWebSocketRegistration { commands, cancel },
+        );
+        host.sendWebSocketMessage("peer", vec![1]).unwrap();
+        let mut pending = host.sendWebSocketMessageAsync("peer", vec![2]);
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        assert_eq!(frames.try_recv().unwrap(), tungstenite::Message::Binary(vec![1]));
+        assert!(matches!(futures_util::poll!(&mut pending), std::task::Poll::Ready(Ok(()))));
+        assert_eq!(frames.try_recv().unwrap(), tungstenite::Message::Binary(vec![2]));
+        frames.close();
+        assert!(host.sendWebSocketMessageAsync("peer", vec![3]).await.is_err());
+    }
+
     /// Verifies the native WebSocket carrier keeps polling until a delayed server message arrives.
     #[test]
     fn websocketReceivesMessageAfterReadTimeoutTick() {
@@ -1463,8 +1510,8 @@ mod tests {
             let (stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let mut socket = tungstenite::accept(stream).unwrap();
-            for frame in [vec![1], vec![2]] {
-                assert_eq!(socket.read().unwrap(), tungstenite::Message::Binary(frame));
+            for index in 0..128u8 {
+                assert_eq!(socket.read().unwrap(), tungstenite::Message::Binary(vec![index]));
             }
             assert!(matches!(socket.read().unwrap(), tungstenite::Message::Close(_)));
         });
@@ -1475,8 +1522,8 @@ mod tests {
         host.openWebSocket(id.into(), WebSocketRequestData {
             url: format!("ws://{address}"), headers: Vec::new(), connectTimeoutSeconds: 3, ignoreSsl: false,
         }, Arc::new(move || {
-            for frame in [vec![1], vec![2]] {
-                openedHost.sendWebSocketMessage(id, frame).unwrap();
+            for index in 0..128u8 {
+                openedHost.sendWebSocketMessage(id, vec![index]).unwrap();
             }
             openedHost.closeWebSocket(id).unwrap();
         }), Arc::new(|_| {}), Arc::new(move |status| {

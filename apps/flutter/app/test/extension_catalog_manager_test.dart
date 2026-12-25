@@ -22,6 +22,8 @@ import 'package:operit2/ui/features/packages/screens/MarketPane.dart';
 import 'package:operit2/ui/features/packages/screens/OfficialExtensionsScreen.dart';
 import 'package:operit2/ui/features/packages/market/MarketStatsSupport.dart';
 import 'package:operit2/ui/features/packages/screens/PackageManagerScreen.dart';
+import 'package:operit2/ui/features/packages/dialogs/PackageEnvironmentVariablesDialog.dart';
+import 'package:operit2/ui/features/packages/dialogs/ToolPkgSubpackageDialog.dart';
 import 'package:operit2/ui/features/packages/screens/ExtensionDetailScreen.dart';
 import 'package:operit2/ui/main/MainLayoutController.dart';
 import 'package:operit2/ui/main/TopBarController.dart';
@@ -732,6 +734,162 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(bridge.requestedUiModules, ['second']);
+  });
+
+  testWidgets('script details edit the selected environment variable', (
+    tester,
+  ) async {
+    const id = 'demo_script';
+    final bridge = _CatalogBridge()
+      ..fileInstalledEntry = _entry(id: id, kind: 'script', source: 'manual')
+      ..packageTools = const core_proxy.ToolPackage(
+        name: id,
+        description: core_proxy.LocalizedText(values: {}),
+        displayName: core_proxy.LocalizedText(values: {}),
+        tools: [],
+        states: [],
+        env: [_tokenVariable],
+        isBuiltIn: false,
+        enabledByDefault: false,
+        category: 'Other',
+        author: [],
+      );
+    await tester.pumpWidget(
+      _manager(
+        bridge,
+        child: ExtensionDetailScreen(
+          kind: 'script',
+          id: id,
+          clients: GeneratedCoreProxyClients(bridge),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('TOKEN'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('TOKEN'));
+    await tester.pumpAndSettle();
+    final field = find.byKey(const ValueKey('package-env:$id:TOKEN'));
+    expect(tester.widget<TextField>(field).controller!.text, 'stored');
+    expect(_environmentAvatar(tester).entry.id, id);
+    expect(
+      find.descendant(
+        of: find.byType(PackageEnvironmentVariablesDialog),
+        matching: find.text('Demo $id'),
+      ),
+      findsOneWidget,
+    );
+    final input = find.descendant(of: field, matching: find.byType(EditableText));
+    expect(tester.widget<EditableText>(input).focusNode.hasFocus, isTrue);
+  });
+
+  testWidgets('tapping a subpackage opens its detail dialog with its tools', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const subpackage = core_proxy.ToolPkgSubpackageInfo(
+      packageName: 'com.operit.daily_life.life',
+      subpackageId: 'life',
+      displayName: '日常生活工具包',
+      description: '完整的子包说明文字',
+      enabledByDefault: true,
+      toolCount: 2,
+      enabled: true,
+    );
+    final bridge = _CatalogBridge()
+      ..enabled = true
+      ..details = const core_proxy.ToolPkgContainerDetails(
+        packageName: 'toolpkg',
+        displayName: 'Demo toolpkg',
+        description: 'Demo description',
+        version: '1.0.0',
+        apiVersion: '2.0.0',
+        logoResourceKey: null,
+        logoMimeType: null,
+        author: <String>['Operit'],
+        requires: <core_proxy.ToolPkgManifestRequirement>[],
+        resourceCount: 0,
+        workspaceTemplateCount: 0,
+        uiModuleCount: 0,
+        toolboxUiModules: <core_proxy.ToolPkgToolboxUiModule>[],
+        subpackages: <core_proxy.ToolPkgSubpackageInfo>[subpackage],
+        workspaceTemplates: <core_proxy.ToolPkgWorkspaceTemplate>[],
+      )
+      ..packageTools = core_proxy.ToolPackage(
+        name: subpackage.packageName,
+        description: const core_proxy.LocalizedText(values: <String, String>{}),
+        tools: <core_proxy.PackageTool>[
+          core_proxy.PackageTool(
+            name: 'life_now',
+            description: const core_proxy.LocalizedText(
+              values: <String, String>{'zh': '读取当前时间'},
+            ),
+            parameters: const <core_proxy.PackageToolParameter>[
+              core_proxy.PackageToolParameter(
+                name: 'zone',
+                description: core_proxy.LocalizedText(
+                  values: <String, String>{'zh': '时区'},
+                ),
+                parameterType: 'string',
+                requiredValue: true,
+              ),
+            ],
+            script: '',
+            advice: false,
+          ),
+        ],
+        states: const <core_proxy.ToolPackageState>[],
+        env: const <core_proxy.EnvVar>[_tokenVariable],
+        isBuiltIn: true,
+        enabledByDefault: true,
+        displayName: const core_proxy.LocalizedText(
+          values: <String, String>{'zh': '日常生活工具包'},
+        ),
+        category: 'toolpkg',
+        author: const <String>['Operit'],
+      );
+    await tester.pumpWidget(
+      _manager(
+        bridge,
+        child: ExtensionDetailScreen(
+          kind: 'toolpkg',
+          id: 'toolpkg',
+          clients: GeneratedCoreProxyClients(bridge),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('日常生活工具包'));
+    await tester.tap(find.text('日常生活工具包'));
+    await tester.pumpAndSettle();
+    expect(bridge.requestedPackageTools, [subpackage.packageName]);
+    final dialog = find.byType(ToolPkgSubpackageDialog);
+    expect(dialog, findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.text('完整的子包说明文字')),
+      findsOneWidget,
+    );
+    expect(find.text('com.operit.daily_life.life · 2 个工具'), findsOneWidget);
+    expect(find.text('life_now'), findsOneWidget);
+    expect(find.text('读取当前时间'), findsOneWidget);
+    expect(find.text('zone *'), findsOneWidget);
+    await tester.tap(find.text('配置环境变量'));
+    await tester.pumpAndSettle();
+    expect(_environmentAvatar(tester).entry.id, 'toolpkg');
+    expect(
+      find.descendant(
+        of: find.byType(PackageEnvironmentVariablesDialog),
+        matching: find.text(subpackage.displayName),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(ValueKey('package-env:${subpackage.packageName}:TOKEN')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('dependency notices follow language changes and plugin names', (
@@ -1912,8 +2070,26 @@ Map<String, Object?> _fileImportResult({
   };
 }
 
+/// Locates the installation avatar in the open environment editor.
+CatalogEntryAvatar _environmentAvatar(WidgetTester tester) => tester.widget(
+  find.descendant(
+    of: find.byType(PackageEnvironmentVariablesDialog),
+    matching: find.byType(CatalogEntryAvatar),
+  ),
+);
+
+const _tokenVariable = core_proxy.EnvVar(
+  name: 'TOKEN',
+  description: core_proxy.LocalizedText(values: {}),
+  requiredValue: true,
+  defaultValue: null,
+);
+
 class _CatalogBridge extends OperitRuntimeBridge {
   core_proxy.ToolPkgContainerRuntime runtime = _toolpkgRuntime();
+  core_proxy.ToolPkgContainerDetails? details;
+  core_proxy.ToolPackage? packageTools;
+  final requestedPackageTools = <String>[];
   final requestedUiModules = <String>[];
   final dependencyRuntimes = <core_proxy.ToolPkgContainerRuntime>[];
   final dependencyEntries = <core_proxy.ExtensionCatalogEntry>[];
@@ -2030,7 +2206,21 @@ class _CatalogBridge extends OperitRuntimeBridge {
           for (final item in dependencyRuntimes) item.toJson(),
         ];
       case 'getToolPkgContainerDetails':
-        return null;
+        return details?.toJson();
+      case 'getExecutableAvailablePackages':
+        return {packageTools!.name: packageTools!.toJson()};
+      case 'getPackageEnvironment':
+        expect((request.args as Map)['packageName'], packageTools!.name);
+        return {
+          'ownerId': packageTools!.category == 'toolpkg'
+              ? 'toolpkg'
+              : packageTools!.name,
+          'variables': {'TOKEN': 'stored'},
+        };
+      case 'getPackageTools':
+        final packageName = (request.args as Map)['packageName'] as String;
+        requestedPackageTools.add(packageName);
+        return packageTools?.toJson();
       case 'getToolPkgComposeDslScript':
         requestedUiModules.add((request.args as Map)['uiModuleId'] as String);
         return 'module.exports = {};';

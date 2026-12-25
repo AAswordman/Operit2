@@ -8,6 +8,7 @@ use error::CliError;
 use futures_util::FutureExt;
 use operit_util::AppLogger::AppLogger;
 
+mod a2a;
 mod acp;
 mod bootstrap;
 mod browser_callback;
@@ -88,6 +89,9 @@ async fn run() -> Result<(), CliError> {
     }
 
     match args[0].as_str() {
+        "a2a" => Box::pin(a2a::run(&args[1..]))
+            .await
+            .map_err(CliError::user),
         "acp" => Box::pin(acp::run(&args[1..]))
             .await
             .map_err(CliError::user),

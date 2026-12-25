@@ -27,10 +27,15 @@ Widget buildThemedChatMessage({
   MarkdownContentSplitter? splitMarkdownContent,
   Future<void> Function(int timestamp)? onDeleteMessage,
   ValueChanged<ChatUiMessage>? onEditSummary,
+  Widget? switchDetails,
   bool enableDialogs = true,
 }) {
   if (message.sender == 'switch') {
-    return SwitchMessageMarker(key: key, message: message);
+    return SwitchMessageMarker(
+      key: key,
+      message: message,
+      details: enableDialogs ? switchDetails : null,
+    );
   }
   final presentation = readChatResponsePresentation(message);
   if (presentation != null) {

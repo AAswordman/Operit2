@@ -328,10 +328,15 @@ export class DatabaseCharacterRepository implements CharacterRepositoryOwner {
   }
 
   /** Reads recall settings; states persisted by the released plugin predate the field. */
-  async readMemoryRecallSettings(): Promise<MemoryRecallSettings> {
+  async readMemoryRecallSettings(characterId?: string): Promise<MemoryRecallSettings> {
     const metadata = (await this.storage.metadata.data()).get<Record<string, Storage.Value>>("state");
     if (metadata === undefined) throw new Error("Character database metadata disappeared");
-    return normalizeMemoryRecallSettings(metadata.memoryRecall === undefined ? { enabled: true } : metadata.memoryRecall);
+    const settings = normalizeMemoryRecallSettings(metadata.memoryRecall === undefined ? { enabled: true } : metadata.memoryRecall);
+    if (characterId === undefined) return settings;
+    /** A missing record falls back to the global switch so in-flight turns still resolve. */
+    const value = (await this.storage.configuration.cards.data()).get<Storage.Value>(recordPrefix + characterId);
+    if (value === undefined) return settings;
+    return { ...settings, enabled: settings.enabled && readCharacter(value, characterId).memoryRecallEnabled !== false };
   }
 
   /** Reads the selected owner's actual USER.md document. */

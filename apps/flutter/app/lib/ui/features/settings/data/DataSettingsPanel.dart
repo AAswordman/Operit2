@@ -5,6 +5,8 @@ import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart'
+    show FileSelectorPlatform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -29,6 +31,9 @@ import '../../../common/components/M3LoadingIndicator.dart';
 import '../components/SettingsControlStyles.dart';
 import '../components/SettingsSatinControls.dart';
 import 'StorageUsagePage.dart';
+
+part 'AdvancedDataTransferSection.dart';
+part 'JsonExportPicker.dart';
 
 const XTypeGroup _rawSnapshotFileTypeGroup = XTypeGroup(
   label: 'Operit snapshot',
@@ -59,12 +64,86 @@ class DataSettingsPanel extends StatefulWidget {
   State<DataSettingsPanel> createState() => _DataSettingsPanelState();
 }
 
+/// Keeps file transfers, backups and migration mutually exclusive within the panel.
 class _DataSettingsPanelState extends State<DataSettingsPanel> {
   late Future<_DataSettingsData> _future;
-  bool _busy = false;
   bool _exportingLogs = false;
+  bool _busy = false;
   String? _activeTransfer;
 
+  /// Locks data actions for the picker, review, and execution of one transfer.
+  Future<void> _runTransfer(
+    String title,
+    String Function(String) errorMessage,
+    Future<void> Function() action,
+  ) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _activeTransfer = title;
+    });
+    try {
+      await action();
+    } catch (error, stackTrace) {
+      if (ClientLogger.isInitialized) {
+        ClientLogger.e(
+          'Data transfer failed',
+          tag: 'DataSettings',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      }
+      if (mounted) _showMessage(errorMessage('$error'));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _activeTransfer = null;
+        });
+      }
+    }
+  }
+
+  /// Pauses progress while the user makes a choice about the transfer.
+  Future<T?> _reviewTransfer<T>(Future<T?> Function() showReview) async {
+    final title = _activeTransfer;
+    setState(() {
+      _activeTransfer = null;
+    });
+    final choice = await showReview();
+    if (!mounted || choice == null) return null;
+    setState(() => _activeTransfer = title);
+    return choice;
+  }
+
+  /// Shows application feedback for completed or failed operations.
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// Shows a tactile satin action tile with feedback next to the action.
+  Widget _action({
+    required IconData icon,
+    required String title,
+    String? description,
+    required VoidCallback onTap,
+    bool primary = false,
+  }) {
+    final working = _activeTransfer == title;
+    return _SatinDataActionTile(
+      icon: icon,
+      title: title,
+      description: description,
+      working: working,
+      primary: primary,
+      enabled: !_busy,
+      onTap: onTap,
+    );
+  }
+
+  /// Loads the runtime details used by the storage and diagnostics section.
   @override
   void initState() {
     super.initState();
@@ -205,51 +284,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     );
   }
 
-  /// Locks data actions for the picker, review, and execution of one transfer.
-  Future<void> _runTransfer(
-    String title,
-    String Function(String) errorMessage,
-    Future<void> Function() action,
-  ) async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _activeTransfer = title;
-    });
-    try {
-      await action();
-    } catch (error, stackTrace) {
-      if (ClientLogger.isInitialized) {
-        ClientLogger.e(
-          'Data transfer failed',
-          tag: 'DataSettings',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      }
-      if (mounted) _showMessage(errorMessage('$error'));
-    } finally {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _activeTransfer = null;
-        });
-      }
-    }
-  }
-
-  /// Pauses progress while waiting for the user to approve the transfer.
-  Future<bool> _confirmTransfer(Future<bool?> Function() showReview) async {
-    final title = _activeTransfer;
-    setState(() {
-      _activeTransfer = null;
-    });
-    final confirmed = await showReview();
-    if (confirmed != true || !mounted) return false;
-    setState(() => _activeTransfer = title);
-    return true;
-  }
-
   /// Reviews a portable archive and restarts the application after replacing runtime data.
   Future<void> _importRawSnapshot() {
     final l10n = context.l10n;
@@ -270,14 +304,14 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
         try {
           final manifest = await session.completeRaw();
           if (!mounted) return;
-          final confirmed = await _confirmTransfer(
+          final confirmed = await _reviewTransfer(
             () => _RawSnapshotRestoreDialog.show(
               context: context,
               manifest: manifest,
               byteCount: session.byteLength,
             ),
           );
-          if (!confirmed) return;
+          if (confirmed != true) return;
           await session.commitRaw();
           restored = true;
         } finally {
@@ -423,49 +457,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
         });
       }
     }
-  }
-
-  /// Keeps diagnostics usable even if the overview cannot connect to Core.
-  Widget _buildDiagnosticLogsCard(
-    AppLocalizations l10n,
-    ColorScheme colorScheme, {
-    required EdgeInsetsGeometry margin,
-  }) {
-    final textTheme = Theme.of(context).textTheme;
-    return SatinSectionCard(
-      icon: Icons.monitor_heart_outlined,
-      title: l10n.settingsDataLogsSection,
-      margin: margin,
-      children: <Widget>[
-        Text(
-          l10n.settingsDataLogsDescription,
-          style: textTheme.bodySmall?.copyWith(
-            color: colorScheme.onSurfaceVariant,
-            height: 1.42,
-          ),
-        ),
-        const SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.tonalIcon(
-            onPressed: _busy ? null : _exportDiagnosticLogs,
-            style: SettingsControlStyles.sectionFilledButton().copyWith(
-              shape: WidgetStatePropertyAll<OutlinedBorder>(
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-            ),
-            icon: _exportingLogs
-                ? const M3LoadingIndicator(size: 18)
-                : const Icon(Icons.download_outlined, size: 18),
-            label: Text(
-              _exportingLogs
-                  ? l10n.settingsDataLogsExporting
-                  : l10n.settingsDataExportLogs,
-            ),
-          ),
-        ),
-      ],
-    );
   }
 
   /// Resolves the service that owns the scheduled backup destination.
@@ -731,31 +722,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     },
   );
 
-  /// Shows application feedback for completed or failed operations.
-  void _showMessage(String message) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  /// Shows a tactile satin action tile with feedback next to the action.
-  Widget _action({
-    required IconData icon,
-    required String title,
-    String? description,
-    required VoidCallback onTap,
-  }) {
-    final working = _activeTransfer == title;
-    return _SatinDataActionTile(
-      icon: icon,
-      title: title,
-      description: description,
-      working: working,
-      enabled: !_busy,
-      onTap: onTap,
-    );
-  }
-
   /// Keeps full application backup separate from ongoing device synchronization.
   Widget _snapshots(AppLocalizations l10n) {
     final theme = Theme.of(context);
@@ -815,8 +781,13 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
 
   /// Keeps diagnostics, backups and storage usable while runtime details load.
   @override
-  Widget build(BuildContext context) =>
-      FutureBuilder<_DataSettingsData>(future: _future, builder: _buildPage);
+  Widget build(BuildContext context) => PopScope(
+    canPop: _activeTransfer == null,
+    child: FutureBuilder<_DataSettingsData>(
+      future: _future,
+      builder: _buildPage,
+    ),
+  );
 
   /// Subscribes to the runtime before the list lazily mounts offscreen rows.
   Widget _buildPage(
@@ -824,71 +795,85 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     AsyncSnapshot<_DataSettingsData> runtime,
   ) {
     final l10n = context.l10n;
-    final theme = Theme.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 780;
-        final logs = _buildDiagnosticLogsCard(
-          l10n,
-          theme.colorScheme,
-          margin: const EdgeInsets.only(bottom: 10),
-        );
-        final snapshots = _snapshots(l10n);
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
           children: [
             _action(
-              icon: Icons.pie_chart_outline_rounded,
-              title: l10n.storageUsageTitle,
-              description: l10n.storageUsageHint,
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => StorageUsagePage(clients: widget.clients),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            _buildBackupCard(l10n, isWide: wide),
-            if (wide)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: snapshots),
-                  const SizedBox(width: 10),
-                  Expanded(child: logs),
-                ],
-              )
-            else ...[
-              snapshots,
-              logs,
-            ],
-            _action(
-              icon: Icons.history_rounded,
+              icon: Icons.move_to_inbox_rounded,
               title: l10n.settingsDataImportOperit1Snapshot,
+              description: l10n.settingsDataImportOperit1Description,
+              primary: true,
               onTap: _importOperit1Snapshot,
             ),
-            const SizedBox(height: 10),
-            _buildRuntimeCard(l10n, runtime, margin: EdgeInsets.zero),
+            const SizedBox(height: 12),
+            _buildBackupCard(l10n, isWide: wide),
+            _snapshots(l10n),
+            _advancedTransfers(l10n),
+            _maintenance(l10n, runtime),
           ],
         );
       },
     );
   }
 
-  /// Displays runtime details without delaying display of backup and recovery.
-  Widget _buildRuntimeCard(
+  /// Keeps storage management and diagnostics together below the transfer actions.
+  Widget _maintenance(
     AppLocalizations l10n,
-    AsyncSnapshot<_DataSettingsData> runtime, {
-    required EdgeInsetsGeometry margin,
-  }) {
+    AsyncSnapshot<_DataSettingsData> runtime,
+  ) {
     final data = runtime.data;
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return SatinCollapsibleSectionCard(
       initiallyExpanded: false,
-      icon: Icons.storage_rounded,
-      title: l10n.settingsDataRuntimeSection,
-      margin: margin,
+      icon: Icons.tune_rounded,
+      title: l10n.settingsDataMaintenance,
+      margin: EdgeInsets.zero,
       children: <Widget>[
+        _action(
+          icon: Icons.pie_chart_outline_rounded,
+          title: l10n.storageUsageTitle,
+          description: l10n.storageUsageHint,
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => StorageUsagePage(clients: widget.clients),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Text(
+          l10n.settingsDataLogsSection,
+          style: SettingsControlStyles.sectionTitleTextStyle(context),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          l10n.settingsDataLogsDescription,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 8),
+        FilledButton.tonalIcon(
+          onPressed: _busy ? null : _exportDiagnosticLogs,
+          style: SettingsControlStyles.sectionFilledButton(),
+          icon: _exportingLogs
+              ? const M3LoadingIndicator(size: 18)
+              : const Icon(Icons.download_outlined, size: 18),
+          label: Text(
+            _exportingLogs
+                ? l10n.settingsDataLogsExporting
+                : l10n.settingsDataExportLogs,
+          ),
+        ),
+        const SizedBox(height: 14),
+        Text(
+          l10n.settingsDataRuntimeSection,
+          style: SettingsControlStyles.sectionTitleTextStyle(context),
+        ),
+        const SizedBox(height: 8),
         if (data != null) ...<Widget>[
           _CoreVersionTile(
             label: l10n.settingsDataCoreVersion,
@@ -942,6 +927,7 @@ class _SatinDataActionTile extends StatefulWidget {
     required this.title,
     this.description,
     required this.working,
+    required this.primary,
     required this.enabled,
     required this.onTap,
   });
@@ -950,6 +936,7 @@ class _SatinDataActionTile extends StatefulWidget {
   final String title;
   final String? description;
   final bool working;
+  final bool primary;
   final bool enabled;
   final VoidCallback onTap;
 
@@ -967,9 +954,11 @@ class _SatinDataActionTileState extends State<_SatinDataActionTile> {
     final isDark = theme.brightness == Brightness.dark;
     final satin = SettingsSatinPalette.of(theme);
     final active = widget.working || _hovered;
-    final radius = BorderRadius.circular(11);
+    final radius = BorderRadius.circular(widget.primary ? 14 : 11);
 
-    final baseFill = satin.trackFill.withValues(alpha: isDark ? 0.58 : 0.74);
+    final baseFill = widget.primary
+        ? satin.primaryFill
+        : satin.trackFill.withValues(alpha: isDark ? 0.58 : 0.74);
     final hoverFill = Color.alphaBlend(
       scheme.primary.withValues(alpha: isDark ? 0.10 : 0.06),
       baseFill,
@@ -999,11 +988,15 @@ class _SatinDataActionTileState extends State<_SatinDataActionTile> {
               border: Border.all(
                 color: active
                     ? scheme.primary.withValues(alpha: isDark ? 0.34 : 0.28)
+                    : widget.primary
+                    ? satin.primaryBorder
                     : satin.trackBorder.withValues(alpha: 0.46),
                 width: 0.85,
               ),
             ),
-            padding: const EdgeInsets.fromLTRB(11, 10, 10, 10),
+            padding: widget.primary
+                ? const EdgeInsets.all(15)
+                : const EdgeInsets.fromLTRB(11, 10, 10, 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
@@ -1012,23 +1005,35 @@ class _SatinDataActionTileState extends State<_SatinDataActionTile> {
                   children: <Widget>[
                     AnimatedContainer(
                       duration: const Duration(milliseconds: 160),
-                      width: 30,
-                      height: 30,
+                      width: widget.primary ? 40 : 30,
+                      height: widget.primary ? 40 : 30,
                       decoration: BoxDecoration(
-                        color: scheme.primary.withValues(
-                          alpha: active
-                              ? (isDark ? 0.20 : 0.14)
-                              : (isDark ? 0.12 : 0.09),
+                        color: widget.primary
+                            ? scheme.primary
+                            : scheme.primary.withValues(
+                                alpha: active
+                                    ? (isDark ? 0.20 : 0.14)
+                                    : (isDark ? 0.12 : 0.09),
+                              ),
+                        borderRadius: BorderRadius.circular(
+                          widget.primary ? 12 : 8.5,
                         ),
-                        borderRadius: BorderRadius.circular(8.5),
                         border: Border.all(
-                          color: scheme.primary.withValues(
-                            alpha: active ? 0.32 : 0.16,
-                          ),
+                          color: widget.primary
+                              ? scheme.primary
+                              : scheme.primary.withValues(
+                                  alpha: active ? 0.32 : 0.16,
+                                ),
                           width: 0.75,
                         ),
                       ),
-                      child: Icon(widget.icon, size: 16, color: scheme.primary),
+                      child: Icon(
+                        widget.icon,
+                        size: widget.primary ? 22 : 16,
+                        color: widget.primary
+                            ? scheme.onPrimary
+                            : scheme.primary,
+                      ),
                     ),
                     const SizedBox(width: 11),
                     Expanded(
@@ -1039,7 +1044,7 @@ class _SatinDataActionTileState extends State<_SatinDataActionTile> {
                           Text(
                             widget.title,
                             style: TextStyle(
-                              fontSize: 13,
+                              fontSize: widget.primary ? 15 : 13,
                               fontWeight: OperitFontWeight.bold,
                               color: widget.enabled
                                   ? scheme.onSurface
@@ -1068,9 +1073,11 @@ class _SatinDataActionTileState extends State<_SatinDataActionTile> {
                         duration: const Duration(milliseconds: 160),
                         curve: Curves.easeOutCubic,
                         child: Icon(
-                          Icons.chevron_right_rounded,
+                          widget.primary
+                              ? Icons.arrow_forward_rounded
+                              : Icons.chevron_right_rounded,
                           size: 18,
-                          color: _hovered
+                          color: widget.primary || _hovered
                               ? scheme.primary
                               : scheme.onSurfaceVariant.withValues(alpha: 0.72),
                         ),

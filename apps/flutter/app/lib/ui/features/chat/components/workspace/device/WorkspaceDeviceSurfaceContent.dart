@@ -177,7 +177,7 @@ class _WorkspaceDeviceSurfaceContentState
   }
 }
 
-enum _TwoFingerGesture { pending, scroll, pinch }
+enum _TwoFingerGesture { pending, scroll, transform }
 
 enum _DeviceSurfaceAction {
   control,
@@ -567,7 +567,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     _beginGesture(_touchAnchor, details.pointerCount, 1);
   }
 
-  /// Combines finger samples before updating local transforms or trackpad scrolling.
+  /// Combines finger samples before updating local transforms or remote scrolling.
   void _scaleUpdate(ScaleUpdateDetails details) {
     if (details.pointerCount < 2) {
       _pendingScale = null;
@@ -607,7 +607,8 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       return;
     }
     final scale = details.scale / _gestureScale;
-    if (_trackpad && _twoFingerGesture == _TwoFingerGesture.pending) {
+    if (controller.controlling &&
+        _twoFingerGesture == _TwoFingerGesture.pending) {
       // Compare both fingers after their separately delivered packets are combined.
       final movement = [
         for (final entry in _gestureTouches.entries)
@@ -623,14 +624,18 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
               .7;
       if (parallel &&
           (details.localFocalPoint - _gestureOrigin).distance >= kTouchSlop) {
-        _twoFingerGesture = _TwoFingerGesture.scroll;
+        // Direct touch keeps nonvertical pans on the local canvas.
+        final vertical = movement.every((d) => d.dy.abs() > d.dx.abs());
+        _twoFingerGesture = _trackpad || vertical
+            ? _TwoFingerGesture.scroll
+            : _TwoFingerGesture.transform;
       } else if (!parallel && (scale - 1).abs() >= .08) {
-        _twoFingerGesture = _TwoFingerGesture.pinch;
+        _twoFingerGesture = _TwoFingerGesture.transform;
       } else {
         return;
       }
     }
-    if (_trackpad && _twoFingerGesture == _TwoFingerGesture.scroll) {
+    if (_twoFingerGesture == _TwoFingerGesture.scroll) {
       final delta = details.localFocalPoint - _scrollPosition;
       _scrollPosition = details.localFocalPoint;
       final point = _trackpad ? _cursor : _geometry?.toSource(_gestureOrigin);
@@ -641,7 +646,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
         'type': 'scroll',
         'x': point.dx,
         'y': point.dy,
-        'dx': -delta.dx,
+        'dx': _trackpad ? -delta.dx : 0.0,
         'dy': -delta.dy,
       });
       return;
@@ -1307,6 +1312,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
             );
             _cursorInitialized = true;
           }
+          final localCursor = _trackpad && controller.controlling;
           return ClipRect(
             child: Listener(
               onPointerDown: _pointerDown,
@@ -1376,17 +1382,16 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
                             child: CustomPaint(
                               key: const ValueKey('device-pointer-overlay'),
                               painter: _DeviceFramePainter(
-                                changes: Listenable.merge([
-                                  _viewChanges,
-                                  controller.cursor,
-                                ]),
+                                changes: localCursor
+                                    ? _viewChanges
+                                    : Listenable.merge([
+                                        _viewChanges,
+                                        controller.cursor,
+                                      ]),
                                 geometry: () => _geometry,
-                                remoteCursor: () => controller.cursor.value,
-                                cursor: () =>
-                                    _trackpad &&
-                                        controller.cursorMode != 'separate'
-                                    ? _cursor
-                                    : null,
+                                remoteCursor: () =>
+                                    localCursor ? null : controller.cursor.value,
+                                cursor: () => localCursor ? _cursor : null,
                               ),
                             ),
                           ),

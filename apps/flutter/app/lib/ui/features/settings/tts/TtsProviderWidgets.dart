@@ -63,7 +63,7 @@ class _TtsProviderManager extends StatelessWidget {
 
   final List<_TtsProviderGroup> groups;
   final List<core_proxy.TtsProviderCatalogEntry> providerCatalogEntries;
-  final String currentConfigId;
+  final String? currentConfigId;
   final void Function(_TtsProviderGroup group) onOpenProvider;
 
   @override
@@ -101,7 +101,7 @@ class _TtsProviderCard extends StatelessWidget {
 
   final _TtsProviderGroup group;
   final core_proxy.TtsProviderCatalogEntry? catalog;
-  final String currentConfigId;
+  final String? currentConfigId;
   final VoidCallback onOpen;
 
   core_proxy.CoreOperitModelTtsConfigTtsConfig? _activeConfig() {

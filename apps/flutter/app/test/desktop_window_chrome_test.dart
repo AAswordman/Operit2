@@ -143,6 +143,29 @@ void main() {
     await _finish(tester);
   });
 
+  testWidgets(
+    'Windows caption shows restore only while the window is maximized',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await tester.pumpWidget(_app());
+      await tester.pumpAndSettle();
+      final button = find.byKey(
+        const ValueKey('window-caption-toggleMaximize'),
+      );
+      Icon captionIcon() => tester.widget<Icon>(
+        find.descendant(of: button, matching: find.byType(Icon)),
+      );
+      expect(captionIcon().icon, Icons.crop_square);
+
+      await _nativeMaximized(tester, true);
+      expect(captionIcon().icon, Icons.filter_none);
+
+      await _nativeMaximized(tester, false);
+      expect(captionIcon().icon, Icons.crop_square);
+      await _finish(tester);
+    },
+  );
+
   for (final platform in [TargetPlatform.macOS, TargetPlatform.linux]) {
     testWidgets(
       '${platform.name} system appearance changes update the native caption',
@@ -236,19 +259,20 @@ void main() {
     await _finish(tester);
   });
 
-  testWidgets('Windows frame does not overflow when shorter than caption inset', (
-    tester,
-  ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    tester.view.physicalSize = const Size(800, 27.2);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(_app());
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    await _finish(tester);
-  });
+  testWidgets(
+    'Windows frame does not overflow when shorter than caption inset',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      tester.view.physicalSize = const Size(800, 27.2);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(_app());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await _finish(tester);
+    },
+  );
 }
 
 final _lightScheme = ColorScheme.fromSeed(seedColor: Colors.blue);
@@ -290,6 +314,15 @@ Future<void> _nativeInset(WidgetTester tester, double inset) async {
   await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
     _channel.name,
     _channel.codec.encodeMethodCall(MethodCall('topInsetChanged', inset)),
+    (_) {},
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _nativeMaximized(WidgetTester tester, bool maximized) async {
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    _channel.name,
+    _channel.codec.encodeMethodCall(MethodCall('maximizedChanged', maximized)),
     (_) {},
   );
   await tester.pumpAndSettle();

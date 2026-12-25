@@ -1,5 +1,7 @@
 use operit_host_api::AtomicCounter::AtomicU64;
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
@@ -155,6 +157,13 @@ impl SyncReceipt {
     }
     /// Adds one committed operation without acknowledging any missing predecessor.
     pub fn observe(&mut self, origin: &str, sequence: i64) {
+        // Ordered journal and SQL scans usually extend the last interval by one.
+        if let Some(last) = self.ranges.get_mut(origin).and_then(|ranges| ranges.last_mut()) {
+            if last[1].checked_add(1) == Some(sequence) {
+                last[1] = sequence;
+                return;
+            }
+        }
         self.observeRange(origin, sequence, sequence);
     }
     /// Unions one durable source interval with the existing exact intervals.
@@ -287,6 +296,11 @@ impl<P> SyncOperation<P> {
         matches!(self.domain.as_str(), "chat" | "plugin_storage")
     }
 
+    /// Both chat and plugin databases publish immutable SQL initialization transactions.
+    pub fn isSqlInitialization(&self) -> bool {
+        self.isSqlOwned() && self.operation == "initialize" && self.entityType == "initialization"
+    }
+
     pub(crate) fn with_payload<Q>(&self, payload: Q) -> SyncOperation<Q> {
         SyncOperation { opId:self.opId.clone(), originDeviceId:self.originDeviceId.clone(), sequence:self.sequence,
             domain:self.domain.clone(), entityType:self.entityType.clone(), entityId:self.entityId.clone(),
@@ -349,47 +363,96 @@ pub struct SyncOperationOrder {
 pub struct PlannedSyncOperation {
     pub id: String,
     pub revision: crate::Transaction::Revision,
-    pub read: Box<dyn FnOnce() -> Result<SyncOperation, String>>,
+    pub sqlInitialization: bool,
+    pub read: Box<dyn FnOnce(&[String]) -> Result<SyncOperation, String>>,
 }
 
 impl PlannedSyncOperation {
     /// Uses the same selection contract for an already available original.
     pub fn ready(operation: SyncOperation) -> Self {
         Self { id: operation.opId.clone(), revision: crate::Transaction::Revision::fromOperation(&operation),
-            read: Box::new(move || Ok(operation)) }
+            sqlInitialization: operation.isSqlInitialization(), read: Box::new(move |_| Ok(operation)) }
     }
+}
+
+/// SQL baselines are prerequisites, even when an uncovered edit has an earlier business time.
+/// Preserve causal order within each group and never rewrite the original revisions.
+pub fn orderForDelivery(operations: impl IntoIterator<Item = SyncOperation>) -> Result<Vec<SyncOperation>, String> {
+    let mut operations = crate::Transaction::ordered(operations, |op| &op.opId, SyncOperationOrder::fromOperation)?;
+    operations.sort_by_key(|op| !op.isSqlInitialization());
+    Ok(operations)
 }
 
 /// Selects one causal page across sources before loading and measuring its originals.
 pub fn readPlannedSyncOperations(planned: Vec<PlannedSyncOperation>, limit: usize, maxBytes: usize,
     mut prepare: impl FnMut(SyncOperation) -> Result<SyncOperation, String>) -> Result<(Vec<SyncOperation>, Vec<String>), String> {
-    let mut groups = BTreeMap::<String, Vec<PlannedSyncOperation>>::new();
-    for entry in planned { groups.entry(entry.id.clone()).or_default().push(entry); }
-    let identities = groups.iter().map(|(id, entries)| (id.clone(), entries[0].revision.clone())).collect::<Vec<_>>();
-    let selected = crate::Transaction::ordered(identities, |entry| &entry.0, |entry| entry.1.clone())?;
+    let mut indices = HashMap::new();
+    let mut groups = Vec::<(PlannedSyncOperation, Vec<PlannedSyncOperation>, i64)>::new();
+    for entry in planned {
+        let index = groups.len();
+        let group = *indices.entry(entry.id.clone()).or_insert(index);
+        if group == index {
+            groups.push((entry, Vec::new(), 0));
+        } else {
+            groups[group].1.push(entry);
+        }
+    }
+    groups.sort_by(|a, b| {
+        (&a.0.revision.originDeviceId, a.0.revision.sequence)
+            .cmp(&(&b.0.revision.originDeviceId, b.0.revision.sequence))
+    });
+    for origin in groups.chunk_by_mut(|a, b| a.0.revision.originDeviceId == b.0.revision.originDeviceId) {
+        let mut previous = None;
+        let mut time = i64::MIN;
+        for (entry, _, ready_at) in origin {
+            if previous == Some(entry.revision.sequence) {
+                return Err("Conflicting transactions at the same origin sequence".into());
+            }
+            previous = Some(entry.revision.sequence);
+            // A record can become ready only after the latest time among its author predecessors.
+            time = time.max(entry.revision.createdAt);
+            *ready_at = time;
+        }
+    }
+    let compare = |a: &(PlannedSyncOperation, Vec<PlannedSyncOperation>, i64), b: &(PlannedSyncOperation, Vec<PlannedSyncOperation>, i64)| {
+        (!a.0.sqlInitialization, a.2, &a.0.revision.originDeviceId, a.0.revision.sequence)
+            .cmp(&(!b.0.sqlInitialization, b.2, &b.0.revision.originDeviceId, b.0.revision.sequence))
+    };
+    if limit < groups.len() {
+        groups.select_nth_unstable_by(limit, compare);
+        groups.truncate(limit);
+    }
+    groups.sort_unstable_by(compare);
+
     let mut page = Vec::new();
     let mut errors = Vec::new();
     let mut bytes = 0usize;
-    'selected: for (id, revision) in selected.into_iter().take(limit) {
-        let mut entries = groups.remove(&id).expect("selected original").into_iter();
-        let operation = match (entries.next().expect("nonempty original group").read)() {
-            Ok(operation) => operation,
-            Err(error) => { errors.push(format!("export id={id}: {error}")); continue; },
-        };
-        crate::Transaction::verify_original(&id, &(id.clone(), revision),
-            &(operation.opId.clone(), crate::Transaction::Revision::fromOperation(&operation)))?;
-        for entry in entries {
-            match (entry.read)() {
-                Ok(other) => crate::Transaction::verify_original(&id, &operation, &other)?,
-                Err(error) => { errors.push(format!("export id={id}: {error}")); continue 'selected; },
+    let mut selected = groups.into_iter().peekable();
+    const BODY_BATCH: usize = 32;
+    while selected.peek().is_some() {
+        let batch: Vec<_> = selected.by_ref().take(BODY_BATCH).collect();
+        let ids = batch.iter().map(|(entry, _, _)| entry.id.clone()).collect::<Vec<_>>();
+        'selected: for (index, (entry, duplicates, _)) in batch.into_iter().enumerate() {
+            let PlannedSyncOperation { id, revision, sqlInitialization, read } = entry;
+            let operation = match read(&ids[index..]) {
+                Ok(operation) => operation,
+                Err(error) => { errors.push(format!("export id={id}: {error}")); continue; },
+            };
+            crate::Transaction::verify_original(&id, &(&id, revision, sqlInitialization),
+                &(&operation.opId, crate::Transaction::Revision::fromOperation(&operation), operation.isSqlInitialization()))?;
+            for duplicate in duplicates {
+                match (duplicate.read)(&ids[index..]) {
+                    Ok(other) => crate::Transaction::verify_original(&id, &operation, &other)?,
+                    Err(error) => { errors.push(format!("export id={id}: {error}")); continue 'selected; },
+                }
             }
+            let operation = prepare(operation)?;
+            let mut measured = SerializedByteCount::default();
+            serde_json::to_writer(&mut measured, &operation).map_err(|error| error.to_string())?;
+            if !page.is_empty() && bytes.saturating_add(measured.0) > maxBytes { return Ok((page, errors)); }
+            bytes = bytes.saturating_add(measured.0);
+            page.push(operation);
         }
-        let operation = prepare(operation)?;
-        let mut measured = SerializedByteCount::default();
-        serde_json::to_writer(&mut measured, &operation).map_err(|error| error.to_string())?;
-        if !page.is_empty() && bytes.saturating_add(measured.0) > maxBytes { break; }
-        bytes = bytes.saturating_add(measured.0);
-        page.push(operation);
     }
     Ok((page, errors))
 }
@@ -514,7 +577,7 @@ struct SyncOperationStoreSharedState {
     clock: Mutex<SyncOperationCachedValue<SyncClock>>,
     journal: Mutex<Option<crate::Transaction::Journal>>,
     legacyFiles: Mutex<()>,
-    entityVersions: Mutex<SyncOperationCachedValue<BTreeMap<String, SyncOperationOrder>>>,
+    entityVersionsReady: OnceLock<()>,
     exportFloors: Mutex<SyncOperationCachedValue<BTreeMap<String, i64>>>,
     localDeviceId: Mutex<SyncOperationCachedValue<Option<String>>>,
     application: Mutex<()>,
@@ -538,9 +601,13 @@ where
     }
 }
 
+// Keep the journal index and its read predicate identical for SQLite partial-index matching.
+pub(crate) const MERGE_METADATA_PREDICATE: &str = "domain='preferences' AND (json_extract(header,'$.route.encrypted')=1 OR json_extract(header,'$.operation')='alias' OR json_extract(header,'$.route.merge_metadata')=1)";
+
 /// An internal read intent; replay never acquires export publication side effects.
 enum JournalProjection {
     All,
+    Delivery,
     PreferenceDatasetHistory,
     MergeMetadata,
 }
@@ -549,9 +616,9 @@ impl JournalProjection {
     /// Filters indexed headers before allocating or decoding their JSON.
     fn predicate(&self) -> &'static str {
         match self {
-            Self::All => "1",
+            Self::All | Self::Delivery => "1",
             Self::PreferenceDatasetHistory => "domain='preferences'",
-            Self::MergeMetadata => "domain='preferences' AND (json_extract(header,'$.route.encrypted')=1 OR json_extract(header,'$.operation')='alias' OR json_extract(header,'$.route.merge_metadata')=1)",
+            Self::MergeMetadata => MERGE_METADATA_PREDICATE,
         }
     }
 }
@@ -598,6 +665,27 @@ impl Hash for SyncOperationStoreRegistryKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         (self.storageHost.as_ptr() as *const () as usize).hash(state);
         self.rootPath.hash(state);
+    }
+}
+
+/// Shares stored bodies and one decryption context across the lazy readers in a journal plan.
+struct JournalExportReader {
+    originals: HashMap<String, Result<String, String>>,
+    encryption: Option<PreferencesEncryption>,
+}
+
+impl JournalExportReader {
+    /// Loads the selected batch once and decodes only the original requested by the caller.
+    fn read(&mut self, store: &SyncOperationStore, id: &str, ids: &[String]) -> Result<SyncOperation, String> {
+        if !self.originals.contains_key(id) {
+            self.originals = match store.withJournal(|journal| journal.get_many(ids)) {
+                Ok(originals) => originals,
+                Err(error) => ids.iter().map(|id| (id.clone(), Err(error.to_string()))).collect(),
+            };
+        }
+        let raw = self.originals.remove(id).ok_or_else(|| format!("Missing immutable original {id}"))??;
+        let stored = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        store.decodeOperationPayloadWithEncryption(stored, &mut self.encryption).map_err(|error| error.to_string())
     }
 }
 
@@ -897,7 +985,7 @@ impl SyncOperationStore {
             self.publishPreferenceOutboxes()?;
         }
         self.planJournalWithInventory(clock, JournalQuery {
-            domains, projection: JournalProjection::All, export_floors: true,
+            domains, projection: JournalProjection::Delivery, export_floors: true,
             limit, max_bytes: usize::MAX, retain: None,
         }, inventory)
     }
@@ -1020,7 +1108,20 @@ impl SyncOperationStore {
         lockSyncState(&self.sharedState.application, "sync application")
     }
 
-
+    /// Serialize delivery while each owner commits its own durable changes.
+    pub fn applyDeliveryPage<T>(&self, count: usize, apply: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let _application = self.lockApplication().map_err(|error| error.to_string())?;
+        if count < 256 { return apply(); }
+        self.withJournal(|journal| journal.bulk_delivery(true)).map_err(|e| e.to_string())?;
+        let result = apply();
+        match self.withJournal(|journal| journal.bulk_delivery(false)) {
+            Ok(()) => result,
+            Err(error) => Err(match result {
+                Ok(_) => error.to_string(),
+                Err(cause) => format!("{cause}; restoring journal checkpoint policy failed: {error}"),
+            }),
+        }
+    }
 
     /// Reads the local vector clock from storage.
     pub fn localClock(&self) -> Result<SyncClock, SyncOperationStoreError> {
@@ -1122,6 +1223,47 @@ impl SyncOperationStore {
             .unwrap_or(0))
     }
 
+    /// Read legacy application evidence outside the journal lock. Only conflict reads and
+    /// authoritative replacements need this barrier; ordinary version writes already take max.
+    fn ensureEntityVersions(&self) -> Result<(), SyncOperationStoreError> {
+        let ready = &self.sharedState.entityVersionsReady;
+        if ready.get().is_some() { return Ok(()); }
+        if !self.withJournal(|journal| journal.entity_versions_imported())? {
+            let path = self.entityVersionsPath();
+            let mut versions = BTreeMap::<String, SyncOperationOrder>::new();
+            let mut damaged = 0;
+            {
+                let _legacy = lockSyncState(&self.sharedState.legacyFiles, "version import")?;
+                if self.storageHost.exists(&path)? {
+                    let mut lines = JournalLines::new(self.storageHost.as_ref(), &path);
+                    while lines.next()? {
+                        if lines.bytes.iter().all(u8::is_ascii_whitespace) { continue; }
+                        match serde_json::from_slice::<StoredSyncEntityVersion>(&lines.bytes) {
+                            Ok(record) => {
+                                let order = versions.entry(record.entityKey).or_insert_with(|| record.order.clone());
+                                if record.order > *order { *order = record.order; }
+                            }
+                            Err(error) => {
+                                damaged += 1;
+                                if damaged == 1 {
+                                    operit_util::AppLogger::AppLogger::w("TransactionSync",
+                                        &format!("Invalid legacy version at {path}:{}: {error}", lines.line_number));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            self.withJournal(|journal| {
+                journal.import_entity_versions(&versions, damaged)?;
+                self.cleanLegacyEntityVersions(journal);
+                Ok(())
+            })?;
+        }
+        let _ = ready.set(());
+        Ok(())
+    }
+
     /// Records bootstrap operations as the current materialized entity versions.
     #[allow(non_snake_case)]
     pub fn recordBootstrapAppliedOperations(
@@ -1131,9 +1273,7 @@ impl SyncOperationStore {
         if operations.is_empty() {
             return Ok(());
         }
-        let mut entityVersionsState =
-            lockSyncState(&self.sharedState.entityVersions, "entity versions")?;
-        self.loadCachedEntityVersions(&mut entityVersionsState)?;
+        self.ensureEntityVersions()?;
         let mut pendingVersions = BTreeMap::new();
         for operation in operations {
             let key = syncEntityVersionKey(operation)?;
@@ -1146,27 +1286,19 @@ impl SyncOperationStore {
                 pendingVersions.insert(key, incoming);
             }
         }
-        let mut content = Vec::new();
-        for (entityKey, order) in &pendingVersions {
-            content.extend_from_slice(&serde_json::to_vec(&StoredSyncEntityVersion {
-                entityKey: entityKey.clone(),
-                order: order.clone(),
-            })?);
-            content.push(b'\n');
-        }
-        self.storageHost
-            .appendBytes(&self.entityVersionsPath(), &content)?;
-        for (entityKey, order) in pendingVersions {
-            entityVersionsState.value.insert(entityKey, order);
-        }
-        Ok(())
+        self.withJournal(|journal| journal.transaction(|tx| {
+            for (key, order) in pendingVersions {
+                crate::Transaction::Journal::write_entity_version(tx, &key, &order, true)?;
+            }
+            Ok(())
+        }))
     }
 
     /// Reports known entity state, including synchronized deletion tombstones.
     pub(crate) fn hasEntityVersion(&self, domain: &str, entityType: &str, entityId: &str) -> Result<bool, SyncOperationStoreError> {
-        let mut state = lockSyncState(&self.sharedState.entityVersions, "entity versions")?;
+        self.ensureEntityVersions()?;
         let key = serde_json::to_string(&(domain, entityType, entityId))?;
-        Ok(self.loadCachedEntityVersions(&mut state)?.contains_key(&key))
+        self.withJournal(|journal| Ok(!journal.entity_versions(&[key])?.is_empty()))
     }
 
     /// Returns whether an entity operation is newer than the last operation applied locally.
@@ -1182,24 +1314,17 @@ impl SyncOperationStore {
     #[allow(non_snake_case)]
     pub fn shouldApplyOperations(
         &self,
-        operations: &[SyncOperation],
+        operations: &[impl std::borrow::Borrow<SyncOperation>],
     ) -> Result<Vec<bool>, SyncOperationStoreError> {
-        let mut entityVersionsState =
-            lockSyncState(&self.sharedState.entityVersions, "entity versions")?;
-        let versions = self.loadCachedEntityVersions(&mut entityVersionsState)?;
-        let mut pendingVersions = BTreeMap::new();
+        if operations.is_empty() { return Ok(Vec::new()); }
+        self.ensureEntityVersions()?;
+        let keys = operations.iter().map(|op| syncEntityVersionKey(op.borrow())).collect::<Result<Vec<_>, _>>()?;
+        let mut versions = self.withJournal(|journal| journal.entity_versions(&keys))?;
         let mut decisions = Vec::with_capacity(operations.len());
-        for operation in operations {
-            let key = syncEntityVersionKey(operation)?;
-            let incoming = SyncOperationOrder::fromOperation(operation);
-            let shouldApply = pendingVersions
-                .get(&key)
-                .or_else(|| versions.get(&key))
-                .map(|current| incoming > *current)
-                .unwrap_or(true);
-            if shouldApply {
-                pendingVersions.insert(key, incoming);
-            }
+        for (operation, key) in operations.iter().zip(keys) {
+            let incoming = SyncOperationOrder::fromOperation(operation.borrow());
+            let shouldApply = versions.get(&key).is_none_or(|current| incoming > *current);
+            if shouldApply { versions.insert(key, incoming); }
             decisions.push(shouldApply);
         }
         Ok(decisions)
@@ -1223,40 +1348,13 @@ impl SyncOperationStore {
         if operations.is_empty() {
             return Ok(());
         }
-        let mut entityVersionsState =
-            lockSyncState(&self.sharedState.entityVersions, "entity versions")?;
-        let versions = self.loadCachedEntityVersions(&mut entityVersionsState)?;
-        let mut pendingVersions = BTreeMap::new();
-        for operation in operations {
-            let key = syncEntityVersionKey(operation)?;
-            let incoming = SyncOperationOrder::fromOperation(operation);
-            if pendingVersions
-                .get(&key)
-                .or_else(|| versions.get(&key))
-                .map(|current| incoming <= *current)
-                .unwrap_or(false)
-            {
-                continue;
+        self.withJournal(|journal| journal.transaction(|tx| {
+            for operation in operations {
+                crate::Transaction::Journal::write_entity_version(tx, &syncEntityVersionKey(operation)?,
+                    &SyncOperationOrder::fromOperation(operation), false)?;
             }
-            pendingVersions.insert(key, incoming);
-        }
-        if pendingVersions.is_empty() {
-            return Ok(());
-        }
-        let mut content = Vec::new();
-        for (entityKey, order) in &pendingVersions {
-            content.extend_from_slice(&serde_json::to_vec(&StoredSyncEntityVersion {
-                entityKey: entityKey.clone(),
-                order: order.clone(),
-            })?);
-            content.push(b'\n');
-        }
-        self.storageHost
-            .appendBytes(&self.entityVersionsPath(), &content)?;
-        for (entityKey, order) in pendingVersions {
-            entityVersionsState.value.insert(entityKey, order);
-        }
-        Ok(())
+            Ok(())
+        }))
     }
 
     /// Observes received business sequences once without acknowledging owner application.
@@ -1473,40 +1571,6 @@ impl SyncOperationStore {
         Ok(&state.value)
     }
 
-    /// Loads the append-only entity-version journal into its latest-order cache.
-    #[allow(non_snake_case)]
-    fn loadCachedEntityVersions<'a>(
-        &self,
-        state: &'a mut SyncOperationCachedValue<BTreeMap<String, SyncOperationOrder>>,
-    ) -> Result<&'a BTreeMap<String, SyncOperationOrder>, SyncOperationStoreError> {
-        if state.loaded {
-            return Ok(&state.value);
-        }
-        let path = self.entityVersionsPath();
-        if self.storageHost.exists(&path)? {
-            let content = String::from_utf8(self.storageHost.readBytes(&path)?)
-                .map_err(|error| SyncOperationStoreError::Message(error.to_string()))?;
-            for line in content.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let stored: StoredSyncEntityVersion = serde_json::from_str(trimmed)?;
-                if state
-                    .value
-                    .get(&stored.entityKey)
-                    .map(|current| stored.order <= *current)
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-                state.value.insert(stored.entityKey, stored.order);
-            }
-        }
-        state.loaded = true;
-        Ok(&state.value)
-    }
-
     /// Reads one JSON metadata document while its dedicated metadata lock is held.
     fn readJson<T>(&self, path: &str) -> Result<T, SyncOperationStoreError>
     where
@@ -1551,7 +1615,7 @@ impl SyncOperationStore {
         format!("{}/local_device_id", self.rootPath)
     }
 
-    /// Returns the path storing deterministic per-entity conflict versions.
+    /// Locates the read-only legacy conflict index for one-time migration.
     #[allow(non_snake_case)]
     fn entityVersionsPath(&self) -> String {
         format!("{}/entity_versions.jsonl", self.rootPath)
@@ -1854,6 +1918,8 @@ impl SyncOperationStore {
             journal.reclaim_sql_copies()?;
             #[cfg(feature = "full")]
             journal.retire_nonportable_files()?;
+            // Retry interrupted post-commit deletion without re-reading the old index.
+            self.cleanLegacyEntityVersions(&mut journal);
             // Also clean leftovers from earlier migrations, without importing them again.
             if let Err(error) = self.cleanLegacyJournal() {
                 operit_util::AppLogger::AppLogger::w("TransactionSync", &format!("sync_legacy.cleanup: {error}"));
@@ -1867,6 +1933,21 @@ impl SyncOperationStore {
             *state = Some(journal);
         }
         action(state.as_mut().expect("journal opened"))
+    }
+
+    /// Cleanup is independent of journal availability and can be retried on the next open.
+    fn cleanLegacyEntityVersions(&self, journal: &mut crate::Transaction::Journal) {
+        let mut cleanup = || -> Result<(), SyncOperationStoreError> {
+            if journal.entity_versions_cleanup_ready()? {
+                let _legacy = lockSyncState(&self.sharedState.legacyFiles, "version cleanup")?;
+                let path = self.entityVersionsPath();
+                if self.storageHost.exists(&path)? { self.storageHost.delete(&path, false)?; }
+            }
+            Ok(())
+        };
+        if let Err(error) = cleanup() {
+            operit_util::AppLogger::AppLogger::w("TransactionSync", &format!("entity_versions.cleanup: {error}"));
+        }
     }
 
     /// Private legacy files are removed only after the SQL import marker is committed.
@@ -1937,7 +2018,9 @@ impl SyncOperationStore {
             return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
         }
         self.withJournal(|journal| journal.transaction(|tx| {
-            for table in ["originals", "legacy_receipts", "transaction_owners", "transaction_files"] {
+            // A retired endpoint must not reimport a legacy file left behind by a crash.
+            tx.execute("INSERT OR IGNORE INTO journal_meta VALUES('entity_versions_imported','retired')", vec![])?;
+            for table in ["originals", "legacy_receipts", "transaction_owners", "transaction_files", "entity_versions"] {
                 tx.execute(&format!("DELETE FROM {table}"), vec![])?;
             }
             #[cfg(feature = "full")]
@@ -1997,7 +2080,8 @@ impl SyncOperationStore {
                 if original.opId != *id { return Err(SyncOperationStoreError::Message("Invalid legacy pending identity".into())); }
                 let stored = self.encodeOperationPayload(&original)?;
                 Journal::put(tx, &original, &stored, true, |content, fingerprint| self.canonicalStoredFingerprint(content, fingerprint))?;
-                tx.execute("UPDATE originals SET pending=1 WHERE id=?1", vec![text(id)])?;
+                tx.execute("INSERT OR REPLACE INTO journal_work SELECT id,1 FROM originals WHERE id=?1", vec![text(id)])?;
+                tx.execute("DELETE FROM preference_unapplied WHERE id=?1", vec![text(id)])?;
             }
             Journal::finish_import(tx)
         })
@@ -2031,12 +2115,42 @@ impl SyncOperationStore {
             .then(PreferencesEncryption::load_or_create).transpose()
             .map_err(|error| SyncOperationStoreError::Message(error.to_string()))?;
         self.withJournal(|journal| journal.transaction(|tx| {
-            for operation in operations.iter().filter(|operation|!pending || !operation.isSqlOwned()) {
+            if pending {
+                let received = operations.iter().filter(|op| !op.isSqlOwned()).collect::<Vec<_>>();
+                return crate::Transaction::Journal::put_received(tx, &received,
+                    |op| self.encodeOperationPayloadWithEncryption(op, encryption.as_ref()),
+                    |content, fingerprint| self.canonicalStoredFingerprint(content, fingerprint));
+            }
+            for operation in operations {
                 let stored = self.encodeOperationPayloadWithEncryption(operation, encryption.as_ref())?;
                 crate::Transaction::Journal::put(tx, operation, &stored, pending, |content, fingerprint| self.canonicalStoredFingerprint(content, fingerprint))?;
             }
             Ok(())
         }))
+    }
+
+    /// Publish the replacement, coverage and retired originals in one durable journal decision.
+    #[cfg(feature = "sqlite-journal")]
+    pub(crate) fn seal_preference_history(&self, operation: &SyncOperation, paths: &[String],
+        covered: &BTreeSet<String>) -> Result<(), SyncOperationStoreError> {
+        use crate::Transaction::Journal;
+        use operit_host_api::SqliteValue::Text;
+        let stored = self.encodeOperationPayload(operation)?;
+        let mut required = SyncReceipt::default();
+        for id in covered { crate::Transaction::compaction::observe_id(&mut required, id); }
+        self.withJournal(|j| j.transaction(|tx| {
+            Journal::put(tx, operation, &stored, false, |body, fp| self.canonicalStoredFingerprint(body, fp))?;
+            if tx.query("SELECT 1 FROM applied_originals WHERE id=?1", vec![Text(operation.opId.clone())])?.is_empty() {
+                return Err(SyncOperationStoreError::Message("Retention initialization was not published".into()));
+            }
+            tx.execute("INSERT OR IGNORE INTO preference_coverage(path,id) VALUES(?1,?2)",
+                vec![Text(operation.entityId.clone()), Text(operation.opId.clone())])?;
+            tx.execute("INSERT OR REPLACE INTO preference_retention(id,required) VALUES(?1,?2)",
+                vec![Text(operation.opId.clone()), Text(serde_json::to_string(&required)?)])?;
+            Journal::retire_covered(tx, paths, covered)
+        }))?;
+        publishSyncMutation();
+        Ok(())
     }
 
     pub fn appendLocalOperation(&self, originDeviceId: &str, operation: NewSyncOperation) -> Result<SyncOperation, SyncOperationStoreError> {
@@ -2064,7 +2178,8 @@ impl SyncOperationStore {
                 crate::Transaction::Journal::put(tx, &op, &stored, false, |content, fingerprint| self.canonicalStoredFingerprint(content, fingerprint))?;
                 #[cfg(feature = "full")]
                 crate::Transaction::Journal::publish_file(tx, &op)?;
-                Ok(())
+                crate::Transaction::Journal::write_entity_version(tx, &syncEntityVersionKey(&op)?,
+                    &SyncOperationOrder::fromOperation(&op), false)
             })?;
             Ok(op)
         })?;
@@ -2073,7 +2188,6 @@ impl SyncOperationStore {
         self.writeLocalClockValue(&clock)?;
         cached.value = clock;
         drop(cached);
-        self.recordAppliedOperation(&op)?;
         drop(control);
         publishSyncMutation();
         Ok(op)
@@ -2124,26 +2238,25 @@ impl SyncOperationStore {
 
     /// Returns this call's work, journaling file intents while SQL owners commit their own receipts.
     pub fn receiveOperations(&self, operations: &[SyncOperation]) -> Result<Vec<SyncOperation>, SyncOperationStoreError> {
-        for operation in operations { operation.validateIdentity()?; }
-        let has_journalled = operations.iter().any(|operation|!operation.isSqlOwned());
-        if has_journalled {
-            let control = beginControlWrite(&self.storageHost, &self.rootPath, operations.iter().any(|op| op.domain == NETWORK_CONTROL_SYNC_DOMAIN))?;
-            self.storeOriginals(operations, true)?;
-            if let Some(control) = &control {
-                let pending = self.pendingOperationIds()?.into_iter().collect::<BTreeSet<_>>();
-                control.update(|model| model.receive(operations.iter().filter(|op| !op.isSqlOwned() && pending.contains(&op.opId))))?;
-            }
-            drop(control);
-            publishSyncMutation();
-        }
         let mut incoming = BTreeMap::new();
         for operation in operations {
-            if let Some(previous) = incoming.insert(operation.opId.as_str(),operation) {
-                verifySyncOperation(previous,operation)?;
+            operation.validateIdentity()?;
+            if let Some(previous) = incoming.insert(operation.opId.as_str(), operation) {
+                verifySyncOperation(previous, operation)?;
             }
         }
+        let journalled = operations.iter().any(|op| !op.isSqlOwned());
+        let control = beginControlWrite(&self.storageHost, &self.rootPath, operations.iter().any(|op| op.domain == NETWORK_CONTROL_SYNC_DOMAIN))?;
+        if journalled { self.storeOriginals(operations, true)?; }
+        let ids = self.pendingOperationIds()?;
+        if let Some(control) = &control {
+            let pending = ids.iter().collect::<BTreeSet<_>>();
+            control.update(|model| model.receive(operations.iter().filter(|op| !op.isSqlOwned() && pending.contains(&op.opId))))?;
+        }
+        drop(control);
+        if journalled { publishSyncMutation(); }
         let mut encryption = None;
-        let mut pending = self.pendingOperationIds()?.into_iter().map(|id| match incoming.remove(id.as_str()) {
+        let mut pending = ids.into_iter().map(|id| match incoming.remove(id.as_str()) {
             Some(operation) => {
                 if operation.isSqlOwned() {
                     verifySyncOperation(&self.originalWithEncryption(&id,&mut encryption)?,operation)?;
@@ -2271,6 +2384,7 @@ impl SyncOperationStore {
             self.loadCachedJson(&mut state, &self.exportFloorsPath())?.clone()
         } else { BTreeMap::new() };
         let headers = self.withJournal(|journal| journal.headers_since(clock, query.domains, query.projection.predicate(), query.export_floors, &floors))?;
+        let delivery = matches!(query.projection, JournalProjection::Delivery);
         let mut selected = Vec::new();
         for record in headers {
             let floor = floors.get(&record.origin_device_id).copied().unwrap_or(0);
@@ -2282,27 +2396,34 @@ impl SyncOperationStore {
         let mut encryption = None;
         let mut winners = BTreeSet::new();
         let mut winnerIds = BTreeSet::new();
+        // Each binding revision needs its own receipt. Send the complete history to the batch
+        // owner in delivery mode instead of revealing one earlier revision on each pass.
+        let compact = |r: &JournalRecord| r.domain != "preferences" && !(delivery && r.domain == "binding")
+            && r.semantics == SyncOperationSemantics::EntityState;
         // SQL supplies ascending source sequences; reverse traversal finds each entity's winner once.
-        for (_, record) in selected.iter().rev().filter(|(_, r)| r.domain != "preferences" && r.semantics == SyncOperationSemantics::EntityState) {
+        for (_, record) in selected.iter().rev().filter(|(_, r)| compact(r)) {
             let key = (&record.origin_device_id, &record.domain, &record.entity_type, &record.entity_id);
             if !winners.contains(&key) && query.retain.map(|retain| self.originalWithEncryption(&record.op_id, &mut encryption).map(|op| retain(&op))).transpose()?.unwrap_or(true) {
                 winners.insert(key);
                 winnerIds.insert(record.op_id.clone());
             }
         }
-        selected.sort_by(|a, b| a.0.cmp(&b.0));
-        let encryption = std::rc::Rc::new(std::cell::RefCell::new(encryption));
+        selected.retain(|(_, record)| !compact(record) || winnerIds.contains(&record.op_id));
+        // Apply the limit after causal ordering. A later sequence can carry an earlier wall clock.
+        let bodies = Rc::new(RefCell::new(JournalExportReader { originals: HashMap::new(), encryption }));
+        if query.retain.is_some() {
+            selected.sort_by(|a, b| (!journalSqlInitialization(&a.1), &a.0).cmp(&(!journalSqlInitialization(&b.1), &b.0)));
+        }
         let mut page = Vec::new();
         let mut full = query.limit == 0;
         for (order, record) in selected {
-            if record.domain != "preferences" && record.semantics == SyncOperationSemantics::EntityState && !winnerIds.contains(&record.op_id) { continue; }
             if full && inventory.is_none() { break; }
             if query.retain.is_none() {
                 if let Some(inventory) = inventory.as_deref_mut() { inventory.insert(record.op_id.clone()); }
                 if full { continue; }
             }
             let decoded = if let Some(retain) = query.retain {
-                let op = self.originalWithEncryption(&record.op_id, &mut *encryption.borrow_mut())?;
+                let op = self.originalWithEncryption(&record.op_id, &mut bodies.borrow_mut().encryption)?;
                 if !retain(&op) { continue; }
                 if let Some(inventory) = inventory.as_deref_mut() { inventory.insert(op.opId.clone()); }
                 Some(op)
@@ -2312,17 +2433,22 @@ impl SyncOperationStore {
                 Some(op) => PlannedSyncOperation::ready(op),
                 None => {
                     let store = self.clone();
-                    let encryption = encryption.clone();
-                    PlannedSyncOperation { id: record.op_id.clone(), revision: crate::Transaction::Revision {
-                        createdAt: order.createdAt, originDeviceId: order.originDeviceId, sequence: order.sequence,
-                    }, read: Box::new(move || store.originalWithEncryption(&record.op_id, &mut encryption.borrow_mut()).map_err(|error|error.to_string())) }
+                    let bodies = bodies.clone();
+                    PlannedSyncOperation { id: record.op_id.clone(), revision: order, sqlInitialization: journalSqlInitialization(&record),
+                        read: Box::new(move |ids| bodies.borrow_mut().read(&store, &record.op_id, ids)) }
                 },
             };
             page.push(entry);
-            full = page.len() == query.limit;
+            full = query.retain.is_some() && page.len() == query.limit;
         }
         Ok(page)
     }
+}
+
+/// Recognizes the same SQL prerequisites from a journal header as from its original.
+fn journalSqlInitialization(record: &JournalRecord) -> bool {
+    matches!(record.domain.as_str(), "chat" | "plugin_storage")
+        && record.operation == "initialize" && record.entity_type == "initialization"
 }
 
 #[cfg(test)]

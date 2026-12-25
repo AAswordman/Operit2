@@ -123,7 +123,7 @@ impl Operit1SnapshotImportManager {
                 self.storageHost
                     .delete(target, false)
                     .map_err(|error| error.to_string())?;
-                let (mut records, memories, links) = result?;
+                let (mut records, memories, links) = result.map_err(|error| format!("{entry}: {error}"))?;
                 for (collection, _, envelope) in &mut records {
                     if collection != "memories" {
                         continue;
@@ -319,7 +319,7 @@ fn readOperit1MemorySettings(
         }
         let mut bytes = Vec::new();
         parsed.copyEntryTo(&entry, &mut bytes)?;
-        let text = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+        let text = std::str::from_utf8(&bytes).map_err(|error| format!("{entry}: {error}"))?;
         let document = roxmltree::Document::parse(text).map_err(|error| error.to_string())?;
         if document.root_element().tag_name().name() != "map" {
             return Err("Invalid Operit1 SharedPreferences root".to_string());

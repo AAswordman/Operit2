@@ -38,7 +38,7 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
             }
             setSnapshot(result);
             if (action === "save") setNotice("设置已保存。");
-            if (action === "retry") setNotice("已将失败的总结重新加入队列。");
+            if (action === "retry") setNotice("已重新安排写入。");
         } catch (error) {
             setRequestError(error instanceof Error ? error.message : String(error));
         } finally {
@@ -101,18 +101,18 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
                 UI.Row({ fillMaxWidth: true, spacing: 12, verticalAlignment: "center" }, [
                     UI.Column({ weight: 1, spacing: 4 }, [
                         UI.Text({ text: "项目记忆", style: "titleMedium", color: colors.onSurface }),
-                        UI.Text({ text: "在后台追加对话总结", style: "bodySmall", color: colors.onSurfaceVariant }),
+                        UI.Text({ text: "复用会话摘要，不额外调用模型", style: "bodySmall", color: colors.onSurfaceVariant }),
                     ]),
                     UI.Switch({ checked: memory, onCheckedChange: setMemory }),
                 ]),
                 UI.Text({
-                    text: "总结追加到项目或对话产出目录的 .operit/coding-memory.md。AI 按需搜索，记忆不会自动载入。",
+                    text: "自动压缩上下文或手动生成会话摘要后，正文会追加到项目或对话产出目录的 .operit/coding-memory.md。AI 按需搜索，记忆不会自动载入。",
                     style: "bodyMedium",
                     color: colors.onSurfaceVariant,
                 }),
                 UI.Divider({ color: colors.outlineVariant }),
                 UI.Text({
-                    text: `队列 ${snapshot.pending} 项 · 失败 ${snapshot.errors.length} 项`,
+                    text: `写入队列 ${snapshot.pending} 项 · 失败 ${snapshot.errors.length} 项`,
                     style: "labelMedium",
                     color: colors.onSurfaceVariant,
                 }),
@@ -120,7 +120,7 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
                 ...(snapshot.errors.length > 0 ? [UI.OutlinedButton({
                     enabled: !busy,
                     onClick: () => request("retry"),
-                }, UI.Text({ text: activeAction === "retry" ? "正在重试…" : "重试失败总结", inheritStyle: true }))] : []),
+                }, UI.Text({ text: activeAction === "retry" ? "正在重试…" : "重试写入", inheritStyle: true }))] : []),
             ]),
             UI.FlowRow({ fillMaxWidth: true, spacing: 12, runSpacing: 6, itemVerticalAlignment: "center" }, [
                 UI.Button({

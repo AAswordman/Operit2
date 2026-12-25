@@ -98,10 +98,12 @@ test("native memory libraries persist global switches and shared store CRUD", as
 test("memory native forms save all fields, preserve drafts on rejection and cancel without writes", async t => {
   const plugin = await environment(t), ui = await memory(t, plugin);
   await action(ui, "memory-create"); nativeOnly(ui);
+  assert.equal(composeNodes(ui.render().tree, node => node.props.key === "memory-source").length, 0);
+  await action(ui, "memory-advanced");
   for (const [key, value] of [["memory-title", "迁移记忆"], ["memory-content", "第一行\n第二行"], ["memory-content-type", "text/markdown"], ["memory-source", "test"], ["memory-credibility", 0.9], ["memory-importance", 0.6], ["memory-folder", "生活/日常"], ["memory-tags", "标签一,标签二"]]) await action(ui, key, "onValueChange", value);
   await action(ui, "memory-save"); const items = (await plugin.web({ action: "memoryPage", ownerKey: "character:default" })).items; const item = items.find(item => item.title === "迁移记忆"); assert.ok(item);
   assert.equal(item.content, "第一行\n第二行"); assert.equal(item.contentType, "text/markdown"); assert.equal(item.credibility, 0.9); assert.equal(item.importance, 0.6); assert.equal(item.folderPath, "生活/日常"); assert.deepEqual(plain(item.tags.map(tag => tag.name)).sort(), ["标签一", "标签二"]);
-  await action(ui, "memory-select:" + item.uuid); await action(ui, "memory-edit-selected"); await action(ui, "memory-title", "onValueChange", ""); await action(ui, "memory-save"); keyedNode(ui.render().tree, "memory-workspace-error"); assert.equal(keyedNode(ui.render().tree, "memory-importance").props.value, 0.6);
+  await action(ui, "memory-select:" + item.uuid); await action(ui, "memory-edit-selected"); await action(ui, "memory-advanced"); await action(ui, "memory-title", "onValueChange", ""); await action(ui, "memory-save"); keyedNode(ui.render().tree, "memory-workspace-error"); assert.equal(keyedNode(ui.render().tree, "memory-importance").props.value, 0.6);
   await action(ui, "memory-title", "onValueChange", "取消的草稿"); await action(ui, "memory-form-cancel"); assert.equal(((await plugin.web({ action: "memoryPage", ownerKey: "character:default" })).items)[0].title, "迁移记忆");
   await action(ui, "memory-delete-selected"); assert.equal(((await plugin.web({ action: "memoryPage", ownerKey: "character:default" })).items).length, 1); await action(ui, "memory-delete-confirm"); assert.equal(((await plugin.web({ action: "memoryPage", ownerKey: "character:default" })).items).length, 0);
 });
@@ -121,7 +123,7 @@ test("native relationship editor creates, edits and deletes real links by lossle
   await action(ui, "link-source", "onClick", initial.items.findIndex(item => item.title === "源")); await action(ui, "link-target", "onClick", initial.items.findIndex(item => item.title === "目标")); await action(ui, "link-type", "onValueChange", "related"); await action(ui, "link-description", "onValueChange", "第一版"); await action(ui, "link-save");
   const graph = await plugin.web({ action: "graph", ownerKey }); assert.equal(graph.graph.edges.length, 1); const edge = graph.graph.edges[0], first = graph.items.find(item => item.title === "源");
   await action(ui, "memory-graph-loader", "onLoad"); await ui.dispatch(ui.graphBridge().select, ["edge", edge.id]); await action(ui, "link-edit-selected"); nativeOnly(ui); assert.equal(keyedNode(ui.render().tree, "link-description").props.value, "第一版");
-  await action(ui, "link-weight", "onValueChange", "0.4"); await action(ui, "link-description", "onValueChange", "第二版"); await action(ui, "link-save");
+  await action(ui, "link-weight", "onValueChange", 0.4); await action(ui, "link-description", "onValueChange", "第二版"); await action(ui, "link-save");
   const saved = await plugin.web({ action: "readMemoryLink", ownerKey, linkId: edge.id }); assert.equal(saved.description, "第二版"); assert.equal(saved.weight, 0.4);
   await action(ui, "memory-graph-loader", "onLoad"); await ui.dispatch(ui.graphBridge().select, ["edge", edge.id]); await action(ui, "link-delete-selected"); await action(ui, "link-delete-confirm"); assert.equal((await plugin.web({ action: "graph", ownerKey })).graph.edges.length, 0);
 });
@@ -129,31 +131,42 @@ test("native relationship editor creates, edits and deletes real links by lossle
 test("settings load authoritative values, validate numeric drafts and persist one combined save", async t => {
   const plugin = await environment(t), ownerKey = "character:default", ui = await memory(t, plugin);
   await more(ui, "memory-settings-open"); await action(ui, "memory-settings-root", "onLoad"); nativeOnly(ui);
-  await action(ui, "memory-interval", "onValueChange", ""); await action(ui, "memory-settings-save"); assert.match(keyedNode(ui.render().tree, "memory-settings-error").props.text, /检查间隔/);
-  await action(ui, "memory-interval", "onValueChange", "7"); await action(ui, "memory-extraction-rules", "onValueChange", "保留用户明确说出的偏好"); await action(ui, "memory-settings-tabs:search");
-  await action(ui, "memory-keywordWeight", "onValueChange", "2.5"); await action(ui, "memory-tagWeight", "onValueChange", "0.8"); await action(ui, "memory-settings-save");
+  const interval = keyedNode(ui.render().tree, "memory-interval");
+  assert.deepEqual([interval.type, interval.props.min, interval.props.max, interval.props.divisions], ["Slider", 1, 30, 29]);
+  const capsule = keyedNode(ui.render().tree, "memory-interval-row");
+  assert.equal(capsule.type, "Box");
+  const [track] = composeNodes(capsule, node => node.type === "Canvas");
+  assert.equal(track.props.commands[0].width.value, (interval.props.value - 1) / 29);
+  await action(ui, "memory-interval", "onValueChange", 7); await action(ui, "memory-extraction-rules", "onValueChange", "保留用户明确说出的偏好"); await action(ui, "memory-settings-tabs:search");
+  assert.equal(keyedNode(ui.render().tree, "memory-debug-threshold").type, "Slider");
+  await action(ui, "memory-keywordWeight-input", "onValueChange", "");
+  await action(ui, "memory-settings-save");
+  assert.match(keyedNode(ui.render().tree, "memory-settings-error").props.text, /keywordWeight/);
+  await action(ui, "memory-keywordWeight-input", "onValueChange", "12.5");
+  assert.equal(keyedNode(ui.render().tree, "memory-keywordWeight-input").props.value, "12.5");
+  await action(ui, "memory-keywordWeight", "onValueChange", 2.5); await action(ui, "memory-tagWeight", "onValueChange", 0.8); await action(ui, "memory-settings-save");
   assert.equal((await plugin.web({ action: "readMemorySettings", ownerKey })).autoSaveIntervalMinutes, 7); assert.equal((await plugin.web({ action: "readMemorySearchConfig", ownerKey })).keywordWeight, 2.5);
-  await action(ui, "memory-settings-back"); await more(ui, "memory-settings-open"); await action(ui, "memory-settings-root", "onLoad"); assert.equal(keyedNode(ui.render().tree, "memory-interval").props.value, "7"); await action(ui, "memory-settings-back");
+  await action(ui, "memory-settings-back"); await more(ui, "memory-settings-open"); await action(ui, "memory-settings-root", "onLoad"); assert.equal(keyedNode(ui.render().tree, "memory-interval").props.value, 7); await action(ui, "memory-settings-back");
 });
 
 test("memory settings restore saved embedding batch and history window values when reopened", async t => {
   const plugin = await environment(t), ownerKey = "character:default", ui = await memory(t, plugin);
   await more(ui, "memory-settings-open"); await action(ui, "memory-settings-root", "onLoad");
   await action(ui, "memory-settings-tabs:rebuild");
-  assert.equal(keyedNode(ui.render().tree, "memory-rebuild-window").props.value, "32");
-  await action(ui, "memory-rebuild-window", "onValueChange", "16");
+  assert.equal(keyedNode(ui.render().tree, "memory-rebuild-window").props.value, 32);
+  await action(ui, "memory-rebuild-window", "onValueChange", 16);
   await action(ui, "memory-settings-tabs:search");
   await action(ui, "memory-embedding", "onCheckedChange", true);
   await action(ui, "memory-embedding-endpoint", "onValueChange", "https://provider.test");
   await action(ui, "memory-embedding-model", "onValueChange", "test-model");
-  assert.equal(keyedNode(ui.render().tree, "memory-embedding-batch").props.value, "20");
-  await action(ui, "memory-embedding-batch", "onValueChange", "12");
+  assert.equal(keyedNode(ui.render().tree, "memory-embedding-batch").props.value, 20);
+  await action(ui, "memory-embedding-batch", "onValueChange", 12);
   await action(ui, "memory-settings-save"); await action(ui, "memory-settings-back");
   await more(ui, "memory-settings-open"); await action(ui, "memory-settings-root", "onLoad");
   await action(ui, "memory-settings-tabs:rebuild");
-  assert.equal(keyedNode(ui.render().tree, "memory-rebuild-window").props.value, "16");
+  assert.equal(keyedNode(ui.render().tree, "memory-rebuild-window").props.value, 16);
   await action(ui, "memory-settings-tabs:search");
-  assert.equal(keyedNode(ui.render().tree, "memory-embedding-batch").props.value, "12");
+  assert.equal(keyedNode(ui.render().tree, "memory-embedding-batch").props.value, 12);
   const saved = await plugin.web({ action: "readMemorySettings", ownerKey });
   assert.equal(saved.cloudEmbeddingBatchSize, 12); assert.equal(saved.rebuildWindowMessageCount, 16);
   await action(ui, "memory-settings-back");
@@ -194,7 +207,7 @@ test("failed profile/settings reads cannot enable blank writes and explicit retr
   plugin.failNext("storage.get", new Error("Controlled settings read failure")); await action(ui, "library-settings:" + ownerKey); await action(ui, "memory-settings-root", "onLoad");
   assert.equal(composeNodes(ui.render().tree, node => node.props.key === "memory-settings-save").length, 0);
   keyedNode(ui.render().tree, "memory-settings-retry"); await action(ui, "memory-settings-retry");
-  assert.equal(keyedNode(ui.render().tree, "memory-interval").props.value, String(before.autoSaveIntervalMinutes)); await action(ui, "memory-settings-back");
+  assert.equal(keyedNode(ui.render().tree, "memory-interval").props.value, before.autoSaveIntervalMinutes); await action(ui, "memory-settings-back");
 });
 
 test("native memory import/export uses selected VFS files and keeps drafts after picker cancellation", async t => {
@@ -234,7 +247,7 @@ test("original action catalog retains independent owner entries, dialog forms an
   nativeOnly(ui); keyedNode(ui.render().tree, "shared-memory-section");
   await action(ui, "memory-form-cancel");
   await action(ui, "library-settings:shared:" + store.id); await action(ui, "memory-settings-root", "onLoad");
-  assert.equal(keyedNode(ui.render().tree, "memory-settings-tabs").type, "PrimaryTabRow");
+  assert.equal(keyedNode(ui.render().tree, "memory-settings-tabs").children.length, 3);
   await action(ui, "memory-settings-tabs:search");
   assert.equal(composeNodes(ui.render().tree, node => node.props.key === "memory-score-mode").length, 0);
   for (const key of ["memory-keywordWeight", "memory-tagWeight", "memory-vectorWeight", "memory-edgeWeight", "memory-embedding", "memory-debug-search"]) keyedNode(ui.render().tree, key);
@@ -245,6 +258,7 @@ test("original action catalog retains independent owner entries, dialog forms an
   await action(ui, "library-open:character:default"); await action(ui, "memory-workspace-root", "onLoad");
   for (const key of ["memory-workspace-back", "memory-more", "memory-search", "memory-search-clear", "memory-folder-filter", "memory-graph-link-mode", "memory-inspector", "memory-create"]) keyedNode(ui.render().tree, key);
   await action(ui, "memory-create");
+  await action(ui, "memory-advanced");
   assert.equal(keyedNode(ui.render().tree, "memory-credibility").type, "Slider");
   assert.equal(keyedNode(ui.render().tree, "memory-importance").type, "Slider");
   nativeOnly(ui); await action(ui, "memory-form-cancel");

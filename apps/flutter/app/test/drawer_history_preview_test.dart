@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
+import 'package:operit2/ui/features/chat/components/WorkspaceShell.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit_folder_access/operit_folder_access.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatMessageLookupRequests.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:operit_ui/operit_ui.dart' show ThemeGlassSurface;
+import 'package:operit_ui/operit_ui.dart' show ThemeGlassSurface, ThemeConversationStatusHandle;
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/host/AppToastController.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
@@ -17,6 +19,9 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/main/components/CollapsedDrawerContent.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatSelectionTransition.dart';
 import 'package:operit2/ui/main/components/DrawerContent.dart';
+import 'package:operit2/ui/main/components/DrawerContentDialogs.dart'
+    show WorkspaceSettingsDialog;
+import 'package:operit2/ui/main/components/DrawerConversationState.dart';
 import 'package:operit2/ui/main/components/ChatHistoryTree.dart';
 import 'package:operit2/ui/main/components/NavigationDrawerAppearance.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
@@ -48,9 +53,87 @@ void main() {
     },
   );
 
+  for (final target in [
+    'workspace-chat:B-0',
+    'workspace-header:workspace:B',
+    'workspace-chat:A-1',
+  ]) {
+    testWidgets('conversation drop on $target', (tester) async {
+      final bridge = _DrawerBridge();
+      await _pumpDrawer(
+        tester,
+        bridge,
+        [..._histories('A', 2), _history('B', 0)],
+        conversationsOnly: true,
+        viewportSize: const Size(500, 1200),
+      );
+      final handle = find.descendant(
+        of: find.byKey(const ValueKey('workspace-chat:A-0')),
+        matching: find.byType(Draggable<core.ChatHistoryListItem>),
+      );
+      final gesture = await tester.startGesture(tester.getCenter(handle));
+      await gesture.moveBy(const Offset(0, 24));
+      await tester.pump();
+      await gesture.moveTo(tester.getCenter(find.byKey(ValueKey(target))));
+      await tester.pump();
+      await gesture.up();
+      await _pumpSidebar(tester);
+      final call = bridge.calls.singleWhere(
+        (call) =>
+            call.methodName == 'moveChatToWorkspace' ||
+            call.methodName == 'updateChatOrder',
+      );
+      if (target == 'workspace-chat:A-1') {
+        expect(call.methodName, 'updateChatOrder');
+      } else {
+        expect(call.methodName, 'moveChatToWorkspace');
+        expect((call.args as Map)['chatId'], 'A-0');
+        expect((call.args as Map)['workspaceId'], 'B');
+      }
+    });
+  }
+
   for (final desktop in [false, true]) {
     testWidgets(
-      'expanded workspace and recent lists recycle 2000 chats / desktop:$desktop',
+      'workspace and recent previews advance independently / desktop:$desktop',
+      (tester) async {
+        await _pumpDrawer(
+          tester,
+          _DrawerBridge(),
+          _histories('A', 25),
+          conversationsOnly: desktop,
+          viewportSize: const Size(500, 2400),
+        );
+        expect(find.text('展开更多 21'), findsNWidgets(desktop ? 2 : 1));
+        if (desktop) {
+          final project = find.byKey(const ValueKey('workspace-chat:A-0'));
+          final recent = find.byKey(const ValueKey('recent-chat:A-0'));
+          final recentLimit = find.byKey(const ValueKey('recent-history-limit'));
+          expect(tester.getTopLeft(project).dx, tester.getTopLeft(recent).dx);
+          expect(
+            tester.getTopLeft(_limitButton('A')).dx,
+            tester.getTopLeft(recentLimit).dx,
+          );
+        }
+        for (final count in [14, 24, 25, 4]) {
+          await tester.tap(_limitButton('A'));
+          await _pumpSidebar(tester);
+          expect(_workspaceIds(tester), hasLength(count));
+          if (count == 14) expect(find.text('展开更多 11'), findsOneWidget);
+          if (desktop) expect(_recentIds(tester), hasLength(4));
+        }
+        if (desktop) {
+          await tester.tap(find.byKey(const ValueKey('recent-history-limit')));
+          await _pumpSidebar(tester);
+          expect(_recentIds(tester), hasLength(14));
+          expect(find.text('展开更多 11'), findsOneWidget);
+          expect(_workspaceIds(tester), hasLength(4));
+        }
+      },
+    );
+
+    testWidgets(
+      'search results recycle 2000 chats / desktop:$desktop',
       (tester) async {
         final bridge = _DrawerBridge();
         await _pumpDrawer(
@@ -60,10 +143,13 @@ void main() {
           conversationsOnly: desktop,
           viewportSize: const Size(320, 800),
         );
-        final first = find.byKey(const ValueKey('workspace-chat:A-0'));
+        final first = find.byKey(
+          ValueKey(desktop ? 'recent-chat:A-0' : 'workspace-chat:A-0'),
+        );
         final original = tester.state(first);
-        await tester.ensureVisible(_limitButton('A'));
-        await tester.tap(_limitButton('A'));
+        await tester.tap(find.byTooltip('搜索对话'));
+        await _pumpSidebar(tester);
+        await tester.enterText(find.byType(TextField), 'A-');
         await _pumpSidebar(tester);
         expect(tester.state(first), same(original));
         expect(
@@ -95,8 +181,7 @@ void main() {
         expect(first, findsOneWidget);
         expect(tester.state(first), isNot(same(original)));
         if (desktop) {
-          await tester.tap(find.byKey(const ValueKey('recent-history-limit')));
-          await _pumpSidebar(tester);
+
           expect(_recentIds(tester).length, lessThan(40));
           controller.jumpTo(12000);
           await _pumpSidebar(tester);
@@ -181,6 +266,54 @@ void main() {
     expect(headers('workspace-header:'), lessThan(10));
     expect(headers('workspace-group:'), lessThan(30));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('failure and approval replace unread and running dots', (tester) async {
+    final bridge = _DrawerBridge();
+    bridge._preferencesFor('chat_replies.preferences.json')['reply:A-0'] = '100:1';
+    final histories = _histories('A', 2);
+    await _pumpDrawer(tester, bridge, histories, streamingIds: {'A-1'}, attention: {
+      'A-0': DrawerAttention.failed,
+      'A-1': DrawerAttention.approval,
+    });
+
+    /// Locates the status in a single workspace row.
+    Finder handle(int index) => find.descendant(
+      of: find.byKey(ValueKey('workspace-chat:A-$index')),
+      matching: find.byType(ThemeConversationStatusHandle),
+    );
+    final failed = tester.widget<ThemeConversationStatusHandle>(handle(0));
+    final approval = tester.widget<ThemeConversationStatusHandle>(handle(1));
+    expect(failed.attentionColor, Theme.of(tester.element(handle(0))).colorScheme.error);
+    expect(failed.unread, isFalse);
+    expect(approval.attentionColor, Colors.orange.shade700);
+    expect(approval.isRunning, isFalse);
+    await _pumpDrawer(tester, bridge, histories, streamingIds: {'A-1'});
+    expect(tester.widget<ThemeConversationStatusHandle>(handle(1)).isRunning, isTrue);
+    expect(tester.widget<ThemeConversationStatusHandle>(handle(0)).unread, isTrue);
+  });
+
+  testWidgets('a completed reply stays visible until its revision is read', (tester) async {
+    final bridge = _DrawerBridge();
+    const file = 'chat_replies.preferences.json';
+    final values = bridge._preferencesFor(file);
+    final histories = [for (var i = 0; i < 7; i++) _history('A', i)];
+    final dot = find.byKey(const ValueKey('conversation-unread-indicator'));
+    values['reply:A-6'] = '100:1';
+    await _pumpDrawer(tester, bridge, histories, streamingIds: {'A-6'});
+    expect(dot, findsNothing);
+    await _pumpDrawer(tester, bridge, histories);
+    expect(dot, findsOneWidget);
+    expect(_workspaceIds(tester), contains('A-6'));
+    values['read:A-6'] = '100:0';
+    bridge._emitPreferences(file);
+    await _pumpSidebar(tester);
+    expect(dot, findsOneWidget);
+    values['read:A-6'] = '100:1';
+    bridge._emitPreferences(file);
+    await _pumpSidebar(tester);
+    expect(dot, findsNothing);
+    expect(_workspaceIds(tester), isNot(contains('A-6')));
   });
 
   testWidgets(
@@ -1516,6 +1649,94 @@ void main() {
     expect(find.text('删除工作区'), findsNothing);
   });
 
+  testWidgets('create menu starts the first group and a new workspace', (
+    tester,
+  ) async {
+    final bridge = _DrawerBridge();
+    await _pumpDrawer(tester, bridge, _histories('A', 1), currentChatId: 'A-0');
+    final menu = find.byKey(const ValueKey('workspace-create-menu'));
+    await tester.tap(menu);
+    await _pumpSidebar(tester);
+    await tester.tap(find.text('新建分组'));
+    await _pumpSidebar(tester);
+    await tester.enterText(find.byType(TextFormField), 'Research');
+    await tester.tap(find.widgetWithText(FilledButton, '确认'));
+    await _pumpSidebar(tester);
+    final create = bridge.calls.singleWhere((c) => c.methodName == 'createNewChat');
+    expect((create.args as Map)['workspaceId'], isNull);
+    final group = bridge.calls.singleWhere((c) => c.methodName == 'updateChatGroups');
+    expect((group.args as Map)['groupName'], 'Research');
+    await tester.tap(menu);
+    await _pumpSidebar(tester);
+    await tester.tap(find.text('创建工作区'));
+    await _pumpSidebar(tester);
+    await tester.enterText(find.byType(TextField), 'Project');
+    await tester.tap(find.widgetWithText(FilledButton, '创建'));
+    await _pumpSidebar(tester);
+    final bind = bridge.calls.singleWhere((c) => c.methodName == 'createAndBindWorkspace');
+    expect(bind.args, {'chatId': 'created-chat-1', 'name': 'Project'});
+  });
+
+  testWidgets('workspace settings shows folders without changing chats', (tester) async {
+    final bridge = _DrawerBridge();
+    bridge.foldersByWorkspace['B'] = const [
+      core.WorkspaceFolder(name: 'Docs', path: '/operitapp/workspaces/B'),
+      core.WorkspaceFolder(name: 'Code', path: '/operitapp/data/data/local_workspaces/B'),
+      core.WorkspaceFolder(name: 'Assets', path: '/virtual/local/folders/assets'),
+    ];
+    await _pumpDrawer(tester, bridge, [
+      _history('A', 0),
+      _history('B', 0),
+    ], currentChatId: 'A-0');
+    final sessions = WorkspaceShell.sessions;
+    final original = sessions.select(workspacePath: '/A', chatId: 'A-0');
+    await tester.tap(find.descendant(
+      of: find.byKey(const ValueKey('workspace-header:workspace:B')),
+      matching: find.byTooltip('项目操作'),
+    ));
+    await _pumpSidebar(tester);
+    await tester.tap(find.text('设置工作区'));
+    await _pumpSidebar(tester);
+    expect(find.byType(WorkspaceSettingsDialog), findsOneWidget);
+    for (final folder in bridge.foldersByWorkspace['B']!) {
+      expect(find.text(folder.name), findsOneWidget);
+      expect(find.text(folder.path), findsOneWidget);
+    }
+    for (final scope in ['共享', '非共享', '外部挂载']) {
+      expect(find.text(scope), findsOneWidget);
+    }
+    final picker = OperitFolderAccessPlatform.instance;
+    addTearDown(() => OperitFolderAccessPlatform.instance = picker);
+    OperitFolderAccessPlatform.instance = _WorkspaceFolderPicker();
+    await tester.tap(find.byTooltip('添加文件夹'));
+    await _pumpSidebar(tester);
+    expect(find.text('Photos'), findsOneWidget);
+    final mount = bridge.calls.singleWhere((c) => c.methodName == 'mountWorkspaceFolder');
+    expect((mount.args as Map)['workspaceId'], 'B');
+    expect((mount.args as Map)['source'], FolderMountSource.native('/Photos').encode());
+    expect(find.byTooltip('解除挂载'), findsNWidgets(4));
+    await tester.tap(find.byTooltip('解除挂载').last);
+    await _pumpSidebar(tester);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '解除挂载'));
+    await _pumpSidebar(tester);
+    final detach = bridge.calls.singleWhere((c) => c.methodName == 'unmountWorkspaceFolder');
+    expect(detach.args, {
+      'workspaceId': 'B',
+      'folderName': 'Photos',
+      'folderPath': '/virtual/local/folders/photos',
+    });
+    expect(find.text('Photos'), findsNothing);
+    await tester.tap(find.byTooltip('关闭'));
+    await _pumpSidebar(tester);
+    expect(find.byType(WorkspaceSettingsDialog), findsNothing);
+    expect(bridge.calls.map((call) => call.methodName), isNot(contains('switchChat')));
+    expect(bridge.calls.map((call) => call.methodName), isNot(contains('createNewChat')));
+    expect(sessions.current, same(original));
+    expect(original.isOpen, isFalse);
+    sessions.select(workspacePath: null, chatId: null);
+  });
+
   testWidgets('top project and group creation keep explicit ownership', (
     tester,
   ) async {
@@ -1780,6 +2001,7 @@ Future<void> _pumpDrawer(
   String? currentChatId,
   bool conversationsOnly = false,
   Set<String> streamingIds = const <String>{},
+  Map<String, DrawerAttention> attention = const {},
   Size? viewportSize,
 }) async {
   bridge.updateHistories(histories);
@@ -1817,6 +2039,7 @@ Future<void> _pumpDrawer(
           ),
           histories: histories,
           activeStreamingChatIds: streamingIds,
+          attention: attention,
 
           currentChatId: currentChatId,
           errorMessage: null,
@@ -1895,6 +2118,16 @@ core.ChatHistoryListItem _history(
   pinned: pinned,
 );
 
+class _WorkspaceFolderPicker extends OperitFolderAccessPlatform {
+  /// Supplies a platform directory without opening the operating system picker.
+  @override
+  Future<String?> pickDirectory({String? initialDirectory}) async => '/Photos';
+
+  /// Only single folder selection is expected here.
+  @override
+  Future<List<String>> pickDirectories({String? initialDirectory}) => throw UnimplementedError();
+}
+
 class _DrawerBridge extends OperitRuntimeBridge {
   _DrawerBridge({
     this.deleteAllowed = true,
@@ -1911,10 +2144,12 @@ class _DrawerBridge extends OperitRuntimeBridge {
       <String, Map<String, Object?>>{
         _userFile: <String, Object?>{},
         _dockFile: <String, Object?>{},
+        'chat_replies.preferences.json': <String, Object?>{},
       };
   final Map<String, CoreWatchRequest> _preferenceRequests = {};
   final Map<String, StreamController<CoreEvent>> _preferenceControllers = {};
   List<core.Workspace> _workspaces = <core.Workspace>[];
+  final foldersByWorkspace = <String, List<core.WorkspaceFolder>>{};
   int _createdChatCount = 0;
 
   Map<String, Object?> get directoryPreferences => _preferences[_dockFile]!;
@@ -1928,7 +2163,7 @@ class _DrawerBridge extends OperitRuntimeBridge {
       workspaces[id] = core.Workspace(
         id: id,
         name: name,
-        folders: const <core.WorkspaceFolder>[],
+        folders: foldersByWorkspace[id] ?? const <core.WorkspaceFolder>[],
         createdAt: 0,
         updatedAt: 0,
       );
@@ -2002,6 +2237,15 @@ class _DrawerBridge extends OperitRuntimeBridge {
         }
         _emitPreferences(fileName);
         return encodeCoreLink({'Ok': null});
+      case 'mountWorkspaceFolder' || 'unmountWorkspaceFolder':
+        final workspace = _workspaces.singleWhere((w) => w.id == args['workspaceId']);
+        final folders = [...workspace.folders];
+        if (request.methodName == 'mountWorkspaceFolder') {
+          folders.add(const core.WorkspaceFolder(name: 'Photos', path: '/virtual/local/folders/photos'));
+        } else {
+          folders.removeWhere((folder) => folder.path == args['folderPath']);
+        }
+        return encodeCoreLink({'Ok': {...workspace.toJson(), 'folders': folders.map((f) => f.toJson()).toList()}});
       case 'listWorkspaces':
         return encodeCoreLink({
           'Ok': _workspaces.map((workspace) => workspace.toJson()).toList(),

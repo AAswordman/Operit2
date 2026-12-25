@@ -3,9 +3,12 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 
+import '../../../../../core/bridge/OperitRuntimeBridge.dart'
+    show ChatWatchInterrupted;
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import '../../../../common/markdown/MarkdownNodeGrouper.dart';
@@ -19,8 +22,29 @@ import 'ToolDisplayComponents.dart';
 typedef _PartView = ({
   core_proxy.MessagePart part,
   core_proxy.MessagePart? result,
+  List<core_proxy.MessagePart> waits,
   bool streaming,
 });
+
+typedef _PackageReceipt = ({String? id, String? status});
+
+/// Reads only the execution envelope. Ordinary proxy results are business data.
+_PackageReceipt _readPackageReceipt(String content) {
+  const ordinary = (id: null, status: null);
+  if (!content.startsWith('{')) return ordinary;
+  try {
+    if (jsonDecode(content) case {
+      'execution_id': final String id,
+      'status': final String status,
+    } when id.isNotEmpty) {
+      return (id: id, status: status);
+    }
+  } on FormatException {
+    // Text results and truncated output can start with an opening brace.
+    return ordinary;
+  }
+  return ordinary;
+}
 
 /// Renders live and completed assistant parts through one Markdown surface.
 class StreamingStructuredMessageRenderer extends StatefulWidget {
@@ -90,6 +114,12 @@ class _StreamingStructuredMessageRendererState
   final Map<String, StringBuffer> _textBuffers = {};
   final Set<String> _dirtyText = {};
   final Map<String, int> _activityStarts = {};
+  final _receipts = Expando<_PackageReceipt>();
+
+  /// Keeps decoded identities tied to immutable results across streaming frames.
+  _PackageReceipt _receipt(core_proxy.MessagePart result) =>
+      _receipts[result] ??= _readPackageReceipt(result.content);
+
   int? _activityCompletedAtMs;
   final Map<String, List<core_proxy.MessagePart>> _checkpoints = {};
   final Map<String, StreamMarkdownRendererState> _markdownStates = {};
@@ -336,6 +366,7 @@ class _StreamingStructuredMessageRendererState
         notifier.value = (
           part: _parts[index],
           result: notifier.value.result,
+          waits: notifier.value.waits,
           streaming: notifier.value.streaming,
         );
       }
@@ -347,6 +378,7 @@ class _StreamingStructuredMessageRendererState
         _presentations[visibleIndex] = (
           part: _parts[index],
           result: view.result,
+          waits: view.waits,
           streaming: view.streaming,
         );
       }
@@ -444,32 +476,38 @@ class _StreamingStructuredMessageRendererState
             part.arguments != null &&
             part.toolName?.isNotEmpty == true &&
             part.toolCallId?.isNotEmpty == true;
-        final target = part.toolName == 'package_proxy'
-            ? part.arguments?.values['tool_name']
-            : null;
-        final targetName = target == null || target.tag != 'string'
+        final resultText = view.waits.isEmpty
+            ? result?.content ?? ''
+            : [
+                result!.content,
+                for (final wait in view.waits) wait.content,
+              ].join('\n\n');
+        final success = result == null
             ? null
-            : target.text;
+            : _toolResultSuccess(result) &&
+                  (view.waits.isEmpty ||
+                      _receipt(view.waits.last).status != 'failed');
         final presentation = complete
             ? ToolPresentation.fromStructuredCall(
                 part.toolName!,
                 part.arguments!,
                 callId: part.toolCallId!,
                 detailsUnavailableStatus: context.l10n.toolDetailsUnavailable,
-                result: result?.content ?? '',
-                isSuccess: result == null ? null : _toolResultSuccess(result),
+                result: resultText,
+                isSuccess: success,
                 display: display,
                 resultData: decodeToolMetadata(
                   result?.attributes['result_data'],
                 ),
               )
             : ToolPresentation(
-                toolName: targetName?.trim().isNotEmpty == true
-                    ? targetName!
-                    : part.toolName ?? '',
+                toolName: structuredToolTarget(
+                  part.toolName ?? '',
+                  part.arguments,
+                ).$1,
                 icon: toolDisplayIcon(display?.icon),
-                result: result?.content ?? '',
-                isSuccess: result == null ? null : _toolResultSuccess(result),
+                result: resultText,
+                isSuccess: success,
                 fileDiffs: const [],
                 display: display,
                 detailsStatus: view.streaming
@@ -506,6 +544,40 @@ class _StreamingStructuredMessageRendererState
     super.dispose();
   }
 
+  /// Joins waits across intervening prose and tool groups without changing the transcript.
+  ({Map<String, List<core_proxy.MessagePart>> waits, Set<String> hidden})
+  _groupPackageWaits(
+    List<core_proxy.MessagePart> ordered,
+    Map<String, core_proxy.MessagePart> results,
+  ) {
+    final owners = <String, String>{};
+    final waits = <String, List<core_proxy.MessagePart>>{};
+    final hidden = <String>{};
+    for (final call in ordered) {
+      if (call.kind != core_proxy.MessagePartKind.toolCall) continue;
+      final callId = call.toolCallId;
+      if (callId == null) continue;
+      final result = results[callId];
+      if (call.toolName == 'package_proxy' && result != null) {
+        final id = _receipt(result).id;
+        if (id != null) owners[id] = callId;
+      } else if (call.toolName == 'package_wait') {
+        // A wait without an explicit ID selects its execution on the server.
+        final argument = call.arguments?.values['execution_id'];
+        final id = result != null
+            ? _receipt(result).id
+            : argument?.tag == 'string'
+            ? argument!.text
+            : null;
+        final owner = owners[id];
+        if (owner == null) continue;
+        hidden.add(callId);
+        if (result != null) (waits[owner] ??= []).add(result);
+      }
+    }
+    return (waits: waits, hidden: hidden);
+  }
+
   /// Renders every part by kind, matching tool results exclusively by call identity.
   @override
   Widget build(BuildContext context) {
@@ -534,6 +606,7 @@ class _StreamingStructuredMessageRendererState
         ? (List.of(_parts)
             ..sort((left, right) => left.sequence.compareTo(right.sequence)))
         : _parts;
+    final packages = _groupPackageWaits(ordered, results);
     final lastContent = ordered.lastIndexWhere(
       (part) =>
           part.content.trim().isNotEmpty ||
@@ -542,6 +615,19 @@ class _StreamingStructuredMessageRendererState
     final live = _source != null && !_done && !widget.isComplete;
     for (var index = 0; index < ordered.length; index++) {
       final part = ordered[index];
+      if (part.kind == core_proxy.MessagePartKind.toolCall &&
+          packages.hidden.contains(part.toolCallId))
+        continue;
+      final result = results[part.toolCallId];
+      final waits =
+          packages.waits[part.toolCallId] ?? const <core_proxy.MessagePart>[];
+      final receipt =
+          part.kind == core_proxy.MessagePartKind.toolCall &&
+              part.toolName == 'package_proxy' &&
+              result != null
+          ? _receipt(waits.isEmpty ? result : waits.last)
+          : null;
+      final running = receipt?.status == 'running';
       final toolCallComplete =
           !part.incomplete &&
           part.arguments != null &&
@@ -550,8 +636,7 @@ class _StreamingStructuredMessageRendererState
       final streaming =
           live &&
           switch (part.kind) {
-            core_proxy.MessagePartKind.toolCall =>
-              results[part.toolCallId] == null,
+            core_proxy.MessagePartKind.toolCall => result == null || running,
             core_proxy.MessagePartKind.markdown ||
             core_proxy.MessagePartKind.thinking =>
               index == lastContent &&
@@ -567,13 +652,17 @@ class _StreamingStructuredMessageRendererState
               calls.contains(part.toolCallId)) {
         continue;
       }
+      final notifier = _partViews[part.partId];
+      final previous = notifier?.value.waits;
       final view = (
         part: part,
-        result: results[part.toolCallId],
+        result: result,
+        waits: previous != null && listEquals(previous, waits)
+            ? previous
+            : waits,
         streaming: streaming,
       );
       _presentations.add(view);
-      final notifier = _partViews[part.partId];
       if (notifier != null) notifier.value = view;
       // Reuse layout metadata for grouping; no XML source is generated or parsed.
       nodes.add(
@@ -581,6 +670,14 @@ class _StreamingStructuredMessageRendererState
           stableKey: part.partId,
           activityStartedAtMs: _activityStarts[part.partId],
           activityCompletedAtMs: _activityCompletedAtMs,
+          backgroundExecution: running || waits.isNotEmpty
+              ? (
+                  running: running,
+                  completedAtMs: running
+                      ? null
+                      : _activityStarts[waits.last.partId],
+                )
+              : null,
           type: part.kind == core_proxy.MessagePartKind.markdown
               ? MarkdownNodeType.plainText
               : MarkdownNodeType.xmlBlock,
@@ -593,7 +690,10 @@ class _StreamingStructuredMessageRendererState
             core_proxy.MessagePartKind.status => 'status',
             core_proxy.MessagePartKind.markdown => null,
           },
+          toolArguments: part.arguments,
           xmlAttributes: {
+            if (result?.attributes['display'] case final display?)
+              'display': display,
             ...part.attributes,
             if (part.toolName != null) 'name': part.toolName!,
           },
@@ -637,7 +737,8 @@ class _StreamingStructuredMessageRendererState
         ),
       ),
     ];
-    if (_error != null) {
+    // Keep the interruption for reattachment without attributing it to the AI.
+    if (_error != null && _error is! ChatWatchInterrupted) {
       grouped.add(
         Text(
           _error.toString(),

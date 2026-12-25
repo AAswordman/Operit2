@@ -1,8 +1,23 @@
 //! Final materialized-content correction also seals originals that cannot be replayed.
 use super::*;
 use operit_store::Transaction::{compare_manifests, digest, Manifest, Source};
-use operit_store::RuntimeFileSyncStore::FileCorrectionReference;
+use operit_store::RuntimeFileSyncStore::{FileCorrectionReference, SnapshotSource};
 use operit_store::SyncOperationStore::SyncReceipt;
+
+/// A stale comparison has no verdict on the contents of the next exchange.
+#[derive(PartialEq, Eq)]
+pub(super) enum Consistency {
+    Complete,
+    Stale,
+    Unresolved,
+}
+
+impl Consistency {
+    /// Keep handoffs and outstanding repair evidence in the current pass.
+    pub(super) fn canDefer(&self, force: bool, urgent: bool, clean: bool) -> bool {
+        *self == Self::Stale && !force && !urgent && clean
+    }
+}
 
 #[derive(Deserialize)]
 struct Report {
@@ -20,27 +35,26 @@ impl SpacePersistenceSyncService {
     async fn consistencyReports(&self, target: &str) -> Result<(Report, Report), String> {
         let (remote, local) = tokio::join!(
             biased;
-            callRemote(
-                &self.state.nodeRouter,
-                target,
-                PeerSyncMethod::SyncConsistency,
-                Value::Null
-            ),
-            self.callLocal("syncConsistency", Value::Null),
+            self.callSide(target, false, PeerSyncMethod::SyncConsistency, Value::Null),
+            self.callSide(target, true, PeerSyncMethod::SyncConsistency, Value::Null),
         );
         Ok((local?, remote?))
     }
 
     /// Structural damage selects the complete peer; every correction is verified before completion.
-    pub(super) async fn synchronizeConsistency(&self, target: &str, clocks: Option<(&Value, &Value)>, failed: &mut BTreeMap<String, BTreeSet<String>>) -> Result<bool, String> {
+    pub(super) async fn synchronizeConsistency(
+        &self,
+        target: &str,
+        (localClock, remoteClock): (&Value, &Value),
+        failed: &mut BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<Consistency, String> {
         let startedAt = currentTimeMillis();
         let (local, remote) = self.consistencyReports(target).await?;
-        if let Some((a,b)) = clocks {
-            if !reportsAtExchange(&local, &remote, &serde_json::from_value(a.clone()).map_err(|e|e.to_string())?,
-                &serde_json::from_value(b.clone()).map_err(|e|e.to_string())?)? {
-                operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!("sync_consistency.recapture target={target} stage=exchange_boundary"));
-                return Ok(false);
-            }
+        let localReceipt = SyncReceipt::deserialize(localClock).map_err(|e| e.to_string())?;
+        let remoteReceipt = SyncReceipt::deserialize(remoteClock).map_err(|e| e.to_string())?;
+        if !reportsAtExchange(&local, &remote, &localReceipt, &remoteReceipt)? {
+            operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!("sync_consistency.recapture target={target} stage=exchange_boundary"));
+            return Ok(Consistency::Stale);
         }
         let plans = correctionPlans(&local, &remote, failed)?;
         let correctionCount = plans.len();
@@ -59,16 +73,18 @@ impl SpacePersistenceSyncService {
                 format!("{}{}", m.digest.get(..12).unwrap_or(&m.digest), if m.damaged {":damaged"} else {""}))
                 .unwrap_or_else(|| "missing".to_string());
             operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
-                "sync_consistency.correct target={target} mode=full_snapshot owner={} reason={reason} source={choice:?} localDigest={} remoteDigest={} localContentBytes={:?} remoteContentBytes={:?} damaged={} localRevision={:?} remoteRevision={:?}",
+                "sync_consistency.correct target={target} mode=snapshot owner={} reason={reason} source={choice:?} localDigest={} remoteDigest={} localContentBytes={:?} remoteContentBytes={:?} damaged={} localRevision={:?} remoteRevision={:?}",
                 source.owner.path, digest(a), digest(b), a.map(|m|m.contentBytes), b.map(|m|m.contentBytes), a.is_some_and(|m|m.damaged) || b.is_some_and(|m|m.damaged), a.and_then(|m|m.revision.as_ref()), b.and_then(|m|m.revision.as_ref())));
             let correction: Result<bool, String> = async {
                 let other = if choice == Source::Local { b } else { a };
-                let superseded = match other {
-                    Some(manifest) => Some(self.transferSnapshot(target, manifest, choice != Source::Local, true).await?),
-                    None => None,
+                let current = |manifest: &Manifest| SnapshotSource::Current {
+                    owner: manifest.owner.clone(), token: manifest.token.clone(),
                 };
+                let (body, superseded) = self.prepareSnapshot(target, choice == Source::Local,
+                    &current(source), other.map(current).as_ref()).await?;
+                self.synchronizeBlobReferences(target, vec![body.clone()], &BTreeMap::new()).await?;
                 let reference = FileCorrectionReference {
-                    source: self.transferSnapshot(target, source, choice == Source::Local, false).await?, superseded,
+                    source: body, superseded,
                     skipped: local.skipped.get(&source.owner.path).into_iter().chain(remote.skipped.get(&source.owner.path)).chain(failed.get(&source.owner.path))
                         .flat_map(|ids|ids.iter().cloned()).collect(),
                 };
@@ -76,45 +92,79 @@ impl SpacePersistenceSyncService {
                     if !self.storageReplicationAllowed(target)? { return Err("Storage replication authorization changed".into()); }
                     let destination = if local { a } else { b };
                     let args = json!({"owner":source.owner,"expected":destination.map_or("", |m|m.token.as_str()),"reference":reference});
-                    let repaired: bool = if local { self.callLocal("syncRepairSnapshot",args).await? }
-                        else { callRemote(&self.state.nodeRouter,target,PeerSyncMethod::SyncRepairSnapshot,args).await? };
-                    if !repaired { return Ok(false); }
+                    if !self.callSide::<bool>(target, local, PeerSyncMethod::SyncRepairSnapshot, args).await? {
+                        return Ok(false);
+                    }
                 }
                 Ok(true)
             }.await;
             match correction {
                 Ok(true) => { failed.remove(&source.owner.path); operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
-                    "sync_consistency.applied target={target} mode=full_snapshot owner={} source={choice:?}", source.owner.path)); },
+                    "sync_consistency.applied target={target} mode=snapshot owner={} source={choice:?}", source.owner.path)); },
                 Ok(false) => {
                     operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!("sync_consistency.recapture target={target} owner={} stage=replace", source.owner.path));
-                    return Ok(false);
+                    return Ok(Consistency::Stale);
                 },
                 Err(error) if snapshotChanged(&error) => {
                     operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!("sync_consistency.recapture target={target} owner={} stage=export", source.owner.path));
-                    return Ok(false);
+                    return Ok(Consistency::Stale);
                 },
                 Err(error) => return Err(error),
             }
         }
         // Only repairs invalidate the already verified content reports.
-        let (latest_local, latest_remote) = if correctionCount == 0 { (local, remote) }
-            else { self.consistencyReports(target).await? };
-        let complete = verifyReports(&latest_local, &latest_remote)?;
+        let complete = if correctionCount == 0 {
+            checkOwnerErrors(&local, &remote)?;
+            true
+        } else {
+            let (latest_local, latest_remote) = self.consistencyReports(target).await?;
+            verifyReports(&latest_local, &latest_remote)?
+        };
         operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
-            "sync_consistency.done target={target} mode=full_snapshot corrections={correctionCount} complete={complete} elapsedMs={}", currentTimeMillis() - startedAt));
-        Ok(complete)
+            "sync_consistency.done target={target} mode=snapshot corrections={correctionCount} complete={complete} elapsedMs={}", currentTimeMillis() - startedAt));
+        Ok(if complete { Consistency::Complete } else { Consistency::Unresolved })
     }
-    async fn transferSnapshot(&self, target: &str, source: &Manifest, local: bool, coverage_only: bool) -> Result<RuntimeFileSyncReference, String> {
-        let (name, method) = if coverage_only { ("syncReadCoverage", PeerSyncMethod::SyncReadCoverage) }
-            else { ("syncReadSnapshot", PeerSyncMethod::SyncReadSnapshot) };
-        let args = json!({"owner":source.owner,"token":source.token});
-        let reference: RuntimeFileSyncReference = if local { self.callLocal(name,args).await? }
-            else { callRemote(&self.state.nodeRouter,target,method,args).await? };
+
+    /// Exchange receiver partitions and resolve the exact body for the caller's transfer batch.
+    async fn prepareSnapshot(&self, target: &str, local: bool, source: &SnapshotSource,
+        receiver: Option<&SnapshotSource>) -> Result<(RuntimeFileSyncReference, Option<RuntimeFileSyncReference>), String> {
+        let coverage: Option<RuntimeFileSyncReference> = match receiver {
+            None => None,
+            Some(peer) => self.callSide(target, !local, PeerSyncMethod::SyncReadCoverage, json!({"source":peer})).await?,
+        };
+        if let Some(base) = &coverage {
+            self.synchronizeBlobReferences(target, vec![base.clone()], &BTreeMap::new()).await?;
+        } else if matches!(receiver, Some(SnapshotSource::Current { .. })) {
+            return Err("Missing correction coverage".into());
+        }
+        let body: RuntimeFileSyncReference = self.callSide(target, local, PeerSyncMethod::SyncReadSnapshot,
+            json!({"source":source, "superseded":coverage})).await?;
+        let (path, kind) = match source {
+            SnapshotSource::Current { owner, .. } => (&owner.path, "correction"),
+            SnapshotSource::Initialization { operation } => (&operation.entityId, "initialization"),
+        };
         operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
-            "sync_consistency.snapshot target={target} owner={} source={} coverageOnly={coverage_only} bytes={} hash={}",
-            source.owner.path, if local { "local" } else { "remote" }, reference.size, reference.contentHash));
-        self.synchronizeBlobReferences(target, vec![reference.clone()], &BTreeMap::new()).await?;
-        Ok(reference)
+            "sync_consistency.snapshot target={target} owner={path} kind={kind} localSource={local} coverageBytes={} bytes={} hash={}",
+            coverage.as_ref().map_or(0, |r| r.size), body.size, body.contentHash));
+        Ok((body, coverage))
+    }
+
+    /// Stage a partition delta immediately. A full immutable original travels with its page.
+    pub(super) async fn prepareInitialization(&self, target: &str, local: bool,
+        operation: &SyncOperation, original: &RuntimeFileSyncReference) -> Result<bool, String> {
+        if self.blobPresence(target, std::slice::from_ref(original), !local).await?.remove(0)? {
+            return Ok(false);
+        }
+        let source = SnapshotSource::Initialization { operation: operation.clone() };
+        let (delta, coverage) = self.prepareSnapshot(target, local, &source, Some(&source)).await?;
+        if let Some(coverage) = coverage {
+            self.synchronizeBlobReferences(target, vec![delta.clone()], &BTreeMap::new()).await?;
+            self.callSide::<()>(target, !local, PeerSyncMethod::SyncStageInitialization,
+                json!({"operation":operation,"coverage":coverage,"delta":delta})).await?;
+            return Ok(false);
+        }
+        if &delta != original { return Err("Full SQL initialization reference changed".into()); }
+        Ok(true)
     }
 
 }
@@ -165,10 +215,16 @@ fn correctionPlans<'a>(local: &'a Report, remote: &'a Report, failed: &BTreeMap<
 }
 
 /// Completion requires equal synchronized contents; data failures are never deferred.
-fn verifyReports(local: &Report, remote: &Report) -> Result<bool, String> {
+fn checkOwnerErrors(local: &Report, remote: &Report) -> Result<(), String> {
     if !local.errors.is_empty() || !remote.errors.is_empty() {
         return Err(format!("Consistency check has owner errors: local={:?}; remote={:?}", local.errors, remote.errors));
     }
+    Ok(())
+}
+
+/// Recompute plans only for new reports captured after corrections.
+fn verifyReports(local: &Report, remote: &Report) -> Result<bool, String> {
+    checkOwnerErrors(local, remote)?;
     Ok(correctionPlans(local,remote,&BTreeMap::new())?.is_empty())
 }
 
@@ -265,6 +321,17 @@ mod tests {
         assert!(reportsAtExchange(&local,&remote,&a,&b).unwrap());
         a.observe("new",1);
         assert!(!reportsAtExchange(&local,&remote,&a,&b).unwrap());
+    }
+
+    /// Only stale background comparisons without outstanding failures may yield.
+    #[test]
+    fn stale_comparisons_yield_only_for_clean_background_work() {
+        assert!(Consistency::Stale.canDefer(false, false, true));
+        assert!(!Consistency::Stale.canDefer(true, false, true));
+        assert!(!Consistency::Stale.canDefer(false, true, true));
+        assert!(!Consistency::Stale.canDefer(false, false, false));
+        assert!(!Consistency::Unresolved.canDefer(false, false, true));
+        assert!(!Consistency::Complete.canDefer(false, false, true));
     }
 
     /// Only exact snapshot races restart the current exchange; corruption remains an explicit failure.

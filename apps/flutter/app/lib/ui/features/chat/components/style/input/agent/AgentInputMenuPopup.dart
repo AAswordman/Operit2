@@ -21,7 +21,6 @@ import '../../../../../../common/icons/MaterialIconNameResolver.dart';
 import '../../../../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../../viewmodel/ChatSelectionTransition.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
-import '../../../workspace/context_stats/TopBarCapsuleModels.dart';
 
 const String _kSvgSliders =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>';
@@ -39,10 +38,6 @@ const String _kSvgZap =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>';
 const String _kSvgStream =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>';
-const String _kSvgGauge =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>';
-const String _kSvgChevronDown =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
 const String _kSvgClipboardList =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></svg>';
 const String _kSvgSmile =
@@ -310,7 +305,6 @@ class AgentInputMenuPopup extends StatefulWidget {
     required this.currentChatId,
     required this.onDismiss,
     required this.isChatContextCurrent,
-    this.showNativeStatistics = true,
     this.leadingChildren = const <Widget>[],
     this.transitionAnimation,
   });
@@ -319,7 +313,6 @@ class AgentInputMenuPopup extends StatefulWidget {
   final String? currentChatId;
   final VoidCallback onDismiss;
   final bool Function() isChatContextCurrent;
-  final bool showNativeStatistics;
   final List<Widget> leadingChildren;
   final Animation<double>? transitionAnimation;
 
@@ -342,7 +335,7 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
   _ToolPermissionMode? _optimisticPermissionMode;
   bool? _optimisticDisableStreamOutput;
   final Map<String, bool> _optimisticPluginStates = <String, bool>{};
-  bool _summaryHasContent = false;
+  bool _contextHasContent = false;
   bool _sectionsHasContent = false;
 
   /// Starts observers for the current chat menu settings.
@@ -615,10 +608,7 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final leadingChildren = _effectiveLeadingChildren();
-    final hasTopContext =
-        _summaryHasContent ||
-        leadingChildren.isNotEmpty ||
-        widget.showNativeStatistics;
+    final hasTopContext = _contextHasContent || leadingChildren.isNotEmpty;
 
     return ThemeComposerPopupSurface(
       transitionAnimation: widget.transitionAnimation,
@@ -683,22 +673,21 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
                   _MeasureSize(
                     onChange: (size) {
                       final visible = size.height > 0.5;
-                      if (visible != _summaryHasContent && mounted) {
+                      if (visible != _contextHasContent && mounted) {
                         setState(() {
-                          _summaryHasContent = visible;
+                          _contextHasContent = visible;
                         });
                       }
                     },
-                    child: _ChatSessionSummarySection(
+                    child: _ChatContextSection(
                       viewModel: widget.viewModel,
                       currentChatId: widget.currentChatId,
                       onDismiss: widget.onDismiss,
                       isChatContextCurrent: widget.isChatContextCurrent,
-                      showNativeStatistics: widget.showNativeStatistics,
                     ),
                   ),
                   if (leadingChildren.isNotEmpty) ...<Widget>[
-                    if (_summaryHasContent || widget.showNativeStatistics)
+                    if (_contextHasContent)
                       Divider(
                         height: 1,
                         color: colorScheme.outlineVariant.withValues(
@@ -1653,62 +1642,29 @@ class _CompactPillSwitch extends StatelessWidget {
   }
 }
 
-class _ChatSessionSummarySection extends StatefulWidget {
+class _ChatContextSection extends StatefulWidget {
   /// Retains the real chat owner while the surrounding overlay is dismissed.
-  const _ChatSessionSummarySection({
+  const _ChatContextSection({
     required this.viewModel,
     required this.currentChatId,
     required this.onDismiss,
     required this.isChatContextCurrent,
-    this.showNativeStatistics = true,
   });
 
   final ChatViewModel viewModel;
   final String? currentChatId;
   final VoidCallback onDismiss;
   final bool Function() isChatContextCurrent;
-  final bool showNativeStatistics;
 
-  /// Creates the state for the current chat summary section.
+  /// Creates the state for the chat context actions.
   @override
-  State<_ChatSessionSummarySection> createState() =>
-      _ChatSessionSummarySectionState();
+  State<_ChatContextSection> createState() =>
+      _ChatContextSectionState();
 }
 
-class _ChatSessionSummarySectionState
-    extends State<_ChatSessionSummarySection> {
-  Stream<core_proxy.ChatInputMenuSummary>? _summaryStream;
-  bool _statsExpanded = false;
+class _ChatContextSectionState
+    extends State<_ChatContextSection> {
   bool _presentingContextAction = false;
-
-  /// Loads plugin actions and native statistics for this exact menu context.
-  @override
-  void initState() {
-    super.initState();
-    _bindSummary();
-  }
-
-  /// Observe context changes only while native statistics are displayed.
-  void _bindSummary() {
-    final viewModel = widget.viewModel;
-    final chatId = widget.currentChatId;
-    _summaryStream = widget.showNativeStatistics
-        ? viewModel.watchContextRevision(chatId).asyncMap(
-            (_) => viewModel.chatCore.chatInputMenuSummary(chatId: chatId),
-          )
-        : null;
-  }
-
-  /// Replace the stream when the menu switches chats or runtime owners.
-  @override
-  void didUpdateWidget(covariant _ChatSessionSummarySection oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.currentChatId != widget.currentChatId ||
-        oldWidget.viewModel != widget.viewModel ||
-        oldWidget.showNativeStatistics != widget.showNativeStatistics) {
-      _bindSummary();
-    }
-  }
 
   /// Refreshes the captured runtime descriptor only after its own valid completion.
   Future<void> _presentChatUiAction(
@@ -1838,220 +1794,12 @@ class _ChatSessionSummarySectionState
   }
 
   /// Embeds registered plugin DSL content without interpreting its menu layout.
-  Widget _buildContextActions() => ChatInputMenuHost(
+  @override
+  Widget build(BuildContext context) => ChatInputMenuHost(
     clients: widget.viewModel.clients,
     chatId: widget.currentChatId,
     onPresent: _presentChatUiAction,
   );
-
-  /// Builds registered chat context actions and native token statistics.
-  @override
-  Widget build(BuildContext context) {
-    if (!widget.showNativeStatistics) {
-      return _buildContextActions();
-    }
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        _buildContextActions(),
-        _buildNativeStatistics(colorScheme, textTheme),
-      ],
-    );
-  }
-
-  /// Reports native statistics failures separately from plugin-owned selectors.
-  Widget _buildNativeStatistics(
-    ColorScheme colorScheme,
-    TextTheme textTheme,
-  ) => StreamBuilder<core_proxy.ChatInputMenuSummary>(
-    key: ObjectKey(_summaryStream),
-    stream: _summaryStream,
-    builder: (context, snapshot) {
-      if (snapshot.hasError) {
-        return Padding(
-          padding: const EdgeInsets.all(12),
-          child: Text(
-            context.l10n.chatStatsLoadFailed('${snapshot.error}'),
-          ),
-        );
-      }
-      final summary = snapshot.data;
-      final currentWindowSize = summary?.currentWindowSize ?? 0;
-      final inputTokenCount = summary?.inputTokenCount ?? 0;
-      final outputTokenCount = summary?.outputTokenCount ?? 0;
-      final budget = summary == null ? null : resolveContextBudget(summary);
-      final contextUsagePercentage = budget == null
-          ? null
-          : _contextUsagePercentage(budget, currentWindowSize);
-      final cacheHitRate = summary?.cacheHitRate;
-      final cachedInputTokenCount = summary?.cachedInputTokenCount;
-      final totalTokenCount = inputTokenCount + outputTokenCount;
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          InkWell(
-            onTap: () {
-              setState(() {
-                _statsExpanded = !_statsExpanded;
-              });
-            },
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 34),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: Row(
-                  children: <Widget>[
-                    _MenuSvgIcon(
-                      _kSvgGauge,
-                      size: 14,
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(context.l10n.chatStatsTitle, style: textTheme.bodySmall),
-                    const Spacer(),
-                    Text(
-                      contextUsagePercentage == null
-                          ? context.l10n.uiAgentChatInputSectionMessage
-                          : '${contextUsagePercentage.toStringAsFixed(0)}%',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: colorScheme.primary,
-                        fontWeight: OperitFontWeight.bold,
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    AnimatedRotation(
-                      turns: _statsExpanded ? 0.5 : 0.0,
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                      child: _MenuSvgIcon(
-                        _kSvgChevronDown,
-                        size: 14,
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (_statsExpanded)
-            ColoredBox(
-              color: colorScheme.surface.withValues(alpha: 0.42),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(38, 6, 12, 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    _ChatStatValueRow(
-                      label: context.l10n.uiContextUsagePanelLabel4,
-                      value: _contextWindowLabel(
-                        currentWindowSize: currentWindowSize,
-                        budget: budget,
-                      ),
-                    ),
-                    _ChatStatValueRow(
-                      label: context.l10n.chatStatsInputTokens,
-                      value: _formatTokenCount(inputTokenCount),
-                    ),
-                    _ChatStatValueRow(
-                      label: context.l10n.chatStatsOutputTokens,
-                      value: _formatTokenCount(outputTokenCount),
-                    ),
-                    if (cacheHitRate != null)
-                      _ChatStatValueRow(
-                        label: context.l10n.settingsDataTimelineCacheRate,
-                        value: cachedInputTokenCount != null
-                            ? '${formatCacheHitPercentage(cacheHitRate)} (${_formatTokenCount(cachedInputTokenCount)})'
-                            : formatCacheHitPercentage(cacheHitRate),
-                      ),
-                    _ChatStatValueRow(
-                      label: context.l10n.settingsDataDetailedStatsTotalTokens,
-                      value: _formatTokenCount(totalTokenCount),
-                      highlighted: true,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      );
-    },
-  );
-
-  /// Calculates the current context usage percentage for the summary row.
-  double _contextUsagePercentage(ContextBudgetSnapshot budget, int currentWindowSize) {
-    if (!budget.hasLimit) {
-      return 0;
-    }
-    return (currentWindowSize / budget.effectiveLimit * 100).clamp(0, 999);
-  }
-
-  /// Formats the context window values used in the expanded statistics.
-  String _contextWindowLabel({
-    required int currentWindowSize,
-    required ContextBudgetSnapshot? budget,
-  }) {
-    if (budget == null) {
-      return context.l10n.uiAgentChatInputSectionMessage;
-    }
-    final primary =
-        '${_formatTokenCount(currentWindowSize)} / ${_formatTokenCount(budget.effectiveLimit)}';
-    if (!budget.hasCompressionSupplement) {
-      return primary;
-    }
-    return context.l10n.uiAgentInputMenuPopupContextWindowLabel(
-      (primary).toString(),
-      (_formatTokenCount(budget.rawMaxTokens)).toString(),
-    );
-  }
-
-  /// Formats token counts with compact thousands separators.
-  String _formatTokenCount(int value) {
-    return value.toString().replaceAllMapped(
-      RegExp(r'(?<=\d)(?=(\d{3})+$)'),
-      (match) => ',',
-    );
-  }
-}
-
-class _ChatStatValueRow extends StatelessWidget {
-  const _ChatStatValueRow({
-    required this.label,
-    required this.value,
-    this.highlighted = false,
-  });
-
-  final String label;
-  final String value;
-  final bool highlighted;
-
-  /// Builds one value row in the expanded chat statistics section.
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        children: <Widget>[
-          Expanded(child: Text(label, style: textTheme.labelSmall)),
-          Text(
-            value,
-            style: textTheme.labelSmall?.copyWith(
-              color: highlighted
-                  ? colorScheme.primary
-                  : colorScheme.onSurfaceVariant,
-              fontWeight: highlighted
-                  ? OperitFontWeight.bold
-                  : OperitFontWeight.regular,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class _AgentInputMenuData {

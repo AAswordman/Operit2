@@ -108,9 +108,14 @@ user-enabled companion. Existing accessibility services remain active. Password
 text stays masked. Display-wide native input and snapshots do not open that
 semantic connection. Android framework/security restrictions still apply.
 
-Automation, native windows, remote video and manual control share a wake lock
-when the primary display needs waking. The display wakes visibly. The last owner
-releases the lock and Android manages the screen timeout. Display transitions use
+UI requests, native windows, remote video and manual control share a wake lock
+when the primary display needs waking. The display wakes visibly. Each ordinary
+request has its own lease, released after its response on both success and failure;
+AI pauses and explicit completion are not needed to release it. Native windows,
+remote video and manual control retain their separate session leases. The last
+owner releases the lock and Android manages the screen timeout. Display-state
+notifications advance pending requests only, so idle sessions do not wake the
+screen again when the user turns it off. Display transitions use
 Looper callbacks rather than blocking the window thread. Power checks inspect the
 primary display itself because an awake virtual display group can make the global
 PowerManager report interactive while the primary group is asleep. An insecure

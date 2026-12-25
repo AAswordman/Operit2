@@ -696,6 +696,69 @@ fn initialization_validation_preserves_canonical_identity() {
     }
 }
 
+/// A bad trailer must roll back rows streamed before the final identity check.
+#[test]
+fn fresh_chat_install_verifies_the_whole_blob_before_commit() {
+    use super::super::{Backend, Owner, SqlDataset};
+    use crate::RuntimeFileSyncStore::RuntimeFileSyncStore;
+    let fixture = Fixture::new();
+    let store = &fixture.store;
+    store.executeBatch("CREATE TABLE business(id INTEGER PRIMARY KEY, value TEXT)").unwrap();
+    store.execute("INSERT INTO business VALUES(1, ?1)", vec![text(&"x".repeat(65536))]).unwrap();
+    let dataset = SqlDataset {
+        store, node: "peer".into(), tables: &["business"], cleanup: "", migrations: &[], restore_schema: None,
+        owner: Owner { backend: Backend::Sql, path: operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into(),
+            format: 1, layout: 1 },
+        revisions: "SELECT 'peer:1',1,'peer',1 WHERE 0",
+    };
+    let wire = Initialization::from_snapshot(dataset.snapshot().unwrap()).operation("chat", false).unwrap();
+    let files = RuntimeFileSyncStore::new(store.storage.clone().unwrap(), "runtime/sync");
+    let reference = RuntimeFileSyncStore::requiredBlob(&wire).unwrap().unwrap();
+    let path = files.blobStoragePath(&reference).unwrap();
+    let mut bytes = files.readBlob(&reference).unwrap();
+    store.executeBatch("DELETE FROM business").unwrap();
+    let last = bytes.pop().unwrap();
+    bytes.push(b'!');
+    store.storage.as_ref().unwrap().writeBytes(&path, &bytes).unwrap();
+    assert!(dataset.receive_initialization(&wire, |_, _| panic!("invalid blob replayed")).is_err());
+    assert!(store.queryOne("SELECT 1 FROM business", vec![]).unwrap().is_none());
+    assert!(dataset.initialization().unwrap().is_none());
+
+    *bytes.last_mut().unwrap() = last;
+    files.writeBlob(&reference, &bytes).unwrap();
+    assert!(dataset.receive_initialization(&wire, |_, _| Ok(())).unwrap());
+    assert_eq!(store.queryScalar::<i64>("SELECT length(value) FROM business", vec![]).unwrap(), 65536);
+}
+
+/// A file changed after envelope verification must roll back all writes from that range.
+#[test]
+fn changed_initialization_range_rolls_back_installation() {
+    use super::super::{Backend, Owner, SqlDataset};
+    use crate::RuntimeFileSyncStore::RuntimeFileSyncStore;
+    let fixture = Fixture::new();
+    let store = &fixture.store;
+    store.executeBatch("CREATE TABLE business(id INTEGER PRIMARY KEY,value TEXT)").unwrap();
+    store.execute("INSERT INTO business VALUES(1,?1)", vec![text(&"z".repeat(65536))]).unwrap();
+    let owner = SqlDataset { store, owner: Owner { backend: Backend::Sql,
+        path: "runtime/compaction.sqlite".into(), format: 1, layout: 1 }, node: "probe".into(), tables: &["business"],
+        revisions: "SELECT 'peer:1',1,'peer',1", cleanup: "", migrations: &[], restore_schema: None };
+    let wire = Initialization::from_snapshot(owner.snapshot().unwrap()).operation("plugin_storage", false).unwrap();
+    let storage = store.storage.clone().unwrap();
+    let files = RuntimeFileSyncStore::new(storage.clone(), "runtime/sync");
+    let reference = RuntimeFileSyncStore::requiredBlob(&wire).unwrap().unwrap();
+    let verified = files.sqlInitializationForInstall(&wire).unwrap();
+    assert!(storage.list("runtime/sync/staging").unwrap().is_empty());
+    let mut content = files.readBlob(&reference).unwrap();
+    let offset = content.windows(8).position(|bytes| bytes == b"zzzzzzzz").unwrap();
+    content[offset] = b'y';
+    storage.writeBytes(&files.blobStoragePath(&reference).unwrap(), &content).unwrap();
+    store.executeBatch("UPDATE business SET value='local'").unwrap();
+    let rows = verified.data.sql.as_ref().unwrap();
+    let error = store.transaction(|tx| rows.install(tx, &["business".into()], None)).unwrap_err();
+    assert!(error.to_string().contains("rows changed during installation"));
+    assert_eq!(store.queryScalar::<String>("SELECT value FROM business", vec![]).unwrap(), "local");
+}
+
 #[test]
 fn disk_initializers_preserve_bytes_migrate_old_text_and_reject_changed_envelopes() {
     use super::super::{Backend, Owner, SqlDataset};
@@ -762,4 +825,64 @@ fn object_field_order_preserves_transaction_identity() {
     assert_eq!(super::super::operation_digest(&operation).unwrap(),digest(&sorted).unwrap());
     sorted.payload["a"][0]["z"] = json!(2);
     assert_ne!(super::super::operation_digest(&operation).unwrap(),super::super::operation_digest(&sorted).unwrap());
+}
+
+/// Migrates legacy coverage while preserving exact IDs, sparse receipts, and rollback.
+#[test]
+fn initialization_coverage_migrates_sparse_ids_and_keeps_replay_exact() {
+    let fixture = Fixture::new();
+    let origin = "peer:restore:10:node";
+    let ids: BTreeSet<String> = [1, 2, 4, i64::MAX]
+        .map(|sequence| format!("{origin}:{sequence}"))
+        .into_iter().chain([format!("{origin}:04"), "~init:older:1".into(), "~init:2".into()])
+        .collect();
+    fixture.store.transaction(|tx| {
+        for id in &ids {
+            tx.execute("INSERT INTO _operit_initialization_coverage VALUES(?1)", vec![text(id)])?;
+        }
+        tx.execute("INSERT INTO _operit_transaction_initialization VALUES(1,'checkpoint:1','checkpoint',1,'{}')", vec![])?;
+        tx.execute("CREATE TABLE sync_sql_operations(opId TEXT PRIMARY KEY)", vec![])?;
+        tx.execute("INSERT INTO sync_sql_operations VALUES(?1)", vec![text(&format!("{origin}:3"))])?;
+        Ok(())
+    }).unwrap();
+
+    let mut receipt = SyncReceipt::default();
+    observe_coverage(&fixture.store, &mut receipt).unwrap();
+    assert_eq!(receipt.ranges[origin], [[1, 2], [4, 4], [i64::MAX, i64::MAX]]);
+    let ranges = fixture.store.queryRows("SELECT 1 FROM _operit_initialization_coverage_ranges", vec![]).unwrap();
+    assert_eq!(ranges.len(), 5);
+    let mut peer = SyncReceipt::default();
+    peer.observe(origin, 1);
+    peer.observe(origin, 4);
+    peer.observe(origin, i64::MAX);
+    assert!(initialization_for_peer(&fixture.store, &peer, None).unwrap().is_some());
+    peer.ranges.get_mut(origin).unwrap().insert(1, [2, 2]);
+    assert!(initialization_for_peer(&fixture.store, &peer, None).unwrap().is_none());
+
+    let missing = format!("{origin}:3");
+    fixture.store.transaction(|tx| {
+        let mut restored = BTreeSet::new();
+        collect_coverage(tx, &mut restored)?;
+        assert_eq!(restored, ids);
+        assert!(contains_coverage(tx, &format!("{origin}:4"))?);
+        assert!(!contains_coverage(tx, &missing)?);
+        let mut incomplete = ids.clone();
+        incomplete.remove(&format!("{origin}:4"));
+        assert!(!covers_sealed_originals(tx, &incomplete)?);
+        assert!(covers_sealed_originals(tx, &ids)?);
+        Ok(())
+    }).unwrap();
+    let result = fixture.store.transaction(|tx| {
+        extend_restoration_coverage(tx, "~restore:10:node:1")?;
+        assert!(contains_coverage(tx, &missing)?);
+        assert!(contains_coverage(tx, "checkpoint:1")?);
+        Err::<(), _>(SqliteStoreError::Message("rollback restoration".into()))
+    });
+    assert!(result.is_err());
+    fixture.store.transaction(|tx| {
+        let mut restored = BTreeSet::new();
+        collect_coverage(tx, &mut restored)?;
+        assert_eq!(restored, ids);
+        Ok(())
+    }).unwrap();
 }

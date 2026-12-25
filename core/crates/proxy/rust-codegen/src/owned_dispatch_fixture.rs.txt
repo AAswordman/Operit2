@@ -15,6 +15,17 @@ mod operit_link {
         pub fn methodNotFound(key: &str) -> Self { Self(key.into()) }
     }
     pub struct CoreCallRequest { pub methodName: String, pub args: Option<String> }
+    pub type CoreEventStream = CoreValue;
+    pub struct CoreStreamAttachment;
+    pub struct CoreWatchRequest { pub propertyName: String, pub args: Option<String> }
+    impl CoreWatchRequest {
+        /// Supplies the property key for watch error reporting.
+        pub fn registryKey(&self) -> String { self.propertyName.clone() }
+    }
+    impl CoreLinkError {
+        /// Preserves watch lookup errors without requiring Display.
+        pub fn watchNotFound(key: &str) -> Self { Self(key.into()) }
+    }
     impl CoreCallRequest {
         /// Supplies the routed method key for generated error reporting.
         pub fn registryKey(&self) -> String { self.methodName.clone() }
@@ -33,6 +44,13 @@ mod operit_rslink_runtime {
         Ok(std::mem::take(args))
     }
     pub fn to_core_value(value: super::operit_link::CoreValue) -> Result<super::operit_link::CoreValue, CoreLinkError> { Ok(value) }
+    /// Reads the captured current value without touching the receiver.
+    pub fn core_state_snapshot(_: &String) -> Result<CoreValue, CoreLinkError> { Ok(CoreValue::Null) }
+    /// Adapts an owned state source without touching the receiver.
+    pub fn core_state_flow_event_stream(
+        _: String, _: super::operit_link::CoreWatchRequest,
+        _: std::sync::Arc<dyn Fn(Vec<super::operit_link::CoreStreamAttachment>) + Send + Sync>,
+    ) -> Result<super::operit_link::CoreEventStream, CoreLinkError> { Ok(CoreValue::Null) }
     /// Preserves business error messages at the response boundary.
     pub fn core_call_error(message: String, _details: ()) -> CoreLinkError { CoreLinkError(message) }
 }
@@ -63,6 +81,18 @@ impl Subject {
                 if ready.load(Ordering::SeqCst) { Poll::Ready(()) } else { Poll::Pending }
             }).await;
             drop(lease);
+        }
+    }
+    /// Opens a state source only after the canonical receiver lock has been released.
+    fn state(&mut self) -> impl Future<Output = String> + 'static {
+        self.captures += 1;
+        let owner = self.owner.clone();
+        let ready = self.ready.clone();
+        async move {
+            std::future::poll_fn(|_| {
+                assert!(owner.upgrade().unwrap().try_lock().is_ok(), "watch receiver lock held while polling");
+                if ready.load(Ordering::SeqCst) { Poll::Ready("state".to_string()) } else { Poll::Pending }
+            }).await
         }
     }
     /// Produces a business failure after the receiver is released.
@@ -176,5 +206,36 @@ fn native_errors_are_not_flattened_or_rewrapped() {
     for method in ["nativeUnit", "nativeSyncUnit", "nativeValue", "nativeSyncValue"] {
         let mut pending = Box::pin(invoke(subject(), request(method)));
         assert_eq!(poll(pending.as_mut()), Poll::Ready(Err(operit_link::CoreLinkError("native diagnostic payload".into()))));
+    }
+}
+
+/// Captures snapshot or subscription setup under the holder and polls only after unlocking.
+async fn invoke_watch(object: Arc<Mutex<Subject>>, snapshot: bool) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {
+    let pending = {
+        let mut object = object.lock().unwrap();
+        let request = operit_link::CoreWatchRequest { propertyName: "state".into(), args: Some(String::new()) };
+        if snapshot {
+            generated_dispatch_test_watch_snapshot_capture(&mut object, &request)?
+        } else {
+            generated_dispatch_test_watch_capture(&mut object, request, Arc::new(|_| {}))?
+        }
+    };
+    pending.await
+}
+
+/// Suspended snapshots and subscriptions allow canonical synchronous calls to reenter.
+#[test]
+fn watch_setup_releases_receiver_for_reentry() {
+    for snapshot in [true, false] {
+        let object = subject();
+        let mut pending = Box::pin(invoke_watch(object.clone(), snapshot));
+        assert!(poll(pending.as_mut()).is_pending());
+        let mut other = Box::pin(invoke(object.clone(), request("touch")));
+        assert_eq!(poll(other.as_mut()), Poll::Ready(Ok(operit_link::CoreValue::Null)));
+        let state = object.try_lock().unwrap();
+        assert_eq!(state.captures, 2);
+        state.ready.store(true, Ordering::SeqCst);
+        drop(state);
+        assert_eq!(poll(pending.as_mut()), Poll::Ready(Ok(operit_link::CoreValue::Null)));
     }
 }

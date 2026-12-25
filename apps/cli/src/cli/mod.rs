@@ -1602,10 +1602,11 @@ fn print_local_version() {
     }
 }
 
+/// Prints the top-level frontend and command entry points.
 pub(crate) fn print_root_usage() {
     if cli_json_mode() {
         emit_cli_json(
-            serde_json::json!({ "usage": "operit2 [tui|cli|gateway|install|uninstall]" }),
+            serde_json::json!({ "usage": "operit2 [tui|cli|gateway|acp|a2a|install|uninstall]" }),
         );
         return;
     }
@@ -1614,6 +1615,7 @@ pub(crate) fn print_root_usage() {
     println!("operit2 cli <command> [args]  Run a CLI command");
     println!("operit2 gateway <command>     Run or control the headless Core gateway");
     println!("operit2 acp                   Serve chats as an ACP agent over stdio");
+    println!("operit2 a2a serve [options]   Serve chats over HTTP A2A ('operit2 a2a --help')");
     println!("operit2 rescue <command>      Export, inspect, import, or resume data rescue");
     println!("operit2 install [--source <path>]");
     println!("operit2 uninstall");
@@ -1649,8 +1651,8 @@ const CLI_COMMANDS: &[(&str, &str)] = &[
     ("sync", "Reset local synchronization transaction history (recovery)"),
     ("log", "Show, package, or clear logs"),
     ("backup", "Create, restore, or inspect backups"),
-    ("export", "Export memory, chat, or a snapshot"),
-    ("import", "Import memory, chat, snapshot, or operit1 config"),
+    ("export", "Export memories, chats, models, or snapshots"),
+    ("import", "Import memories, chats, Operit JSON files, or snapshots"),
     ("usage", "Show token usage summary and records"),
     ("update", "Check or run self-update"),
     ("link", "Pair peers and manage link sessions and spaces"),
@@ -1748,6 +1750,14 @@ async fn print_cli_help(command: Option<&str>) -> Result<(), String> {
             } else {
                 println!("operit2 cli web open");
             }
+            Ok(())
+        }
+        "export" => {
+            transfer::print_export_usage();
+            Ok(())
+        }
+        "import" => {
+            transfer::print_import_usage();
             Ok(())
         }
         family if CLI_COMMANDS.iter().any(|(name, _)| *name == family) => {

@@ -2,10 +2,12 @@
 
 import 'dart:async';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import 'package:flutter/rendering.dart' show ScrollDirection;
 
+import 'package:operit2/core/proxy/ToolArguments.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 
 import '../../../../../util/ChatMarkupRegex.dart';
@@ -13,6 +15,7 @@ import '../../../../common/interactions/ChainedScrollController.dart';
 import '../../../../common/interactions/MessagePressShield.dart';
 import '../../../../common/markdown/MarkdownNodeGrouper.dart';
 import 'ChatActivityRowStyle.dart';
+import 'ToolDisplayComponents.dart';
 
 const Duration _groupFadeDuration = Duration(milliseconds: 800);
 const Duration _contentFadeDuration = Duration(milliseconds: 200);
@@ -171,8 +174,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   static const double _maxBodyHeight = 420;
 
   bool _expanded = false;
-  bool? _userOverride;
-  bool _wasExecutionActive = false;
+  bool _foreground = false;
   bool _followLatest = true;
   int _bodyOrigin = 0;
   int _previousToolCount = 0;
@@ -195,7 +197,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   void _scheduleFollowLatest() {
     if (_scrollScheduled ||
         !_expanded ||
-        !_wasExecutionActive ||
+        !_foreground ||
         !_followLatest ||
         _activeBodyScrollPointers.isNotEmpty) {
       return;
@@ -205,7 +207,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       _scrollScheduled = false;
       if (!mounted ||
           !_expanded ||
-          !_wasExecutionActive ||
+          !_foreground ||
           !_followLatest ||
           _activeBodyScrollPointers.isNotEmpty ||
           !_bodyScrollController.hasClients ||
@@ -271,6 +273,33 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     return false;
   }
 
+  /// Extends the active summary with the latest tool and its declared target.
+  TextSpan? _toolPreview(BuildContext context, MarkdownNodeStable node) {
+    final name = node.xmlAttributes?['name'];
+    if (name == null || name.isEmpty) return null;
+    final (tool, parameters) = structuredToolTarget(name, node.toolArguments);
+    final display = toolDisplayFromAttributes(node.xmlAttributes);
+    final label =
+        display?.labelFor(Localizations.localeOf(context), tool) ?? tool;
+    final parameter = display?.targetParameter;
+    final target = parameter == null
+        ? null
+        : parameters?.values[parameter]?.toDisplayText();
+    return TextSpan(
+      text: ' · $label',
+      children: [
+        if (target != null && target.isNotEmpty)
+          TextSpan(
+            text: '  $target',
+            style: TextStyle(
+              color: widget.textColor.withValues(alpha: 0.65),
+              fontWeight: OperitFontWeight.regular,
+            ),
+          ),
+      ],
+    );
+  }
+
   /// Keeps the initial tail at a fixed origin, just like the chat transcript.
   /// Later rows grow forward without renumbering any mounted history rows.
   Widget _buildBodyList(
@@ -310,9 +339,9 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       child: CustomScrollView(
         controller: _bodyScrollController,
         // The group already owns a scrollbar outside the content padding.
-        scrollBehavior: ScrollConfiguration.of(context).copyWith(
-          scrollbars: false,
-        ),
+        scrollBehavior: ScrollConfiguration.of(
+          context,
+        ).copyWith(scrollbars: false),
         primary: false,
         shrinkWrap: origin == 0,
         center: origin == 0 ? null : center,
@@ -363,26 +392,34 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     // A group can include trailing separators beyond the last visible node.
     final isLastContentGroup =
         widget.isLastNode || tailNodes.every(_isToolGroupingSeparatorNode);
-    final isExecutionActive = hasLiveXmlStream && isLastContentGroup;
+    final executions = slice.map((node) => node.backgroundExecution).nonNulls;
+    // The reply stays live between a final tool receipt and the next part.
+    _foreground = hasLiveXmlStream && isLastContentGroup;
+    final isExecutionActive =
+        _foreground ||
+        hasLiveXmlStream && executions.any((execution) => execution.running);
 
     if (isExecutionActive) {
-      if (!_wasExecutionActive && _userOverride == null) {
-        _expanded = true;
-        _followLatest = true;
-      }
       _tickerTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
         _elapsedSeconds.value++;
       });
     } else {
-      // Execution finished (body text arrived, a later group took over, or
-      // the stream closed): fold the phase away unless the user opened it.
-      if (_wasExecutionActive &&
-          !widget.forceExpandGroups &&
-          _userOverride == null) {
-        _expanded = false;
-      }
       _tickerTimer?.cancel();
       _tickerTimer = null;
+    }
+
+    // A late receipt extends an earlier phase past the following prose.
+    int? finishedAt = isLastContentGroup
+        ? slice.map((node) => node.activityCompletedAtMs).nonNulls.lastOrNull
+        : tailNodes
+              .map((node) => node.activityStartedAtMs)
+              .nonNulls
+              .firstOrNull;
+    for (final execution in executions) {
+      final end = execution.completedAtMs;
+      if (end != null && (finishedAt == null || end > finishedAt)) {
+        finishedAt = end;
+      }
     }
 
     final l10n = context.l10n;
@@ -403,12 +440,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
           .firstOrNull;
       final completedAt = isExecutionActive
           ? DateTime.now().millisecondsSinceEpoch
-          : isLastContentGroup
-          ? slice.map((node) => node.activityCompletedAtMs).nonNulls.lastOrNull
-          : tailNodes
-                .map((node) => node.activityStartedAtMs)
-                .nonNulls
-                .firstOrNull;
+          : finishedAt;
       final duration = startedAt != null && completedAt != null
           ? Duration(milliseconds: completedAt - startedAt)
           : Duration.zero;
@@ -424,8 +456,38 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     if (widget.forceExpandGroups) {
       _expanded = true;
     }
-    _wasExecutionActive = isExecutionActive;
     _scheduleFollowLatest();
+    final latest = isExecutionActive && !_expanded
+        ? slice.reversed
+              .where(
+                (node) =>
+                    _extractXmlTagName(node) == 'tool' &&
+                    node.backgroundExecution?.running != false,
+              )
+              .firstOrNull
+        : null;
+    final preview = latest == null ? null : _toolPreview(context, latest);
+    final headerColor = isExecutionActive
+        ? Theme.of(context).colorScheme.primary
+        : widget.textColor.withValues(alpha: 0.7);
+
+    final scrollBehavior = ScrollConfiguration.of(context);
+    final title = ValueListenableBuilder<int>(
+      valueListenable: _elapsedSeconds,
+      builder: (context, _, _) => Text.rich(
+        TextSpan(
+          text: buildDynamicTitle(),
+          children: [if (preview != null) preview],
+        ),
+        maxLines: 1,
+        softWrap: false,
+        overflow: preview == null ? TextOverflow.ellipsis : TextOverflow.clip,
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+          color: headerColor,
+          fontWeight: OperitFontWeight.medium,
+        ),
+      ),
+    );
 
     return AnimatedOpacity(
       opacity: widget.forceExpandGroups || widget.isVisible ? 1 : 0,
@@ -443,36 +505,31 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                   child: InkWell(
                     onTap: () {
                       setState(() {
-                        final nextExpanded = !_expanded;
-                        _expanded = nextExpanded;
-                        _userOverride = nextExpanded;
+                        _expanded = !_expanded;
                       });
                     },
                     borderRadius: BorderRadius.circular(6),
                     child: Padding(
                       padding: ChatActivityRowStyle.headerPadding,
                       child: Row(
-                        children: <Widget>[
+                        children: [
                           Flexible(
-                            child: ValueListenableBuilder<int>(
-                              valueListenable: _elapsedSeconds,
-                              builder: (context, _, _) => Text(
-                                buildDynamicTitle(),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall
-                                    ?.copyWith(
-                                      color: isExecutionActive
-                                          ? Theme.of(
-                                              context,
-                                            ).colorScheme.primary
-                                          : widget.textColor.withValues(
-                                              alpha: 0.7,
-                                            ),
-                                      fontWeight: OperitFontWeight.medium,
+                            child: preview == null
+                                ? title
+                                : ScrollConfiguration(
+                                    behavior: scrollBehavior.copyWith(
+                                      scrollbars: false,
+                                      dragDevices: {
+                                        ...scrollBehavior.dragDevices,
+                                        PointerDeviceKind.mouse,
+                                      },
                                     ),
-                              ),
-                            ),
+                                    child: SingleChildScrollView(
+                                      key: ValueKey(latest!.stableKey),
+                                      scrollDirection: Axis.horizontal,
+                                      child: title,
+                                    ),
+                                  ),
                           ),
                           const SizedBox(width: 4),
                           AnimatedRotation(
@@ -483,9 +540,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                             child: Icon(
                               Icons.keyboard_arrow_right,
                               size: 18,
-                              color: isExecutionActive
-                                  ? Theme.of(context).colorScheme.primary
-                                  : widget.textColor.withValues(alpha: 0.7),
+                              color: headerColor,
                             ),
                           ),
                         ],
@@ -525,7 +580,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                             child: _buildBodyList(
                               bodyChildren,
                               toolCount,
-                              live: isExecutionActive,
+                              live: _foreground,
                             ),
                           ),
                         ),

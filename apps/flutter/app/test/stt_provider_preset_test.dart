@@ -11,6 +11,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/features/settings/components/SettingsSatinControls.dart';
 import 'package:operit2/ui/features/settings/tts/TtsSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
@@ -63,6 +64,40 @@ void main() {
     expect(config.requestBody, contains('{audioDataUrl}'));
     expect(config.responseTextJsonPath, r'$.choices[0].message.content');
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('global STT selection keeps the expanded list and scroll offset', (
+    tester,
+  ) async {
+    final bridge = _SttPresetBridge();
+    await _pumpSection(
+      tester,
+      bridge,
+      padding: const EdgeInsets.only(top: 900, bottom: 280),
+    );
+    final l10n = _sectionLocalizations(tester);
+    await _chooseProvider(tester, l10n, 'DeepSeek');
+    await tester.tap(find.widgetWithText(FilledButton, l10n.save));
+    await tester.pumpAndSettle();
+
+    final card = find.byType(SatinCollapsibleSectionCard);
+    final state = tester.state(card);
+    await tester.ensureVisible(find.text('DeepSeek'));
+    await tester.pumpAndSettle();
+    final offset = Scrollable.of(tester.element(card)).position.pixels;
+    expect(offset, greaterThan(0));
+    await tester.tap(find.text('DeepSeek'));
+    await tester.pumpAndSettle();
+    final beforeSelection = bridge.methods.length;
+    await tester.tap(find.text(l10n.speechSetGlobal));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    expect(bridge.methods.skip(beforeSelection), ['setCurrentSttConfigId']);
+    expect(tester.state(card), same(state));
+    expect(Scrollable.of(tester.element(card)).position.pixels, offset);
+    expect(find.text(l10n.speechGlobalActive), findsOneWidget);
   });
 
   for (final editing in <bool>[false, true]) {
@@ -164,8 +199,9 @@ AppLocalizations _sectionLocalizations(WidgetTester tester) {
 /// Keeps the dialog navigator alive while its settings section can be removed.
 Future<ValueNotifier<bool>> _pumpSection(
   WidgetTester tester,
-  _SttPresetBridge bridge,
-) async {
+  _SttPresetBridge bridge, {
+  EdgeInsets? padding,
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(800, 1200);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -184,6 +220,7 @@ Future<ValueNotifier<bool>> _pumpSection(
           valueListenable: visible,
           builder: (context, showSection, child) => showSection
               ? SingleChildScrollView(
+                  padding: padding,
                   child: SttProviderSection(
                     clients: GeneratedCoreProxyClients(bridge),
                   ),
@@ -213,6 +250,8 @@ class _SttPresetBridge extends OperitRuntimeBridge {
         result = saved == null ? <Object?>[] : <Object?>[saved!.toJson()];
       case 'getSelectedSttConfigId':
         result = null;
+      case 'setCurrentSttConfigId':
+        result = (request.args as Map)['id'];
       case 'getProviderCatalogEntries':
         result = <Object?>[
           const core.SttProviderCatalogEntry(

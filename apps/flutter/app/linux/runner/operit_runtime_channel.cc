@@ -529,6 +529,30 @@ FlValue* linux_clipboard_images(std::string* error) {
   return images;
 }
 
+/// Reads local file paths from the Linux clipboard URI list.
+FlValue* linux_clipboard_files(std::string* error) {
+  FlValue* files = fl_value_new_list();
+  GtkClipboard* clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+  if (clipboard == nullptr) {
+    return files;
+  }
+  g_auto(GStrv) uris = gtk_clipboard_wait_for_uris(clipboard);
+  if (uris == nullptr) {
+    return files;
+  }
+  for (gchar** uri = uris; *uri != nullptr; ++uri) {
+    if (!g_str_has_prefix(*uri, "file://")) {
+      continue;
+    }
+    g_autofree gchar* path = g_filename_from_uri(*uri, nullptr, nullptr);
+    if (path == nullptr) {
+      continue;
+    }
+    fl_value_append_take(files, fl_value_new_string(path));
+  }
+  return files;
+}
+
 struct RuntimeBytesResponse {
   FlMethodCall* method_call;
   bool ok;
@@ -603,6 +627,15 @@ void operit_runtime_method_call_cb(FlMethodChannel* channel,
     }
     respond_success_value(method_call, nullptr);
     g_application_quit(application);
+    return;
+  }
+  if (strcmp(method, "readClipboardFiles") == 0) {
+    g_autoptr(FlValue) result = linux_clipboard_files(&error);
+    if (result == nullptr) {
+      respond_error(method_call, "CLIPBOARD_FILE_READ_ERROR", error);
+      return;
+    }
+    respond_success_value(method_call, result);
     return;
   }
   if (strcmp(method, "readClipboardImages") == 0) {

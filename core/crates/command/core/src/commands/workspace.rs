@@ -142,16 +142,27 @@ fn execute_workspace_program(
     let workspace = args
         .first()
         .filter(|value| !value.is_empty())
-        .ok_or("usage: operit2 workspace exec <workspace-id> <program> [args...]")?;
-    let program = args
-        .get(1)
-        .filter(|value| !value.is_empty())
+        .ok_or("usage: operit2 workspace exec <workspace-id> [--folder <folder-name>] <program> [args...]")?;
+    let (folderName, command) = match &args[1..] {
+        [flag, name, rest @ ..] if flag == "--folder" => (Some(name), rest),
+        [flag] if flag == "--folder" => return Err("workspace exec requires a folder name".into()),
+        command => (None, command),
+    };
+    let (program, programArgs) = command
+        .split_first()
+        .filter(|(program, _)| !program.is_empty())
         .ok_or("workspace exec requires a program")?;
     let workspaceRecord = get_workspace(application, workspace)?;
-    let workspacePath = workspaceRecord.primaryFolder().path.clone();
+    let folder = match folderName {
+        Some(name) => workspaceRecord
+            .folderByName(name)
+            .ok_or_else(|| format!("workspace folder not found: {name}"))?,
+        None => workspaceRecord.primaryFolder(),
+    };
+    let workspacePath = &folder.path;
     let context = &application.hostManager;
     let vfs = context.vfs()?;
-    let cwd = vfs.file(CoreNodeIdentityStore::localVfsPath(&workspacePath, context.runtimeStorageHost.clone())?)?;
+    let cwd = vfs.file(CoreNodeIdentityStore::localVfsPath(workspacePath, context.runtimeStorageHost.clone())?)?;
     let host = context
         .managedRuntimeHost
         .as_ref()
@@ -161,7 +172,7 @@ fn execute_workspace_program(
             RuntimeProcessRequest {
                 program: ManagedRuntimeProgram::Command(program.clone()),
                 executablePath: None,
-                args: args[2..].to_vec(),
+                args: programArgs.to_vec(),
                 cwd: None,
                 env: BTreeMap::new(),
             },
@@ -943,7 +954,7 @@ fn print_workspace_usage(output: &mut CoreCommandOutput) {
         "operit2 workspace chats <workspace-id>",
         "operit2 workspace commands <workspace-id>",
         "operit2 workspace run <workspace-id> <command-id>",
-        "operit2 workspace exec <workspace-id> <program> [args...]",
+        "operit2 workspace exec <workspace-id> [--folder <folder-name>] <program> [args...]",
         "operit2 workspace resolve-path [--native | --from <workspace>] <path>",
         "operit2 workspace open-path <vfs-path> <reveal|terminal|program <name> [args...]>",
     ];

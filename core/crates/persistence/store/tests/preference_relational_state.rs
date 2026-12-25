@@ -113,3 +113,49 @@ fn coverage_query_does_not_materialize_owner_values() {
     f.sql().execute("UPDATE preference_values SET value='invalid-json' WHERE path=?1", [PATH]).unwrap();
     assert_eq!((registry.owners[PATH].coverage)().unwrap(), covered);
 }
+
+/// A mixed intent must not expand unrelated sealed counters, even across lost SQL commits.
+#[test]
+fn mixed_edit_recovers_only_changed_contributions() {
+    let mut f = Fixture::new();
+    let counter = stringPreferencesKey("counter");
+    let other = stringPreferencesKey("other");
+    let reset = stringPreferencesKey("reset");
+    let setting = stringPreferencesKey("setting");
+    f.store().edit(|p| {
+        p.incrementInteger(&counter, 10).unwrap();
+        p.incrementInteger(&other, 20).unwrap();
+        p.incrementInteger(&reset, 30).unwrap();
+    }).unwrap();
+    let schema = PreferenceMergeSchema { stores: vec![PreferenceMergeStore::values(PATH, false, |host, path| {
+        PreferencesDataStore::newWithStorage(host, path).withMigration(1, |_, _| Ok(()))
+    })] };
+    assert_eq!(PreferenceMerge::seal_expired_transactions(f.host.clone(), &schema, i64::MAX, &Default::default()).unwrap(), 1);
+    let before = f.store().syncSnapshot().unwrap();
+    let sql = f.sql();
+    sql.execute_batch("CREATE TRIGGER interrupt BEFORE INSERT ON preference_additions BEGIN SELECT RAISE(ABORT,'stop'); END;").unwrap();
+    assert!(f.store().edit(|p| {
+        p.set(&setting, 37);
+        p.set(&reset, 0);
+        p.incrementInteger(&counter, 5).unwrap();
+    }).is_err());
+    let file: serde_json::Value = serde_json::from_slice(&f.host.readBytes(PATH).unwrap()).unwrap();
+    let intent = &file["__operit_transaction_commit"];
+    assert_eq!(intent["covered"].as_array().unwrap().len(), 1);
+    assert_eq!(intent["additions"].as_object().unwrap().len(), 1);
+    assert_eq!(intent["additions"][r#"["counter",[]]"#].as_array().unwrap().len(), 1);
+    assert_eq!(intent["replaced_additions"], json!([r#"["reset",[]]"#]));
+    sql.execute_batch("DROP TRIGGER interrupt").unwrap();
+    f.reopen();
+    let after = f.store().syncSnapshot().unwrap();
+    assert!(before.covered.is_subset(&after.covered));
+    assert_eq!(after.data.values["setting"], json!(37));
+    assert_eq!(after.data.values["other"], json!(20));
+    assert_eq!(after.data.values["counter"], json!(15));
+    assert_eq!(after.data.values["reset"], json!(0));
+    assert_eq!(after.data.additions.values().map(Vec::len).sum::<usize>(), 3);
+    assert!(!after.data.additions.contains_key(r#"["reset",[]]"#));
+    f.host.writeBytesAtomically(PATH, &serde_json::to_vec(&file).unwrap()).unwrap();
+    f.reopen();
+    assert_eq!(f.store().syncSnapshot().unwrap(), after);
+}

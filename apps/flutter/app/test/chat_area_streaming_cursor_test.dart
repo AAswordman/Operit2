@@ -2,7 +2,6 @@ import 'support/markdown_event_fixture.dart';
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -29,9 +28,9 @@ import 'package:operit2/ui/features/chat/components/ChatScrollNavigator.dart';
 import 'package:operit2/ui/features/chat/components/MessageContextMenu.dart';
 import 'package:operit2/ui/features/chat/components/part/StructuredMessagePartRenderer.dart';
 import 'package:operit2/ui/features/chat/components/part/ThinkToolsXmlNodeGrouper.dart';
-import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.dart';
 import 'package:operit2/ui/features/chat/components/style/input/common/InputProcessingStatusLane.dart';
 import 'package:operit2/ui/features/chat/components/style/cursor/CursorStyleChatMessage.dart';
+import 'package:operit2/ui/features/chat/components/style/common/ChatTimelineMarker.dart';
 import 'package:operit2/ui/features/chat/components/style/bubble/BubbleAiMessageComposable.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
@@ -53,6 +52,117 @@ class _PositionPeakController extends ScrollController {
 /// Verifies transcript rendering and scroll ownership across asynchronous updates.
 void main() {
   for (final style in ['bubble', 'cursor']) {
+    testWidgets('$style switch marker edits and deletes its own instruction', (
+      tester,
+    ) async {
+      final scroll = ScrollController();
+      final autoScroll = ValueNotifier(false);
+      final bridge = _testChatBridge();
+      addTearDown(scroll.dispose);
+      addTearDown(autoScroll.dispose);
+      final part = _heightTestMessage(0, lines: 1).parts.single.toJson();
+      final marker = ChatMessage.fromJson({
+        ..._aiMessage(parts: [], timestamp: 42).toJson(),
+        'sender': 'switch',
+        'parts': [
+          {...part, 'partId': 'from', 'content': 'Windows'},
+          {...part, 'partId': 'direction', 'sequence': 1, 'content': ' → '},
+          {...part, 'partId': 'to', 'sequence': 2, 'content': 'Android'},
+        ],
+        'pluginExtensions': {
+          'host.chat.switch': {'prompt': 'private snapshot'},
+          'host.chat.environment': {'prompt': 'phone snapshot'},
+        },
+      });
+      await tester.pumpWidget(
+        _chatArea(
+          bridge: bridge,
+          message: marker,
+          isLoading: false,
+          scrollController: scroll,
+          autoScrollToBottom: autoScroll,
+          themeSnapshot: ThemePreferenceSnapshot.fromJson({
+            ...UserPreferencesManager.defaultThemePreferenceSnapshot.toJson(),
+            'aiChatStyle': style,
+          }),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final markerWidth = tester
+          .getSize(find.byType(SwitchMessageMarker))
+          .width;
+      expect(markerWidth, greaterThan(420));
+      expect(
+        tester.getSize(find.byKey(const ValueKey('switch-toggle'))).width,
+        markerWidth,
+      );
+      final label = find.text('Windows');
+      final l10n = AppLocalizations.of(tester.element(label))!;
+      await tester.tap(label);
+      await tester.pumpAndSettle();
+      expect(find.text(bridge.instruction), findsOneWidget);
+      expect(
+        tester.getSize(find.byKey(const ValueKey('switch-content'))).width,
+        markerWidth - 20,
+      );
+      expect(find.textContaining('private snapshot'), findsNothing);
+      await tester.tap(find.text(l10n.chatDeviceSwitchPrompts));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      expect(find.text('private snapshot'), findsOneWidget);
+      expect(find.text('phone snapshot'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).first, 'new source');
+      await tester.enterText(find.byType(TextField).last, 'new target');
+      await tester.tap(find.text(l10n.save));
+      await tester.pumpAndSettle();
+      expect(bridge.switchEdit, {
+        'sourcePrompt': 'new source',
+        'targetPrompt': 'new target',
+      });
+      expect(find.byType(Dialog), findsNothing);
+      await tester.tap(find.byTooltip(l10n.edit));
+      await tester.pumpAndSettle();
+      const edited = 'New <tool>raw</tool>\n\ninstruction';
+      final fields = find.byType(TextField);
+      expect(fields, findsNWidgets(3));
+      await tester.enterText(fields.first, '');
+      await tester.pump();
+      final save = find.widgetWithText(FilledButton, l10n.save);
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      await tester.enterText(fields.first, 'PC → A');
+      await tester.enterText(fields.at(1), 'Phone');
+      await tester.enterText(fields.last, edited);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l10n.save));
+      await tester.pumpAndSettle();
+      expect(bridge.instruction, edited);
+      expect(bridge.switchEdit, {
+        'from': 'PC → A',
+        'to': 'Phone',
+        'instruction': edited,
+      });
+      expect(find.text(edited), findsOneWidget);
+      await tester.tap(label);
+      await tester.pumpAndSettle();
+      expect(find.text(edited), findsNothing);
+      await tester.tap(find.text('Android'));
+      await tester.pumpAndSettle();
+      expect(find.text(edited), findsOneWidget);
+      await tester.tap(find.byTooltip(l10n.delete));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      await tester.tap(find.text(l10n.cancel));
+      await tester.pumpAndSettle();
+      expect(bridge.deletedSwitch, isFalse);
+      await tester.tap(find.byTooltip(l10n.delete));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, l10n.delete));
+      await tester.pumpAndSettle();
+      expect(bridge.deletedSwitch, isTrue);
+      expect(find.byType(Dialog), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('$style user text separates selection and message gestures', (
       tester,
     ) async {
@@ -3369,6 +3479,9 @@ class _GeneratedFlowRendererHarnessState
 
 /// Emits generated proxy events in the same order as routed chat streaming.
 class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
+  String instruction = 'Switch instruction';
+  Map<String, dynamic>? switchEdit;
+  bool deletedSwitch = false;
   bool deferMessageProjections = false;
   Duration messageProjectionDelay = Duration.zero;
   final delayedProjections =
@@ -3402,6 +3515,25 @@ class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     switch (request.methodName) {
+      case 'chatSwitchInstruction':
+        expect(((request.args as Map)['message'] as Map)['timestamp'], 42);
+        return encodeCoreLink({'Ok': instruction});
+      case 'updateMessage':
+      case 'deleteMessage':
+        final args = request.args as Map;
+        expect(args['chatId'], 'chat');
+        expect(args['messageTimestamp'], 42);
+        if (request.methodName == 'updateMessage') {
+          switchEdit =
+              jsonDecode(args['editedContent'] as String)
+                  as Map<String, dynamic>;
+          if (switchEdit!['instruction'] case final String text) {
+            instruction = text;
+          }
+          return encodeCoreLink({'Ok': true});
+        }
+        deletedSwitch = true;
+        return encodeCoreLink({'Ok': null});
       case 'projectMessagesForDisplay':
         if (deferMessageProjections) {
           final result = Completer<Uint8List>();

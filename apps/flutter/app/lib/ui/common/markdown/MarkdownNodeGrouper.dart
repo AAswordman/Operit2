@@ -4,6 +4,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../../core/proxy/generated/CoreProxyModels.g.dart'
+    show ToolCallArguments;
+
 typedef MarkdownXmlRenderer =
     Widget Function({
       required String xmlContent,
@@ -194,6 +197,8 @@ class MarkdownNodeStable {
     this.liveXmlSource,
     this.activityStartedAtMs,
     this.activityCompletedAtMs,
+    this.backgroundExecution,
+    this.toolArguments,
   });
 
   final MarkdownNodeType type;
@@ -215,6 +220,12 @@ class MarkdownNodeStable {
   final int? activityStartedAtMs;
   final int? activityCompletedAtMs;
 
+  /// Typed arguments let a folded group read just its latest tool target.
+  final ToolCallArguments? toolArguments;
+
+  /// A tool can outlive its position in the foreground reply.
+  final ({bool running, int? completedAtMs})? backgroundExecution;
+
   @override
   bool operator ==(Object other) {
     return identical(this, other) ||
@@ -225,6 +236,8 @@ class MarkdownNodeStable {
             other.stableKey == stableKey &&
             other.activityStartedAtMs == activityStartedAtMs &&
             other.activityCompletedAtMs == activityCompletedAtMs &&
+            other.backgroundExecution == backgroundExecution &&
+            other.toolArguments == toolArguments &&
             other.headerLevel == headerLevel &&
             other.sourcePrefix == sourcePrefix &&
             other.linkUrl == linkUrl &&
@@ -246,6 +259,8 @@ class MarkdownNodeStable {
       stableKey,
       activityStartedAtMs,
       activityCompletedAtMs,
+      backgroundExecution,
+      toolArguments,
       headerLevel,
       sourcePrefix,
       linkUrl,

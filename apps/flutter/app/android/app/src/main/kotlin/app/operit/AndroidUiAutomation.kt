@@ -275,7 +275,6 @@ internal class AndroidUiAutomation(
         }
         if (operation == "focus_window" && !parameters.has("window_id")) {
             if (parameters.optBoolean("close_windows", false)) uiServer.closeWindows()
-            uiServer.finishAutomation()
             selectedWindowId = null
             return@synchronized JSONObject()
         }

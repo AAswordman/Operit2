@@ -1,4 +1,6 @@
 //! Executes the shared preference merge declarations for Rust owners and plugins.
+use std::cell::LazyCell;
+use std::rc::Rc;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -108,6 +110,7 @@ impl PreferenceMergeSchema {
     }
 }
 
+/// Identifies owners whose archived edits can be compacted independently.
 fn independentHistory<'a>(store: &PreferencesDataStore, owners: impl IntoIterator<Item = &'a PreferenceMergeStore>) -> bool {
     store.schema.as_ref().is_none_or(|schema| schema.currentVersion == 0 || schema.migrate.independent)
         && owners.into_iter().all(|owner| owner.merge.catalog.is_none()
@@ -281,13 +284,18 @@ where F: Fn(&str, &str) -> bool + Copy {
             let skipped = registry.skipped()?;
             let requested = registry.owners.keys().chain(replay.iter()).collect::<BTreeSet<_>>();
             for path in requested {
-                if report.outcomes.contains_key(path) || skipped.contains_key(path)
-                    || !replay.contains(path) && !storage.exists(path).map_err(|e|e.to_string())? {
-                    continue;
-                }
+                if report.outcomes.contains_key(path) || skipped.contains_key(path) { continue; }
                 let Some(owner) = registry.owners.get(path) else { continue; };
                 let Some(declaration) = schema.owner(path)? else { continue; };
                 let store = (declaration.open)(storage.clone(), path);
+                // A current projection does not imply that the local compaction index was seeded.
+                if independentHistory(&store, std::iter::once(&declaration)) && !path.starts_with("runtime/plugin_data/") {
+                    if let Err(error) = (owner.prepare)() {
+                        report.outcomes.insert(path.clone(), Err(error.to_string()));
+                        continue;
+                    }
+                }
+                if !replay.contains(path) && !storage.exists(path).map_err(|e|e.to_string())? { continue; }
                 if replay.contains(path) || !store.isSyncPrepared().map_err(|e|e.to_string())? {
                     report.outcomes.insert(path.clone(), (owner.apply)(&[], &report.aliases).map_err(|e|e.to_string()));
                 }
@@ -304,6 +312,26 @@ where F: Fn(&str, &str) -> bool + Copy {
     result.unwrap_or_else(|error| vec![PreferenceMergeOutcome { paths: BTreeSet::new(),operations: incoming.to_vec(),skipped: false,result: Err(error) }])
 }
 
+/// Apply the Space retention boundary only to prepared owners with no outstanding work.
+#[cfg(feature = "sqlite-journal")]
+pub fn seal_expired_transactions(storage: Arc<dyn RuntimeStorageHost>, schema: &PreferenceMergeSchema,
+    cutoff: i64, pending: &BTreeSet<String>) -> Result<usize, String> {
+    let registry = sourceRegistry(storage.clone())?;
+    let candidates = registry.journal.withJournal(|j| j.expired_preference_paths(cutoff)).map_err(|e| e.to_string())?;
+    let mut sealed = 0;
+    let mut seen = BTreeSet::new();
+    for source in candidates {
+        let path = crate::Transaction::Migrations::resolve_path(&registry.routes, &source)?;
+        if pending.contains(&path) || registry.is_retired(&path) || !seen.insert(path.clone()) { continue; }
+        let Some(owner) = schema.owner(&path)? else { continue; };
+        let store = (owner.open)(storage.clone(), &path);
+        if crate::Transaction::preference::seal_expired(&store, cutoff).map_err(|e| format!("{path}: {e}"))? {
+            sealed += 1;
+        }
+    }
+    Ok(sealed)
+}
+
 /// The owner registry is shared by ordinary synchronization and final comparison/correction.
 pub fn registry<'a, 'op, F>(storage: Arc<dyn RuntimeStorageHost>, schema: &'a PreferenceMergeSchema,
     operations: impl IntoIterator<Item=&'op SyncOperation>, retain: F) -> Result<crate::Transaction::kernel::Registry<'a>,String>
@@ -317,94 +345,120 @@ pub fn registryForPath<'a, 'op, F>(storage: Arc<dyn RuntimeStorageHost>, schema:
 where F: Fn(&str,&str)->bool + Copy + 'a {
     use crate::Transaction::kernel::{ApplyError,Registry,Participant};
     validateSchema(schema)?;
-    let operations = operations.into_iter().collect::<Vec<_>>();
     let mut registry = sourceRegistry(storage.clone())?;
     let mut paths = schema.stores.iter().map(|owner|owner.path.clone()).collect::<BTreeSet<_>>();
     paths.extend(registry.journal.preferenceDatasets().map_err(|e|e.to_string())?.into_keys());
     for path in registry.journal.preferenceOwnerPaths().map_err(|e|e.to_string())? {
         paths.insert(crate::Transaction::Migrations::resolve_path(&registry.routes,&path)?);
     }
-    for path in operations.iter().filter_map(|op| PreferencesSyncedEntry::operationPath(op).ok()) {
-        paths.insert(crate::Transaction::Migrations::resolve_path(&registry.routes,&path)?);
+    let pluginPath = |path: &str| path.starts_with("runtime/plugin_data/");
+    let mut incomingMetadata = BTreeMap::<String, Vec<SyncOperation>>::new();
+    for operation in operations {
+        let Ok(path) = PreferencesSyncedEntry::operationPath(operation) else { continue; };
+        let path = crate::Transaction::Migrations::resolve_path(&registry.routes, &path)?;
+        if pluginPath(&path) && target.is_none_or(|target| path == target)
+            && (isMergeMetadata(operation) || operation.operation == "initialize") {
+            incomingMetadata.entry(path.clone()).or_default().push(operation.clone());
+        }
+        paths.insert(path);
     }
-    let mut owners = Vec::new();
+    let journal = registry.journal.clone();
+    let routes = registry.routes.clone();
+    let history = Rc::new(LazyCell::new(move || {
+        let mut grouped = BTreeMap::<String, Vec<SyncOperation>>::new();
+        for operation in journal.preferenceMergeHistory().map_err(|error| error.to_string())? {
+            let Ok(path) = PreferencesSyncedEntry::operationPath(&operation) else { continue; };
+            let Ok(path) = crate::Transaction::Migrations::resolve_path(&routes, &path) else { continue; };
+            if pluginPath(&path) { grouped.entry(path).or_default().push(operation); }
+        }
+        Ok::<_, String>(grouped)
+    }));
     for path in paths {
-        if target.is_some_and(|target| path != target) { continue; }
-        if registry.is_retired(&path) { continue; }
+        if target.is_some_and(|target| path != target) || registry.is_retired(&path) { continue; }
         let Some(owner) = schema.owner(&path)? else {
             registry.journal.ignoreFileOperations("preferences", &path).map_err(|e|e.to_string())?;
             continue;
         };
-        owners.push(owner);
-    }
-    if owners.is_empty() { return Ok(registry); }
-    let metadata = registry.journal.preferenceMergeHistory().map_err(|e|e.to_string())?;
-    for owner in owners {
-        let path = owner.path.clone();
-        let mut store = (owner.open)(storage.clone(),&path);
-        let contract = if path.starts_with("runtime/plugin_data/") {
-            (|| {
-                let incoming = crate::PluginPreferenceSchema::contract(metadata.iter().chain(operations.iter().copied())
-                    .filter(|operation| registry.target(operation).is_ok_and(|target|target == path)))?;
-                let local = crate::PluginPreferenceSchema::read(&store)?;
-                match (local,incoming) {
-                    (Some(a),Some(b)) => crate::PluginPreferenceSchema::combine(&a,&b).map(Some),
-                    (Some(a),None) => Ok(Some(a)), (None,Some(b)) => Ok(Some(b)), (None,None) => Ok(None),
-                }
-            })().and_then(|contract| match contract {
-                Some(contract) => crate::PluginPreferenceSchema::configure(store.clone(),contract),None => Ok(store.clone()),
-            })
-        } else { Ok(store.clone()) };
-        let mut contract_error = match contract {
-            Ok(configured) => { store = configured; None }, Err(error) => Some(ApplyError::from(error)),
-        };
-        let safe = independentHistory(&store, std::iter::once(&owner));
-        if let Some(format) = contract_error.is_none().then(||store.syncSchemaVersion().ok()).flatten() {
-            let changed = registry.journal.withJournal(|journal| journal.set_compaction(&path,format,safe)).map_err(|e|e.to_string())?;
-            if changed && safe && (storage.exists(&path).map_err(|error| error.to_string())?
-                || !registry.journal.archivedPreferenceHistory(&path).map_err(|error| error.to_string())?.is_empty()) {
-                // Upgrade/reindex existing data without creating a missing owner before file repair.
-                if let Err(error) = applyDeclaredOperations(&store,schema,&[],&BTreeMap::new(),retain,true) {
-                    contract_error = Some(error.into());
-                }
-            }
-        }
-        let preparation = store.clone();
-        let validation = store.clone();
-        let application = store.clone();
-        let projection = (owner.merge.catalog.is_some() || !owner.merge.references.is_empty() || metadata.iter()
-            .chain(operations.iter().copied().filter(|op| isMergeMetadata(op))).any(|op| registry.target(op).as_ref() == Ok(&path))).then(|| store.clone());
-        let snapshot = store.clone();
-        let manifest = store.clone();
+        let store = (owner.open)(storage.clone(), &path);
         let coverage = store.clone();
-        let repair = store;
+        let plugin = pluginPath(&path);
+        let catalog = owner.merge.catalog.is_some();
+        let projects = catalog || !owner.merge.references.is_empty();
+        let incoming = incomingMetadata.remove(&path).unwrap_or_default();
+        let projectsFromIncoming = incoming.iter().any(isMergeMetadata);
+        let journal = registry.journal.clone();
+        let ownerHistory = history.clone();
+        let prepared = Rc::new(LazyCell::new(move || {
+            let mut store = store;
+            let ready = (|| {
+                if plugin {
+                    let history = LazyCell::force(&ownerHistory).as_ref().map_err(|e| ApplyError::Retry(e.clone()))?;
+                    let incoming = crate::PluginPreferenceSchema::contract(history.get(&owner.path).into_iter().flatten().chain(&incoming))?;
+                    let local = crate::PluginPreferenceSchema::read(&store)?;
+                    let contract = match (local, incoming) {
+                        (Some(a), Some(b)) => Some(crate::PluginPreferenceSchema::combine(&a, &b)?),
+                        (local, incoming) => local.or(incoming),
+                    };
+                    if let Some(contract) = contract { store = crate::PluginPreferenceSchema::configure(store.clone(), contract)?; }
+                }
+                let version = store.syncSchemaVersion()?;
+                let safe = independentHistory(&store, std::iter::once(&owner));
+                let changed = journal.withJournal(|j| j.set_compaction(&owner.path, version, safe))
+                    .map_err(|e| ApplyError::Retry(e.to_string()))?;
+                if changed && safe && (store.storageHost.exists(&owner.path).map_err(|e| ApplyError::Retry(e.to_string()))?
+                    || !journal.archivedPreferenceHistory(&owner.path).map_err(|e| ApplyError::Retry(e.to_string()))?.is_empty()) {
+                    // Upgrade/reindex existing data without creating a missing owner before file repair.
+                    applyDeclaredOperations(&store, schema, &[], &BTreeMap::new(), retain, true, BTreeMap::new())?;
+                }
+                Ok::<_, ApplyError>(version)
+            })();
+            (store, ready)
+        }));
+        let (preparation, validation, application, projection, snapshot, manifest, repair) =
+            (prepared.clone(), prepared.clone(), prepared.clone(), prepared.clone(), prepared.clone(), prepared.clone(), prepared);
+        let projectionPath = path.clone();
+        // Validation and application of a prefix share one decoded checkpoint per identity.
+        let validated = Rc::new(std::cell::RefCell::new(BTreeMap::new()));
+        let checkpoints = validated.clone();
         registry.register(Participant { validate: Some(Box::new(move |operation| {
+                let version = LazyCell::force(&validation).1.clone()?;
                 if let Some(initialization) = crate::Transaction::compaction::Initialization::decode(operation).map_err(ApplyError::Capability)? {
                     if initialization.data.owner.backend != crate::Transaction::Backend::DataStore {
                         return Err(ApplyError::Capability("Preference initialization requires DataStore data".into()));
                     }
-                    if initialization.data.owner.format > validation.syncSchemaVersion().map_err(ApplyError::from)? { return Err(ApplyError::Retry("Future preference initialization format".into())); }
+                    if initialization.data.owner.format > version { return Err(ApplyError::Retry("Future preference initialization format".into())); }
+                    validated.borrow_mut().insert(operation.opId.clone(), initialization);
                     return Ok(());
                 }
                 let entry = PreferencesSyncedEntry::fromOperation(operation).map_err(ApplyError::from)?;
                 // Encryption describes the source's storage format; the local owner chooses how to write.
-                entry.requireSchemaVersion(validation.syncSchemaVersion().map_err(ApplyError::from)?).map_err(ApplyError::from)?;
-                if owner.merge.catalog.is_some() { declaredAliases(schema, std::slice::from_ref(&entry)).map(|_| ()).map_err(ApplyError::Capability) }
+                entry.requireSchemaVersion(version).map_err(ApplyError::from)?;
+                if catalog { declaredAliases(schema, std::slice::from_ref(&entry)).map(|_| ()).map_err(ApplyError::Capability) }
                 else { Ok(()) }
-            })), path: path.clone(),
-            prepare: Box::new(move || {
-                if let Some(error) = &contract_error { return Err(error.clone()); }
-                preparation.syncSchemaVersion().map(|_|()).map_err(ApplyError::from)
+            })), path,
+            prepare: Box::new(move || LazyCell::force(&preparation).1.clone().map(drop)),
+            apply: Box::new(move |operations, aliases| {
+                let (store, ready) = LazyCell::force(&application);
+                ready.clone()?;
+                applyDeclaredOperations(store, schema, operations, aliases, retain, false, checkpoints.take()).map_err(Into::into)
             }),
-            apply: Box::new(move |operations, aliases| applyDeclaredOperations(&application,schema,operations,aliases,retain,false).map_err(Into::into)),
-            project: projection.map(|projection| Box::new(move |aliases: &BTreeMap<String,String>| applyDeclaredOperations(&projection,schema,&[],aliases,retain,false).map(drop).map_err(|e|e.to_string()))
-                as Box<dyn Fn(&BTreeMap<String,String>)->Result<(),String> + 'a>),
-            snapshot: Some(Box::new(move || snapshot.syncSnapshot().map_err(|e|e.to_string()))),
-            manifest: Some(Box::new(move || manifest.syncSnapshot().map_err(|e|e.to_string())?.manifest())),
+            project: (projects || plugin).then(|| {
+                let history = history.clone();
+                Box::new(move |aliases: &BTreeMap<String, String>| {
+                    if !projects && !projectsFromIncoming && !LazyCell::force(&history).as_ref().map_err(Clone::clone)?.contains_key(&projectionPath) {
+                        return Ok(());
+                    }
+                    let (store, ready) = LazyCell::force(&projection);
+                    ready.as_ref().map_err(|e| e.to_string())?;
+                    applyDeclaredOperations(store, schema, &[], aliases, retain, false, BTreeMap::new()).map(drop).map_err(|e| e.to_string())
+                }) as Box<dyn Fn(&BTreeMap<String,String>)->Result<(),String> + 'a>
+            }),
+            snapshot: Some(Box::new(move || LazyCell::force(&snapshot).0.syncSnapshot().map_err(|e|e.to_string()))),
+            manifest: Some(Box::new(move || LazyCell::force(&manifest).0.syncSnapshot().map_err(|e|e.to_string())?.manifest())),
             definition: None,
             coverage: Box::new(move || crate::Transaction::preference::coverage(&coverage).map_err(|e|e.to_string())),
             content_summary: crate::Transaction::Snapshot::content_summary,
-            repair: Some(Box::new(move |expected, source, file, _| crate::Transaction::preference::repair_file(&repair,expected,source,file).map_err(|e|e.to_string()))),
+            repair: Some(Box::new(move |expected, source, file, _| crate::Transaction::preference::repair_file(&LazyCell::force(&repair).0,expected,source,file).map_err(|e|e.to_string()))),
         })?;
     }
     Ok(registry)
@@ -484,6 +538,7 @@ fn declaredAliases(
 pub(crate) fn applyDeclaredOperations<F>(
     store: &PreferencesDataStore, schema: &PreferenceMergeSchema,
     incoming: &[SyncOperation], externalAliases: &BTreeMap<String,String>, retain: F, reindex: bool,
+    checkpoints: BTreeMap<String, crate::Transaction::compaction::Initialization>,
 ) -> Result<BTreeMap<String,String>,PreferencesDataStoreError>
 where F: Fn(&str,&str)->bool {
     let path = store.path().to_str().ok_or_else(||PreferencesDataStoreError::Message("Invalid preference path".into()))?;
@@ -493,35 +548,28 @@ where F: Fn(&str,&str)->bool {
     // Covered opaque history has no compaction work. Reuse committed state when
     // identity decisions leave its declared records and references unchanged,
     // without requiring old migration context to replay already applied originals.
-    if incoming.is_empty()
+    if incoming.is_empty() && !reindex
         && store.schema.as_ref().is_some_and(|schema| !schema.migrate.independent)
     {
         let declared = schema.stores.iter().find(|owner| owner.path == path);
         if let Some(declared) = declared {
-            if let Ok(mut snapshot) = store.syncSnapshot() {
-                let decisions_absorbed = aliasesAbsorbed(declared, &snapshot.data, &externalAliases)?;
-                let history_absorbed = crate::SyncOperationStore::SyncOperationStore::new(
-                        store.storageHost.clone(), operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH)
-                    .archivedPreferenceHistory(path).map(|history| {
-                        history.iter().all(|op| snapshot.covered.contains(&op.opId))
-                    }).unwrap_or(false);
-                if decisions_absorbed && history_absorbed {
-                    snapshot.data.aliases.retain(|key, _| ownsAlias(key));
-                    return Ok(snapshot.data.aliases);
-                }
+            if let Some(mut aliases) = crate::Transaction::preference::covered_aliases(store, |values|
+                aliasesAbsorbed(declared, values, &externalAliases))? {
+                aliases.retain(|key, _| ownsAlias(key));
+                return Ok(aliases);
             }
         }
     }
     let encrypted = schema.owner(path).map_err(PreferencesDataStoreError::Message)?.ok_or_else(||PreferencesDataStoreError::Message("Preference owner is not registered".into()))?.encrypted;
     let version = store.syncSchemaVersion()?;
-    crate::Transaction::preference::apply(store, incoming, reindex,
-        |preferences, originals| {
+    crate::Transaction::preference::apply(store, incoming, reindex, checkpoints,
+        |preferences, originals, replaced| {
         let mut owner = PreferenceMergeSchema { stores: schema.stores.iter().filter(|store| store.path == path).cloned().collect() };
         if let Some(value) = preferences.get(&stringPreferencesKey(PLUGIN_MERGE_DECLARATION_KEY)) {
             owner.declarePlugin(path, serde_json::from_value(value.clone())?).map_err(PreferencesDataStoreError::Message)?;
         }
-        let mut entries = crate::Transaction::ordered(originals.iter().cloned(), |op| &op.opId, crate::Transaction::Revision::fromOperation).map_err(PreferencesDataStoreError::Message)?
-            .iter().map(PreferencesSyncedEntry::fromOperation).collect::<Result<Vec<_>, _>>()?;
+        let mut entries = originals.iter().copied().map(PreferencesSyncedEntry::fromOperation)
+            .collect::<Result<Vec<_>, _>>()?;
         for entry in &mut entries {
             entry.routeTo(path);
             if !entry.keys().contains(&PLUGIN_MERGE_DECLARATION_KEY) { continue; }
@@ -538,7 +586,7 @@ where F: Fn(&str,&str)->bool {
             if !extracted && entry.identityAlias().is_none() { return Err(PreferencesDataStoreError::Message("Preference merge declarations must be complete immutable records".into())); }
         }
         validateSchema(&owner).map_err(PreferencesDataStoreError::Message)?;
-        let mut contract = crate::PluginPreferenceSchema::contract(originals.iter())?;
+        let mut contract = crate::PluginPreferenceSchema::contract(originals.iter().copied().filter(|op| isMergeMetadata(op)))?;
         if let Some(value) = preferences.get(&stringPreferencesKey(crate::PluginPreferenceSchema::KEY)) {
             let local = serde_json::from_value(value.clone())?;
             contract = Some(match contract { Some(incoming) => crate::PluginPreferenceSchema::combine(&local,&incoming)?,None => local });
@@ -585,7 +633,7 @@ where F: Fn(&str,&str)->bool {
             }
         }
         let compact = independentHistory(store, &schema.stores);
-        let mut retired = PreferencesSyncedEntry::replay(&entries, preferences, compact)?;
+        let mut retired = PreferencesSyncedEntry::replay(&entries, preferences, compact, store, replaced)?;
         if compact {
             let journal = crate::SyncOperationStore::SyncOperationStore::new(store.storageHost.clone(), operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
             let mut candidates = journal.archivedPreferenceEdits(path)?.iter().map(PreferencesSyncedEntry::fromOperation)
@@ -609,7 +657,7 @@ where F: Fn(&str,&str)->bool {
             let mut records = currentRecords(preferences, catalog).map_err(PreferencesDataStoreError::Message)?;
             records.sort_by(|left, right| left.id.cmp(&right.id));
             for record in records {
-                let mut content = record.value.clone();
+                let mut content = record.value;
                 let object = content.as_object_mut().expect("validated catalog object");
                 object.remove(&catalog.identity_field);
                 for field in &catalog.ignored_fields { object.remove(field); }
@@ -638,8 +686,7 @@ where F: Fn(&str,&str)->bool {
         rewriteReferences(preferences, schema, &aliases)?;
         for (_, catalog) in schema.catalogs() {
             let records = currentRecords(preferences, catalog).map_err(PreferencesDataStoreError::Message)?;
-            let records = nameRecords(records, catalog).map_err(PreferencesDataStoreError::Message)?;
-            writeRecords(preferences, catalog, &records)?;
+            nameRecords(preferences, records, catalog).map_err(PreferencesDataStoreError::Message)?;
         }
         for store in &schema.stores {
             let Some(projection) = &store.merge.projection else { continue; };
@@ -674,7 +721,7 @@ where F: Fn(&str,&str)->bool {
 /// Checks external identity decisions through the same reference selectors as replay.
 fn aliasesAbsorbed(
     store: &PreferenceMergeStore,
-    data: &crate::Transaction::Data,
+    preferences: &Preferences,
     aliases: &BTreeMap<String, String>,
 ) -> Result<bool, PreferencesDataStoreError> {
     if aliases.is_empty() { return Ok(true); }
@@ -682,7 +729,8 @@ fn aliasesAbsorbed(
         if !aliases.keys().any(|key| key.split_once('\u{1f}').is_some_and(|(path, _)| path == reference.target)) {
             continue;
         }
-        for (_, value) in data.values.iter().filter(|(key, _)| reference.key.matches(key)) {
+        for (_, value) in preferences.iterEntries().filter(|(key, _)|
+            *key != crate::PreferencesDataStore::PREFERENCES_SCHEMA_VERSION_KEY_NAME && reference.key.matches(key)) {
             let mut rewritten = value.clone();
             rewriteReferenceValue(&mut rewritten, &reference.path, &reference.target, aliases)
                 .map_err(PreferencesDataStoreError::Message)?;
@@ -749,11 +797,12 @@ fn currentRecords(
         .collect()
 }
 
-/// Projects deterministic display names while preserving every stable entity identity.
+/// Projects only changed display names while preserving every stable entity identity.
 fn nameRecords(
+    preferences: &mut Preferences,
     records: Vec<ConfigRecord>,
     descriptor: &StoragePreferencesMergeCatalog,
-) -> Result<Vec<ConfigRecord>, String> {
+) -> Result<(), String> {
     let names = records
         .iter()
         .map(|record| {
@@ -767,14 +816,15 @@ fn nameRecords(
             Ok((record.id.clone(), name.to_owned()))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    let names = uniqueNames(&names);
-    records
-        .into_iter()
-        .map(|mut record| {
-            record.value[&descriptor.name_field] = Value::String(names[&record.id].clone());
-            Ok(record)
-        })
-        .collect()
+    let unique = uniqueNames(&names);
+    for mut record in records {
+        let name = &unique[&record.id];
+        if name != &names[&record.id] {
+            record.value[&descriptor.name_field] = Value::String(name.clone());
+            preferences.set(&stringPreferencesKey(&record.key), record.value);
+        }
+    }
+    Ok(())
 }
 
 /// Extracts an identity only from a validated catalog root key.
@@ -795,28 +845,6 @@ fn keyMatches(key: &str, descriptor: &StoragePreferencesMergeCatalog) -> bool {
     key.strip_prefix(descriptor.key_prefix.as_str())
         .and_then(|rest| rest.strip_suffix(descriptor.key_suffix.as_str()))
         .is_some_and(|identity| !identity.is_empty())
-}
-
-/// Writes canonical records without modifying unrelated preferences or emitting new operations.
-fn writeRecords(
-    preferences: &mut Preferences,
-    descriptor: &StoragePreferencesMergeCatalog,
-    records: &[ConfigRecord],
-) -> Result<(), PreferencesDataStoreError> {
-    let keys = preferences
-        .iterEntries()
-        .filter_map(|(key, _)| keyMatches(key, descriptor).then(|| key.to_string()))
-        .collect::<Vec<_>>();
-    for key in keys {
-        preferences.remove(&stringPreferencesKey(&key));
-    }
-    for key in &descriptor.retired_keys {
-        preferences.remove(&stringPreferencesKey(key));
-    }
-    for record in records {
-        preferences.set(&stringPreferencesKey(&record.key), record.value.clone());
-    }
-    Ok(())
 }
 
 /// Follows a bounded explicit selector instead of guessing business fields in arbitrary JSON.

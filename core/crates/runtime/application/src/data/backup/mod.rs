@@ -20,3 +20,7 @@ mod raw_snapshot_diagnostic_tests;
 
 pub use Operit1SnapshotImportManager::*;
 pub use RawSnapshotBackupManager::*;
+
+pub(crate) mod ChatJson;
+pub(crate) mod ModelJson;
+pub(crate) mod JsonBatch;

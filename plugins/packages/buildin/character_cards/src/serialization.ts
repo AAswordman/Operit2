@@ -199,6 +199,7 @@ export function encodeCharacterExport(card: Card, format: "operit" | "tavern", t
             chatModelBindingMode: card.chatModelBindingMode, chatModelId: card.chatModelId, chatProviderId: card.chatProviderId,
             ttsConfigId: card.ttsConfigId, themeConfigId: card.themeConfigId, memoryBindingMode: card.memoryBindingMode,
             sharedMemoryId: card.sharedMemoryId, sharedMemoryMounts: card.sharedMemoryMounts,
+            memoryRecallEnabled: card.memoryRecallEnabled,
             toolAccessConfig: card.toolAccessConfig,
           },
         },

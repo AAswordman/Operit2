@@ -113,10 +113,18 @@ fn collect_routes(
             let owned_output = owned_future_output(&signature.output).cloned();
             if let Some(output) = &owned_output {
                 signature.asyncness = Some(Default::default());
-                signature.output = syn::parse_quote!(-> #output);
+                signature.output = if matches!(output, Type::Tuple(unit) if unit.elems.is_empty()) {
+                    ReturnType::Default
+                } else {
+                    syn::parse_quote!(-> #output)
+                };
             }
             let targetType =
                 generated_target_type(runtime_root, source_path, &item_impl.self_ty);
+            let chat_core = targetType == "operit_runtime::services::ChatServiceCore::ChatServiceCore";
+            assert!(!chat_core || function.sig.asyncness.is_none() || owned_output.is_some(),
+                "{}.{} must return impl Future<Output = T> + 'static; Space dispatch cannot await a shared receiver borrow",
+                targetType, function.sig.ident);
             signatures.insert(format!("{targetType}:{}", quote::quote!(#signature)));
             let reverseItem = function.sig.inputs.iter().find_map(|argument| {
                 let syn::FnArg::Typed(argument) = argument else { return None };
@@ -132,7 +140,7 @@ fn collect_routes(
                     syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
                     .is_ok_and(|args| args.iter().any(|arg| matches!(arg, Meta::Path(path) if path.is_ident("stream")))));
             let routeKind = if !reverseItem.is_empty() { "push".to_string() }
-                else if event_stream { "event".to_string() } else { route_kind(&function.sig.output) };
+                else if event_stream { "event".to_string() } else { route_kind(&signature.output) };
             let (permissionScope, permissionCapability) = route_permission(&function.attrs)
                 .unwrap_or_else(|| ("Caller".to_string(), String::new()));
             let lifecycle = route_lifecycle(&function.attrs);
@@ -146,9 +154,9 @@ fn collect_routes(
                 permissionCapability,
                 route_creation(&function.attrs),
                 reverseItem,
-                owned_output.is_some(),
+                owned_output.is_some() || function.sig.asyncness.is_none(),
                 route_is_node(&function.attrs),
-                if route_is_node(&function.attrs) {
+                if route_is_node(&function.attrs) && !chat_core {
                     factory.clone().expect("Node-addressed services must declare getInstance")
                 } else { "core".to_string() },
             ));
@@ -452,86 +460,53 @@ fn render_space_dispatch(
     declarations: &BTreeSet<RouteDeclaration>,
 ) -> String {
     let mut output = String::new();
-    output.push_str("/// Identifies operations with an explicit owned future contract.\n");
-    output.push_str("pub fn generated_space_call_is_owned(method: &str) -> bool { match method {\n");
-    for (method, _, _, kind, _, _, _, _, _, owned, node, _factory) in declarations {
-        if kind == "call" && *owned { output.push_str(&format!("{method:?} => true,\n")); }
-    }
-    output.push_str("_ => false } }\n");
     output.push_str("/// Captures an operation without retaining the shared chat runtime.\n");
     output.push_str("pub fn generated_space_capture_call(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: operit_link::CoreCallRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<operit_link::CoreValue, operit_link::CoreLinkError>> + 'static>> { match request.methodName.as_str() {\n");
-    for (method, _, target, kind, _, _, _, _, _, owned, node, _factory) in declarations {
-        if kind == "call" && *owned {
-            let receiver = if *node { _factory.clone() } else { "core".into() };
+    for (method, _, _, kind, _, _, _, _, _, _, node, factory) in declarations {
+        if kind != "call" { continue; }
+        let receiver = if *node { factory.as_str() } else { "core" };
+        if *node && receiver != "core" {
+            output.push_str(&format!("{method:?} => {{ let mut service = {receiver}; Box::pin(async move {{ service.__operit_core_route_call_{method}(request).await }}) }},\n"));
+        } else {
             output.push_str(&format!("{method:?} => Box::pin({receiver}.__operit_core_route_call_{method}(request)),\n"));
         }
     }
     output.push_str("_ => Box::pin(async move { Err(operit_link::CoreLinkError::methodNotFound(&request.methodName)) }) } }\n");
-    output.push_str(
-        "/// Dispatches one generated Space call on the runtime's main ChatServiceCore.\n",
-    );
-    output.push_str("pub async fn generated_space_call_on_chat_core(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: operit_link::CoreCallRequest) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {\n");
-    output.push_str("    match request.methodName.as_str() {\n");
-    for (method, _binding, _targetType, routeKind, _lifecycle, _permissionScope, _permissionCapability, _, _reverseItem, _owned, _node, _factory) in declarations {
-        if routeKind == "call" && !*_owned {
-            output.push_str(&format!(
-                "        {method:?} => Box::pin(generated_space_call_on_chat_core_{method}(core, request)).await,\n"
-            ));
+    output.push_str("/// Captures a watch snapshot without retaining the shared chat runtime.\n");
+    output.push_str("pub fn generated_space_watch_snapshot_on_chat_core(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: &operit_link::CoreWatchRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<operit_link::CoreValue, operit_link::CoreLinkError>> + 'static>> { match request.propertyName.as_str() {\n");
+    for (method, _, _, kind, _, _, _, _, _, _, node, factory) in declarations {
+        if !matches!(kind.as_str(), "watch" | "event") { continue; }
+        let receiver = if *node { factory.as_str() } else { "core" };
+        if *node && receiver != "core" {
+            output.push_str(&format!("{method:?} => {{ let mut service = {receiver}; let request = request.clone(); Box::pin(async move {{ service.__operit_core_route_watch_snapshot_{method}(&request).await }}) }},\n"));
+        } else {
+            output.push_str(&format!("{method:?} => Box::pin({receiver}.__operit_core_route_watch_snapshot_{method}(request)),\n"));
         }
     }
-    output.push_str("        _ => Err(operit_link::CoreLinkError::methodNotFound(&request.registryKey())),\n    }\n}\n\n");
-    for (method, _binding, _targetType, routeKind, _lifecycle, _permissionScope, _permissionCapability, _, _reverseItem, _owned, _node, _factory) in declarations {
-        if routeKind == "call" && !*_owned {
-            let receiver = if *_node { _factory.as_str() } else { "core" };
-            output.push_str(&format!(
-                "/// Dispatches one generated Space call method on the runtime's main ChatServiceCore.\nasync fn generated_space_call_on_chat_core_{method}(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: operit_link::CoreCallRequest) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {{\n    {receiver}.__operit_core_route_call_{method}(request).await\n}}\n\n"
-            ));
+    output.push_str("_ => { let key = request.registryKey(); Box::pin(async move { Err(operit_link::CoreLinkError::watchNotFound(&key)) }) } } }\n");
+    output.push_str("/// Captures watch setup without retaining the shared chat runtime.\n");
+    output.push_str("pub fn generated_space_watch_on_chat_core(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: operit_link::CoreWatchRequest, attachmentAdopter: std::sync::Arc<dyn Fn(Vec<operit_link::CoreStreamAttachment>) + Send + Sync>) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<operit_link::CoreEventStream, operit_link::CoreLinkError>> + Send + 'static>> { match request.propertyName.as_str() {\n");
+    for (method, _, _, kind, _, _, _, _, _, _, node, factory) in declarations {
+        if !matches!(kind.as_str(), "watch" | "event") { continue; }
+        let receiver = if *node { factory.as_str() } else { "core" };
+        if *node && receiver != "core" {
+            output.push_str(&format!("{method:?} => {{ let mut service = {receiver}; Box::pin(async move {{ service.__operit_core_route_watch_{method}(request, attachmentAdopter).await }}) }},\n"));
+        } else {
+            output.push_str(&format!("{method:?} => Box::pin({receiver}.__operit_core_route_watch_{method}(request, attachmentAdopter)),\n"));
         }
     }
-    output.push_str(
-        "/// Reads one generated Space watch snapshot on the runtime's main ChatServiceCore.\n",
-    );
-    output.push_str("pub async fn generated_space_watch_snapshot_on_chat_core(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: &operit_link::CoreWatchRequest) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {\n");
-    output.push_str("    match request.propertyName.as_str() {\n");
-    for (method, _binding, _targetType, routeKind, _lifecycle, _permissionScope, _permissionCapability, _, _reverseItem, _owned, _node, _factory) in declarations {
-        if matches!(routeKind.as_str(), "watch" | "event") {
-            output.push_str(&format!("        {method:?} => Box::pin(generated_space_watch_snapshot_on_chat_core_{method}(core, request)).await,\n"));
-        }
-    }
-    output.push_str("        _ => Err(operit_link::CoreLinkError::watchNotFound(&request.registryKey())),\n    }\n}\n\n");
-    for (method, _binding, _targetType, routeKind, _lifecycle, _permissionScope, _permissionCapability, _, _reverseItem, _owned, _node, _factory) in declarations {
-        if matches!(routeKind.as_str(), "watch" | "event") {
-            let receiver = if *_node { _factory.as_str() } else { "core" };
-            output.push_str(&format!(
-                "/// Reads one generated Space watch snapshot method on the runtime's main ChatServiceCore.\nasync fn generated_space_watch_snapshot_on_chat_core_{method}(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: &operit_link::CoreWatchRequest) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {{\n    {receiver}.__operit_core_route_watch_snapshot_{method}(request).await\n}}\n\n"
-            ));
-        }
-    }
-    output.push_str("/// Opens one generated Space watch on the runtime's main ChatServiceCore.\n");
-    output.push_str("pub async fn generated_space_watch_on_chat_core(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: operit_link::CoreWatchRequest, attachmentAdopter: std::sync::Arc<dyn Fn(Vec<operit_link::CoreStreamAttachment>) + Send + Sync>) -> Result<operit_link::CoreEventStream, operit_link::CoreLinkError> {\n");
-    output.push_str("    match request.propertyName.as_str() {\n");
-    for (method, _binding, _targetType, routeKind, _lifecycle, _permissionScope, _permissionCapability, _, _reverseItem, _owned, _node, _factory) in declarations {
-        if matches!(routeKind.as_str(), "watch" | "event") {
-            output.push_str(&format!(
-                "        {method:?} => Box::pin(generated_space_watch_on_chat_core_{method}(core, request, attachmentAdopter)).await,\n"
-            ));
-        }
-    }
-    output.push_str("        _ => Err(operit_link::CoreLinkError::watchNotFound(&request.registryKey())),\n    }\n}\n\n");
-    for (method, _binding, _targetType, routeKind, _lifecycle, _permissionScope, _permissionCapability, _, _reverseItem, _owned, _node, _factory) in declarations {
-        if matches!(routeKind.as_str(), "watch" | "event") {
-            let receiver = if *_node { _factory.as_str() } else { "core" };
-            output.push_str(&format!(
-                "/// Opens one generated Space watch method on the runtime's main ChatServiceCore.\nasync fn generated_space_watch_on_chat_core_{method}(core: &mut operit_runtime::services::ChatServiceCore::ChatServiceCore, request: operit_link::CoreWatchRequest, attachmentAdopter: std::sync::Arc<dyn Fn(Vec<operit_link::CoreStreamAttachment>) + Send + Sync>) -> Result<operit_link::CoreEventStream, operit_link::CoreLinkError> {{\n    {receiver}.__operit_core_route_watch_{method}(request, attachmentAdopter).await\n}}\n\n"
-            ));
-        }
-    }
+    output.push_str("_ => Box::pin(async move { Err(operit_link::CoreLinkError::watchNotFound(&request.registryKey())) }) } }\n");
     output.push_str("/// Opens an annotated, authorized Space input on the existing main chat runtime.\n");
     output.push_str("pub fn generated_space_push_on_chat_core(holder: std::sync::Arc<tokio::sync::Mutex<operit_runtime::core::chat::ChatRuntimeHolder::ChatRuntimeHolder>>, request: operit_link::CorePushRequest) -> Result<Box<dyn operit_link::CoreLinkPushSession>, operit_link::CoreLinkError> {\n    match request.methodName.as_str() {\n");
     for (method, _, _, routeKind, _, _, _, _, item, owned, _node, _factory) in declarations {
         let receiver = if *_node { _factory.replace("core.toolPkgRouteHost()", "holder.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN).toolPkgRouteHost()") }
             else { "holder.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN)".to_string() };
-        let consume = if *owned { format!("let pending = {{ let mut holder = holder.lock().await; {receiver}.__operit_core_route_push_{method}(request, input) }}; pending.await") } else { format!("let mut holder = holder.lock().await; {receiver}.__operit_core_route_push_{method}(request, input).await") };
+        let capture = if *_node && _factory != "core" {
+            format!("let mut service = {receiver}; async move {{ service.__operit_core_route_push_{method}(request, input).await }}")
+        } else {
+            format!("{receiver}.__operit_core_route_push_{method}(request, input)")
+        };
+        let consume = format!("let pending = {{ let mut holder = holder.lock().await; {capture} }}; pending.await");
         if routeKind != "push" { continue; }
         let item = item.replace("crate ::", "operit_runtime ::");
         output.push_str(&format!(r#"        {method:?} => {{
@@ -606,6 +581,35 @@ mod tests {
             "-> impl std::future::Future<Output = Result<String, String>> + 'static");
         assert_eq!(digest(ROUTE), digest(&owned));
         assert_ne!(digest(ROUTE), digest(&owned.replace("Output = Result<String, String>", "Output = Result<bool, String>")));
+    }
+
+    /// Owned watch setup retains its StateFlow route kind and existing wire identity.
+    #[test]
+    fn owned_watch_capture_preserves_watch_protocol() {
+        let watch = ROUTE.replace("Result<String, String>", "StateFlow<String>");
+        let owned = watch.replace("pub async fn", "pub fn").replace("-> StateFlow<String>",
+            "-> impl std::future::Future<Output = StateFlow<String>> + 'static");
+        assert_eq!(digest(&watch), digest(&owned));
+        let mut declarations = BTreeSet::new();
+        let mut signatures = BTreeSet::new();
+        collect_routes(Path::new("runtime"), Path::new("runtime/Service.rs"),
+            syn::parse_file(&owned).unwrap(), &mut declarations, &mut signatures);
+        assert_eq!(declarations.iter().next().unwrap().3, "watch");
+        let dispatch = render_space_dispatch(&declarations);
+        syn::parse_file(&dispatch).expect("owned watch capture must generate valid Rust");
+        assert!(dispatch.contains("=> Box::pin(core.__operit_core_route_watch_snapshot_execute(request))"));
+        assert!(dispatch.contains("=> Box::pin(core.__operit_core_route_watch_execute(request, attachmentAdopter))"));
+        assert!(!dispatch.contains("pub async fn"));
+        assert!(!dispatch.contains("generated_space_call_on_chat_core"));
+    }
+
+    /// Shared chat routes cannot enter the build catalog with a borrowing async receiver.
+    #[test]
+    #[should_panic(expected = "Space dispatch cannot await a shared receiver borrow")]
+    fn shared_chat_async_borrow_is_rejected() {
+        collect_routes(Path::new("runtime"), Path::new("runtime/services/ChatServiceCore.rs"),
+            syn::parse_file(&ROUTE.replace("impl Service", "impl ChatServiceCore")).unwrap(),
+            &mut BTreeSet::new(), &mut BTreeSet::new());
     }
 
     /// Proves unrelated DTOs, aliases, codecs and sync helpers cannot enter the hash.
@@ -695,10 +699,10 @@ mod tests {
         syn::parse_file(&dispatch).expect("generated dispatch must be valid Rust");
         assert!(declarations.iter().all(|route| route.10));
         assert_eq!(declarations.iter().find(|route| route.0 == "events").unwrap().3, "event");
-        assert!(dispatch.contains("Service::getInstance(&core.toolPkgRouteHost().getContext()).__operit_core_route_call_list"));
-        assert!(dispatch.contains("Service::getInstance(&core.toolPkgRouteHost().getContext()).__operit_core_route_watch_events"));
+        assert!(dispatch.contains("let mut service = operit_runtime::Service::Service::getInstance(&core.toolPkgRouteHost().getContext()); Box::pin(async move { service.__operit_core_route_call_list"));
+        assert!(dispatch.contains("service.__operit_core_route_watch_events(request, attachmentAdopter).await"));
         assert!(dispatch.contains("core_reverse_stream_channel::<operit_runtime :: Command>"));
-        assert!(dispatch.contains(".__operit_core_route_push_input(request, input) }"));
+        assert!(dispatch.contains("service.__operit_core_route_push_input(request, input).await"));
         assert_eq!(digest(source), digest(&source.replace("getInstance(context: &HostManager)", "getInstance()")),
             "factory mechanics must not affect the route wire contract");
     }

@@ -13,7 +13,7 @@ documentation = "https://docs.rs/operit-util"
 default = ["full"]
 # Explicit opt-out for products that expose diagnostics through another channel.
 no-app-logging = []
-full = ["dep:regex", "dep:zip"]
+full = ["dep:lopdf", "dep:regex", "dep:zip"]
 
 [dependencies]
 operit-vfs = { version = "0.1.0", path = "../vfs" }
@@ -25,6 +25,7 @@ futures-util.workspace = true
 sha2.workspace = true
 heic-rs = { version = "0.1.4", default-features = false }
 image = { workspace = true, features = ["bmp", "gif", "ico", "webp"] }
+lopdf = { version = "0.48", default-features = false, features = ["wasm_js"], optional = true }
 regex = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

@@ -13,6 +13,36 @@ import 'package:operit2/ui/features/packages/dialogs/PackageEnvironmentVariables
 
 /// Verifies installation ownership throughout the environment editor.
 void main() {
+  testWidgets('package index sorts by display name and saves by ID', (
+    tester,
+  ) async {
+    final bridge = _EnvironmentBridge(
+      packages: [
+        _package('a_id', ['TOKEN'], label: 'Zulu 搜索'),
+        _package('z_id', ['KEY'], label: 'alpha 图片'),
+      ],
+      enabled: ['a_id', 'z_id'],
+    );
+    await _openEditor(tester, bridge);
+    final alpha = find.text('alpha 图片');
+    expect(
+      tester.getTopLeft(alpha).dy,
+      lessThan(tester.getTopLeft(find.text('Zulu 搜索')).dy),
+    );
+    expect(find.text('z_id'), findsNothing);
+    expect(find.text('a_id'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(alpha);
+    await tester.pumpAndSettle();
+    await tester.enterText(_field('z_id', 'KEY'), 'new-key');
+    await tester.tap(alpha);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(bridge.environments['z_id'], {'KEY': 'new-key'});
+    expect(bridge.writes, 1);
+  });
+
   testWidgets('same-name variables remain independent across installations', (
     tester,
   ) async {
@@ -28,6 +58,10 @@ void main() {
       },
     );
     await _openEditor(tester, bridge);
+    await tester.tap(find.text('device_plugin'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('space_plugin'));
+    await tester.pumpAndSettle();
     expect(_controller(tester, 'space_plugin', 'TOKEN').text, 'space-token');
     expect(_controller(tester, 'device_plugin', 'TOKEN').text, 'device-token');
     expect(
@@ -64,6 +98,10 @@ void main() {
     );
     await _openEditor(tester, bridge);
     expect(find.text('disabled'), findsNothing);
+    await tester.tap(find.text('child'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('plugin'));
+    await tester.pumpAndSettle();
     expect(
       _controller(tester, 'child', 'SHARED'),
       same(_controller(tester, 'plugin', 'SHARED')),
@@ -273,27 +311,32 @@ TextEditingController _controller(
 ) => tester.widget<TextField>(_field(packageName, name)).controller!;
 
 /// Creates a manifest with explicit environment declarations.
-core_proxy.ToolPackage _package(String name, List<String> keys) =>
-    core_proxy.ToolPackage(
-      name: name,
-      description: const core_proxy.LocalizedText(values: {}),
-      displayName: const core_proxy.LocalizedText(values: {}),
-      tools: const [],
-      states: const [],
-      env: [
-        for (final key in keys)
-          core_proxy.EnvVar(
-            name: key,
-            description: const core_proxy.LocalizedText(values: {}),
-            requiredValue: false,
-            defaultValue: null,
-          ),
-      ],
-      isBuiltIn: false,
-      enabledByDefault: false,
-      category: 'Other',
-      author: const [],
-    );
+core_proxy.ToolPackage _package(
+  String name,
+  List<String> keys, {
+  String? label,
+}) => core_proxy.ToolPackage(
+  name: name,
+  description: const core_proxy.LocalizedText(values: {}),
+  displayName: core_proxy.LocalizedText(
+    values: {if (label != null) 'zh': label},
+  ),
+  tools: const [],
+  states: const [],
+  env: [
+    for (final key in keys)
+      core_proxy.EnvVar(
+        name: key,
+        description: const core_proxy.LocalizedText(values: {}),
+        requiredValue: false,
+        defaultValue: null,
+      ),
+  ],
+  isBuiltIn: false,
+  enabledByDefault: false,
+  category: 'Other',
+  author: const [],
+);
 
 class _EnvironmentBridge extends OperitRuntimeBridge {
   /// Creates independent persisted configuration for each explicit installation owner.

@@ -37,6 +37,7 @@ fn runtimeTaskQueue(class: ExecutionClass) -> HostResult<RuntimeTaskQueue> {
 }
 
 /// Adds diagnostics and asynchronously admits one task to the common Host queue.
+#[track_caller]
 fn schedule(class: ExecutionClass, name: &str, task: HostRuntimeAsyncTask) -> HostResult<()> {
     runtimeTaskQueue(class)?
         .send(crate::task_poll_monitor::monitorTask(name, task)?)
@@ -44,6 +45,7 @@ fn schedule(class: ExecutionClass, name: &str, task: HostRuntimeAsyncTask) -> Ho
 }
 
 /// Admits a Send continuation whose suspended waits retain no physical worker lease.
+#[track_caller]
 pub(crate) fn scheduleMovableTask(
     class: ExecutionClass,
     name: &str,

@@ -1518,11 +1518,19 @@ impl ModelConfigManager {
         }
         let records = serde_json::from_str::<Vec<serde_json::Value>>(jsonContent)
             .map_err(|error| format!("模型配置备份 JSON 格式错误：{error}"))?;
-        let mut providers = records.into_iter().enumerate().map(|(index, mut record)| {
+        let providers = records.into_iter().enumerate().map(|(index, mut record)| {
             Self::normalizeRemovedProviderTypes(&mut record);
             serde_json::from_value::<ProviderProfile>(record)
                 .map_err(|error| format!("模型配置备份第 {} 项无法解析：{error}", index + 1))
         }).collect::<Result<Vec<_>, _>>()?;
+        self.importProviderProfiles(providers)
+    }
+
+    /// Applies the same validation and name collision policy to decoded provider imports.
+    pub(crate) fn importProviderProfiles(
+        &self,
+        mut providers: Vec<ProviderProfile>,
+    ) -> Result<ModelConfigImportResult, String> {
         if providers.is_empty() {
             return Err("模型配置备份不包含任何配置".to_string());
         }

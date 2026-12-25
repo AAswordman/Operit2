@@ -37,6 +37,9 @@ pub fn resolve_effective_protocol(
         return ProviderBalanceProtocol::TOOLPKG_PLUGIN;
     }
     let endpoint = provider.endpoint.trim().to_ascii_lowercase();
+    if !endpoint.is_empty() && is_custom_billing_host(provider) {
+        return resolve_generic_endpoint_protocol(&provider.endpoint);
+    }
     match provider.providerType {
         ApiProviderType::DEEPSEEK => ProviderBalanceProtocol::DEEPSEEK_BALANCE,
         ApiProviderType::SILICONFLOW => ProviderBalanceProtocol::SILICONFLOW_USER_INFO,
@@ -69,6 +72,29 @@ pub fn resolve_effective_protocol(
     }
 }
 
+/// Distinguishes custom API hosts from the vendor's default and regional endpoints.
+fn is_custom_billing_host(provider: &ProviderProfile) -> bool {
+    let Ok(entry) =
+        operit_model::ModelCatalog::ModelCatalog::provider(provider.providerType.name())
+    else {
+        return false;
+    };
+    if !matches!(entry.category.as_str(), "vendor" | "relay") {
+        return false;
+    }
+    let Ok(url) = Url::parse(provider.endpoint.trim()) else {
+        return true;
+    };
+    let mut official = std::iter::once(entry.defaultEndpoint.as_str()).chain(
+        entry
+            .endpointOptions
+            .iter()
+            .map(|option| option.endpoint.as_str()),
+    );
+    !official
+        .any(|address| Url::parse(address).is_ok_and(|known| known.host_str() == url.host_str()))
+}
+
 fn resolve_generic_endpoint_protocol(endpoint: &str) -> ProviderBalanceProtocol {
     let trimmed = endpoint.trim();
     if trimmed.is_empty() {
@@ -80,7 +106,7 @@ fn resolve_generic_endpoint_protocol(endpoint: &str) -> ProviderBalanceProtocol 
     let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
         return ProviderBalanceProtocol::UNSUPPORTED;
     };
-    if is_loopback_host(&host) {
+    if !matches!(parsed.scheme(), "http" | "https") || is_loopback_host(&host) {
         return ProviderBalanceProtocol::UNSUPPORTED;
     }
     let lower_url = trimmed.to_ascii_lowercase();
@@ -2758,6 +2784,50 @@ mod tests {
 
         let non_sub2api = parse_sub2api_usage(200, r#"{"hello":"world"}"#, None);
         assert_eq!(non_sub2api.status, QuotaProbeStatus::ERROR);
+    }
+
+    /// A model protocol does not identify the billing service on a custom host.
+    #[test]
+    fn auto_uses_endpoint_for_custom_vendor_profiles() {
+        use ProviderBalanceProtocol as Protocol;
+        let mut profile = ProviderProfile::new(
+            "relay".into(),
+            "Relay".into(),
+            ApiProviderType::OPENAI_RESPONSES,
+            "https://relay.example.com/v1".into(),
+        );
+        for kind in [
+            ApiProviderType::OPENAI_RESPONSES,
+            ApiProviderType::OPENAI,
+            ApiProviderType::ANTHROPIC,
+            ApiProviderType::DEEPSEEK,
+        ] {
+            profile.providerType = kind;
+            assert_eq!(resolve_effective_protocol(&profile, None), Protocol::AUTO);
+        }
+        profile.providerType = ApiProviderType::OPENAI_RESPONSES;
+        profile.endpoint = "https://api.openai.com/v1".into();
+        assert_eq!(
+            resolve_effective_protocol(&profile, None),
+            Protocol::UNSUPPORTED
+        );
+        profile.endpoint = "https://api.deepseek.com/v1".into();
+        assert_eq!(
+            resolve_effective_protocol(&profile, None),
+            Protocol::DEEPSEEK_BALANCE
+        );
+        profile.endpoint = "https://relay.example.com/v1".into();
+        let mut config: ProviderQuotaProbeConfig = serde_json::from_str("{}").unwrap();
+        config.protocol = Protocol::NEW_API_TOKEN;
+        assert_eq!(
+            resolve_effective_protocol(&profile, Some(&config)),
+            Protocol::NEW_API_TOKEN
+        );
+        profile.endpoint = "http://localhost:3000/v1".into();
+        assert_eq!(
+            resolve_effective_protocol(&profile, None),
+            Protocol::UNSUPPORTED
+        );
     }
 
     #[test]

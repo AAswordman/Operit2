@@ -213,7 +213,8 @@
         "snapshot_changes_finish_in_the_same_pass_and_storage_errors_do_not_retry",
         "metadata_differences_and_new_incremental_writes_never_start_a_full_transfer",
         "concurrent_peer_wakeups_use_one_coordinator_and_verified_boundaries",
-        "different_software_versions_still_synchronize_with_one_protocol_version"
+        "different_software_versions_still_synchronize_with_one_protocol_version",
+        "paged_exchange_reuses_receipts_and_verifies_the_final_boundary"
       ]
     },
     {
