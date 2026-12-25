@@ -1225,6 +1225,7 @@ class _ChatAreaState extends State<ChatArea>
           colorScheme: colorScheme,
           key: ValueKey<String>(_messageWidgetKey(message)),
           message: displayMessage,
+          chatAvatarUri: widget.identityAvatarUri,
           onIdentityTap: widget.onIdentityTap,
           splitMarkdownContent: widget.splitMarkdownContent,
           onDeleteMessage: widget.onDeleteMessage,

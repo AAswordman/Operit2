@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/common/ChatAvatarImage.dart';
 import 'package:operit2/ui/common/ChatResponsePresentation.dart';
 import 'package:operit2/ui/features/chat/components/style/ThemedChatMessage.dart';
 import 'package:operit2/ui/features/chat/components/style/bubble/BubbleAiMessageComposable.dart';
@@ -13,6 +14,44 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 
 /// Exercises generic native response delivery through the actual production message renderer.
 void main() {
+  testWidgets('split bubbles show the card image instead of the default avatar', (
+    tester,
+  ) async {
+    const current =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+    final reply = message(['First', 'Second']);
+    await pumpMessage(tester, reply, 'bubble', chatAvatarUri: current);
+    await tester.pumpAndSettle();
+    final avatars = find.byType(ChatAvatarImage);
+    expect(
+      tester
+          .widgetList<ChatAvatarImage>(avatars)
+          .map((image) => image.avatarUri),
+      [current, current],
+    );
+    expect(
+      find.image(const AssetImage('assets/images/operit_avatar.png')),
+      findsNothing,
+    );
+    const saved =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    final other = ChatMessage.fromJson({
+      ...reply.toJson(),
+      'roleName': 'Bob',
+      'pluginExtensions': {
+        ...reply.pluginExtensions,
+        'host.chat.identity': {'title': 'Bob', 'avatarUri': saved},
+      },
+    });
+    await pumpMessage(tester, other, 'bubble', chatAvatarUri: current);
+    expect(
+      tester
+          .widgetList<ChatAvatarImage>(avatars)
+          .map((image) => image.avatarUri),
+      [saved, saved],
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   for (final style in ['cursor', 'bubble']) {
     testWidgets('$style renders switch labels without prompt snapshots', (
       tester,
@@ -272,12 +311,14 @@ Future<void> pumpMessage(
   ChatMessage message,
   String style, {
   bool showThinking = true,
+  String? chatAvatarUri,
 }) async {
   final snapshot = ThemePreferenceSnapshot.fromJson({
     ...UserPreferencesManager.defaultThemePreferenceSnapshot.toJson(),
     'userChatStyle': style,
     'aiChatStyle': style,
     'showThinkingProcess': showThinking,
+    'bubbleShowAvatar': true,
     'showRoleName': false,
     'showModelName': false,
     'showModelProvider': false,
@@ -301,6 +342,7 @@ Future<void> pumpMessage(
               snapshot: snapshot,
               colorScheme: Theme.of(context).colorScheme,
               message: message,
+              chatAvatarUri: chatAvatarUri,
               enableDialogs: false,
               splitMarkdownContent: splitMarkdownEventFixture,
             ),
