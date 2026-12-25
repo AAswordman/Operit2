@@ -619,7 +619,7 @@ void main() {
       );
       await tester.tap(find.text('src'));
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Bad state: Permission denied'), findsOneWidget);
+      expect(find.text('Bad state: Permission denied'), findsOneWidget);
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
       expect(

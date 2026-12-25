@@ -737,7 +737,7 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
         (loading
             ? l10n.loading
             : error != null
-            ? l10n.retry
+            ? error.toString()
             : l10n.emptyFolder);
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -859,6 +859,14 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
                                       : colors.onSurfaceVariant,
                                 ),
                               const SizedBox(width: 6),
+                              if (entry == null && !loading && error != null) ...[
+                                Text(
+                                  l10n.retry,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(color: colors.error),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
                               Expanded(
                                 child: SingleChildScrollView(
                                   key: ValueKey(row.path),
