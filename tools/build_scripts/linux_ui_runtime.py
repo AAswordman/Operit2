@@ -18,6 +18,14 @@ PLUGINS = (
 # The graphics stack belongs to the machine; these files must never replace its GPU driver.
 SYSTEM_LIBRARIES = re.compile(r"^(?:ld-linux[^/]*|lib(?:c|m|dl|pthread|rt|resolv|util|anl)\.so(?:\..*)?|libnvidia-[^/]*|libcuda\.so(?:\..*)?)$")
 
+# libfvp links with old-style DT_RPATH, which participates in every library
+# resolution of the process, so a bundled webp family hijacks the soname match
+# for the host libavif: the mdk-sdk copies predate SharpYuvConvertWithOptions,
+# which libavif >= 1.0 requires, and the app aborts at startup on libwebp >= 1.4
+# hosts. These sonames are stable on every distro able to run the binary, so the
+# whole family resolves from the host instead of being bundled.
+WEBP_FAMILY = re.compile(r"lib(?:webp|webpmux|webpdemux|sharpyuv)\.so(?:\.\d+)*")
+
 
 def command(arguments: list[str | Path]) -> str:
     """Run a build-time tool and retain actionable failure diagnostics."""
@@ -56,6 +64,10 @@ def bundle_video_codec_runtime(plugin: Path, destination: Path) -> None:
     packaged: dict[str, Path] = {}
     for soname, source in codec_libraries.values():
         for name, dependency in [(soname, source), *dependencies(source)]:
+            if WEBP_FAMILY.fullmatch(name):
+                # Never bundle: an old-style RPATH would make these shadow the
+                # host resolver for libavif (see WEBP_FAMILY note above).
+                continue
             if name in packaged and packaged[name].resolve() != dependency.resolve():
                 raise RuntimeError(f"Conflicting video codec runtime libraries: {name}")
             packaged[name] = dependency
