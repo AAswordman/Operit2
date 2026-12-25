@@ -226,6 +226,13 @@ impl MCPBridgeClient {
     /// Sends one tool call exactly once after establishing a connection.
     #[allow(non_snake_case)]
     pub async fn callTool(&self, method: &str, params: Value) -> Value {
+        self.callToolWithInputs(method, params, None).await
+    }
+
+    /// Binds the runtime input resolver only for the duration of this call.
+    pub async fn callToolWithInputs(
+        &self, method: &str, params: Value, handler: Option<&dyn super::MCPBridge::McpInputHandler>,
+    ) -> Value {
         if !self.ping() && !self.connect().await {
             return json!({
                 "success": false,
@@ -236,7 +243,7 @@ impl MCPBridgeClient {
             });
         }
         // A failed response does not prove that the server did not execute the tool.
-        MCPBridge::getInstance(&self.context).callTool(&self.serviceName, method, params).await
+        MCPBridge::getInstance(&self.context).callToolWithInputs(&self.serviceName, method, params, handler).await
     }
 
     #[allow(non_snake_case)]

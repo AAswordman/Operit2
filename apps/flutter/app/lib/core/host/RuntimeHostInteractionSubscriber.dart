@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 
+import 'RuntimeInputDialog.dart';
 import '../bridge/PlatformCoreProxy.dart';
 import '../bridge/ProxyCoreRuntimeBridge.dart';
 import '../browser/BrowserAutomationBridge.dart';
@@ -623,6 +624,16 @@ class RuntimeHostInteractionSubscriber {
   static Future<RuntimeHostInteractionResponse> _handleSystemOperation(
     RuntimeHostInteractionSystemOperationPayload payload,
   ) async {
+    if (payload.operation == 'request_input') {
+      final result = await RuntimeInputDialog.request(
+        (jsonDecode(payload.paramsJson) as Map).cast<String, Object?>(),
+      );
+      return _response(
+        systemOperation: RuntimeHostInteractionSystemOperationResponse(
+          resultJson: jsonEncode(result),
+        ),
+      );
+    }
     if (payload.operation == 'floating_window') {
       final result = await RuntimeFloatingWindowController.command(
         (jsonDecode(payload.paramsJson) as Map).cast<String, Object?>(),

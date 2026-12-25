@@ -12,6 +12,7 @@ operit-host-contract = { version = "0.1.0", path = "../host-contract" }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+url = "2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 operit-host-native-filesystem = { path = "../../../../hosts/common/operit-host-native-filesystem" }

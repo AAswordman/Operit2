@@ -198,13 +198,13 @@ async fn liveSseHandshakeAndRepeatedCallsReadFutureChunks() {
     assert!(active.ready);
     assert_eq!(active.tools[0]["name"], "echo");
     for _ in 0..2 {
-        let result = callRemoteMcpTool(&mut active, "echo", json!({}), 1000)
+        let result = callMcpTool(&mut active, "echo", json!({}), 1000)
             .await
             .unwrap();
         assert_eq!(result["content"][0]["text"], "实时读取正常");
     }
     let before = host.requests.lock().unwrap().len();
-    assert!(callRemoteMcpTool(&mut active, "unknown", json!({}), 1000)
+    assert!(callMcpTool(&mut active, "unknown", json!({}), 1000)
         .await
         .unwrap_err()
         .contains("unknown tool"));
@@ -298,7 +298,7 @@ async fn ssePostAndResponseWaitShareOneBudget() {
     )
     .await
     .unwrap();
-    let error = callRemoteMcpTool(&mut active, "echo", json!({}), 10)
+    let error = callMcpTool(&mut active, "echo", json!({}), 10)
         .await
         .unwrap_err();
     assert!(error.contains("timed out"), "{error}");

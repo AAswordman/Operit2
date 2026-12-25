@@ -118,6 +118,14 @@ impl HttpHost for ResponseHost {
     }
 }
 
+/// Models a pre-2026 server that requires initialization before other methods.
+fn legacyRejection() -> ScriptedResponse {
+    let mut rejection = ScriptedResponse::response("application/json",
+        r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32000,"message":"session missing"}}"#);
+    rejection.head.as_mut().unwrap().statusCode = 400;
+    rejection
+}
+
 fn session(host: Arc<dyn HttpHost>) -> RemoteMcpSession {
     RemoteMcpSession {
         scheduler: testScheduler(),
@@ -127,6 +135,7 @@ fn session(host: Arc<dyn HttpHost>) -> RemoteMcpSession {
         headers: BTreeMap::new(),
         sessionId: None,
         protocolVersion: None,
+        toolHeaders: BTreeMap::new(),
         sseEndpoint: None,
         sseReader: None,
         pendingServerEvents: None,
@@ -291,7 +300,7 @@ async fn httpErrorKeepsStatusAndBoundedDiagnosticsWithoutPoisoningSession() {
 async fn sessionAndNegotiatedVersionSurviveIncrementalHandshake() {
     let mut initialize = ScriptedResponse::response(
         "text/event-stream",
-        "data: {\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\"}}\n\n",
+        "data: {\"id\":2,\"result\":{\"protocolVersion\":\"2025-03-26\"}}\n\n",
     );
     initialize
         .head
@@ -303,11 +312,11 @@ async fn sessionAndNegotiatedVersionSurviveIncrementalHandshake() {
     notification.head.as_mut().unwrap().statusCode = 202;
     let tools = ScriptedResponse::response(
         "application/json",
-        "{\"id\":2,\"result\":{\"tools\":[{\"name\":\"echo\"}]}}",
+        "{\"id\":3,\"result\":{\"tools\":[{\"name\":\"echo\"}]}}",
     );
     let mut no_events = ScriptedResponse::response("", "");
     no_events.head.as_mut().unwrap().statusCode = 405;
-    let host = ResponseHost::with(vec![initialize, notification, no_events, tools]);
+    let host = ResponseHost::with(vec![legacyRejection(), initialize, notification, no_events, tools]);
     let service = RegisteredService {
         name: "fixture".into(),
         serviceType: "remote".into(),
@@ -332,11 +341,11 @@ async fn sessionAndNegotiatedVersionSurviveIncrementalHandshake() {
     assert!(active.ready);
     assert_eq!(active.tools[0]["name"], "echo");
     let requests = host.requests.lock().unwrap();
-    assert_eq!(requests.len(), 4);
-    assert_eq!(requests[2].method, "GET");
-    let initialize: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    assert_eq!(requests.len(), 5);
+    assert_eq!(requests[3].method, "GET");
+    let initialize: Value = serde_json::from_slice(&requests[1].body).unwrap();
     assert_eq!(initialize["params"]["protocolVersion"], "2025-11-25");
-    assert!(!requests[0].headers.iter().any(|(key, _)| key == "mcp-protocol-version"));
+    assert!(!requests[1].headers.iter().any(|(key, _)| key == "mcp-protocol-version"));
     for (index, request) in requests.iter().enumerate() {
         assert!(request
             .headers
@@ -346,7 +355,7 @@ async fn sessionAndNegotiatedVersionSurviveIncrementalHandshake() {
             .headers
             .iter()
             .any(|(key, value)| key == "x-api-key" && value == "fixture-key"));
-        if index > 0 {
+        if index > 1 {
             assert!(request
                 .headers
                 .iter()
@@ -358,21 +367,21 @@ async fn sessionAndNegotiatedVersionSurviveIncrementalHandshake() {
         }
     }
     drop(active);
-    assert_eq!(host.cancelled.lock().unwrap().len(), 4);
+    assert_eq!(host.cancelled.lock().unwrap().len(), 5);
 }
 
 /// Equivalent aliases preserve a stateless session; invalid replacement never cancels it.
 #[tokio::test]
 async fn stateless_alias_registration_preserves_session_and_failure_state() {
-    let init = ScriptedResponse::response("application/json", "{\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\"}}");
+    let init = ScriptedResponse::response("application/json", "{\"id\":2,\"result\":{\"protocolVersion\":\"2024-11-05\"}}");
     let mut notification = ScriptedResponse::response("", "");
     notification.head.as_mut().unwrap().statusCode = 202;
     let mut noEvents = ScriptedResponse::response("", "");
     noEvents.head.as_mut().unwrap().statusCode = 405;
-    let tools = ScriptedResponse::response("application/json", "{\"id\":2,\"result\":{\"tools\":[{\"name\":\"echo\"}]}}");
+    let tools = ScriptedResponse::response("application/json", "{\"id\":3,\"result\":{\"tools\":[{\"name\":\"echo\"}]}}");
     let mut failedCall = ScriptedResponse::response("text/plain", "session expired");
     failedCall.head.as_mut().unwrap().statusCode = 404;
-    let host = ResponseHost::with(vec![init, notification, noEvents, tools, failedCall]);
+    let host = ResponseHost::with(vec![legacyRejection(), init, notification, noEvents, tools, failedCall]);
     let context = super::super::startup_tests::testOwnerContext().withHostRuntimeTaskSchedulerHost(testScheduler()).withHttpHost(host.clone());
     let bridge = MCPBridge::getInstance(&context);
     let name = uuid::Uuid::new_v4().to_string();
@@ -384,10 +393,10 @@ async fn stateless_alias_registration_preserves_session_and_failure_state() {
         assert_eq!(register(alias)["success"], true);
         assert!(bridge.getServiceInfo(&name).unwrap().ready);
     }
-    assert_eq!(host.requests.lock().unwrap().len(), 4);
+    assert_eq!(host.requests.lock().unwrap().len(), 5);
     assert_eq!(register(Some("unknown"))["success"], false);
     assert!(bridge.getServiceInfo(&name).unwrap().ready);
-    assert_eq!(host.requests.lock().unwrap().len(), 4);
+    assert_eq!(host.requests.lock().unwrap().len(), 5);
     for request in host.requests.lock().unwrap().iter() {
         assert!(!request.headers.iter().any(|(key, _)| key == "mcp-session-id"));
     }
@@ -397,7 +406,7 @@ async fn stateless_alias_registration_preserves_session_and_failure_state() {
     assert!(failed.runtimeState().starts_with("error:"));
     assert!(failed.lastError.unwrap().contains("404"));
     bridge.unregisterMcpService(&name);
-    assert_eq!(host.requests.lock().unwrap().len(), 5, "failed tool calls must never be replayed");
+    assert_eq!(host.requests.lock().unwrap().len(), 6, "failed tool calls must never be replayed");
 }
 
 /// Receives accepted requests on the already open GET channel without a second POST.
@@ -482,9 +491,10 @@ async fn disconnectedResultResumesFromEventId() {
 #[tokio::test]
 async fn invalidNegotiationStopsRemoteStartup() {
     for result in [json!({}), json!({"protocolVersion": "2030-01-01"})] {
-        let body = json!({"id": 1, "result": result}).to_string();
-        let host = ResponseHost::with(vec![ScriptedResponse::response("application/json", &body)]);
+        let body = json!({"id": 2, "result": result}).to_string();
+        let host = ResponseHost::with(vec![legacyRejection(), ScriptedResponse::response("application/json", &body)]);
         let mut active = ActiveService {
+            stateless: false,
             scheduler: testScheduler(),
             process: None,
             remote: Some(session(host.clone())),
@@ -495,7 +505,7 @@ async fn invalidNegotiationStopsRemoteStartup() {
         };
         assert!(initializeRemoteService(&mut active, &StartupDeadline::new(testScheduler(), 1000).unwrap()).await.is_err());
         assert!(!active.ready);
-        assert_eq!(host.requests.lock().unwrap().len(), 1);
+        assert_eq!(host.requests.lock().unwrap().len(), 2);
     }
 }
 
@@ -525,7 +535,7 @@ async fn acceptedResultTimeoutDoesNotReplayTheTool() {
 async fn remoteToolsFollowEveryPage() {
     let init = ScriptedResponse::response(
         "application/json",
-        "{\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\"}}",
+        "{\"id\":2,\"result\":{\"protocolVersion\":\"2025-03-26\"}}",
     );
     let mut notification = ScriptedResponse::response("", "");
     notification.head.as_mut().unwrap().statusCode = 202;
@@ -533,14 +543,15 @@ async fn remoteToolsFollowEveryPage() {
     no_events.head.as_mut().unwrap().statusCode = 405;
     let first = ScriptedResponse::response(
         "application/json",
-        "{\"id\":2,\"result\":{\"tools\":[{\"name\":\"first\"}],\"nextCursor\":\"page2\"}}",
+        "{\"id\":3,\"result\":{\"tools\":[{\"name\":\"first\"}],\"nextCursor\":\"page2\"}}",
     );
     let second = ScriptedResponse::response(
         "application/json",
-        "{\"id\":3,\"result\":{\"tools\":[{\"name\":\"second\"}]}}",
+        "{\"id\":4,\"result\":{\"tools\":[{\"name\":\"second\"}]}}",
     );
-    let host = ResponseHost::with(vec![init, notification, no_events, first, second]);
+    let host = ResponseHost::with(vec![legacyRejection(), init, notification, no_events, first, second]);
     let mut active = ActiveService {
+        stateless: false,
         scheduler: testScheduler(),
         process: None,
         remote: Some(session(host.clone())),
@@ -567,7 +578,7 @@ async fn remoteToolsFollowEveryPage() {
     let requests = host.requests.lock().unwrap();
     let last: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
     assert_eq!(last["params"]["cursor"], "page2");
-    assert_eq!(last["id"], 3);
+    assert_eq!(last["id"], 4);
 }
 
 /// Verifies the shared SSE parser on POST responses with split multibyte text and delimiters.
@@ -624,4 +635,241 @@ async fn droppedPendingResponseCancelsItsHostStream() {
     assert!(futures_util::poll!(&mut future).is_pending());
     drop(future);
     assert_eq!(host.cancelled.lock().unwrap().len(), 1);
+}
+
+/// Exercises real bridge registration and header generation over chunked JSON and SSE responses.
+#[tokio::test]
+async fn statelessHttpMirrorsOnlyDeclaredArguments() {
+    let mut discover = ScriptedResponse::response("application/json", &json!({
+        "id":1,"result":{"resultType":"complete","supportedVersions":[STATELESS_VERSION],"capabilities":{"tools":{}}}
+    }).to_string());
+    discover
+        .head
+        .as_mut()
+        .unwrap()
+        .headers
+        .push(("Mcp-Session-Id".into(), "ignore".into()));
+    let tools = ScriptedResponse::response(
+        "application/json",
+        &json!({
+            "id":2,"result":{"resultType":"complete","tools":[
+                {"name":"查询","inputSchema":{"type":"object","properties":{
+                    "a":{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"}}},
+                    "id":{"type":"integer","x-mcp-header":"Number"},
+                    "visible":{"type":"boolean","x-mcp-header":"Visible"},
+                    "empty":{"type":"string","x-mcp-header":"Empty"}
+                }}},
+                {"name":"invalid","inputSchema":{"type":"object","properties":{
+                    "x":{"type":"string","x-mcp-header":"Tag"},
+                    "y":{"type":"string","x-mcp-header":"tag"}
+                }}}
+            ]}
+        })
+        .to_string(),
+    );
+    // The rejected argument consumes request ID 3 before any HTTP stream opens.
+    let mut call = ScriptedResponse::response(
+        "text/event-stream",
+        "data: {\"id\":4,\"result\":{\"resultType\":\"complete\",\"content\":[]}}\n\n",
+    );
+    call.closed = Some(Ok(()));
+    let host = ResponseHost::with(vec![discover, tools, call]);
+    let context = super::super::startup_tests::testOwnerContext()
+        .withHostRuntimeTaskSchedulerHost(testScheduler())
+        .withHttpHost(host.clone());
+    let bridge = MCPBridge::getInstance(&context);
+    let name = uuid::Uuid::new_v4().to_string();
+    let register = || {
+        bridge.registerRemoteMcpService(
+            name.clone(),
+            "https://test.invalid/mcp".into(),
+            None,
+            None,
+            Some("fixture".into()),
+            BTreeMap::from([
+                ("Mcp-Method".into(), "forged".into()),
+                ("Mcp-Session-Id".into(), "stale".into()),
+            ]),
+        )
+    };
+    assert_eq!(register()["success"], true);
+    let started = bridge.spawnMcpService(&context, &name, Some(2000)).await;
+    assert_eq!(started["success"], true, "{started}");
+    let args = json!({"a":{"region":"Hello, 世界"},"id":-7,"visible":false,"empty":null,"private":"omit"});
+    let invalid = bridge
+        .callTool(&name, "查询", json!({"id":9007199254740992_i64}))
+        .await;
+    assert_eq!(invalid["success"], false);
+    assert!(bridge.getServiceInfo(&name).unwrap().active);
+    let response = bridge.callTool(&name, "查询", args.clone()).await;
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(register()["success"], true);
+    assert!(bridge.getServiceInfo(&name).unwrap().ready);
+    bridge.unregisterMcpService(&name);
+    let requests = host.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for (request, method) in requests
+        .iter()
+        .zip(["server/discover", "tools/list", "tools/call"])
+    {
+        assert_eq!(request.method, "POST");
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let headers: BTreeMap<_, _> = request.headers.iter().cloned().collect();
+        assert_eq!(headers.len(), request.headers.len());
+        assert_eq!(headers["mcp-method"], method);
+        assert_eq!(body["method"], method);
+        assert_eq!(headers["authorization"], "Bearer fixture");
+        assert_eq!(
+            body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
+            headers["mcp-protocol-version"]
+        );
+        assert_eq!(headers["mcp-protocol-version"], "2026-07-28");
+        assert!(!headers.contains_key("mcp-session-id"));
+        if method == "tools/call" {
+            assert_eq!(body["params"]["arguments"], args);
+            assert_eq!(headers["mcp-name"], "=?base64?5p+l6K+i?=");
+            assert_eq!(headers["mcp-param-region"], "=?base64?SGVsbG8sIOS4lueVjA==?=");
+            assert_eq!(headers["mcp-param-number"], "-7");
+            assert_eq!(headers["mcp-param-visible"], "false");
+            assert_eq!(headers.keys().filter(|h| h.starts_with("mcp-param-")).count(), 3);
+        } else {
+            assert!(!headers.contains_key("mcp-name"));
+        }
+    }
+}
+
+/// Invalid annotations never become callable HTTP tools, even inside an array or composite.
+#[test]
+fn invalidHeaderSchemasAreExcluded() {
+    let mut tools: Vec<_> = [
+        json!({"type":"number","x-mcp-header":"n"}),
+        json!({"type":"string","x-mcp-header":"n\r\nx"}),
+        json!({"items":{"type":"string","x-mcp-header":"n"}}),
+        json!({"oneOf":[{"type":"string","x-mcp-header":"n"}]}),
+    ]
+    .into_iter()
+    .map(|prop| json!({"name":"bad","inputSchema":{"properties":{"a":prop}}}))
+    .collect();
+    assert!(bindToolHeaders(&mut tools).is_empty());
+    assert!(tools.is_empty());
+    assert_eq!(
+        headerValue("=?base64?literal?="),
+        "=?base64?PT9iYXNlNjQ/bGl0ZXJhbD89?="
+    );
+    assert_eq!(headerValue(" padded "), "=?base64?IHBhZGRlZCA=?=");
+}
+
+/// A broken stateless stream never opens a legacy GET, even when it supplied an event ID.
+#[tokio::test]
+async fn statelessHttpCannotResumeEvents() {
+    let mut partial = ScriptedResponse::response("text/event-stream", "id: cursor\ndata: {}\n\n");
+    partial.closed = Some(Ok(()));
+    let host = ResponseHost::with(vec![partial]);
+    let mut remote = session(host.clone());
+    remote.protocolVersion = Some(STATELESS_VERSION.into());
+    assert!(sendJsonRpc(&mut remote, request(1), Some(1), 1000).await.is_err());
+    assert_eq!(host.requests.lock().unwrap().len(), 1);
+}
+
+/// HTTP rejections with no response body and JSON-RPC method errors select the same handshake.
+#[tokio::test]
+async fn discoveryRecognizesLegacyHttpEndpoints() {
+    for status in [200, 400, 404, 405] {
+        let mut rejection = if status == 200 {
+            ScriptedResponse::response("application/json",
+                r#"{"id":1,"error":{"code":-32601,"message":"method not found"}}"#)
+        } else {
+            ScriptedResponse::response("", "")
+        };
+        rejection.head.as_mut().unwrap().statusCode = status;
+        rejection.closed = Some(Ok(()));
+        let host = ResponseHost::with(vec![rejection]);
+        let mut active = ActiveService {
+            stateless: false,
+            scheduler: testScheduler(),
+            process: None,
+            remote: Some(session(host.clone())),
+            requestId: 0,
+            tools: Vec::new(),
+            ready: false,
+            logs: String::new(),
+        };
+        let deadline = StartupDeadline::new(testScheduler(), 1000).unwrap();
+        assert!(!discoverProtocol(&mut active, &deadline).await.unwrap());
+        assert!(active.remote.as_ref().unwrap().protocolVersion.is_none());
+        let requests = host.requests.lock().unwrap();
+        let probe: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(probe["method"], "server/discover");
+    }
+}
+
+/// Modern protocol errors, authentication and upstream failures never initiate a handshake.
+#[tokio::test]
+async fn discoveryErrorsDoNotReplayAgainstLegacy() {
+    for (status, code) in [(400, -32020), (400, -32021), (400, -32022), (401, -32000), (403, -32000), (500, -32000)] {
+        let mut error = ScriptedResponse::response("application/json",
+            &json!({"id":null,"error":{"code":code,"message":"rejected"}}).to_string());
+        error.head.as_mut().unwrap().statusCode = status;
+        let host = ResponseHost::with(vec![error]);
+        let mut active = ActiveService {
+            stateless: false,
+            scheduler: testScheduler(),
+            process: None,
+            remote: Some(session(host.clone())),
+            requestId: 0,
+            tools: Vec::new(),
+            ready: false,
+            logs: String::new(),
+        };
+        let deadline = StartupDeadline::new(testScheduler(), 1000).unwrap();
+        let failure = initializeRemoteService(&mut active, &deadline).await.unwrap_err();
+        let expected = if status == 400 { code } else { status };
+        assert!(failure.contains(&expected.to_string()), "{failure}");
+        assert_eq!(host.requests.lock().unwrap().len(), 1);
+        assert!(!active.ready);
+    }
+}
+
+/// Exercises the production HTTP Host against tools/tests/fixtures/mcp_mrtr_server.mjs.
+#[tokio::test]
+#[ignore = "requires the official MCP SDK fixture and OPERIT_MCP_TEST_URL"]
+async fn officialSdkMultiRoundTrip() {
+    struct TestInputs;
+    #[async_trait::async_trait]
+    impl McpInputHandler for TestInputs {
+        /// Offers the three core input methods.
+        fn capabilities(&self) -> Value {
+            json!({"roots":{},"elicitation":{"form":{}},"sampling":{}})
+        }
+
+        /// Supplies deterministic choices in place of the user and model.
+        async fn respond(&self, server: &str, method: &str, params: &Value) -> Result<Value, String> {
+            assert_eq!(server, "sdk");
+            match method {
+                "elicitation/create" => {
+                    assert_eq!(params["message"], "Choose a room");
+                    Ok(json!({"action":"accept","content":{"kind":"double"}}))
+                }
+                "roots/list" => Ok(json!({"roots":[{"uri":"file:///example"}]})),
+                "sampling/createMessage" => {
+                    assert_eq!(params["messages"][0]["content"]["text"], "Hangzhou");
+                    Ok(json!({"role":"assistant","model":"fixture","content":{"type":"text","text":"visit Hangzhou"},"stopReason":"endTurn"}))
+                }
+                _ => panic!("unexpected input: {method}"),
+            }
+        }
+    }
+    let endpoint = std::env::var("OPERIT_MCP_TEST_URL").unwrap();
+    assert_eq!(Url::parse(&endpoint).unwrap().host_str(), Some("127.0.0.1"));
+    let context = super::super::startup_tests::testOwnerContext()
+        .withHostRuntimeTaskSchedulerHost(testScheduler())
+        .withHttpHost(Arc::new(operit_host_native_http::NativeHttpHost::new()));
+    let bridge = MCPBridge::getInstance(&context);
+    let registered = bridge.registerRemoteMcpService("sdk".into(), endpoint, None, None, None, BTreeMap::new());
+    assert_eq!(registered["success"], true, "{registered}");
+    let start = bridge.spawnMcpService(&context, "sdk", Some(10000)).await;
+    assert_eq!(start["success"], true, "{start}");
+    let reply = bridge.callToolWithInputs("sdk", "plan", json!({"city":"Hangzhou"}), Some(&TestInputs)).await;
+    bridge.unregisterMcpService("sdk");
+    assert_eq!(reply["result"]["content"][0]["text"], "complete Hangzhou", "{reply}");
 }

@@ -84,8 +84,30 @@ scripts may dispatch multiple calls with `Promise.all`.
 
 ## MCP Transport Lifecycle
 
-Remote MCP uses the HTTP Host for both POST responses and server event streams.
-Streamable HTTP opens its GET event channel after initialization; HTTP 405
+Operit sends `server/discover` once when starting a stdio or Streamable HTTP
+server. Servers advertising `2026-07-28` receive per-request client metadata
+and, over HTTP, routing headers derived from the tool schema. A modern version
+error stops discovery.
+
+For modern tool calls, an interactive owner advertises form elicitation,
+workspace roots and basic text sampling. The owner reviews each disclosure
+and approves model use separately from sharing its output. Headless callers
+can still follow state-only continuations. Each retry uses a new RPC id and
+only the previous round's opaque state and answers. A call is bounded by one
+deadline, eight continuation rounds and 32 inputs.
+
+To exercise the real HTTP transport, copy tools/tests/fixtures/mcp_mrtr_server.mjs
+into a temporary directory and install its pinned SDK dependencies there.
+Run `node mcp_mrtr_server.mjs`, set `OPERIT_MCP_TEST_URL` to the printed loopback
+URL, and run `cargo test --manifest-path core/Cargo.toml -p operit-tools --lib officialSdkMultiRoundTrip -- --ignored`
+from the repository root. The SDK handles the server protocol and the test
+supplies deterministic answers in place of UI and model calls.
+
+A legacy rejection or a silent stdio probe selects the initialization handshake
+within the original startup deadline. The separate `sse` transport starts with
+its legacy lifecycle. Tool calls never participate in version negotiation.
+
+With the handshake, Streamable HTTP opens its GET event channel after initialization; HTTP 405
 explicitly declares that the server does not provide this optional channel.
 An accepted HTTP 202 request waits for its matching JSON-RPC result on the
 existing channel under the original deadline. It never resends the tool POST.

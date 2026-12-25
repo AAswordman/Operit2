@@ -1,6 +1,111 @@
 //! Incremental POST responses for Host-provided Streamable HTTP MCP transports.
 use super::*;
 use operit_host_api::HttpResponseHead;
+use base64::{engine::general_purpose::STANDARD, Engine};
+
+pub(super) type ToolHeaders = BTreeMap<String, Vec<String>>;
+
+/// Validates header annotations once, excluding invalid tools from HTTP discovery.
+pub(super) fn bindToolHeaders(tools: &mut Vec<Value>) -> BTreeMap<String, ToolHeaders> {
+    let mut bindings = BTreeMap::new();
+    tools.retain(|tool| {
+        let Some(name) = tool["name"].as_str() else {
+            return false;
+        };
+        let mut headers = ToolHeaders::new();
+        if !collectHeaders(&tool["inputSchema"], &mut Vec::new(), true, &mut headers) {
+            return false;
+        }
+        bindings.insert(name.to_owned(), headers);
+        true
+    });
+    bindings
+}
+
+/// Only a chain of properties from the schema root can identify a single argument.
+fn collectHeaders(
+    schema: &Value,
+    path: &mut Vec<String>,
+    reachable: bool,
+    headers: &mut ToolHeaders,
+) -> bool {
+    match schema {
+        Value::Object(fields) => fields.iter().all(|(key, value)| match key.as_str() {
+            "properties" if reachable => value.as_object().is_some_and(|properties| {
+                properties.iter().all(|(name, child)| {
+                    path.push(name.clone());
+                    let valid = collectHeaders(child, path, reachable, headers);
+                    path.pop();
+                    valid
+                })
+            }),
+            "x-mcp-header" => {
+                let Some(name) = value.as_str() else {
+                    return false;
+                };
+                reachable
+                    && !path.is_empty()
+                    && matches!(schema["type"].as_str(), Some("integer" | "boolean" | "string"))
+                    && !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`~|".contains(&b))
+                    && headers
+                        .insert(format!("mcp-param-{}", name.to_ascii_lowercase()), path.clone())
+                        .is_none()
+            }
+            _ => collectHeaders(value, path, false, headers),
+        }),
+        Value::Array(items) => items
+            .iter()
+            .all(|item| collectHeaders(item, path, false, headers)),
+        _ => true,
+    }
+}
+
+/// Encodes unsafe bytes and sentinel-shaped literals exactly once.
+fn headerValue(value: &str) -> String {
+    if value.trim() != value
+        || !value.bytes().all(|b| (0x20..=0x7e).contains(&b))
+        || (value.starts_with("=?base64?") && value.ends_with("?="))
+    {
+        return format!("=?base64?{}?=", STANDARD.encode(value));
+    }
+    value.to_owned()
+}
+
+/// Mirrors the JSON-RPC method, tool name and declared primitive arguments on HTTP POSTs.
+fn mirrorHeaders(
+    session: &RemoteMcpSession,
+    payload: &Value,
+    headers: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    let method = payload["method"].as_str().ok_or("Missing MCP method")?;
+    headers.push(("mcp-method".into(), method.to_owned()));
+    if method != "tools/call" {
+        return Ok(());
+    }
+    let params = &payload["params"];
+    let name = params["name"].as_str().ok_or("Missing MCP tool name")?;
+    headers.push(("mcp-name".into(), headerValue(name)));
+    let bindings = session
+        .toolHeaders
+        .get(name)
+        .ok_or_else(|| format!("Unknown MCP tool: {name}"))?;
+    for (header, path) in bindings {
+        let value = path.iter().fold(&params["arguments"], |parent, key| &parent[key]);
+        let encoded = match value {
+            Value::Null => continue,
+            Value::String(text) => headerValue(text),
+            Value::Bool(flag) => flag.to_string(),
+            Value::Number(n) if n.as_i64().is_some_and(|i| i.unsigned_abs() < (1 << 53)) => n.to_string(),
+            _ => return Err(format!("Invalid MCP header parameter: {}", path.join("."))),
+        };
+        headers.push((header.clone(), encoded));
+    }
+    Ok(())
+}
+
 
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_EVENT_RESUMPTIONS: usize = 3;
@@ -149,6 +254,9 @@ async fn readResumableResponse(
         match readRemoteSseResponse(reader, expectedId, deadline).await? {
             RemoteSseResult::Response(response) => return Ok(response),
             RemoteSseResult::Closed(error) => {
+                if session.protocolVersion.as_deref() == Some(STATELESS_VERSION) {
+                    return Err(format!("Remote MCP SSE stream ended before response {expectedId}: {error}"));
+                }
                 let Some(cursor) = reader.lastEventId.as_deref() else {
                     return Err(format!("Remote MCP SSE stream ended before response {expectedId}: {error}"));
                 };
@@ -184,6 +292,39 @@ async fn readAcceptedResponse(
     result
 }
 
+/// Reads a discovery rejection across HTTP chunks before deciding the server's lifecycle.
+/// An empty or non-RPC rejection identifies an older endpoint. Transport failures do not.
+async fn discoveryRejection(
+    stream: &mut ResponseStream,
+    deadline: &StartupDeadline,
+) -> Result<Option<Value>, String> {
+    let mut body = Vec::new();
+    loop {
+        match stream.next(deadline).await? {
+            ResponseEvent::Bytes(bytes) => {
+                if body.len().saturating_add(bytes.len()) > MAX_RESPONSE_BYTES {
+                    return Err("MCP discovery error exceeds response limit".into());
+                }
+                body.extend_from_slice(&bytes);
+                match serde_json::from_slice::<Value>(&body) {
+                    Ok(response) => {
+                        if response["error"]["code"].as_i64().is_some_and(modernError) {
+                            return Err(format!("MCP server/discover failed: {}", response["error"]));
+                        }
+                        return Ok(None);
+                    }
+                    Err(error) if error.is_eof() => continue,
+                    Err(_) => return Ok(None),
+                }
+            }
+            ResponseEvent::Closed(Ok(())) if body.iter().all(u8::is_ascii_whitespace) => return Ok(None),
+            ResponseEvent::Closed(Ok(())) => return Err("Incomplete MCP discovery error response".into()),
+            ResponseEvent::Closed(Err(error)) => return Err(error),
+            ResponseEvent::Head(_) => return Err("Duplicate MCP discovery response headers".into()),
+        }
+    }
+}
+
 /// Legacy SSE POSTs only acknowledge delivery; their responses arrive on the GET stream.
 pub(super) async fn sendJsonRpcTo(
     session: &mut RemoteMcpSession,
@@ -193,10 +334,15 @@ pub(super) async fn sendJsonRpcTo(
     endpoint: &str,
 ) -> Result<Option<Value>, String> {
     let deadline = StartupDeadline::new(session.scheduler.clone(), timeoutMs)?;
+    let stateless = session.protocolVersion.as_deref() == Some(STATELESS_VERSION);
+    let mut headers = buildRemoteHeaders(session, true)?;
+    if stateless {
+        mirrorHeaders(session, &payload, &mut headers)?;
+    }
     let mut request = remoteHttpRequest(
         "POST",
         endpoint,
-        buildRemoteHeaders(session, true)?,
+        headers,
         serde_json::to_vec(&payload).map_err(|error| error.to_string())?,
         timeoutMs,
     );
@@ -211,6 +357,9 @@ pub(super) async fn sendJsonRpcTo(
             )
         }
     };
+    if stateless && payload["method"] == "server/discover" && matches!(head.statusCode, 400 | 404 | 405) {
+        return discoveryRejection(&mut stream, &deadline).await;
+    }
     if !isSuccess(head.statusCode) {
         // Bound diagnostics by the same deadline; never wait for an endless error body.
         let detail = match stream.next(&deadline).await {
@@ -234,7 +383,9 @@ pub(super) async fn sendJsonRpcTo(
             head.statusCode, detail
         ));
     }
-    rememberRemoteSessionId(session, &head.headers)?;
+    if !stateless {
+        rememberRemoteSessionId(session, &head.headers)?;
+    }
     // Notifications are acknowledged by HTTP status. No body or EOF is required.
     let Some(expectedId) = expectedId else {
         if session.transport == RemoteTransport::StreamableHttp
@@ -245,13 +396,13 @@ pub(super) async fn sendJsonRpcTo(
         }
         return Ok(None);
     };
-    if head.statusCode == 202 {
+    if !stateless && head.statusCode == 202 {
         drop(stream);
         return readAcceptedResponse(session, expectedId, &deadline)
             .await
             .map(Some);
     }
-    if head.statusCode == 204 {
+    if matches!(head.statusCode, 202 | 204) {
         return Err(format!(
             "Remote MCP HTTP response {} did not contain JSON-RPC response {expectedId}",
             head.statusCode

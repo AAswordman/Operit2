@@ -53,3 +53,16 @@ test("import generates new identity; corrupt data is not overwritten", async () 
   let writes = 0; const broken = new StudioService({ async read() { return { version: 999 }; }, async write() { writes++; } });
   await assert.rejects(get(broken), /Unsupported/); assert.equal(writes, 0);
 });
+test("render accepts an explicit destination; other command types reject path", async () => {
+  const { service } = fixture(); let s = await get(service);
+  await service.request({ action: "sync", ...ref(s), status: { unlocked: true, playing: false, beat: 0, peak: 0, voices: 0, dropped: 0, projectId: s.project.id } });
+  const queued = await service.request({ action: "command", ...ref(s), type: "render", path: "/music/" });
+  assert.equal(queued.state, "queued");
+  s = await get(service);
+  assert.equal(s.commands[0].path, "/music/");
+  await service.request({ action: "ack", id: queued.id, state: "done", message: "WAV rendered and saved", path: "/music/暮光.wav" });
+  s = await get(service);
+  assert.equal(s.receipts[0].path, "/music/暮光.wav");
+  await assert.rejects(service.request({ action: "command", ...ref(s), type: "pause", path: "/music/x.wav" }), /only valid for render/);
+  await assert.rejects(service.request({ action: "command", ...ref(s), type: "render", path: "x".repeat(1025) }), /path/);
+});

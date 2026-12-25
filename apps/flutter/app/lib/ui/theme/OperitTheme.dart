@@ -25,6 +25,7 @@ import '../common/layout/ApplicationZoomPreferences.dart';
 import '../features/chat/tts/TtsFloatingPanel.dart';
 import '../features/startup/RuntimeActivityOverlay.dart';
 import '../../core/host/browser/RuntimeBrowserOwnerHost.dart';
+import '../../core/host/RuntimeInputDialog.dart';
 import '../window/DesktopWindowChrome.dart';
 import 'OperitThemeAssets.dart';
 import 'ThemeAppearanceErrorScreen.dart';
@@ -544,6 +545,7 @@ class _OperitMaterialApp extends StatelessWidget {
           children: <Widget>[
             Positioned.fill(
               child: RuntimeBrowserOwnerHost(
+                key: hostInteractionHostsEnabled ? RuntimeInputDialog.anchor : null,
                 enabled: hostInteractionHostsEnabled,
                 child: child,
               ),
