@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+arc-swap = "1.9.5"
 aes = "0.8"
 base64.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

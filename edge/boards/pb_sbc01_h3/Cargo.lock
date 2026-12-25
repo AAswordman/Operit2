@@ -87,6 +87,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arc-swap"
+version = "1.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2213,6 +2222,7 @@ name = "operit-js-bridge"
 version = "2.0.0-preview.17"
 dependencies = [
  "aes",
+ "arc-swap",
  "base64",
  "flate2",
  "getrandom 0.2.17",
@@ -2615,6 +2625,7 @@ dependencies = [
 name = "operit-store"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "base64",
  "chacha20poly1305",
  "chrono",
@@ -2640,6 +2651,7 @@ name = "operit-tools"
 version = "2.0.0-preview.17"
 dependencies = [
  "aes",
+ "arc-swap",
  "async-trait",
  "base64",
  "chrono",

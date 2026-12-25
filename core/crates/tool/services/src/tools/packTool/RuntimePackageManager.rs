@@ -391,6 +391,32 @@ struct ExternalPackageScanCacheEntry {
     result: PackageScanCandidateResult,
 }
 
+/// Shares validated installation records with authenticated engines across registry reloads.
+#[derive(Clone, Default)]
+pub(crate) struct PackageScopes(Arc<arc_swap::ArcSwap<BTreeMap<String, ExtensionRecord>>>);
+
+impl PackageScopes {
+    /// Checks the current catalog without opening extension files or borrowing the registry.
+    pub(crate) fn is_space(&self, owner: &str) -> Result<bool, String> {
+        let records = self.0.load();
+        let record = records.get(owner).ok_or_else(|| format!("Extension is not registered: package:{owner}"))?;
+        match record.scope.as_str() {
+            "space" => Ok(true),
+            "device" => Ok(false),
+            _ => Err(format!("Invalid package scope: {}", record.scope)),
+        }
+    }
+
+    /// Publishes a single validated change without overwriting concurrent updates.
+    fn insert(&self, record: ExtensionRecord) {
+        self.0.rcu(|previous| {
+            let mut next = (**previous).clone();
+            next.insert(record.id.clone(), record.clone());
+            next
+        });
+    }
+}
+
 #[derive(Clone)]
 /// Manages JavaScript packages, ToolPkg containers, MCP packages, and package UI resources.
 pub struct RuntimePackageManager {
@@ -406,7 +432,7 @@ pub struct RuntimePackageManager {
     packageRegistryReadiness: PackageRegistryReadiness,
     registryScanSerial: Arc<tokio::sync::Mutex<()>>,
     registryScanGeneration: u64,
-    scopeState: Arc<Mutex<BTreeMap<String, ExtensionRecord>>>,
+    pub(crate) scopeState: PackageScopes,
     toolPkgExecutionEngineFactory: Arc<dyn ToolPkgExecutionEngineFactory>,
     composeDslSessions: Arc<Mutex<BTreeMap<(String, String), ToolPkgComposeDslSession>>>,
     dataStore: CoreNodeStateStore,
@@ -468,7 +494,7 @@ impl RuntimePackageManager {
             packageRegistryReadiness: PackageRegistryReadiness::new(),
             registryScanSerial: Arc::new(tokio::sync::Mutex::new(())),
             registryScanGeneration: 0,
-            scopeState: Arc::new(Mutex::new(BTreeMap::new())),
+            scopeState: PackageScopes::default(),
             toolPkgExecutionEngineFactory,
             composeDslSessions: Arc::new(Mutex::new(BTreeMap::new())),
             dataStore: CoreNodeStateStore::newWithStorage(
@@ -2302,7 +2328,7 @@ impl RuntimePackageManager {
         &self,
         candidate: &BundledExternalPackageCandidate,
     ) -> Result<bool, String> {
-        let records = self.scopeState.lock().map_err(|error| error.to_string())?;
+        let records = self.scopeState.0.load();
         let Some(record) = records.get(&candidate.packageName) else {
             return Ok(true);
         };
@@ -2801,7 +2827,7 @@ impl RuntimePackageManager {
         let PreparedPackageRegistry { snapshot, scopes, externalCache, builtinCache, runtimes } = prepared;
         self.externalPackageScanCache = externalCache;
         self.builtInPackageScanCache = builtinCache;
-        *self.scopeState.lock().expect("package scope state mutex poisoned") = scopes;
+        self.scopeState.0.store(Arc::new(scopes));
         self.toolPkgTextResourceCache.clear();
         self.pluginPackageManager.replaceAvailablePackages(snapshot.availablePackages);
         let retired = self.pluginPackageManager.publishToolPkgRuntimes(runtimes);
@@ -3124,9 +3150,7 @@ impl RuntimePackageManager {
 
     /// Returns validated in-memory ownership state for the currently loaded catalog.
     fn scopeRecords(&self) -> Vec<ExtensionRecord> {
-        self.scopeState
-            .lock()
-            .expect("package scope state mutex poisoned")
+        self.scopeState.0.load()
             .values()
             .filter(|record| self.availablePackages().contains_key(&record.id))
             .cloned()
@@ -3138,10 +3162,7 @@ impl RuntimePackageManager {
         let store = self.extensionStore();
         store.setSettings("package", id, settings)?;
         let record = store.record("package", id)?;
-        self.scopeState
-            .lock()
-            .map_err(|e| e.to_string())?
-            .insert(id.to_string(), record);
+        self.scopeState.insert(record);
         Ok(())
     }
 
@@ -3169,10 +3190,7 @@ impl RuntimePackageManager {
         requiredScope: Option<ToolPkgConfigScope>,
     ) -> Result<(), String> {
         let record = self.registryScanner().registerScope(id, source, builtin, members, scope, requiredScope)?;
-        self.scopeState
-            .lock()
-            .map_err(|e| e.to_string())?
-            .insert(id.to_string(), record);
+        self.scopeState.insert(record);
         Ok(())
     }
 
@@ -3341,7 +3359,7 @@ impl RuntimePackageManager {
         sourceFileName: &str,
         loadResult: &Option<ToolPkgLoadResult>,
     ) -> Result<ToolPkgConfigScope, String> {
-        let records = self.scopeState.lock().map_err(|error| error.to_string())?;
+        let records = self.scopeState.0.load();
         let Some(record) = records.get(packageName) else {
             return Self::bundledCandidateScope(loadResult);
         };
@@ -3942,8 +3960,7 @@ impl RuntimePackageManager {
             storage.writeBytes(descriptorKey, descriptor).map_err(|error| error.to_string())
         };
         if let Err(error) = restored { errors.push(format!("restoring installation record failed: {error}")); }
-        self.scopeState.lock().map_err(|error| error.to_string())?
-            .insert(target.record.id.clone(), target.record.clone());
+        self.scopeState.insert(target.record.clone());
         match storage.readBytes(descriptorKey) {
             Ok(bytes) if bytes == descriptor => {}
             Ok(_) => errors.push("restored installation record differs from its backup".into()),

@@ -2154,6 +2154,13 @@ impl SyncOperationStore {
     }
 
     pub fn appendLocalOperation(&self, originDeviceId: &str, operation: NewSyncOperation) -> Result<SyncOperation, SyncOperationStoreError> {
+        let op = self.commitLocalOperation(originDeviceId, operation)?;
+        publishSyncMutation();
+        Ok(op)
+    }
+
+    /// Commits without notifying readers until the owner has published its in-memory projection.
+    pub(crate) fn commitLocalOperation(&self, originDeviceId: &str, operation: NewSyncOperation) -> Result<SyncOperation, SyncOperationStoreError> {
         if !cfg!(feature = "sqlite-journal") {
             return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
         }
@@ -2189,11 +2196,17 @@ impl SyncOperationStore {
         cached.value = clock;
         drop(cached);
         drop(control);
-        publishSyncMutation();
         Ok(op)
     }
 
     pub fn appendOperations(&self, operations: &[SyncOperation]) -> Result<(), SyncOperationStoreError> {
+        self.commitOperations(operations)?;
+        if !operations.is_empty() { publishSyncMutation(); }
+        Ok(())
+    }
+
+    /// Defers notification until the binding owner publishes the corresponding snapshot.
+    pub(crate) fn commitOperations(&self, operations: &[SyncOperation]) -> Result<(), SyncOperationStoreError> {
         if !cfg!(feature = "sqlite-journal") {
             return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
         }
@@ -2215,7 +2228,6 @@ impl SyncOperationStore {
         cached.value = clock;
         drop(cached);
         drop(control);
-        publishSyncMutation();
         Ok(())
     }
 
@@ -2224,6 +2236,13 @@ impl SyncOperationStore {
     }
 
     pub fn appendUnobservedOperations(&self, operations: &[SyncOperation]) -> Result<(), SyncOperationStoreError> {
+        self.commitUnobservedOperations(operations)?;
+        if !operations.is_empty() { publishSyncMutation(); }
+        Ok(())
+    }
+
+    /// Defers notification until the binding owner publishes the corresponding snapshot.
+    pub(crate) fn commitUnobservedOperations(&self, operations: &[SyncOperation]) -> Result<(), SyncOperationStoreError> {
         if !cfg!(feature = "sqlite-journal") {
             return Err(SyncOperationStoreError::Message("SQLite transaction journals require the sqlite-journal feature".into()));
         }
@@ -2232,7 +2251,6 @@ impl SyncOperationStore {
         self.storeOriginals(operations, false)?;
         if let Some(control) = &control { control.update(|model| model.append_journal(operations))?; }
         drop(control);
-        publishSyncMutation();
         Ok(())
     }
 

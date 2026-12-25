@@ -297,22 +297,15 @@ export async function onChatInput(
 ): Promise<ToolPkg.ChatInputHookObjectResult | null> {
   const payload = event.eventPayload;
   const chatId = payload.chatId;
-  if (
-    (event.eventName !== "submit_requested" && event.eventName !== "submitted") ||
-    chatId === undefined ||
-    !(await GoalService.inputEnabled(chatId))
-  ) {
-    return null;
-  }
-  const objective = (payload.text ?? "").trim();
+  if (chatId === undefined) return null;
   if (event.eventName === "submit_requested") {
-    const validation = buildGoalInputValidationResult(objective, payload.useEnglish === true);
-    if (validation) {
-      return validation;
-    }
+    const validation = buildGoalInputValidationResult((payload.text ?? "").trim(), payload.useEnglish === true);
+    // Valid text is accepted in either mode, without entering the route or storage bridge.
+    if (!validation) return null;
+    return (await GoalService.inputEnabled(chatId)) ? validation : null;
   }
-  if (event.eventName === "submitted") {
-    await GoalService.set(chatId, objective);
+  if (event.eventName === "submitted" && await GoalService.inputEnabled(chatId)) {
+    await GoalService.set(chatId, (payload.text ?? "").trim());
     await GoalService.setInput(chatId, false);
   }
   return null;

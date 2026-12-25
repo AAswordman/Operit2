@@ -306,6 +306,7 @@ impl CoreNodeRouter {
         let bindingStore = Arc::new(
             CoreNodeBindingStore::new(localCore.runtimeStorageHost())? ,
         );
+        bindingStore.prepareRouting()?;
         Self::newWithRuntime(Arc::new(localCore), bindingStore)
     }
 

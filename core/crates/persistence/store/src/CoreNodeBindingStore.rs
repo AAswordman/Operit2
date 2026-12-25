@@ -23,7 +23,7 @@ static CORE_NODE_BINDING_SHARED_STATES: OnceLock<
 
 /// Holds one Binding cache shared by every store over the same storage host.
 struct CoreNodeBindingSharedState {
-    records: Arc<Mutex<Option<BTreeMap<String, CoreNodeBindingRecord>>>>,
+    records: arc_swap::ArcSwapOption<BTreeMap<String, CoreNodeBindingRecord>>,
 }
 
 /// Identifies one process-local Binding cache by storage host and sync root.
@@ -72,7 +72,7 @@ fn coreNodeBindingSharedState(
         return Arc::clone(state);
     }
     let state = Arc::new(CoreNodeBindingSharedState {
-        records: Arc::new(Mutex::new(None)),
+        records: arc_swap::ArcSwapOption::empty(),
     });
     states.insert(key, Arc::clone(&state));
     state
@@ -121,12 +121,17 @@ impl CoreNodeBindingStore {
             .ok_or_else(|| format!("Binding does not exist: {key}"))
     }
 
-    /// Reads a committed Binding after its journal and shared cache have both been updated.
-    #[allow(non_snake_case)]
-    pub fn bindingOptional(&self, key: &str) -> Result<Option<CoreNodeBindingRecord>, String> {
-        let _lock = coreNodeBindingMutationLock()
-            .lock()
+    /// Initializes the shared snapshot once before the router accepts calls.
+    pub fn prepareRouting(&self) -> Result<(), String> {
+        if self.sharedState.records.load().is_some() { return Ok(()); }
+        let _mutation = coreNodeBindingMutationLock().lock()
             .map_err(|error| format!("Binding mutation lock poisoned: {error}"))?;
+        self.ensureRecords()
+    }
+
+    /// Reads the latest published commit without waiting for an in-progress journal write.
+    pub fn bindingOptional(&self, key: &str) -> Result<Option<CoreNodeBindingRecord>, String> {
+        self.prepareRouting()?;
         self.bindingRecord(key)
     }
 
@@ -142,14 +147,18 @@ impl CoreNodeBindingStore {
             .map_err(|error| format!("Binding mutation lock poisoned: {error}"))?;
         validateBindingKey(key)?;
         validateBindingNodeId(nodeId)?;
+        self.ensureRecords()?;
         if self.bindingRecord(key)?.is_some() {
             return Err(format!("Binding already exists: {key}"));
         }
-        self.appendBindingRecord(CoreNodeBindingRecord {
+        let commit = self.appendBindingRecord(CoreNodeBindingRecord {
             key: key.to_string(),
             nodeId: nodeId.to_string(),
             generation: 1,
-        })
+        })?;
+        drop(_lock);
+        crate::SyncOperationStore::publishSyncMutation();
+        Ok(commit)
     }
 
     /// Creates one Binding that selects the local CoreNode as its initial target.
@@ -161,11 +170,15 @@ impl CoreNodeBindingStore {
     /// Moves bindings owned by a replaced local identity to this node during startup.
     pub fn replaceLocalIdentity(&self, previousNodeId: &str) -> Result<(), String> {
         let _mutation = coreNodeBindingMutationLock().try_lock().map_err(|error| error.to_string())?;
+        let mut changed = false;
         for binding in self.materializeBindingRecords()?.into_values().filter(|binding| binding.nodeId == previousNodeId) {
             self.appendBindingRecord(CoreNodeBindingRecord {
                 nodeId: self.localNodeId.clone(), generation: binding.generation + 1, ..binding
             })?;
+            changed = true;
         }
+        drop(_mutation);
+        if changed { crate::SyncOperationStore::publishSyncMutation(); }
         Ok(())
     }
 
@@ -176,7 +189,9 @@ impl CoreNodeBindingStore {
             .map_err(|error| format!("Binding mutation lock poisoned: {error}"))?;
         validateBindingKey(key)?;
         self.appendBindingOperation(key, "delete", serde_json::Value::Null)?;
-        self.removeCachedBinding(key)?;
+        self.applyOperationToCache(key, None);
+        drop(_lock);
+        crate::SyncOperationStore::publishSyncMutation();
         Ok(())
     }
 
@@ -194,6 +209,7 @@ impl CoreNodeBindingStore {
         validateBindingKey(key)?;
         validateBindingNodeId(expectedNodeId)?;
         validateBindingNodeId(targetNodeId)?;
+        self.ensureRecords()?;
         let current = self.bindingRecord(key)?
             .ok_or_else(|| format!("Binding does not exist: {key}"))?;
         if current.nodeId != expectedNodeId {
@@ -208,11 +224,14 @@ impl CoreNodeBindingStore {
                 operation: self.latestBindingOperation(key)?,
             });
         }
-        self.appendBindingRecord(CoreNodeBindingRecord {
+        let commit = self.appendBindingRecord(CoreNodeBindingRecord {
             key: key.to_string(),
             nodeId: targetNodeId.to_string(),
             generation: current.generation + 1,
-        })
+        })?;
+        drop(_lock);
+        crate::SyncOperationStore::publishSyncMutation();
+        Ok(commit)
     }
 
     /// Observes a received Binding batch without acknowledging owner application.
@@ -249,11 +268,6 @@ impl CoreNodeBindingStore {
         let _lock = coreNodeBindingMutationLock()
             .lock()
             .map_err(|error| format!("Binding mutation lock poisoned: {error}"))?;
-        let mut cache = self
-            .sharedState
-            .records
-            .lock()
-            .map_err(|error| format!("CoreNode Binding cache mutex poisoned: {error}"))?;
         let decisions = self.syncOperationStore.shouldApplyOperations(&operations)
             .map_err(|error| error.to_string())?;
         self.syncOperationStore.observeOperations(&operations)
@@ -262,10 +276,12 @@ impl CoreNodeBindingStore {
             .zip(decisions).filter_map(|(entry, apply)| apply.then_some(entry)).unzip();
         self.syncOperationStore.recordAppliedOperations(&accepted)
             .map_err(|error| error.to_string())?;
-        if let Some(records) = cache.as_mut() {
-            for (operation, binding) in accepted.into_iter().zip(bindings) {
-                updateBindingRecords(records, &operation.entityId, binding);
-            }
+        if !accepted.is_empty() {
+            self.updateRecords(|records| {
+                for (operation, binding) in accepted.into_iter().zip(bindings) {
+                    updateBindingRecords(records, &operation.entityId, binding);
+                }
+            });
         }
         Ok(outcomes)
     }
@@ -299,12 +315,13 @@ impl CoreNodeBindingStore {
                 .shouldApplyOperation(operation)
                 .map_err(|error| error.to_string())?;
         self.syncOperationStore
-            .appendOperation(operation)
+            .commitOperations(std::slice::from_ref(operation))
             .map_err(|error| error.to_string())?;
         if !shouldApply {
+            drop(_lock);
+            crate::SyncOperationStore::publishSyncMutation();
             return Ok(());
         }
-        self.applyOperationToCache(&operation.entityId, binding)?;
         if ignoreConflict {
             self.syncOperationStore
                 .recordBootstrapAppliedOperations(std::slice::from_ref(operation))
@@ -314,6 +331,9 @@ impl CoreNodeBindingStore {
                 .recordAppliedOperation(operation)
                 .map_err(|error| error.to_string())?;
         }
+        self.applyOperationToCache(&operation.entityId, binding);
+        drop(_lock);
+        crate::SyncOperationStore::publishSyncMutation();
         Ok(())
     }
     /// Applies one directly transported Binding operation without advancing persistence clocks.
@@ -328,29 +348,35 @@ impl CoreNodeBindingStore {
             .shouldApplyOperation(operation)
             .map_err(|error| error.to_string())?;
         self.syncOperationStore
-            .appendUnobservedOperation(operation)
+            .commitUnobservedOperations(std::slice::from_ref(operation))
             .map_err(|error| error.to_string())?;
         if !shouldApply {
+            drop(_lock);
+            crate::SyncOperationStore::publishSyncMutation();
             return Ok(());
         }
-        self.applyOperationToCache(&operation.entityId, binding)?;
         self.syncOperationStore
             .recordAppliedOperation(operation)
             .map_err(|error| error.to_string())?;
+        self.applyOperationToCache(&operation.entityId, binding);
+        drop(_lock);
+        crate::SyncOperationStore::publishSyncMutation();
         Ok(())
     }
 
-    /// Returns the record selected by the newest operation for one opaque key.
-    fn bindingRecord(&self, key: &str) -> Result<Option<CoreNodeBindingRecord>, String> {
-        let mut cache = self
-            .sharedState
-            .records
-            .lock()
-            .map_err(|error| format!("CoreNode Binding cache mutex poisoned: {error}"))?;
-        if cache.is_none() {
-            *cache = Some(self.materializeBindingRecords()?);
+    /// Materializes the initial snapshot under writer ownership only.
+    fn ensureRecords(&self) -> Result<(), String> {
+        if self.sharedState.records.load().is_none() {
+            self.sharedState.records.store(Some(Arc::new(self.materializeBindingRecords()?)));
         }
-        Ok(cache.as_ref().and_then(|records| records.get(key).cloned()))
+        Ok(())
+    }
+
+    /// Looks up one record in the immutable routing snapshot.
+    fn bindingRecord(&self, key: &str) -> Result<Option<CoreNodeBindingRecord>, String> {
+        let snapshot = self.sharedState.records.load();
+        let records = snapshot.as_ref().ok_or("Binding snapshot not initialized")?;
+        Ok(records.get(key).cloned())
     }
 
     /// Materializes every current Binding from the common synchronization log.
@@ -416,47 +442,22 @@ impl CoreNodeBindingStore {
             "upsert",
             serde_json::to_value(&binding).map_err(|error| error.to_string())?,
         )?;
-        let mut cache = self
-            .sharedState
-            .records
-            .lock()
-            .map_err(|error| format!("CoreNode Binding cache mutex poisoned: {error}"))?;
-        if let Some(records) = cache.as_mut() {
-            records.insert(binding.key.clone(), binding.clone());
-        }
+        self.applyOperationToCache(&binding.key, Some(binding.clone()));
         Ok(CoreNodeBindingCommit { binding, operation })
     }
 
-    /// Applies one accepted Binding operation to the process-local cache.
-    #[allow(non_snake_case)]
-    fn applyOperationToCache(
-        &self,
-        key: &str,
-        binding: Option<CoreNodeBindingRecord>,
-    ) -> Result<(), String> {
-        let mut cache = self
-            .sharedState
-            .records
-            .lock()
-            .map_err(|error| format!("CoreNode Binding cache mutex poisoned: {error}"))?;
-        if let Some(records) = cache.as_mut() {
-            updateBindingRecords(records, key, binding);
+    /// Publishes a committed batch atomically; journal writers already serialize mutations.
+    fn updateRecords(&self, update: impl FnOnce(&mut BTreeMap<String, CoreNodeBindingRecord>)) {
+        if let Some(current) = self.sharedState.records.load_full() {
+            let mut next = (*current).clone();
+            update(&mut next);
+            self.sharedState.records.store(Some(Arc::new(next)));
         }
-        Ok(())
     }
 
-    /// Removes one Binding from the process-local cache when it is loaded.
-    #[allow(non_snake_case)]
-    fn removeCachedBinding(&self, key: &str) -> Result<(), String> {
-        let mut cache = self
-            .sharedState
-            .records
-            .lock()
-            .map_err(|error| format!("CoreNode Binding cache mutex poisoned: {error}"))?;
-        if let Some(records) = cache.as_mut() {
-            records.remove(key);
-        }
-        Ok(())
+    /// Publishes one committed change, including tombstones.
+    fn applyOperationToCache(&self, key: &str, binding: Option<CoreNodeBindingRecord>) {
+        self.updateRecords(|records| updateBindingRecords(records, key, binding));
     }
 
     /// Appends one local Binding entity-state operation to the shared Space log.
@@ -467,7 +468,7 @@ impl CoreNodeBindingStore {
         payload: serde_json::Value,
     ) -> Result<SyncOperation, String> {
         self.syncOperationStore
-            .appendLocalOperation(
+            .commitLocalOperation(
                 &self.localNodeId,
                 NewSyncOperation {
                     domain: BINDING_SYNC_DOMAIN.to_string(),

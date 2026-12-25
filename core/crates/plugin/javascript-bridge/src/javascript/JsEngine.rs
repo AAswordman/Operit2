@@ -121,12 +121,18 @@ enum JsAsyncCallback {
 }
 
 type JsAsyncCallbackSink = Arc<dyn Fn(JsAsyncCallback) + Send + Sync>;
-type JsPendingTasks = BTreeMap<String, BTreeMap<u64, oneshot::Sender<()>>>;
+type JsPendingTasks = BTreeMap<String, BTreeMap<u64, Arc<oneshot::Sender<()>>>>;
 
-#[derive(Default)]
 struct JsHostTasks {
-    pending: Mutex<JsPendingTasks>,
-    closed: AtomicBool,
+    // None permanently closes admission. Cancellation drops the last sender for the scope.
+    pending: arc_swap::ArcSwapOption<JsPendingTasks>,
+}
+
+impl Default for JsHostTasks {
+    /// Starts an empty, open promise registry.
+    fn default() -> Self {
+        Self { pending: arc_swap::ArcSwapOption::from_pointee(JsPendingTasks::new()) }
+    }
 }
 
 struct JsHostTask {
@@ -138,28 +144,40 @@ impl Drop for JsHostTask {
     /// Removes completed and rejected work from its owning scope.
     fn drop(&mut self) {
         if let Some(tasks) = self.tasks.upgrade() {
-            let mut pending = tasks.pending.lock().expect("JavaScript Host tasks");
             let (scope, requestId) = &self.key;
-            if let std::collections::btree_map::Entry::Occupied(mut entry) = pending.entry(scope.clone()) {
-                entry.get_mut().remove(requestId);
-                if entry.get().is_empty() {
-                    entry.remove();
+            tasks.pending.rcu(|current| {
+                let mut next = current.clone();
+                if let Some(map) = &mut next {
+                    if map.get(scope).is_some_and(|entries| entries.contains_key(requestId)) {
+                        let map = Arc::make_mut(map);
+                        if let Some(entries) = map.get_mut(scope) {
+                            entries.remove(requestId);
+                            if entries.is_empty() { map.remove(scope); }
+                        }
+                    }
                 }
-            }
+                next
+            });
         }
     }
 }
 
 impl JsHostTasks {
-    /// Cancels every pending operation in one Promise scope.
+    /// Retires only the requested scope without waiting on another task's destructor.
     fn cancel(&self, scope: &str) -> bool {
-        self.pending.lock().expect("JavaScript Host tasks").remove(scope).is_some()
+        let previous = self.pending.rcu(|current| {
+            let mut next = current.clone();
+            if let Some(map) = &mut next {
+                if map.contains_key(scope) { Arc::make_mut(map).remove(scope); }
+            }
+            next
+        });
+        previous.is_some_and(|map| map.contains_key(scope))
     }
 
-    /// Stops admission and releases all remaining work when the realm is destroyed.
+    /// Stops admission and releases all remaining work atomically.
     fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        self.pending.lock().expect("JavaScript Host tasks").clear();
+        self.pending.store(None);
     }
 
     /// Holds one Host reservation until the work or its Promise scope terminates.
@@ -172,13 +190,15 @@ impl JsHostTasks {
     {
         let (sender, cancelled) = oneshot::channel();
         let key = (scope, requestId);
-        {
-            let mut pending = self.pending.lock().expect("JavaScript Host tasks");
-            if self.closed.load(Ordering::Acquire) {
-                return Err(HostError::new("JavaScript engine is closed"));
-            }
-            pending.entry(key.0.clone()).or_default().insert(requestId, sender);
-        }
+        let sender = Arc::new(sender);
+        let previous = self.pending.rcu(|current| {
+            let mut next = current.clone();
+            Arc::make_mut(next.as_mut()?).entry(key.0.clone()).or_default().insert(requestId, sender.clone());
+            next
+        });
+        if previous.is_none() { return Err(HostError::new("JavaScript engine is closed")); }
+        drop(previous);
+        drop(sender);
         let task = JsHostTask { tasks: Arc::downgrade(self), key };
         let factory: operit_host_api::HostRuntimeAsyncTask = Box::new(move || Box::pin(async move {
             let _task = task;
@@ -300,21 +320,14 @@ impl Drop for JsPendingScriptExecution {
 }
 
 /// Owns the result sink independently from the lifetime of detached script work.
-type JsScriptCompletion =
-    Arc<Mutex<Option<tokio::sync::oneshot::Sender<JsExecutionResult<Option<Value>>>>>>;
+type JsScriptCompletion = mpsc::Sender<JsExecutionResult<Option<Value>>>;
 
-/// Completes a call once without holding the result lock while waking its caller.
+/// Publishes only the first outcome without waiting for the receiving task.
 fn completeScriptExecution(
     completion: &JsScriptCompletion,
     result: JsExecutionResult<Option<Value>>,
 ) {
-    let sender = completion
-        .lock()
-        .expect("JavaScript completion mutex poisoned")
-        .take();
-    if let Some(sender) = sender {
-        let _ = sender.send(result);
-    }
+    let _ = completion.try_send(result);
 }
 
 /// Owns the arguments only until a call has been started on its affine JS thread.
@@ -372,7 +385,7 @@ struct JsEngineState {
     runtime: Box<dyn HostJavaScriptRuntime>,
     asyncCallbackSender: mpsc::UnboundedSender<JsAsyncCallback>,
     asyncCallbackReceiver: mpsc::UnboundedReceiver<JsAsyncCallback>,
-    backgroundWake: Arc<Mutex<Option<JsBackgroundWake>>>,
+    backgroundWake: Arc<OnceLock<JsBackgroundWake>>,
     executionHost: Option<Arc<dyn JsExecutionHost>>,
     toolPkgContext: Option<ToolPkgExecutionContext>,
     composeDslTextResources: Option<Arc<PreparedComposeSources>>,
@@ -403,7 +416,7 @@ impl JsEngineWorker {
         let stateLifetimeInterrupt = lifetimeInterrupt.clone();
         let hostTasks = Arc::new(JsHostTasks::default());
         let stateHostTasks = hostTasks.clone();
-        let backgroundWake = Arc::new(Mutex::new(None));
+        let backgroundWake = Arc::new(OnceLock::<JsBackgroundWake>::new());
         let backgroundWakeForState = backgroundWake.clone();
         let stateHandle = runtimeHost
             .createHostJavaScriptRuntimeState(
@@ -459,9 +472,7 @@ impl JsEngineWorker {
                 }
                 taskScheduled.store(false, Ordering::Release);
                 if taskRequested.swap(false, Ordering::AcqRel) {
-                    if let Some(wake) = taskWakeSlot.upgrade().and_then(|slot|
-                        slot.lock().expect("background wake mutex poisoned").clone())
-                    {
+                    if let Some(wake) = taskWakeSlot.upgrade().and_then(|slot| slot.get().cloned()) {
                         wake();
                     }
                 }
@@ -477,9 +488,7 @@ impl JsEngineWorker {
                 );
             }
         });
-        *backgroundWake
-            .lock()
-            .expect("background wake mutex poisoned") = Some(wake);
+        assert!(backgroundWake.set(wake).is_ok());
         Ok(Self {
             owner: Arc::new(JsEngineOwner { lifetimeInterrupt, hostTasks, runtimeHost, stateHandle, alive,
                 preparedSources: Mutex::new(None) }),
@@ -581,8 +590,7 @@ impl JsEngineWorker {
             let ipcTiming = params.get("__operit_ipc_trace_id").and_then(Value::as_str)
                 .map(|traceId| JsIpcTiming::new(traceId.to_string(), callId.clone(), "execution", functionName.clone()))
                 .transpose().map_err(javaScriptExecutionErrorFromHost)?;
-            let (sender, receiver) = tokio::sync::oneshot::channel();
-            let completion = Arc::new(Mutex::new(Some(sender)));
+            let (completion, mut receiver) = mpsc::channel(1);
             let cancelled = Arc::new(AtomicBool::new(false));
             let mut lease = JsScriptRequestLease {
                 worker: worker.clone(),
@@ -633,7 +641,7 @@ impl JsEngineWorker {
             // The queued task owns completion; dropping an unstarted task must disconnect its caller.
             drop(completion);
             let completion = async {
-                receiver.await.map_err(|_| {
+                receiver.recv().await.ok_or_else(|| {
                     JsExecutionError::worker_unavailable("JavaScript execution completion channel disconnected")
                 }).and_then(|result| result)
             };
@@ -1208,7 +1216,7 @@ impl JsEngineState {
         runtime: Box<dyn HostJavaScriptRuntime>,
         executionHost: Option<Arc<dyn JsExecutionHost>>,
         toolPkgContext: Option<ToolPkgExecutionContext>,
-        backgroundWake: Arc<Mutex<Option<JsBackgroundWake>>>,
+        backgroundWake: Arc<OnceLock<JsBackgroundWake>>,
         lifetimeInterrupt: HostJavaScriptExecutionInterrupt,
         hostTasks: Arc<JsHostTasks>,
     ) -> Result<Self, String> {
@@ -1826,16 +1834,9 @@ impl JsEngineState {
         if interruptedCall.is_some() { Ok(()) } else { advanced }
     }
 
-    /// Advances detached JavaScript calls after their original request has returned.
-    async fn advanceDetachedJavaScriptExecution(&mut self) -> Result<(), String> {
-        self.installActiveCallContexts();
-        let ids = self
-            .runtime
-            .executeHostJavaScriptCommand(HostJavaScriptCommand::Call("__operitGetDetachedCallIds", &[])).await
-            .map_err(|error| error.to_string())?;
-        let ids: Vec<String> = serde_json::from_value(ids).map_err(|error| error.to_string())?;
-        self.runJavaScriptJobsAsync().await?;
-        loop {
+    /// Bounds one drain so a continuous callback producer cannot starve queued script starts.
+    async fn deliverCallbackBatch(&mut self) -> Result<(), String> {
+        for _ in 0..32 {
             match self.asyncCallbackReceiver.try_recv() {
                 Ok(callback) => {
                     self.deliverAsyncCallback(callback).await?;
@@ -1847,6 +1848,22 @@ impl JsEngineState {
                 }
             }
         }
+        if !self.asyncCallbackReceiver.is_empty() {
+            if let Some(wake) = self.backgroundWake.get() { wake(); }
+        }
+        Ok(())
+    }
+
+    /// Advances detached JavaScript calls after their original request has returned.
+    async fn advanceDetachedJavaScriptExecution(&mut self) -> Result<(), String> {
+        self.installActiveCallContexts();
+        let ids = self
+            .runtime
+            .executeHostJavaScriptCommand(HostJavaScriptCommand::Call("__operitGetDetachedCallIds", &[])).await
+            .map_err(|error| error.to_string())?;
+        let ids: Vec<String> = serde_json::from_value(ids).map_err(|error| error.to_string())?;
+        self.runJavaScriptJobsAsync().await?;
+        self.deliverCallbackBatch().await?;
         for callId in ids {
             let prepared = self
                 .runtime
@@ -1859,18 +1876,7 @@ impl JsEngineState {
                 self.runJavaScriptJobsAsync().await?;
             }
         }
-        loop {
-            match self.asyncCallbackReceiver.try_recv() {
-                Ok(callback) => {
-                    self.deliverAsyncCallback(callback).await?;
-                    self.runJavaScriptJobsAsync().await?;
-                }
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    return Err("JavaScript asynchronous callback queue disconnected".to_string())
-                }
-            }
-        }
+        self.deliverCallbackBatch().await?;
         let activeIds = self
             .runtime
             .executeHostJavaScriptCommand(HostJavaScriptCommand::Call("__operitGetDetachedCallIds", &[])).await
@@ -2155,7 +2161,6 @@ impl JsEngineState {
             "__operitNativeSetCallError",
             "__operitNativeLogJsExecutionTrace",
             "__operitNativeCloseCoreRouteWatch",
-            "__operitNativeShouldRouteToolPkg",
         ];
         for name in syncNames {
             self.runtime
@@ -2191,8 +2196,7 @@ impl JsEngineState {
                 if CURRENT_CALL_RESULTS.with(|results| results.borrow().contains_key(&callId)) {
                     CURRENT_DETACHED_RESULTS.with(|calls| calls.borrow_mut().insert(callId));
                 }
-                let wake = detachedWake.lock().expect("background wake mutex poisoned").clone();
-                if let Some(wake) = wake { wake(); }
+                if let Some(wake) = detachedWake.get() { wake(); }
                 Ok(Value::Null)
             }),
         ).map_err(|error| error.to_string())?;
@@ -2201,13 +2205,7 @@ impl JsEngineState {
         let backgroundWake = self.backgroundWake.clone();
         let asyncCallbackSink: JsAsyncCallbackSink = Arc::new(move |callback| {
             let _ = asyncCallbackSender.send(callback);
-            if let Some(wake) = backgroundWake
-                .lock()
-                .expect("background wake mutex poisoned")
-                .clone()
-            {
-                wake();
-            }
+            if let Some(wake) = backgroundWake.get() { wake(); }
         });
         let windowSink = asyncCallbackSink.clone();
         let windowTasks = self.hostTasks.clone();
@@ -2363,6 +2361,11 @@ impl JsEngineState {
             }
             let path = hostJavaScriptStringArgument(path)?;
             Ok(Box::new(move || host.import_v1_migrator_archive(path)))
+        })?;
+        self.registerCoreRoute("__operitNativeShouldRouteToolPkg", asyncCallbackSink.clone(), |host, [binding, streaming]| {
+            let binding = hostJavaScriptStringArgument(binding)?;
+            let streaming = streaming.as_bool().ok_or_else(|| HostError::new("Route stream flag must be a boolean"))?;
+            Ok(Box::new(move || host.should_route_toolpkg(binding, streaming)))
         })?;
         self.registerCoreRoute("__operitNativeCallCoreRoute", asyncCallbackSink.clone(), |host, [target, method, args]| {
             let target = hostJavaScriptStringArgument(target)?;
@@ -3545,12 +3548,6 @@ fn executeHostOperation(name: &str, arguments: Vec<impl Into<operit_host_api::Ho
             let message = hostJavaScriptStringArgument(message)?;
             AppLogger::trace_detail(TAG, &format!("[{callId}] {message}"));
             Ok(Value::Null)
-        }
-        "__operitNativeShouldRouteToolPkg" => {
-            let [binding, streaming] = exactHostJavaScriptJsonArguments(name, arguments)?;
-            let binding = hostJavaScriptStringArgument(binding)?;
-            let streaming = streaming.as_bool().ok_or_else(|| HostError::new("Route stream flag must be a boolean"))?;
-            currentExecutionHost().map_err(HostError::new)?.should_route_toolpkg(binding, streaming).map(Value::Bool).map_err(HostError::new)
         }
         "__operitNativeCloseCoreRouteWatch" => {
             let [subscription] = exactHostJavaScriptJsonArguments(name, arguments)?;

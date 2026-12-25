@@ -16,9 +16,10 @@ node-state = []
 # Business replication requires a Host SQLite transaction database. Endpoints
 # keep authority in their bounded node-local projection and need no SQL engine.
 sqlite-journal = []
-full = ["node-state", "sqlite-journal", "dep:operit-model", "dep:regex", "dep:jieba-rs", "dep:turso_parser", "operit-util/full"]
+full = ["dep:arc-swap", "node-state", "sqlite-journal", "dep:operit-model", "dep:regex", "dep:jieba-rs", "dep:turso_parser", "operit-util/full"]
 
 [dependencies]
+arc-swap = { version = "1.9.5", optional = true }
 base64.workspace = true
 chacha20poly1305 = "0.10"
 chrono.workspace = true
