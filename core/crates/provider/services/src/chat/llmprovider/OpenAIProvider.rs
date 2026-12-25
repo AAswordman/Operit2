@@ -724,6 +724,7 @@ impl OpenAIProvider {
         };
         let mut rewritten = Vec::with_capacity(messages.len());
         let mut tool_image_sources = Vec::new();
+        let mut tool_audio_sources = Vec::new();
         for mut message in std::mem::take(messages) {
             let role = message
                 .get("role")
@@ -738,6 +739,14 @@ impl OpenAIProvider {
                 );
                 tool_image_sources.clear();
             }
+            if role != "tool" && !tool_audio_sources.is_empty() {
+                self.append_readable_audio_message_if_needed(
+                    &mut rewritten,
+                    &tool_audio_sources,
+                    "tool result",
+                );
+                tool_audio_sources.clear();
+            }
             let content = Self::take_string_content(&mut message);
             if let (Some(content), Some(object)) = (&content, message.as_object_mut()) {
                 let value = self.build_content_field(content, &role);
@@ -749,11 +758,20 @@ impl OpenAIProvider {
                 .is_some_and(|calls| !calls.is_empty());
             rewritten.push(message);
             if let Some(content) = content {
-                if !self.supports_vision || !MediaLinkParser::has_image_links(&content) {
+                let has_image_links =
+                    self.supports_vision && MediaLinkParser::has_image_links(&content);
+                let has_audio_links =
+                    self.supports_audio && MediaLinkParser::has_media_links(&content);
+                if !has_image_links && !has_audio_links {
                     continue;
                 }
                 if role == "assistant" && !has_tool_calls {
                     self.append_readable_image_message_if_needed(
+                        &mut rewritten,
+                        &[content.clone()],
+                        "assistant message",
+                    );
+                    self.append_readable_audio_message_if_needed(
                         &mut rewritten,
                         &[content],
                         "assistant message",
@@ -761,13 +779,23 @@ impl OpenAIProvider {
                 } else if role == "tool" && !self.use_responses_api {
                     // Keep the entire assistant/tool-result batch uninterrupted. Kotlin
                     // also deduplicates and emits readable images after all matched results.
-                    tool_image_sources.push(content);
+                    if has_image_links {
+                        tool_image_sources.push(content.clone());
+                    }
+                    if has_audio_links {
+                        tool_audio_sources.push(content);
+                    }
                 }
             }
         }
         self.append_readable_image_message_if_needed(
             &mut rewritten,
             &tool_image_sources,
+            "tool result",
+        );
+        self.append_readable_audio_message_if_needed(
+            &mut rewritten,
+            &tool_audio_sources,
             "tool result",
         );
         *messages = rewritten;
@@ -807,6 +835,47 @@ impl OpenAIProvider {
                 "image_url": {
                     "url": format!("data:{};base64,{}", image.mime_type, image.base64_data),
                 },
+            }));
+        }
+        messages.push(json!({"role": "user", "content": content}));
+    }
+
+    /// Preserves audio from roles that cannot directly carry multimodal content,
+    /// mirroring the readable-image relay for audio-capable chat models.
+    fn append_readable_audio_message_if_needed(
+        &self,
+        messages: &mut Vec<Value>,
+        source_contents: &[String],
+        source_label: &str,
+    ) {
+        if !self.supports_audio {
+            return;
+        }
+        let mut seen_ids = HashSet::new();
+        let mut audios = Vec::new();
+        for source in source_contents {
+            for link in MediaLinkParser::extract_media_links(&self.input_content_text(source))
+                .into_iter()
+                .filter(|link| link.link_type == "audio")
+            {
+                if seen_ids.insert(link.id.clone()) {
+                    audios.push(link);
+                }
+            }
+        }
+        if audios.is_empty() {
+            return;
+        }
+        let description = if audios.len() == 1 {
+            format!("The previous {source_label} included this audio.")
+        } else {
+            format!("The previous {source_label} included these audio clips.")
+        };
+        let mut content = vec![json!({"type": "text", "text": description})];
+        for audio in audios {
+            content.push(json!({
+                "type": "input_audio",
+                "input_audio": self.build_input_audio_payload(&audio),
             }));
         }
         messages.push(json!({"role": "user", "content": content}));
