@@ -1405,12 +1405,13 @@ struct AndroidPtyCommand {
     startupInput: Option<String>,
 }
 
-/// Validates the selected rootfs and keeps the host filesystem itself out of the launcher.
+/// Defers chroot filesystem checks to Root because another app may own the rootfs.
 fn androidProfileRootfs(profile: &operit_host_api::TerminalProfile) -> HostResult<std::path::PathBuf> {
     let rootfs = match (profile.terminal.as_str(), profile.options.get("rootfs")) {
-        (PROOT_TERMINAL | CHROOT_TERMINAL, Some(path)) if Path::new(path).is_absolute() => {
-            Path::new(path).canonicalize()?
+        (CHROOT_TERMINAL, Some(path)) if Path::new(path).is_absolute() && Path::new(path).parent().is_some() => {
+            return Ok(path.into());
         }
+        (PROOT_TERMINAL, Some(path)) if Path::new(path).is_absolute() => Path::new(path).canonicalize()?,
         (PROOT_TERMINAL, None) => requiredAndroidRuntimePath("OPERIT_ANDROID_ROOTFS_DIR")?.canonicalize()?,
         _ => return Err(HostError::new("Android chroot requires an absolute rootfs directory")),
     };

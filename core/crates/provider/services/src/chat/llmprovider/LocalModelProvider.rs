@@ -1,5 +1,5 @@
 use super::AIService::{
-    response_stream_from_events, AIService, AiServiceError, SendMessageRequest,
+    SharedAiResponseStream, AIService, AiServiceError, SendMessageRequest,
 };
 use super::OpenAIProvider::OpenAIProvider;
 use super::ThinkingDialect::ThinkingDialect;
@@ -9,6 +9,10 @@ use operit_model::ModelConfigData::LocalModelRuntimeSettings;
 use operit_model::AiResponseStream::AiResponseStream;
 use operit_model::AiResponseStream::AiResponseEvent;
 use serde_json::Value;
+use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
+use std::sync::{Arc, OnceLock};
+#[cfg(test)]
+use super::AIService::response_stream_from_events;
 
 #[cfg(test)]
 #[path = "../../../../tests/ProviderMediaTestSupport.rs"]
@@ -23,7 +27,7 @@ pub struct LocalChatAIProvider {
     enable_tool_call: bool,
     inputTokens: i64,
     outputTokens: i64,
-    reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
+    reportedUsage: Arc<OnceLock<ProviderUsageSnapshot>>,
 }
 impl LocalChatAIProvider {
     /// Configures native model tools or the explicitly selected XML compatibility protocol.
@@ -52,7 +56,7 @@ impl LocalChatAIProvider {
             enable_tool_call,
             inputTokens: 0,
             outputTokens: 0,
-            reportedUsage: None,
+            reportedUsage: Default::default(),
         }
     }
 
@@ -60,7 +64,7 @@ impl LocalChatAIProvider {
     fn build_request(&self, request: &SendMessageRequest) -> Result<Value, AiServiceError> {
         let mut body = self.serializer.create_request_body_without_thinking(request)?;
         body["native_tools"] = self.enable_tool_call.into();
-        body["stream"] = false.into();
+        body["stream"] = request.stream.into();
         body.as_object_mut().expect("local request is an object").remove("stream_options");
         ThinkingDialect::LocalRuntime.apply(&mut body, &request.thinking)?;
         if let Some(maximum) = body.get("max_completion_tokens").cloned() {
@@ -74,14 +78,14 @@ impl LocalChatAIProvider {
 impl AIService for LocalChatAIProvider {
     /// Returns the inference runtime's measured token counts.
     fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
-        self.reportedUsage.clone()
+        self.reportedUsage.get().cloned()
     }
 
     fn input_token_count(&self) -> i64 {
-        self.inputTokens
+        self.inputTokens + self.reportedUsage.get().and_then(|u| u.totalInputTokens).unwrap_or(0)
     }
     fn output_token_count(&self) -> i64 {
-        self.outputTokens
+        self.outputTokens + self.reportedUsage.get().and_then(|u| u.outputTokens).unwrap_or(0)
     }
     fn provider_model(&self) -> String {
         format!("LOCAL_MODEL:{}", self.model)
@@ -89,7 +93,7 @@ impl AIService for LocalChatAIProvider {
     fn reset_token_counts(&mut self) {
         self.inputTokens = 0;
         self.outputTokens = 0;
-        self.reportedUsage = None;
+        self.reportedUsage = Default::default();
     }
     /// Parses XML only when the model profile explicitly disables native tool calling.
     fn uses_text_tool_protocol(&self) -> bool { !self.enable_tool_call }
@@ -99,33 +103,35 @@ impl AIService for LocalChatAIProvider {
         request: SendMessageRequest,
     ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         let body = self.build_request(&request)?;
-        let response = self
-            .runtime
-            .support()
-            .generateLocalLlm(
-                self.settings.inferenceBindingKey.clone(),
-                self.model.clone(),
-                body,
-                serde_json::to_value(&self.settings)
-                    .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?,
-            )
-            .await
-            .map_err(AiServiceError::RequestFailed)?;
-        self.inputTokens += response["metadata"]["inputTokens"].as_i64().unwrap_or(0);
-        self.outputTokens += response["metadata"]["outputTokens"].as_i64().unwrap_or(0);
-        let input = response["metadata"]["inputTokens"].as_i64().filter(|n| *n >= 0);
-        let output = response["metadata"]["outputTokens"].as_i64().filter(|n| *n >= 0);
-        self.reportedUsage = (input.is_some() || output.is_some()).then_some(
-            operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot {
-                uncachedInputTokens: input,
-                totalInputTokens: input,
-                cachedInputTokens: Some(0),
-                outputTokens: output,
-                reasoningIncludedInOutput: true,
-                ..Default::default()
-            },
-        );
-        Ok(response_stream_from_events(decode_local_response(&response, self.enable_tool_call)?))
+        let settings = serde_json::to_value(&self.settings)
+            .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
+        let output = SharedAiResponseStream::new();
+        let producer = output.clone();
+        let onToken = request.stream.then(|| {
+            let stream = output.clone();
+            Box::new(move |thinking: bool, text: &str| {
+                stream.emit(if thinking { AiResponseEvent::thinking(text) } else { AiResponseEvent::text(text) });
+            }) as Box<dyn Fn(bool, &str) + Send>
+        });
+        let runtime = self.runtime.clone();
+        let binding = self.settings.inferenceBindingKey.clone();
+        let model = self.model.clone();
+        let native = self.enable_tool_call;
+        let usage = Arc::new(OnceLock::new());
+        let reported = usage.clone();
+        operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
+            .scheduleHostRuntimeAsyncTask("local-llm-response", Box::new(move || Box::pin(async move {
+                let result = runtime.support().generateLocalLlm(binding, model, body, settings, onToken)
+                    .await.map_err(AiServiceError::RequestFailed)
+                    .and_then(|response| finish_local_response(&producer, &response, native, &reported));
+                if let Err(error) = result { producer.set_terminal_failure(error.to_string()); }
+                producer.close();
+            })))
+            .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
+        self.inputTokens = self.input_token_count();
+        self.outputTokens = self.output_token_count();
+        self.reportedUsage = usage;
+        Ok(Box::new(output))
     }
     async fn calculate_input_tokens(
         &self,
@@ -144,11 +150,47 @@ impl AIService for LocalChatAIProvider {
                 serde_json::json!({"messages":[{"role":"user","content":"Hi"}],"max_tokens":4}),
                 serde_json::to_value(&self.settings)
                     .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?,
+                None,
             )
             .await
             .map_err(AiServiceError::RequestFailed)?;
         Ok(response["text"].as_str().unwrap_or_default().to_string())
     }
+}
+
+/// Commits usage, parser tails and complete tool calls without replaying streamed text.
+fn finish_local_response(
+    stream: &SharedAiResponseStream,
+    response: &Value,
+    native: bool,
+    usage: &OnceLock<ProviderUsageSnapshot>,
+) -> Result<(), AiServiceError> {
+    let input = response["metadata"]["inputTokens"].as_i64().filter(|n| *n >= 0);
+    let output = response["metadata"]["outputTokens"].as_i64().filter(|n| *n >= 0);
+    if input.is_some() || output.is_some() {
+        let _ = usage.set(ProviderUsageSnapshot {
+            uncachedInputTokens: input,
+            totalInputTokens: input,
+            cachedInputTokens: Some(0),
+            outputTokens: output,
+            reasoningIncludedInOutput: true,
+            ..Default::default()
+        });
+    }
+    let parts = stream.current_parts();
+    for mut event in decode_local_response(response, native)? {
+        if let AiResponseEvent::Text { kind, text } = &mut event {
+            let sent: String = parts.iter().filter(|part| part.kind == *kind)
+                .map(|part| part.content.as_str()).collect();
+            if !text.starts_with(&sent) {
+                return Err(AiServiceError::RequestFailed("Local stream differs from final response".into()));
+            }
+            text.drain(..sent.len());
+            if text.is_empty() { continue; }
+        }
+        stream.emit(event);
+    }
+    Ok(())
 }
 
 /// Accepts engine-decoded native calls without interpreting model text as application XML.
@@ -199,6 +241,23 @@ mod tests {
         ]);
         request.available_tools = vec![ToolPrompt::new("read_file".into(), "Read".into())];
         provider.build_request(&request).unwrap()
+    }
+
+    /// Checks that streamed prefixes are visible before completion and committed only once.
+    #[test]
+    fn local_stream_preserves_deltas_and_usage() {
+        let stream = SharedAiResponseStream::new();
+        let usage = OnceLock::new();
+        stream.emit(AiResponseEvent::thinking("why"));
+        stream.emit(AiResponseEvent::text("你"));
+        assert_eq!(stream.current_parts().last().unwrap().content, "你");
+        finish_local_response(&stream, &json!({
+            "message":{"reasoning_content":"why", "content":"你好"},
+            "metadata":{"inputTokens":4,"outputTokens":3}
+        }), true, &usage).unwrap();
+        let parts = stream.current_parts();
+        assert_eq!(parts.iter().map(|part| part.content.as_str()).collect::<String>(), "why你好");
+        assert_eq!(usage.get().unwrap().outputTokens, Some(3));
     }
 
     /// Keeps declarations, argument types, identities and result roles in native model requests.

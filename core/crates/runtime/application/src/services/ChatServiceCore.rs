@@ -484,7 +484,7 @@ impl ChatServiceCore {
         let context = self.runtimeToolHandler().getContext();
         async move {
             context.runtimeStorageHost.as_ref().ok_or("Local inference requires runtime storage")?;
-            super::LocalLlmService::executeLocalLlm(context, modelBinding, requestJson, settingsJson).await
+            super::LocalLlmService::executeLocalLlm(context, modelBinding, requestJson, settingsJson, None).await
         }
     }
 

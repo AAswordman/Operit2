@@ -3592,7 +3592,7 @@ pub struct LocalTtsInferenceHostResponse {
 
 #[async_trait]
 pub trait LocalInferenceHost: Send + Sync {    /// Generates chat text using a model capability resolved by the platform host.
-    fn generateLocalChat(&self, _engine: &str, _model: &dyn FileSource, _request: &str, _settings: &str) -> HostResult<String> {
+    fn generateLocalChat(&self, _engine: &str, _model: &dyn FileSource, _request: &str, _settings: &str, _onToken: Option<Box<dyn Fn(bool, &str) + Send>>) -> HostResult<String> {
         Err(HostError::new("Local chat inference is unavailable on this host"))
     }
     /// Releases the native model cache on its owning host.

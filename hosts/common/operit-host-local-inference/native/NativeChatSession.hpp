@@ -49,6 +49,11 @@ public:
     /// Returns template-declared stop strings without hiding parser delimiters from the engine.
     const std::vector<std::string> &stops() const { return session->additional_stops(); }
 
+    /// Parses a new safe prefix using the same template as final tool decoding.
+    const common_chat_msg &feed(const std::string &chunk) {
+        return session->feed(vocabulary ? common_chat_input_tokenize(vocabulary, chunk) : common_chat_input(chunk));
+    }
+
     /// Decodes model-native syntax into an OpenAI-shaped assistant message exactly once.
     nlohmann::json finish(const std::string &output) {
         const auto input = vocabulary ? common_chat_input_tokenize(vocabulary, output) : common_chat_input(output);

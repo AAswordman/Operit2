@@ -38,6 +38,7 @@ pub(crate) async fn generateRoutedLocalLlm(
     modelBinding: String,
     requestJson: String,
     settingsJson: String,
+    onToken: Option<Box<dyn Fn(bool, &str) + Send>>,
 ) -> Result<LocalChatResponse, String> {
     generateWithRoute(
         context,
@@ -45,6 +46,7 @@ pub(crate) async fn generateRoutedLocalLlm(
         modelBinding,
         requestJson,
         settingsJson,
+        onToken,
         operit_link::coreRouteRuntime(),
     )
     .await
@@ -57,6 +59,7 @@ async fn generateWithRoute(
     modelBinding: String,
     requestJson: String,
     settingsJson: String,
+    onToken: Option<Box<dyn Fn(bool, &str) + Send>>,
     route: Option<Arc<dyn operit_link::CoreRouteRuntime>>,
 ) -> Result<LocalChatResponse, String> {
     let storage = context
@@ -96,7 +99,7 @@ async fn generateWithRoute(
             );
         }
     }
-    executeLocalLlm(context, modelBinding, requestJson, settingsJson).await
+    executeLocalLlm(context, modelBinding, requestJson, settingsJson, onToken).await
 }
 
 /// Runs CPU-intensive native inference away from the runtime event loop.
@@ -105,6 +108,7 @@ pub(crate) async fn executeLocalLlm(
     modelBinding: String,
     requestJson: String,
     settingsJson: String,
+    onToken: Option<Box<dyn Fn(bool, &str) + Send>>,
 ) -> Result<LocalChatResponse, String> {
     let selection =
         super::LocalProviderService::LocalProviderService::parseModelBinding(modelBinding)?;
@@ -148,7 +152,7 @@ pub(crate) async fn executeLocalLlm(
             "local-llm-inference",
             Box::new(move || {
                 let result = host
-                    .generateLocalChat(engine, &model, &requestJson, &settingsJson)
+                    .generateLocalChat(engine, &model, &requestJson, &settingsJson, onToken)
                     .map_err(|error| error.to_string())
                     .and_then(|result| {
                         serde_json::from_str(&result).map_err(|error| error.to_string())
@@ -211,6 +215,7 @@ mod tests {
             "qwen@revision".into(),
             r#"{"messages":[{"role":"user","content":"hello"}]}"#.into(),
             "{}".into(),
+            None,
             Some(route.clone()),
         )
         .await
@@ -245,6 +250,7 @@ mod tests {
             "qwen@revision".into(),
             "{}".into(),
             "{}".into(),
+            None,
             None,
         )
         .await

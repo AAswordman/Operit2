@@ -192,7 +192,7 @@ impl LocalModelService {
         )?;
         super::LocalLlmService::generateRoutedLocalLlm(self.context.clone(), key, modelBinding,
             serde_json::json!({"messages":[{"role":"user", "content":prompt}], "max_tokens":256, "enable_thinking":false}).to_string(),
-            serde_json::to_string(&settings).map_err(errorString)?).await
+            serde_json::to_string(&settings).map_err(errorString)?, None).await
     }
 
     /// Releases cached model weights on this device.

@@ -24,7 +24,12 @@ pub(super) fn connect(
     let directory = gateway_device_socket_dir(runtime, workspace);
     let socket = control_endpoint(runtime, workspace);
     let connector = connector();
-    if !gateway_control_probe(&socket, identity, &connector) {
+    let running = gateway_control_probe(&socket, identity, &connector);
+    #[cfg(windows)]
+    let restart = running && gateway_host::gateway_needs_elevation(&socket, &connector)?;
+    #[cfg(not(windows))]
+    let restart = false;
+    if !running || restart {
         let profile = serde_json::json!({
             "runtimeRoot": runtime, "workspaceRoot": workspace,
             "activeIdentityId": identity,
@@ -37,7 +42,7 @@ pub(super) fn connect(
         let log = gateway_host::private_open_options().create(true).truncate(true).write(true)
             .open(&log_path).map_err(|error| error.to_string())?;
         let status = command
-            .args(["gateway", "start"])
+            .args(["gateway", if restart { "restart" } else { "start" }])
             .env("OPERIT_GATEWAY_PROFILE", profile.to_string())
             .stdin(std::process::Stdio::null())
             .stderr(log.try_clone().map_err(|error| error.to_string())?)
@@ -61,6 +66,10 @@ pub(super) fn connect(
                 "Identity gateway did not expose its configured control endpoint: {}",
                 socket.display()
             ));
+        }
+        #[cfg(windows)]
+        if gateway_host::gateway_needs_elevation(&socket, &connector)? {
+            return Err("The Windows gateway did not start with administrator privileges".into());
         }
     }
     connected_client(gateway_attach(&socket, identity, &connector)?, connector)

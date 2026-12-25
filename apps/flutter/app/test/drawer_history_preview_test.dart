@@ -102,9 +102,11 @@ void main() {
           _DrawerBridge(),
           _histories('A', 25),
           conversationsOnly: desktop,
+          showRecents: true,
           viewportSize: const Size(500, 2400),
         );
-        expect(find.text('展开更多 21'), findsNWidgets(desktop ? 2 : 1));
+        expect(find.text('展开更多 21'), findsNWidgets(2));
+        expect(_recentIds(tester), hasLength(4));
         if (desktop) {
           final project = find.byKey(const ValueKey('workspace-chat:A-0'));
           final recent = find.byKey(const ValueKey('recent-chat:A-0'));
@@ -120,15 +122,13 @@ void main() {
           await _pumpSidebar(tester);
           expect(_workspaceIds(tester), hasLength(count));
           if (count == 14) expect(find.text('展开更多 11'), findsOneWidget);
-          if (desktop) expect(_recentIds(tester), hasLength(4));
+          expect(_recentIds(tester), hasLength(4));
         }
-        if (desktop) {
-          await tester.tap(find.byKey(const ValueKey('recent-history-limit')));
-          await _pumpSidebar(tester);
-          expect(_recentIds(tester), hasLength(14));
-          expect(find.text('展开更多 11'), findsOneWidget);
-          expect(_workspaceIds(tester), hasLength(4));
-        }
+        await tester.tap(find.byKey(const ValueKey('recent-history-limit')));
+        await _pumpSidebar(tester);
+        expect(_recentIds(tester), hasLength(14));
+        expect(find.text('展开更多 11'), findsOneWidget);
+        expect(_workspaceIds(tester), hasLength(4));
       },
     );
 
@@ -141,11 +141,10 @@ void main() {
           bridge,
           _histories('A', 2000),
           conversationsOnly: desktop,
+          showRecents: true,
           viewportSize: const Size(320, 800),
         );
-        final first = find.byKey(
-          ValueKey(desktop ? 'recent-chat:A-0' : 'workspace-chat:A-0'),
-        );
+        final first = find.byKey(const ValueKey('recent-chat:A-0'));
         final original = tester.state(first);
         await tester.tap(find.byTooltip('搜索对话'));
         await _pumpSidebar(tester);
@@ -180,18 +179,15 @@ void main() {
         await _pumpSidebar(tester);
         expect(first, findsOneWidget);
         expect(tester.state(first), isNot(same(original)));
-        if (desktop) {
-
-          expect(_recentIds(tester).length, lessThan(40));
-          controller.jumpTo(12000);
-          await _pumpSidebar(tester);
-          expect(_recentIds(tester), isNotEmpty);
-          expect(_recentIds(tester), isNot(contains('A-0')));
-          expect(
-            find.byType(ConversationDrawerItem).evaluate().length,
-            lessThan(80),
-          );
-        }
+        expect(_recentIds(tester).length, lessThan(40));
+        controller.jumpTo(12000);
+        await _pumpSidebar(tester);
+        expect(_recentIds(tester), isNotEmpty);
+        expect(_recentIds(tester), isNot(contains('A-0')));
+        expect(
+          find.byType(ConversationDrawerItem).evaluate().length,
+          lessThan(80),
+        );
         expect(tester.takeException(), isNull);
       },
     );
@@ -210,6 +206,7 @@ void main() {
           bridge,
           histories,
           conversationsOnly: desktop,
+          showRecents: true,
         );
         expect(_workspaceIds(tester), ['A-0']);
         await tester.tap(find.byKey(const ValueKey('chat-children:A-0')));
@@ -1176,7 +1173,8 @@ void main() {
     await _pumpSidebar(tester);
     await tester.enterText(find.byType(TextField), 'A-5');
     await _pumpSidebar(tester);
-    expect(_visibleIds(tester), <String>['A-5']);
+    expect(_workspaceIds(tester), <String>['A-5']);
+    expect(_recentIds(tester), <String>['A-5']);
     expect(_limitButton('A'), findsNothing);
     await tester.enterText(find.byType(TextField), '');
     await _pumpSidebar(tester);
@@ -1535,6 +1533,7 @@ void main() {
             bridge,
             histories,
             conversationsOnly: desktop,
+          showRecents: true,
           );
           final header = find.byKey(
             const ValueKey('workspace-header:workspace:A'),
@@ -2000,6 +1999,7 @@ Future<void> _pumpDrawer(
   List<core.ChatHistoryListItem> histories, {
   String? currentChatId,
   bool conversationsOnly = false,
+  bool showRecents = false,
   Set<String> streamingIds = const <String>{},
   Map<String, DrawerAttention> attention = const {},
   Size? viewportSize,
@@ -2052,6 +2052,11 @@ Future<void> _pumpDrawer(
     ),
   );
   await _pumpSidebar(tester);
+  // Isolate project interactions from duplicate shortcuts in mobile drawer tests.
+  if (!conversationsOnly && !showRecents && _recentIds(tester).isNotEmpty) {
+    await tester.tap(find.byKey(const ValueKey('recent-history-header')));
+    await _pumpSidebar(tester);
+  }
 }
 
 /// Pumps finite sidebar transitions without waiting for streaming animations to stop.

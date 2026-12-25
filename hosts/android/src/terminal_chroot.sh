@@ -7,8 +7,17 @@ shift 4
 
 # Requires Root and private propagation before mounting anything.
 [ "$(/system/bin/id -u)" = 0 ] || exit 126
+# Resolve private app paths as Root and use the same directory for mounts and chroot.
+rootfs=$(/system/bin/realpath "$rootfs") || exit 125
+[ -d "$rootfs" ] && [ "$rootfs" != / ] || {
+    printf 'chroot requires a dedicated rootfs directory: %s\n' "$rootfs" >&2
+    exit 125
+}
+[ -f "$rootfs/bin/bash" ] || {
+    printf 'chroot rootfs must contain /bin/bash: %s\n' "$rootfs" >&2
+    exit 125
+}
 /system/bin/mount -o rprivate none /
-[ "$rootfs" != / ] && [ "$(/system/bin/realpath "$rootfs")" = "$rootfs" ] || exit 125
 
 # Reject guest symlinks component by component, before creating a mount point.
 guest_directory() {

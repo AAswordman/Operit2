@@ -12,12 +12,79 @@ class _SidebarRow {
 }
 
 extension _LazyWorkspaceContent on _DrawerContentState {
+  /// Uses canonical activity times across projects, independently of manual order.
+  List<core_proxy.ChatHistoryListItem> _recentHistories(
+    List<_WorkspaceSection> sections,
+  ) {
+    final visibleIds = {
+      for (final section in sections)
+        for (final history in section.histories) history.id,
+    };
+    final recent = widget.histories.indexed
+        .where((entry) => visibleIds.contains(entry.$2.id))
+        .map(
+          (entry) => (
+            history: entry.$2,
+            updatedAt:
+                DateTime.tryParse(entry.$2.updatedAt)?.microsecondsSinceEpoch ??
+                0,
+            originalOrder: entry.$1,
+          ),
+        )
+        .toList();
+    recent.sort((left, right) {
+      final activity = right.updatedAt.compareTo(left.updatedAt);
+      return activity != 0
+          ? activity
+          : left.originalOrder.compareTo(right.originalOrder);
+    });
+    return recent.map((entry) => entry.history).toList(growable: false);
+  }
+
+  /// Builds only the recent-section header; conversation rows belong to the lazy sliver.
+  Widget _recentHeader() {
+    final appearance = widget.appearance;
+    final open =
+        _searchController.text.trim().isNotEmpty || !_recentHistoryCollapsed;
+    return Padding(
+      key: const ValueKey('recent-history-section'),
+      padding: const EdgeInsetsDirectional.fromSTEB(14, 2, 12, 0),
+      child: InkWell(
+        key: const ValueKey('recent-history-header'),
+        borderRadius: BorderRadius.circular(8),
+        onTap: _toggleRecentHistory,
+        child: Padding(
+          padding: const EdgeInsetsDirectional.fromSTEB(8, 4, 6, 4),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  AppLocalizationContext.current.uiDrawerContentDesktopChild,
+                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                    color: appearance.titleColor,
+                    fontSize: 12.5,
+                    fontWeight: OperitFontWeight.medium,
+                  ),
+                ),
+              ),
+              Icon(
+                open ? Icons.expand_less : Icons.expand_more,
+                size: 18,
+                color: appearance.itemColor.withValues(alpha: 0.7),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   /// Shares one recycling sliver across projects, groups, branches, and recent chats.
   Widget _workspaceHistorySliver(
     List<_WorkspaceSection> sections,
-    bool searching, {
-    List<core_proxy.ChatHistoryListItem> recent = const [],
-  }) {
+    bool searching,
+  ) {
+    final recent = _recentHistories(sections);
     final rows = <_SidebarRow>[
       if (recent.isNotEmpty) ..._recentHistoryRows(recent, searching),
       for (var index = 0; index < sections.length; index++)
@@ -294,7 +361,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     List<core_proxy.ChatHistoryListItem> histories,
     bool searching,
   ) sync* {
-    yield _SidebarRow('recent:header', _desktopRecentHeader);
+    yield _SidebarRow('recent:header', _recentHeader);
     if (!searching && _recentHistoryCollapsed) return;
     const initialLimit = _DrawerContentState._previewLimit;
     final limit = initialLimit + (_previewExtras[null] ?? 0);

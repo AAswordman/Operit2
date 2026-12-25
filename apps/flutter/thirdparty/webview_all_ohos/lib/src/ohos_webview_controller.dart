@@ -1558,7 +1558,7 @@ class OhosWebViewWidgetCreationParams
     required super.controller,
     super.layoutDirection,
     super.gestureRecognizers,
-    this.displayWithHybridComposition = true,
+    this.displayWithHybridComposition = false,
     @visibleForTesting InstanceManager? instanceManager,
     @visibleForTesting
     this.platformViewsServiceProxy = const PlatformViewsServiceProxy(),
@@ -1569,7 +1569,7 @@ class OhosWebViewWidgetCreationParams
   /// [PlatformWebViewWidgetCreationParams].
   OhosWebViewWidgetCreationParams.fromPlatformWebViewWidgetCreationParams(
     PlatformWebViewWidgetCreationParams params, {
-    bool displayWithHybridComposition = true,
+    bool displayWithHybridComposition = false,
     @visibleForTesting InstanceManager? instanceManager,
     @visibleForTesting
     PlatformViewsServiceProxy platformViewsServiceProxy =
@@ -1604,7 +1604,7 @@ class OhosWebViewWidgetCreationParams
   /// Native display composition keeps ArkWeb in the ArkUI display and input
   /// trees. It requires the SDK's OHOS external-view embedder.
   ///
-  /// Defaults to true.
+  /// Defaults to false so Flutter composites the WebView texture.
   final bool displayWithHybridComposition;
 
   @override
