@@ -117,8 +117,8 @@ impl ModelConfigConnectionTester {
         };
         let protocol = Self::testProtocol(&configForTest)?;
         let parameters = Self::testParameters(&protocol, parameters);
-        let items =
-            Self::testService(serviceHandle, &configForTest.capabilities, parameters, stream).await;
+        let thinking = RequestThinking::for_model(&configForTest.thinking, configForTest.thinkingLevel, true);
+        let items = Self::testService(serviceHandle, &configForTest.capabilities, thinking, parameters, stream).await;
 
         Ok(Self::report(configForTest, items))
     }
@@ -127,10 +127,11 @@ impl ModelConfigConnectionTester {
     pub async fn testApiKey(config: ResolvedModelConfig, context: ProviderRuntimeContext) -> Result<(), String> {
         let protocol = Self::testProtocol(&config)?;
         let parameters = Self::testParameters(&protocol, config.parameters.clone());
+        let thinking = RequestThinking::for_model(&config.thinking, config.thinkingLevel, true);
         let mut service = MultiServiceManager::new(context).createServiceForConfig(config).map_err(|error| error.to_string())?;
         let result = Self::executeTestRequest(&mut service, SendMessageRequest {
             chat_history: vec![PromptTurn::new(PromptTurnKind::USER, "Hi")],
-            model_parameters: parameters, thinking: RequestThinking::default(), stream: false,
+            model_parameters: parameters, thinking, stream: false,
             available_tools: Vec::new(), preserve_think_in_history: false, enable_retry: false,
             on_non_fatal_error: None, on_tool_invocation: None,
         }).await;
@@ -150,6 +151,7 @@ impl ModelConfigConnectionTester {
     async fn testService(
         mut service: Box<dyn AIService>,
         capabilities: &ModelCapabilities,
+        thinking: RequestThinking,
         parameters: Vec<ModelParameter<Value>>,
         stream: bool,
     ) -> Vec<ModelConnectionTestItem> {
@@ -161,7 +163,7 @@ impl ModelConfigConnectionTester {
                     SendMessageRequest {
                         chat_history: vec![PromptTurn::new(PromptTurnKind::USER, "Hi")],
                         model_parameters: parameters.clone(),
-                        thinking: RequestThinking::default(),
+                        thinking: thinking.clone(),
                         stream,
                         available_tools: Vec::new(),
                         preserve_think_in_history: false,
@@ -176,7 +178,7 @@ impl ModelConfigConnectionTester {
 
             if capabilities.toolCall {
                 Self::runCase(&mut items, ModelConnectionTestType::TOOL_CALL, || async {
-                    Self::testToolCall(&mut service, &parameters, stream).await
+                    Self::testToolCall(&mut service, &parameters, &thinking, stream).await
                 })
                 .await;
             }
@@ -200,7 +202,7 @@ impl ModelConfigConnectionTester {
                         SendMessageRequest {
                             chat_history: vec![PromptTurn::new(PromptTurnKind::USER, prompt)],
                             model_parameters: parameters.clone(),
-                            thinking: RequestThinking::default(),
+                            thinking: thinking.clone(),
                             stream,
                             available_tools: Vec::new(),
                             preserve_think_in_history: false,
@@ -234,7 +236,7 @@ impl ModelConfigConnectionTester {
                         SendMessageRequest {
                             chat_history: vec![PromptTurn::new(PromptTurnKind::USER, prompt)],
                             model_parameters: parameters.clone(),
-                            thinking: RequestThinking::default(),
+                            thinking: thinking.clone(),
                             stream,
                             available_tools: Vec::new(),
                             preserve_think_in_history: false,
@@ -268,7 +270,7 @@ impl ModelConfigConnectionTester {
                         SendMessageRequest {
                             chat_history: vec![PromptTurn::new(PromptTurnKind::USER, prompt)],
                             model_parameters: parameters.clone(),
-                            thinking: RequestThinking::default(),
+                            thinking: thinking.clone(),
                             stream,
                             available_tools: Vec::new(),
                             preserve_think_in_history: false,
@@ -295,6 +297,7 @@ impl ModelConfigConnectionTester {
     async fn testToolCall(
         service: &mut Box<dyn AIService>,
         parameters: &[ModelParameter<Value>],
+        thinking: &RequestThinking,
         stream: bool,
     ) -> Result<(), String> {
         let mut history = vec![
@@ -309,7 +312,7 @@ impl ModelConfigConnectionTester {
             SendMessageRequest {
                 chat_history: history.clone(),
                 model_parameters: parameters.to_vec(),
-                thinking: RequestThinking::default(),
+                thinking: thinking.clone(),
                 stream,
                 available_tools: vec![Self::echoToolPrompt()],
                 preserve_think_in_history: false,
@@ -333,7 +336,7 @@ impl ModelConfigConnectionTester {
             SendMessageRequest {
                 chat_history: history,
                 model_parameters: parameters.to_vec(),
-                thinking: RequestThinking::default(),
+                thinking: thinking.clone(),
                 stream,
                 available_tools: vec![Self::echoToolPrompt()],
                 preserve_think_in_history: false,
