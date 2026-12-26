@@ -6,7 +6,7 @@ impl Operit1SnapshotImportManager {
         &self,
         parsed: &ParsedOperit1Snapshot,
         plan: &SnapshotFileImportPlan,
-        archive: &OperitChatArchive,
+        references: &Operit1References,
     ) -> Result<(i32, i32), String> {
         use crate::data::backup::CharacterPluginLegacyData::SharedMemoryStore;
         use crate::data::backup::CharacterPluginMigration::{
@@ -117,7 +117,7 @@ impl Operit1SnapshotImportManager {
                     metadata.uncompressedSize,
                     &owner,
                     plan,
-                    archive,
+                    references,
                     &producerNodeId,
                 );
                 self.storageHost

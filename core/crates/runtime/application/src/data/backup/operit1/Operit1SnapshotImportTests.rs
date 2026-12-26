@@ -366,11 +366,10 @@ fn memory_space_import_preserves_fixed_bindings_without_registry_metadata() {
     writeArchiveEntryToStorage(host.as_ref(), &parsed, &entry, "runtime/orphan.mdb").unwrap();
     let mut connection = TestSqliteConnection::open(&fixture.databasePath);
     let bridge = prepareOperit1RoomImport(&mut connection).unwrap();
-    let archive = buildChatArchiveFromOperit1Database(bridge, &mut connection,
-        &SnapshotFileImportPlan::new(), &mut |_| {}, &mut Vec::new()).unwrap();
+    let references = readOperit1References(&mut connection, bridge).unwrap();
     assert!(buildOperit1PluginMemoryRecords(host.as_ref(), "runtime/orphan.mdb",
         parsed.archive.entries[&entry].uncompressedSize, "shared:orphan", &SnapshotFileImportPlan::new(),
-        &archive, "test-node").is_err());
+        &references, "test-node").is_err());
 }
 
 /// Requires registered documents while retaining and validating documents of unregistered live databases.
@@ -671,6 +670,10 @@ fn verifySourceProjection(version: i32, expectedPinned: bool) {
     assert_eq!(archive.chats.len(), 1);
     assert_eq!(archive.workspaces.len(), 1);
     let chat = &archive.chats[0];
+    let schema = prepareOperit1RoomImport(&mut connection).unwrap();
+    let references = readOperit1References(&mut connection, schema).unwrap();
+    let message = &chat.messages[0].baseMessage;
+    assert_eq!(references[&chat.id], vec![(message.timestamp, i64::from(message.selectedVariantIndex), message.sender.clone())]);
     assert_eq!(chat.id, "source-chat");
     assert_eq!(chat.inputTokens, i64::MAX - 1);
     assert_eq!(chat.displayOrder, 14);

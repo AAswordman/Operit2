@@ -1,3 +1,4 @@
+#[cfg(test)]
 #[allow(non_snake_case)]
 /// Projects a validated Room source schema into the current typed chat archive.
 fn buildChatArchiveFromOperit1Database<F>(
@@ -10,12 +11,40 @@ fn buildChatArchiveFromOperit1Database<F>(
 where
     F: FnMut(usize),
 {
+    let mut archive = OperitChatArchive {
+        archiveType: ARCHIVE_TYPE.into(), formatVersion: CURRENT_FORMAT_VERSION,
+        exportedAt: currentTimeMillis(), workspaces: Vec::new(), chats: Vec::new(),
+    };
+    visitOperit1Chats(sourceSchema, connection, fileImportPlan, onMessageParsed, issues, &mut |batch, _| {
+        archive.workspaces.extend(batch.workspaces);
+        archive.chats.extend(batch.chats);
+        Ok(())
+    })?;
+    Ok(archive)
+}
+
+/// Receives one conversation and its newly encountered workspaces at a time.
+type ChatSink<'a> = dyn FnMut(OperitChatArchive, &mut Vec<String>) -> Result<(), String> + 'a;
+
+#[allow(non_snake_case)]
+/// Projects a validated Room source schema into the current typed chat archive.
+fn visitOperit1Chats<F>(
+    sourceSchema: Operit1RoomSchemaVersion,
+    connection: &mut dyn RuntimeSqliteConnection,
+    fileImportPlan: &SnapshotFileImportPlan,
+    onMessageParsed: &mut F,
+    issues: &mut Vec<String>,
+    sink: &mut ChatSink<'_>,
+) -> Result<(), String>
+where
+    F: FnMut(usize),
+{
     match sourceSchema {
         Operit1RoomSchemaVersion::V10 => {
-            buildChatArchiveFromOperit1RoomV10Database(connection, fileImportPlan, onMessageParsed, issues)
+            buildChatArchiveFromOperit1RoomV10Database(connection, fileImportPlan, onMessageParsed, issues, sink)
         }
         Operit1RoomSchemaVersion::V20 | Operit1RoomSchemaVersion::V21 => {
-            buildChatArchiveFromOperit1RoomV20Database(connection, fileImportPlan, onMessageParsed, issues)
+            buildChatArchiveFromOperit1RoomV20Database(connection, fileImportPlan, onMessageParsed, issues, sink)
         }
     }
 }
@@ -26,7 +55,8 @@ fn buildChatArchiveFromOperit1RoomV10Database<F>(
     fileImportPlan: &SnapshotFileImportPlan,
     onMessageParsed: &mut F,
     issues: &mut Vec<String>,
-) -> Result<OperitChatArchive, String>
+    sink: &mut ChatSink<'_>,
+) -> Result<(), String>
 where
     F: FnMut(usize),
 {
@@ -68,7 +98,7 @@ where
             Ok(chat) => Some(chat),
             Err(error) => { issues.push(format!("chats/metadata: {error}")); None }
         }).collect();
-    archiveFromOperit1Chats(chatRows, fileImportPlan, issues, |chatId, chatIndex| {
+    archiveFromOperit1Chats(chatRows, fileImportPlan, issues, sink, |chatId, chatIndex| {
         let mut onMessageForChat = || onMessageParsed(chatIndex);
         readOperit1RoomV10Messages(connection, chatId, &mut onMessageForChat)
     })
@@ -80,7 +110,8 @@ fn buildChatArchiveFromOperit1RoomV20Database<F>(
     fileImportPlan: &SnapshotFileImportPlan,
     onMessageParsed: &mut F,
     issues: &mut Vec<String>,
-) -> Result<OperitChatArchive, String>
+    sink: &mut ChatSink<'_>,
+) -> Result<(), String>
 where
     F: FnMut(usize),
 {
@@ -122,7 +153,7 @@ where
             Ok(chat) => Some(chat),
             Err(error) => { issues.push(format!("chats/metadata: {error}")); None }
         }).collect();
-    archiveFromOperit1Chats(chatRows, fileImportPlan, issues, |chatId, chatIndex| {
+    archiveFromOperit1Chats(chatRows, fileImportPlan, issues, sink, |chatId, chatIndex| {
         let mut onMessageForChat = || onMessageParsed(chatIndex);
         readOperit1RoomV20Messages(connection, chatId, &mut onMessageForChat)
     })
@@ -162,19 +193,21 @@ fn archiveFromOperit1Chats<F>(
     chatRows: Vec<Operit1ChatRow>,
     fileImportPlan: &SnapshotFileImportPlan,
     issues: &mut Vec<String>,
+    sink: &mut ChatSink<'_>,
     mut readMessages: F,
-) -> Result<OperitChatArchive, String>
+) -> Result<(), String>
 where
     F: FnMut(&str, usize) -> Result<Vec<OperitArchivedMessage>, String>,
 {
-    let mut chats = Vec::with_capacity(chatRows.len());
     let mut workspaces = Vec::new();
     let mut pathToId = std::collections::BTreeMap::<String, String>::new();
     let timestamp = currentTimeMillis();
     for (chatIndex, chat) in chatRows.into_iter().enumerate() {
         let chatId = chat.id.clone();
         let outcome = (|| -> Result<OperitArchivedChat, String> {
-            let mut messages = readMessages(&chat.id, chatIndex + 1)?;
+            let mut messages = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                readMessages(&chat.id, chatIndex + 1)
+            })).map_err(|_| format!("Failed to parse conversation {}", chatIndex + 1))??;
             migrateOperit1MessageTimestampIdentities(&mut messages)?;
             let path = rewriteOperit1ChatWorkspacePath(chat.workspace.as_deref(), fileImportPlan)
                 .map_err(|error| format!("Operit1 chat {} workspace: {error}", chat.id))?;
@@ -222,17 +255,14 @@ where
             })
         })();
         match outcome {
-            Ok(chat) => chats.push(chat),
+            Ok(chat) => sink(OperitChatArchive {
+                archiveType: ARCHIVE_TYPE.into(), formatVersion: CURRENT_FORMAT_VERSION,
+                exportedAt: timestamp, workspaces: std::mem::take(&mut workspaces), chats: vec![chat],
+            }, issues)?,
             Err(error) => issues.push(format!("chats/{chatId}: {error}")),
         }
     }
-    Ok(OperitChatArchive {
-        archiveType: ARCHIVE_TYPE.to_string(),
-        formatVersion: CURRENT_FORMAT_VERSION,
-        exportedAt: timestamp,
-        workspaces,
-        chats,
-    })
+    Ok(())
 }
 
 /// Converts Room message-ID identities into distinct per-chat timestamp identities.
@@ -240,15 +270,42 @@ where
 fn migrateOperit1MessageTimestampIdentities(
     messages: &mut [OperitArchivedMessage],
 ) -> Result<(), String> {
+    assignOperit1Timestamps(messages, |message| &mut message.baseMessage.timestamp)
+}
+
+type Operit1References = std::collections::BTreeMap<String, Vec<(i64, i64, String)>>;
+
+/// Reproduce chat ordering and collision handling without reading message bodies.
+fn readOperit1References(connection: &mut dyn RuntimeSqliteConnection, schema: Operit1RoomSchemaVersion) -> Result<Operit1References, String> {
+    let selected = match schema {
+        Operit1RoomSchemaVersion::V10 => "0",
+        Operit1RoomSchemaVersion::V20 | Operit1RoomSchemaVersion::V21 => "selectedVariantIndex",
+    };
+    let mut references = Operit1References::new();
+    let sql = format!("SELECT chatId, timestamp, {selected}, sender FROM messages WHERE chatId IN (SELECT id FROM chats) ORDER BY chatId, orderIndex, timestamp, messageId");
+    for row in connection.query(&sql, vec![]).map_err(|error| error.to_string())? {
+        references.entry(sqliteRowString(&row, 0, "messages.chatId")?).or_default().push((
+            sqliteRowI64(&row, 1, "messages.timestamp")?, sqliteRowI64(&row, 2, "messages.selectedVariantIndex")?,
+            sqliteRowString(&row, 3, "messages.sender")?,
+        ));
+    }
+    for messages in references.values_mut() {
+        assignOperit1Timestamps(messages, |message| &mut message.0)?;
+    }
+    Ok(references)
+}
+
+/// Assign the same unique timestamps to message bodies and memory references.
+fn assignOperit1Timestamps<T>(messages: &mut [T], field: fn(&mut T) -> &mut i64) -> Result<(), String> {
     // Room permits equal timestamps for distinct message IDs; Operit2 parts do not.
     // Reserve every source timestamp so collision conversion never changes another message.
     let sourceTimestamps = messages
-        .iter()
-        .map(|message| message.baseMessage.timestamp)
+        .iter_mut()
+        .map(|message| *field(message))
         .collect::<HashSet<_>>();
     let mut assignedTimestamps = HashSet::new();
     for message in messages {
-        let sourceTimestamp = message.baseMessage.timestamp;
+        let sourceTimestamp = *field(message);
         let mut timestamp = sourceTimestamp;
         while assignedTimestamps.contains(&timestamp) {
             timestamp = timestamp.checked_add(1).ok_or_else(|| {
@@ -261,7 +318,7 @@ fn migrateOperit1MessageTimestampIdentities(
             }
         }
         assignedTimestamps.insert(timestamp);
-        message.baseMessage.timestamp = timestamp;
+        *field(message) = timestamp;
     }
     Ok(())
 }
@@ -297,50 +354,54 @@ fn readOperit1RoomV10Messages<F>(
 where
     F: FnMut(),
 {
-    let rows = connection
-        .query(
-            r#"
-            SELECT sender, content, timestamp, orderIndex, roleName, provider, modelName
-            FROM messages
-            WHERE chatId = ?1
-            ORDER BY orderIndex ASC, timestamp ASC, messageId ASC
-            "#,
-            vec![SqliteValue::Text(chatId.to_string())],
-        )
-        .map_err(|error| error.to_string())?;
-    let mut messages = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let timestamp = sqliteRowI64(row, 2, "messages.timestamp")?;
-        let sender = sqliteRowString(row, 0, "messages.sender")?;
-        let content = sqliteRowString(row, 1, "messages.content")?;
-        let parts = parseOperit1MessageParts(&sender, content);
-        messages.push(OperitArchivedMessage {
-            baseMessage: ChatMessage {
-                sender,
-                pluginExtensions: std::collections::BTreeMap::new(),
-                parts,
-                timestamp,
-                roleName: sqliteRowString(row, 4, "messages.roleName")?,
-                selectedVariantIndex: 0,
-                variantCount: 1,
-                provider: sqliteRowString(row, 5, "messages.provider")?,
-                modelName: sqliteRowString(row, 6, "messages.modelName")?,
-                inputTokens: 0,
-                outputTokens: 0,
-                cachedInputTokens: 0,
-                sentAt: 0,
-                outputDurationMs: 0,
-                waitDurationMs: 0,
-                completedAt: 0,
-                completedExecutionGeneration: 0,
-                displayMode: ChatMessageDisplayMode::NORMAL,
-                isFavorite: false,
-                isVariantPreview: false,
-                contentStream: None,
-            },
-            variants: Vec::new(),
-        });
-        onMessageParsed();
+    let mut messages = Vec::new();
+    loop {
+        AppLogger::trace_detail("Operit1SnapshotImport", &format!("reading message page offset={}", messages.len()));
+        let rows = connection
+            .query(
+                r#"
+                SELECT sender, content, timestamp, orderIndex, roleName, provider, modelName
+                FROM messages
+                WHERE chatId = ?1
+                ORDER BY orderIndex ASC, timestamp ASC, messageId ASC LIMIT 64 OFFSET ?2
+                "#,
+                vec![SqliteValue::Text(chatId.to_string()), SqliteValue::Integer(messages.len() as i64)],
+            )
+            .map_err(|error| error.to_string())?;
+        for row in &rows {
+            let timestamp = sqliteRowI64(row, 2, "messages.timestamp")?;
+            let sender = sqliteRowString(row, 0, "messages.sender")?;
+            let content = sqliteRowString(row, 1, "messages.content")?;
+            let parts = parseOperit1MessageParts(&sender, content);
+            messages.push(OperitArchivedMessage {
+                baseMessage: ChatMessage {
+                    sender,
+                    pluginExtensions: std::collections::BTreeMap::new(),
+                    parts,
+                    timestamp,
+                    roleName: sqliteRowString(row, 4, "messages.roleName")?,
+                    selectedVariantIndex: 0,
+                    variantCount: 1,
+                    provider: sqliteRowString(row, 5, "messages.provider")?,
+                    modelName: sqliteRowString(row, 6, "messages.modelName")?,
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    cachedInputTokens: 0,
+                    sentAt: 0,
+                    outputDurationMs: 0,
+                    waitDurationMs: 0,
+                    completedAt: 0,
+                    completedExecutionGeneration: 0,
+                    displayMode: ChatMessageDisplayMode::NORMAL,
+                    isFavorite: false,
+                    isVariantPreview: false,
+                    contentStream: None,
+                },
+                variants: Vec::new(),
+            });
+            onMessageParsed();
+        }
+        if rows.len() < 64 { break; }
     }
     Ok(messages)
 }
@@ -354,58 +415,62 @@ fn readOperit1RoomV20Messages<F>(
 where
     F: FnMut(),
 {
-    let rows = connection
-        .query(
-            r#"
-            SELECT sender, content, timestamp, roleName, selectedVariantIndex, provider, modelName,
-                inputTokens, outputTokens, cachedInputTokens, sentAt, outputDurationMs,
-                waitDurationMs, completedAt, displayMode, isFavorite
-            FROM messages
-            WHERE chatId = ?1
-            ORDER BY orderIndex ASC, timestamp ASC, messageId ASC
-            "#,
-            vec![SqliteValue::Text(chatId.to_string())],
-        )
-        .map_err(|error| error.to_string())?;
-    let mut messages = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let sender = sqliteRowString(row, 0, "messages.sender")?;
-        let timestamp = sqliteRowI64(row, 2, "messages.timestamp")?;
-        let variants = readOperit1RoomV20MessageVariants(connection, chatId, timestamp, &sender)?;
-        messages.push(OperitArchivedMessage {
-            baseMessage: ChatMessage {
-                sender: sender.clone(),
-                pluginExtensions: std::collections::BTreeMap::new(),
-                parts: parseOperit1MessageParts(
-                    &sender,
-                    sqliteRowString(row, 1, "messages.content")?,
-                ),
-                timestamp,
-                roleName: sqliteRowString(row, 3, "messages.roleName")?,
-                selectedVariantIndex: sqliteRowI32(row, 4, "messages.selectedVariantIndex")?,
-                variantCount: variants.len() as i32 + 1,
-                provider: sqliteRowString(row, 5, "messages.provider")?,
-                modelName: sqliteRowString(row, 6, "messages.modelName")?,
-                inputTokens: sqliteRowI64(row, 7, "messages.inputTokens")?,
-                outputTokens: sqliteRowI64(row, 8, "messages.outputTokens")?,
-                cachedInputTokens: sqliteRowI64(row, 9, "messages.cachedInputTokens")?,
-                sentAt: sqliteRowI64(row, 10, "messages.sentAt")?,
-                outputDurationMs: sqliteRowI64(row, 11, "messages.outputDurationMs")?,
-                waitDurationMs: sqliteRowI64(row, 12, "messages.waitDurationMs")?,
-                completedAt: sqliteRowI64(row, 13, "messages.completedAt")?,
-                completedExecutionGeneration: 0,
-                displayMode: parseOperit1ChatMessageDisplayMode(&sqliteRowString(
-                    row,
-                    14,
-                    "messages.displayMode",
-                )?)?,
-                isFavorite: sqliteRowI64(row, 15, "messages.isFavorite")? != 0,
-                isVariantPreview: false,
-                contentStream: None,
-            },
-            variants,
-        });
-        onMessageParsed();
+    let mut messages = Vec::new();
+    loop {
+        AppLogger::trace_detail("Operit1SnapshotImport", &format!("reading message page offset={}", messages.len()));
+        let rows = connection
+            .query(
+                r#"
+                SELECT sender, content, timestamp, roleName, selectedVariantIndex, provider, modelName,
+                    inputTokens, outputTokens, cachedInputTokens, sentAt, outputDurationMs,
+                    waitDurationMs, completedAt, displayMode, isFavorite
+                FROM messages
+                WHERE chatId = ?1
+                ORDER BY orderIndex ASC, timestamp ASC, messageId ASC LIMIT 64 OFFSET ?2
+                "#,
+                vec![SqliteValue::Text(chatId.to_string()), SqliteValue::Integer(messages.len() as i64)],
+            )
+            .map_err(|error| error.to_string())?;
+        for row in &rows {
+            let sender = sqliteRowString(row, 0, "messages.sender")?;
+            let timestamp = sqliteRowI64(row, 2, "messages.timestamp")?;
+            let variants = readOperit1RoomV20MessageVariants(connection, chatId, timestamp, &sender)?;
+            messages.push(OperitArchivedMessage {
+                baseMessage: ChatMessage {
+                    sender: sender.clone(),
+                    pluginExtensions: std::collections::BTreeMap::new(),
+                    parts: parseOperit1MessageParts(
+                        &sender,
+                        sqliteRowString(row, 1, "messages.content")?,
+                    ),
+                    timestamp,
+                    roleName: sqliteRowString(row, 3, "messages.roleName")?,
+                    selectedVariantIndex: sqliteRowI32(row, 4, "messages.selectedVariantIndex")?,
+                    variantCount: variants.len() as i32 + 1,
+                    provider: sqliteRowString(row, 5, "messages.provider")?,
+                    modelName: sqliteRowString(row, 6, "messages.modelName")?,
+                    inputTokens: sqliteRowI64(row, 7, "messages.inputTokens")?,
+                    outputTokens: sqliteRowI64(row, 8, "messages.outputTokens")?,
+                    cachedInputTokens: sqliteRowI64(row, 9, "messages.cachedInputTokens")?,
+                    sentAt: sqliteRowI64(row, 10, "messages.sentAt")?,
+                    outputDurationMs: sqliteRowI64(row, 11, "messages.outputDurationMs")?,
+                    waitDurationMs: sqliteRowI64(row, 12, "messages.waitDurationMs")?,
+                    completedAt: sqliteRowI64(row, 13, "messages.completedAt")?,
+                    completedExecutionGeneration: 0,
+                    displayMode: parseOperit1ChatMessageDisplayMode(&sqliteRowString(
+                        row,
+                        14,
+                        "messages.displayMode",
+                    )?)?,
+                    isFavorite: sqliteRowI64(row, 15, "messages.isFavorite")? != 0,
+                    isVariantPreview: false,
+                    contentStream: None,
+                },
+                variants,
+            });
+            onMessageParsed();
+        }
+        if rows.len() < 64 { break; }
     }
     Ok(messages)
 }
@@ -717,7 +782,8 @@ mod chat_markup_import_tests {
                 });
             }
             assert!(sql.contains("FROM messages"));
-            Ok(self.messages.clone())
+            let SqliteValue::Integer(offset) = params[1] else { panic!("missing page offset") };
+            Ok(self.messages.iter().skip(offset as usize).take(64).cloned().collect())
         }
 
         fn lastInsertRowId(&self) -> HostResult<i64> {
@@ -771,6 +837,19 @@ mod chat_markup_import_tests {
             text("LEGACY_UNKNOWN_MODE"),
             SqliteValue::Integer(1),
         ])
+    }
+
+    /// A conversation crossing multiple SQL pages must keep order and fire one callback per message.
+    #[test]
+    fn import_reads_multiple_pages_in_order() {
+        let mut connection = MessageRowsConnection {
+            messages: (0..131).map(|i| modern_message("user", "body", i)).collect(),
+            variants: Vec::new(),
+        };
+        let mut parsed = 0;
+        let messages = readOperit1RoomV20Messages(&mut connection, "chat-1", &mut || parsed += 1).unwrap();
+        assert_eq!(parsed, 131);
+        assert!(messages.iter().map(|m| m.baseMessage.timestamp).eq(0..131));
     }
 
     /// A bad assistant fragment must not prevent either adjacent user message importing.
