@@ -1881,7 +1881,7 @@
   "settingsAppearanceLivePreviewAiSample": "好的！我已经为你整理好核心任务清单，随时可以开始执行。",
   "settingsAppearanceLivePreviewThinkingSample": "正在分析上下文与日程优先级...",
   "settingsDataLogsSection": "诊断日志",
-  "settingsDataLogsDescription": "合并导出应用和 Core 日志，分享前请检查敏感信息。",
+  "settingsDataLogsDescription": "导出近期应用和 Core 日志，以及本机可用的崩溃报告和内存转储（ZIP）。可能含敏感信息，分享前请检查。",
   "settingsDataExportLogs": "导出诊断日志",
   "settingsDataLogsExporting": "正在导出日志…",
   "settingsDataLogsExportError": "日志导出失败：{error}",

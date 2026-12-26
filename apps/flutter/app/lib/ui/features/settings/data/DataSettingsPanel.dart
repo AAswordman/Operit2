@@ -1,7 +1,6 @@
 // ignore_for_file: file_names
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
@@ -16,6 +15,7 @@ import '../../../../core/backup/ChatBackupService.dart';
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/bridge/PlatformCoreProxy.dart';
 import '../../../../core/logging/ClientLogger.dart';
+import '../../../../core/logging/DiagnosticArchive.dart';
 import '../../../../core/logging/DiagnosticLogExporter.dart';
 import '../../../../core/host/FileSaveService.dart';
 import '../../../../core/host/SelectedFileInput.dart' show SelectedFileInput;
@@ -35,11 +35,6 @@ import 'StorageUsagePage.dart';
 
 part 'AdvancedDataTransferSection.dart';
 part 'JsonExportPicker.dart';
-
-const XTypeGroup _diagnosticLogFileTypeGroup = XTypeGroup(
-  label: 'Diagnostic log',
-  extensions: <String>['log', 'txt'],
-);
 
 class DataSettingsPanel extends StatefulWidget {
   const DataSettingsPanel({
@@ -499,19 +494,16 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
       if (!mounted) {
         return;
       }
-      final savedPath = await FileSaveService.saveBytes(
-        bytes: Uint8List.fromList(utf8.encode(exported.text)),
-        name: 'operit-diagnostics-${DateTime.now().millisecondsSinceEpoch}.log',
-        mimeType: 'text/plain',
-        acceptedTypeGroups: const <XTypeGroup>[_diagnosticLogFileTypeGroup],
+      final saved = await saveDiagnosticArchive(
+        logs: {'diagnostics.log': exported.text},
+        errors: exported.sourceErrors,
       );
-      if (savedPath == null || !mounted) {
-        return;
-      }
+      if (saved == null || !mounted) return;
+      final savedPath = saved.path;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            exported.isPartial
+            saved.partial
                 ? l10n.settingsDataLogsExportPartial(savedPath)
                 : l10n.savedTo(savedPath),
           ),

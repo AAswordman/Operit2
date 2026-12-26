@@ -1361,3 +1361,19 @@ fn identity_snapshot_resumes_for_the_journal_identity() {
     assert_eq!(fs::read(target.0.join("runtime/identities/identity-target/identity.json")).unwrap(), b"destination descriptor");
     assert!(!target.0.join("data-rescue/commit.json").exists());
 }
+
+/// Checks the selected identity, tail limit and independent missing client log.
+#[test]
+fn diagnostic_logs_are_bounded_and_identity_scoped() {
+    let fixture = Fixture::new();
+    write_identity_registry(&fixture, &["identity-a", "identity-b"]);
+    fixture.write("runtime/identities/identity-a/logs/client.log", b"other identity");
+    fixture.write("runtime/identities/identity-b/logs/operit.log", format!("old{}new", "x".repeat(1024 * 1024)).as_bytes());
+    let mut session = NativeRescueSession::open(fixture.0.join("runtime"), None).unwrap();
+    session.execute(json!({"operation":"configureAutomatic","scope":"identity"})).unwrap();
+    let result = session.execute(json!({"operation":"diagnosticLogs","identityId":"identity-b"})).unwrap();
+    let core = result["core"].as_str().unwrap();
+    assert!(core.ends_with("new") && !core.contains("old"));
+    assert_eq!(core.lines().last().unwrap().len(), 1024 * 1024);
+    assert!(result["client"].is_null() && result["clientError"].is_string());
+}

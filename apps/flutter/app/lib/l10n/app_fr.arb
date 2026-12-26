@@ -1987,7 +1987,7 @@
   "settingsAppearanceLivePreviewAiSample": "Bien sûr ! J'ai organisé votre liste de tâches principales et nous sommes prêts à commencer.",
   "settingsAppearanceLivePreviewThinkingSample": "Analyse du contexte et des priorités du planning...",
   "settingsDataLogsSection": "Journaux de diagnostic",
-  "settingsDataLogsDescription": "Regroupez les journaux de l’application et du Core. Vérifiez les données sensibles avant tout partage.",
+  "settingsDataLogsDescription": "Exportez les journaux récents, les rapports de plantage et les vidages mémoire disponibles dans un ZIP. Vérifiez les données sensibles avant tout partage.",
   "settingsDataExportLogs": "Exporter les journaux de diagnostic",
   "settingsDataLogsExporting": "Exportation des journaux…",
   "settingsDataLogsExportError": "Échec de l'exportation des journaux : {error}",

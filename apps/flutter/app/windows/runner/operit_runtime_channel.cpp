@@ -20,6 +20,8 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <regex>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -1055,9 +1057,58 @@ void ShutdownOperitRuntimeChannelInstance(
   }
 }
 
+/// Reads complete recent files produced by native_crash_report.cpp on the host worker.
+bool RecentCrashFiles(flutter::EncodableMap* files, std::string* error) {
+  namespace fs = std::filesystem;
+  wchar_t local[MAX_PATH] = {};
+  const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+  if (length == 0 || length >= MAX_PATH) {
+    *error = "Local application data directory unavailable";
+    return false;
+  }
+  const auto directory = fs::path(local) / OPERIT_WIDEN(OPERIT_APP_NAME) / L"crashes";
+  std::error_code ec;
+  if (!fs::exists(directory, ec) && !ec) return true;
+  if (GetFileAttributesW(directory.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) {
+    *error = "Cannot read crash directory";
+    return false;
+  }
+  const std::wregex pattern(LR"(native-[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9]+-[0-9]+\.(txt|dmp))");
+  const auto now = fs::file_time_type::clock::now();
+  std::vector<fs::path> recent;
+  for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+    const auto& path = it->path();
+    if (!std::regex_match(path.filename().wstring(), pattern) ||
+        (GetFileAttributesW(path.c_str()) & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) continue;
+    std::error_code stat_error;
+    const auto modified = it->last_write_time(stat_error);
+    if (stat_error || modified > now || now - modified > std::chrono::hours(168)) continue;
+    // UTC names sort newest first, with the small text report before its dump.
+    recent.push_back(path);
+    std::sort(recent.rbegin(), recent.rend());
+    if (recent.size() > 6) recent.pop_back();
+  }
+  if (ec) {
+    *error = "Cannot enumerate native crash reports";
+    return false;
+  }
+  size_t remaining = 26 * 1024 * 1024;
+  for (const auto& path : recent) {
+    const auto size = fs::file_size(path, ec);
+    if (ec || size == 0 || size > remaining) continue;
+    std::ifstream input(path, std::ios::binary);
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    if (!input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size))) continue;
+    remaining -= bytes.size();
+    files->emplace(flutter::EncodableValue(PathToUtf8(path.filename())),
+                   flutter::EncodableValue(std::move(bytes)));
+  }
+  return true;
+}
+
 /// Runs one Rust bridge operation off the Windows platform thread.
-template <typename Operation>
-void RespondRuntimeStringAsync(
+template <typename Response = std::string, typename Operation>
+void RespondRuntimeAsync(
     const std::shared_ptr<OperitRuntimeChannelOwner>& channel_owner,
     Operation operation,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
@@ -1072,7 +1123,7 @@ void RespondRuntimeStringAsync(
       std::move(result));
   const bool submitted = workers->Post(
       [channel_owner, operation = std::move(operation), result_holder]() mutable {
-    std::string response;
+    Response response;
     std::string error;
     const bool ok = operation(&response, &error);
     auto platform_result = std::move(*result_holder);
@@ -1083,7 +1134,7 @@ void RespondRuntimeStringAsync(
             return;
           }
           if (ok) {
-            result->Success(flutter::EncodableValue(response));
+            result->Success(flutter::EncodableValue(std::move(response)));
           } else {
             result->Error("RUNTIME_BRIDGE_ERROR", error);
           }
@@ -1251,7 +1302,7 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
             return;
           }
           auto library = g_operit_runtime_library;
-          RespondRuntimeStringAsync(channel_owner,
+          RespondRuntimeAsync(channel_owner,
               [library, runtime = *runtime, workspace = *workspace](std::string* response, std::string* error) {
                 return library->SwitchIdentity(runtime, workspace, response, error);
               }, std::move(result));
@@ -1259,7 +1310,7 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
         }
         if (method_call.method_name().compare("stopGateway") == 0) {
           auto library = g_operit_runtime_library;
-          RespondRuntimeStringAsync(channel_owner,
+          RespondRuntimeAsync(channel_owner,
               [library](std::string* response, std::string* error) {
                 return library->StopGateway(response, error);
               }, std::move(result));
@@ -1354,13 +1405,17 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
           result->Success(WindowsStoragePaths(runtime_root, workspace_root));
           return;
         }
+        if (method_call.method_name() == "recentCrashFiles") {
+          RespondRuntimeAsync<flutter::EncodableMap>(channel_owner, RecentCrashFiles, std::move(result));
+          return;
+        }
         if (method_call.method_name() == "dataRescue") {
           const auto* request = StringArgument(method_call);
           if (request == nullptr) { result->Error("INVALID_ARGS", "dataRescue expects JSON text"); return; }
           std::string root;
           std::string workspace;
           if (!ResolveWindowsDefaultStorageRoots(&root, &workspace, &error)) { result->Error("DATA_RESCUE_ERROR", error); return; }
-          RespondRuntimeStringAsync(channel_owner,
+          RespondRuntimeAsync(channel_owner,
             [root, request = *request](std::string* response, std::string* error) {
               return InvokeDataRescue(root, request, response, error);
             }, std::move(result));
@@ -1451,7 +1506,7 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
           return;
         }
         if (method_call.method_name().compare("connectCoreFfi") == 0) {
-          RespondRuntimeStringAsync(
+          RespondRuntimeAsync(
               channel_owner,
               [runtime_library](std::string* response, std::string* operation_error) {
                 return runtime_library->ConnectCoreFfi(response, operation_error);

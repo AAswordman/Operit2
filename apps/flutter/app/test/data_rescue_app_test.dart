@@ -1,3 +1,4 @@
+import 'package:archive/archive.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'dart:convert';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
@@ -54,6 +55,54 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  testWidgets('exports offline logs and bounded local crash files together', (
+    tester,
+  ) async {
+    final previous = FileSelectorPlatform.instance;
+    final picker = _BackupPicker(XFile('unused'));
+    FileSelectorPlatform.instance = picker;
+    const channel = MethodChannel('operit/runtime');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'recentCrashFiles');
+      return {
+        'native-1.dmp': Uint8List.fromList([1, 2, 3]),
+        '../other.txt': Uint8List(1),
+        'large.dmp': Uint8List(7 * 1024 * 1024),
+        'over-budget.dmp': Uint8List(19 * 1024 * 1024),
+      };
+    });
+    addTearDown(() {
+      FileSelectorPlatform.instance = previous;
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    final host = _MaintenanceHost();
+    await tester.pumpWidget(DataRescueApp(request: host.request));
+    await tester.pumpAndSettle();
+    final button = find.text('导出诊断日志');
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(host.operations, ['open', 'configureAutomatic', 'diagnosticLogs']);
+    final zip = ZipDecoder().decodeBytes(
+      await picker.saved!.readAsBytes(),
+      verify: true,
+    );
+    expect(
+      zip.files.map((e) => e.name),
+      unorderedEquals([
+        'core.log',
+        'client.log',
+        'crashes/native-1.dmp',
+        'crashes/large.dmp',
+        'README.txt',
+      ]),
+    );
+    expect(utf8.decode(zip.findFile('core.log')!.content), 'offline');
+    expect(zip.findFile('crashes/large.dmp')!.size, 7 * 1024 * 1024);
+    expect(zip.findFile('crashes/native-1.dmp')!.content, [1, 2, 3]);
   });
 
   testWidgets('prepares host data without showing path or password inputs', (
@@ -633,6 +682,9 @@ class _MaintenanceHost {
           if (pending) 'pendingIdentityId': 'identity-b',
           'recoverableIdentities': candidates,
         };
+      case 'diagnosticLogs':
+        expect(request['identityId'], 'identity-a');
+        return {'core': 'offline', 'client': 'client'};
       case 'listRescuePlugins':
       case 'setRescuePlugin':
         pluginIdentity = request['identityId'] as String;
@@ -701,6 +753,18 @@ class _BackupPicker extends FileSelectorPlatform {
   _BackupPicker(this.file);
   final XFile file;
   final released = <XFile>[];
+  XFile? saved;
+
+  /// Captures a diagnostic ZIP without touching the filesystem.
+  @override
+  Future<FileSaveLocation?> saveFile({
+    required XFile file,
+    List<XTypeGroup>? acceptedTypeGroups,
+    SaveDialogOptions options = const SaveDialogOptions(),
+  }) async {
+    saved = file;
+    return FileSaveLocation('diagnostics.zip');
+  }
 
   /// Records the release of picker-owned staging after source upload completes.
   @override

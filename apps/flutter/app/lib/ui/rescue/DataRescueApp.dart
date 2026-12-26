@@ -13,6 +13,7 @@ import '../features/settings/components/SettingsControlStyles.dart';
 import '../common/RawSnapshot.dart';
 import '../../core/bridge/PlatformCoreProxy.dart';
 import '../../core/host/FileSaveService.dart';
+import '../../core/logging/DiagnosticArchive.dart';
 
 typedef DataRescueRequest =
     Future<Object?> Function(Map<String, Object?> request);
@@ -117,6 +118,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   String _status = AppLocalizationContext.current.uiDataRescueAppMessage;
   List<Map>? _plugins;
   String _query = '';
+  final _homeScroll = ScrollController();
   bool _busy = true;
   bool _configured = false;
   bool _closed = false;
@@ -133,6 +135,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   /// Releases the maintenance session when its owning screen leaves the widget tree.
   @override
   void dispose() {
+    _homeScroll.dispose();
     unawaited(_releaseMaintenance());
     super.dispose();
   }
@@ -314,6 +317,8 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   /// Runs a user-requested operation and displays its concrete diagnostic on failure.
   Future<void> _run(String status, Future<void> Function() action) async {
     if (!mounted) return;
+    // Keep the status card visible when actions change the height of the tool list.
+    if (_homeScroll.hasClients) _homeScroll.jumpTo(0);
     setState(() {
       _busy = true;
       _error = null;
@@ -357,6 +362,41 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
         });
       }
     }
+  }
+
+  /// Collects offline logs and startup errors even if normal initialization failed.
+  Future<void> _exportLogs() async {
+    final l = AppLocalizationContext.current;
+    final failure = _error;
+    await _run(l.settingsDataLogsExporting, () async {
+      final logs = <String, String>{
+        if (widget.startupError != null) 'startup.log': widget.startupError!,
+        if (failure != null) 'rescue.log': failure,
+      };
+      final errors = <String, String>{};
+      if (_configured && _identityId != null) {
+        try {
+          final data = await _taskMap({'operation': 'diagnosticLogs'});
+          for (final source in ['core', 'client']) {
+            if (data[source] case final String text) logs['$source.log'] = text;
+            if (data['${source}Error'] case final String error)
+              errors[source] = error;
+          }
+        } catch (error) {
+          errors['logs'] = '$error';
+        }
+      } else {
+        errors['logs'] = 'No runtime identity selected';
+      }
+      if (!mounted) return;
+      final saved = await saveDiagnosticArchive(logs: logs, errors: errors);
+      _status = saved == null
+          ? l.uiDataRescueAppExport2
+          : saved.partial
+          ? l.settingsDataLogsExportPartial(saved.path)
+          : l.savedTo(saved.path);
+      _error = failure;
+    });
   }
 
   /// Saves a streamed, portable archive using the registered system file picker.
@@ -1121,6 +1161,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
               child: plugins != null
                   ? _pluginList(plugins)
                   : ListView(
+                      controller: _homeScroll,
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                       children: [
                         _statusCard(),
@@ -1169,6 +1210,16 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                                   onTap: _busy ? null : _manageFiles,
                                 ),
                               ],
+                            ],
+                          ),
+                          _section(
+                            children: [
+                              _tool(
+                                icon: Icons.description_outlined,
+                                title: l.settingsDataExportLogs,
+                                summary: l.settingsDataLogsDescription,
+                                onTap: _busy ? null : _exportLogs,
+                              ),
                             ],
                           ),
                           _backup(ready),

@@ -136,6 +136,13 @@ async function executeWorker(request: Record<string, unknown>): Promise<Record<s
   if (request.operation === 'open' && response.ok === true && maintenanceWorker === target) openedWorker = target;
   if (response.ok === true && typeof response.value === 'object' && response.value !== null) {
     const result = response.value as Record<string, unknown>;
+    if (request.operation === 'diagnosticLogs') {
+      try {
+        const client = localStorage.getItem('operit2.client.log');
+        if (client === null) result.clientError = 'No persisted browser log';
+        else result.client = client.slice(-1024 * 1024);
+      } catch (error) { result.clientError = String(error); }
+    }
     if (result.requiresLocalStorageCommit === true) {
       if (request.identityId !== undefined && result.identityId !== request.identityId) throw new Error('Web import identity mismatch');
       publishLocalStorage(result.identityId, result.secretChanges);
@@ -176,7 +183,7 @@ async function execute(encoded: string): Promise<string> {
     if (job !== null) throw new Error('A maintenance job is already active');
     if (request.operation === 'start') {
       const operation = request.request as Record<string, unknown>;
-      if (!['export', 'inspect', 'restore', 'resumeRestore', 'configureAutomatic', 'listRescuePlugins', 'setRescuePlugin'].includes(operation.operation as string)) throw new Error('Unsupported background maintenance operation');
+      if (!['export', 'inspect', 'restore', 'resumeRestore', 'diagnosticLogs', 'configureAutomatic', 'listRescuePlugins', 'setRescuePlugin'].includes(operation.operation as string)) throw new Error('Unsupported background maintenance operation');
       let complete!: () => void;
       const completion = new Promise<void>(resolve => { complete = resolve; });
       const started: Job = { id: ++nextJob, requestId: 0, progress: null, done: false, completion };

@@ -1994,7 +1994,7 @@
   "settingsAppearanceLivePreviewAiSample": "Я составила список основных задач, и мы готовы начать.",
   "settingsAppearanceLivePreviewThinkingSample": "Анализ контекста и приоритетов расписания.",
   "settingsDataLogsSection": "Диагностические журналы",
-  "settingsDataLogsDescription": "Журналы приложения и Core в одном файле. Проверьте личные данные перед отправкой.",
+  "settingsDataLogsDescription": "Сохранить в ZIP недавние журналы приложения и Core, доступные отчёты о сбоях и дампы памяти. Проверьте личные данные перед отправкой.",
   "settingsDataExportLogs": "Экспорт диагностических журналов",
   "settingsDataLogsExporting": "Экспорт бревен...",
   "settingsDataLogsExportError": "Экспорт логарифма не удался: {error}",

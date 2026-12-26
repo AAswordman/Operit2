@@ -48,7 +48,7 @@ fn start_job(default_runtime: PathBuf, request: Value) -> Result<Value, String> 
     match operation["operation"].as_str() {
         Some(
             "export" | "inspect" | "restore" | "resumeRestore" | "saveArchive"
-            | "configureAutomatic" | "recoverIdentity" | "listRescuePlugins" | "setRescuePlugin",
+            | "diagnosticLogs" | "configureAutomatic" | "recoverIdentity" | "listRescuePlugins" | "setRescuePlugin",
         ) => (),
         _ => return Err("Unsupported background maintenance operation".into()),
     }

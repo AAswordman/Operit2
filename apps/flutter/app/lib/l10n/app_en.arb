@@ -2008,7 +2008,7 @@
   "settingsAppearanceLivePreviewAiSample": "Sure! I've organized your core task list and we're ready to start.",
   "settingsAppearanceLivePreviewThinkingSample": "Analyzing context and schedule priorities...",
   "settingsDataLogsSection": "Diagnostic logs",
-  "settingsDataLogsDescription": "Save app and Core logs together. Check for sensitive details before sharing.",
+  "settingsDataLogsDescription": "Save recent app and Core logs and available local crash reports and memory dumps in a ZIP. Check for sensitive data before sharing.",
   "settingsDataExportLogs": "Export diagnostic logs",
   "settingsDataLogsExporting": "Exporting logs…",
   "settingsDataLogsExportError": "Log export failed: {error}",

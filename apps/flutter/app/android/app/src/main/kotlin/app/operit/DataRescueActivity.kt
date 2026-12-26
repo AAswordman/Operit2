@@ -48,6 +48,10 @@ class DataRescueActivity : FlutterActivity() {
         storageHost = AndroidRuntimeHost(applicationContext)
         sessionOwner = this
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "operit/runtime").setMethodCallHandler { call, result ->
+            if (call.method == "recentCrashFiles") {
+                collectCrashFiles(applicationContext, result)
+                return@setMethodCallHandler
+            }
             if (call.method != "dataRescue") {
                 result.notImplemented()
                 return@setMethodCallHandler
