@@ -701,7 +701,7 @@ class _UnboundWorkspaceCard extends StatelessWidget {
                   ? SizedBox(
                       width: 16,
                       height: 16,
-                      child: CircularProgressIndicator(
+                      child: M3LoadingIndicator(
                         strokeWidth: 2,
                         color: colorScheme.onError,
                       ),

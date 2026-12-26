@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:floating_windows/floating_windows.dart';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show applyOperitMaterial3;
 import '../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../core/errors/UnhandledErrorReporter.dart';
 import '../../core/host/RuntimeWindowCamera.dart';
@@ -134,11 +135,13 @@ class _FloatingWindowAppState extends State<FloatingWindowApp>
     );
 
     /// Matches the main app's colors for either system brightness.
-    ThemeData transparentTheme(Brightness brightness) => ThemeData(
-      useMaterial3: true,
-      colorScheme: operitColorScheme(brightness, appearance),
-      scaffoldBackgroundColor: Colors.transparent,
-      canvasColor: Colors.transparent,
+    ThemeData transparentTheme(Brightness brightness) => applyOperitMaterial3(
+      ThemeData(
+        useMaterial3: true,
+        colorScheme: operitColorScheme(brightness, appearance),
+        scaffoldBackgroundColor: Colors.transparent,
+        canvasColor: Colors.transparent,
+      ),
     );
 
     final launcher = ToolPkgUiLauncherScreen(

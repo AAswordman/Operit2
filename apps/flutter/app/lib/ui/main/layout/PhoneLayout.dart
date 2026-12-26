@@ -64,9 +64,8 @@ class PhoneLayout extends StatefulWidget {
 
 class _PhoneLayoutState extends State<PhoneLayout>
     with SingleTickerProviderStateMixin {
-  static const double _lowBouncyDampingRatio = 0.75;
   static const double _noBouncyDampingRatio = 1.0;
-  static const double _springStiffness = 1000;
+  static const double _springStiffness = 500;
   static const double _dragThreshold = 40;
   static const double _edgeSwipeWidth = 24;
 
@@ -127,14 +126,11 @@ class _PhoneLayoutState extends State<PhoneLayout>
   void _animateDrawerProgress() {
     _edgeSwipeStart = null;
     final target = widget.drawerOpenState.value ? 1.0 : 0.0;
-    final dampingRatio = widget.drawerOpenState.value
-        ? _lowBouncyDampingRatio
-        : _noBouncyDampingRatio;
     final simulation = SpringSimulation(
       SpringDescription(
         mass: 1.0,
         stiffness: _springStiffness,
-        damping: dampingRatio * 2 * math.sqrt(_springStiffness),
+        damping: _noBouncyDampingRatio * 2 * math.sqrt(_springStiffness),
       ),
       _drawerProgressController.value,
       target,
@@ -331,40 +327,10 @@ class _PhoneLayoutState extends State<PhoneLayout>
         builder: (context, child) {
           final animatedChild = child! as _PhoneLayoutAnimatedChild;
           final drawerProgress = _drawerProgressController.value;
-          final contentTranslationX = widget.enableNavigationAnimation
-              ? widget.drawerWidth * (0.82 * drawerProgress)
-              : widget.drawerWidth * drawerProgress;
-          final contentTranslationY = widget.enableNavigationAnimation
-              ? 12.0 * drawerProgress
-              : 0.0;
-          final contentScale = widget.enableNavigationAnimation
-              ? 1.0 - (0.08 * drawerProgress)
-              : 1.0;
-          final contentRotationY = widget.enableNavigationAnimation
-              ? -7.0 * drawerProgress
-              : 0.0;
-          final contentCornerRadius = widget.enableNavigationAnimation
-              ? 24.0 * drawerProgress
-              : 0.0;
           final drawerOffset = -widget.drawerWidth * (1.0 - drawerProgress);
-          // Keep blur kernels stable while the transform layer moves.
-          final contentShadowVisible = drawerProgress > 0.001;
-          final contentShadowBlur = widget.enableNavigationAnimation
-              ? 18.0
-              : 0.0;
-          final sidebarShadowBlur = widget.enableNavigationAnimation
-              ? 16.0
-              : 3.0;
-          final drawerScale = widget.enableNavigationAnimation
-              ? 0.92 + (0.08 * drawerProgress)
-              : 1.0;
           final drawerContentAlpha = widget.enableNavigationAnimation
               ? 0.72 + (0.28 * drawerProgress)
               : 0.8 + (0.2 * drawerProgress);
-          final clampedContentCornerRadius = math.max(
-            0.0,
-            math.min(contentCornerRadius, 30.0),
-          );
           final clampedDrawerContentAlpha = math.max(
             0.0,
             math.min(drawerContentAlpha, 1.0),
@@ -375,44 +341,11 @@ class _PhoneLayoutState extends State<PhoneLayout>
           return Stack(
             children: <Widget>[
               Positioned.fill(
-                child: Transform.translate(
-                  offset: Offset(contentTranslationX, contentTranslationY),
-                  child: Transform(
-                    alignment: Alignment.centerLeft,
-                    transform: Matrix4.identity()
-                      ..rotateY(contentRotationY * math.pi / 180),
-                    child: Transform.scale(
-                      alignment: Alignment.centerLeft,
-                      scale: contentScale,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(
-                            clampedContentCornerRadius,
-                          ),
-                          boxShadow: <BoxShadow>[
-                            if (contentShadowVisible && contentShadowBlur > 0)
-                              BoxShadow(
-                                blurRadius: contentShadowBlur,
-                                // Keep the image visible through the page.
-                                blurStyle: BlurStyle.outer,
-                                color: Colors.black.withValues(alpha: 0.16),
-                              ),
-                          ],
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(
-                            clampedContentCornerRadius,
-                          ),
-                          child: ExcludeSemantics(
-                            excluding: isDrawerOpen,
-                            child: ExcludeFocus(
-                              excluding: isDrawerOpen,
-                              child: animatedChild.content,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
+                child: ExcludeSemantics(
+                  excluding: isDrawerOpen,
+                  child: ExcludeFocus(
+                    excluding: isDrawerOpen,
+                    child: animatedChild.content,
                   ),
                 ),
               ),
@@ -461,35 +394,22 @@ class _PhoneLayoutState extends State<PhoneLayout>
                   child: Transform.translate(
                     // A fixed Stack slot keeps drag frames in the paint phase.
                     offset: Offset(drawerOffset, 0),
-                    child: Transform.scale(
-                      alignment: Alignment.centerLeft,
-                      scale: drawerScale,
-                      child: RepaintBoundary(
-                        // Isolate the complete sidebar surface as well as its controls.
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            borderRadius: drawerBorderRadius,
-                            boxShadow: <BoxShadow>[
-                              if (drawerProgress > 0.001)
-                                BoxShadow(
-                                  blurRadius: sidebarShadowBlur,
-                                  // Keep the translucent drawer interior clear.
-                                  blurStyle: BlurStyle.outer,
-                                  color: Colors.black.withValues(alpha: 0.12),
-                                ),
-                            ],
-                          ),
-                          child: ThemeDesktopSidebarSurface(
-                            color: appearance.containerColor,
-                            snapshot: OperitTheme.of(
-                              context,
-                            ).themePreferenceSnapshot,
-                            borderRadius: drawerBorderRadius,
-                            // Fade controls without isolating the backdrop.
-                            child: Opacity(
-                              opacity: clampedDrawerContentAlpha,
-                              child: animatedChild.drawerContent,
-                            ),
+                    child: RepaintBoundary(
+                      // Isolate the complete sidebar surface as well as its controls.
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: drawerBorderRadius,
+                        ),
+                        child: ThemeDesktopSidebarSurface(
+                          color: appearance.containerColor,
+                          snapshot: OperitTheme.of(
+                            context,
+                          ).themePreferenceSnapshot,
+                          borderRadius: drawerBorderRadius,
+                          // Fade controls without isolating the backdrop.
+                          child: Opacity(
+                            opacity: clampedDrawerContentAlpha,
+                            child: animatedChild.drawerContent,
                           ),
                         ),
                       ),

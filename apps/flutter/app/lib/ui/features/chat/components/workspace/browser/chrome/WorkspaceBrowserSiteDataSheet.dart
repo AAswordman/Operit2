@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'WorkspaceBrowserPopupWidgets.dart';
+import '../../../../../../common/components/M3LoadingIndicator.dart';
 
 class WorkspaceBrowserSiteDataSheet extends StatefulWidget {
   const WorkspaceBrowserSiteDataSheet({
@@ -42,7 +43,7 @@ class _WorkspaceBrowserSiteDataSheetState
         if (snapshot.connectionState != ConnectionState.done) {
           return const SizedBox(
             height: 96,
-            child: Center(child: CircularProgressIndicator()),
+            child: Center(child: M3LoadingIndicator()),
           );
         }
         if (snapshot.hasError) {

@@ -13,6 +13,7 @@ import '../../viewmodel/WorkspaceFileModels.dart';
 import 'WorkspaceFileIcon.dart';
 import 'WorkspaceFileRenameDialog.dart';
 import '../../../../main/components/SidebarMoreMenu.dart';
+import '../../../../common/components/M3LoadingIndicator.dart';
 
 /// A lazily loaded explorer. Only visible rows are built and collapsed folders
 /// keep their cached children until the user refreshes the listing.
@@ -847,7 +848,12 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
                                         size: 16,
                                       )
                               else if (loading)
-                                const M3LoadingIndicator(size: 16)
+                                const SizedBox.square(
+                                  dimension: 14,
+                                  child: M3LoadingIndicator(
+                                    strokeWidth: 1.5,
+                                  ),
+                                )
                               else
                                 Icon(
                                   error != null

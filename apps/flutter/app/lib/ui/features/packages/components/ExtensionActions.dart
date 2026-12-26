@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
@@ -53,12 +54,10 @@ Future<void> showExtensionQuickActions(
   if (pointer != null) {
     final overlay =
         Overlay.of(context).context.findRenderObject()! as RenderBox;
-    action = await showMenu<_QuickAction>(
-      context: context,
-      position: RelativeRect.fromRect(
-        pointer & const Size(1, 1),
-        Offset.zero & overlay.size,
-      ),
+    final localPointer = overlay.globalToLocal(pointer);
+    action = await showOperitPopupMenu<_QuickAction>(
+      context,
+      anchor: Rect.fromLTWH(localPointer.dx, localPointer.dy, 24, 24),
       items: <PopupMenuEntry<_QuickAction>>[
         for (final (value, icon, label) in items)
           PopupMenuItem<_QuickAction>(

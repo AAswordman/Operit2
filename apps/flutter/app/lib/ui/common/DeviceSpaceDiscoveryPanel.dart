@@ -8,6 +8,7 @@ import 'PeerQrCodeDialog.dart';
 import 'PairingErrorText.dart';
 import 'PeerErrorText.dart';
 import 'package:flutter/services.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../core/logging/ClientLogger.dart';
@@ -18,6 +19,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../features/settings/runtime/PeerListenerSettings.dart';
 import '../theme/OperitFormStyles.dart';
 import 'components/OperitDialog.dart';
+import './components/M3LoadingIndicator.dart';
 
 enum _DeviceSpaceAction { requests, settings }
 
@@ -138,7 +140,7 @@ class _DeviceSpaceDiscoveryPanelState extends State<DeviceSpaceDiscoveryPanel> {
           label: Text(l10n.deviceSpaceAddDevice),
         ),
         const SizedBox(width: 4),
-        PopupMenuButton<_DeviceSpaceAction>(
+        OperitPopupMenuButton<_DeviceSpaceAction>(
           enabled: widget.enabled,
           tooltip: l10n.deviceSpaceMore,
           onSelected: _secondary,
@@ -678,7 +680,7 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
                     const SizedBox(
                       width: 18,
                       height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: M3LoadingIndicator(strokeWidth: 2),
                     ),
                     const SizedBox(width: 12),
                     Expanded(child: Text(l10n.backgroundWorkConnecting)),

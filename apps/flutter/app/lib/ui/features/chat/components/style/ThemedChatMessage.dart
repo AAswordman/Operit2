@@ -38,19 +38,42 @@ Widget buildThemedChatMessage({
     );
   }
   final presentation = readChatResponsePresentation(message);
+  final structural = message.parts
+      .where(
+        (part) =>
+            part.kind != core_proxy.MessagePartKind.markdown &&
+            (part.kind != core_proxy.MessagePartKind.thinking ||
+                snapshot.showThinkingProcess),
+      )
+      .toList(growable: false);
+  final presentedBubbles = presentation?.bubbles
+          .where(
+            (parts) => _hasVisibleAssistantOutput(
+              parts,
+              showThinkingProcess: snapshot.showThinkingProcess,
+            ),
+          )
+          .toList(growable: false) ??
+      const <List<core_proxy.MessagePart>>[];
+  final visibleOutputParts = presentation == null
+      ? message.parts
+      : <core_proxy.MessagePart>[
+          ...structural,
+          ...presentedBubbles.expand((parts) => parts),
+        ];
+  if (message.sender == 'ai' &&
+      (message.contentStream == null || message.completedAt > 0) &&
+      !_hasVisibleAssistantOutput(
+        visibleOutputParts,
+        showThinkingProcess: snapshot.showThinkingProcess,
+      )) {
+    return SizedBox.shrink(key: key);
+  }
   if (presentation != null) {
-    final structural = message.parts
-        .where(
-          (part) =>
-              part.kind != core_proxy.MessagePartKind.markdown &&
-              (part.kind != core_proxy.MessagePartKind.thinking ||
-                  snapshot.showThinkingProcess),
-        )
-        .toList(growable: false);
     final groups = <({String key, List<core_proxy.MessagePart> parts})>[
       if (structural.isNotEmpty) (key: 'response-structure', parts: structural),
-      for (var index = 0; index < presentation.bubbles.length; index++)
-        (key: 'response-bubble-$index', parts: presentation.bubbles[index]),
+      for (var index = 0; index < presentedBubbles.length; index++)
+        (key: 'response-bubble-$index', parts: presentedBubbles[index]),
     ];
     return Column(
       key: key,
@@ -125,6 +148,23 @@ Widget buildThemedChatMessage({
     enableDialogs: enableDialogs,
   );
 }
+
+/// Distinguishes empty answer text from visible structured assistant activity.
+bool _hasVisibleAssistantOutput(
+  Iterable<core_proxy.MessagePart> parts, {
+  required bool showThinkingProcess,
+}) => parts.any((part) {
+  switch (part.kind) {
+    case core_proxy.MessagePartKind.markdown:
+      return part.content.trim().isNotEmpty;
+    case core_proxy.MessagePartKind.thinking:
+      return showThinkingProcess;
+    case core_proxy.MessagePartKind.status:
+    case core_proxy.MessagePartKind.toolCall:
+    case core_proxy.MessagePartKind.toolResult:
+      return true;
+  }
+});
 
 /// Captures concrete theme-dependent colors used by one cached message row.
 typedef ChatMessageThemeColors = ({

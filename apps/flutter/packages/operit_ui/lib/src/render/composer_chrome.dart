@@ -417,10 +417,14 @@ class ThemeComposerModelSelector extends StatefulWidget {
     required this.identity,
     required this.expanded,
     required this.onTap,
+    this.customChrome = false,
   });
   final Widget identity;
   final bool expanded;
   final VoidCallback? onTap;
+
+  /// Lets the identity supply the surface while sharing the press animation.
+  final bool customChrome;
 
   @override
   State<ThemeComposerModelSelector> createState() =>
@@ -506,6 +510,9 @@ class _ThemeComposerModelSelectorState extends State<ThemeComposerModelSelector>
     final scheme = Theme.of(context).colorScheme;
     const radius = BorderRadius.all(Radius.circular(12));
     final enabled = widget.onTap != null;
+    final shape = widget.customChrome
+        ? const StadiumBorder()
+        : const RoundedRectangleBorder(borderRadius: radius);
     return AnimatedBuilder(
       animation: _scaleController,
       builder: (context, child) {
@@ -514,35 +521,37 @@ class _ThemeComposerModelSelectorState extends State<ThemeComposerModelSelector>
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 240),
         curve: Curves.easeOutCubic,
-        decoration: BoxDecoration(
-          color: widget.expanded
-              ? scheme.primary.withValues(alpha: 0.14)
-              : _pressed
-              ? scheme.onSurface.withValues(alpha: 0.09)
-              : Colors.transparent,
-          borderRadius: radius,
-          border: Border.all(
-            color: widget.expanded
-                ? scheme.primary.withValues(alpha: 0.50)
-                : Colors.transparent,
-            width: 1,
-          ),
-          boxShadow: widget.expanded
-              ? <BoxShadow>[
-                  BoxShadow(
-                    color: scheme.primary.withValues(alpha: 0.16),
-                    blurRadius: 10,
-                    spreadRadius: 0,
-                  ),
-                ]
-              : null,
-        ),
+        decoration: widget.customChrome
+            ? null
+            : BoxDecoration(
+                color: widget.expanded
+                    ? scheme.primary.withValues(alpha: 0.14)
+                    : _pressed
+                    ? scheme.onSurface.withValues(alpha: 0.09)
+                    : Colors.transparent,
+                borderRadius: radius,
+                border: Border.all(
+                  color: widget.expanded
+                      ? scheme.primary.withValues(alpha: 0.50)
+                      : Colors.transparent,
+                  width: 1,
+                ),
+                boxShadow: widget.expanded
+                    ? <BoxShadow>[
+                        BoxShadow(
+                          color: scheme.primary.withValues(alpha: 0.16),
+                          blurRadius: 10,
+                          spreadRadius: 0,
+                        ),
+                      ]
+                    : null,
+              ),
         child: Material(
           type: MaterialType.transparency,
-          borderRadius: radius,
+          shape: shape,
           clipBehavior: Clip.antiAlias,
           child: InkWell(
-            borderRadius: radius,
+            customBorder: shape,
             splashFactory: NoSplash.splashFactory,
             overlayColor: WidgetStateProperty.resolveWith((states) {
               if (states.contains(WidgetState.pressed)) {
@@ -561,10 +570,9 @@ class _ThemeComposerModelSelectorState extends State<ThemeComposerModelSelector>
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 220),
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
+                padding: widget.customChrome
+                    ? EdgeInsets.zero
+                    : const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 child: widget.identity,
               ),
             ),

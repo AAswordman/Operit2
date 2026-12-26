@@ -12,6 +12,7 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
 import '../market/ArtifactMarketSupport.dart';
 import 'GitHubOAuthLoginCallback.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 /// Selects whether GitHub authentication is rendered in Operit or externally.
 enum GitHubOAuthLoginMode { embedded, external }
@@ -361,7 +362,7 @@ class _GitHubOAuthLoginDialogState extends State<GitHubOAuthLoginDialog> {
                   if (_isCompleting)
                     const SizedBox.square(
                       dimension: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: M3LoadingIndicator(strokeWidth: 2),
                     )
                   else
                     IconButton(
@@ -394,7 +395,7 @@ class _GitHubOAuthLoginDialogState extends State<GitHubOAuthLoginDialog> {
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             if (waitingForBrowser || _isCompleting)
-              const CircularProgressIndicator()
+              const M3LoadingIndicator()
             else
               const Icon(Icons.open_in_browser, size: 64),
             const SizedBox(height: 24),
@@ -431,7 +432,7 @@ class _GitHubOAuthLoginDialogState extends State<GitHubOAuthLoginDialog> {
         if (controller != null)
           Positioned.fill(child: WebViewWidget(controller: controller))
         else
-          const Center(child: CircularProgressIndicator()),
+          const Center(child: M3LoadingIndicator()),
         if (_isPageLoading && loginStart != null)
           const Align(
             alignment: Alignment.topCenter,

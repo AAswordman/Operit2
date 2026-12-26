@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../common/components/PageActivityMixin.dart';
@@ -1667,6 +1668,25 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final space = deviceSpace;
     final graph = topology;
+    PopupMenuEntry<_DeviceSpaceMenuAction> actionItem(
+      _DeviceSpaceMenuAction action,
+      IconData icon,
+      String label,
+    ) => PopupMenuItem<_DeviceSpaceMenuAction>(
+      value: action,
+      enabled: !busy,
+      height: 32,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Row(
+        children: <Widget>[
+          Icon(icon, size: 14.5),
+          const SizedBox(width: 9),
+          Flexible(
+            child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+        ],
+      ),
+    );
     if (space == null || graph == null) {
       return _SectionCard(
         title: l10n.settingsRuntimeCurrentSpace,
@@ -1729,7 +1749,7 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
                         child: _DeviceSpaceIdentityChip(onTap: onOpenProfile),
                       ),
                       const SizedBox(width: 8),
-                      PopupMenuButton<_DeviceSpaceMenuAction>(
+                      OperitPopupMenuButton<_DeviceSpaceMenuAction>(
                         tooltip: context.l10n.uiRuntimeSettingsPanelTooltip,
                         onSelected: (action) {
                           switch (action) {
@@ -1747,59 +1767,30 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
                         },
                         itemBuilder: (context) =>
                             <PopupMenuEntry<_DeviceSpaceMenuAction>>[
-                              PopupMenuItem<_DeviceSpaceMenuAction>(
-                                value: _DeviceSpaceMenuAction.renameDevice,
-                                enabled: !busy,
-                                child: ListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  leading: const Icon(Icons.devices_outlined),
-                                  title: Text(l10n.settingsRuntimeRenameDevice),
-                                ),
+                              actionItem(
+                                _DeviceSpaceMenuAction.renameDevice,
+                                Icons.devices_outlined,
+                                l10n.settingsRuntimeRenameDevice,
                               ),
-                              PopupMenuItem<_DeviceSpaceMenuAction>(
-                                value: _DeviceSpaceMenuAction.rename,
-                                enabled: !busy,
-                                child: ListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  leading: const Icon(Icons.edit_outlined),
-                                  title: Text(l10n.settingsRuntimeRenameSpace),
-                                ),
+                              actionItem(
+                                _DeviceSpaceMenuAction.rename,
+                                Icons.edit_outlined,
+                                l10n.settingsRuntimeRenameSpace,
                               ),
-                              PopupMenuItem<_DeviceSpaceMenuAction>(
-                                value: _DeviceSpaceMenuAction.resetTransactions,
-                                enabled: !busy,
-                                child: ListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  leading: const Icon(
-                                    Icons.restart_alt_rounded,
-                                  ),
-                                  title: Text(
-                                    l10n.settingsRuntimeResetTransactions,
-                                  ),
-                                ),
+                              actionItem(
+                                _DeviceSpaceMenuAction.resetTransactions,
+                                Icons.restart_alt_rounded,
+                                l10n.settingsRuntimeResetTransactions,
                               ),
-                              PopupMenuItem<_DeviceSpaceMenuAction>(
-                                value:
-                                    _DeviceSpaceMenuAction.replaceNodeIdentity,
-                                enabled: !busy,
-                                child: ListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  leading: const Icon(
-                                    Icons.fingerprint_rounded,
-                                  ),
-                                  title: Text(
-                                    l10n.settingsRuntimeReplaceNodeIdentity,
-                                  ),
-                                ),
+                              actionItem(
+                                _DeviceSpaceMenuAction.replaceNodeIdentity,
+                                Icons.fingerprint_rounded,
+                                l10n.settingsRuntimeReplaceNodeIdentity,
                               ),
-                              PopupMenuItem<_DeviceSpaceMenuAction>(
-                                value: _DeviceSpaceMenuAction.leave,
-                                enabled: !busy,
-                                child: ListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  leading: const Icon(Icons.logout_outlined),
-                                  title: Text(l10n.settingsRuntimeLeaveSpace),
-                                ),
+                              actionItem(
+                                _DeviceSpaceMenuAction.leave,
+                                Icons.logout_outlined,
+                                l10n.settingsRuntimeLeaveSpace,
                               ),
                             ],
                         child: const Icon(Icons.more_horiz_rounded),

@@ -17,6 +17,7 @@ import '../market/ArtifactPublishLogo.dart';
 import '../market/ArtifactMarketSupport.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import '../../../common/components/M3LoadingIndicator.dart';
 
 const String _forgeRepoName = 'OperitForge';
 const List<String> _artifactMarketTypes = <String>['script', 'package'];
@@ -472,7 +473,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
       body: Builder(
         builder: (context) {
           if (_loading) {
-            return const Center(child: CircularProgressIndicator());
+            return const Center(child: M3LoadingIndicator());
           }
           if (error != null && _sources.isEmpty) {
             return EmptyState(
@@ -606,7 +607,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                   icon: _loadingGitHubReleaseCatalog
                       ? const SizedBox.square(
                           dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: M3LoadingIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.refresh),
                   label: Text(
@@ -814,7 +815,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                     icon: _retryingMarketRegistration
                         ? const SizedBox.square(
                             dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                            child: M3LoadingIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.refresh),
                     label: Text(
@@ -839,7 +840,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                 icon: _publishing
                     ? const SizedBox.square(
                         dimension: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                        child: M3LoadingIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.cloud_upload_outlined),
                 label: Text(

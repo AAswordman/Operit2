@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -25,7 +26,7 @@ class ChatComposerSendActionMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
-    return PopupMenuButton<ChatComposerSendAction>(
+    return OperitPopupMenuButton<ChatComposerSendAction>(
       key: const ValueKey<String>('chat.send-options'),
       tooltip: l10n.chatSendOptions,
       padding: EdgeInsets.zero,

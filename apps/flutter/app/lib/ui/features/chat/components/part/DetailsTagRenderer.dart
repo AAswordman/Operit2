@@ -56,11 +56,15 @@ class _DetailsTagRendererState extends State<DetailsTagRenderer> {
             },
           ),
           AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            switchInCurve: Curves.linear,
-            switchOutCurve: Curves.linear,
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
             transitionBuilder: (child, animation) {
-              return FadeTransition(opacity: animation, child: child);
+              return SizeTransition(
+                sizeFactor: animation,
+                axisAlignment: -1,
+                child: FadeTransition(opacity: animation, child: child),
+              );
             },
             child: expanded && body.isNotEmpty
                 ? CanvasIndentedGuide(

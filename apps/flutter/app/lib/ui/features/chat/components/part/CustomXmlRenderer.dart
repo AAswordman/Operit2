@@ -1458,13 +1458,7 @@ class _SearchPanelState extends State<_SearchPanel> {
             rotationTurns: _expanded ? 0.25 : 0,
             onClick: _handleHeaderTap,
           ),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            switchInCurve: Curves.linear,
-            switchOutCurve: Curves.linear,
-            transitionBuilder: (child, animation) {
-              return FadeTransition(opacity: animation, child: child);
-            },
+          ChatActivityDisclosure(
             child: _expanded && bodyText.isNotEmpty
                 ? CanvasIndentedGuide(
                     key: const ValueKey<String>('search-expanded'),
@@ -1477,9 +1471,7 @@ class _SearchPanelState extends State<_SearchPanel> {
                       splitMarkdownContent: widget.splitMarkdownContent,
                     ),
                   )
-                : const SizedBox.shrink(
-                    key: ValueKey<String>('search-collapsed'),
-                  ),
+                : null,
           ),
         ],
       ),

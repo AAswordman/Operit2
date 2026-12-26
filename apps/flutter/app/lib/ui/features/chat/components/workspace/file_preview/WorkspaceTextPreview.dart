@@ -16,6 +16,7 @@ import '../WorkspaceTabModels.dart';
 import 'WorkspaceTextDocument.dart';
 import 'package:operit2/ui/common/code_editor/CodeEditorInput.dart';
 import 'package:operit2/ui/common/code_editor/CodeEditor.dart';
+import '../../../../../common/components/M3LoadingIndicator.dart';
 
 /// Edits workspace text through the shared file API without browser chrome.
 class WorkspaceTextPreview extends StatefulWidget {
@@ -260,7 +261,7 @@ class _WorkspaceTextPreviewState extends State<WorkspaceTextPreview> {
                 child: Center(
                   child: SizedBox.square(
                     dimension: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                    child: M3LoadingIndicator(strokeWidth: 2),
                   ),
                 ),
               )

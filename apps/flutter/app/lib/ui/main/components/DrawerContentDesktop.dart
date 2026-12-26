@@ -58,10 +58,15 @@ extension _DesktopWorkspaceContent on _DrawerContentState {
                   ),
                 ),
               ),
-              Icon(
-                open ? Icons.expand_less : Icons.expand_more,
-                size: 18,
-                color: appearance.itemColor.withValues(alpha: 0.7),
+              AnimatedRotation(
+                turns: open ? 0.5 : 0,
+                duration: ChatActivityDisclosure.duration,
+                curve: ChatActivityDisclosure.curve,
+                child: Icon(
+                  Icons.expand_more,
+                  size: 18,
+                  color: appearance.itemColor.withValues(alpha: 0.7),
+                ),
               ),
             ],
           ),

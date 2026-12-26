@@ -6,6 +6,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../viewmodel/ChatViewModel.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 class ChatToolPermissionPanel extends StatefulWidget {
   /// Creates the inline permission state surface for one chat.
@@ -120,7 +121,7 @@ class _ChatToolPermissionPanelState extends State<ChatToolPermissionPanel> {
               ? const SizedBox(
                   width: 16,
                   height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: M3LoadingIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.check_rounded, size: 18),
           label: Text(l10n.toolApprovalAllowOnce),

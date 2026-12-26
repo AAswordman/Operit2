@@ -5,6 +5,18 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     show WorkspaceDownloadProgress;
 
+/// Formats both transferred and total byte counts with the same units.
+String workspaceFileSize(int bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  var size = bytes.toDouble();
+  var index = 0;
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024;
+    index++;
+  }
+  return '${size.toStringAsFixed(index == 0 ? 0 : 1)} ${units[index]}';
+}
+
 /// Keeps one local copy across renderer changes and tab remounts.
 class WorkspaceFileAccess extends ChangeNotifier {
   /// Seeds the transfer with the length of the existing staged file.

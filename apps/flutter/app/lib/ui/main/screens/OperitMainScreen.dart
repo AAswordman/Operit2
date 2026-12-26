@@ -857,6 +857,10 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
                     _mainLayoutController,
                   ]),
                   child: Scaffold(
+                    // Chat keeps painting behind translucent keyboards and lifts
+                    // only its composer. Other routes retain Scaffold resizing.
+                    resizeToAvoidBottomInset:
+                        !currentScreen.handlesBottomSafeArea,
                     body: useTabletLayout
                         ? TabletLayout(
                             sidebarState: _navigationSidebarState,

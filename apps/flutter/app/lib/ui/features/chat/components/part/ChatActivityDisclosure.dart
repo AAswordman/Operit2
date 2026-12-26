@@ -18,12 +18,12 @@ class ChatActivityDisclosure extends StatelessWidget {
     reverseDuration: duration,
     switchInCurve: curve,
     switchOutCurve: curve,
-    transitionBuilder: _buildTransition,
+    transitionBuilder: buildTransition,
     child: child ?? const SizedBox.shrink(key: ValueKey('empty')),
   );
 
   /// Uses the same animation for vertical reveal and content opacity.
-  static Widget _buildTransition(Widget child, Animation<double> animation) =>
+  static Widget buildTransition(Widget child, Animation<double> animation) =>
       SizeTransition(
         sizeFactor: animation,
         axisAlignment: -1,

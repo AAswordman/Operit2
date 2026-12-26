@@ -7,7 +7,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart' show OperitFontWeight, applyOperitMaterial3;
 import '../../core/bridge/PlatformCoreProxy.dart';
 import '../../core/host/FileSaveService.dart';
 
@@ -50,9 +50,11 @@ class DataRescueApp extends StatelessWidget {
     locale: UserPreferencesManager.resolvedAppLocale,
     title: AppLocalizationContext.current.uiDataRescueAppTitle,
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff245f9e)),
-      useMaterial3: true,
+    theme: applyOperitMaterial3(
+      ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff245f9e)),
+        useMaterial3: true,
+      ),
     ),
     home: _DataRescueScreen(
       request: request ?? platformCoreProxy.dataRescue,

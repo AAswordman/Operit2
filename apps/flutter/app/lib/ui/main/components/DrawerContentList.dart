@@ -29,21 +29,9 @@ extension _LazyWorkspaceContent on _DrawerContentState {
               : 0,
         ),
     ];
-    final indices = <String, int>{
-      for (var index = 0; index < rows.length; index++) rows[index].id: index,
-    };
-    return SliverList(
+    return _AnimatedSidebarRows(
       key: const ValueKey('workspace-history-list'),
-      delegate: SliverChildBuilderDelegate(
-        (context, index) => KeyedSubtree(
-          key: ValueKey(rows[index].id),
-          child: rows[index].build(),
-        ),
-        childCount: rows.length,
-        findChildIndexCallback: (key) =>
-            key is ValueKey<String> ? indices[key.value] : null,
-        addAutomaticKeepAlives: false,
-      ),
+      rows: rows,
     );
   }
 
@@ -324,4 +312,89 @@ extension _LazyWorkspaceContent on _DrawerContentState {
       );
     }
   }
+}
+
+/// Animates sidebar rows as workspaces, groups, and history previews open.
+class _AnimatedSidebarRows extends StatefulWidget {
+  const _AnimatedSidebarRows({super.key, required this.rows});
+
+  final List<_SidebarRow> rows;
+
+  @override
+  State<_AnimatedSidebarRows> createState() => _AnimatedSidebarRowsState();
+}
+
+class _AnimatedSidebarRowsState extends State<_AnimatedSidebarRows> {
+  static const Duration _rowTransitionDuration = ChatActivityDisclosure.duration;
+
+  final GlobalKey<SliverAnimatedListState> _listKey =
+      GlobalKey<SliverAnimatedListState>();
+  late final List<_SidebarRow> _rows = List<_SidebarRow>.of(widget.rows);
+
+  @override
+  void didUpdateWidget(covariant _AnimatedSidebarRows oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncRows(widget.rows);
+  }
+
+  void _syncRows(List<_SidebarRow> targetRows) {
+    final listState = _listKey.currentState;
+    final currentIds = <String>{for (final row in _rows) row.id};
+    final targetIds = <String>{for (final row in targetRows) row.id};
+    var index = 0;
+    while (index < targetRows.length) {
+      if (index < _rows.length && _rows[index].id == targetRows[index].id) {
+        _rows[index] = targetRows[index];
+        index++;
+        continue;
+      }
+
+      if (index < _rows.length) {
+        if (currentIds.contains(targetRows[index].id) ||
+            !targetIds.contains(_rows[index].id)) {
+          final removed = _rows.removeAt(index);
+          currentIds.remove(removed.id);
+          listState?.removeItem(
+            index,
+            (context, animation) => _buildAnimatedRow(removed, animation),
+            duration: _rowTransitionDuration,
+          );
+          continue;
+        }
+      }
+
+      _rows.insert(index, targetRows[index]);
+      currentIds.add(targetRows[index].id);
+      listState?.insertItem(index, duration: _rowTransitionDuration);
+      index++;
+    }
+
+    while (_rows.length > targetRows.length) {
+      final removedIndex = _rows.length - 1;
+      final removed = _rows.removeLast();
+      listState?.removeItem(
+        removedIndex,
+        (context, animation) => _buildAnimatedRow(removed, animation),
+        duration: _rowTransitionDuration,
+      );
+    }
+  }
+
+  Widget _buildAnimatedRow(_SidebarRow row, Animation<double> animation) {
+    final curved = CurveTween(curve: ChatActivityDisclosure.curve).animate(
+      animation,
+    );
+    return ChatActivityDisclosure.buildTransition(
+      KeyedSubtree(key: ValueKey<String>(row.id), child: row.build()),
+      curved,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => SliverAnimatedList(
+    key: _listKey,
+    initialItemCount: _rows.length,
+    itemBuilder: (context, index, animation) =>
+        _buildAnimatedRow(_rows[index], animation),
+  );
 }

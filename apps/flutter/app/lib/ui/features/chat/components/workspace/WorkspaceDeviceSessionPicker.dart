@@ -2,6 +2,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
 import 'package:operit2/core/browser/BrowserSessions.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
@@ -233,7 +234,7 @@ class _DeviceSessions extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                   ),
                   onTap: () => _select(context, session: session),
-                  trailing: PopupMenuButton<bool>(
+                  trailing: OperitPopupMenuButton<bool>(
                     tooltip: context.l10n.uiWorkspaceDeviceSessionPickerTooltip,
                     child: const SizedBox.square(
                       dimension: kMinInteractiveDimension,

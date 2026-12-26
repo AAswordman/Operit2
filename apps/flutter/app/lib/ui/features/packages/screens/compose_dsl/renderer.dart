@@ -440,7 +440,7 @@ class _ComposeProgramExecutorState extends State<_ComposeProgramExecutor> {
         final items = (props['items'] as List<Object?>? ?? [])
             .map(_stringMap)
             .toList();
-        return PopupMenuButton<int>(
+        return OperitPopupMenuButton<int>(
           tooltip: _string(props['tooltip']),
           enabled: props['enabled'] != false,
           padding: EdgeInsets.zero,
@@ -719,8 +719,15 @@ class _ComposeProgramExecutorState extends State<_ComposeProgramExecutor> {
           color: _color(context, props['color']),
         );
       case 'CircularProgressIndicator':
+        final progress = _number(props['progress'])?.clamp(0, 1).toDouble();
+        if (progress == null) {
+          return M3LoadingIndicator(
+            size: _number(props['size']) ?? 36,
+            color: _color(context, props['color']),
+          );
+        }
         return CircularProgressIndicator(
-          value: _number(props['progress'])?.clamp(0, 1).toDouble(),
+          value: progress,
           strokeWidth: _number(props['strokeWidth']) ?? 4,
           color: _color(context, props['color']),
           backgroundColor: _color(context, props['trackColor']),

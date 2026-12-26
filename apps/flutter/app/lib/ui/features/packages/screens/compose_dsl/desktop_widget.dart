@@ -201,7 +201,7 @@ class _ToolPkgDesktopWidgetViewState extends State<ToolPkgDesktopWidgetView>
   /// Draws the shared DSL snapshot with explicit loading and error states.
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loading) return const Center(child: M3LoadingIndicator());
     if (_error != null) {
       return Column(
         mainAxisSize: MainAxisSize.min,

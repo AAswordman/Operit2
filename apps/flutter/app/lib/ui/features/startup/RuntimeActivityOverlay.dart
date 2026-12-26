@@ -11,6 +11,7 @@ import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/l10n/AppLocalization.dart';
+import '../../common/components/M3LoadingIndicator.dart';
 
 /// Global progress for loading extension packages.
 class RuntimeActivityOverlay extends StatefulWidget {
@@ -458,7 +459,7 @@ class _PluginLoadingRow extends StatelessWidget {
       'loading' => SizedBox(
         width: 22,
         height: 22,
-        child: CircularProgressIndicator(
+        child: M3LoadingIndicator(
           strokeWidth: 2,
           color: colorScheme.primary,
         ),

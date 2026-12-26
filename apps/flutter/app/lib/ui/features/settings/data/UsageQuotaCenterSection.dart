@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
@@ -12,6 +13,7 @@ import '../model/ProviderLogo.dart';
 import 'UsageBentoComponents.dart';
 import 'UsageFormatters.dart';
 import 'UsagePricing.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 enum QuotaCategoryFilter { all, balance, subscription, localCompute, budgets }
 
@@ -487,7 +489,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                       ? const SizedBox(
                           width: 13,
                           height: 13,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: M3LoadingIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.event_available_outlined, size: 15),
                   label: Text(l10n.settingsQuotaCheckinAll),
@@ -513,7 +515,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                     ? const SizedBox(
                         width: 13,
                         height: 13,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                        child: M3LoadingIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.refresh, size: 15),
                 label: Text(l10n.settingsQuotaProbeAll),
@@ -846,7 +848,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
               if (onlinePeers.isNotEmpty &&
                   snapshot.protocol !=
                       core.ProviderBalanceProtocol.localCompute)
-                PopupMenuButton<String>(
+                OperitPopupMenuButton<String>(
                   tooltip: l10n.settingsQuotaProbeViaNode,
                   onSelected: (nodeId) =>
                       _probeOne(snapshot.providerId, targetNodeId: nodeId),

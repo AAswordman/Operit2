@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -35,6 +36,7 @@ import '../utils/MCPCommandRunner.dart';
 import '../utils/PackageDisplayUtils.dart';
 import 'ToolPkgDesktopWidgetsScreen.dart';
 import 'ToolPkgUiLauncherScreen.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 /// Detail route shared by installed extensions and offline official ones.
 class ExtensionDetailScreen extends StatefulWidget {
@@ -1004,7 +1006,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     if (_togglingSubpackages.contains(subpackage.packageName)) {
       return const SizedBox.square(
         dimension: 22,
-        child: CircularProgressIndicator(strokeWidth: 2),
+        child: M3LoadingIndicator(strokeWidth: 2),
       );
     }
     return Switch(
@@ -1301,7 +1303,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
               trailing: _mcpBusy
                   ? const SizedBox.square(
                       dimension: 22,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: M3LoadingIndicator(strokeWidth: 2),
                     )
                   : Wrap(
                       spacing: 4,
@@ -1449,7 +1451,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
           icon: _describing
               ? const SizedBox.square(
                   dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: M3LoadingIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.auto_fix_high_outlined),
         ),
@@ -1720,7 +1722,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
   }
 
   Widget _overflowMenu(core_proxy.ExtensionCatalogEntry entry) {
-    return PopupMenuButton<String>(
+    return OperitPopupMenuButton<String>(
       tooltip: context.l10n.extensionsMore,
       icon: const Icon(Icons.more_vert_rounded),
       onSelected: (value) {
@@ -2059,7 +2061,7 @@ class _EnableToggle extends StatelessWidget {
                     padding: EdgeInsets.only(right: 8),
                     child: SizedBox.square(
                       dimension: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: M3LoadingIndicator(strokeWidth: 2),
                     ),
                   )
                 : const SizedBox.shrink(),

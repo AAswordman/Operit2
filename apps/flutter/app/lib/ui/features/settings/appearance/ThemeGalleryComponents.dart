@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:operit_ui/operit_ui.dart'
     show OperitFontWeight, ThemePreferenceSnapshot;
@@ -1054,7 +1055,7 @@ class ThemeGalleryPosterCard extends StatelessWidget {
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
-                    PopupMenuButton<String>(
+                    OperitPopupMenuButton<String>(
                       key: ValueKey('theme-menu:${config.id}'),
                       enabled: !busy,
                       tooltip: l10n.settingsAppearanceThemeMore,
