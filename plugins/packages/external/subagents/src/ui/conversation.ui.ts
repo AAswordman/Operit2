@@ -1,3 +1,4 @@
+import { queuePanel } from "./queue.js";
 import type { ComposeDslContext, ComposeNode } from "../../../../../types/v200/compose-dsl.js";
 import { Agents } from "../client.js";
 import { DEFAULT_WAIT_MS, errorText, isActive, requireText, type Agent } from "../model.js";
@@ -58,7 +59,7 @@ export default function Conversation(ctx: ComposeDslContext): ComposeNode {
   async function send(interrupt: boolean): Promise<void> {
     const target = selectedId;
     await act(async () => {
-      await Agents.send(chatId, target, message, interrupt);
+      await Agents.send(chatId, target, "[用户] " + message, interrupt);
       if (selectedRef.current === target) setMessage("");
     });
   }
@@ -88,6 +89,7 @@ export default function Conversation(ctx: ComposeDslContext): ComposeNode {
       ctx.UI.AiChat({ key: "subagents.execution", chatId: agent.chatId, showInput: false, weight: 1, fillMaxWidth: true }),
       ...(agent.error === null ? [] : [ctx.UI.Text({ text: agent.error, color: ctx.MaterialTheme.colorScheme.error })]),
     ]),
+    ...queuePanel(ctx,selectedId),
     ...(notice === null ? [] : [ctx.UI.Text({ key: "subagents.notice", text: notice, style: "bodySmall" })]),
     ...(error === null ? [] : [ctx.UI.Text({ text: error, style: "bodySmall", color: ctx.MaterialTheme.colorScheme.error })]),
     ctx.UI.Card({ key: "subagents.input-surface", fillMaxWidth: true, containerColor: "surfaceContainer", themeSurface: "card", shape: { cornerRadius: 22 }, elevation: 0 },

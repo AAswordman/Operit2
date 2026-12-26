@@ -17,8 +17,8 @@ export const Agents = {
   /** Applies a complete, validated preference snapshot. */
   async setSettings(settings: AgentSettings): Promise<AgentSettings> { return ToolPkg.ipc.call("subagents.capacity", { action: "set_settings", settings }, { targetRuntime: "main" }); },
   /** Creates a child using an explicit source chat and execution participant. */
-  async spawn(parentChatId: string, name: string, task: string, participantId: string | null): Promise<AgentSummary> {
-    return await call({ action: "spawn", parentChatId, name, task, participantId }) as AgentSummary;
+  async spawn(parentChatId: string, name: string, task: string, participantId: string | null, modelChoice?: import("./model.js").ModelChoice | null): Promise<AgentSummary> {
+    return await call({ action: "spawn", parentChatId, name, task, participantId, ...(modelChoice ? {modelChoice} : {}) }) as AgentSummary;
   },
   /** Returns the currently retained children of exactly one parent chat. */
   async list(parentChatId: string): Promise<ParentSnapshot> {
@@ -29,8 +29,8 @@ export const Agents = {
     return await call({ action: "wait", parentChatId, agentIds, timeoutMs }) as WaitResult;
   },
   /** Sends another turn and explicitly controls interruption of an active one. */
-  async send(parentChatId: string, agentId: string, message: string, interrupt: boolean): Promise<AgentSummary> {
-    return await call({ action: "send", parentChatId, agentId, message, interrupt }) as AgentSummary;
+  async send(parentChatId: string, agentId: string, message: string, interrupt: boolean, fromAgent = false): Promise<AgentSummary> {
+    return await call({ action: "send", parentChatId, agentId, message, interrupt, fromAgent }) as AgentSummary;
   },
   /** Closes a task and its descendants after cancelling their actual executions. */
   async close(parentChatId: string, agentId: string): Promise<AgentSummary> {

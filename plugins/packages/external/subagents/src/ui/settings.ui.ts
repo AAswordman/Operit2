@@ -52,6 +52,13 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
   return ctx.UI.ScrollArea({ fillMaxSize: true }, ctx.UI.Column({ fillMaxWidth: true, padding: 20, spacing: 16 }, [
     ctx.UI.Text({ text: text("title"), style: "headlineSmall" }),
     description(text("settingsScope")),
+    card("Settings", "代理协作", [
+      toggle("代理通信", "同一任务树内可打断发送或等任务结束后自动发送，可能启动新的模型请求。", !!settings?.messages, messages => void update({ messages })),
+      toggle("按需继承上下文", "派发时选取父会话消息或补充背景。", !!settings?.context, context => void update({ context })),
+      toggle("互查聊天记录", "允许同一任务树内分页读取已保存的对话。", !!settings?.history, history => void update({ history })),
+      toggle("团队共享记忆", "同一主会话及其所有子代理可增删改查团队笔记。", !!settings?.memory, memory => void update({ memory })),
+      toggle("指定子代理模型", "开启后主代理可在派发每个任务时选择 Operit2 中已配置的模型；未指定时跟随主会话模型。关闭后子代理始终跟随主会话当前模型。", !!settings?.models, models => void update({ models })),
+    ]),
     card("AccountTree", text("concurrency"), [
       ctx.UI.Text({ text: text("concurrencyLabel"), style: "titleSmall" }),
       description(text("concurrencyHint")),

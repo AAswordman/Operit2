@@ -11,6 +11,7 @@ export async function agentRequest(event: ToolPkg.PublicApiEvent<unknown>) { ret
 
 /** Registers the same platform-independent composer contribution for every supported chat input style. */
 export function registerToolPkg(): boolean {
+  ToolPkg.registerSystemPromptComposeHook?.({ id: "team-inbox", function: teamPrompt });
   ToolPkg.registerApi({ name: "agents.request", function: agentRequest });
   ToolPkg.registerUiRoute({ id: "conversation", route: CONVERSATION_ROUTE, runtime: "compose_dsl", screen: Conversation,
     keepAlive: true, title: { zh: "子代理会话", en: "Subagent conversation" } });
@@ -33,4 +34,13 @@ export async function test_tool_call(): Promise<{ passed: boolean; message: stri
     if ((await stream.next()).done) throw new Error("Chat metadata stream ended before initialization");
   } finally { await stream.return?.(); }
   return { passed: true, message: "Chat SDK read succeeded. Model execution requires an explicit spawn_agent task." };
+}
+
+export async function teamPrompt(event: ToolPkg.SystemPromptComposeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
+  const p = event.eventPayload;
+  if (p.stage !== "compose_system_prompt_sections" || p.promptFunctionType !== "CHAT" || !p.chatId || typeof p.systemPrompt !== "string") return null;
+  try {
+    const hint = await ToolPkg.ipc.call<unknown, string>("subagents.capacity", {action:"team", self:p.chatId, request:{action:"prompt"}}, {targetRuntime:"main"});
+    return hint ? {systemPrompt:p.systemPrompt + "\n\n" + hint} : null;
+  } catch (error) { console.error("[subagents] inbox unavailable", error); return null; }
 }
