@@ -1,3 +1,4 @@
+use super::AIService::InputEstimate;
 use super::ApiKeyProvider::KeyGetter;
 use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::ProviderHttp::KeyAuthentication;
@@ -223,10 +224,8 @@ impl GeminiProvider {
             })
     }
 
-    pub fn create_request_body(
-        &mut self,
-        request: &SendMessageRequest,
-    ) -> Result<Value, AiServiceError> {
+    /// Serializes the same system, tools and contents for preview and transmission.
+    fn model_input(&self, request: &SendMessageRequest) -> Result<(Map<String, Value>, i64), AiServiceError> {
         let mut root = Map::new();
         let mut tools = Vec::new();
         if self.external_tools_enabled() && !request.available_tools.is_empty() {
@@ -250,12 +249,21 @@ impl GeminiProvider {
             tools_json.as_deref(),
             request.preserve_think_in_history,
         )?;
-        self.set_input_token_counts(token_count, 0);
         if let Some(system_instruction) = system_instruction {
             root.insert("systemInstruction".to_string(), system_instruction);
         }
         root.insert("contents".to_string(), Value::Array(contents));
 
+        Ok((root, token_count))
+    }
+
+    /// Adds generation options to the model input and starts live accounting.
+    pub fn create_request_body(
+        &mut self,
+        request: &SendMessageRequest,
+    ) -> Result<Value, AiServiceError> {
+        let (mut root, token_count) = self.model_input(request)?;
+        self.set_input_token_counts(token_count, 0);
         root.insert("generationConfig".to_string(), Value::Object(Map::new()));
         let mut request_object = Value::Object(root);
         ThinkingDialect::Gemini.apply(&mut request_object, &request.thinking)?;
@@ -320,7 +328,10 @@ impl GeminiProvider {
             }
         }
         let system_instruction = (!system.is_empty()).then(|| json!({"parts": [{"text": system.join("\n\n")}]}));
-        let bytes = serde_json::to_vec(&contents).map_err(|error| AiServiceError::RequestFailed(error.to_string()))?.len() + tools_json.map(str::len).unwrap_or(0);
+        let bytes = serde_json::to_vec(&contents)
+            .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?.len()
+            + system_instruction.as_ref().map_or(0, |system| system.to_string().len())
+            + tools_json.map_or(0, str::len);
         Ok((contents, system_instruction, ((bytes + 3) / 4) as i64))
     }
 
@@ -803,21 +814,23 @@ impl AIService for GeminiProvider {
         Ok(Box::new(output))
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let tools_json = if self.external_tools_enabled() && !available_tools.is_empty() {
-            Some(Value::Array(self.build_tool_definitions_for_gemini(available_tools)).to_string())
-        } else if self.gemini_google_search_enabled() {
-            Some(json!([{"googleSearch": {}}]).to_string())
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let (root, tokens) = self.model_input(request)?;
+        let body = Value::Object(root);
+        let contents = body["contents"].as_array().expect("Gemini contents are an array");
+        let thinking = if self.enable_tool_call {
+            contents.iter().flat_map(|item| item["parts"].as_array().into_iter().flatten())
+                .filter(|part| part["thought"] == true)
+                .filter_map(|part| part["text"].as_str())
+                .map(operit_util::ChatUtils::ChatUtils::estimate_token_count)
+                .sum()
+        } else if request.preserve_think_in_history {
+            request.markup_thinking_tokens()
         } else {
-            None
+            0
         };
-        let (_, _, token_count) =
-            self.build_contents_and_count_tokens(chat_history, tools_json.as_deref(), false)?;
-        Ok(token_count)
+        Ok(InputEstimate::new(tokens, thinking, &body["systemInstruction"], &body["tools"], contents))
     }
 }
 

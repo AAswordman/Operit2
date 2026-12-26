@@ -1,3 +1,4 @@
+use super::AIService::InputEstimate;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -6,8 +7,6 @@ use crate::chat::llmprovider::AIService::{AIService, AiServiceError, SendMessage
 use crate::chat::llmprovider::RequestConcurrencyRegistry::RequestSemaphore;
 use crate::chat::llmprovider::SlidingWindowRateLimiter::SlidingWindowRateLimiter;
 use operit_model::OpenAIModels::ModelOption;
-use operit_model::PromptTurn::PromptTurn;
-use operit_model::ToolPrompt::ToolPrompt;
 use operit_model::AiResponseStream::AiResponseStream;
 
 pub struct RateLimitedAIService {
@@ -94,14 +93,9 @@ impl AIService for RateLimitedAIService {
         self.delegate.test_connection().await
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        self.delegate
-            .calculate_input_tokens(chat_history, available_tools)
-            .await
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        self.delegate.estimate_input(request).await
     }
 
     fn release(&mut self) {

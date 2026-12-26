@@ -17,6 +17,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 /// Complete request payload passed to an AI provider service.
+#[derive(Default)]
 pub struct SendMessageRequest {
     pub chat_history: Vec<PromptTurn>,
     pub model_parameters: Vec<ModelParameter<Value>>,
@@ -28,6 +29,43 @@ pub struct SendMessageRequest {
     pub enable_retry: bool,
     pub on_non_fatal_error: Option<Arc<dyn Fn(String) + Send + Sync>>,
     pub on_tool_invocation: Option<Arc<dyn Fn(String) + Send + Sync>>,
+}
+
+impl SendMessageRequest {
+    /// Counts typed thinking passed through as part of a text transcript.
+    pub(super) fn markup_thinking_tokens(&self) -> i64 {
+        self.chat_history.iter().flat_map(|turn| &turn.parts)
+            .filter(|part| part.kind == MessagePartKind::Thinking)
+            .map(|part| operit_util::ChatUtils::ChatUtils::estimate_token_count(&part.content))
+            .sum()
+    }
+}
+
+/// Local estimate and message identities from a single serialized model input.
+#[derive(Clone, Debug, Default)]
+pub struct InputEstimate {
+    pub tokens: i64,
+    pub thinking: i64,
+    pub(crate) prefix: Arc<[u64]>,
+}
+
+impl InputEstimate {
+    /// Identifies tools and instructions before messages, without keeping a second transcript.
+    pub fn new(
+        tokens: i64,
+        thinking: i64,
+        instructions: &Value,
+        tools: &Value,
+        messages: &[Value],
+    ) -> Self {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let prefix = [instructions, tools].into_iter().chain(messages).map(|item| {
+            let mut hasher = DefaultHasher::new();
+            item.hash(&mut hasher);
+            hasher.finish()
+        }).collect();
+        Self { tokens, thinking, prefix }
+    }
 }
 
 /// Provider counters: input is the total; cached input is a subset of that total.
@@ -323,15 +361,23 @@ pub trait AIService: Send + Sync {
         ))
     }
 
-    /// Calculates input tokens for a prompt and visible tool list.
+    /// Projects the same request used for sending, without changing live counters.
+    async fn estimate_input(&self, _request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        Err(AiServiceError::ProviderNotImplemented(self.provider_model()))
+    }
+
+    /// Estimates a standalone prompt with no generation options.
     async fn calculate_input_tokens(
         &self,
-        _chat_history: &[PromptTurn],
-        _available_tools: &[ToolPrompt],
+        chat_history: &[PromptTurn],
+        available_tools: &[ToolPrompt],
     ) -> Result<i64, AiServiceError> {
-        Err(AiServiceError::ProviderNotImplemented(
-            self.provider_model(),
-        ))
+        let request = SendMessageRequest {
+            chat_history: chat_history.to_vec(),
+            available_tools: available_tools.to_vec(),
+            ..Default::default()
+        };
+        Ok(self.estimate_input(&request).await?.tokens)
     }
 
     /// Releases provider resources held by the service.

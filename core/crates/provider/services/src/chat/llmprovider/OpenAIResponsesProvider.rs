@@ -1,3 +1,5 @@
+use super::AIService::InputEstimate;
+use super::OpenAIProvider::RequestTokenInput;
 use operit_model::MessagePartData::{MessageProviderData, MessageSearchResult, ResponseReasoning};
 use super::ProviderResponse::{decode_metadata, provider_data};
 use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
@@ -184,24 +186,16 @@ impl OpenAIResponsesProvider {
     /// Commits only this transport's usage; a paused request cannot overwrite a newer request.
     fn finishActiveParent(&self, generation: u64, usage: &UsageCounts) {
         self.state.update(|state| {
-            if state.activeParentGeneration == generation {
-                state.reportedUsage = state
-                    .activeParent
-                    .as_ref()
-                    .and_then(AIService::reported_token_usage);
+            if state.activeParentGeneration != generation {
+                return;
+            }
+            if let Some(parent) = state.activeParent.take() {
+                state.reportedUsage = parent.reported_token_usage();
                 state.inputTokenCount = usage.totalInputTokens;
                 state.cachedInputTokenCount = usage.cachedInputTokens;
                 state.outputTokenCount = usage.outputTokens;
-                if let Some((cw, r)) = state.activeParent.as_ref().map(|parent| {
-                    (
-                        parent.cache_write_input_token_count(),
-                        parent.reasoning_token_count(),
-                    )
-                }) {
-                    state.cacheWriteInputTokenCount = cw;
-                    state.reasoningTokenCount = r;
-                }
-                state.activeParent = None;
+                state.cacheWriteInputTokenCount = parent.cache_write_input_token_count();
+                state.reasoningTokenCount = parent.reasoning_token_count();
             }
         });
     }
@@ -1018,17 +1012,10 @@ impl AIService for OpenAIResponsesProvider {
         }
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let parent = self.parentProvider();
-        let mut fields = Map::new();
-        parent.add_model_input(&mut fields, chat_history, available_tools, false);
-        let mut body = OpenAIResponsesPayloadAdapter::to_responses_request(Value::Object(fields));
-        if self.open_ai_web_search_enabled() { append_web_search_tool(&mut body); }
-        Ok(parent.estimate_request(&body))
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let body = self.create_request_body(request)?;
+        Ok(RequestTokenInput::estimate(&body, true))
     }
 
     /// Sends an OpenAI Responses request through a failure-aware cold stream.

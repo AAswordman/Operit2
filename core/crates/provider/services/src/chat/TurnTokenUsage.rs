@@ -39,6 +39,7 @@ struct TurnTokenUsageState {
 struct RequestExecutionTelemetry {
     startedAtMs: i64,
     firstOutputAtMs: Option<i64>,
+    measuredInput: Option<i64>,
     stream: bool,
     status: UsageRequestStatus,
     providerId: String,
@@ -71,6 +72,7 @@ impl RequestTokenUsage {
             telemetry: Snapshot::new(RequestExecutionTelemetry {
                 startedAtMs: currentTimeMillis(),
                 firstOutputAtMs: None,
+                measuredInput: None,
                 stream: false,
                 status: UsageRequestStatus::COMPLETED,
                 providerId: String::new(),
@@ -79,6 +81,16 @@ impl RequestTokenUsage {
             }),
             result: tokio::sync::Mutex::new(None),
         })
+    }
+
+    /// Identifies the service that supplied this request's measurement.
+    pub(super) fn service(&self) -> &SharedAIServiceHandle {
+        &self.service
+    }
+
+    /// Returns a single prompt measurement, excluding aggregate retry charges.
+    pub(super) fn measured_input(&self) -> Option<i64> {
+        self.telemetry.load().measuredInput
     }
 
     pub(super) fn markFirstOutput(&self) {
@@ -280,6 +292,11 @@ impl TurnTokenUsage {
             (service.provider_model(), service.reported_token_usage())
         };
         let tokens = TokenCounts::from_reported(reportedUsage.as_ref());
+        let measured = reportedUsage.as_ref()
+            .filter(|usage| usage.attemptCount.is_none_or(|attempts| attempts == 1))
+            .and_then(|usage| usage.totalInputTokens)
+            .filter(|&input| input > 0);
+        request.telemetry.update(|telemetry| telemetry.measuredInput = measured);
         {
             self.0.update(|state| {
                 state.snapshot.inputTokens += tokens.input;
@@ -307,7 +324,7 @@ mod tests {
     use crate::chat::llmprovider::AIService::AIService;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct CounterService(Option<Arc<Mutex<TokenCounts>>>);
+    struct CounterService(Option<Arc<Snapshot<TokenCounts>>>);
 
     impl AIService for CounterService {
         /// Exposes a local estimate distinct from every server report.
@@ -317,7 +334,7 @@ mod tests {
 
         /// Returns the current request's report independently of the estimate.
         fn reported_token_usage(&self) -> Option<ProviderUsageSnapshot> {
-            let counts = self.0.as_ref()?.lock().unwrap();
+            let counts = self.0.as_ref()?.load();
             Some(ProviderUsageSnapshot {
                 totalInputTokens: Some(counts.input),
                 cachedInputTokens: Some(counts.cached_input),
@@ -338,8 +355,8 @@ mod tests {
         input: i64,
         output: i64,
         cached: i64,
-    ) -> (SharedAIServiceHandle, Arc<Mutex<TokenCounts>>) {
-        let counters = Arc::new(Mutex::new(TokenCounts {
+    ) -> (SharedAIServiceHandle, Arc<Snapshot<TokenCounts>>) {
+        let counters = Arc::new(Snapshot::new(TokenCounts {
             input,
             output,
             cached_input: cached,
@@ -429,11 +446,11 @@ mod tests {
             None,
         );
         usage.finishRequestWith(&first, |_, _| Ok(())).await;
-        *counters.lock().unwrap() = TokenCounts {
+        counters.store(TokenCounts {
             input: 150,
             output: 12,
             cached_input: 80,
-        };
+        });
         let second = usage.beginRequest(
             service,
             FunctionType::CHAT,
@@ -475,11 +492,11 @@ mod tests {
             None,
         );
         old.finishRequestWith(&first, |_, _| Ok(())).await;
-        *counters.lock().unwrap() = TokenCounts {
+        counters.store(TokenCounts {
             input: 200,
             output: 50,
             cached_input: 20,
-        };
+        });
         let second = new.beginRequest(
             service,
             FunctionType::CHAT,
@@ -513,11 +530,11 @@ mod tests {
             (tokens.input, tokens.output, tokens.cached_input),
             (20, 7, 3)
         );
-        *counters.lock().unwrap() = TokenCounts {
+        counters.store(TokenCounts {
             input: 100,
             output: 50,
             cached_input: 10,
-        };
+        });
         assert_eq!(
             usage
                 .finishRequestWith(&request, |_, _| panic!(
@@ -585,11 +602,11 @@ mod tests {
         usage
             .finishRequestWith(&first, |_, _| Err("storage unavailable".into()))
             .await;
-        *counters.lock().unwrap() = TokenCounts {
+        counters.store(TokenCounts {
             input: 100,
             output: 50,
             cached_input: 10,
-        };
+        });
         let second = usage.beginRequest(
             service,
             FunctionType::CHAT,

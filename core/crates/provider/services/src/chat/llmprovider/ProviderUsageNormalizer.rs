@@ -77,13 +77,9 @@ pub fn anthropic(usage: &Value) -> Option<ProviderUsageSnapshot> {
         uncachedInputTokens: input,
         cachedInputTokens: cached,
         cacheWriteTokens: write,
-        totalInputTokens: match (input, cached, write) {
-            (Some(input), Some(cached), Some(write)) => {
-                Some(input.saturating_add(cached).saturating_add(write))
-            }
-            (input, None, None) => input,
-            _ => None,
-        },
+        totalInputTokens: input.map(|tokens| {
+            tokens.saturating_add(cached.unwrap_or(0)).saturating_add(write.unwrap_or(0))
+        }),
         outputTokens: count(usage, &["/output_tokens"]),
         reasoningTokens: None,
         reasoningIncludedInOutput: true,

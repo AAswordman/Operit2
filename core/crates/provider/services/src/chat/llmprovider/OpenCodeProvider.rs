@@ -1,3 +1,4 @@
+use super::AIService::InputEstimate;
 use super::ApiKeyProvider::KeyGetter;
 use async_trait::async_trait;
 use http::header::{HeaderName, HeaderValue, CONTENT_TYPE};
@@ -477,17 +478,13 @@ impl AIService for OpenCodeProvider {
         }
     }
 
-    /// Calculates input tokens with the selected protocol provider.
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[operit_model::PromptTurn::PromptTurn],
-        available_tools: &[operit_model::ToolPrompt::ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
         match &self.delegate {
-            OpenCodeDelegate::Chat(provider) => provider.calculate_input_tokens(chat_history, available_tools).await,
-            OpenCodeDelegate::Responses(provider) => provider.calculate_input_tokens(chat_history, available_tools).await,
-            OpenCodeDelegate::Claude(provider) => provider.calculate_input_tokens(chat_history, available_tools).await,
-            OpenCodeDelegate::Gemini(provider) => provider.calculate_input_tokens(chat_history, available_tools).await,
+            OpenCodeDelegate::Chat(provider) => provider.estimate_input(request).await,
+            OpenCodeDelegate::Responses(provider) => provider.estimate_input(request).await,
+            OpenCodeDelegate::Claude(provider) => provider.estimate_input(request).await,
+            OpenCodeDelegate::Gemini(provider) => provider.estimate_input(request).await,
         }
     }
 

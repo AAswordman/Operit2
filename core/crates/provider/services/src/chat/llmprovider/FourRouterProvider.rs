@@ -1,3 +1,4 @@
+use super::AIService::InputEstimate;
 use super::ApiKeyProvider::KeyGetter;
 use async_trait::async_trait;
 use serde_json::Value;
@@ -89,13 +90,8 @@ impl AIService for FourRouterProvider {
     ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         self.inner.send_message(request).await
     }
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[operit_model::PromptTurn::PromptTurn],
-        available_tools: &[operit_model::ToolPrompt::ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        self.inner
-            .calculate_input_tokens(chat_history, available_tools)
-            .await
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        self.inner.estimate_input(request).await
     }
 }

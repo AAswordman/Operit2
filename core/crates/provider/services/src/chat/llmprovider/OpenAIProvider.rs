@@ -1,3 +1,4 @@
+use super::AIService::InputEstimate;
 use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
 use super::ApiKeyProvider::KeyGetter;
 use super::FirstOutputDeadline::FirstOutputDeadline;
@@ -46,6 +47,7 @@ const PROVIDER_TRANSPORT_LOG_TAG: &str = "ProviderTransport";
 
 /// Projects the final Chat or Responses request into the text consumed by the token estimator.
 pub(crate) struct RequestTokenInput {
+    thinking: i64,
     history: Vec<(String, String)>,
     tools: Option<String>,
 }
@@ -77,6 +79,7 @@ impl RequestTokenInput {
         if let Some(instructions) = body["instructions"].as_str().filter(|s| !s.is_empty()) {
             history.push(("system".into(), instructions.to_owned()));
         }
+        let mut thinking = 0;
         let items = &body[if responses { "input" } else { "messages" }];
         for item in items.as_array().expect("provider input is an array") {
             let role = match item["role"].as_str() {
@@ -84,16 +87,35 @@ impl RequestTokenInput {
                 None => item["type"].as_str().expect("Responses records have a type"),
             };
             let mut text = String::new();
-            for key in ["reasoning_content", "summary", "content", "output"] {
-                Self::append_text(&mut text, &item[key]);
+            Self::append_text(&mut text, &item["reasoning_content"]);
+            Self::append_text(&mut text, &item["summary"]);
+            let mut reasoning_end = text.len();
+            Self::append_text(&mut text, &item["content"]);
+            if item["type"] == "reasoning" {
+                reasoning_end = text.len();
             }
+            thinking += ChatUtils::estimate_token_count(&text[..reasoning_end]);
+            Self::append_text(&mut text, &item["output"]);
             if item["type"] == "function_call" { Self::append_function(&mut text, item); }
             if let Some(calls) = item["tool_calls"].as_array() {
                 for call in calls { Self::append_function(&mut text, &call["function"]); }
             }
             history.push((role.to_owned(), text));
         }
-        Self { history, tools: body.get("tools").map(Value::to_string) }
+        Self { history, thinking, tools: body.get("tools").map(Value::to_string) }
+    }
+
+    /// Uses a raw estimate so the shared window applies a server measurement only once.
+    pub(super) fn estimate(body: &Value, responses: bool) -> InputEstimate {
+        let input = Self::from_request(body, responses);
+        let items = &body[if responses { "input" } else { "messages" }];
+        InputEstimate::new(
+            input.count(&mut TokenCacheManager::new(), false),
+            input.thinking,
+            &body["instructions"],
+            &body["tools"],
+            items.as_array().expect("provider input is an array"),
+        )
     }
 
     /// Only requests entering the transport advance the prefix cache.
@@ -703,23 +725,6 @@ impl OpenAIProvider {
         use_tool_call: bool,
     ) -> Vec<PromptTurn> {
         StructuredToolCallBridge::compileHistoryForProvider(chat_history, use_tool_call)
-    }
-
-    /// Shares the immutable request prefix across short-lived transports.
-    pub(super) fn token_cache(&self) -> TokenCacheManager {
-        self.state.load().tokenCacheManager.clone()
-    }
-
-    /// Continues counting from the owning provider's last request.
-    pub(super) fn set_token_cache(&self, cache: &TokenCacheManager) {
-        self.state.update(|state| state.tokenCacheManager = cache.clone());
-    }
-
-    /// Estimates a completed input without mutating reported usage or cache history.
-    pub(crate) fn estimate_request(&self, body: &Value) -> i64 {
-        let input = RequestTokenInput::from_request(body, self.use_responses_api);
-        self.state
-            .update(|state| input.count(&mut state.tokenCacheManager, false))
     }
 
     /// Takes ownership of a message's string content field, restoring any other value untouched.
@@ -2112,20 +2117,20 @@ impl AIService for OpenAIProvider {
         }
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let mut fields = Map::new();
-        self.add_model_input(&mut fields, chat_history, available_tools, false);
-        Ok(self.estimate_request(&Value::Object(fields)))
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let body = self.create_request_body(request)?;
+        let mut input = RequestTokenInput::estimate(&body, self.use_responses_api);
+        if !self.enable_tool_call && (request.preserve_think_in_history || self.preserve_reasoning_content) {
+            input.thinking = request.markup_thinking_tokens();
+        }
+        Ok(input)
     }
 }
 
 impl OpenAIProvider {
     /// Associates subsequent usage with the exact input entering the transport.
-    pub(super) fn begin_request_tokens(&self, body: &Value) {
+    fn begin_request_tokens(&self, body: &Value) {
         let input = RequestTokenInput::from_request(body, self.use_responses_api);
         self.state.update(|state| {
             state.inputTokenCount = input.count(&mut state.tokenCacheManager, true);

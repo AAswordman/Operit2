@@ -1,3 +1,5 @@
+use super::AIService::InputEstimate;
+use super::OpenAIProvider::RequestTokenInput;
 use arc_swap::ArcSwapOption;
 use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
 use super::AIService::{
@@ -149,12 +151,10 @@ impl AIService for LocalChatAIProvider {
         self.reportedUsage = usage;
         Ok(Box::new(output))
     }
-    async fn calculate_input_tokens(
-        &self,
-        history: &[operit_model::PromptTurn::PromptTurn],
-        tools: &[operit_model::ToolPrompt::ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        self.serializer.calculate_input_tokens(history, tools).await
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let body = self.build_request(request)?;
+        Ok(RequestTokenInput::estimate(&body, false))
     }
     async fn test_connection(&self) -> Result<String, AiServiceError> {
         let response = self

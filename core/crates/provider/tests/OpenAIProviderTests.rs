@@ -152,11 +152,10 @@ fn reported_zero_cache_and_output_replace_estimates() {
     use crate::chat::llmprovider::AIService::AIService;
     let mut provider = testProvider();
     let history = vec![("user".to_string(), "a sufficiently long repeated prompt".to_string())];
-    {
-        let mut state = provider.state.lock().unwrap();
+    provider.state.update(|state| {
         state.tokenCacheManager.calculate_input_tokens(&history, None, true);
         state.tokenCacheManager.calculate_input_tokens(&history, None, true);
-    }
+    });
     provider.set_estimated_output_tokens("estimated output");
     assert!(provider.cached_input_token_count() > 0);
     assert!(provider.reported_token_usage().is_none());
@@ -550,9 +549,11 @@ async fn estimates_follow_chat_reasoning_and_model_content() {
         let body = provider.create_request_body(&request).unwrap();
         assert!(body["messages"][0].get("operit_provider_data").is_none());
         let text = if preserve { "reasoninganswer" } else { "answer" };
-        let estimate = provider.calculate_input_tokens(&request.chat_history, &[]).await.unwrap();
+        let input = provider.estimate_input(&request).await.unwrap();
+        assert_eq!(input.thinking, if preserve { ChatUtils::estimate_token_count("reasoning") } else { 0 });
+        let estimate = input.tokens;
         assert_eq!(estimate, ChatUtils::estimate_token_count(text));
-        assert_eq!(estimate, provider.estimate_request(&body));
+        assert_eq!(estimate, super::RequestTokenInput::estimate(&body, false).tokens);
         assert_eq!(provider.input_token_count(), 0);
     }
 }
@@ -560,14 +561,13 @@ async fn estimates_follow_chat_reasoning_and_model_content() {
 /// Large binary attachments and encrypted continuation state must not be counted as text.
 #[test]
 fn estimates_skip_binary_and_encrypted_content() {
-    let provider = testProvider().with_responses_api(true);
     let body = json!({"input":[
         {"role":"user","content":[{"type":"input_text","text":"hello"},
             {"type":"input_image","image_url":"x".repeat(10000)}]},
         {"type":"reasoning","encrypted_content":"y".repeat(10000),"summary":[]},
         {"type":"function_call_output","call_id":"call","output":[{"type":"input_text","text":"done"}]}
     ]});
-    assert_eq!(provider.estimate_request(&body), 3);
+    assert_eq!(super::RequestTokenInput::estimate(&body, true).tokens, 3);
 }
 
 /// Captures the gateway diagnostic with a generic code and rejects unrelated HTTP 400s.

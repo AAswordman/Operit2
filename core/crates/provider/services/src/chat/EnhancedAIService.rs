@@ -8,7 +8,7 @@ use crate::chat::enhance::PromptHookPayload::{
     deserialize_model_parameters, deserialize_tools, serialize_model_parameters, serialize_tools,
 };
 pub use crate::chat::enhance::RequestWindow::calculate_context_window_breakdown;
-use crate::chat::enhance::RequestWindow::PreparedRequestWindow;
+use crate::chat::enhance::RequestWindow::{PreparedRequestWindow, WindowMeasurement};
 use operit_store::PreferencesDataStore::mutableStateFlow;
 use operit_store::PreferencesDataStore::MutableStateFlow;
 use serde_json::{json, Value};
@@ -28,7 +28,7 @@ use crate::chat::enhance::ConversationService::{
 use crate::chat::enhance::MultiServiceManager::{MultiServiceManager, SharedAIServiceHandle};
 use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
 use crate::chat::llmprovider::AIService::{
-    ensure_response_completed, AiServiceError, SendMessageRequest, SharedAiResponseStream, TokenCounts,
+    ensure_response_completed, AiServiceError, InputEstimate, SendMessageRequest, SharedAiResponseStream, TokenCounts,
 };
 use crate::chat::llmprovider::ThinkingDialect::RequestThinking;
 use crate::runtime_support::{
@@ -96,6 +96,7 @@ struct EnhancedAISharedState {
     pub responseRound: i32,
     turn_token_usage: TurnTokenUsage,
     current_request: Option<Arc<RequestTokenUsage>>,
+    window_measurement: Option<WindowMeasurement>,
     pub request_window_estimate: Option<i64>,
     pub request_window_breakdown: Option<ContextWindowBreakdown>,
     pub active_execution_contexts: BTreeMap<i32, MessageExecutionContext>,
@@ -829,6 +830,34 @@ impl EnhancedAIService {
         self.request_window_estimate_flow.set_value(Some((windowSize, breakdown)));
     }
 
+    /// Uses the transport's projection for every preview, tool round and completed reply.
+    async fn estimate_input_window(
+        &self,
+        service: &SharedAIServiceHandle,
+        request: &mut SendMessageRequest,
+    ) -> Result<(i64, InputEstimate), AiServiceError> {
+        super::llmprovider::ProviderResponse::prepare_history(&mut request.chat_history);
+        let input = {
+            let provider = operit_host_api::tracked_lock!("aiService", service);
+            operit_host_api::anr::observe("context.calculateInputTokens", provider.estimate_input(request)).await?
+        };
+        let size = self.shared_state().window_measurement.as_ref()
+            .map_or(input.tokens, |measurement| measurement.size(service, &input));
+        Ok((size, input))
+    }
+
+    /// Publishes a baseline only after the corresponding response completed successfully.
+    fn record_window_measurement(&self, context: &MessageExecutionContext, request: &RequestTokenUsage) {
+        let Some(measured) = request.measured_input() else { return };
+        let window = context.preparedRequest.as_ref().expect("a sent request has a prepared input");
+        let measurement = WindowMeasurement::new(request.service(), window.input.clone(), measured);
+        self.shared_state.update(|state| {
+            if state.active_execution_contexts.contains_key(&context.executionId) {
+                state.window_measurement = Some(measurement.clone());
+            }
+        });
+    }
+
     pub async fn estimatePreparedRequestWindow(
         &mut self,
         serviceForFunction: SharedAIServiceHandle,
@@ -854,13 +883,26 @@ impl EnhancedAIService {
         availableTools: &[ToolPrompt],
         publishEstimate: bool,
     ) -> Result<(i64, Option<ContextWindowBreakdown>), AiServiceError> {
-        let windowSize = {
-            let service = operit_host_api::tracked_lock!("aiService", serviceForFunction);
-            operit_host_api::anr::observe("context.calculateInputTokens",
-                service.calculate_input_tokens(preparedHistory, availableTools)).await?
+        let request = SendMessageRequest {
+            chat_history: preparedHistory.to_vec(),
+            available_tools: availableTools.to_vec(),
+            ..Default::default()
         };
+        self.preview_window(serviceForFunction, request, publishEstimate).await
+    }
+
+    /// Previews the projected input without replacing the last successful measurement.
+    async fn preview_window(
+        &mut self,
+        service: SharedAIServiceHandle,
+        mut request: SendMessageRequest,
+        publishEstimate: bool,
+    ) -> Result<(i64, Option<ContextWindowBreakdown>), AiServiceError> {
+        let (windowSize, input) = self.estimate_input_window(&service, &mut request).await?;
+        let mut window = PreparedRequestWindow::default();
+        window.input = input;
         let breakdown = operit_host_api::anr::run("context.calculateBreakdown", || {
-            calculate_context_window_breakdown(preparedHistory, availableTools, windowSize)
+            window.preview(&request.chat_history, &request.available_tools, windowSize)
         });
         if publishEstimate {
             self.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown);
@@ -1411,13 +1453,17 @@ impl EnhancedAIService {
         let preparedHistory = Self::finalizeHistory(
             finalized.prepared_history, finalization, None, &message, &processedInput,
         )?;
-        self.estimatePreparedRequestWindowWithBreakdown(
-            runtime.aiService,
-            &preparedHistory,
-            &availableTools,
-            publishEstimate,
-        )
-        .await
+        let request = SendMessageRequest {
+            chat_history: preparedHistory,
+            available_tools: availableTools,
+            model_parameters: deserialize_model_parameters(&finalized.model_parameters)
+                .map_err(AiServiceError::RequestFailed)?,
+            thinking: RequestThinking::for_model(
+                &runtime.modelConfig.thinking, runtime.modelConfig.thinkingLevel, true,
+            ),
+            ..Default::default()
+        };
+        self.preview_window(runtime.aiService, request, publishEstimate).await
     }
 
     pub fn registerExecutionContext(&mut self, context: MessageExecutionContext) {
@@ -1796,7 +1842,7 @@ impl EnhancedAIService {
         options: &SendMessageOptions,
         runtime: &mut SendMessageRuntime,
         context: &mut MessageExecutionContext,
-    ) -> Result<Option<PreparedRequestWindow>, AiServiceError> {
+    ) -> Result<Option<(PreparedRequestWindow, SendMessageRequest)>, AiServiceError> {
         // System composition and finalization belong to one preparation. Estimates
         // use their own runtime and intentionally do not inherit this identity.
         runtime.promptMetadata.insert("promptPreparationId".to_string(), uuid::Uuid::new_v4().to_string());
@@ -1919,11 +1965,11 @@ impl EnhancedAIService {
             &options.message,
             prompt.processed_input.as_deref().unwrap_or(&options.message),
         )?;
-        let requestHistory = &context.conversationHistory;
-        let requestWindowSize =
-            operit_host_api::tracked_lock!("aiService", runtime.aiService).calculate_input_tokens(requestHistory, &availableTools).await?;
+        let mut request = options.provider_request(runtime, &context.conversationHistory, &availableTools);
+        let (requestWindowSize, input) = self.estimate_input_window(&runtime.aiService, &mut request).await?;
         let mut window = PreparedRequestWindow::default();
-        window.advance(requestHistory, availableTools);
+        window.input = input;
+        window.advance(&request.chat_history, availableTools);
         self.publishRequestWindowEstimateWithBreakdown(
             requestWindowSize,
             window.breakdown(requestWindowSize),
@@ -1938,7 +1984,7 @@ impl EnhancedAIService {
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
-        Ok(self.isExecutionContextActive(context).then_some(window))
+        Ok(self.isExecutionContextActive(context).then_some((window, request)))
     }
 
     async fn executeSendMessageWithRuntime(
@@ -1954,7 +2000,7 @@ impl EnhancedAIService {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
         }
-        let Some(window) = self.prepareSendRequest(&options, &mut runtime, &mut execContext).await? else {
+        let Some((window, request)) = self.prepareSendRequest(&options, &mut runtime, &mut execContext).await? else {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
         };
@@ -1991,13 +2037,7 @@ impl EnhancedAIService {
                 String::new(),
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
-            service
-                .send_message(options.provider_request(
-                    &runtime,
-                    &execContext.conversationHistory,
-                    &window.availableTools,
-                ))
-                .await
+            service.send_message(request).await
         };
         let mut provider_stream = match providerResult {
             Ok(stream) => stream,
@@ -2078,6 +2118,7 @@ impl EnhancedAIService {
             return Err(error);
         }
 
+        self.record_window_measurement(&execContext, &tokenRequest);
         let (inputTokens, cachedInputTokens, outputTokens) =
             (tokens.input, tokens.cached_input, tokens.output);
         AppLogger::i(
@@ -2170,15 +2211,13 @@ impl EnhancedAIService {
         preparedRequest
             .completeHistory(&mut execContext.conversationHistory, || execContext.roundManager.parts());
         let contextWindowStart = runtimeSupport.messageTimingNow();
-        preparedRequest.appendHistory(&execContext.conversationHistory);
-        let completedContextWindow = match runtime
-            .aiService
-            .lock()
-            .await
-            .calculate_input_tokens(&execContext.conversationHistory, &preparedRequest.availableTools)
-            .await
-        {
-            Ok(windowSize) => Some((windowSize, preparedRequest.breakdown(windowSize))),
+        let mut request = options.provider_request(runtime, &execContext.conversationHistory, &preparedRequest.availableTools);
+        let completedContextWindow = match self.estimate_input_window(&runtime.aiService, &mut request).await {
+            Ok((windowSize, input)) => {
+                preparedRequest.input = input;
+                preparedRequest.appendHistory(&request.chat_history);
+                Some((windowSize, preparedRequest.breakdown(windowSize)))
+            }
             Err(error) => {
                 AppLogger::w(TAG, &format!("Completed request window estimate failed: {error}"));
                 None
@@ -2351,20 +2390,17 @@ impl EnhancedAIService {
             )
             .await?;
 
-        let currentChatHistory = &context.conversationHistory;
-        let currentTokens = runtime
-            .aiService
-            .lock()
-            .await
-            .calculate_input_tokens(currentChatHistory, &availableTools)
-            .await?;
+        let mut request = options.provider_request(runtime, &context.conversationHistory, &availableTools);
+        let (currentTokens, input) = self.estimate_input_window(&runtime.aiService, &mut request).await?;
         if !self.isExecutionContextActive(context) {
             return Ok(false);
         }
         let window = context.preparedRequest.as_mut().expect("tool round requires a prepared request");
-        window.advance(currentChatHistory, availableTools);
+        window.input = input;
+        window.advance(&request.chat_history, availableTools);
         self.publishRequestWindowEstimateWithBreakdown(currentTokens, window.breakdown(currentTokens));
-        let availableTools = &context.preparedRequest.as_ref().expect("prepared tool round").availableTools;
+        let currentChatHistory = &request.chat_history;
+        let availableTools = &request.available_tools;
 
         if options.maxTokens > 0 {
             let usageRatio = currentTokens as f64 / options.maxTokens as f64;
@@ -2441,7 +2477,7 @@ impl EnhancedAIService {
                 String::new(),
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
-            service.send_message(options.provider_request(runtime, currentChatHistory, availableTools)).await
+            service.send_message(request).await
         };
         let mut response = match responseResult {
             Ok(response) => response,
@@ -2507,6 +2543,7 @@ impl EnhancedAIService {
             return Ok(false);
         }
         ensure_response_completed(response.as_ref())?;
+        self.record_window_measurement(context, &tokenRequest);
         AppLogger::v_with_level(
             TAG,
             &format!(
@@ -3424,6 +3461,7 @@ mod provider_error_callback_tests {
 
 #[cfg(test)]
 mod estimate_hook_tests {
+    use std::sync::Mutex;
     use super::*;
     use crate::chat::hooks::PromptHookRegistry::{
         PromptEstimateFinalizeHook, PromptEstimateHistoryHook, PromptFinalizeHook,
