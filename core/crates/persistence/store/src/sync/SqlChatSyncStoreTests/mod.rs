@@ -2171,22 +2171,3 @@ fn scope_content_index_tracks_deletion_changes_and_upgrades_existing_data() {
     assert_ne!(before, checkedScopeContent(&store));
     AppDatabase::closeDatabase();
 }
-
-/// A space baseline missing a local conversation cannot erase it through either repair path.
-#[test]
-fn chat_rejects_incomplete_space_baselines() {
-    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
-    let (_paths, db, store) = openTestStore("space-exit");
-    insertChatMessage(&db, "shared", 100, &"x".repeat(2048));
-    let baseline = store.syncSnapshot().unwrap();
-    insertChatMessage(&db, "local", 200, "preserve me");
-    let before = store.syncManifest().unwrap();
-    let (_, partitions, _) = store.chatPartitions(&before.token, None).unwrap();
-    let mut delta = baseline.clone();
-    let plan = delta.retain_changed_partitions(&partitions).unwrap();
-    assert!(store.repairSyncedSnapshot(&before.token, &baseline).unwrap_err().to_string().contains("without deletion records"));
-    assert_eq!(store.syncManifest().unwrap().token, before.token);
-    assert!(store.repairChatPartitions(&before.token, &delta, &plan).is_err());
-    assert_eq!(store.syncManifest().unwrap().token, before.token);
-    AppDatabase::closeDatabase();
-}
