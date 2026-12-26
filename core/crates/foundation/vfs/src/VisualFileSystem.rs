@@ -17,27 +17,9 @@ pub struct VisualFileSystem {
 }
 
 impl VisualFileSystem {
-    /// Opens a directory, materializing only direct project roots in the local namespace.
-    fn openDirectory(&self, path: &str) -> Result<ResolvedVfsPath, String> {
-        let resolved = self.resolvePath(path)?;
-        let root = operit_host_contract::RuntimeStorageLayout::VFS_LOCAL_WORKSPACES_ROOT;
-        if crate::VfsPath::relativePath(root, &resolved.vfsPath)?
-            .is_some_and(|name| !name.is_empty() && !name.contains('/')) {
-            self.makeDirectory(&resolved.vfsPath, true)?;
-        }
-        Ok(resolved)
-    }
-
-    /// Opens a workspace directory and returns its validated virtual address.
-    pub fn openWorkspacePath(&self, path: &str) -> Result<String, String> {
-        let resolved = self.openDirectory(path)?;
-        self.host.validatePath(&resolved.physicalPath, "workspace").map_err(hostErrorMessage)?;
-        crate::VfsPath::canonicalizeVfsPath(&resolved.vfsPath)
-    }
-
     /// Observes successful VFS writes, removals and replacements under one directory.
     pub fn watchChanges(&self, root: &str, changed: Arc<dyn Fn() + Send + Sync>) -> Result<crate::FileChanges::FileChangeSubscription, String> {
-        Ok(crate::FileChanges::subscribe(self.openDirectory(root)?.physicalPath, changed))
+        Ok(crate::FileChanges::subscribe(self.resolvePath(root)?.physicalPath, changed))
     }
 
     /// Identifies namespace-only directories whose children are provided by the VFS mapper.
@@ -174,17 +156,20 @@ impl VisualFileSystem {
         host: &dyn operit_host_contract::TerminalHost,
         path: &str,
     ) -> Result<String, String> {
-        self.openDirectory(path)?.terminalDirectory(host)
+        self.resolvePath(path)?.terminalDirectory(host)
     }
 
-    /// Returns the guest path and the native binding, if the profile requested one.
+    /// Returns the guest path and the host filesystem locator, if the profile requested one.
     pub fn terminalWorkspace(
         &self, host: &dyn operit_host_contract::TerminalHost, terminal: &str, kind: &str, path: &str, primary: bool,
     ) -> operit_host_contract::HostResult<(String, Option<String>)> {
         let native = std::cell::Cell::new(None);
         let guest = host.resolveWorkspaceDirectory(terminal, kind, path, primary, &|directory| {
-            let resolved = self.openDirectory(directory).map_err(operit_host_contract::HostError::new)?;
-            native.set(resolved.nativePath().ok());
+            let resolved = self.resolvePath(directory).map_err(operit_host_contract::HostError::new)?;
+            // Android chroot resolves document locators to native bind sources without PRoot.
+            native.set(resolved.nativePath().ok().or_else(|| {
+                cfg!(target_os = "android").then(|| resolved.physicalPath.clone())
+            }));
             Ok(resolved.physicalPath)
         })?;
         Ok((guest, native.into_inner()))
@@ -209,6 +194,11 @@ impl VisualFileSystem {
             (Some(_), _) | (_, Some(_)) => Ok(false),
             (None, None) => Ok(PathMapper::physicalPathWithin(&root.physicalPath, &path.physicalPath)),
         }
+    }
+
+    /// Resolves a workspace path to its canonical virtual address without exposing host locators.
+    pub fn openWorkspacePath(&self, path: &str) -> Result<String, String> {
+        Ok(self.resolvePath(path)?.vfsPath)
     }
 
     /// Resolves a virtual path into the mapped host path and VFS metadata.
@@ -282,7 +272,7 @@ impl VisualFileSystem {
             }
             return Ok(entries);
         }
-        let resolved = self.openDirectory(path)?;
+        let resolved = self.resolvePath(path)?;
         self.host
             .listFiles(&resolved.physicalPath)
             .map_err(hostErrorMessage)

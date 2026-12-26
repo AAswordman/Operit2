@@ -239,7 +239,7 @@ impl StandardFileSystemTools {
         let vfs = self.vfs();
         let existence = match vfs.fileExists(&path) {
             Ok(value) if value.exists && !value.isDirectory => value,
-            Ok(_) => return toolError(tool, String::new(), format!("Path is not a file: {path}")),
+            Ok(value) => return toolError(tool, String::new(), readPathError(&path, value.exists)),
             Err(error) => return toolError(tool, String::new(), error),
         };
         let page = if isSpecialFileType(&fileExtension(&path)) {
@@ -327,10 +327,7 @@ impl StandardFileSystemTools {
                     ),
                 }
             }
-            Ok(existence) if !existence.exists => {
-                toolError(tool, String::new(), format!("File does not exist: {path}"))
-            }
-            Ok(_) => toolError(tool, String::new(), format!("Path is not a file: {path}")),
+            Ok(value) => toolError(tool, String::new(), readPathError(&path, value.exists)),
             Err(error) => toolError(tool, String::new(), error),
         }
     }
@@ -586,7 +583,7 @@ impl StandardFileSystemTools {
             }
         };
         if !existence.exists || existence.isDirectory {
-            return toolError(tool, String::new(), format!("Path is not a file: {path}"));
+            return toolError(tool, String::new(), readPathError(&path, existence.exists));
         }
 
         let fileExt = fileExtension(&path);
@@ -1436,7 +1433,19 @@ impl StandardFileSystemTools {
                 Ok(result) => result,
                 Err(error) => return toolError(tool, String::new(), error),
             };
-        match self.writeMappedText(&vfs, &path, &mergedContent, false) {
+        // Serialize the final compare/write for concurrent edit_file calls in this process.
+        // External writers may still race hosts without atomic compare-and-swap.
+        static EDIT_COMMIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let commit = {
+            let _guard = EDIT_COMMIT.lock().unwrap_or_else(|e| e.into_inner());
+            match vfs.readFile(&path) {
+                Ok(current) if current == originalContent =>
+                    self.writeMappedText(&vfs, &path, &mergedContent, false),
+                Ok(_) => Err(format!("File changed during edit: {path}. No write performed. Read the current text before retrying.")),
+                Err(error) => Err(format!("Could not recheck {path} before writing: {error}")),
+            }
+        };
+        match commit {
             Ok(()) => successData(
                 tool,
                 ToolResultData::FileApplyResultData(FileApplyResultData {
@@ -1864,6 +1873,18 @@ fn positiveLineParameter(tool: &AITool, name: &str) -> Result<Option<usize>, Str
     }).transpose()
 }
 
+/// Called only for missing paths and directories.
+fn readPathError(path: &str, exists: bool) -> String {
+    if exists {
+        return format!("Path is a directory: {path}. Use list_files to select a file.");
+    }
+    let mut message = format!("File does not exist: {path}. Check the parent with list_files or confirm generation finished.");
+    if path.starts_with("/operitapp/data/extensions/device/plugins/data/") {
+        message.push_str(" This is plugin storage. For Android shared storage use /virtual/android/sdcard/.");
+    }
+    message
+}
+
 /// Parses the model's page arguments independently of the plugin's legacy range.
 fn modelReadRange(tool: &AITool) -> Result<(usize, Option<usize>), String> {
     Ok((positiveLineParameter(tool, "offset")?.unwrap_or(1), positiveLineParameter(tool, "limit")?))
@@ -2046,6 +2067,91 @@ struct FileTextEdit {
     replacement: String,
 }
 
+/// Ignore only a uniform change of base indentation across complete lines.
+/// Reject repeated blocks even when their nesting depths differ.
+fn match_indented_block(base: &str, old: &str, new: &str) -> Result<FileTextEdit, String> {
+    fn body(line: &str) -> &str { line.trim_start_matches([' ', '\t']) }
+    fn indent(line: &str) -> &str { &line[..line.len() - body(line).len()] }
+    fn indexed(text: &str) -> String {
+        let mut key = String::from("\n");
+        for line in text.lines() {
+            key.push_str(body(line));
+            key.push('\n');
+        }
+        key
+    }
+    let missing = || missing_edit_hint(base, old);
+    let anchor = old.lines().find(|line| !body(line).is_empty()).ok_or_else(missing)?;
+    let key = indexed(base);
+    let Some(start) = uniqueFileTextMatch(&key, &indexed(old))? else {
+        return Err(missing());
+    };
+    let first = key[..start].bytes().filter(|b| *b == b'\n').count();
+    let offsets = fileTextLineStarts(base);
+    let begin = offsets[first];
+    let end = offsets.get(first + old.lines().count()).copied().unwrap_or(base.len());
+    let actual = &base[begin..end];
+    if old.ends_with('\n') && !actual.ends_with('\n') { return Err(missing()); }
+    let from = indent(anchor);
+    let to = indent(actual.lines().find(|line| !body(line).is_empty()).ok_or_else(missing)?);
+    if from == to || old.lines().zip(actual.lines()).any(|(a,b)| {
+        !body(a).is_empty() && (a.strip_prefix(from).is_none() || a.strip_prefix(from) != b.strip_prefix(to))
+    }) {
+        return Err(missing());
+    }
+    let mut replacement = String::new();
+    for line in new.split_inclusive('\n') {
+        if line.trim().is_empty() {
+            replacement.push_str(line);
+        } else {
+            let rest = line.strip_prefix(from).ok_or_else(missing)?;
+            replacement.push_str(to);
+            replacement.push_str(rest);
+        }
+    }
+    let end = end - usize::from(!old.ends_with('\n') && actual.ends_with('\n'));
+    Ok(FileTextEdit { range: begin..end, replacement })
+}
+
+/// Rank lines by shared byte trigrams. Suggestions never supply a write range.
+fn missing_edit_hint(base: &str, old: &str) -> String {
+    use std::collections::HashSet;
+    let mut message = String::from("Could not find old text. Read the current lines and retry with exact text.");
+    if old.len() > 65536 || base.len() > 8 * 1024 * 1024 { return message; }
+    let Some((index, anchor)) = old.lines().enumerate().max_by_key(|(_,s)| s.trim().len()) else { return message };
+    let wanted = anchor.trim().as_bytes().windows(3).collect::<HashSet<_>>();
+    if wanted.is_empty() { return message; }
+    let mut best = None;
+    let mut score = 0.35;
+    let mut seen = HashSet::new();
+    for (n, line) in base.lines().enumerate() {
+        let bytes = line.trim().as_bytes();
+        if bytes.len() > 16384 { continue; }
+        seen.clear();
+        let common = bytes.windows(3).filter(|g| wanted.contains(*g) && seen.insert(*g)).count();
+        let similarity = 2.0 * common as f64 / (wanted.len() + bytes.len().saturating_sub(2)) as f64;
+        if similarity > score {
+            score = similarity;
+            best = Some(n);
+        }
+    }
+    if let Some(n) = best {
+        let start = n.saturating_sub(index.min(2));
+        message.push_str(&format!("\nClosest candidate near line {} (unverified, - requested / + current):", n+1));
+        for (line, text) in base.lines().enumerate().skip(start).take(5) {
+            if let Some(i) = (index + line).checked_sub(n) {
+                if let Some(expected) = old.lines().nth(i) {
+                    if expected != text {
+                        message.push_str(&format!("\n- {}", expected.chars().take(400).collect::<String>()));
+                    }
+                    message.push_str(&format!("\n+ {} | {}", line+1, text.chars().take(400).collect::<String>()));
+                }
+            }
+        }
+    }
+    message
+}
+
 /// Applies a Pi-style exact or text-normalized edit and computes its diff before writing.
 fn editFileText(original: &str, old: &str, new: &str) -> Result<(String, String), String> {
     let (bom, source) = match original.strip_prefix('\u{feff}') {
@@ -2066,32 +2172,34 @@ fn editFileText(original: &str, old: &str, new: &str) -> Result<(String, String)
         None => {
             let normalized = normalizeFileEditMatch(&base);
             let wanted = normalizeFileEditMatch(&old);
-            let start = uniqueFileTextMatch(&normalized, &wanted)?
-                .ok_or("Could not find old text. Copy the current text including indentation and line breaks.")?;
-            let end = start + wanted.len();
-            let sourceLines = fileTextLineStarts(&base);
-            let normalizedLines = fileTextLineStarts(&normalized);
-            if sourceLines.len() != normalizedLines.len() {
-                return Err(
-                    "Text normalization changed the line count; provide exact old text.".into(),
-                );
-            }
-            // Keep offsets in the original LF view: only touched lines adopt normalized text.
-            let firstLine = normalizedLines.partition_point(|offset| *offset <= start) - 1;
-            let lastLine = normalizedLines.partition_point(|offset| *offset < end) - 1;
-            let normalizedEnd = normalizedLines
-                .get(lastLine + 1)
-                .copied()
-                .unwrap_or(normalized.len());
-            FileTextEdit {
-                range: sourceLines[firstLine]
-                    ..sourceLines.get(lastLine + 1).copied().unwrap_or(base.len()),
-                replacement: format!(
-                    "{}{}{}",
-                    &normalized[normalizedLines[firstLine]..start],
-                    new,
-                    &normalized[end..normalizedEnd]
-                ),
+            if let Some(start) = uniqueFileTextMatch(&normalized, &wanted)? {
+                let end = start + wanted.len();
+                let sourceLines = fileTextLineStarts(&base);
+                let normalizedLines = fileTextLineStarts(&normalized);
+                if sourceLines.len() != normalizedLines.len() {
+                    return Err(
+                        "Text normalization changed the line count; provide exact old text.".into(),
+                    );
+                }
+                // Keep offsets in the original LF view: only touched lines adopt normalized text.
+                let firstLine = normalizedLines.partition_point(|offset| *offset <= start) - 1;
+                let lastLine = normalizedLines.partition_point(|offset| *offset < end) - 1;
+                let normalizedEnd = normalizedLines
+                    .get(lastLine + 1)
+                    .copied()
+                    .unwrap_or(normalized.len());
+                FileTextEdit {
+                    range: sourceLines[firstLine]
+                        ..sourceLines.get(lastLine + 1).copied().unwrap_or(base.len()),
+                    replacement: format!(
+                        "{}{}{}",
+                        &normalized[normalizedLines[firstLine]..start],
+                        new,
+                        &normalized[end..normalizedEnd]
+                    ),
+                }
+            } else {
+                match_indented_block(&base, &old, &new)?
             }
         }
     };

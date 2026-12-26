@@ -163,11 +163,7 @@ fn parseMcpTool(jsonTool: Value) -> Option<MCPTool> {
                     let paramObject = paramObj.as_object()?;
                     Some(MCPToolParameter {
                         name: paramName.clone(),
-                        description: paramObject
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
+                        description: parameter_hint(paramObj, inputSchema?),
                         parameter_type: paramObject
                             .get("type")
                             .and_then(Value::as_str)
@@ -189,4 +185,43 @@ fn parseMcpTool(jsonTool: Value) -> Option<MCPTool> {
         description,
         parameters,
     })
+}
+
+/// Package metadata has no nested schema slot. Keep structural constraints in the
+/// model-facing description, including local definitions used by array items.
+fn parameter_hint(parameter: &Value, root: &Value) -> String {
+    let description = parameter["description"].as_str().unwrap_or_default();
+    let mut schema = parameter.clone();
+    let Some(fields) = schema.as_object_mut() else { return description.into() };
+    fields.remove("description");
+    fields.remove("title");
+    if fields.get("type").is_some_and(Value::is_string) { fields.remove("type"); }
+    if fields.is_empty() { return description.into(); }
+    let mut hint = schema.to_string();
+    // Include only definitions reached from this parameter, once per reference.
+    let mut pending = vec![parameter];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(node) = pending.pop() {
+        if hint.len() >= 3000 { break; }
+        match node {
+            Value::Object(map) => {
+                if let Some(reference) = node["$ref"].as_str().and_then(|s| s.strip_prefix("#/")) {
+                    if seen.insert(reference) {
+                        if let Some(target) = root.pointer(&format!("/{reference}")) {
+                            hint.push_str(&format!(" #/{reference}: {target}"));
+                            pending.push(target);
+                        }
+                    }
+                }
+                pending.extend(map.values());
+            }
+            Value::Array(items) => pending.extend(items.iter()),
+            _ => {}
+        }
+    }
+    if let Some((end, _)) = hint.char_indices().nth(3000) {
+        hint.truncate(end);
+        hint.push('…');
+    }
+    format!("{description} JSON constraints: {hint}")
 }
