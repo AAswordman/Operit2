@@ -57,15 +57,12 @@ class OnboardingStartupRouteStrategy extends StartupRouteStrategy {
   );
   static const String _preferencesFileName = 'onboarding_preferences';
   static const String _guideSeenKey = 'ai_setup_guide_seen';
-  static const String _agreementAcceptedVersionKey =
-      'accepted_agreement_version';
-
   @override
   Future<StartupRouteDecision?> resolve() async {
     final localStorage = RuntimeBootstrapManager.instance.config;
     var agreementAccepted = false;
     if (localStorage.confirmed) {
-      agreementAccepted = await _isCurrentAgreementAccepted();
+      agreementAccepted = _isCurrentAgreementAccepted();
       final configured = await _hasConfiguredChatModel();
       final guideSeen = await _readGuideSeen();
       if (agreementAccepted && (configured || guideSeen)) {
@@ -111,21 +108,19 @@ class OnboardingStartupRouteStrategy extends StartupRouteStrategy {
   }
 
   /// Checks whether the current agreement version has been accepted.
-  static Future<bool> _isCurrentAgreementAccepted() async {
-    final acceptedVersion = await _clients.preferencesPreferenceStorageManager
-        .getPreference(
-          fileName: _preferencesFileName,
-          key: _agreementAcceptedVersionKey,
-        );
-    return acceptedVersion == OnboardingAgreement.version;
+  ///
+  /// The agreement is device-level UI state (human-scoped, not per identity),
+  /// so it persists in the local bootstrap config instead of any identity's
+  /// own preference storage.
+  static bool _isCurrentAgreementAccepted() {
+    return RuntimeBootstrapManager.instance.config.agreementAcceptedVersion ==
+        OnboardingAgreement.version;
   }
 
   /// Persists acceptance of the current agreement version.
   static Future<void> _markCurrentAgreementAccepted() {
-    return _clients.preferencesPreferenceStorageManager.setPreference(
-      fileName: _preferencesFileName,
-      key: _agreementAcceptedVersionKey,
-      value: OnboardingAgreement.version,
+    return RuntimeBootstrapManager.instance.saveAgreementAcceptedVersion(
+      OnboardingAgreement.version,
     );
   }
 

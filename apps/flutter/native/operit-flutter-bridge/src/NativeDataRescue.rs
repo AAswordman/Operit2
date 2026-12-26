@@ -146,6 +146,27 @@ fn dispatch(default_runtime: PathBuf, request: Value) -> Result<Value, String> {
                 .into(),
         );
     }
+    if request["operation"] == "deleteIdentityStorage" {
+        let runtimeRoot = PathBuf::from(
+            request["runtimeRoot"]
+                .as_str()
+                .ok_or("deleteIdentityStorage requires a runtimeRoot string")?,
+        );
+        let workspaceRoot = PathBuf::from(
+            request["workspaceRoot"]
+                .as_str()
+                .ok_or("deleteIdentityStorage requires a workspaceRoot string")?,
+        );
+        let identityId = request["identityId"]
+            .as_str()
+            .ok_or("deleteIdentityStorage requires an identityId string")?;
+        let removal =
+            operit_host_data_rescue::delete_identity_storage(&runtimeRoot, &workspaceRoot, identityId)?;
+        return Ok(json!({
+            "removed": removal.removed.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+            "skipped": removal.skipped.iter().map(|path| path.display().to_string()).collect::<Vec<_>>(),
+        }));
+    }
     if request["operation"] == "close" {
         return close_session();
     }

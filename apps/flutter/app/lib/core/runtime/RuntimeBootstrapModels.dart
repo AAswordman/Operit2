@@ -75,6 +75,7 @@ class LocalRuntimeStorageConfig {
     required this.activeIdentityId,
     required this.updatedAt,
     this.chatBackupDirectory,
+    this.agreementAcceptedVersion,
   });
 
   /// Creates an unconfirmed local runtime storage config.
@@ -102,8 +103,13 @@ class LocalRuntimeStorageConfig {
           )
           .toList(growable: false),
       activeIdentityId: json['activeIdentityId'] as String,
-      updatedAt: json['updatedAt'] as int,
+      // Tolerates CLI-written registries that predate the field; validate()
+      // does not constrain updatedAt, so 0 stays a parseable placeholder.
+      updatedAt: (json['updatedAt'] as int?) ?? 0,
       chatBackupDirectory: json['chatBackupDirectory'] as String?,
+      // Device-level UI state: the agreement is human-scoped, so it survives
+      // identity switches instead of living in each identity's own storage.
+      agreementAcceptedVersion: json['agreementAcceptedVersion'] as String?,
     );
     config.validate();
     return config;
@@ -116,6 +122,7 @@ class LocalRuntimeStorageConfig {
   final String activeIdentityId;
   final int updatedAt;
   final String? chatBackupDirectory;
+  final String? agreementAcceptedVersion;
 
   /// Returns the identity selected for the next runtime process.
   RuntimeIdentity get activeIdentity {
@@ -156,6 +163,7 @@ class LocalRuntimeStorageConfig {
     String? activeIdentityId,
     int? updatedAt,
     String? chatBackupDirectory,
+    String? agreementAcceptedVersion,
   }) {
     return LocalRuntimeStorageConfig(
       confirmed: confirmed ?? this.confirmed,
@@ -165,6 +173,8 @@ class LocalRuntimeStorageConfig {
       activeIdentityId: activeIdentityId ?? this.activeIdentityId,
       updatedAt: updatedAt ?? this.updatedAt,
       chatBackupDirectory: chatBackupDirectory ?? this.chatBackupDirectory,
+      agreementAcceptedVersion:
+          agreementAcceptedVersion ?? this.agreementAcceptedVersion,
     );
   }
 
@@ -179,6 +189,8 @@ class LocalRuntimeStorageConfig {
       'updatedAt': updatedAt,
       if (chatBackupDirectory != null)
         'chatBackupDirectory': chatBackupDirectory,
+      if (agreementAcceptedVersion != null)
+        'agreementAcceptedVersion': agreementAcceptedVersion,
     };
   }
 }

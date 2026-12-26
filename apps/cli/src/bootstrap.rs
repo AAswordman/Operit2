@@ -81,7 +81,22 @@ fn cliHostName() -> Option<String> {
 /// Builds the CLI presentation identity used by pairing and the device space.
 #[allow(non_snake_case)]
 fn cliDeviceInfo(role: &str) -> LinkDeviceInfo {
-    LinkDeviceInfo::nativeCliOnHost(role, cliHostName().as_deref())
+    // The model label mirrors the Flutter frontend (`Platform.localHostname`)
+    // instead of a `(cli)`-suffixed variant, so one shared identity keeps a
+    // single stable device name no matter which frontend ran last.
+    let _ = role;
+    let mut deviceInfo = LinkDeviceInfo::native();
+    let hostLabel = cliHostName()
+        .map(|name| {
+            name.chars()
+                .filter(|character| !character.is_control())
+                .take(64)
+                .collect::<String>()
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or(deviceInfo.model.clone());
+    deviceInfo.model = hostLabel;
+    deviceInfo
 }
 
 /// Writes one non-TUI toast into the active CLI terminal.
@@ -249,6 +264,8 @@ pub(crate) async fn create_cli_core_application_for_identity(
     identityId: &str,
     configurator: impl FnOnce(&mut LocalCoreProxy) -> Result<(), String> + Send + 'static,
 ) -> Result<CoreApplication, String> {
+    let (_, identityRuntimeRoot, _) = resolve_cli_identity(identityId)?;
+    crate::device_catalog::check_identity_database_version(&identityRuntimeRoot.parent().expect("identity runtime root must have a parent").parent().expect("identity runtime root must live under a base root"), identityId)?;
     CoreApplication::start(
         CoreApplicationConfig::new(
             create_cli_host_manager_for_identity(identityId)?,
@@ -293,6 +310,10 @@ struct CliStorageConfig {
 
 impl CliStorageConfig {
     /// Reads the CLI storage configuration used for local runtime startup.
+    ///
+    /// Identities and base roots come from the device-level catalog; the CLI
+    /// storage file keeps only this frontend's active-identity pointer. Legacy
+    /// full-format configs are absorbed by the catalog's migration pass.
     fn read() -> Self {
         if let Some(profile) = env::var_os("OPERIT_GATEWAY_PROFILE") {
             let config: Self = serde_json::from_str(&profile.into_string()
@@ -302,65 +323,139 @@ impl CliStorageConfig {
                 "Gateway profile must name its configured identity");
             return config;
         }
-        let path = cli_storage_config_path();
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let config = Self::current();
-                write_cli_storage_config(&config).unwrap_or_else(|writeError| {
-                    panic!(
-                        "write initial CLI storage config failed at {}: {writeError}",
-                        path.display()
-                    )
-                });
-                return config;
-            }
-            Err(error) => {
-                panic!(
-                    "read CLI storage config failed at {}: {error}",
-                    path.display()
-                )
-            }
+        let registry = crate::device_catalog::load_device_registry()
+            .unwrap_or_else(|error| panic!("load device identity registry failed: {error}"));
+        let pointer = crate::device_catalog::read_cli_pointer(&cli_storage_config_path());
+        let rootField = |key: &str, fallback: PathBuf| -> PathBuf {
+            registry
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .filter(|root| !root.trim().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or(fallback)
         };
-        serde_json::from_str(&content).unwrap_or_else(|error| {
-            panic!(
-                "parse CLI storage config failed at {}: {error}",
-                path.display()
-            )
-        })
+        let identities = registry
+            .get("identities")
+            .and_then(serde_json::Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|identity| {
+                        let id = identity.get("id").and_then(serde_json::Value::as_str)?;
+                        Some(CliIdentity {
+                            id: id.to_string(),
+                            name: identity
+                                .get("name")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            createdAt: identity
+                                .get("createdAt")
+                                .and_then(serde_json::Value::as_i64)
+                                .unwrap_or(0),
+                        })
+                    })
+                    .collect::<Vec<CliIdentity>>()
+            })
+            .unwrap_or_default();
+        let activeIdentityId = pointer
+            .filter(|identityId| identities.iter().any(|identity| identity.id == *identityId))
+            .unwrap_or_default();
+        let mut config = Self {
+            runtimeRoot: rootField(
+                "runtimeRoot",
+                NativeRuntimeStorageHost::defaultRuntimeRoot(),
+            ),
+            workspaceRoot: rootField(
+                "workspaceRoot",
+                NativeRuntimeStorageHost::defaultWorkspaceRoot(),
+            ),
+            activeIdentityId,
+            identities,
+        };
+        if config.identities.is_empty() && config.activeIdentityId.is_empty() {
+            config.seed_initial_identity();
+        }
+        config
     }
 
-    /// Builds the current platform storage root configuration.
-    fn current() -> Self {
-        let runtimeRoot = NativeRuntimeStorageHost::defaultRuntimeRoot();
-        let workspaceRoot = NativeRuntimeStorageHost::defaultWorkspaceRoot();
-        let dataRoot = runtimeRoot
-            .parent()
-            .expect("default runtime root must have a parent")
-            .to_path_buf();
-        assert_eq!(
-            workspaceRoot.parent(),
-            Some(dataRoot.as_path()),
-            "default runtime and workspace roots must share one data root"
-        );
-        let identity =
-            newCliIdentity("Operit".to_string()).expect("initial CLI identity name must be valid");
-        Self {
-            runtimeRoot,
-            workspaceRoot,
-            activeIdentityId: identity.id.clone(),
-            identities: vec![identity],
+    /// Creates the initial identity on a device whose shared registry is
+    /// still empty. The name stays empty to match the Flutter frontend's
+    /// creation flow; the user names it later.
+    fn seed_initial_identity(&mut self) {
+        if !self.identities.is_empty() {
+            return;
         }
+        let identity = CliIdentity {
+            id: format!("identity-{}", Uuid::new_v4().simple()),
+            name: String::new(),
+            createdAt: operit_host_api::TimeUtils::currentTimeMillis(),
+        };
+        let mut registry = crate::device_catalog::load_device_registry()
+            .unwrap_or_else(|error| panic!("load device identity registry failed: {error}"));
+        {
+            let object = registry.as_object_mut().expect("device registry must be an object");
+            if object.get("runtimeRoot").and_then(serde_json::Value::as_str).map(str::trim).unwrap_or_default().is_empty() {
+                object.insert(
+                    "runtimeRoot".into(),
+                    serde_json::Value::String(NativeRuntimeStorageHost::defaultRuntimeRoot().to_string_lossy().into_owned()),
+                );
+            }
+            if object.get("workspaceRoot").and_then(serde_json::Value::as_str).map(str::trim).unwrap_or_default().is_empty() {
+                object.insert(
+                    "workspaceRoot".into(),
+                    serde_json::Value::String(NativeRuntimeStorageHost::defaultWorkspaceRoot().to_string_lossy().into_owned()),
+                );
+            }
+            if object.get("confirmed").is_none() {
+                object.insert("confirmed".into(), serde_json::Value::Bool(true));
+            }
+            object.insert(
+                "activeIdentityId".into(),
+                serde_json::Value::String(identity.id.clone()),
+            );
+            object.insert(
+                "updatedAt".into(),
+                serde_json::Value::Number(serde_json::Number::from(
+                    operit_host_api::TimeUtils::currentTimeMillis(),
+                )),
+            );
+            object
+                .entry("identities")
+                .or_insert_with(|| serde_json::Value::Array(Vec::new()))
+                .as_array_mut()
+                .expect("identities must be an array")
+                .push(serde_json::json!({
+                    "id": identity.id, "name": identity.name, "createdAt": identity.createdAt,
+                }));
+        }
+        crate::device_catalog::save_device_registry_at(
+            &crate::device_catalog::registry_path(),
+            &registry,
+        )
+        .unwrap_or_else(|error| panic!("save device identity registry failed: {error}"));
+        self.identities.push(identity.clone());
+        self.activeIdentityId = identity.id;
+        write_cli_storage_config(self)
+            .unwrap_or_else(|error| panic!("write initial CLI pointer failed: {error}"));
     }
 
     /// Returns the active identity after validating the persisted selection.
     #[allow(non_snake_case)]
     fn activeIdentity(&self) -> &CliIdentity {
         let identityId = self.activeIdentityId.clone();
+        if identityId.is_empty() {
+            panic!(
+                "no active CLI identity is selected; run `operit2 identity list` and `operit2 identity use <id>` to pick one"
+            );
+        }
         self.identities
             .iter()
             .find(|identity| identity.id == identityId)
-            .unwrap_or_else(|| panic!("active CLI identity does not exist: {identityId}"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "active CLI identity does not exist in the device catalog: {identityId}; run `operit2 identity list` and `operit2 identity use <id>`"
+                )
+            })
     }
 
     /// Resolves runtime and workspace roots owned by the active identity.
@@ -441,37 +536,51 @@ pub(crate) fn active_cli_identity() -> (CliIdentity, PathBuf, PathBuf) {
 /// Creates one isolated CLI identity without changing the active process identity.
 pub(crate) fn create_cli_identity(name: String) -> Result<CliIdentity, String> {
     let identity = newCliIdentity(name)?;
-    let mut config = CliStorageConfig::read();
-    config.identities.push(identity.clone());
-    write_cli_storage_config(&config)?;
+    let mut registry = crate::device_catalog::load_device_registry()?;
+    if let Some(list) = registry.get_mut("identities").and_then(serde_json::Value::as_array_mut) {
+        list.push(serde_json::json!({
+            "id": identity.id, "name": identity.name, "createdAt": identity.createdAt,
+        }));
+    }
+    crate::device_catalog::save_device_registry_at(&crate::device_catalog::registry_path(), &registry)?;
     Ok(identity)
 }
 
 /// Renames one CLI identity while preserving its storage directory id.
 pub(crate) fn rename_cli_identity(identityId: &str, name: String) -> Result<(), String> {
     validateIdentityName(&name)?;
-    let mut config = CliStorageConfig::read();
-    let identity = config
-        .identities
-        .iter_mut()
-        .find(|identity| identity.id == identityId)
+    let mut registry = crate::device_catalog::load_device_registry()?;
+    let identity = registry
+        .get_mut("identities")
+        .and_then(serde_json::Value::as_array_mut)
+        .and_then(|list| {
+            list.iter_mut().find(|identity| {
+                identity.get("id").and_then(serde_json::Value::as_str) == Some(identityId)
+            })
+        })
         .ok_or_else(|| format!("CLI identity does not exist: {identityId}"))?;
-    identity.name = name.trim().to_string();
-    write_cli_storage_config(&config)
+    if let Some(object) = identity.as_object_mut() {
+        object.insert("name".into(), serde_json::Value::String(name.trim().to_string()));
+    }
+    crate::device_catalog::save_device_registry_at(&crate::device_catalog::registry_path(), &registry)
 }
 
-/// Selects the CLI identity used by subsequent commands.
+/// Selects the CLI identity used by subsequent commands. Only this
+/// frontend's pointer moves; other frontends keep their own selection.
 pub(crate) fn select_cli_identity(identityId: &str) -> Result<(), String> {
-    let mut config = CliStorageConfig::read();
-    if !config
-        .identities
-        .iter()
-        .any(|identity| identity.id == identityId)
-    {
+    let registry = crate::device_catalog::load_device_registry()?;
+    let exists = registry
+        .get("identities")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|list| {
+            list.iter().any(|identity| {
+                identity.get("id").and_then(serde_json::Value::as_str) == Some(identityId)
+            })
+        });
+    if !exists {
         return Err(format!("CLI identity does not exist: {identityId}"));
     }
-    config.activeIdentityId = identityId.to_string();
-    write_cli_storage_config(&config)
+    crate::device_catalog::write_cli_pointer_at(&cli_storage_config_path(), identityId)
 }
 
 /// Returns the physical runtime root owned by the active CLI identity.
@@ -541,11 +650,27 @@ pub(crate) fn persist_cli_storage_config_json(stdout: &str) -> Result<(), String
         .get("workspaceRoot")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "storage migrate JSON output missed workspaceRoot".to_string())?;
-    let mut config = CliStorageConfig::read();
-    let identityId = config.activeIdentity().id.clone();
-    config.runtimeRoot = identityBaseRoot(crate::cli::host_ops::storage_target_native_path(runtimeRoot)?, &identityId)?;
-    config.workspaceRoot = identityBaseRoot(crate::cli::host_ops::storage_target_native_path(workspaceRoot)?, &identityId)?;
-    write_cli_storage_config(&config)
+    let mut registry = crate::device_catalog::load_device_registry()?;
+    let identityId = CliStorageConfig::read().activeIdentity().id.clone();
+    if let Some(object) = registry.as_object_mut() {
+        object.insert(
+            "runtimeRoot".into(),
+            serde_json::Value::String(
+                identityBaseRoot(crate::cli::host_ops::storage_target_native_path(runtimeRoot)?, &identityId)?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        );
+        object.insert(
+            "workspaceRoot".into(),
+            serde_json::Value::String(
+                identityBaseRoot(crate::cli::host_ops::storage_target_native_path(workspaceRoot)?, &identityId)?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        );
+    }
+    crate::device_catalog::save_device_registry_at(&crate::device_catalog::registry_path(), &registry)
 }
 
 /// Parses storage command output into a startup storage configuration.
@@ -569,20 +694,33 @@ fn parse_storage_migration_output(stdout: &str) -> Result<Option<CliStorageConfi
     }
     let current = CliStorageConfig::read();
     let identityId = current.activeIdentity().id.clone();
-    let runtimeRoot = identityBaseRoot(
-        crate::cli::host_ops::storage_target_native_path(&runtimeRoot.ok_or_else(|| "storage migrate output missed runtimeRoot".to_string())?)?,
-        &identityId,
-    )?;
-    let workspaceRoot = identityBaseRoot(
-        crate::cli::host_ops::storage_target_native_path(&workspaceRoot.ok_or_else(|| "storage migrate output missed workspaceRoot".to_string())?)?,
-        &identityId,
-    )?;
-    Ok(Some(CliStorageConfig {
-        runtimeRoot,
-        workspaceRoot,
-        activeIdentityId: current.activeIdentityId,
-        identities: current.identities,
-    }))
+    let mut registry = crate::device_catalog::load_device_registry()?;
+    if let Some(object) = registry.as_object_mut() {
+        object.insert(
+            "runtimeRoot".into(),
+            serde_json::Value::String(
+                identityBaseRoot(
+                    crate::cli::host_ops::storage_target_native_path(&runtimeRoot.ok_or_else(|| "storage migrate output missed runtimeRoot".to_string())?)?,
+                    &identityId,
+                )?
+                .to_string_lossy()
+                .into_owned(),
+            ),
+        );
+        object.insert(
+            "workspaceRoot".into(),
+            serde_json::Value::String(
+                identityBaseRoot(
+                    crate::cli::host_ops::storage_target_native_path(&workspaceRoot.ok_or_else(|| "storage migrate output missed workspaceRoot".to_string())?)?,
+                    &identityId,
+                )?
+                .to_string_lossy()
+                .into_owned(),
+            ),
+        );
+    }
+    crate::device_catalog::save_device_registry_at(&crate::device_catalog::registry_path(), &registry)?;
+    Ok(None)
 }
 
 /// Creates one validated CLI identity record.
@@ -642,19 +780,14 @@ fn identityBaseRoot(identityPath: PathBuf, identityId: &str) -> Result<PathBuf, 
         .ok_or_else(|| "identity storage path has no base root".to_string())
 }
 
-/// Writes the CLI storage configuration file.
+/// Persists the CLI active-identity pointer. Identities and base roots live
+/// in the device catalog, so the CLI storage file stays a thin pointer record.
 fn write_cli_storage_config(config: &CliStorageConfig) -> Result<(), String> {
-    let path = cli_storage_config_path();
-    let parent = path
-        .parent()
-        .expect("CLI storage config path must include parent directory");
-    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let content = serde_json::to_string_pretty(config).map_err(|error| error.to_string())?;
-    fs::write(path, content).map_err(|error| error.to_string())
+    crate::device_catalog::write_cli_pointer_at(&cli_storage_config_path(), &config.activeIdentityId)
 }
 
 /// Returns the CLI storage configuration file path.
-fn cli_storage_config_path() -> PathBuf {
+pub(crate) fn cli_storage_config_path() -> PathBuf {
     cli_config_dir().join("storage.json")
 }
 
@@ -801,7 +934,17 @@ mod tests {
 pub(crate) fn rescue_default_runtime() -> PathBuf { NativeRuntimeStorageHost::defaultRuntimeRoot() }
 
 /// Reads explicit CLI storage roots without creating missing configuration or identities.
+///
+/// The catalog is authoritative; a legacy full-format config is accepted as a
+/// fallback so rescue still works when the catalog was never migrated.
 pub(crate) fn rescue_roots() -> Result<operit_host_data_rescue::RescueRoots, String> {
+    if let Ok(registry) = crate::device_catalog::load_device_registry() {
+        let runtimeRoot = registry.get("runtimeRoot").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let workspaceRoot = registry.get("workspaceRoot").and_then(serde_json::Value::as_str).unwrap_or_default();
+        if !runtimeRoot.trim().is_empty() || !workspaceRoot.trim().is_empty() {
+            return Ok(operit_host_data_rescue::RescueRoots { runtime_root: PathBuf::from(runtimeRoot), workspace_root: PathBuf::from(workspaceRoot), cli_config_root: Some(cli_config_dir()) });
+        }
+    }
     let bytes = fs::read(cli_storage_config_path()).map_err(|error| error.to_string())?;
     let config: CliStorageConfig = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
     Ok(operit_host_data_rescue::RescueRoots { runtime_root: config.runtimeRoot, workspace_root: config.workspaceRoot, cli_config_root: Some(cli_config_dir()) })

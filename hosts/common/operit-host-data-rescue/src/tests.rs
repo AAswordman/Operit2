@@ -1137,3 +1137,57 @@ fn storage_leases_share_runtime_access_and_release_maintenance() {
     let normal = StorageLease::acquire(&runtime, false).unwrap();
     drop(normal);
 }
+
+/// Removes both isolated trees of an identity that has never or no longer runs.
+#[test]
+fn identity_storage_deletion_removes_runtime_and_workspace_trees() {
+    let fixture = Fixture::new();
+    let runtime = fixture.0.join("runtime");
+    let workspaces = fixture.0.join("workspaces");
+    fixture.write("runtime/identities/identity-gone/data/database/operit2.sqlite", b"db");
+    fixture.write("runtime/identities/identity-gone/logs/operit.log", b"log");
+    fixture.write("workspaces/identities/identity-gone/files/a.txt", b"a");
+    fixture.write("runtime/identities/identity-kept/data/operit2.sqlite", b"kept");
+    let removal = super::delete_identity_storage(&runtime, &workspaces, "identity-gone").unwrap();
+    assert_eq!(removal.removed.len(), 2);
+    assert!(removal.skipped.is_empty());
+    assert!(!runtime.join("identities/identity-gone").exists());
+    assert!(!workspaces.join("identities/identity-gone").exists());
+    assert!(runtime.join("identities/identity-kept").exists());
+    // An identity that never ran deletes cleanly without touching the tree.
+    let removal = super::delete_identity_storage(&runtime, &workspaces, "identity-new").unwrap();
+    assert!(removal.removed.is_empty());
+    assert_eq!(removal.skipped.len(), 2);
+}
+
+/// Refuses to delete the files of an identity another process still owns.
+#[test]
+fn identity_storage_deletion_respects_a_live_owner_lock() {
+    let fixture = Fixture::new();
+    let runtime = fixture.0.join("runtime");
+    let workspaces = fixture.0.join("workspaces");
+    fixture.write("runtime/identities/identity-owned/daemon/owner.lock", b"");
+    fixture.write("runtime/identities/identity-owned/data/operit2.sqlite", b"db");
+    let lock = OpenOptions::new().read(true).write(true)
+        .open(runtime.join("identities/identity-owned/daemon/owner.lock")).unwrap();
+    lock.try_lock_exclusive().unwrap();
+    let error = super::delete_identity_storage(&runtime, &workspaces, "identity-owned").err().unwrap();
+    assert!(error.contains("owned by a running Core"), "{error}");
+    assert!(runtime.join("identities/identity-owned").exists());
+    drop(lock);
+    super::delete_identity_storage(&runtime, &workspaces, "identity-owned").unwrap();
+    assert!(!runtime.join("identities/identity-owned").exists());
+}
+
+/// Rejects identity names that could escape their isolated directory.
+#[test]
+fn identity_storage_deletion_rejects_unsafe_identity_ids() {
+    let fixture = Fixture::new();
+    let runtime = fixture.0.join("runtime");
+    let workspaces = fixture.0.join("workspaces");
+    fixture.write("runtime/identities/identity-real/data/operit2.sqlite", b"db");
+    for identityId in ["", "../identity-real", "a/b", "..", ".", "a\\b"] {
+        assert!(super::delete_identity_storage(&runtime, &workspaces, identityId).is_err(), "{identityId}");
+    }
+    assert!(runtime.join("identities/identity-real").exists());
+}

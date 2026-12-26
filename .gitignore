@@ -213,6 +213,9 @@ plugins/**/.sync_hot_reload_state.json
 # Local build tool caches
 .ci-tools/
 tools/release/bases/
+.kilo/
+.pnpm-store/
+tools/android-runtime/
 
 # Generated Link benchmark reports
 tools/benchmarks/link-perf/reports/*.json

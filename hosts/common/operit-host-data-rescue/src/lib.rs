@@ -43,6 +43,77 @@ impl StorageLease {
     }
 }
 
+/// Reports which identity directories one removal actually touched.
+#[derive(Default)]
+pub struct IdentityStorageRemoval {
+    pub removed: Vec<PathBuf>,
+    pub skipped: Vec<PathBuf>,
+}
+
+/// Rejects identity names that could escape their isolated directory.
+fn validate_identity_id(identityId: &str) -> Result<(), String> {
+    if identityId.is_empty()
+        || identityId.len() > 255
+        || identityId.contains('/')
+        || identityId.contains('\\')
+        || identityId.contains(':')
+        || identityId.contains('\0')
+        || identityId == "."
+        || identityId == ".."
+    {
+        return Err(format!("Invalid identity id: {identityId}"));
+    }
+    Ok(())
+}
+
+/// Deletes one inactive identity's isolated runtime and workspace files.
+///
+/// Registry entries are the frontend view; these directories are the data.
+/// The identity's daemon owner lock proves no process still owns a Core for
+/// it, so a locked identity is refused instead of being deleted under a
+/// running owner. Missing directories are skipped so identities that never
+/// ran still delete cleanly, and a failing root leaves the error to the
+/// caller while the other root is still removed.
+pub fn delete_identity_storage(
+    runtimeRoot: &Path,
+    workspaceRoot: &Path,
+    identityId: &str,
+) -> Result<IdentityStorageRemoval, String> {
+    validate_identity_id(identityId)?;
+    let identityRuntimeRoot = runtimeRoot.join("identities").join(identityId);
+    let lockPath = identityRuntimeRoot.join("daemon").join("owner.lock");
+    if lockPath.exists() {
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&lockPath)
+            .map_err(|error| format!("cannot open {}: {error}", lockPath.display()))?;
+        lock.try_lock_exclusive().map_err(|error| match error.kind() {
+            std::io::ErrorKind::WouldBlock => format!(
+                "Identity '{identityId}' is owned by a running Core; stop it before deleting its files"
+            ),
+            _ => format!("cannot lock {}: {error}", lockPath.display()),
+        })?;
+    }
+    let mut removal = IdentityStorageRemoval::default();
+    let mut errors: Vec<String> = Vec::new();
+    for identityRoot in [identityRuntimeRoot, workspaceRoot.join("identities").join(identityId)] {
+        if !identityRoot.exists() {
+            removal.skipped.push(identityRoot);
+            continue;
+        }
+        match fs::remove_dir_all(&identityRoot) {
+            Ok(()) => removal.removed.push(identityRoot),
+            Err(error) => errors.push(format!("cannot delete {}: {error}", identityRoot.display())),
+        }
+    }
+    if errors.is_empty() {
+        Ok(removal)
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
 /// Selects complete base directories, including every isolated identity.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

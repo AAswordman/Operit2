@@ -1539,7 +1539,7 @@
       }
     }
   },
-  "runtimeIdentityDeleteDescription": "This identity will be removed from the switcher on this device. Its local files will be kept.",
+  "runtimeIdentityDeleteDescription": "This identity and its local data files on this device will be permanently deleted. This cannot be undone.",
   "runtimeIdentityCurrent": "Current",
   "settingsUserProfileTitle": "Identity management",
   "settingsUserProfileSubtitle": "Avatar, name, identities, and GitHub",
