@@ -405,7 +405,7 @@ function readSecrets(): Record<string, string> {
 }
 
 /** Builds a replacement index while retaining all non-snapshot records and their original extents. */
-function publicationIndex(journal: Journal, index: RuntimeIndex): { bytes: Uint8Array; end: number } {
+function publicationIndex(journal: Journal, index: RuntimeIndex): { bytes: Uint8Array<ArrayBuffer>; end: number } {
   const paths = new Set(runtimePaths(index));
   const excluded = excludedPaths(index);
   const records = new Map<string, RuntimeExtent>();
@@ -436,7 +436,7 @@ function publicationIndex(journal: Journal, index: RuntimeIndex): { bytes: Uint8
 }
 
 /** Atomically replaces a file after its full content has been written. */
-async function replaceFile(file: FileHandle, bytes: Uint8Array): Promise<void> {
+async function replaceFile(file: FileHandle, bytes: Uint8Array<ArrayBuffer>): Promise<void> {
   const output = await file.createWritable();
   try { await output.write(bytes); }
   catch (error) { await output.abort(); throw error; }
