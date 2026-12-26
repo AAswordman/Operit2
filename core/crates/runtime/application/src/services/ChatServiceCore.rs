@@ -2182,7 +2182,7 @@ impl ChatServiceCore {
                     return Err("Workspace history snapshot is unavailable".to_string());
                 }
             }
-            history.truncateChatHistoryForChat(chatId, Some(messageTimestamp));
+            history.truncateChatHistoryForChat(chatId, Some(messageTimestamp))?;
             Ok(target)
         }
     }

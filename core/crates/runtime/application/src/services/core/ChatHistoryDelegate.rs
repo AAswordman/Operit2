@@ -2499,26 +2499,24 @@ impl ChatHistoryDelegate {
         &mut self,
         chatId: String,
         timestampOfFirstDeletedMessage: Option<i64>,
-    ) -> bool {
-        self.runDestructiveHistoryMutation(chatId.clone(), |delegate, chatId| {
-            match timestampOfFirstDeletedMessage {
-                Some(timestamp) => {
-                    delegate
-                        .chatHistoryManager
-                        .deleteMessagesFrom(chatId.clone(), timestamp)
-                        .expect("ChatHistoryManager.deleteMessagesFrom must succeed");
-                    delegate.removeChatMessagesFrom(&chatId, timestamp);
-                }
-                None => {
-                    delegate
-                        .chatHistoryManager
-                        .clearChatMessages(chatId.clone())
-                        .expect("ChatHistoryManager.clearChatMessages must succeed");
-                    delegate.clearChatFlow(&chatId);
-                }
+    ) -> Result<(), String> {
+        self.prepareChatForDestructiveMutation(chatId.clone());
+        match timestampOfFirstDeletedMessage {
+            Some(timestamp) => {
+                self.chatHistoryManager
+                    .deleteMessagesFrom(chatId.clone(), timestamp)
+                    .map_err(|error| error.to_string())?;
+                self.removeChatMessagesFrom(&chatId, timestamp);
             }
-            true
-        })
+            None => {
+                self.chatHistoryManager
+                    .clearChatMessages(chatId.clone())
+                    .map_err(|error| error.to_string())?;
+                self.clearChatFlow(&chatId);
+            }
+        }
+        self.finishDestructiveHistoryMutation(chatId);
+        Ok(())
     }
 
     /// Restores native conversation folders independently of role-card plugins.

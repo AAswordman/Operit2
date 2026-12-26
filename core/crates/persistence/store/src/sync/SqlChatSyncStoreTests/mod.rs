@@ -1282,6 +1282,31 @@ fn older_merged_upsert_does_not_revert_newer_state() {
     AppDatabase::closeDatabase();
 }
 
+/// A stale author clock must not reuse a sealed identity or a subsequent live edit.
+#[test]
+fn deletion_advances_past_sealed_and_live_sql_identities() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, db, source) = openTestStore("stale-clock");
+    let id = "rewind";
+    let origin = &source.originDeviceId;
+    insertChatMessage(&db, id, 1, "keep");
+    insertChatMessage(&db, id, 2, "remove");
+    for _ in 0..40 { source.recordChatMetadata(id).unwrap(); }
+    assert!(source.sealExpiredTransactions(i64::MAX).unwrap());
+    assert!(source.receipt().unwrap().containsSequence(origin, 40));
+    db.store().execute("UPDATE sync_sql_clocks SET sequence=39 WHERE originDeviceId=?1",
+        sqliteParams![origin]).unwrap();
+    source.recordMessagesFromDeletion(id, 2).unwrap();
+    assert_eq!(source.localClock().unwrap().sequenceFor(origin), 41);
+    let messages = db.messageDao().getMessagesForChatAsc(id, 10).unwrap();
+    assert_eq!(messages.iter().map(|row| row.timestamp).collect::<Vec<_>>(), [1]);
+    db.store().execute("DELETE FROM sync_sql_clocks WHERE originDeviceId=?1",
+        sqliteParams![origin]).unwrap();
+    source.recordChatMetadata(id).unwrap();
+    assert_eq!(source.localClock().unwrap().sequenceFor(origin), 42);
+    assert!(source.receipt().unwrap().containsSequence(origin, 40));
+}
+
 /// A partially covered batch must survive until the last outstanding message is explicitly deleted.
 #[test]
 fn deletion_releases_only_fully_covered_chat_batches() {

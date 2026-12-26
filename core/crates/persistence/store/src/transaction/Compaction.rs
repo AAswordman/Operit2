@@ -721,7 +721,7 @@ fn initializer_id(key: &str, first: i64) -> bool {
 
 /// Converts old coverage once, including databases with a pending restoration.
 #[cfg(feature = "full")]
-fn migrate_coverage(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+pub(crate) fn migrate_coverage(store: &SqliteStore) -> Result<(), SqliteStoreError> {
     if store.queryOne(COVERAGE_MIGRATED, vec![])?.is_some() { return Ok(()); }
     store.transaction(|tx| {
         if tx.queryOne(COVERAGE_MIGRATED, vec![])?.is_some() { return Ok(()); }

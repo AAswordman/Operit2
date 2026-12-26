@@ -72,7 +72,7 @@ fn recordInTransaction(
     createdAt: i64,
 ) -> Result<(), SqliteStoreError> {
     let origin = localOrigin(transaction, origin)?;
-    let sequence = sequenceFor(transaction, &origin)? + 1;
+    let sequence = nextLocalSequence(transaction, &origin)?;
     let chatId = &payload.chatRows[0].id;
     let operation = SyncOperation {
         opId: format!("{origin}:{sequence}"),
