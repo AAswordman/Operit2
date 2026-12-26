@@ -56,6 +56,7 @@ void main() {
             props: {
               'html': document ?? html,
               'height': 200 + revision,
+              'useWideViewPort': revision < 10,
               'onProgressChanged': 'callback-$revision',
               'headers': revision.isEven
                   ? {'a': '1', 'b': '2'}
@@ -77,6 +78,7 @@ void main() {
         expect(tester.widget(find.byType(WebViewWidget)), same(nativeView));
       }
       expect(platform.controllerCreations, 1);
+      expect(platform.controller.viewportChanges, [(true, 0), (false, 1)]);
       expect(platform.controller.htmlLoads, 1);
       await tester.pumpWidget(screen(21, document: '<p>changed document</p>'));
       await tester.pumpAndSettle();
@@ -1061,6 +1063,14 @@ class _ThemeTestController extends PlatformWebViewController {
   Future<void> setOnJavaScriptTextInputDialog(
     Future<String?> Function(JavaScriptTextInputDialogRequest) callback,
   ) async {}
+
+  final viewportChanges = <(bool, int)>[];
+
+  /// Records viewport requests alongside the number of documents already loaded.
+  @override
+  Future<void> setUseWideViewPort(bool use) async {
+    viewportChanges.add((use, htmlLoads));
+  }
 
   /// Accepts zoom configuration.
   @override

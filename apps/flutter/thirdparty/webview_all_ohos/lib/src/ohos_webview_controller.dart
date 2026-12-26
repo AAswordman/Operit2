@@ -1117,6 +1117,7 @@ ${params.functionBody}
   }
 
   /// Sets whether wide viewport support is enabled.
+  @override
   Future<void> setUseWideViewPort(bool use) {
     return _webView.settings.setUseWideViewPort(use);
   }

@@ -21,6 +21,7 @@ import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../common/interactions/ChainedScrollController.dart';
+import '../../../main/MainLayoutController.dart';
 import 'ToolPkgComposeDslWebViewResourceLoader.dart';
 import 'ComposeDslImageSource.dart';
 import 'ToolPkgComposeDslWebViewBridgeRuntime.dart';
@@ -697,6 +698,8 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     final supportsPageHooks = _supportsComposeDslPageHooks;
     _hostCallbackRegistration = Future.wait<void>([
       _controller.platform.enableFileChooser(),
+      if (widget.props['useWideViewPort'] case final bool wide)
+        _controller.platform.setUseWideViewPort(wide),
       if (supportsPageHooks)
         _controller.addJavaScriptChannel(
           composeDslWebViewBridgeChannelName,
@@ -776,6 +779,10 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     );
     final shouldLoad = !_request.hasSameContent(nextRequest);
     _request = nextRequest;
+    final wide = widget.props['useWideViewPort'];
+    if (wide is bool && wide != oldWidget.props['useWideViewPort']) {
+      unawaited(_controller.platform.setUseWideViewPort(wide));
+    }
     _applyControllerSettingsIfNeeded();
     _bindControllerIfNeeded();
     if (shouldLoad) {
@@ -814,7 +821,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   @override
   Widget build(BuildContext context) {
     final errorText = _error;
-    return Stack(
+    final surface = Stack(
       fit: StackFit.expand,
       children: <Widget>[
         _webViewWidget,
@@ -845,6 +852,12 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
             ),
           ),
       ],
+    );
+    if (MainLayoutScope.maybeOf(context) == null) return surface;
+    return MainLayoutBackAction(
+      enabled: _canGoBack,
+      onBack: () => unawaited(_controller.goBack()),
+      child: surface,
     );
   }
 
@@ -960,6 +973,8 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
         }
         _currentUrl = url;
         _updateStateSnapshot();
+        // Same-document navigation does not fire onPageFinished.
+        if (!_loading) unawaited(_refreshStateFromController());
         _emit(_callbackIds.onUrlChanged, <String, Object?>{
           'url': url,
           'isMainFrame': true,
