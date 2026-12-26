@@ -30,6 +30,13 @@ class SnapshotImportSession {
     );
   }
 
+  /// Restores the archive and schedules its source bindings for the next startup.
+  Future<void> commitRawWithRebind() {
+    return clients.servicesSnapshotImportManager.restoreAndRebindRawSnapshot(
+      archive: archive,
+    );
+  }
+
   /// Reads Operit1 snapshot metadata from the staged archive.
   Future<core_proxy.Operit1SnapshotPreview> completeOperit1() {
     return clients.servicesSnapshotImportManager.inspectOperit1Snapshot(

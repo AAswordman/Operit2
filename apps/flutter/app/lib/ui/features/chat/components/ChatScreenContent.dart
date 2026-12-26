@@ -13,7 +13,6 @@ import '../../../../data/preferences/UserPreferencesManager.dart';
 import 'ChatCompactionMessage.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
-import '../../../common/components/ValueListenableSelector.dart';
 import '../../../theme/OperitThemeAssets.dart';
 import '../../../common/interactions/DrawerGestureExclusion.dart';
 import '../../../theme/OperitTheme.dart';
@@ -30,7 +29,6 @@ import 'share/ChatShareImageGenerator.dart';
 import 'share/ChatShareImagePreviewDialog.dart';
 import 'style/input/agent/AgentChatInputSection.dart';
 import 'style/input/classic/ClassicChatInputSection.dart';
-import 'style/input/common/InputProcessingStatusLane.dart';
 import 'style/input/common/ChatAttachmentMenuPopup.dart';
 import 'style/input/common/ChatRouteStatusHint.dart';
 import 'style/input/common/PendingQueueMessageItem.dart';
@@ -219,7 +217,6 @@ class ChatScreenContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final themePreferenceSnapshot = OperitTheme.of(
       context,
     ).themePreferenceSnapshot;
@@ -249,79 +246,41 @@ class ChatScreenContent extends StatelessWidget {
             child: Column(
               children: <Widget>[
                 Expanded(
-                  child:
-                      ValueListenableSelector<
-                        core_proxy.InputProcessingState,
-                        bool
-                      >(
-                        valueListenable: inputProcessingStateListenable,
-                        select: (state) =>
-                            state.isProcessing &&
-                            !inputProcessingStatusExcluded(state),
-                        builder: (context, hasVisibleStatus) {
-                          final statusLaneInset =
-                              _inputProcessingStatusLaneInset(
-                                themePreferenceSnapshot,
-                                hasVisibleStatus: hasVisibleStatus,
-                              );
-                          return ValueListenableBuilder<List<ChatUiMessage>>(
-                            valueListenable: messagesListenable,
-                            builder: (context, _, _) => Stack(
-                              fit: StackFit.expand,
-                              children: <Widget>[
-                                IgnorePointer(
-                                  ignoring: isPreparingChatSwitch,
-                                  child: _StableChatTranscriptInsets(
-                                    child: _buildChatArea(
-                                      context,
-                                      bottomContentInset: statusLaneInset,
-                                    ),
-                                  ),
-                                ),
-                                Positioned.fill(
-                                  child: IgnorePointer(
-                                    child: NewChatIntroOverlay(
-                                      currentChatId: currentChatId,
-                                      isChatEmpty:
-                                          !loading &&
-                                          messages.isEmpty &&
-                                          errorMessage == null,
-                                      isSwitching:
-                                          loading || isPreparingChatSwitch,
-                                    ),
-                                  ),
-                                ),
-                                if (!isPreparingChatSwitch &&
-                                    statusLaneInset > 0)
-                                  Positioned(
-                                    left: 0,
-                                    right: 0,
-                                    bottom: 0,
-                                    child: _buildInputProcessingStatusLane(
-                                      themePreferenceSnapshot,
-                                      textStyle: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: theme.colorScheme.onSurface
-                                                .withValues(alpha: 0.8),
-                                          ),
-                                    ),
-                                  ),
-                                if (showChatSwitchLoading && messages.isEmpty)
-                                  const Positioned.fill(
-                                    child: IgnorePointer(
-                                      child: M3LoadingPane(
-                                        key: ValueKey<String>(
-                                          'chat-switch-loading',
-                                        ),
-                                        size: 42,
-                                      ),
-                                    ),
-                                  ),
-                              ],
+                  child: ValueListenableBuilder<List<ChatUiMessage>>(
+                    valueListenable: messagesListenable,
+                    builder: (context, _, _) => Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        IgnorePointer(
+                          ignoring: isPreparingChatSwitch,
+                          child: _StableChatTranscriptInsets(
+                            child: _buildChatArea(context),
+                          ),
+                        ),
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: NewChatIntroOverlay(
+                              currentChatId: currentChatId,
+                              isChatEmpty:
+                                  !loading &&
+                                  messages.isEmpty &&
+                                  errorMessage == null,
+                              isSwitching: loading || isPreparingChatSwitch,
                             ),
-                          );
-                        },
-                      ),
+                          ),
+                        ),
+                        if (showChatSwitchLoading && messages.isEmpty)
+                          const Positioned.fill(
+                            child: IgnorePointer(
+                              child: M3LoadingPane(
+                                key: ValueKey<String>('chat-switch-loading'),
+                                size: 42,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
                 _ChatKeyboardLift(
                   child: Column(
@@ -334,7 +293,8 @@ class ChatScreenContent extends StatelessWidget {
                           child: ConstrainedBox(
                             constraints: BoxConstraints(
                               maxWidth:
-                                  themePreferenceSnapshot.bubbleWideLayoutEnabled
+                                  themePreferenceSnapshot
+                                      .bubbleWideLayoutEnabled
                                   ? chatWideContentMaxWidth
                                   : chatContentMaxWidth,
                             ),
@@ -360,31 +320,45 @@ class ChatScreenContent extends StatelessWidget {
                           child: isMultiSelectMode
                               ? ValueListenableBuilder<List<ChatUiMessage>>(
                                   valueListenable: messagesListenable,
-                                  builder: (context, _, _) => ChatMultiSelectBar(
-                                    selectedCount:
-                                        selectedMessageTimestamps.length,
-                                    allSelected:
-                                        _selectableMessageTimestamps.isNotEmpty &&
-                                        _selectableMessageTimestamps.length ==
+                                  builder: (context, _, _) =>
+                                      ChatMultiSelectBar(
+                                        selectedCount:
                                             selectedMessageTimestamps.length,
-                                    onClose: onExitMultiSelectMode,
-                                    onToggleSelectAll:
-                                        _selectableMessageTimestamps.isNotEmpty &&
-                                            _selectableMessageTimestamps.length ==
-                                                selectedMessageTimestamps.length
-                                        ? onClearMessageSelection
-                                        : onSelectAllMessages,
-                                    onCopy: selectedMessageTimestamps.isEmpty
-                                        ? null
-                                        : () => _copySelectedMessages(context),
-                                    onShareImage:
-                                        selectedMessageTimestamps.isEmpty
-                                        ? null
-                                        : () => _generateShareImage(context),
-                                    onDelete: selectedMessageTimestamps.isEmpty
-                                        ? null
-                                        : () => _confirmDeleteSelected(context),
-                                  ),
+                                        allSelected:
+                                            _selectableMessageTimestamps
+                                                .isNotEmpty &&
+                                            _selectableMessageTimestamps
+                                                    .length ==
+                                                selectedMessageTimestamps
+                                                    .length,
+                                        onClose: onExitMultiSelectMode,
+                                        onToggleSelectAll:
+                                            _selectableMessageTimestamps
+                                                    .isNotEmpty &&
+                                                _selectableMessageTimestamps
+                                                        .length ==
+                                                    selectedMessageTimestamps
+                                                        .length
+                                            ? onClearMessageSelection
+                                            : onSelectAllMessages,
+                                        onCopy:
+                                            selectedMessageTimestamps.isEmpty
+                                            ? null
+                                            : () => _copySelectedMessages(
+                                                context,
+                                              ),
+                                        onShareImage:
+                                            selectedMessageTimestamps.isEmpty
+                                            ? null
+                                            : () =>
+                                                  _generateShareImage(context),
+                                        onDelete:
+                                            selectedMessageTimestamps.isEmpty
+                                            ? null
+                                            : () => _confirmDeleteSelected(
+                                                context,
+                                              ),
+                                      ),
                                 )
                               : DrawerGestureExclusion(
                                   child: _buildChatInputSection(inputStyle),
@@ -512,10 +486,7 @@ class ChatScreenContent extends StatelessWidget {
   }
 
   /// Builds the scrollable chat area with message-level actions.
-  Widget _buildChatArea(
-    BuildContext context, {
-    required double bottomContentInset,
-  }) {
+  Widget _buildChatArea(BuildContext context) {
     return ChatArea(
       messages: messages,
       isLoading: loading,
@@ -558,49 +529,8 @@ class ChatScreenContent extends StatelessWidget {
       selectedMessageTimestamps: selectedMessageTimestamps,
       hasCustomBackground:
           backgroundUri != null && backgroundUri!.trim().isNotEmpty,
-      bottomContentInset: bottomContentInset,
+      bottomContentInset: 0,
       isKeyboardVisible: MediaQuery.viewInsetsOf(context).bottom > 0,
-    );
-  }
-
-  /// Resolves the transcript space reserved for the status overlay.
-  double _inputProcessingStatusLaneInset(
-    ThemePreferenceSnapshot snapshot, {
-    bool hasVisibleStatus = true,
-  }) {
-    if (isPreparingChatSwitch ||
-        isMultiSelectMode ||
-        !snapshot.showInputProcessingStatus ||
-        !hasVisibleStatus) {
-      return 0;
-    }
-    return inputProcessingStatusLaneHeight;
-  }
-
-  /// Builds the status lane floating over the bottom of the transcript.
-  Widget _buildInputProcessingStatusLane(
-    ThemePreferenceSnapshot snapshot, {
-    required TextStyle? textStyle,
-  }) {
-    return Align(
-      alignment: Alignment.bottomCenter,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: snapshot.bubbleWideLayoutEnabled
-              ? chatWideContentMaxWidth
-              : chatContentMaxWidth,
-        ),
-        child: ValueListenableBuilder<core_proxy.InputProcessingState>(
-          valueListenable: inputProcessingStateListenable,
-          builder: (context, state, _) => InputProcessingStatusLane(
-            visible:
-                state.isProcessing && !inputProcessingStatusExcluded(state),
-            isSummarizing: state.tag == 'Summarizing',
-            status: inputProcessingStatusText(context.l10n, state),
-            textStyle: textStyle,
-          ),
-        ),
-      ),
     );
   }
 
@@ -778,8 +708,8 @@ class _ChatKeyboardLift extends StatelessWidget {
     final color = background != null
         ? Color(background)
         : prefs.inputStyle == ThemePreferenceDefaults.INPUT_STYLE_AGENT
-            ? scheme.surfaceContainer
-            : scheme.surface;
+        ? scheme.surfaceContainer
+        : scheme.surface;
     return _ComposerSurface(
       inset: keyboardInset,
       fill: Color.alphaBlend(color, scheme.surface),
@@ -803,7 +733,10 @@ class _ComposerSurface extends SingleChildRenderObjectWidget {
       _RenderComposerSurface(inset, fill);
 
   @override
-  void updateRenderObject(BuildContext context, _RenderComposerSurface renderObject) {
+  void updateRenderObject(
+    BuildContext context,
+    _RenderComposerSurface renderObject,
+  ) {
     renderObject.update(inset, fill);
   }
 }
@@ -848,7 +781,12 @@ class _RenderComposerSurface extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     if (_inset > 0) {
       context.canvas.drawRect(
-        Rect.fromLTWH(offset.dx, offset.dy + size.height - _inset, size.width, _inset),
+        Rect.fromLTWH(
+          offset.dx,
+          offset.dy + size.height - _inset,
+          size.width,
+          _inset,
+        ),
         Paint()..color = _fill,
       );
     }

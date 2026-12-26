@@ -123,6 +123,7 @@ impl LocalInferenceHost for NativeLocalInferenceHost {
         model: &dyn FileSource,
         request: &str,
         settings: &str,
+        onToken: Option<Box<dyn Fn(bool, &str) + Send>>,
     ) -> HostResult<String> {
         let body =
             serde_json::from_str(request).map_err(|error| HostError::new(error.to_string()))?;
@@ -134,7 +135,7 @@ impl LocalInferenceHost for NativeLocalInferenceHost {
             return Err(HostError::new("Local model file is missing"));
         }
         let response =
-            chat::nativeGenerate(engine, &modelPath, &body, &settings).map_err(HostError::new)?;
+            chat::nativeGenerate(engine, &modelPath, &body, &settings, onToken).map_err(HostError::new)?;
         serde_json::to_string(&response).map_err(|error| HostError::new(error.to_string()))
     }
     /// Releases native cached weights through their owning platform backend.

@@ -49,14 +49,14 @@ pub async fn run_chat_command(
         "lock" => update_chat_locked(application, &args[1..], output),
         "pin" => update_chat_pinned(application, &args[1..], output),
         "send" => send_chat_message_command(application, &args[1..], output).await,
-        "files" => chat_files(application, &args[1..], output),
+        "files" => chat_files(application, &args[1..], output).await,
         "stats" => show_chat_stats(&application.hostManager, output),
         _ => Err(format!("unknown chat command: {}", args[0])),
     }
 }
 
 /// Uses the same local preview/consent boundary as the graphical chat screen.
-fn chat_files(application: &OperitApplication, args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
+async fn chat_files(application: &OperitApplication, args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
     let (chatId, download) = match args {
         [id] => (id, false),
         [id, flag] if flag == "--download" => (id, true),
@@ -64,7 +64,7 @@ fn chat_files(application: &OperitApplication, args: &[String], output: &mut Cor
     };
     let service = application.workspaceService();
     let summary = service.chatDownloadSummary(chatId.clone())?;
-    if download { service.enableChatFileSync(chatId.clone())?; }
+    if download { service.enableChatFileSync(chatId.clone()).await?; }
     output.push_stdout_line(format!("Chat files: approximately {:.2} MB, {} files{}",
         summary.downloadBytes as f64 / 1_000_000.0, summary.fileCount,
         if download { "; automatic sync enabled on this device" } else { "" }));

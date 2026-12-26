@@ -1,7 +1,7 @@
 //! Orders configured speech on the same host used by application playback.
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
-use tokio::sync::oneshot;
+use std::sync::{Arc, Weak};
+use tokio::sync::{oneshot, Mutex};
 
 use operit_host_api::{HostRuntimeTaskSchedulerHost, TtsPlaybackHost, TtsPlaybackStatus};
 use operit_util::AppLogger::AppLogger;
@@ -30,9 +30,10 @@ struct SpeechEntry {
 #[derive(Default)]
 struct SpeechQueue(tokio::sync::Mutex<QueueState>);
 
-fn queue_for(host: &Arc<dyn TtsPlaybackHost>) -> Arc<SpeechQueue> {
-    static QUEUES: OnceLock<Mutex<QueueRegistry>> = OnceLock::new();
-    let mut queues = QUEUES.get_or_init(Default::default).lock().unwrap();
+/// Resolves the shared queue for one playback host.
+async fn queue_for(host: &Arc<dyn TtsPlaybackHost>) -> Arc<SpeechQueue> {
+    static QUEUES: Mutex<QueueRegistry> = Mutex::const_new(Vec::new());
+    let mut queues = QUEUES.lock().await;
     queues.retain(|(host, queue)| host.strong_count() > 0 && queue.strong_count() > 0);
     for (owner, queue) in queues.iter() {
         if owner.ptr_eq(&Arc::downgrade(host)) {
@@ -51,7 +52,7 @@ pub(super) async fn replace_playback<T>(
     host: &Arc<dyn TtsPlaybackHost>,
     operation: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    let queue = queue_for(host);
+    let queue = queue_for(host).await;
     let mut state = queue.0.lock().await;
     state.pending.clear();
     state.playing = None;
@@ -64,7 +65,7 @@ pub(super) async fn cancel_configured_speech(
     owner: &str,
     id: &str,
 ) -> Result<bool, String> {
-    let queue = queue_for(host);
+    let queue = queue_for(host).await;
     let mut state = queue.0.lock().await;
     let Some(index) = state.pending.iter().position(|entry| {
         entry.key.as_ref().is_some_and(|(entry_owner, entry_id)| entry_owner == owner && entry_id == id)
@@ -112,7 +113,7 @@ pub(super) async fn start_configured_speech(
     key: Option<(String, String)>,
     prepare: PrepareSpeech,
 ) -> Result<TtsPlaybackStatus, String> {
-    let queue = queue_for(&host);
+    let queue = queue_for(&host).await;
     let ticket = {
         let mut state = queue.0.lock().await;
         if key.is_some() && state.pending.iter().any(|entry| entry.key == key) {
@@ -236,7 +237,7 @@ mod tests {
     use super::*;
     use operit_host_api::{HostResult, TtsPlaybackRequest};
     use operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost;
-    use std::sync::{mpsc, Condvar};
+    use std::sync::{mpsc, Condvar, Mutex};
     use std::time::Duration;
 
     struct HostState {

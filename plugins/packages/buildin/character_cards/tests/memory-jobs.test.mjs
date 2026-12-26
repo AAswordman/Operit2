@@ -272,7 +272,8 @@ test("controlled Chat/AI: concurrent source count or updated-at changes reject m
   const reply = harness.message(31), before = await harness.readStateText(); harness.disk.clearCalls(); harness.appendMessageDuringNextRange();
   await assert.rejects(runtime.persistMessage(reply), /history changed while reading the planned source range/u);
   assert.equal(await harness.readStateText(), before); assert.equal(mutations(harness.disk).length, 0); assert.equal(harness.modelCalls.length, 0);
-  assert.equal(harness.rangeCalls.length, 1); assert.equal(harness.rangeCalls[0].end, 31);
+  assert.equal(harness.rangeCalls.length, 1); assert.equal(harness.rangeCalls[0].end, 0);
+  assert.deepEqual(harness.rangeCalls[0].timestamps, [reply.timestamp]);
   harness.disk.clearCalls(); harness.editMessageDuringNextRange(reply.timestamp);
   await assert.rejects(runtime.startRebuild(), /history changed while reading the planned source range/u);
   assert.equal(await harness.readStateText(), before); assert.equal(mutations(harness.disk).length, 0); assert.equal(harness.modelCalls.length, 0);

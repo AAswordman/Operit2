@@ -8,6 +8,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'MarkdownCodeTypeface.dart';
 import 'MarkdownFootnotes.dart';
+import 'MarkdownImageRenderer.dart';
 import 'MarkdownLatexBlock.dart';
 import 'MarkdownLink.dart';
 import 'MarkdownNodeGrouper.dart';
@@ -84,6 +85,19 @@ InlineSpan _inlineSpan(
   PlaceholderAlignment inlineMathAlignment, [
   String? linkUrl,
 ]) {
+  if (node.type == MarkdownNodeType.image) {
+    return WidgetSpan(
+      alignment: PlaceholderAlignment.middle,
+      // Bound intrinsic table measurements before the image loads.
+      child: SizedBox(
+        width: 180,
+        child: MarkdownImageRenderer(
+          imageMarkdown: node.content.trim(),
+          textColor: inherited.color ?? Colors.black,
+        ),
+      ),
+    );
+  }
   if (node.type == MarkdownNodeType.footnoteReference) {
     return WidgetSpan(
       alignment: PlaceholderAlignment.baseline,

@@ -249,6 +249,7 @@ fn factory_forwards_one_hour_setting_for_official_and_generic_claude() {
             apiKeyPool: Vec::new(),
             currentKeyIndex: 0,
             keyRotationMode: "ROUND_ROBIN".into(),
+            httpOptions: Default::default(),
             customHeaders: "{}".into(),
             requestLimitPerMinute: 0,
             maxConcurrentRequests: 0,

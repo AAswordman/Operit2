@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use operit_host_api::RuntimeStorageHost;
@@ -11,21 +13,30 @@ use sha2::{Digest, Sha256};
 use crate::PreferencesDataStore::{stringPreferencesKey, CoreNodeStateStore, PreferencesDataStore};
 use crate::RuntimeFileSyncStore::RuntimeFileSyncStore;
 
-static CATALOG_REVISION: OnceLock<crate::PreferencesDataStore::MutableStateFlow<i64>> =
-    OnceLock::new();
+type CatalogRevision = crate::PreferencesDataStore::MutableStateFlow<i64>;
+static CATALOG_REVISION: ArcSwapOption<CatalogRevision> = ArcSwapOption::const_empty();
+
+/// Returns the one catalog signal shared by readers and publishers.
+fn catalogRevision() -> Arc<CatalogRevision> {
+    if let Some(flow) = CATALOG_REVISION.load_full() {
+        return flow;
+    }
+    let flow = Arc::new(CatalogRevision::new(0));
+    let previous = CATALOG_REVISION.compare_and_swap(&None::<Arc<CatalogRevision>>, Some(flow.clone()));
+    match &*previous {
+        Some(existing) => existing.clone(),
+        None => flow,
+    }
+}
 
 /// Observes completed local and remote extension catalog mutations.
 pub fn catalogRevisionFlow() -> crate::PreferencesDataStore::StateFlow<i64> {
-    CATALOG_REVISION
-        .get_or_init(|| crate::PreferencesDataStore::MutableStateFlow::new(0))
-        .asStateFlow()
+    catalogRevision().asStateFlow()
 }
 
 /// Publishes one completed extension mutation to subscribed package-manager pages.
 pub fn notifyCatalogChanged() {
-    let flow =
-        CATALOG_REVISION.get_or_init(|| crate::PreferencesDataStore::MutableStateFlow::new(0));
-    flow.set_value(flow.value() + 1);
+    catalogRevision().update(|revision| *revision = revision.wrapping_add(1));
 }
 
 pub const SPACE_EXTENSION_RECORDS: &str = "runtime/extensions/space/records";
@@ -463,7 +474,7 @@ impl ExtensionStore {
         if kind == "package" && scope == "space" && record.settings["builtin"] == true {
             let path = recordPath(kind, id, scope)?;
             let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
-            RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH).initializeBytes(&path, &bytes)
+            RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH).initializeOrdinaryBytes(&path, &bytes)
         } else {
             self.write(&record)
         }
@@ -579,7 +590,7 @@ impl ExtensionStore {
                     .delete(&path, false)
                     .map_err(|error| error.to_string())?,
                 "space" => RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                    .delete(&path)?,
+                    .deleteOrdinary(&path)?,
                 _ => return Err("Unknown extension scope".to_string()),
             }
         }
@@ -799,7 +810,7 @@ impl ExtensionStore {
         let bytes = serde_json::to_vec(&variables).map_err(|error| error.to_string())?;
         match scope {
             "space" => RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .writeBytes(&path, &bytes),
+                .writeOrdinaryBytes(&path, &bytes),
             "device" => self
                 .storage
                 .writeBytesAtomically(&path, &bytes)
@@ -855,7 +866,7 @@ impl ExtensionStore {
         let bytes = serde_json::to_vec(&variables).map_err(|error| error.to_string())?;
         match scope {
             "space" => RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .initializeBytes(&path, &bytes),
+                .initializeOrdinaryBytes(&path, &bytes),
             "device" => self
                 .storage
                 .writeBytesAtomically(&path, &bytes)
@@ -1033,7 +1044,7 @@ impl ExtensionStore {
                 .writeBytes(&path, &content)
                 .map_err(|e| e.to_string()),
             "space" => RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .writeBytes(&path, &content),
+                .writeOrdinaryBytes(&path, &content),
             _ => Err("Unknown extension scope".to_string()),
         }
     }
@@ -1050,7 +1061,7 @@ impl ExtensionStore {
         match record.scope.as_str() {
             "device" => self.storage.delete(&path, false).map_err(|e| e.to_string()),
             "space" => {
-                RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH).delete(&path)
+                RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH).deleteOrdinary(&path)
             }
             _ => Err("Unknown extension scope".to_string()),
         }
@@ -1083,7 +1094,7 @@ impl ExtensionStore {
                 if self.storage.exists(&path).map_err(|e| e.to_string())? { self.storage.delete(&path, false).map_err(|e|e.to_string())?; }
             } else if record.scope == "space" {
                 RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                    .delete(&path)?;
+                    .deleteOrdinary(&path)?;
             } else if self.storage.exists(&path).map_err(|e| e.to_string())? {
                 self.storage
                     .delete(&path, false)
@@ -1264,7 +1275,7 @@ impl ExtensionStore {
     ) -> Result<(), String> {
         if record.scope == "space" {
             RuntimeFileSyncStore::new(self.storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .writeBytes(path, bytes)
+                .writeOrdinaryBytes(path, bytes)
         } else {
             self.storage
                 .writeBytes(path, bytes)

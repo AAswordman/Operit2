@@ -1195,7 +1195,9 @@
   "settingsModelModelId": "Model ID",
   "settingsModelDuplicateModelId": "This model has already been added to this provider.",
   "settingsModelDuplicateProviderName": "A provider with this name already exists.",
-  "settingsModelMaxTokens": "Max tokens",
+  "settingsModelRequestParameters": "Request parameters",
+  "settingsModelRequestParametersHint": "Leave blank for provider defaults. Only set parameters supported by this model.",
+  "settingsModelMaxTokens": "Max output tokens",
   "settingsModelMaxTokensDescription": "Limit how many tokens one response may generate.",
   "settingsModelTemperature": "Temperature",
   "settingsModelTemperatureDescription": "Controls randomness. Lower is steadier, higher is more varied.",
@@ -1209,6 +1211,11 @@
   "settingsModelFrequencyPenaltyDescription": "Penalizes repeated tokens by frequency.",
   "settingsModelRepetitionPenalty": "Repetition penalty",
   "settingsModelRepetitionPenaltyDescription": "Further reduces repeated output. 1.0 means no penalty.",
+  "settingsModelRequestCompression": "Request compression",
+  "settingsModelUncompressed": "None",
+  "settingsModelGzipHint": "Enable only if your provider or proxy accepts gzip requests.",
+  "settingsModelConnectTimeout": "Connect timeout (s)",
+  "settingsModelReadTimeout": "Read timeout (s)",
   "settingsModelRequestLimit": "Requests per minute",
   "settingsModelMaxConcurrent": "Max concurrent requests",
   "settingsModelContextLength": "Context length",
@@ -1977,7 +1984,6 @@
   "settingsAppearanceShowMessageTokenStats": "Show token stats",
   "settingsAppearanceShowMessageTimingStats": "Show timing stats",
   "settingsAppearanceShowMessageTimestamp": "Show message time",
-  "settingsAppearanceShowInputProcessingStatus": "Show input processing status",
   "settingsAppearanceResetTheme": "Reset theme settings",
   "settingsAppLanguageTitle": "App language",
   "settingsAppLanguageSystem": "Follow system",
@@ -2003,7 +2009,7 @@
   "settingsAppearanceLivePreviewAiSample": "Sure! I've organized your core task list and we're ready to start.",
   "settingsAppearanceLivePreviewThinkingSample": "Analyzing context and schedule priorities...",
   "settingsDataLogsSection": "Diagnostic logs",
-  "settingsDataLogsDescription": "Save app and Core logs together. Check for sensitive details before sharing.",
+  "settingsDataLogsDescription": "Save recent app and Core logs and available local crash reports and memory dumps in a ZIP. Check for sensitive data before sharing.",
   "settingsDataExportLogs": "Export diagnostic logs",
   "settingsDataLogsExporting": "Exporting logs…",
   "settingsDataLogsExportError": "Log export failed: {error}",
@@ -2246,7 +2252,7 @@
   "settingsDataSnapshotBackupTitle": "Full backup and restore",
   "settingsDataExportRawSnapshot": "Export full snapshot",
   "settingsDataImportRawSnapshot": "Restore a full snapshot",
-  "settingsDataExportRawSnapshotDescription": "Back up the entire app. To sync devices, use",
+  "settingsDataExportRawSnapshotDescription": "Back up the current identity with a full snapshot. To sync devices, use",
   "settingsDataDatabaseBackup": "Chat database backup",
   "settingsDataDatabaseBackupDescription": "Keeps 10 daily backups. Attachments and workspace files are excluded.",
   "settingsDataBackupScheduled": "Daily backup is on",
@@ -2385,6 +2391,25 @@
     }
   },
   "settingsDataSnapshotRestoreConfirmAction": "Restore",
+  "settingsDataRepairOwner": "Repair snapshot ownership",
+  "settingsDataRepairOwnerHint": "Select the original device ID. Its sessions and workspaces will move to this device and the app will restart. External folders require local access.",
+  "settingsDataNoDetachedOwners": "All referenced devices belong to this device space.",
+  "settingsDataSnapshotDeviceMismatchTitle": "Snapshot device identity mismatch",
+  "settingsDataSnapshotDeviceMismatchMessage": "This snapshot has no device ID matching this device.\nSnapshot source device: {sourceNodeId}\nCurrent device: {currentNodeId}\nRestoring as-is may leave the original device's workspaces unable to open. Choose how to proceed.",
+  "@settingsDataSnapshotDeviceMismatchMessage": {
+    "placeholders": {
+      "sourceNodeId": {
+        "type": "String"
+      },
+      "currentNodeId": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsDataSnapshotDeviceMismatchRebind": "Rebind to this device (recommended)",
+  "settingsDataSnapshotDeviceMismatchJoinSpace": "Join device space",
+  "settingsDataSnapshotDeviceMismatchSkip": "Skip and restore as-is",
+  "settingsDataSnapshotDeviceMismatchRebindDone": "Snapshot devices will be rebound to this device. The app will restart now.",
   "settingsDataImportOperit1Snapshot": "Import from Operit1",
   "settingsDataOperit1SnapshotImported": "Operit1 snapshot imported.",
   "settingsDataOperit1SnapshotImportError": "Operit1 snapshot import failed: {error}",
@@ -3422,7 +3447,6 @@
   "@chatRestoreSummary": {"placeholders": {"chats": {"type": "int"}, "messages": {"type": "int"}, "size": {"type": "String"}}},
   "chatRestoreNoChats": "This backup has no chats. Restoring it will erase your current chats.",
   "chatRestoreReplaceEmpty": "Replace anyway",
-  "dataRescueZipOnly": "Only ZIP files exported by Data Rescue are accepted here. Open .sqlite.gz or .sqlite files in Restore from a database backup in the app.",
   "chatRestoreRefresh": "Refresh list",
   "chatRestoreSelected": "Restore selected backup",
   "chatRestoreAction": "Restore",
@@ -4956,13 +4980,14 @@
   "extensionDependencyIncompatible": "Incompatible version",
   "extensionDependencyUnresolved": "Unresolved dependency",
   "extensionDependencySuspended": "Dependency paused",
-  "extensionDependencySuspendedBy": "Paused by another plugin",
+  "extensionPauseReason": "Why this plugin is paused",
+  "extensionDependencySuspendedBy": "Paused",
   "extensionDependencyMissingDescription": "This required plugin is not installed.",
   "extensionDependencyDisabledDescription": "The required plugin is installed but is not enabled.",
   "extensionDependencyIncompatibleDescription": "The required plugin's version does not meet the range declared in the manifest.",
   "extensionDependencyUnresolvedDescription": "The required plugin has a circular or unmet dependency. The current plugin has stopped loading.",
   "extensionDependencySuspendedDescription": "The required plugin is paused by the active workspace. Disabling that workspace restores its previous enabled state.",
-  "extensionDependencySuspendedByDescription": "Paused by the workspace of “{pluginName}”. Plugin data and the previous enabled state are preserved.",
+  "extensionDependencySuspendedByDescription": "This plugin cannot run while “{pluginName}” is enabled. Turn off “{pluginName}” to resume it. Your data and settings are safe.",
   "@extensionDependencySuspendedByDescription": {
     "placeholders": {
       "pluginName": {
@@ -6988,20 +7013,52 @@
   "uiOperitMainScreenContent": "Press back again to exit",
   "uiOperitScreensTitle": "Extension details",
   "uiOperitScreensTitle2": "Market details",
+  "recoverIdentity": "Recover an identity",
+  "identityStartupPaused": "Startup paused to protect your data. Check the identities found on this device.",
+  "confirmRecoverIdentity": "Use this identity?",
+  "recoverIdentityDescription": "The app will open this identity on the next launch. Its chats and files will stay in place.",
+  "recoverIdentityStats": "{count} chats · Database {size} MiB",
+  "@recoverIdentityStats": {
+    "placeholders": {
+      "count": {"type": "int"},
+      "size": {"type": "String"}
+    }
+  },
+  "recoverIdentityDone": "Identity registered. Close the app completely and open it again.",
+  "rescueIdentity": "Identity to recover",
+  "rescueSelectIdentity": "Select an identity",
+  "rescueNoIdentity": "No identity available. Recover a local identity first.",
+  "rescueSnapshotHint": "Use a full snapshot exported from the app. Only the selected identity’s data will be replaced.",
+  "rescueSnapshotRestored": "Full snapshot restored. Close maintenance and restart the app.",
   "uiDataRescueAppTitle": "Operit2 Data Rescue",
+  "rescuePlugins": "Plugins",
+  "rescuePluginHint": "Edit plugins for the selected identity without loading scripts. Changes take effect on next launch.",
+  "rescuePluginEmpty": "No registered plugins",
+  "rescuePluginReading": "Reading plugin settings…",
+  "rescuePluginSaving": "Saving plugin settings…",
+  "rescuePluginSaved": "Saved. Changes apply on the next start.",
+  "rescueBuiltin": "Built-in",
+  "rescueDevice": "Device",
+  "rescueSpace": "Shared space",
+  "rescueDefault": "Default",
+  "rescuePluginSummary": "Disable plugins that may prevent startup",
+  "rescueDisable": "Disable",
+  "rescueSearch": "Search plugins",
+  "rescueNoMatch": "No matching plugins",
+  "rescueFilesSummary": "Browse files on this device",
   "uiDataRescueAppMessage": "Opening standalone storage maintenance session...",
   "uiDataRescueAppShowProgress": "Counting data",
   "uiDataRescueAppShowProgress2": "Reading and packaging data",
-  "uiDataRescueAppShowProgress3": "Finalizing backup archive",
-  "uiDataRescueAppShowProgress4": "Reading backup manifest",
-  "uiDataRescueAppShowProgress5": "Verifying backup integrity",
+  "uiDataRescueAppShowProgress3": "Finalizing snapshot archive",
+  "uiDataRescueAppShowProgress4": "Reading snapshot manifest",
+  "uiDataRescueAppShowProgress5": "Verifying snapshot integrity",
   "uiDataRescueAppShowProgress6": "Preparing restore location",
   "uiDataRescueAppShowProgress7": "Extracting and writing restore data",
   "uiDataRescueAppShowProgress8": "Double-checking restored data",
   "uiDataRescueAppShowProgress9": "Applying restored data",
   "uiDataRescueAppShowProgress10": "Preserving existing data",
-  "uiDataRescueAppShowProgress11": "Saving backup file",
-  "uiDataRescueAppShowProgress12": "Reading selected backup",
+  "uiDataRescueAppShowProgress11": "Saving snapshot file",
+  "uiDataRescueAppShowProgress12": "Reading selected snapshot",
   "uiDataRescueAppShowProgress13": "Restoring binary database records",
   "uiDataRescueAppShowProgress14": "Reading browser data",
   "uiDataRescueAppShowProgress15": "Organizing runtime data",
@@ -7025,7 +7082,7 @@
     }
   },
   "uiDataRescueAppOpen": "Opening Data Rescue. Please close other Operit windows and background processes first...",
-  "uiDataRescueAppOpen2": "Ready. You can export all data or select a backup to restore.",
+  "uiDataRescueAppOpen2": "Ready",
   "uiDataRescueAppManageFiles": "Opening app files...",
   "uiDataRescueAppManageFiles2": "System file manager opened. You can manage Operit2 app files directly.",
   "uiDataRescueAppRun": "{diagnostic}\nUnable to read maintenance status: {descriptionError}",
@@ -7041,10 +7098,10 @@
     }
   },
   "uiDataRescueAppRun2": "Operation incomplete. Please check the error message.",
-  "uiDataRescueAppExport": "Packaging all data. Please keep the device powered...",
-  "uiDataRescueAppOnChooseDestination": "Choose where to save the backup...",
+  "uiDataRescueAppExport": "Exporting full snapshot. Keep the device powered…",
+  "uiDataRescueAppOnChooseDestination": "Choose where to save the snapshot...",
   "uiDataRescueAppExport2": "Save cancelled.",
-  "uiDataRescueAppExport3": "Backup saved: {saved}\nPlease store the backup off this device.",
+  "uiDataRescueAppExport3": "Full snapshot saved to {saved}",
   "@uiDataRescueAppExport3": {
     "description": "UI copy in ui/rescue/DataRescueApp.dart",
     "placeholders": {
@@ -7053,9 +7110,9 @@
       }
     }
   },
-  "uiDataRescueAppInspect": "Select a backup file...",
+  "uiDataRescueAppInspect": "Select a full snapshot…",
   "uiDataRescueAppInspect2": "Selection cancelled.",
-  "uiDataRescueAppInspect3": "Reading and staging backup",
+  "uiDataRescueAppInspect3": "Reading and staging snapshot",
   "uiDataRescueAppInspect4": "{sent} / {length} bytes ({progress}%)",
   "@uiDataRescueAppInspect4": {
     "description": "UI copy in ui/rescue/DataRescueApp.dart",
@@ -7072,19 +7129,8 @@
     }
   },
   "uiDataRescueAppInspect5": "Verifying manifest and integrity of all files...",
-  "uiDataRescueAppInspect6": "Integrity check passed. Current data will not be replaced until you confirm import.",
-  "uiDataRescueAppTitle2": "Confirm importing all data?",
-  "uiDataRescueAppContent": "This will switch to all identities, configs, chats, attachments, and workspaces from the backup. Existing data will be kept in the maintenance directory. After importing, exit maintenance mode and restart the app.",
-  "uiDataRescueAppRestore": "Importing. Do not close the app or power off...",
-  "uiDataRescueAppRestore2": "Import complete. Close the maintenance session and restart the app.\n{result}",
-  "@uiDataRescueAppRestore2": {
-    "description": "UI copy in ui/rescue/DataRescueApp.dart",
-    "placeholders": {
-      "result": {
-        "type": "String"
-      }
-    }
-  },
+  "uiDataRescueAppInspect6": "Integrity verified. Confirm the target identity.",
+  "uiDataRescueAppRestore": "Restoring the full snapshot. Keep the app open and the device powered…",
   "uiDataRescueAppResume": "Finishing interrupted import...",
   "uiDataRescueAppResume2": "Interrupted import finished. Close the maintenance session and restart the app.\n{result}",
   "@uiDataRescueAppResume2": {
@@ -7098,19 +7144,9 @@
   "uiDataRescueAppClose": "Closing maintenance session...",
   "uiDataRescueAppClose2": "Maintenance session closed. You can now close this window and start the app normally.",
   "uiDataRescueAppChildren": "Use this to export or restore data when the app cannot start normally. Close other Operit windows and background processes first.",
-  "uiDataRescueAppChildren2": "The backup includes all identities' data, workspaces, startup configs, and required secrets in plaintext. Keep it safe and store a copy on another device.",
-  "uiDataRescueAppLabel": "Export all data",
-  "uiDataRescueAppLabel2": "Restore from backup",
+  "uiDataRescueAppChildren2": "Save the selected identity’s data and required keys in a .opsnapshot file. Keep it secure.",
   "uiDataRescueAppLabel3": "Manage app files",
-  "uiDataRescueAppLabel4": "Import {length} verified files",
-  "@uiDataRescueAppLabel4": {
-    "description": "UI copy in ui/rescue/DataRescueApp.dart",
-    "placeholders": {
-      "length": {
-        "type": "String"
-      }
-    }
-  },
+  "rescueImportPending": "Finish the interrupted import to continue.",
   "uiDataRescueAppChild": "Finish interrupted import",
   "uiDataRescueAppSemanticsLabel": "Current stage progress",
   "uiDataRescueAppSemanticsLabel2": "Completed and total for current stage",
@@ -7200,7 +7236,6 @@
   "uiAppearanceSettingsPanelLabel3": "Show message avatars",
   "uiAppearanceSettingsPanelCaption": "Choose user bubble",
   "uiAppearanceSettingsPanelCaption2": "Choose AI bubble",
-  "uiAppearanceSettingsPanelLabel4": "Show input processing status",
   "uiAppearanceSettingsPanelChildren": "Sender Identity",
   "uiAppearanceSettingsPanelLabel5": "Show custom responder names",
   "uiAppearanceSettingsPanelLabel6": "Show user name",

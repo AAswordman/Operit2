@@ -1,5 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use super::AtomicState::{TakeOnce, update};
 
 use operit_host_api::HostManager::{
     defaultHostJavaScriptRuntimeHost, defaultHostRuntimeTaskSchedulerHost,
@@ -18,13 +21,13 @@ use oxc_ast_visit::{walk, Visit};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::SourceType;
 use serde_json::Value;
-use tokio::sync::{oneshot, watch, OnceCell};
+use tokio::sync::{oneshot, OnceCell};
 
 const COMPILER_COUNT: usize = 4;
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
 const CACHE_ENTRIES: usize = 128;
 type CompiledSource = HostResult<Arc<CompiledModule>>;
-type Completion = watch::Receiver<Option<CompiledSource>>;
+type Waiter = Arc<TakeOnce<oneshot::Sender<CompiledSource>>>;
 
 /// Describes the complete resource scope of synchronous CommonJS module loading.
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -191,12 +194,13 @@ impl PreparedComposeSources {
 struct ComposeCompiler {
     host: Arc<dyn HostJavaScriptRuntimeHost>,
     states: Vec<HostJavaScriptRuntimeStateHandle>,
-    cache: Mutex<CompilerCache>,
+    cache: ArcSwap<CompilerCache>,
 }
 
+#[derive(Clone)]
 struct CompilerCache {
     entries: VecDeque<(ModuleKey, CompiledSource, usize)>,
-    pending: BTreeMap<ModuleKey, Completion>,
+    pending: BTreeMap<ModuleKey, Vec<Waiter>>,
     loads: [usize; COMPILER_COUNT],
     bytes: usize,
 }
@@ -207,7 +211,7 @@ struct CompilerState {
 
 /// Awaits a shared compilation without owning or cancelling another page's preparation.
 struct CompilationRequest {
-    completion: Completion,
+    completion: oneshot::Receiver<CompiledSource>,
     #[cfg(test)]
     cache_hit: bool,
 }
@@ -217,20 +221,14 @@ struct CompilationLease {
     compiler: Arc<ComposeCompiler>,
     key: ModuleKey,
     worker: usize,
-    sender: Mutex<Option<watch::Sender<Option<CompiledSource>>>>,
+    reservation: TakeOnce<()>,
 }
 
 impl CompilationLease {
     /// Publishes a terminal result exactly once and releases the compiler reservation.
     fn finish(&self, result: CompiledSource) {
-        let sender = self
-            .sender
-            .lock()
-            .expect("Compilation completion poisoned")
-            .take();
-        if let Some(sender) = sender {
-            self.compiler
-                .complete(self.key.clone(), self.worker, sender, result);
+        if self.reservation.take().is_some() {
+            self.compiler.complete(self.key.clone(), self.worker, result);
         }
     }
 }
@@ -246,16 +244,9 @@ impl Drop for CompilationLease {
 
 impl CompilationRequest {
     /// Waits cooperatively for exact results, including scheduling and compiler failures.
-    async fn finish(mut self) -> CompiledSource {
-        loop {
-            if let Some(result) = self.completion.borrow_and_update().clone() {
-                return result;
-            }
-            self.completion
-                .changed()
-                .await
-                .map_err(|_| HostError::new("Compose compilation completion disconnected"))?;
-        }
+    async fn finish(self) -> CompiledSource {
+        self.completion.await
+            .map_err(|_| HostError::new("Compose compilation completion disconnected"))?
     }
 }
 
@@ -309,7 +300,7 @@ impl ComposeCompiler {
         let mut compiler = Self {
             host,
             states: Vec::with_capacity(COMPILER_COUNT),
-            cache: Mutex::new(CompilerCache {
+            cache: ArcSwap::from_pointee(CompilerCache {
                 entries: VecDeque::new(),
                 pending: BTreeMap::new(),
                 loads: [0; COMPILER_COUNT],
@@ -339,33 +330,41 @@ impl ComposeCompiler {
 
     /// Coalesces identical requests and assigns distinct misses to the least loaded compiler.
     fn request(self: &Arc<Self>, key: ModuleKey) -> CompilationRequest {
-        let mut cache = self.cache.lock().expect("Compose compiler cache poisoned");
-        if let Some(result) = cache.get(&key) {
-            return CompilationRequest {
-                completion: watch::channel(Some(result)).1,
-                #[cfg(test)]
-                cache_hit: true,
-            };
-        }
-        if let Some(completion) = cache.pending.get(&key) {
-            return CompilationRequest {
-                completion: completion.clone(),
-                #[cfg(test)]
-                cache_hit: true,
-            };
-        }
-        let worker = (0..COMPILER_COUNT)
-            .min_by_key(|index| cache.loads[*index])
-            .expect("Compiler pool is nonempty");
-        cache.loads[worker] += 1;
-        let (sender, completion) = watch::channel(None);
-        cache.pending.insert(key.clone(), completion.clone());
-        drop(cache);
+        let (sender, completion) = oneshot::channel();
+        let waiter = Arc::new(TakeOnce::new(sender));
+        let reservation = update(&self.cache, |cache| {
+            if let Some(result) = cache.get(&key) {
+                return Err(Some(result));
+            }
+            if let Some(waiters) = cache.pending.get_mut(&key) {
+                waiters.push(waiter.clone());
+                return Err(None);
+            }
+            let worker = (0..COMPILER_COUNT)
+                .min_by_key(|index| cache.loads[*index])
+                .expect("Compiler pool is nonempty");
+            cache.loads[worker] += 1;
+            cache.pending.insert(key.clone(), vec![waiter.clone()]);
+            Ok(worker)
+        });
+        let worker = match reservation {
+            Ok(worker) => worker,
+            Err(result) => {
+                if let Some(result) = result {
+                    let _ = waiter.take().expect("Unqueued compiler request").send(result);
+                }
+                return CompilationRequest {
+                    completion,
+                    #[cfg(test)]
+                    cache_hit: true,
+                };
+            }
+        };
         let lease = Arc::new(CompilationLease {
             compiler: self.clone(),
             key: key.clone(),
             worker,
-            sender: Mutex::new(Some(sender)),
+            reservation: TakeOnce::new(()),
         });
         let taskLease = lease.clone();
         let scheduled = self.host.enqueueHostJavaScriptRuntimeStateTask(
@@ -422,15 +421,17 @@ impl ComposeCompiler {
         &self,
         key: ModuleKey,
         worker: usize,
-        sender: watch::Sender<Option<CompiledSource>>,
         result: CompiledSource,
     ) {
-        let mut cache = self.cache.lock().expect("Compose compiler cache poisoned");
-        cache.loads[worker] -= 1;
-        cache.pending.remove(&key);
-        cache.insert(key, result.clone());
-        drop(cache);
-        sender.send_replace(Some(result));
+        let waiters = update(&self.cache, |cache| {
+            cache.loads[worker] -= 1;
+            let waiters = cache.pending.remove(&key).expect("Reserved compiler request");
+            cache.insert(key.clone(), result.clone());
+            waiters
+        });
+        for waiter in waiters {
+            let _ = waiter.take().expect("Queued compiler request").send(result.clone());
+        }
     }
 }
 
@@ -595,7 +596,7 @@ mod tests {
             .unwrap();
         bounded(started).await.unwrap();
         let blocked = compiler.request(key("pkg:cold0", "exports.value='blocked';"));
-        assert_eq!(compiler.cache.lock().unwrap().loads[0], 1);
+        assert_eq!(compiler.cache.load().loads[0], 1);
         let other = compiler.request(key("pkg:cold1", "exports.value='parallel';"));
         bounded(other.finish()).await.unwrap();
         let cached = compiler.request(warm);
@@ -785,7 +786,7 @@ mod tests {
             first.to_string(),
             bounded(repeated.finish()).await.unwrap_err().to_string()
         );
-        let cache = compiler.cache.lock().unwrap();
+        let cache = compiler.cache.load();
         assert!(cache.pending.is_empty());
         assert_eq!(cache.loads, [0; COMPILER_COUNT]);
     }
@@ -847,7 +848,7 @@ mod tests {
         );
         assert!(!compiler.request(key("pkg:0", artifact)).cache_hit);
         assert_eq!(retained.script.as_ref(), artifact);
-        let cache = compiler.cache.lock().unwrap();
+        let cache = compiler.cache.load();
         assert!(cache.entries.len() <= CACHE_ENTRIES && cache.bytes <= CACHE_BYTES);
     }
 }

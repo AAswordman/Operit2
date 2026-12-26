@@ -96,7 +96,7 @@ fn installed_marker_installations(
     let mut installations = Vec::new();
     let packages = tools.getOrCreatePackageManager();
     let package_names = {
-        let manager = packages.lock().map_err(|error| error.to_string())?;
+        let manager = packages.load_full();
         let containers = manager.getToolPkgContainerRuntimes().into_iter()
             .map(|runtime| (runtime.packageName.clone(), runtime.sourceType))
             .collect::<BTreeMap<_, _>>();
@@ -197,12 +197,12 @@ pub(super) async fn install_artifact(
         return Err("Market artifact SHA-256 is invalid".into());
     }
     let packages = tools.getOrCreatePackageManager();
-    let target = packages.lock().map_err(|error| error.to_string())?
+    let target = packages.load_full()
         .prepareMarketArtifactDownload(file_name)?;
     let fs = host.vfs()?;
     let result = async {
         MarketStatsApiService::new(std::sync::Arc::new(crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences::withStorage(host.runtimeStorageHost.clone().ok_or("Marketplace requires runtime storage")?)), host.httpHost.clone().ok_or("Marketplace requires HTTP")?).download_asset_to_file(&asset_id, &target, &fs)?;
-        let import = packages.lock().map_err(|error| error.to_string())?
+        let import = packages.load_full()
             .addMarketArtifactFile(target.clone(), digest);
         Ok(import.await)
     }.await;
@@ -273,7 +273,7 @@ pub(super) async fn install_entry(
             let config = version.install_config.as_deref().or_else(|| entry.repo_version.as_ref().and_then(|repo| repo.install_config.as_deref())).ok_or("A2A market entry has no installation configuration")?;
             let repository = operit_tools::tools::a2a::A2ARepository::A2ARepository::new(host.clone())?;
             repository.import_market(config, &entry.id, version_id)?;
-            tools.getOrCreatePackageManager().lock().map_err(|e| e.to_string())?.reloadA2APackages();
+            operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&tools.getOrCreatePackageManager(), |owner| owner.reloadA2APackages()).await;
         }
         "skill" => {
             install_skill(host, tools, &entry, version_id).await?;

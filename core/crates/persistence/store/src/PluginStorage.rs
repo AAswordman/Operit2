@@ -17,7 +17,8 @@ use operit_util::PluginStoragePaths::storageNamespace;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use turso_parser::{
     ast::{
         fmt::{BlankContext, ToTokens, TokenStream},
@@ -66,7 +67,7 @@ const BUSINESS_TABLES: &str = "SELECT name FROM sqlite_master WHERE type='table'
 /// Owns all handles for one authenticated JavaScript execution host.
 #[derive(Clone, Default)]
 pub struct PluginStorageSession {
-    handles: Arc<Mutex<BTreeMap<String, Handle>>>,
+    handles: Arc<ArcSwap<BTreeMap<String, Handle>>>,
 }
 
 #[derive(Clone)]
@@ -765,6 +766,24 @@ impl Database {
 }
 
 impl PluginStorageSession {
+    /// Makes a newly opened handle visible to requests on this session.
+    fn registerHandle(&self, id: &str, handle: Handle) {
+        self.handles.rcu(|current| {
+            let mut handles = (**current).clone();
+            handles.insert(id.to_owned(), handle.clone());
+            handles
+        });
+    }
+
+    /// Detaches a handle while allowing requests holding a snapshot to finish.
+    fn removeHandle(&self, id: &str) {
+        self.handles.rcu(|current| {
+            let mut handles = (**current).clone();
+            handles.remove(id);
+            handles
+        });
+    }
+
     /// Identifies native preference requests without requiring a SQLite host registration.
     pub fn isPreferencesRequest(&self, request: &StorageRequest) -> Result<bool, SqliteStoreError> {
         match request {
@@ -772,7 +791,7 @@ impl PluginStorageSession {
             | StorageRequest::PreferencesBeginEdit { .. } | StorageRequest::PreferencesFinishEdit { .. }
             | StorageRequest::PreferencesCancelEdit { .. } => Ok(true),
             StorageRequest::Close { handle } => {
-                let handles = self.handles.lock().map_err(|_| failure("Storage handles poisoned"))?;
+                let handles = self.handles.load();
                 let owned = handles.get(handle).ok_or_else(|| failure("Unknown or closed storage handle"))?;
                 Ok(matches!(owned, Handle::DataStore(_)))
             }
@@ -786,8 +805,7 @@ impl PluginStorageSession {
             let path = resolveStoragePath(path).map_err(failure)?;
             let store = Arc::new(data_store::DataStore::open(storage, &path, merge.as_ref())?);
             let handle = Uuid::new_v4().to_string();
-            self.handles.lock().map_err(|_| failure("Storage handles poisoned"))?
-                .insert(handle.clone(), Handle::DataStore(store));
+            self.registerHandle(&handle, Handle::DataStore(store));
             return Ok(StorageResponse::Open(StorageOpenResult { handle, path }));
         }
         let handle = match &request {
@@ -796,11 +814,11 @@ impl PluginStorageSession {
             | StorageRequest::PreferencesCancelEdit { handle, .. } => handle,
             _ => return Err(failure("Native preference requests require DataStore operations")),
         };
-        let owned = self.handles.lock().map_err(|_| failure("Storage handles poisoned"))?
+        let owned = self.handles.load()
             .get(handle).cloned().ok_or_else(|| failure("Unknown or closed storage handle"))?;
         let Handle::DataStore(store) = owned else { return Err(failure("Preference operations require a DataStore handle")); };
         if matches!(&request, StorageRequest::Close { .. }) {
-            self.handles.lock().map_err(|_| failure("Storage handles poisoned"))?.remove(handle);
+            self.removeHandle(handle);
             // Closing a handle writes nothing. Publishing here would schedule a
             // synchronization pass for every plugin read, and the pass itself
             // opens plugin databases, creating a self-sustaining idle loop.
@@ -817,17 +835,16 @@ impl PluginStorageSession {
         key: String,
         after: Option<StorageRecordWatchState>,
     ) -> Result<Option<StorageValueEntry>, SqliteStoreError> {
-        let wake = Arc::new(Mutex::new(None::<std::task::Waker>));
+        let wake = Arc::new(ArcSwapOption::<std::task::Waker>::const_empty());
         let listenerWake = wake.clone();
         let _subscription = subscribeSyncMutations(move || {
-            let waker = listenerWake.lock().expect("Storage record waker mutex is poisoned").take();
-            if let Some(waker) = waker { waker.wake(); }
+            let waker = listenerWake.swap(None);
+            if let Some(waker) = waker { waker.wake_by_ref(); }
         });
         std::future::poll_fn(|context| {
-            *wake.lock().expect("Storage record waker mutex is poisoned") = Some(context.waker().clone());
+            wake.store(Some(Arc::new(context.waker().clone())));
             let result = (|| {
-                let database = self.handles.lock()
-                    .map_err(|_| failure("Storage handle registry is poisoned"))?
+                let database = self.handles.load()
                     .get(&handle).cloned().ok_or_else(|| failure("Storage handle is not active"))?;
                 let database = match database {
                     Handle::DataStore(store) => {
@@ -910,10 +927,7 @@ impl PluginStorageSession {
                 })?;
             }
             let handle = Uuid::new_v4().to_string();
-            self.handles
-                .lock()
-                .map_err(|_| failure("Storage handles poisoned"))?
-                .insert(handle.clone(), Handle::Database(database));
+            self.registerHandle(&handle, Handle::Database(database));
             return Ok(StorageResponse::Open(StorageOpenResult { handle, path }));
         }
         let handle = match &request {
@@ -936,16 +950,12 @@ impl PluginStorageSession {
         };
         let database = self
             .handles
-            .lock()
-            .map_err(|_| failure("Storage handles poisoned"))?
+            .load()
             .get(handle)
             .cloned()
             .ok_or_else(|| failure("Unknown or closed storage handle"))?;
         if let StorageRequest::Close { handle } = &request {
-            self.handles
-                .lock()
-                .map_err(|_| failure("Storage handles poisoned"))?
-                .remove(handle);
+            self.removeHandle(handle);
             // See requestPreferences: a close has no data to publish, and
             // treating it as a mutation feeds every plugin read back into the
             // synchronization scheduler.

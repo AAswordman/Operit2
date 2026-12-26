@@ -8,7 +8,9 @@
 
 use std::collections::HashMap;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -48,30 +50,48 @@ struct TransferSession {
     createdMs: i64,
 }
 
-fn sessions() -> &'static Mutex<HashMap<String, TransferSession>> {
-    static SESSIONS: OnceLock<Mutex<HashMap<String, TransferSession>>> = OnceLock::new();
-    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+struct TransferSlot {
+    createdMs: i64,
+    data: ArcSwapOption<TransferSession>,
 }
 
+static SESSIONS: ArcSwapOption<HashMap<String, Arc<TransferSlot>>> = ArcSwapOption::const_empty();
+
+/// Returns the host clock used for transfer session expiry.
 fn nowMs() -> i64 {
     operit_host_api::TimeUtils::currentTimeMillis()
 }
 
+/// Detaches the session before taking ownership of its staging lease.
 fn takeSession(transferId: &str) -> Result<TransferSession, String> {
-    sessions()
-        .lock()
-        .expect("transfer sessions mutex poisoned")
-        .remove(transferId)
+    let previous = SESSIONS.rcu(|current| current.as_deref().map(|current| {
+        let mut sessions = current.clone();
+        sessions.remove(transferId);
+        Arc::new(sessions)
+    }));
+    previous.as_ref().and_then(|sessions| sessions.get(transferId))
+        .and_then(|slot| slot.data.swap(None)).and_then(Arc::into_inner)
         .ok_or_else(|| format!("Unknown or finished transfer session: {transferId}"))
 }
 
+/// Publishes an exclusively owned session for the next chunk or commit.
+fn publishSession(transferId: String, session: TransferSession) {
+    let slot = Arc::new(TransferSlot {
+        createdMs: session.createdMs,
+        data: ArcSwapOption::from_pointee(session),
+    });
+    SESSIONS.rcu(|current| {
+        let mut sessions = current.as_deref().cloned().unwrap_or_default();
+        sessions.insert(transferId.clone(), slot.clone());
+        Some(Arc::new(sessions))
+    });
+}
+
+/// Returns an unfinished session to the registry after processing a chunk.
 fn restoreSession(session: TransferSession) {
     let transferId = session.tempPath.rsplit('/').next().expect("validated transfer path")
         .trim_start_matches("operit-part-").to_string();
-    sessions()
-        .lock()
-        .expect("transfer sessions mutex poisoned")
-        .insert(transferId, session);
+    publishSession(transferId, session);
 }
 
 fn parameterValue(tool: &AITool, name: &str) -> String {
@@ -185,10 +205,17 @@ impl StandardFileSystemTools {
     /// Drops timed-out sessions (and their partial files) before a new begin.
     fn evictExpiredSessions(&self) {
         let cutoff = nowMs() - SESSION_TIMEOUT_MS;
-        let expired: Vec<_> = sessions().lock().expect("transfer sessions mutex poisoned")
-            .extract_if(|_, session| session.createdMs < cutoff).map(|(_, session)| session).collect();
-        for session in expired {
-            drop(session.filesystem.deleteFile(&session.tempPath, false));
+        let previous = SESSIONS.rcu(|current| current.as_deref().map(|current| {
+            let mut sessions = current.clone();
+            sessions.retain(|_, slot| slot.createdMs >= cutoff);
+            Arc::new(sessions)
+        }));
+        if let Some(previous) = previous {
+            for slot in previous.values().filter(|slot| slot.createdMs < cutoff) {
+                if let Some(session) = slot.data.swap(None) {
+                    drop(session.filesystem.deleteFile(&session.tempPath, false));
+                }
+            }
         }
     }
 
@@ -228,7 +255,7 @@ impl StandardFileSystemTools {
         if let Err(error) = vfs.writeFileBytes(&tempPath, &[]) {
             return toolError(tool, format!("Cannot create transfer temp file: {error}"));
         }
-        sessions().lock().expect("transfer sessions mutex poisoned").insert(
+        publishSession(
             transferId.clone(),
             TransferSession {
                 _staging: staging,

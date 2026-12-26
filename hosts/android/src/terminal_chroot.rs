@@ -139,6 +139,7 @@ pub fn enter(rootfs: &str, request: &str) -> HostResult<()> {
         "operit-chroot".into(),
         launch.directory,
     ];
+    let pager = launch.script.is_some().then(|| String::from("GIT_PAGER=cat"));
     match launch.script {
         Some(script) => arguments.extend(["-c".into(), script]),
         None => arguments.push("-i".into()),
@@ -156,10 +157,13 @@ pub fn enter(rootfs: &str, request: &str) -> HostResult<()> {
             // Linux tools stay first; Android scripts can resolve getprop/cmd/am as well.
             "PATH=/run/operit/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/system/bin:/system/xbin:/vendor/bin".into()
         } else {
-            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into()
+            "PATH=/run/operit/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into()
         },
         format!("PROMPT_COMMAND={}", launch.prompt),
     ];
+    if let Some(pager) = pager {
+        environment.push(pager);
+    }
     for (name, value) in launch.environment {
         let prefix = format!("{name}=");
         environment.retain(|entry| !entry.starts_with(&prefix));
@@ -173,7 +177,8 @@ pub fn enter(rootfs: &str, request: &str) -> HostResult<()> {
             }
         }
     }
-    let environment = environment.iter()
+    let environment = environment
+        .iter()
         .map(|text| encode(text))
         .collect::<HostResult<Vec<_>>>()?;
     let argv = arguments

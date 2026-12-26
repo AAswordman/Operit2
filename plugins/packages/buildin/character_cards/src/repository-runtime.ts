@@ -4,6 +4,7 @@ import { repairCharacterInitialization, type InitializationRecoverySource } from
 import { traceCharacterLoad } from "./diagnostics";
 
 let directories: CharacterDirectories | null = null;
+let repairing = false;
 let repository: Promise<DatabaseCharacterRepository> | undefined;
 
 /** Connects external catalogs before any main-runtime caller opens the repository. */
@@ -12,23 +13,32 @@ export function connectDirectorySources(sources: CharacterDirectories): void {
   directories = sources;
 }
 
-/** Owns migration, first-install initialization and all handles for this main runtime. */
-export function getRepository(): Promise<DatabaseCharacterRepository> {
-  return repository ??= Promise.resolve().then(() => traceCharacterLoad(1, "repository.open", () => DatabaseCharacterRepository.open(directories)));
+/** Shares an in-flight or successful open, never a rejected handle. */
+function openRepository(work: () => Promise<DatabaseCharacterRepository>): Promise<DatabaseCharacterRepository> {
+  const pending = Promise.resolve().then(work).catch(error => {
+    if (repository === pending) repository = undefined;
+    throw error;
+  });
+  repository = pending;
+  return pending;
 }
 
-/** Serializes explicit repair with the failed opener so requests share the recovered owner. */
+/** Owns migration, first-install initialization and all handles for this main runtime. */
+export function getRepository(): Promise<DatabaseCharacterRepository> {
+  return repository ?? openRepository(() => traceCharacterLoad(1, "repository.open", () => DatabaseCharacterRepository.open(directories)));
+}
+
+/** Serializes explicit repair with any opener already in progress. */
 export async function recoverRepository(source: InitializationRecoverySource | null): Promise<DatabaseCharacterRepository> {
-  const previous = repository;
-  if (previous !== undefined) {
-    let failed = false;
-    try { await previous; } catch { failed = true; }
-    if (!failed) throw new Error("角色卡服务已经正常运行，无需修复初始化。");
+  if (repairing) throw new Error("已有初始化或修复请求正在执行。");
+  if (repository !== undefined) {
+    const ready = await repository.then(() => true, () => false);
+    if (ready) throw new Error("角色卡服务已经正常运行，无需修复初始化。");
+    if (repository !== undefined) throw new Error("已有初始化或修复请求正在执行。");
   }
-  if (repository !== previous) throw new Error("已有初始化或修复请求正在执行。");
-  repository = Promise.resolve().then(async () => {
+  repairing = true;
+  return openRepository(async () => {
     if (source !== null) await repairCharacterInitialization(source);
     return DatabaseCharacterRepository.open(directories);
-  });
-  return repository;
+  }).finally(() => { repairing = false; });
 }

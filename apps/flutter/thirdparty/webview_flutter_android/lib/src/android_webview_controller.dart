@@ -752,6 +752,7 @@ class AndroidWebViewController extends PlatformWebViewController {
   /// meta tag or should use a wide viewport.
   ///
   /// The default is false.
+  @override
   Future<void> setUseWideViewPort(bool use) =>
       _webView.settings.setUseWideViewPort(use);
 

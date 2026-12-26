@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use super::ServiceSnapshot::{OrderedPublications, ServiceSnapshot};
 
 use operit_host_api::HostManager::HostManager;
 use operit_host_api::TimeUtils::currentTimeMillis;
@@ -42,8 +43,8 @@ mod surface_stream_tests {
         let service_session = "browser-audience-test";
         let fast = browser_event_stream(service_session, Some("fast".into()));
         let slow = browser_event_stream(service_session, Some("slow".into()));
-        let mut fast_stream = RuntimeBrowserEventStream::new(fast.clone(), (service_session.into(), Some("fast".into())));
-        let mut slow_stream = RuntimeBrowserEventStream::new(slow.clone(), (service_session.into(), Some("slow".into())));
+        let mut fast_stream = RuntimeBrowserEventStream::new((*fast).clone(), (service_session.into(), Some("fast".into())));
+        let mut slow_stream = RuntimeBrowserEventStream::new((*slow).clone(), (service_session.into(), Some("slow".into())));
         let mut fast_values = Vec::new();
         let mut slow_values = Vec::new();
         let mut fast_collector = |value| fast_values.push(value);
@@ -66,7 +67,7 @@ mod surface_stream_tests {
         assert_eq!(fast_values.iter().filter(|event| event.eventType == "surfaceFrame").count(), 1);
         assert!(slow_values.iter().all(|event| event.eventType == "surfaceReady"));
         assert!(fast.replay_cache().iter().all(|event| event.frameData.is_empty()));
-        assert!(!browser_event_streams().lock().unwrap().keys().any(|(session, _)| session == service_session));
+        assert!(!BROWSER_EVENTS.read().streams.keys().any(|(session, _)| session == service_session));
     }
 }
 
@@ -141,12 +142,14 @@ pub struct RuntimeBrowserService {
 pub struct RuntimeBrowserEventStream {
     upstream: MutableSharedStreamImpl<RuntimeBrowserStreamEvent>,
     key: (String, Option<String>),
+    registration: Option<Arc<MutableSharedStreamImpl<RuntimeBrowserStreamEvent>>>,
 }
 
 impl RuntimeBrowserEventStream {
     /// Wraps a shared browser event stream.
     pub fn new(upstream: MutableSharedStreamImpl<RuntimeBrowserStreamEvent>, key: (String, Option<String>)) -> Self {
-        Self { upstream, key }
+        let registration = BROWSER_EVENTS.read().streams.get(&key).cloned();
+        Self { upstream, key, registration }
     }
 }
 
@@ -154,15 +157,22 @@ impl RuntimeBrowserEventStream {
 struct BrowserEventSubscriptionGuard {
     key: (String, Option<String>),
     upstream: MutableSharedStreamImpl<RuntimeBrowserStreamEvent>,
+    registration: Option<Arc<MutableSharedStreamImpl<RuntimeBrowserStreamEvent>>>,
 }
 
 impl Drop for BrowserEventSubscriptionGuard {
     /// Preserves another active collector sharing the same semantic consumer.
     fn drop(&mut self) {
-        if let Ok(mut streams) = browser_event_streams().lock() {
-            if self.upstream.subscription_count() == 0 {
-                streams.remove(&self.key);
-            }
+        if let Some(registration) = &self.registration {
+            BROWSER_EVENTS.update(|state| {
+                if self.upstream.subscription_count() == 0
+                    && state.streams.get(&self.key).is_some_and(|stream| {
+                        Arc::ptr_eq(stream, registration) && stream.subscription_count() == 0
+                    })
+                {
+                    state.streams.remove(&self.key);
+                }
+            });
         }
     }
 }
@@ -173,51 +183,58 @@ impl Stream for RuntimeBrowserEventStream {
     /// Collects serialized browser events from the shared stream.
     fn collect<'a>(&'a mut self, collector: &'a mut dyn FnMut(Self::Item)) -> CollectFuture<'a> {
         Box::pin(async move {
-            let _guard = BrowserEventSubscriptionGuard { key: self.key.clone(), upstream: self.upstream.clone() };
+            let _guard = BrowserEventSubscriptionGuard { key: self.key.clone(), upstream: self.upstream.clone(), registration: self.registration.clone() };
             self.upstream.collect(collector).await;
         })
     }
 }
 
-static BROWSER_EVENT_STREAMS: OnceLock<
-    Mutex<HashMap<(String, Option<String>), MutableSharedStreamImpl<RuntimeBrowserStreamEvent>>>,
-> = OnceLock::new();
-static BROWSER_EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+type BrowserStream = Arc<MutableSharedStreamImpl<RuntimeBrowserStreamEvent>>;
 
-/// Returns the process-wide browser event stream registry.
-fn browser_event_streams(
-) -> &'static Mutex<HashMap<(String, Option<String>), MutableSharedStreamImpl<RuntimeBrowserStreamEvent>>> {
-    BROWSER_EVENT_STREAMS.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Clone)]
+struct BrowserPublication {
+    event: Arc<RuntimeBrowserStreamEvent>,
+    sequence: u64,
+    streams: Vec<BrowserStream>,
+    close: bool,
 }
 
+#[derive(Clone, Default)]
+struct BrowserEvents {
+    streams: HashMap<(String, Option<String>), BrowserStream>,
+    sequence: u64,
+    publications: OrderedPublications<BrowserPublication>,
+}
+
+static BROWSER_EVENTS: ServiceSnapshot<BrowserEvents> = ServiceSnapshot::empty();
+
 /// Returns the shared stream for one browser session.
-fn browser_event_stream(sessionId: &str, consumerId: Option<String>) -> MutableSharedStreamImpl<RuntimeBrowserStreamEvent> {
-    let mut streams = browser_event_streams()
-        .lock()
-        .expect("browser event streams mutex poisoned");
-    streams
-        .entry((sessionId.to_string(), consumerId))
-        .or_insert_with(|| {
-            let stream = MutableSharedStreamImpl::new(1);
-            stream.emit(RuntimeBrowserStreamEvent {
-                sequence: 0, sessionId: sessionId.to_string(), eventType: "surfaceReady".into(),
-                session: None, resultJson: String::new(), frameData: Vec::new(),
-                frameCodec: None, frameWidth: None, frameHeight: None, error: None,
-            });
-            stream
-        })
-        .clone()
+fn browser_event_stream(sessionId: &str, consumerId: Option<String>) -> BrowserStream {
+    let key = (sessionId.to_string(), consumerId);
+    if let Some(existing) = BROWSER_EVENTS.read().streams.get(&key) { return existing.clone(); }
+    let stream = Arc::new(MutableSharedStreamImpl::new(1));
+    stream.emit(RuntimeBrowserStreamEvent {
+        sequence: 0, sessionId: sessionId.to_string(), eventType: "surfaceReady".into(),
+        session: None, resultJson: String::new(), frameData: Vec::new(),
+        frameCodec: None, frameWidth: None, frameHeight: None, error: None,
+    });
+    BROWSER_EVENTS.update(|state| state.streams.entry(key.clone()).or_insert_with(|| stream.clone()).clone())
 }
 
 /// Publishes one owner-host browser event to attached controllers.
 fn publish_browser_event(event: RuntimeBrowserSessionEvent) -> Result<(), String> {
+    publish_browser_event_to_streams(event, false)
+}
+
+/// Enqueues delivery and detaches streams when the service closes their session.
+fn publish_browser_event_to_streams(event: RuntimeBrowserSessionEvent, close: bool) -> Result<(), String> {
     let audience = if matches!(event.eventType.as_str(), "surfaceFrame" | "surfaceStreamError") {
         Some(serde_json::from_str::<BrowserSurfaceAudience>(&event.resultJson)
             .map_err(|error| format!("Invalid browser surface audience: {error}"))?)
     } else { None };
     let sessionId = event.sessionId.clone();
-    let framed = RuntimeBrowserStreamEvent {
-        sequence: BROWSER_EVENT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
+    let framed = Arc::new(RuntimeBrowserStreamEvent {
+        sequence: 0,
         sessionId,
         eventType: event.eventType,
         session: event.session,
@@ -227,16 +244,34 @@ fn publish_browser_event(event: RuntimeBrowserSessionEvent) -> Result<(), String
         frameWidth: event.frameWidth,
         frameHeight: event.frameHeight,
         error: event.error,
-    };
+    });
     // Filter before entering a shared-stream mailbox, so another viewer cannot
     // bypass a slow viewer's frame/byte credits by broadcasting its pixels there.
-    let streams = browser_event_streams().lock().map_err(|_| "Browser event streams mutex poisoned")?;
-    for ((session, consumer), stream) in streams.iter() {
-        if session != &framed.sessionId { continue; }
-        if let Some(audience) = &audience {
-            if !consumer.as_ref().is_some_and(|id| audience.consumers.iter().any(|target| target == id)) { continue; }
+    let drain = BROWSER_EVENTS.update(|state| {
+        state.sequence = state.sequence.wrapping_add(1);
+        let streams = state.streams.iter()
+            .filter(|((session, consumer), _)| {
+                session == &framed.sessionId && audience.as_ref().is_none_or(|audience| {
+                    consumer.as_ref().is_some_and(|id| audience.consumers.contains(id))
+                })
+            })
+            .map(|(_, stream)| stream.clone())
+            .collect();
+        if close { state.streams.retain(|(session, _), _| session != &framed.sessionId); }
+        state.publications.push(Arc::new(BrowserPublication {
+            event: framed.clone(),
+            sequence: state.sequence,
+            streams,
+            close,
+        }))
+    });
+    if drain {
+        while let Some(publication) = BROWSER_EVENTS.update(|state| state.publications.pop()) {
+            for stream in &publication.streams {
+                stream.emit_live(RuntimeBrowserStreamEvent { sequence: publication.sequence, ..(*publication.event).clone() });
+                if publication.close { stream.close(); }
+            }
         }
-        stream.emit_live(framed.clone());
     }
     Ok(())
 }
@@ -429,7 +464,8 @@ impl RuntimeBrowserService {
     ) -> RuntimeBrowserEventStream {
         let _ = targetNodeId;
         let key = (sessionId.clone(), consumerId.clone());
-        RuntimeBrowserEventStream::new(browser_event_stream(&sessionId, consumerId), key)
+        let registration = browser_event_stream(&sessionId, consumerId);
+        RuntimeBrowserEventStream { upstream: (*registration).clone(), key, registration: Some(registration) }
     }
 
     /// Submits one semantic browser command to the owner host.
@@ -548,7 +584,7 @@ impl RuntimeBrowserService {
                 .await
                 .map(runtime_browser_command_result)
                 .map_err(|error| error.message)?;
-            publish_browser_event(RuntimeBrowserSessionEvent {
+            publish_browser_event_to_streams(RuntimeBrowserSessionEvent {
                 sessionId: sessionId.clone(),
                 eventType: "closed".to_string(),
                 session: result.session,
@@ -558,11 +594,7 @@ impl RuntimeBrowserService {
                 frameWidth: None,
                 frameHeight: None,
                 error: result.error,
-            })?;
-            browser_event_streams().lock().expect("browser event streams mutex poisoned")
-                .retain(|(session, _), stream| {
-                    if session == &sessionId { stream.close(); false } else { true }
-                });
+            }, true)?;
             Ok(())
         }
     }

@@ -24,6 +24,36 @@ void main() {
     navigationEntries: const <NavigationEntrySpec>[],
   );
 
+  const plugin = 'toolpkg:local.operit.search_harbor:ui:harbor';
+
+  test('catalog refresh closes withdrawn pages throughout history', () {
+    final root = AppRouteCatalog.initialEntry();
+    final router = AppRouterState(root);
+    addTearDown(router.dispose);
+    router.navigate(routeId: plugin);
+    final retained = router.navigate(routeId: packages);
+    router.navigate(routeId: plugin);
+
+    router.reconcileRoutes(model, AppRouteCatalog.initialEntry);
+
+    expect(router.currentEntry, same(retained));
+    expect(router.pop(), same(root));
+  });
+
+  test('withdrawing the only plugin page starts a new chat stack', () {
+    final router = AppRouterState(AppRouteCatalog.initialEntry());
+    addTearDown(router.dispose);
+    router.resetTo(RouteEntry(routeId: plugin));
+
+    router.reconcileRoutes(model, AppRouteCatalog.initialEntry);
+
+    expect(router.canPop, isFalse);
+    expect(
+      AppRouteCatalog.resolveScreen(model, router.currentEntry),
+      isA<AiChatScreenRoute>(),
+    );
+  });
+
   // The page the shell shows for a route opened with these arguments.
   String page(String routeId, [Map<String, Object?> args = const {}]) {
     final entry = RouteEntry(routeId: routeId, args: args);

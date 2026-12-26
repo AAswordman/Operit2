@@ -134,6 +134,7 @@ test("ordinary chat receives prompt rules, stable sentences and real emotion ima
   await r.handlers.response(response("started"));
   const delta = await r.handlers.response(response("snapshot", "你好。<emotion>happy</emotion>后面"));
   assert.equal(delta.bubbles.length, 2); assert.equal(delta.bubbles[0].parts[0].content, "你好。"); assert.equal(delta.bubbles[0].delayMs, 0);
+  assert.equal(delta.bubbles[1].parts[0].attributes.imageRole, "sticker");
   assert.match(delta.bubbles[1].parts[0].content, /!\[happy\]\(<\/host\/resources\/emoji_happy_/);
   const final = await r.handlers.response(response("finished", "你好。<emotion>happy</emotion>后面也很好。"));
   assert.equal(final.bubbles.length, 1); assert.equal(final.bubbles[0].delayMs, 1500);

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:path/path.dart' as path;
 import 'package:operit2/core/backup/ChatBackupDirectoryStorage.dart';
 import 'package:file_selector/file_selector.dart' show XTypeGroup;
 import 'package:flutter/services.dart';
@@ -30,12 +31,20 @@ void main() {
   const channel = MethodChannel('operit/runtime');
   setUpAll(ClientLogger.initialize);
 
+  String? persisted;
   setUp(() async {
+    persisted = null;
     messenger.setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'runtimeBootstrapRead') {
-        return jsonEncode({'ok': true, 'value': null});
+        return jsonEncode({'ok': true, 'value': persisted});
+      }
+      if (call.method == 'localRuntimeStoragePaths') return call.arguments;
+      if (call.method == 'switchRuntimeIdentity') {
+        final root = (call.arguments as Map)['runtimeRoot'] as String;
+        return jsonEncode({'ok': true, 'identityId': path.basename(root)});
       }
       if (call.method == 'runtimeBootstrapWrite') {
+        persisted = call.arguments as String;
         return jsonEncode({'ok': true});
       }
       throw StateError('Unexpected Host method: ${call.method}');
@@ -53,6 +62,78 @@ void main() {
     addTearDown(() => OperitFolderAccessPlatform.instance = original);
     return picker;
   }
+
+  test(
+    'backup mounts follow their identity across switches and reload',
+    () async {
+      final first = manager.activeIdentity.id;
+      final second = (await manager.createIdentity('Work')).id;
+      final storage = _DirectoryStorage();
+      final service = ChatBackupService(storage: storage);
+      manager.prepareIdentitySwitch = service.prepareIdentitySwitch;
+      manager.finishIdentitySwitch = () async => service.finishIdentitySwitch();
+      addTearDown(() {
+        manager.prepareIdentitySwitch = null;
+        manager.finishIdentitySwitch = null;
+        service.dispose();
+      });
+
+      final original = storage.selection!;
+      expect(await service.selectDirectory(), isTrue);
+      await service.checkAndBackup();
+      expect(service.lastSuccess, isNotNull);
+      await manager.switchIdentity(second);
+      expect(service.directory, isNull);
+      expect(service.lastSuccess, isNull);
+      await service.checkAndBackup();
+      expect(service.needsDirectory, isTrue);
+      storage.selection = const PersistentDirectory(
+        path: '/virtual/local/folders/work',
+        label: 'Work backups',
+      );
+      expect(await service.selectDirectory(), isTrue);
+      await manager.initializeForDetachedWindow();
+      await manager.switchIdentity(first);
+      await service.checkAndBackup();
+      expect(service.directory!.path, original.path);
+      expect(service.needsDirectory, isFalse);
+      await manager.switchIdentity(second);
+      await service.checkAndBackup();
+      expect(service.directory!.path, storage.selection!.path);
+      expect(service.needsDirectory, isFalse);
+      expect(storage.creates, 2);
+      await manager.deleteIdentity(first);
+      expect(manager.config.chatBackupDirectories.keys, [second]);
+    },
+  );
+
+  test('only a verified mount can claim the unscoped legacy record', () async {
+    final first = manager.activeIdentity.id;
+    final second = (await manager.createIdentity('Work')).id;
+    final legacy = jsonEncode({
+      'path': '/virtual/local/folders/old',
+      'label': 'Old',
+    });
+    persisted = jsonEncode({
+      ...manager.config.toJson(),
+      'activeIdentityId': second,
+      'chatBackupDirectory': legacy,
+    });
+    await manager.initializeForDetachedWindow();
+    final storage = _DirectoryStorage()..available = false;
+    final service = ChatBackupService(storage: storage);
+    addTearDown(service.dispose);
+    expect(await service.validateDirectory(), isNull);
+    expect(service.directory, isNull);
+    storage.available = true;
+    expect(await service.selectDirectory(), isTrue);
+    await manager.switchIdentity(first);
+    await service.validateDirectory();
+    await manager.initializeForDetachedWindow();
+    expect(manager.config.chatBackupDirectory, legacy);
+    expect(manager.config.legacyChatBackupDirectory, isNull);
+    expect(manager.config.chatBackupDirectories.keys, contains(second));
+  });
 
   test(
     'backup selection mounts the shared folder source and stores only its VFS path',

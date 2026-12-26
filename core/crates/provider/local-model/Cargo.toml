@@ -21,7 +21,9 @@ thiserror.workspace = true
 bzip2-rs.workspace = true
 tar.workspace = true
 
+tokio = { workspace = true, features = ["sync"] }
+
 [dev-dependencies]
 operit-host-native-filesystem = { path = "../../../../hosts/common/operit-host-native-filesystem" }
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
 bzip2.workspace = true

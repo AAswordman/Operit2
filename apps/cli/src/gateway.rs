@@ -1945,7 +1945,7 @@ fn tool_to_permission_payload(tool: &AITool) -> RuntimeHostInteractionToolPermis
 async fn run_foreground(args: &[String]) -> Result<(), String> {
     let options = RunOptions::parse(args)?;
     let guard = GatewayDeviceGuard::acquire("gateway")?;
-    crate::bootstrap::configure_gateway_logging(guard.paths().dir.clone())?;
+    crate::bootstrap::configure_gateway_logging(guard.paths().dir.clone()).await?;
     // Becoming the owner revokes any earlier manual-stop intent: attached
     // TUIs may resume their auto-restart supervisor from here on.
     clear_manual_stop_marker(guard.paths());

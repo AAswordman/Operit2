@@ -30,12 +30,44 @@ class ChatBackupService extends ChangeNotifier {
   final DateTime Function() _now;
   Future<void>? _active;
   bool _paused = false;
+  String? _switchingFrom;
+  bool _copying = false;
+  int _generation = 0;
   bool needsDirectory = false;
   bool promptDeferred = false;
   bool directorySelectionFailed = false;
   String? error;
   DateTime? lastSuccess;
   PersistentDirectory? _directory;
+
+  /// Drains database and retention work before dispatch moves to another identity.
+  Future<void> prepareIdentitySwitch() async {
+    if (_paused)
+      throw StateError('A backup selection or restore is in progress');
+    _switchingFrom = RuntimeBootstrapManager.instance.activeIdentity.id;
+    _generation++;
+    // Directory migration may itself be queued behind this bootstrap write.
+    // Only a running snapshot or retention pass needs to drain before remounting.
+    if (_copying) await _active;
+  }
+
+  /// Clears identity-scoped presentation state before the new route mounts.
+  void finishIdentitySwitch() {
+    final previous = _switchingFrom;
+    if (previous == null) return;
+    _switchingFrom = null;
+    _active = null;
+    if (previous == RuntimeBootstrapManager.instance.activeIdentity.id) {
+      notifyListeners();
+      return;
+    }
+    _directory = null;
+    lastSuccess = null;
+    error = null;
+    needsDirectory = false;
+    promptDeferred = false;
+    directorySelectionFailed = false;
+  }
 
   /// Exposes the last validated descriptor without throwing during widget rendering.
   PersistentDirectory? get directory => _directory;
@@ -45,7 +77,13 @@ class ChatBackupService extends ChangeNotifier {
 
   /// Decodes the machine-local directory record independently of synced preferences.
   PersistentDirectory? get configuredDirectory {
-    final value = RuntimeBootstrapManager.instance.config.chatBackupDirectory;
+    return _decodeDirectory(
+      RuntimeBootstrapManager.instance.config.chatBackupDirectory,
+    );
+  }
+
+  /// Reads the persisted VFS reference without exposing a native resource root.
+  PersistentDirectory? _decodeDirectory(String? value) {
     if (value == null) return null;
     final record = jsonDecode(value) as Map<String, Object?>;
     return PersistentDirectory(
@@ -62,13 +100,18 @@ class ChatBackupService extends ChangeNotifier {
 
   /// Serializes daily checks and preserves explicit requests during an active check.
   Future<void> _runBackup({required bool manual}) {
-    if (_paused) return Future<void>.value();
+    if (_paused || _switchingFrom != null) return Future<void>.value();
+    final generation = _generation;
     final current = _active;
     if (current != null) {
-      return manual ? current.then((_) => _runBackup(manual: true)) : current;
+      if (!manual) return current;
+      return current.then((_) async {
+        if (generation == _generation) await _runBackup(manual: true);
+      });
     }
     final future = Future<void>.microtask(() => _checkAndBackup(manual: manual))
         .whenComplete(() {
+          if (generation != _generation) return;
           _active = null;
           notifyListeners();
         });
@@ -79,9 +122,16 @@ class ChatBackupService extends ChangeNotifier {
 
   /// Checks a saved destination without creating or pruning backups during setup.
   Future<PersistentDirectory?> validateDirectory() async {
+    if (_switchingFrom != null) return null;
+    final generation = _generation;
+    final manager = RuntimeBootstrapManager.instance;
+    final config = manager.config;
+    final record = config.chatBackupDirectory;
+    final migrating =
+        record == null && config.legacyChatBackupDirectory != null;
     PersistentDirectory? selected;
     try {
-      selected = configuredDirectory;
+      selected = _decodeDirectory(record ?? config.legacyChatBackupDirectory);
       if (_directory?.path != selected?.path) lastSuccess = null;
       if (selected == null) {
         _directory = null;
@@ -90,10 +140,18 @@ class ChatBackupService extends ChangeNotifier {
         return null;
       }
       await _storage.check(selected);
+      if (generation != _generation) return null;
+      if (migrating) {
+        await manager.saveChatBackupDirectory(
+          config.legacyChatBackupDirectory!,
+        );
+        if (generation != _generation) return null;
+      }
       _useDirectory(selected);
       return selected;
     } catch (failure, stack) {
-      _directory = selected;
+      if (generation != _generation) return null;
+      _directory = migrating ? null : selected;
       _report(failure, stack, invalidDirectory: true);
       return null;
     }
@@ -111,8 +169,10 @@ class ChatBackupService extends ChangeNotifier {
 
   /// Copies on manual requests or missing daily backups, then updates status and retention.
   Future<void> _checkAndBackup({required bool manual}) async {
+    final generation = _generation;
     final selected = await validateDirectory();
-    if (selected == null) return;
+    if (selected == null || generation != _generation) return;
+    _copying = true;
     try {
       final now = _now().toLocal();
       final identity = RuntimeBootstrapManager.instance.activeIdentity.id;
@@ -158,12 +218,14 @@ class ChatBackupService extends ChangeNotifier {
       } catch (failure, stack) {
         _report(failure, stack, invalidDirectory: true);
       }
+    } finally {
+      _copying = false;
     }
   }
 
   /// Keeps lifecycle backups paused while a picker or restore owns the selection.
   Future<T?> _withBackupPaused<T>(Future<T?> Function() action) async {
-    if (_paused) return null;
+    if (_paused || _switchingFrom != null) return null;
     _paused = true;
     try {
       await _active;

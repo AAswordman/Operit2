@@ -135,10 +135,12 @@ class WebViewController {
       platform.setPreferredColorScheme(brightness);
 
   /// Registers document-start JavaScript through the current WebView host.
-  Future<String> addDocumentStartJavaScript(String source) =>
-      platform.addUserScript(
-        WebViewUserScript(source: source, forMainFrameOnly: false),
-      );
+  Future<String> addDocumentStartJavaScript(
+    String source, {
+    bool forMainFrameOnly = false,
+  }) => platform.addUserScript(
+    WebViewUserScript(source: source, forMainFrameOnly: forMainFrameOnly),
+  );
 
   /// Removes one document-start registration through the current WebView host.
   Future<void> removeDocumentStartJavaScript(String identifier) =>

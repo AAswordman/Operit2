@@ -24,7 +24,12 @@ pub(super) fn connect(
     let directory = gateway_device_socket_dir(runtime, workspace);
     let socket = control_endpoint(runtime, workspace);
     let connector = connector();
-    if !gateway_control_probe(&socket, identity, &connector) {
+    let running = gateway_control_probe(&socket, identity, &connector);
+    #[cfg(windows)]
+    let restart = running && gateway_host::gateway_needs_elevation(&socket, &connector)?;
+    #[cfg(not(windows))]
+    let restart = false;
+    if !running || restart {
         let profile = serde_json::json!({
             "runtimeRoot": runtime, "workspaceRoot": workspace,
             "activeIdentityId": identity,
@@ -37,7 +42,7 @@ pub(super) fn connect(
         let log = gateway_host::private_open_options().create(true).truncate(true).write(true)
             .open(&log_path).map_err(|error| error.to_string())?;
         let status = command
-            .args(["gateway", "start"])
+            .args(["gateway", if restart { "restart" } else { "start" }])
             .env("OPERIT_GATEWAY_PROFILE", profile.to_string())
             .stdin(std::process::Stdio::null())
             .stderr(log.try_clone().map_err(|error| error.to_string())?)
@@ -61,6 +66,10 @@ pub(super) fn connect(
                 "Identity gateway did not expose its configured control endpoint: {}",
                 socket.display()
             ));
+        }
+        #[cfg(windows)]
+        if gateway_host::gateway_needs_elevation(&socket, &connector)? {
+            return Err("The Windows gateway did not start with administrator privileges".into());
         }
     }
     connected_client(gateway_attach(&socket, identity, &connector)?, connector)
@@ -96,6 +105,7 @@ pub(super) fn switch_identity(
     if runtime_base != initial_runtime || workspace_base != initial_workspace {
         return Err("Live identity switching must retain its configured storage profile".into());
     }
+    operit_host_data_rescue::bootstrap::check_identity(runtime, workspace)?;
     let client = bridge
         .gatewayClient
         .as_ref()
@@ -203,6 +213,17 @@ mod tests {
         }
         first.call(request("write".into(), "saveAiPermissionMode", serde_json::json!({"mode":"Full"}))).await.result.unwrap();
         let expected = first.call(request("read".into(), "getAiPermissionMode", serde_json::json!({}))).await.result.unwrap();
+        // A new identity must be registered before the gateway can initialize its database.
+        let mut registry = profile.clone();
+        registry["confirmed"] = true.into();
+        registry["updatedAt"] = 1.into();
+        let link = root.join("client/link");
+        std::fs::create_dir_all(&link).unwrap();
+        std::fs::write(link.join("local_runtime_storage.json"), registry.to_string()).unwrap();
+        registry["identities"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": "identity-second", "name": "second", "createdAt": 2
+        }));
+        operit_host_data_rescue::bootstrap::write(&root.join("runtime"), &registry.to_string()).unwrap();
         switch_identity(&bridge, &root.join("runtime/identities/identity-second"), &root.join("workspaces/identities/identity-second")).unwrap();
         let second = bridge.dispatchClient();
         assert_ne!(second.call(request("second".into(), "getAiPermissionMode", serde_json::json!({}))).await.result.unwrap(), expected);

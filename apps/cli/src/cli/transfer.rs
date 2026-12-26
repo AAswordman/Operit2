@@ -165,7 +165,7 @@ pub(super) async fn run_import_command(core: &mut CliCore, args: &[String]) -> R
             };
             import_json(core, path).await
         }
-        "snapshot" => import_snapshot(core, args.get(1)).await,
+        "snapshot" => import_snapshot(core, &args[1..]).await,
         "operit1-snapshot" => import_operit1_snapshot(core, args.get(1)).await,
         _ => {
             print_import_usage();
@@ -182,7 +182,24 @@ pub(super) async fn run_backup_command(core: &mut CliCore, args: &[String]) -> R
     }
     match args[0].as_str() {
         "create" => export_snapshot(core, args.get(1)).await,
-        "restore" => import_snapshot(core, args.get(1)).await,
+        "restore" => import_snapshot(core, &args[1..]).await,
+        "repair-owner" => {
+            let mut manager = core.services_snapshot_import_manager();
+            match &args[1..] {
+                [] => {
+                    let owners = manager.detachedSnapshotOwners().await.map_err(|e| e.to_string())?;
+                    if cli_json_mode() { emit_cli_json(serde_json::json!(owners)); }
+                    else { for owner in owners { println!("{owner}"); } }
+                }
+                [owner] => {
+                    manager.repairSnapshotOwner(owner.clone()).await.map_err(|e| e.to_string())?;
+                    if cli_json_mode() { emit_cli_json(serde_json::json!({"restartRequired": true})); }
+                    else { println!("Restart Core to apply the binding change for {owner}."); }
+                }
+                _ => return Err("usage: operit2 cli backup repair-owner [node-id]".into()),
+            }
+            Ok(())
+        }
         "inspect" => {
             let path = args
                 .get(1)
@@ -366,25 +383,25 @@ async fn import_json(core: &mut CliCore, path: &str) -> Result<(), String> {
 }
 
 /// Restores a raw runtime snapshot from a local archive file.
-async fn import_snapshot(core: &mut CliCore, path: Option<&String>) -> Result<(), String> {
-    let path = path.ok_or_else(|| "usage: operit2 import snapshot <path>".to_string())?;
+async fn import_snapshot(core: &mut CliCore, args: &[String]) -> Result<(), String> {
+    let (path, rebind) = match args {
+        [path] => (path, false),
+        [path, flag] if flag == "--rebind" => (path, true),
+        _ => return Err("usage: operit2 cli import snapshot <path> [--rebind]".into()),
+    };
     let archive = stageArchiveUpload(core, path).await?;
-    let result = async {
-        core.services_snapshot_import_manager()
-            .inspectRawSnapshot(archive.clone())
-            .await
-            .map_err(|error| error.to_string())?;
-        core.services_snapshot_import_manager()
-            .restoreRawSnapshot(archive.clone())
-            .await
-            .map_err(|error| error.to_string())
-    }
-    .await;
+    let mut manager = core.services_snapshot_import_manager();
+    let result = if rebind {
+        manager.restoreAndRebindRawSnapshot(archive.clone()).await
+    } else {
+        manager.restoreRawSnapshot(archive.clone()).await
+    }.map_err(|error| error.to_string());
     finishStagedArchive(core, &archive, result).await?;
     if cli_json_mode() {
         emit_cli_json(serde_json::json!({ "path": Path::new(path), "format": "snapshot" }));
     } else {
         println!("Imported snapshot from {}", Path::new(path).display());
+        if rebind { println!("Restart Core to apply the restored bindings."); }
     }
     Ok(())
 }
@@ -571,7 +588,7 @@ pub(super) fn print_import_usage() {
     println!("operit2 cli import memory <path> <SKIP|UPDATE|CREATE_NEW> <owner-key>");
     println!("operit2 cli import chat <path>");
     println!("operit2 cli import json <path>");
-    println!("operit2 cli import snapshot <path>");
+    println!("operit2 cli import snapshot <path> [--rebind]");
     println!("operit2 cli import operit1-snapshot <snapshot-zip-path>");
 }
 
@@ -584,7 +601,8 @@ fn print_backup_usage() {
         return;
     }
     println!("operit2 cli backup create <snapshot-zip-path>");
-    println!("operit2 cli backup restore <snapshot-zip-path>");
+    println!("operit2 cli backup restore <snapshot-zip-path> [--rebind]");
+    println!("operit2 cli backup repair-owner [node-id]");
     println!("operit2 cli backup inspect <snapshot-zip-path>");
     println!("operit2 cli backup inspect-operit1-snapshot <snapshot-zip-path>");
 }

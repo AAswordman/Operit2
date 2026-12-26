@@ -17,6 +17,19 @@ const ENCRYPTION_ALGORITHM: &str = "XChaCha20Poly1305";
 const KEY_LENGTH: usize = 32;
 const NONCE_LENGTH: usize = 24;
 
+// TEMPORARY WASM EXCEPTION (build_platform_api_guard.rs, store_mutex_budget).
+// The build warning remains intentional. Contention can still block execution.
+// The secret provider exposes separate read and write operations. Two first
+// writers could otherwise persist different keys and make the earlier file
+// unreadable. Existing-key reads bypass this section. Host calls inside the
+// publication step can block or reenter, and this process-local lock cannot
+// coordinate independent browser tabs or processes.
+//
+// Migration: provide atomic create-if-absent in the secret provider or await
+// one initialization operation per secret namespace before encrypted writes.
+// Never turn a provider read error into permission to replace a key. Remove
+// this exception after concurrent first writes publish one durable key and
+// all files decrypt after restart, including recovery from a failed write.
 // Different preference files may reach their first encrypted write concurrently.
 static KEY_INITIALIZATION_LOCK: Mutex<()> = Mutex::new(());
 
@@ -80,16 +93,33 @@ impl PreferencesEncryption {
     fn loadOrCreateWithSecretStore(
         secretStore: Option<&dyn operit_host_api::HostSecretStore>,
     ) -> Result<Self, PreferencesDataStoreError> {
-        let _guard = KEY_INITIALIZATION_LOCK.lock().map_err(|_| {
-            PreferencesDataStoreError::Encryption("preferences key initialization lock is poisoned".into())
-        })?;
         let secretStore = Self::requireSecretStore(secretStore)?;
         if let Some(content) = Self::readHostKeyBytes(secretStore)? {
             return Self::decodeKeyBytes(&content);
         }
-        Self::createWithHostSecret(secretStore)
+        // Randomness, serialization and validation use only private data. Never hold
+        // the publication turn while calling the entropy provider or parsing a key.
+        let candidate = serde_json::to_vec_pretty(&Self::newStoredKey()?)?;
+        let encryption = Self::decodeKeyBytes(&candidate)?;
+        let published = {
+            let _guard = KEY_INITIALIZATION_LOCK.lock().map_err(|_| {
+                PreferencesDataStoreError::Encryption("preferences key initialization lock is poisoned".into())
+            })?;
+            if let Some(content) = Self::readHostKeyBytes(secretStore)? {
+                Some(content)
+            } else {
+                secretStore.writeSecret(ENCRYPTION_HOST_SECRET_KEY, &candidate)
+                    .map_err(|error| PreferencesDataStoreError::Encryption(error.to_string()))?;
+                None
+            }
+        };
+        match published {
+            Some(content) => Self::decodeKeyBytes(&content),
+            None => Ok(encryption),
+        }
     }
 
+    /// Requires the registered secret provider before accessing encrypted preferences.
     fn requireSecretStore(
         secretStore: Option<&dyn operit_host_api::HostSecretStore>,
     ) -> Result<&dyn operit_host_api::HostSecretStore, PreferencesDataStoreError> {
@@ -144,19 +174,7 @@ impl PreferencesEncryption {
         })
     }
 
-    fn createWithHostSecret(
-        secretStore: &dyn operit_host_api::HostSecretStore,
-    ) -> Result<Self, PreferencesDataStoreError> {
-        let stored = Self::newStoredKey()?;
-        let content = serde_json::to_vec_pretty(&stored)?;
-        secretStore.writeSecret(ENCRYPTION_HOST_SECRET_KEY, &content)
-            .map_err(|error| PreferencesDataStoreError::Encryption(error.to_string()))?;
-        Ok(Self {
-            keyId: stored.keyId,
-            key: decodeStoredKey(&stored.key)?,
-        })
-    }
-
+    /// Generates a fresh private candidate before attempting publication.
     fn newStoredKey() -> Result<StoredPreferencesEncryptionKey, PreferencesDataStoreError> {
         let mut key = [0u8; KEY_LENGTH];
         getrandom::getrandom(&mut key)

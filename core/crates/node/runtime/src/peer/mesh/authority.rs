@@ -97,27 +97,22 @@ impl HostRuntimePeerService {
         if self.requireSpaceScope(node)? != spaceId {
             return Err(error("Space changed during connection negotiation"));
         }
-        let mut mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
-        if mesh.credentials.values().any(|entry| entry.peer == node)
-            || (mesh.dialing.contains(node) && self.state.nodeId.as_str() < node)
-        {
-            return Err(CoreLinkError::new(
-                "SPACE_CONNECTION_PENDING",
-                "Member already has a reserved connection attempt",
-            ));
-        }
-        mesh.credentials.insert(
-            token,
-            Credential {
-                peer: node.into(),
-                spaceId,
-                secret,
-                expiresAt: now.saturating_add(OFFER_LIFETIME_MS),
-                establishedAt: None,
-                _permit: permit,
-            },
-        );
-        drop(mesh);
+        let credential = Arc::new(Credential {
+            peer: node.into(), spaceId, secret, expiresAt: now.saturating_add(OFFER_LIFETIME_MS),
+            establishedAt: None, _permit: Arc::new(permit),
+        });
+        self.state.updateMesh(|mesh| {
+            if mesh.credentials.values().any(|entry| entry.peer == node)
+                || (mesh.dialing.contains(node) && self.state.nodeId.as_str() < node)
+            {
+                return Err(CoreLinkError::new(
+                    "SPACE_CONNECTION_PENDING",
+                    "Member already has a reserved connection attempt",
+                ));
+            }
+            mesh.credentials.insert(token.clone(), credential.clone());
+            Ok(())
+        })?;
         self.changed();
         Ok(offer)
     }
@@ -130,7 +125,7 @@ impl HostRuntimePeerService {
     ) -> Result<Vec<u8>, CoreLinkError> {
         let scope = self.requireSpaceScope(node)?;
         let now = self.discoveryNow()?;
-        let mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
+        let mesh = self.state.mesh.load();
         let entry = mesh
             .credentials
             .get(token)
@@ -155,17 +150,19 @@ impl HostRuntimePeerService {
     ) -> Result<(), CoreLinkError> {
         self.spaceHandshakeSecret(node, token)?;
         let now = self.discoveryNow()?;
-        let mut mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = mesh
-            .credentials
-            .get_mut(token)
-            .ok_or_else(|| error("Space connection capability was revoked"))?;
-        if entry.establishedAt.is_some() {
-            return Err(error("Space connection capability was already consumed"));
-        }
-        entry.establishedAt = Some(now);
-        entry.secret.clear();
-        Ok(())
+        self.state.updateMesh(|mesh| {
+            let entry = mesh
+                .credentials
+                .get_mut(token)
+                .ok_or_else(|| error("Space connection capability was revoked"))?;
+            if entry.establishedAt.is_some() {
+                return Err(error("Space connection capability was already consumed"));
+            }
+            let entry = Arc::make_mut(entry);
+            entry.establishedAt = Some(now);
+            entry.secret.clear();
+            Ok(())
+        })
     }
 
     /// Revalidates the Space grant at every inbound operation, including open streams.
@@ -175,7 +172,7 @@ impl HostRuntimePeerService {
         token: &str,
     ) -> Result<(), CoreLinkError> {
         let scope = self.requireSpaceScope(node)?;
-        let mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
+        let mesh = self.state.mesh.load();
         match mesh.credentials.get(token) {
             Some(entry)
                 if entry.peer == node
@@ -195,9 +192,7 @@ impl HostRuntimePeerService {
     pub(in crate::HostRuntimePeerService) fn automaticPeers(&self) -> BTreeSet<String> {
         let peers = self
             .state
-            .mesh
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .mesh.load()
             .credentials
             .values()
             .filter(|entry| entry.establishedAt.is_some())
@@ -215,7 +210,7 @@ impl HostRuntimePeerService {
             Ok(now) => now,
             Err(_) => return BTreeSet::new(),
         };
-        let mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
+        let mesh = self.state.mesh.load();
         mesh.dialing
             .iter()
             .cloned()

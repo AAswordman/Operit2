@@ -295,7 +295,7 @@ pub trait ProviderRuntimeSupport: Send + Sync {
     }
 
     /// Executes a local model on the device selected by its inference Binding.
-    fn generateLocalLlm(&self, _bindingKey: String, _modelBinding: String, _request: Value, _settings: Value)
+    fn generateLocalLlm(&self, _bindingKey: String, _modelBinding: String, _request: Value, _settings: Value, _onToken: Option<Box<dyn Fn(bool, &str) + Send>>)
         -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>> {
         Box::pin(async { Err("Local LLM runtime support is unavailable".to_string()) })
     }

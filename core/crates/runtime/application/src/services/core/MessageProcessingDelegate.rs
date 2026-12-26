@@ -5,7 +5,9 @@ use crate::plugins::toolpkg::ToolPkgChatResponseHookBridge::{ToolPkgChatResponse
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use arc_swap::ArcSwap;
+use crate::services::core::updateSnapshot;
 use std::sync::atomic::{AtomicBool, Ordering};
 use futures_util::future::{AbortHandle, BoxFuture, Shared};
 
@@ -53,7 +55,7 @@ use operit_providers::chat::TurnTokenUsage::{TurnTokenSnapshot, TurnTokenUsage};
 use operit_providers::runtime_support::ChatConfigurationResult;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_plugin_sdk::js_sdk::results::{ChatCommittedMessage, JsOptional, MessageSendOutcome, MessageSendResultData, MessageSendStatus};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use operit_store::PreferencesDataStore::{mutableStateFlow, MutableStateFlow, StateFlow};
 use operit_tools::runtime_support::CoreRouteResumeContext;
 use operit_tools::tools::ToolProgressBus::ToolProgressBus;
@@ -340,7 +342,7 @@ fn sendCoreTextEvent(
 #[derive(Debug)]
 pub(crate) enum ChatTurnSubmission {
     /// Observes one specific originating generation, including its failure or cancellation.
-    Pending(oneshot::Receiver<Result<MessageSendResultData, String>>),
+    Pending(mpsc::UnboundedReceiver<Result<MessageSendResultData, String>>),
     /// Returns an explicit input-ownership decision that is not a completed generation.
     Handled(MessageSendResultData),
 }
@@ -350,8 +352,8 @@ impl ChatTurnSubmission {
     pub(crate) async fn wait(self) -> Result<MessageSendResultData, String> {
         match self {
             Self::Handled(result) => Ok(result),
-            Self::Pending(receiver) => receiver.await
-                .map_err(|error| format!("Chat turn completion channel closed before a terminal receipt: {error}"))?,
+            Self::Pending(mut receiver) => receiver.recv().await
+                .ok_or_else(|| "Chat turn completion channel closed before a terminal receipt".to_string())?,
         }
     }
 }
@@ -361,35 +363,53 @@ impl ChatTurnSubmission {
 struct ChatTurnReceiptState {
     turnId: u64,
     nativeExecutionId: Option<String>,
-    sender: Option<oneshot::Sender<Result<MessageSendResultData, String>>>,
+    sender: mpsc::UnboundedSender<Result<MessageSendResultData, String>>,
+    snapshot: ArcSwap<ChatTurnReceiptSnapshot>,
+}
+
+#[derive(Clone, Debug)]
+struct ChatTurnReceiptSnapshot {
     result: MessageSendResultData,
+    delivered: bool,
 }
 
 impl ChatTurnReceiptState {
-    /// Preserves the user's original submission while forwarding the final continuation result.
-    fn deliverContinuation(&mut self, result: Result<MessageSendResultData, String>) {
-        let originalUserMessageTimestamp = match &self.result.outcome {
-            MessageSendOutcome::Committed { userMessageTimestamp, .. } => *userMessageTimestamp,
-            MessageSendOutcome::NotPersisted { .. } => None,
-            MessageSendOutcome::Blocked { .. } | MessageSendOutcome::Consumed { .. } => {
-                unreachable!("Input decisions never own a generation receipt")
-            }
-        };
-        let result = result.map(|mut result| {
-            result.message = self.result.message.clone();
-            result.sentAt = self.result.sentAt;
-            if let MessageSendOutcome::Committed { userMessageTimestamp, .. } = &mut result.outcome {
-                *userMessageTimestamp = originalUserMessageTimestamp;
-            }
-            result
-        });
-        self.deliver(result);
+    /// Creates the single-delivery state for an admitted generation.
+    fn new(turnId: u64, nativeExecutionId: Option<String>,
+        sender: mpsc::UnboundedSender<Result<MessageSendResultData, String>>,
+        result: MessageSendResultData,
+    ) -> Self {
+        Self { turnId, nativeExecutionId, sender,
+            snapshot: ArcSwap::from_pointee(ChatTurnReceiptSnapshot { result, delivered: false }),
+        }
     }
 
-    /// Delivers a terminal result once; a detached UI observer does not alter the business result.
-    fn deliver(&mut self, result: Result<MessageSendResultData, String>) {
-        if let Some(sender) = self.sender.take() {
-            if sender.send(result).is_err() {
+    /// Preserves the original submission and forwards the final continuation result.
+    fn deliverContinuation(&self, result: Result<MessageSendResultData, String>) {
+        self.deliver(|original| result.clone().map(|mut continuation| {
+            continuation.message = original.message.clone();
+            continuation.sentAt = original.sentAt;
+            if let MessageSendOutcome::Committed { userMessageTimestamp, .. } = &mut continuation.outcome {
+                *userMessageTimestamp = match &original.outcome {
+                    MessageSendOutcome::Committed { userMessageTimestamp, .. } => *userMessageTimestamp,
+                    MessageSendOutcome::NotPersisted { .. } => None,
+                    MessageSendOutcome::Blocked { .. } | MessageSendOutcome::Consumed { .. } =>
+                        unreachable!("Input decisions never own a generation receipt"),
+                };
+            }
+            continuation
+        }));
+    }
+
+    /// Claims delivery in the same snapshot that contains the committed result.
+    fn deliver(&self, build: impl Fn(&mut MessageSendResultData) -> Result<MessageSendResultData, String>) {
+        let result = updateSnapshot(&self.snapshot, |snapshot| {
+            if snapshot.delivered { return None; }
+            snapshot.delivered = true;
+            Some(build(&mut snapshot.result))
+        });
+        if let Some(result) = result {
+            if self.sender.send(result).is_err() {
                 AppLogger::v_with_level("ChatTurnReceipt", "Originating UI observer detached from the accepted turn", operit_util::AppLogger::VERBOSE_LEVEL_4);
             }
         }
@@ -401,7 +421,7 @@ impl ChatTurnReceiptState {
 pub struct ChatRuntime {
     pub activeTurnId: u64,
     pub workId: Option<String>,
-    receipt: Option<Arc<Mutex<ChatTurnReceiptState>>>,
+    receipt: Option<Arc<ChatTurnReceiptState>>,
     pub executionLease: Option<ChatExecutionLease>,
     pub isCancelling: bool,
     pub activeStreamingAiMessage: Option<ChatMessage>,
@@ -420,7 +440,33 @@ pub struct ChatRuntime {
     pub firstResponseElapsed: Option<i64>,
 }
 
+/// Carries resources claimed by the winning runtime transition.
+struct TurnResources {
+    inbox: Option<ChatGuidanceInbox>,
+    hook: Option<Arc<WorkspaceToolHookRegistration<AIToolHandler>>>,
+    lease: Option<ChatExecutionLease>,
+}
+
+impl TurnResources {
+    /// Closes resources only after their removal from the runtime has been published.
+    fn close(self) {
+        if let Some(inbox) = self.inbox { inbox.closeAndClear(); }
+        if let Some(hook) = self.hook { hook.close(); }
+        if let Some(lease) = self.lease { lease.release().expect("Execution lease release must succeed"); }
+    }
+}
+
 impl ChatRuntime {
+    /// Removes the resources owned by this turn from a candidate snapshot.
+    fn takeTurnResources(&mut self) -> TurnResources {
+        let lease = self.executionLease.take();
+        TurnResources {
+            inbox: self.guidanceInbox.take(),
+            hook: self.workspaceToolHook.take(),
+            lease: lease.filter(|_| !self.currentTurnOptions.deferSequenceCompletion),
+        }
+    }
+
     /// Creates an idle chat runtime state.
     pub fn new() -> Self {
         Self {
@@ -448,8 +494,19 @@ impl ChatRuntime {
 }
 
 impl ChatRuntime {
-    /// Validates generation ownership and reserves cancellation while the caller holds its runtime lock.
-    pub(crate) fn reserveCancellation(
+    /// Reserves cancellation on an owned runtime, then signals its resources.
+    #[cfg(test)]
+    pub(crate) fn reserveCancellation(&mut self, expectedTurnId: Option<u64>, isProcessing: bool) -> Result<Option<(u64, u64)>, String> {
+        let reservation = self.reserveCancellationState(expectedTurnId, isProcessing)?;
+        if reservation.is_some() {
+            self.cancellationToken.cancel();
+            if let Some(inbox) = &self.guidanceInbox { inbox.closeAndClear(); }
+        }
+        Ok(reservation)
+    }
+
+    /// Advances cancellation ownership without signaling resources before publication.
+    fn reserveCancellationState(
         &mut self,
         expectedTurnId: Option<u64>,
         isProcessing: bool,
@@ -463,10 +520,6 @@ impl ChatRuntime {
         }
         let cancelledTurnId = self.activeTurnId;
         self.isCancelling = true;
-        self.cancellationToken.cancel();
-        if let Some(inbox) = &self.guidanceInbox {
-            inbox.closeAndClear();
-        }
         self.activeTurnId = self.activeTurnId.checked_add(1).expect("chat turn id must not overflow");
         Ok(Some((cancelledTurnId, self.activeTurnId)))
     }
@@ -654,7 +707,7 @@ pub(crate) struct ChatSummaryTask {
 /// Shares summary ownership and cancellation across all service delegates.
 #[derive(Clone, Default)]
 struct ChatSummaryTasks {
-    tasks: Arc<Mutex<HashMap<String, ChatSummaryTask>>>,
+    tasks: Arc<ArcSwap<HashMap<String, ChatSummaryTask>>>,
 }
 
 impl ChatSummaryTasks {
@@ -667,22 +720,17 @@ impl ChatSummaryTasks {
 
     /// Atomically returns the existing owner when another summary already holds the chat.
     fn registerOrGet(&self, chatId: String, task: ChatSummaryTask) -> Result<(), ChatSummaryTask> {
-        let mut tasks = self
-            .tasks
-            .lock()
-            .expect("summary task registry mutex poisoned");
-        if let Some(existing) = tasks.get(&chatId) {
-            return Err(existing.clone());
-        }
-        tasks.insert(chatId, task);
-        Ok(())
+        updateSnapshot(&self.tasks, |tasks| {
+            if let Some(existing) = tasks.get(&chatId) { return Err(existing.clone()); }
+            tasks.insert(chatId.clone(), task.clone());
+            Ok(())
+        })
     }
 
     /// Returns the completion and cancellation identity of an active summary.
     fn get(&self, chatId: &str) -> Option<ChatSummaryTask> {
         self.tasks
-            .lock()
-            .expect("summary task registry mutex poisoned")
+            .load()
             .get(chatId)
             .cloned()
     }
@@ -691,8 +739,7 @@ impl ChatSummaryTasks {
     fn cancel(&self, chatId: Option<&str>) {
         let handles = self
             .tasks
-            .lock()
-            .expect("summary task registry mutex poisoned")
+            .load()
             .iter()
             .filter(|(id, _)| chatId.is_none_or(|chatId| id.as_str() == chatId))
             .map(|(_, task)| task.abortHandle.clone())
@@ -704,16 +751,11 @@ impl ChatSummaryTasks {
 
     /// Releases only the exact finishing operation after its UI cleanup has completed.
     fn finish(&self, chatId: &str, taskId: &Arc<()>) {
-        let mut tasks = self
-            .tasks
-            .lock()
-            .expect("summary task registry mutex poisoned");
-        if tasks
-            .get(chatId)
-            .is_some_and(|task| Arc::ptr_eq(&task.taskId, taskId))
-        {
-            tasks.remove(chatId);
-        }
+        updateSnapshot(&self.tasks, |tasks| {
+            if tasks.get(chatId).is_some_and(|task| Arc::ptr_eq(&task.taskId, taskId)) {
+                tasks.remove(chatId);
+            }
+        });
     }
 }
 /// Carries a transient chat notice with the conversation that produced it.
@@ -739,10 +781,10 @@ pub struct MessageProcessingDelegate {
     pub turnCompleteCounterByChatIdFlow: MutableStateFlow<HashMap<String, i64>>,
     pub currentTurnToolInvocationCountByChatId: HashMap<String, i32>,
     pub currentTurnToolInvocationCountByChatIdFlow: MutableStateFlow<HashMap<String, i32>>,
-    pub chatRuntimes: Arc<Mutex<HashMap<String, ChatRuntime>>>,
-    pub lastScrollEmitMsByChatKey: Arc<Mutex<HashMap<String, i64>>>,
-    pub suppressIdleCompletedStateByChatId: Arc<Mutex<HashMap<String, bool>>>,
-    pub pendingAsyncSummaryUiByChatId: Arc<Mutex<HashMap<String, bool>>>,
+    pub chatRuntimes: Arc<ArcSwap<HashMap<String, ChatRuntime>>>,
+    pub lastScrollEmitMsByChatKey: Arc<ArcSwap<HashMap<String, i64>>>,
+    pub suppressIdleCompletedStateByChatId: Arc<ArcSwap<HashMap<String, bool>>>,
+    pub pendingAsyncSummaryUiByChatId: Arc<ArcSwap<HashMap<String, bool>>>,
     summaryTasksByChatId: ChatSummaryTasks,
     pub speakMessageHandler: Option<fn(String, bool)>,
     /// The owning runtime's prompt hook registry; bound when the core receives its services.
@@ -804,10 +846,10 @@ impl MessageProcessingDelegate {
             turnCompleteCounterByChatIdFlow: mutableStateFlow(HashMap::new()),
             currentTurnToolInvocationCountByChatId: HashMap::new(),
             currentTurnToolInvocationCountByChatIdFlow: mutableStateFlow(HashMap::new()),
-            chatRuntimes: Arc::new(Mutex::new(HashMap::new())),
-            lastScrollEmitMsByChatKey: Arc::new(Mutex::new(HashMap::new())),
-            suppressIdleCompletedStateByChatId: Arc::new(Mutex::new(HashMap::new())),
-            pendingAsyncSummaryUiByChatId: Arc::new(Mutex::new(HashMap::new())),
+            chatRuntimes: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+            lastScrollEmitMsByChatKey: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+            suppressIdleCompletedStateByChatId: Arc::new(ArcSwap::from_pointee(HashMap::new())),
+            pendingAsyncSummaryUiByChatId: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             summaryTasksByChatId: ChatSummaryTasks::default(),
             speakMessageHandler: None,
             promptHooks: Arc::new(
@@ -992,10 +1034,8 @@ impl MessageProcessingDelegate {
     #[allow(non_snake_case)]
     pub fn tryEmitScrollToBottomThrottled(&mut self, chatId: Option<String>) {
         let key = Self::chatKey(chatId);
-        self.lastScrollEmitMsByChatKey
-            .lock()
-            .expect("last scroll emit map mutex poisoned")
-            .insert(key, messageTimingNow().startedAtMs as i64);
+        let now = messageTimingNow().startedAtMs as i64;
+        updateSnapshot(&self.lastScrollEmitMsByChatKey, |entries| entries.insert(key.clone(), now));
         self.scrollToBottomEvent.push(());
     }
 
@@ -1003,41 +1043,29 @@ impl MessageProcessingDelegate {
     #[allow(non_snake_case)]
     pub fn forceEmitScrollToBottom(&mut self, chatId: Option<String>) {
         let key = Self::chatKey(chatId);
-        self.lastScrollEmitMsByChatKey
-            .lock()
-            .expect("last scroll emit map mutex poisoned")
-            .insert(key, messageTimingNow().startedAtMs as i64);
+        let now = messageTimingNow().startedAtMs as i64;
+        updateSnapshot(&self.lastScrollEmitMsByChatKey, |entries| entries.insert(key.clone(), now));
         self.scrollToBottomEvent.push(());
     }
 
-    /// Looks up or creates a runtime state entry and applies an action to it.
-    #[allow(non_snake_case)]
-    fn withRuntime<R>(
-        &self,
-        chatId: Option<String>,
-        action: impl FnOnce(&mut ChatRuntime) -> R,
-    ) -> R {
+    /// Creates or applies a replayable edit to one chat runtime.
+    fn withRuntime<R>(&self, chatId: Option<String>, mut edit: impl FnMut(&mut ChatRuntime) -> R) -> R {
         let key = Self::chatKey(chatId);
-        let mut runtimes = self
-            .chatRuntimes
-            .lock()
-            .expect("chat runtimes mutex poisoned");
-        action(runtimes.entry(key).or_insert_with(ChatRuntime::new))
+        updateSnapshot(&self.chatRuntimes, |runtimes| {
+            edit(runtimes.entry(key.clone()).or_insert_with(ChatRuntime::new))
+        })
     }
 
-    /// Applies an action only when a runtime state entry already exists.
-    #[allow(non_snake_case)]
-    fn withExistingRuntime<R>(
-        &self,
-        chatId: Option<String>,
-        action: impl FnOnce(&mut ChatRuntime) -> R,
-    ) -> Option<R> {
+    /// Applies a replayable edit only to an existing runtime.
+    fn withExistingRuntime<R>(&self, chatId: Option<String>, mut edit: impl FnMut(&mut ChatRuntime) -> R) -> Option<R> {
         let key = Self::chatKey(chatId);
-        let mut runtimes = self
-            .chatRuntimes
-            .lock()
-            .expect("chat runtimes mutex poisoned");
-        runtimes.get_mut(&key).map(action)
+        updateSnapshot(&self.chatRuntimes, |runtimes| runtimes.get_mut(&key).map(&mut edit))
+    }
+
+    /// Reads one runtime without publishing a write.
+    fn readRuntime<R>(&self, chatId: Option<String>, read: impl FnOnce(&ChatRuntime) -> R) -> Option<R> {
+        let key = Self::chatKey(chatId);
+        self.chatRuntimes.load().get(&key).map(read)
     }
 
     /// Starts a fresh chat turn and returns its chat-scoped ownership token.
@@ -1048,122 +1076,101 @@ impl MessageProcessingDelegate {
         turnOptions: ChatTurnOptions,
         executionLease: ChatExecutionLease,
     ) -> u64 {
-        self.withRuntime(Some(chatId), |runtime| {
+        let now = messageTimingNow().startedAtMs as i64;
+        let (turnId, retiredInbox) = self.withRuntime(Some(chatId), |runtime| {
             let previousInbox = runtime.guidanceInbox.take();
-            // Observation has no execution authority; native sequence ownership controls guidance.
             let supportsGuidance = turnOptions.persistTurn
                 && !turnOptions.deferSequenceCompletion
                 && turnOptions.nativeExecutionId.is_none();
-            runtime.guidanceInbox = if supportsGuidance {
+            let (guidanceInbox, retiredInbox) = if supportsGuidance {
                 match (turnOptions.continuation.is_some(), previousInbox) {
-                    (true, Some(inbox)) if inbox.isAccepting() => Some(inbox),
-                    (_, previous) => {
-                        if let Some(inbox) = previous {
-                            inbox.closeAndClear();
-                        }
-                        Some(ChatGuidanceInbox::default())
-                    }
+                    (true, Some(inbox)) if inbox.isAccepting() => (Some(inbox), None),
+                    (_, previous) => (Some(ChatGuidanceInbox::default()), previous),
                 }
             } else {
-                if let Some(inbox) = previousInbox {
-                    inbox.closeAndClear();
-                }
-                None
+                (None, previousInbox)
             };
-            runtime.activeTurnId = runtime
-                .activeTurnId
-                .checked_add(1)
-                .expect("chat turn id must not overflow");
+            runtime.guidanceInbox = guidanceInbox;
+            runtime.activeTurnId = runtime.activeTurnId.checked_add(1).expect("chat turn id must not overflow");
             runtime.isCancelling = false;
             runtime.cancellationToken = MessageCancellationToken::default();
-            runtime.executionLease = Some(executionLease);
-            runtime.currentTurnOptions = turnOptions;
-            runtime.requestSentAt = messageTimingNow().startedAtMs as i64;
-            runtime.requestStartElapsed = messageTimingNow().startedAtMs as i64;
+            runtime.executionLease = Some(executionLease.clone());
+            runtime.currentTurnOptions = turnOptions.clone();
+            runtime.requestSentAt = now;
+            runtime.requestStartElapsed = now;
             runtime.firstResponseElapsed = None;
             runtime.activeStreamingAiMessage = None;
             runtime.responseStream = None;
-            runtime.activeTurnId
-        })
+            (runtime.activeTurnId, retiredInbox)
+        });
+        if let Some(inbox) = retiredInbox { inbox.closeAndClear(); }
+        turnId
+    }
+
+    /// Returns the receipt of the currently installed generation.
+    fn turnReceipt(&self, chatId: &str) -> Option<Arc<ChatTurnReceiptState>> {
+        self.readRuntime(Some(chatId.to_string()), |runtime| runtime.receipt.clone()).flatten()
     }
 
     /// Captures a timestamp only after reading the actual committed user row.
     fn recordCommittedUser(&self, chatId: &str, turnId: u64, timestamp: i64) {
-        self.withExistingRuntime(Some(chatId.to_string()), |runtime| {
-            if let Some(receipt) = &runtime.receipt {
-                let mut receipt = receipt.lock().expect("turn receipt mutex poisoned");
-                if receipt.turnId == turnId {
-                    if let MessageSendOutcome::Committed { userMessageTimestamp, .. } = &mut receipt.result.outcome {
-                        *userMessageTimestamp = Some(timestamp);
-                    }
+        if let Some(receipt) = self.turnReceipt(chatId).filter(|receipt| receipt.turnId == turnId) {
+            updateSnapshot(&receipt.snapshot, |snapshot| {
+                if let MessageSendOutcome::Committed { userMessageTimestamp, .. } = &mut snapshot.result.outcome {
+                    *userMessageTimestamp = Some(timestamp);
                 }
-            }
-        });
+            });
+        }
     }
 
     /// Captures the exact assistant revision only on a successful persistence path for this generation.
     pub(crate) fn recordCommittedAssistant(&self, chatId: &str, turnId: u64, message: &ChatMessage, variantIndex: i32) {
-        self.withExistingRuntime(Some(chatId.to_string()), |runtime| {
-            if let Some(receipt) = &runtime.receipt {
-                let mut receipt = receipt.lock().expect("turn receipt mutex poisoned");
-                if receipt.turnId == turnId {
-                    if let MessageSendOutcome::Committed { assistant, .. } = &mut receipt.result.outcome {
-                        *assistant = Some(ChatCommittedMessage { messageTimestamp: message.timestamp, variantIndex });
-                    }
+        if let Some(receipt) = self.turnReceipt(chatId).filter(|receipt| receipt.turnId == turnId) {
+            updateSnapshot(&receipt.snapshot, |snapshot| {
+                if let MessageSendOutcome::Committed { assistant, .. } = &mut snapshot.result.outcome {
+                    *assistant = Some(ChatCommittedMessage { messageTimestamp: message.timestamp, variantIndex });
                 }
-            }
-        });
+            });
+        }
     }
 
     /// Completes only the originating receipt with already captured persisted identities.
     fn completeTurnReceipt(&self, chatId: &str, turnId: u64, status: MessageSendStatus, message: Option<&ChatMessage>) {
-        self.withExistingRuntime(Some(chatId.to_string()), |runtime| {
-            if let Some(receipt) = &runtime.receipt {
-                let mut receipt = receipt.lock().expect("turn receipt mutex poisoned");
-                if receipt.turnId != turnId || receipt.sender.is_none() { return; }
-                match &mut receipt.result.outcome {
+        if let Some(receipt) = self.turnReceipt(chatId).filter(|receipt| receipt.turnId == turnId) {
+            let response = JsOptional::from_nullable_option(message.map(ChatMessage::displayText));
+            let receivedAt = messageTimingNow().startedAtMs as i64;
+            receipt.deliver(|result| {
+                match &mut result.outcome {
                     MessageSendOutcome::Committed { status: current, .. } | MessageSendOutcome::NotPersisted { status: current } => *current = status.clone(),
                     MessageSendOutcome::Blocked { .. } | MessageSendOutcome::Consumed { .. } => unreachable!("Input decisions never own a generation receipt"),
                 }
-                if matches!(receipt.result.outcome, MessageSendOutcome::Committed { userMessageTimestamp: None, assistant: None, .. }) {
-                    receipt.result.outcome = MessageSendOutcome::NotPersisted { status: status.clone() };
+                if matches!(result.outcome, MessageSendOutcome::Committed { userMessageTimestamp: None, assistant: None, .. }) {
+                    result.outcome = MessageSendOutcome::NotPersisted { status: status.clone() };
                 }
-                receipt.result.aiResponse = JsOptional::from_nullable_option(message.map(ChatMessage::displayText));
-                receipt.result.receivedAt = JsOptional::Value(messageTimingNow().startedAtMs as i64);
-                let result = receipt.result.clone();
-                receipt.deliver(Ok(result));
-            }
-        });
-    }
-
-    /// Reads only the named native execution's actual committed receipt, including records retained when its terminal result is an error.
-    pub(crate) fn nativeCommittedTurnReceipt(&self, chatId: &str, executionId: &str) -> Result<Option<MessageSendResultData>, String> {
-        match self.withExistingRuntime(Some(chatId.to_string()), |runtime| {
-            runtime.receipt.as_ref().map(|receipt| {
-                let receipt = receipt.lock().map_err(|_| "Native committed receipt mutex poisoned".to_string())?;
-                if receipt.nativeExecutionId.as_deref() == Some(executionId) { Ok(Some(receipt.result.clone())) }
-                else { Ok(None) }
-            }).transpose()
-        }) {
-            Some(result) => result.map(Option::flatten),
-            None => Ok(None),
+                result.aiResponse = response.clone();
+                result.receivedAt = JsOptional::Value(receivedAt);
+                Ok(result.clone())
+            });
         }
     }
 
-    /// Propagates an execution or persistence failure to its waiting send without returning empty success.
+    /// Reads only the named native execution's committed receipt, including after failure.
+    pub(crate) fn nativeCommittedTurnReceipt(&self, chatId: &str, executionId: &str) -> Result<Option<MessageSendResultData>, String> {
+        Ok(self.turnReceipt(chatId)
+            .filter(|receipt| receipt.nativeExecutionId.as_deref() == Some(executionId))
+            .map(|receipt| receipt.snapshot.load().result.clone()))
+    }
+
+    /// Propagates an execution or persistence failure to its waiting send.
     pub(crate) fn failTurnReceipt(&self, chatId: &str, error: String) {
-        self.withExistingRuntime(Some(chatId.to_string()), |runtime| {
-            if let Some(receipt) = &runtime.receipt {
-                receipt.lock().expect("turn receipt mutex poisoned").deliver(Err(error));
-            }
-        });
+        if let Some(receipt) = self.turnReceipt(chatId) {
+            receipt.deliver(|_| Err(error.clone()));
+        }
     }
 
     /// Settles cancellation only after Core commits its explicit partial output or confirms that no output is kept.
     pub(crate) fn completeCancelledTurnReceipt(&self, chatId: &str, message: Option<&ChatMessage>) {
-        let turnId = self.withExistingRuntime(Some(chatId.to_string()), |runtime| {
-            runtime.receipt.as_ref().map(|receipt| receipt.lock().expect("turn receipt mutex poisoned").turnId)
-        }).flatten();
+        let turnId = self.turnReceipt(chatId).map(|receipt| receipt.turnId);
         if let Some(turnId) = turnId {
             if let Some(message) = message { self.recordCommittedAssistant(chatId, turnId, message, message.selectedVariantIndex); }
             self.completeTurnReceipt(chatId, turnId, MessageSendStatus::Cancelled, message);
@@ -1173,7 +1180,7 @@ impl MessageProcessingDelegate {
     /// Reports whether an asynchronous action still owns the current chat turn.
     #[allow(non_snake_case)]
     pub(crate) fn isCurrentChatTurn(&self, chatId: &str, turnId: u64) -> bool {
-        self.withExistingRuntime(Some(chatId.to_string()), |runtime| {
+        self.readRuntime(Some(chatId.to_string()), |runtime| {
             runtime.activeTurnId == turnId && !runtime.isCancelling
         })
         .unwrap_or(false)
@@ -1182,38 +1189,30 @@ impl MessageProcessingDelegate {
     /// Ends source execution after its final segment is committed, before route compaction acquires ownership.
     #[allow(non_snake_case)]
     pub(crate) fn releaseExecutionForRoute(&self, chatId: &str, turnId: u64) -> bool {
-        self.withExistingRuntime(Some(chatId.to_string()), |runtime| {
-            if runtime.activeTurnId != turnId || runtime.isCancelling { return false; }
-            let Some(lease) = runtime.executionLease.take() else { return false; };
-            lease.release().expect("Route handoff must release source execution");
-            true
-        }).unwrap_or(false)
+        let lease = self.withExistingRuntime(Some(chatId.to_string()), |runtime| {
+            if runtime.activeTurnId != turnId || runtime.isCancelling { return None; }
+            runtime.executionLease.take()
+        }).flatten();
+        let Some(lease) = lease else { return false; };
+        lease.release().expect("Route handoff must release source execution");
+        true
     }
 
     /// Clears one turn's runtime state without touching a newer turn for the chat.
     #[allow(non_snake_case)]
     fn cleanupRuntimeAfterTurn(&mut self, chatId: String, turnId: u64) -> bool {
-        self
-            .withExistingRuntime(Some(chatId), |runtime| {
-                if runtime.activeTurnId != turnId || runtime.isCancelling {
-                    return false;
-                }
-                if let Some(inbox) = &runtime.guidanceInbox {
-                    inbox.closeAndClear();
-                }
-                if let Some(registration) = runtime.workspaceToolHook.take() { registration.close(); }
-                if let Some(lease) = runtime.executionLease.take() {
-                    if !runtime.currentTurnOptions.deferSequenceCompletion {
-                        lease.release().expect("Execution lease release must succeed");
-                    }
-                }
-                runtime.sendJob = None;
-                runtime.streamCollectionJob = None;
-                runtime.stateCollectionJob = None;
-                runtime.activeStreamingAiMessage = None;
-                true
-            })
-            .unwrap_or(false)
+        let resources = self.withExistingRuntime(Some(chatId), |runtime| {
+            if runtime.activeTurnId != turnId || runtime.isCancelling { return None; }
+            let resources = runtime.takeTurnResources();
+            runtime.sendJob = None;
+            runtime.streamCollectionJob = None;
+            runtime.stateCollectionJob = None;
+            runtime.activeStreamingAiMessage = None;
+            Some(resources)
+        }).flatten();
+        let Some(resources) = resources else { return false; };
+        resources.close();
+        true
     }
 
     /// Publishes terminal state only while the originating turn remains current.
@@ -1234,21 +1233,16 @@ impl MessageProcessingDelegate {
     /// Publishes summary UI after a reply stream has finished for the same turn.
     #[allow(non_snake_case)]
     fn finishChatExecutionWithSummaryForTurn(&mut self, chatId: String, turnId: u64) -> bool {
-        if !self.isCurrentChatTurn(&chatId, turnId) {
-            return false;
-        }
-        self.withExistingRuntime(Some(chatId.clone()), |runtime| {
-            if let Some(inbox) = &runtime.guidanceInbox {
-                inbox.closeAndClear();
-            }
-            if let Some(lease) = runtime.executionLease.take() {
-                if !runtime.currentTurnOptions.deferSequenceCompletion {
-                    lease
-                        .release()
-                        .expect("Completed execution lease release must succeed");
-                }
-            }
-        });
+        let resources = self.withExistingRuntime(Some(chatId.clone()), |runtime| {
+            if runtime.activeTurnId != turnId || runtime.isCancelling { return None; }
+            let lease = runtime.executionLease.take();
+            Some(TurnResources {
+                inbox: runtime.guidanceInbox.take(), hook: None,
+                lease: lease.filter(|_| !runtime.currentTurnOptions.deferSequenceCompletion),
+            })
+        }).flatten();
+        let Some(resources) = resources else { return false; };
+        resources.close();
         self.updateChatExecutionState(chatId, |state| {
             state.isLoading = false;
             state.inputProcessingState = InputProcessingState::Summarizing {
@@ -1264,7 +1258,7 @@ impl MessageProcessingDelegate {
         &self,
         chatId: String,
     ) -> Option<(i64, i32, CoreStream<MarkdownStreamEvent>)> {
-        self.withExistingRuntime(Some(chatId), |runtime| {
+        self.readRuntime(Some(chatId), |runtime| {
             let message = runtime.activeStreamingAiMessage.as_ref()?;
             if runtime.isCancelling || !runtime.currentTurnOptions.persistTurn || message.completedAt > 0 {
                 return None;
@@ -1279,7 +1273,7 @@ impl MessageProcessingDelegate {
         &self,
         chatId: String,
     ) -> Option<SharedAiResponseStream> {
-        self.withExistingRuntime(Some(chatId), |runtime| runtime.responseStream.clone())
+        self.readRuntime(Some(chatId), |runtime| runtime.responseStream.clone())
             .flatten()
     }
 
@@ -1369,8 +1363,7 @@ impl MessageProcessingDelegate {
             }
             let suppressIdleCompleted = self
                 .suppressIdleCompletedStateByChatId
-                .lock()
-                .expect("suppress idle completed map mutex poisoned")
+                .load()
                 .contains_key(chatId);
             if suppressIdleCompleted && Self::isProviderCompletionState(&state) {
                 return;
@@ -1391,7 +1384,7 @@ impl MessageProcessingDelegate {
 
     /// Publishes processing changes to the exact work item owned by this runtime.
     fn publishWorkState(&self, chatId: &str, state: &InputProcessingState) {
-        let workId = self.withExistingRuntime(Some(chatId.to_string()), |runtime| runtime.workId.clone()).flatten();
+        let workId = self.readRuntime(Some(chatId.to_string()), |runtime| runtime.workId.clone()).flatten();
         if let Some(workId) = workId {
             crate::services::WorkActivityService::updateWork(&workId, state);
         }
@@ -1400,37 +1393,32 @@ impl MessageProcessingDelegate {
     /// Enables or clears suppression of idle/completed UI state for one chat.
     #[allow(non_snake_case)]
     pub fn setSuppressIdleCompletedStateForChat(&mut self, chatId: String, suppress: bool) {
-        let mut states = self
-            .suppressIdleCompletedStateByChatId
-            .lock()
-            .expect("suppress idle completed map mutex poisoned");
-        if suppress {
-            states.insert(chatId, true);
-        } else {
-            states.remove(&chatId);
-        }
+        updateSnapshot(&self.suppressIdleCompletedStateByChatId, |states| {
+            if suppress {
+                states.insert(chatId.clone(), true);
+            } else {
+                states.remove(&chatId);
+            }
+        });
     }
 
     /// Marks whether a send-triggered summary is pending for one chat.
     #[allow(non_snake_case)]
     pub fn setPendingAsyncSummaryUiForChat(&mut self, chatId: String, pending: bool) {
-        let mut states = self
-            .pendingAsyncSummaryUiByChatId
-            .lock()
-            .expect("pending async summary map mutex poisoned");
-        if pending {
-            states.insert(chatId, true);
-        } else {
-            states.remove(&chatId);
-        }
+        updateSnapshot(&self.pendingAsyncSummaryUiByChatId, |states| {
+            if pending {
+                states.insert(chatId.clone(), true);
+            } else {
+                states.remove(&chatId);
+            }
+        });
     }
 
     /// Reports whether post-response summary UI is active for one chat.
     #[allow(non_snake_case)]
     fn hasPendingAsyncSummaryUiForChat(&self, chatId: &str) -> bool {
         self.pendingAsyncSummaryUiByChatId
-            .lock()
-            .expect("pending async summary map mutex poisoned")
+            .load()
             .contains_key(chatId)
     }
 
@@ -1557,23 +1545,17 @@ impl MessageProcessingDelegate {
                 | InputProcessingState::Completed
                 | InputProcessingState::Error { .. }
         ));
-        self.withExistingRuntime(Some(chatId.clone()), |runtime| {
-            if let Some(inbox) = &runtime.guidanceInbox {
-                inbox.closeAndClear();
-            }
-            if let Some(registration) = runtime.workspaceToolHook.take() { registration.close(); }
-            if let Some(lease) = runtime.executionLease.take() {
-                if !runtime.currentTurnOptions.deferSequenceCompletion {
-                    lease.release().expect("Terminal execution lease release must succeed");
-                }
-            }
+        let resources = self.withExistingRuntime(Some(chatId.clone()), |runtime| {
+            let resources = runtime.takeTurnResources();
             runtime.sendJob = None;
             runtime.responseStream = None;
             runtime.enhancedAiService = None;
             runtime.streamCollectionJob = None;
             runtime.stateCollectionJob = None;
             runtime.activeStreamingAiMessage = None;
+            resources
         });
+        if let Some(resources) = resources { resources.close(); }
         ToolProgressBus::clear();
         self.updateChatExecutionState(chatId, |state| {
             state.isLoading = false;
@@ -1722,7 +1704,7 @@ impl MessageProcessingDelegate {
         &self,
         chatId: String,
     ) -> Option<TurnCancellationSnapshot> {
-        self.withExistingRuntime(Some(chatId.clone()), |runtime| TurnCancellationSnapshot {
+        self.readRuntime(Some(chatId.clone()), |runtime| TurnCancellationSnapshot {
             chatId,
             turnId: runtime.activeTurnId,
             aiMessage: runtime.activeStreamingAiMessage.clone(),
@@ -1744,7 +1726,7 @@ impl MessageProcessingDelegate {
 
     /// Matches only an admitted native execution while it owns the actual current streaming runtime.
     pub(crate) fn isNativeExecutionActive(&self, chatId: &str, executionId: &str) -> bool {
-        match self.withExistingRuntime(Some(chatId.to_string()), |runtime| {
+        match self.readRuntime(Some(chatId.to_string()), |runtime| {
             self.isChatLoading(chatId.to_string()) && !runtime.isCancelling
                 && runtime.currentTurnOptions.nativeExecutionId.as_deref() == Some(executionId)
         }) { Some(active) => active, None => false }
@@ -1772,17 +1754,22 @@ impl MessageProcessingDelegate {
     ) -> impl std::future::Future<Output = Result<Option<ChatMessage>, String>> + 'static {
         if expectedTurnId.is_none() { self.cancelSummaryTasks(Some(&chatId)); }
         let cancellation = self.withExistingRuntime(Some(chatId.clone()), |runtime| {
-            runtime.reserveCancellation(expectedTurnId, self.isChatProcessing(&chatId)).map(|reservation|
+            runtime.reserveCancellationState(expectedTurnId, self.isChatProcessing(&chatId)).map(|reservation|
                 reservation.map(|(cancelled, cancelling)| (cancelled, cancelling,
-                    runtime.responseStream.clone(), runtime.enhancedAiService.take(), runtime.workspaceToolHook.take())))
+                    runtime.responseStream.clone(), runtime.enhancedAiService.take(), runtime.workspaceToolHook.take(),
+                    runtime.cancellationToken.clone(), runtime.guidanceInbox.take())))
         });
+        if let Some(Ok(Some((_, _, _, _, _, token, inbox)))) = &cancellation {
+            token.cancel();
+            if let Some(inbox) = inbox { inbox.closeAndClear(); }
+        }
         let mut delegate = self.clone_for_core();
         async move {
             let Some(reservation) = cancellation else {
                 if expectedTurnId.is_some() { return Err("Work runtime no longer exists".to_string()); }
                 return Ok(None);
             };
-            let Some((cancelledTurnId, cancellationTurnId, responseStream, service, workspaceToolHook)) = reservation? else { return Ok(None); };
+            let Some((cancelledTurnId, cancellationTurnId, responseStream, service, workspaceToolHook, _, _)) = reservation? else { return Ok(None); };
             if expectedTurnId.is_some() { delegate.cancelSummaryTasks(Some(&chatId)); }
             // The turn owns cancellation even before a send registers or after its stream closes.
             let usageResult = match service {
@@ -1790,7 +1777,7 @@ impl MessageProcessingDelegate {
                 None => Ok(()),
             };
             if let Some(registration) = workspaceToolHook { registration.close(); }
-            let ownsCancellation = delegate.withExistingRuntime(Some(chatId.clone()), |runtime| {
+            let ownsCancellation = delegate.readRuntime(Some(chatId.clone()), |runtime| {
                 runtime.activeTurnId == cancellationTurnId && runtime.isCancelling
             }).unwrap_or(false);
             if !ownsCancellation {
@@ -1808,13 +1795,9 @@ impl MessageProcessingDelegate {
             let cancelled = delegate
                 .withExistingRuntime(Some(chatId.clone()), |runtime| {
                     if runtime.activeTurnId != cancellationTurnId || !runtime.isCancelling {
-                        return false;
+                        return None;
                     }
-                    if let Some(lease) = runtime.executionLease.take() {
-                        if !runtime.currentTurnOptions.deferSequenceCompletion {
-                            lease.release().expect("Cancelled execution lease release must succeed");
-                        }
-                    }
+                    let resources = runtime.takeTurnResources();
                     runtime.responseStream = None;
                     runtime.sendJob = None;
                     runtime.streamCollectionJob = None;
@@ -1824,10 +1807,11 @@ impl MessageProcessingDelegate {
                     runtime.requestStartElapsed = 0;
                     runtime.firstResponseElapsed = None;
                     runtime.isCancelling = false;
-                    true
+                    Some(resources)
                 })
-                .unwrap_or(false);
-            if cancelled {
+                .flatten();
+            if let Some(resources) = cancelled {
+                resources.close();
                 AppLogger::v_with_level(
                     "ResponseExecutionTrace",
                     &format!("response_cancelled chatId={} turnId={}", chatId, cancelledTurnId),
@@ -1938,7 +1922,7 @@ impl MessageProcessingDelegate {
     /// Adds guidance to the exact active turn without cancelling or starting a send.
     #[allow(non_snake_case)]
     pub fn steerMessage(&self, chatId: String, messageText: String) -> Result<(), String> {
-        self.withExistingRuntime(Some(chatId.clone()), |runtime| {
+        self.readRuntime(Some(chatId.clone()), |runtime| {
             if !self.isChatLoading(chatId.clone()) || runtime.isCancelling {
                 return Err("The current chat turn is no longer running".to_string());
             }
@@ -2030,16 +2014,18 @@ impl MessageProcessingDelegate {
             request.executionLease.clone(),
         );
         let guidanceInbox = self
-            .withExistingRuntime(Some(chatId.clone()), |runtime| runtime.guidanceInbox.clone())
+            .readRuntime(Some(chatId.clone()), |runtime| runtime.guidanceInbox.clone())
             .flatten();
-        let (receiptSender, receiptReceiver) = oneshot::channel();
-        let cancellationToken = self.withRuntime(Some(chatId.clone()), |runtime| {
-            runtime.enhancedAiService = Some(request.enhancedAiService.clone());
-            runtime.receipt = Some(Arc::new(Mutex::new(ChatTurnReceiptState {
-                turnId, nativeExecutionId: request.turnOptions.nativeExecutionId.clone(), sender: Some(receiptSender),
-                result: MessageSendResultData {
+        let (receiptSender, receiptReceiver) = mpsc::unbounded_channel();
+        let sentAt = self.readRuntime(Some(chatId.clone()), |runtime| {
+            (runtime.activeTurnId == turnId && !runtime.isCancelling).then_some(runtime.requestSentAt)
+        }).flatten()
+            .ok_or(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestCancelled)?;
+        let receipt = Arc::new(ChatTurnReceiptState::new(
+            turnId, request.turnOptions.nativeExecutionId.clone(), receiptSender,
+                MessageSendResultData {
                     chatId: chatId.clone(), message: request.messageText.clone(),
-                    aiResponse: JsOptional::Null, receivedAt: JsOptional::Null, sentAt: runtime.requestSentAt,
+                    aiResponse: JsOptional::Null, receivedAt: JsOptional::Null, sentAt,
                     outcome: if request.turnOptions.persistTurn {
                         MessageSendOutcome::Committed {
                             status: MessageSendStatus::Completed,
@@ -2050,9 +2036,13 @@ impl MessageProcessingDelegate {
                         MessageSendOutcome::NotPersisted { status: MessageSendStatus::Completed }
                     },
                 },
-            })));
-            runtime.cancellationToken.clone()
-        });
+        ));
+        let cancellationToken = self.withExistingRuntime(Some(chatId.clone()), |runtime| {
+            if runtime.activeTurnId != turnId || runtime.isCancelling { return None; }
+            runtime.enhancedAiService = Some(request.enhancedAiService.clone());
+            runtime.receipt = Some(receipt.clone());
+            Some(runtime.cancellationToken.clone())
+        }).flatten().ok_or(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestCancelled)?;
         let mut workGuard = self.startChatExecution(chatId.clone(), presentation.id.clone(), workTitle);
 
         let mut finalMessageContent = if request.turnOptions.continuation.is_some() {
@@ -2220,10 +2210,10 @@ impl MessageProcessingDelegate {
             let activeTurnId = turnId;
             let mut stateDelegate = self.clone_for_core();
             let stateFlow = request.enhancedAiService.inputProcessingState();
-            let roundSource = request.enhancedAiService.shared_state.clone();
-            roundSource.lock().expect("AI round state mutex poisoned").responseRound = 0;
+            let roundSource = request.enhancedAiService.clone();
+            roundSource.resetResponseRound();
             stateFlow.subscribe(move |state| {
-                let round = roundSource.lock().expect("AI round state mutex poisoned").responseRound;
+                let round = roundSource.responseRound();
                 stateDelegate.setInputProcessingStateForChatIfCurrent(
                     activeChatId.clone(),
                     activeTurnId,
@@ -2359,9 +2349,12 @@ impl MessageProcessingDelegate {
                 nextWindowSize: None,
             });
         }
+        let turnTokenUsage = request.enhancedAiService.turnTokenUsage();
         self.withExistingRuntime(Some(chatId.clone()), |runtime| {
-            runtime.activeStreamingAiMessage = Some(aiMessage.clone());
-            runtime.tokenUsage = request.enhancedAiService.turnTokenUsage();
+            if runtime.activeTurnId == turnId && !runtime.isCancelling {
+                runtime.activeStreamingAiMessage = Some(aiMessage.clone());
+                runtime.tokenUsage = turnTokenUsage.clone();
+            }
         });
         AppLogger::v_with_level(
             "ResponseExecutionTrace",
@@ -2375,33 +2368,39 @@ impl MessageProcessingDelegate {
         let workerUserMessageTimestamp = userMessage.timestamp;
         let workerTurnId = turnId;
         let workerTurnOptions = request.turnOptions.clone();
-        let workerAiMessage = Arc::new(Mutex::new(aiMessage.clone()));
+        let workerAiMessage = Arc::new(ArcSwap::from_pointee(aiMessage.clone()));
         let workerResponseStream = sharedResponseStream.clone();
         let workerGuidanceInbox = guidanceInbox.clone();
         let workerService = request.enhancedAiService.clone();
         let workerTokenUsage = request.enhancedAiService.turnTokenUsage();
         let workerChatHistoryDelegate =
-            Arc::new(Mutex::new(request.chatHistoryDelegate.clone_for_core()));
-        let workerMessageProcessingDelegate = Arc::new(Mutex::new(self.clone_for_core()));
+            Arc::new(AsyncMutex::new(request.chatHistoryDelegate.clone_for_core()));
+        let workerMessageProcessingDelegate = self.clone_for_core();
         let presentationSession = if workerTurnOptions.persistTurn {
-            let activeDelegate = workerMessageProcessingDelegate.clone();
+            let activeDelegate = workerMessageProcessingDelegate.clone_for_core();
             let activeChatId = workerChatId.clone();
-            let publishDelegate = workerMessageProcessingDelegate.clone();
+            let publishDelegate = Arc::new(workerMessageProcessingDelegate.clone_for_core());
             let publishHistory = workerChatHistoryDelegate.clone();
             let publishChatId = workerChatId.clone();
             match ToolPkgChatResponseHookBridge::start(
                 &request.enhancedAiService.tool_handler,
                 workerChatId.clone(), workerAiMessage.clone(),
-                Arc::new(move || activeDelegate.lock().expect("presentation delegate mutex poisoned").isCurrentChatTurn(&activeChatId, workerTurnId)),
-                Arc::new(move |message| {
-                    let delegate = publishDelegate.lock().expect("presentation delegate mutex poisoned");
-                    if !delegate.isCurrentChatTurn(&publishChatId, workerTurnId) { return Ok(()); }
-                    publishHistory.lock().expect("presentation history mutex poisoned")
-                        .commitAssistantMessageSegment(publishChatId.clone(), message.clone(), None)?;
-                    delegate.withExistingRuntime(Some(publishChatId.clone()), |runtime| {
-                        runtime.activeStreamingAiMessage = Some(message);
-                    });
-                    Ok(())
+                Arc::new(move || activeDelegate.isCurrentChatTurn(&activeChatId, workerTurnId)),
+                Arc::new(move |message| -> BoxFuture<'static, Result<(), String>> {
+                    let delegate = publishDelegate.clone();
+                    let history = publishHistory.clone();
+                    let chatId = publishChatId.clone();
+                    Box::pin(async move {
+                        let mut history = history.lock().await;
+                        if !delegate.isCurrentChatTurn(&chatId, workerTurnId) { return Ok(()); }
+                        history.commitAssistantMessageSegment(chatId.clone(), message.clone(), None)?;
+                        delegate.withExistingRuntime(Some(chatId), |runtime| {
+                            if runtime.activeTurnId == workerTurnId && !runtime.isCancelling {
+                                runtime.activeStreamingAiMessage = Some(message.clone());
+                            }
+                        });
+                        Ok(())
+                    })
                 }),
             ).await {
                 Ok(session) => session,
@@ -2413,12 +2412,12 @@ impl MessageProcessingDelegate {
                 }
             }
         } else { None };
-        let presentationSession = Arc::new(Mutex::new(presentationSession));
-        aiMessage = workerAiMessage.lock().expect("presentation message mutex poisoned").clone();
+        aiMessage = (*workerAiMessage.load_full()).clone();
         self.withExistingRuntime(Some(chatId.clone()), |runtime| {
-            runtime.activeStreamingAiMessage = Some(aiMessage.clone());
+            if runtime.activeTurnId == turnId && !runtime.isCancelling {
+                runtime.activeStreamingAiMessage = Some(aiMessage.clone());
+            }
         });
-        let completionPresentationSession = presentationSession.clone();
         let completionContextWorkspacePath = request.workspacePath.clone();
         let completionContextPromptFunctionType = request.promptFunctionType.clone();
         let completionContextConfiguration = configuration.clone();
@@ -2427,9 +2426,9 @@ impl MessageProcessingDelegate {
         let completionContextProviderIdOverride = request.chatProviderIdOverride.clone();
         let completionContextModelIdOverride = request.chatModelIdOverride.clone();
         let (workerRequestSentAt, workerRequestStartElapsed) = self
-            .withRuntime(Some(chatId.clone()), |runtime| {
+            .readRuntime(Some(chatId.clone()), |runtime| {
                 (runtime.requestSentAt, runtime.requestStartElapsed)
-            });
+            }).ok_or(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestCancelled)?;
         if userMessageAdded {
             userMessage.sentAt = workerRequestSentAt;
             request
@@ -2449,9 +2448,7 @@ impl MessageProcessingDelegate {
                 .chatHistoryDelegate
                 .addMessageToChat(aiMessage.clone(), Some(chatId.clone()));
         }
-        let workerFirstResponseElapsed = Arc::new(Mutex::new(None::<i64>));
         let chunkChatId = workerChatId.clone();
-        let chunkFirstResponseElapsed = workerFirstResponseElapsed.clone();
         let chunkOutputObserver = workerTurnOptions.outputObserver.clone();
         let chunkMessageTimestamp = aiMessage.timestamp;
         let completionChatId = workerChatId.clone();
@@ -2459,89 +2456,79 @@ impl MessageProcessingDelegate {
         let completionTurnOptions = workerTurnOptions.clone();
         let completionAiMessage = workerAiMessage.clone();
         let completionChatHistoryDelegate = workerChatHistoryDelegate.clone();
-        let completionMessageProcessingDelegate = workerMessageProcessingDelegate.clone();
-        let completionFirstResponseElapsed = workerFirstResponseElapsed.clone();
+        let mut completionMessageProcessingDelegate = workerMessageProcessingDelegate;
         let completionResponseStream = workerResponseStream.clone();
         let persistChatId = completionChatId.clone();
         let persistTurnId = completionTurnId;
         let persistTurnOptions = completionTurnOptions.clone();
         let persistAiMessage = completionAiMessage.clone();
         let persistChatHistoryDelegate = completionChatHistoryDelegate.clone();
-        let persistMessageProcessingDelegate = completionMessageProcessingDelegate.clone();
-        let mut lastStreamingPersistAt = messageTimingNow().startedAtMs as i64;
-        let mut persistStreamingSnapshot = move |parts: &[MessagePart]| {
-            if !persistTurnOptions.persistTurn {
-                return;
-            }
-            let now = messageTimingNow().startedAtMs as i64;
-            if now.saturating_sub(lastStreamingPersistAt) < 1000 {
-                return;
-            }
-            lastStreamingPersistAt = now;
-            if !persistMessageProcessingDelegate
-                .lock()
-                .expect("worker message processing delegate mutex poisoned")
-                .isCurrentChatTurn(&persistChatId, persistTurnId)
-            {
-                return;
-            }
-            let mut streamingMessage = persistAiMessage
-                .lock()
-                .expect("worker AI message mutex poisoned")
-                .clone();
-            streamingMessage.parts = parts.to_vec();
-            persistChatHistoryDelegate
-                .lock()
-                .expect("worker chat history mutex poisoned")
-                .addMessageToChat(streamingMessage, Some(persistChatId.clone()));
-        };
+        let persistMessageProcessingDelegate = completionMessageProcessingDelegate.clone_for_core();
         let mut responseItems = workerResponseStream.clone();
+        let mut lastStreamingPersistAt = messageTimingNow().startedAtMs as i64;
         defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeAsyncTask(
                 "message-response-collection",
                 Box::new(move || {
                     Box::pin(async move {
                         let workspaceToolHookCleanupGuard = workspaceToolHookCleanupGuard;
-                        let mut responseState = AiResponseState::default();
-                        responseItems.collect(&mut |event| {
-                            let firstOutput = event.has_model_output();
-                            if let Err(error) = responseState.apply(&event) {
-                                if let Some(observer) = &chunkOutputObserver { observer.failed(error); }
-                                return;
+                        let (events, mut pendingEvents) = mpsc::unbounded_channel();
+                        let read = async move {
+                            responseItems.collect(&mut |event| {
+                                let _ = events.send(event);
+                            }).await;
+                            drop(events);
+                        };
+                        let process = async move {
+                            let mut responseState = AiResponseState::default();
+                            let mut firstResponseElapsed = None;
+                            while let Some(event) = pendingEvents.recv().await {
+                                let firstOutput = event.has_model_output();
+                                if let Err(error) = responseState.apply(&event) {
+                                    if let Some(observer) = &chunkOutputObserver { observer.failed(error); }
+                                    continue;
+                                }
+                                let snapshot = responseState.parts();
+                                if firstOutput {
+                                    firstResponseElapsed.get_or_insert_with(|| messageTimingNow().startedAtMs as i64);
+                                }
+                                if let Some(observer) = &chunkOutputObserver { observer.snapshot(chunkMessageTimestamp, &snapshot); }
+                                if let Some(session) = &presentationSession { session.snapshot(&snapshot); }
+                                let now = messageTimingNow().startedAtMs as i64;
+                                if persistTurnOptions.persistTurn && now.saturating_sub(lastStreamingPersistAt) >= 1000 {
+                                    lastStreamingPersistAt = now;
+                                    let mut history = persistChatHistoryDelegate.lock().await;
+                                    if persistMessageProcessingDelegate.isCurrentChatTurn(&persistChatId, persistTurnId) {
+                                        let mut streamingMessage = (*persistAiMessage.load_full()).clone();
+                                        streamingMessage.parts = snapshot.to_vec();
+                                        history.addMessageToChat(streamingMessage, Some(persistChatId.clone()));
+                                    }
+                                }
                             }
-                            let snapshot = responseState.parts();
-                            if firstOutput {
-                                chunkFirstResponseElapsed.lock().expect("first response mutex poisoned")
-                                    .get_or_insert_with(|| messageTimingNow().startedAtMs as i64);
-                            }
-                            if let Some(observer) = &chunkOutputObserver { observer.snapshot(chunkMessageTimestamp, &snapshot); }
-                            if let Some(session) = presentationSession.lock().expect("presentation session mutex poisoned").as_ref() { session.snapshot(&snapshot); }
-                            persistStreamingSnapshot(&snapshot);
-                        }).await;
+                            (responseState, firstResponseElapsed, presentationSession)
+                        };
+                        let ((), (responseState, firstResponseElapsed, presentationSession)) =
+                            futures_util::future::join(read, process).await;
                         workspaceToolHookCleanupGuard.registration.close();
                         if !completionMessageProcessingDelegate
-                            .lock()
-                            .expect("worker message processing delegate mutex poisoned")
                             .isCurrentChatTurn(&completionChatId, completionTurnId)
                         {
                             return;
                         }
                         let finalParts = responseState.parts().to_vec();
-                        let presentation = completionPresentationSession.lock().expect("presentation session mutex poisoned").take();
-                        let presentationError = match presentation {
+                        let presentationError = match presentationSession {
                             Some(session) => session.finish(finalParts.clone()).await.err(),
                             None => None,
                         };
-                        if !completionMessageProcessingDelegate.lock().expect("worker message processing delegate mutex poisoned")
+                        if !completionMessageProcessingDelegate
                             .isCurrentChatTurn(&completionChatId, completionTurnId) { return; }
+                        let mut completionChatHistoryDelegate = completionChatHistoryDelegate.lock().await.clone_for_core();
                         let mut workerService = workerService;
                         let tokenSnapshot = workerTokenUsage.snapshot();
                         let completedElapsed = messageTimingNow().startedAtMs as i64;
                         let mut finalMessage = {
                             let parts = finalParts;
-                            let mut workerAiMessage = completionAiMessage
-                                .lock()
-                                .expect("worker AI message mutex poisoned");
+                            let mut workerAiMessage = (*completionAiMessage.load_full()).clone();
                             workerAiMessage.inputTokens += tokenSnapshot.inputTokens;
                             workerAiMessage.outputTokens += tokenSnapshot.outputTokens;
                             workerAiMessage.cachedInputTokens += tokenSnapshot.cachedInputTokens;
@@ -2559,15 +2546,12 @@ impl MessageProcessingDelegate {
                                 },
                                 workerRequestSentAt,
                                 workerRequestStartElapsed,
-                                *completionFirstResponseElapsed
-                                    .lock()
-                                    .expect("first response elapsed mutex poisoned"),
+                                firstResponseElapsed,
                                 completedElapsed,
                             )
                         };
                         if workerTurnOptions.persistTurn {
-                            let transformHandler = completionMessageProcessingDelegate.lock()
-                                .expect("worker message processing delegate mutex poisoned")
+                            let transformHandler = completionMessageProcessingDelegate
                                 .toolPkgHandler.clone();
                             if let Some(handler) = &transformHandler {
                                 finalMessage = match ToolPkgMessageTransformBridge::transform(
@@ -2575,8 +2559,7 @@ impl MessageProcessingDelegate {
                                 ).await {
                                     Ok(message) => message,
                                     Err(error) => {
-                                        let mut delegate = completionMessageProcessingDelegate.lock()
-                                            .expect("worker message processing delegate mutex poisoned");
+                                        let delegate = &mut completionMessageProcessingDelegate;
                                         delegate.cleanupRuntimeAfterTurn(completionChatId.clone(), completionTurnId);
                                         delegate.finishChatExecutionForTurn(completionChatId.clone(), completionTurnId,
                                             InputProcessingState::Error { message: error });
@@ -2598,8 +2581,6 @@ impl MessageProcessingDelegate {
                             );
                             if completionTurnOptions.persistTurn {
                                 if !completionMessageProcessingDelegate
-                                    .lock()
-                                    .expect("worker message processing delegate mutex poisoned")
                                     .isCurrentChatTurn(&completionChatId, completionTurnId)
                                 {
                                     return;
@@ -2609,15 +2590,11 @@ impl MessageProcessingDelegate {
                                     ..finalMessage
                                 };
                                 let committed = completionChatHistoryDelegate
-                                    .lock()
-                                    .expect("worker chat history mutex poisoned")
                                     .commitAssistantMessageSegment(
                                         completionChatId.clone(), failedMessage.clone(), None,
                                     );
                                 match committed {
                                     Ok(_) => completionMessageProcessingDelegate
-                                        .lock()
-                                        .expect("worker message processing delegate mutex poisoned")
                                         .recordCommittedAssistant(
                                             &completionChatId, completionTurnId, &failedMessage, 0,
                                         ),
@@ -2626,9 +2603,7 @@ impl MessageProcessingDelegate {
                                     }
                                 }
                             }
-                            let mut delegate = completionMessageProcessingDelegate
-                                .lock()
-                                .expect("worker message processing delegate mutex poisoned");
+                            let delegate = &mut completionMessageProcessingDelegate;
                             delegate.cleanupRuntimeAfterTurn(
                                 completionChatId.clone(),
                                 completionTurnId,
@@ -2659,19 +2634,13 @@ impl MessageProcessingDelegate {
                         // Completion must not rebuild a send runtime or invoke plugins.
                         let nextWindowSize = workerService.getLastTurnContextWindow();
                         if !completionMessageProcessingDelegate
-                            .lock()
-                            .expect("worker message processing delegate mutex poisoned")
                             .isCurrentChatTurn(&completionChatId, completionTurnId)
                         {
                             return;
                         }
                         if workerTurnOptions.persistTurn {
-                            let mut workerChatHistoryDelegate = completionChatHistoryDelegate
-                                .lock()
-                                .expect("worker chat history mutex poisoned");
+                            let workerChatHistoryDelegate = &mut completionChatHistoryDelegate;
                             if !completionMessageProcessingDelegate
-                                .lock()
-                                .expect("worker message processing delegate mutex poisoned")
                                 .isCurrentChatTurn(&completionChatId, completionTurnId)
                             {
                                 return;
@@ -2687,15 +2656,10 @@ impl MessageProcessingDelegate {
                                     nextWindowSize,
                                 );
                             if let Err(error) = commitResult {
-                                drop(workerChatHistoryDelegate);
                                 let message = format!(
                                     "failed to commit completed assistant message: {error}"
                                 );
-                                let mut delegate = completionMessageProcessingDelegate
-                                    .lock()
-                                    .expect(
-                                        "worker message processing delegate mutex poisoned",
-                                    );
+                                let delegate = &mut completionMessageProcessingDelegate;
                                 delegate.cleanupRuntimeAfterTurn(
                                     completionChatId.clone(),
                                     completionTurnId,
@@ -2707,8 +2671,7 @@ impl MessageProcessingDelegate {
                                 );
                                 return;
                             }
-                            completionMessageProcessingDelegate.lock()
-                                .expect("worker message processing delegate mutex poisoned")
+                            completionMessageProcessingDelegate
                                 .recordCommittedAssistant(&completionChatId, completionTurnId, &completedMessage, 0);
                             // Bind the cached provider prefix only to history that actually committed.
                             match AIMessageManager::committedConversationContextSource(
@@ -2733,11 +2696,9 @@ impl MessageProcessingDelegate {
                         }
                         let guidanceContinuationTimestamp = if let Some(inbox) = workerGuidanceInbox.as_ref() {
                             let (processingDelegate, executionLease) = {
-                                let delegate = completionMessageProcessingDelegate
-                                    .lock()
-                                    .expect("worker message processing delegate mutex poisoned");
+                                let delegate = &completionMessageProcessingDelegate;
                                 let executionLease = delegate
-                                    .withExistingRuntime(Some(completionChatId.clone()), |runtime| {
+                                    .readRuntime(Some(completionChatId.clone()), |runtime| {
                                         if runtime.activeTurnId == completionTurnId && !runtime.isCancelling {
                                             runtime.executionLease.clone()
                                         } else {
@@ -2751,8 +2712,6 @@ impl MessageProcessingDelegate {
                                 return;
                             };
                             let mut history = completionChatHistoryDelegate
-                                .lock()
-                                .expect("worker chat history mutex poisoned")
                                 .clone_for_core();
                             match processingDelegate
                                 .commitGuidanceMessages(
@@ -2769,9 +2728,7 @@ impl MessageProcessingDelegate {
                                 Ok(timestamp) => timestamp,
                                 Err(error) => {
                                     let message = format!("failed to commit chat guidance: {error}");
-                                    let mut delegate = completionMessageProcessingDelegate
-                                        .lock()
-                                        .expect("worker message processing delegate mutex poisoned");
+                                    let delegate = &mut completionMessageProcessingDelegate;
                                     delegate.cleanupRuntimeAfterTurn(
                                         completionChatId.clone(),
                                         completionTurnId,
@@ -2788,8 +2745,6 @@ impl MessageProcessingDelegate {
                             None
                         };
                         if !completionMessageProcessingDelegate
-                            .lock()
-                            .expect("worker message processing delegate mutex poisoned")
                             .isCurrentChatTurn(&completionChatId, completionTurnId)
                         {
                             return;
@@ -2798,8 +2753,6 @@ impl MessageProcessingDelegate {
                         let hasRouteChange = pendingRouteChange.is_some();
                         let routeResumeContext = pendingRouteChange.as_ref().map(|_| {
                             let completionChatHistory = completionChatHistoryDelegate
-                                .lock()
-                                .expect("worker chat history mutex poisoned")
                                 .getRuntimeChatHistory(completionChatId.clone());
                             let mut turnOptions = completionTurnOptions.clone();
                             if let Some(timestamp) = guidanceContinuationTimestamp {
@@ -2823,8 +2776,6 @@ impl MessageProcessingDelegate {
                         });
                         if let Some(routeChange) = pendingRouteChange {
                             if !completionMessageProcessingDelegate
-                                .lock()
-                                .expect("worker message processing delegate mutex poisoned")
                                 .releaseExecutionForRoute(&completionChatId, completionTurnId)
                             {
                                 return;
@@ -2858,10 +2809,6 @@ impl MessageProcessingDelegate {
                                     ],
                                 );
                                 completionMessageProcessingDelegate
-                                    .lock()
-                                    .expect(
-                                        "worker message processing delegate mutex poisoned",
-                                    )
                                     .finishChatExecutionForTurn(
                                         completionChatId.clone(),
                                         completionTurnId,
@@ -2878,12 +2825,8 @@ impl MessageProcessingDelegate {
                         if !hasRouteChange {
                             if let Some(guidanceTimestamp) = guidanceContinuationTimestamp {
                                 let mut delegate = completionMessageProcessingDelegate
-                                    .lock()
-                                    .expect("worker message processing delegate mutex poisoned")
                                     .clone_for_core();
                                 let history = completionChatHistoryDelegate
-                                    .lock()
-                                    .expect("worker chat history mutex poisoned")
                                     .clone_for_core();
                                 delegate.withExistingRuntime(Some(completionChatId.clone()), |runtime| {
                                     if runtime.activeTurnId == completionTurnId && !runtime.isCancelling {
@@ -2910,12 +2853,8 @@ impl MessageProcessingDelegate {
                         }
                         if !hasRouteChange && tokenLimitExceeded.load(Ordering::Acquire) {
                             let mut delegate = completionMessageProcessingDelegate
-                                .lock()
-                                .expect("worker message processing delegate mutex poisoned")
                                 .clone_for_core();
                             let history = completionChatHistoryDelegate
-                                .lock()
-                                .expect("worker chat history mutex poisoned")
                                 .clone_for_core();
                             delegate.withExistingRuntime(Some(completionChatId.clone()), |runtime| {
                                 if runtime.activeTurnId == completionTurnId && !runtime.isCancelling {
@@ -2945,8 +2884,6 @@ impl MessageProcessingDelegate {
                             return;
                         }
                         completionMessageProcessingDelegate
-                            .lock()
-                            .expect("worker message processing delegate mutex poisoned")
                             .finalizeMessageAndNotify(
                                 completionChatId.clone(),
                                 completionTurnId,
@@ -3030,8 +2967,8 @@ impl MessageProcessingDelegate {
         &self,
         chatId: &str,
         turnId: u64,
-    ) -> Option<(Arc<Mutex<ChatTurnReceiptState>>, ChatExecutionLease)> {
-        self.withExistingRuntime(Some(chatId.to_string()), |runtime| {
+    ) -> Option<(Arc<ChatTurnReceiptState>, ChatExecutionLease)> {
+        self.readRuntime(Some(chatId.to_string()), |runtime| {
             if runtime.activeTurnId != turnId || runtime.isCancelling {
                 return None;
             }
@@ -3101,12 +3038,12 @@ impl MessageProcessingDelegate {
         &mut self,
         chatId: String,
         turnId: u64,
-        receipt: Arc<Mutex<ChatTurnReceiptState>>,
+        receipt: Arc<ChatTurnReceiptState>,
         result: Result<MessageSendResultData, String>,
     ) {
         // Explicit cancellation owns the original receipt until its partial output is committed.
         let originCancelled = self
-            .withExistingRuntime(Some(chatId.clone()), |runtime| {
+            .readRuntime(Some(chatId.clone()), |runtime| {
                 runtime.activeTurnId != turnId
                     && runtime
                         .receipt
@@ -3129,10 +3066,7 @@ impl MessageProcessingDelegate {
                 );
             }
         }
-        receipt
-            .lock()
-            .expect("turn receipt mutex poisoned")
-            .deliverContinuation(result);
+        receipt.deliverContinuation(result);
     }
 
     /// Waits for compaction and forwards the final continuation receipt to the original sender.
@@ -3328,7 +3262,7 @@ mod tests {
         atomic::{AtomicBool, Ordering},
         Arc,
     };
-    use tokio::sync::oneshot;
+    use tokio::sync::mpsc;
 
     /// Keeps summary occupancy distinct from streaming while all terminal phases release the chat.
     #[test]
@@ -3788,13 +3722,8 @@ mod tests {
     /// Forwards the final assistant revision while keeping the originating submission's content and time.
     #[test]
     fn summary_continuation_receipt_preserves_original_submission() {
-        let (sender, mut receiver) = oneshot::channel();
-        let mut receipt = ChatTurnReceiptState {
-            turnId: 1,
-            nativeExecutionId: None,
-            sender: Some(sender),
-            result: summaryContinuationResult("original input", 100, 200),
-        };
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let receipt = ChatTurnReceiptState::new(1, None, sender, summaryContinuationResult("original input", 100, 200));
         let mut continuation = summaryContinuationResult("", 250, 290);
         if let MessageSendOutcome::Committed { userMessageTimestamp, .. } = &mut continuation.outcome {
             *userMessageTimestamp = Some(99);
@@ -3822,13 +3751,8 @@ mod tests {
     /// Propagates failed compaction instead of reporting the interrupted reply as completed.
     #[test]
     fn summary_continuation_receipt_propagates_failure() {
-        let (sender, mut receiver) = oneshot::channel();
-        let mut receipt = ChatTurnReceiptState {
-            turnId: 1,
-            nativeExecutionId: None,
-            sender: Some(sender),
-            result: summaryContinuationResult("original input", 100, 200),
-        };
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let receipt = ChatTurnReceiptState::new(1, None, sender, summaryContinuationResult("original input", 100, 200));
         receipt.deliverContinuation(Err("summary provider failed".to_string()));
         assert_eq!(
             receiver.try_recv().unwrap().unwrap_err(),

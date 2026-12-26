@@ -100,7 +100,7 @@ fn paused_deepseek_reads_active_parent_usage() {
     let newer = provider.open_ai_parent(true);
     newer.apply_token_counts(TokenCounts { input: 240, cached_input: 40, output: 25 });
     provider.setActiveParent(newer);
-    provider.finishActiveParent(generation, TokenCounts { input: 120, cached_input: 20, output: 17 });
+    provider.finishActiveParent(generation);
     assert_eq!((provider.input_token_count(), provider.cached_input_token_count(), provider.output_token_count()), (240, 40, 25));
 }
 

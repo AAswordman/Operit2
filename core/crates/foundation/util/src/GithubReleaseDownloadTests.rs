@@ -1,3 +1,4 @@
+use std::sync::Mutex;
 use super::*;
 use crate::RuntimeStorageLayout::RUNTIME_APPLICATION_UPDATES_DIR_PATH;
 use crate::UpdateHttp::tests::{assertPending, head, ControlledHttpHost};

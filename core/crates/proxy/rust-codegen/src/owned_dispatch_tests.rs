@@ -47,7 +47,7 @@ fn fixture_object() -> SourceObject {
         schema_key: "test".into(),
         dispatch_name: "test".into(),
         full_type: "Subject".into(),
-        access: ObjectAccess::ContextGetInstanceArcMutexConstruct,
+        access: ObjectAccess::ContextGetInstanceArcSwapConstruct,
         path_match: ObjectPathMatch::Exact,
         methods,
     }

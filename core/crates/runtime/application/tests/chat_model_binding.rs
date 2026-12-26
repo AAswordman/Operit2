@@ -66,8 +66,8 @@ impl HostRuntimeTaskSchedulerHost for SelectionScheduler {
 }
 
 /// Exercises durable isolation, global updates, exact provider IDs and switching during execution.
-#[test]
-fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices() {
+#[tokio::test]
+async fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices() {
     let root = std::env::temp_dir().join(format!("operit-chat-model-{}", uuid::Uuid::new_v4()));
     let host = Arc::new(NativeRuntimeStorageHost::new(
         root.join("runtime"),
@@ -100,7 +100,7 @@ fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices() {
     models
         .importAllProvidersFromBackupContent(
             &serde_json::to_string(&vec![provider, other.clone()]).unwrap(),
-        )
+        ).await
         .unwrap();
     let functional = FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     functional
@@ -178,14 +178,14 @@ fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices() {
     assert!(models.getResolvedModelConfig(&fixed.providerId, &fixed.modelId).is_err());
     lease.release().unwrap();
     assert!(history.readPluginExtension("host.chat.model.selection", &target).unwrap().is_some());
-    models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![other.clone()]).unwrap()).unwrap();
+    models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![other.clone()]).unwrap()).await.unwrap();
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
     let replacement = FunctionModelBinding::new("provider-b".into(), "global-next".into());
     core.setChatModelBinding("chat-a".into(), Some(replacement.clone())).unwrap();
-    models.deleteProvider("provider-b").unwrap();
+    models.deleteProvider("provider-b").await.unwrap();
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), replacement);
     assert!(history.readPluginExtension("host.chat.model.selection", &target).unwrap().is_some());
-    models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![other]).unwrap()).unwrap();
+    models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![other]).unwrap()).await.unwrap();
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), replacement);
 
     core.setChatModelBinding("chat-a".into(), Some(global.clone()))
@@ -276,7 +276,7 @@ fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices() {
     );
     plugin.providerTypeId = "toolpkg:fixture-provider:chat".into();
     plugin.models = vec![ModelProfile::new("plugin-model".into())];
-    models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![plugin]).unwrap()).unwrap();
+    models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![plugin]).unwrap()).await.unwrap();
     let plugin_binding = FunctionModelBinding::new("plugin-provider".into(), "plugin-model".into());
     core.setChatModelBinding("chat-a".into(), Some(plugin_binding.clone())).unwrap();
     assert_eq!(history.readPluginExtension("host.chat.model.selection", &target).unwrap(),

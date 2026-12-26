@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use arc_swap::ArcSwap;
 
 use operit_plugin_sdk::javascript::{JsPackageToolCallRequest, JsPackageToolCallResult};
 
@@ -15,14 +16,14 @@ use crate::ToolExecutionManager::{
 /// Executes one SDK package through the host JavaScript and tool runtimes.
 pub struct PackageToolExecutor {
     packageName: String,
-    packageManager: Arc<Mutex<RuntimePackageManager>>,
+    packageManager: Arc<ArcSwap<RuntimePackageManager>>,
 }
 
 impl PackageToolExecutor {
     /// Creates an executor bound to one package and the shared package runtime.
     pub fn new(
         packageName: String,
-        packageManager: Arc<Mutex<RuntimePackageManager>>,
+        packageManager: Arc<ArcSwap<RuntimePackageManager>>,
     ) -> Self {
         Self { packageName, packageManager }
     }

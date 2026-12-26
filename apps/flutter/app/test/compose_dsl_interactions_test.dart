@@ -260,6 +260,34 @@ void main() {
     },
   );
 
+  testWidgets('Box onClick handles tab labels and padding once per tap', (
+    tester,
+  ) async {
+    final events = <(String, Object?)>[];
+    const labels = ['自动提取', '检索', '历史重建'];
+    await mount(
+      tester,
+      node('Row', {'fillMaxWidth': true}, [
+        for (final label in labels)
+          node('Box', {
+            'weight': 1,
+            'contentAlignment': 'center',
+            'paddingVertical': 8,
+            'onClick': action(label),
+          }, [text(label)]),
+      ]),
+      events,
+    );
+    await tester.tap(find.text('检索'));
+    await tester.pump();
+    final history = tester.getRect(find.text('历史重建'));
+    await tester.tapAt(history.topCenter - const Offset(0, 4));
+    await tester.pump();
+    await tester.tap(find.text('自动提取'));
+    await tester.pump();
+    expect(events.map((event) => event.$1), ['检索', '历史重建', '自动提取']);
+  });
+
   testWidgets(
     'combinedClickable exposes tap and opens its menu by long press or secondary click',
     (tester) async {

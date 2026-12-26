@@ -1,3 +1,4 @@
+use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use crate::output::CoreCommandOutput;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
 use operit_tools::tools::packTool::RuntimePackageManager::BundledExternalPackageCandidate;
@@ -27,7 +28,7 @@ pub async fn run_plugin_command(
         "list" => list_plugins(tool_handler, output),
         "commands" => list_plugin_commands(registry, output),
         "exec" => execute_plugin_command(registry, &args[1..], output).await,
-        "more" => list_more_plugins(tool_handler, output),
+        "more" => list_more_plugins(tool_handler, output).await,
         "show" => {
             let name = args
                 .get(1)
@@ -39,7 +40,7 @@ pub async fn run_plugin_command(
                 .get(1)
                 .ok_or_else(|| "usage: operit2 plugin import <toolpkg-path>".to_string())?;
             let package_manager = package_manager(&tool_handler);
-            let import = package_manager.lock().expect("package manager mutex poisoned")
+            let import = package_manager.load_full()
                 .addPackageFileFromExternalStorageResult(path);
             let result = import.await?;
             output.push_stdout_line(format!("Plugin imported: {}", result.packageName));
@@ -52,13 +53,13 @@ pub async fn run_plugin_command(
             let name = args
                 .get(1)
                 .ok_or_else(|| "usage: operit2 plugin load <name>".to_string())?;
-            load_more_plugin(tool_handler, name, output)
+            load_more_plugin(tool_handler, name, output).await
         }
         "delete" | "remove" => {
             let name = args
                 .get(1)
                 .ok_or_else(|| "usage: operit2 plugin delete <name>".to_string())?;
-            delete_plugin(tool_handler, name, output)
+            delete_plugin(tool_handler, name, output).await
         }
         "enable" => set_plugin_enabled(tool_handler, args.get(1), true, output).await,
         "disable" => set_plugin_enabled(tool_handler, args.get(1), false, output).await,
@@ -107,9 +108,7 @@ async fn execute_plugin_command(
 /// Lists loaded ToolPkg plugins.
 fn list_plugins(tool_handler: AIToolHandler, output: &mut CoreCommandOutput) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let mut guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
+    let guard = package_manager.load_full();
     let enabled = enabled_plugin_names_from_manager(&guard);
     let plugins = guard.getToolPkgContainerRuntimes();
     let mut items = Vec::new();
@@ -145,15 +144,12 @@ fn list_plugins(tool_handler: AIToolHandler, output: &mut CoreCommandOutput) -> 
 }
 
 /// Lists bundled ToolPkg plugins available to load.
-fn list_more_plugins(
+async fn list_more_plugins(
     tool_handler: AIToolHandler,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let mut guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
-    let candidates = guard.getBundledExternalPackageCandidates();
+    let candidates = RuntimePackageManager::edit(&package_manager, |owner| owner.getBundledExternalPackageCandidates()).await;
     let mut items = Vec::new();
     output.push_stdout_line(format!("Bundled plugins: {}", candidates.len()));
     for candidate in candidates {
@@ -171,9 +167,7 @@ fn show_plugin(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
+    let guard = package_manager.load_full();
     let plugin = guard
         .getToolPkgContainerRuntime(name)
         .ok_or_else(|| format!("plugin not found: {name}"))?;
@@ -263,16 +257,13 @@ fn show_plugin(
 }
 
 /// Loads one bundled ToolPkg plugin into user package storage.
-fn load_more_plugin(
+async fn load_more_plugin(
     tool_handler: AIToolHandler,
     name: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let mut guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
-    let message = guard.importBundledExternalPackage(name);
+    let message = RuntimePackageManager::edit(&package_manager, |owner| owner.importBundledExternalPackage(name)).await;
     output.push_stdout_line(format!("Plugin loaded: {name}"));
     output.push_stdout_line(message.clone());
     output.setJsonStdout(serde_json::json!({
@@ -284,16 +275,13 @@ fn load_more_plugin(
 }
 
 /// Deletes one external ToolPkg plugin.
-fn delete_plugin(
+async fn delete_plugin(
     tool_handler: AIToolHandler,
     name: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let mut guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
-    if !guard.deletePackage(name) {
+    if !RuntimePackageManager::edit(&package_manager, |owner| owner.deletePackage(name)).await {
         return Err(format!("Failed to delete plugin: {name}"));
     }
     output.push_stdout_line(format!("Plugin deleted: {name}"));
@@ -343,10 +331,10 @@ async fn set_plugin_enabled(
     })?;
     let package_manager = package_manager(&tool_handler);
     let message = if enabled {
-        let enabled = package_manager.lock().expect("package manager mutex poisoned").enableToolPkgContainer(name);
+        let enabled = RuntimePackageManager::edit(&package_manager, |owner| owner.enableToolPkgContainer(name)).await;
         enabled.await
     } else {
-        package_manager.lock().expect("package manager mutex poisoned").disableToolPkgContainer(name)
+        RuntimePackageManager::edit(&package_manager, |owner| owner.disableToolPkgContainer(name)).await
     };
     output.push_stdout_line(format!("Plugin {}: {name}", enabled_status(enabled)));
     output.push_stdout_line(message.clone());
@@ -373,7 +361,7 @@ fn enabled_plugin_names_from_manager(
 fn package_manager(
     tool_handler: &AIToolHandler,
 ) -> std::sync::Arc<
-    std::sync::Mutex<operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager>,
+    arc_swap::ArcSwap<RuntimePackageManager>,
 > {
     tool_handler.getOrCreatePackageManager()
 }

@@ -327,17 +327,17 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
                 onOutput(bytes, finalFrame)
             }),
             Box::new(move |result| {
-                let completion = Arc::new(std::sync::Mutex::new(Some(onComplete)));
+                let completion = Arc::new(super::ServiceSnapshot::AtomicTake::new(onComplete));
                 let delivered = completion.clone();
                 let scheduled = completionScheduler.scheduleHostRuntimeTask("terminal-session-completed", Box::new(move || {
                     let result = result.and_then(|receipt| { self.publish_sessions()?; Ok(receipt) });
-                    let complete = delivered.lock().unwrap_or_else(|error| error.into_inner()).take();
+                    let complete = delivered.take();
                     if let Some(complete) = complete {
                         complete(result);
                     }
                 }));
                 if let Err(error) = scheduled {
-                    let complete = completion.lock().unwrap_or_else(|error| error.into_inner()).take();
+                    let complete = completion.take();
                     if let Some(complete) = complete {
                         complete(Err(error));
                     }

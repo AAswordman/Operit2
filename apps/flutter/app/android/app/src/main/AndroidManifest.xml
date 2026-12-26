@@ -117,6 +117,7 @@
         </service>
         <activity
             android:name=".DataRescueActivity"
+            android:launchMode="singleTask"
             android:enabled="${operitAppCoreEnabled}"
             android:label="@string/data_rescue_shortcut_short"
             android:exported="true"
@@ -125,6 +126,11 @@
             android:theme="@style/NormalTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode">
         </activity>
+        <receiver
+            android:name=".DataRescueHandoffReceiver"
+            android:enabled="${operitAppCoreEnabled}"
+            android:exported="false"
+            android:process=":maintenance" />
         <activity
             android:name=".NativeCrashActivity"
             android:exported="false"

@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.Display
+import app.operit.keep_alive.OperitKeepAlivePlugin
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import dev.floating_windows.FloatingWindowsPlugin
@@ -31,6 +32,8 @@ class MainActivity : FlutterActivity() {
 
     /** Initializes the runtime host while Flutter owns the system bar layout. */
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Flutter attaches the work notification listener during super.onCreate.
+        clearRestoredActivation(intent, savedInstanceState != null)
         super.onCreate(savedInstanceState)
         activeActivity = this
         recordNotificationActivation(intent)
@@ -110,6 +113,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onNewIntent(intent: Intent) {
+        clearRestoredActivation(intent, false)
         super.onNewIntent(intent)
         setIntent(intent)
         recordNotificationActivation(intent)
@@ -155,9 +159,18 @@ class MainActivity : FlutterActivity() {
         return ownerSystem
     }
 
-    /** Parses and records the notification activation embedded in one launch intent. */
+    /** Prevents Android task restoration from replaying a previous notification tap. */
+    private fun clearRestoredActivation(intent: Intent?, restoring: Boolean) {
+        if (intent == null) return
+        if (!restoring && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) return
+        intent.removeExtra(NOTIFICATION_ACTIVATION_EXTRA)
+        OperitKeepAlivePlugin.clearWorkActivation(intent)
+    }
+
+    /** Consumes the notification activation embedded in one launch intent. */
     private fun recordNotificationActivation(intent: Intent?) {
         val encodedActivation = intent?.getStringExtra(NOTIFICATION_ACTIVATION_EXTRA) ?: return
+        intent.removeExtra(NOTIFICATION_ACTIVATION_EXTRA)
         when (
             val decoded = NotificationActivationCodec.decode(encodedActivation) { message, error ->
                 Log.w(TAG, message, error)

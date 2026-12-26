@@ -8,6 +8,8 @@ use operit_host_api::{
 use operit_store::db::AppDatabase::AppDatabase;
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 
+use crate::core::application::NodeIdentityReplacement;
+
 use crate::data::backup::Operit1SnapshotImportManager::{
     observeOperit1SnapshotImportProgress, publishOperit1SnapshotImportProgress,
     Operit1ModelConfigImportResult, Operit1ModelConfigSnapshotPreview,
@@ -184,32 +186,41 @@ impl SnapshotImportManager {
 
     /// Validates every entry before creating fresh identities in the local store.
     pub async fn importJson(&self, archive: StagedArchive) -> Result<Vec<String>, String> {
-        self.jsonTask(
-            move |manager| {
-                let mut reader = manager.jsonReader(&archive)?;
-                let preview = JsonBatch::inspect(&mut reader)?;
-                match preview.kind.as_str() {
-                    "chat" | "chats" => {
-                        let store = manager.chatStore()?;
-                        JsonBatch::import(&mut reader, |entry, input| {
-                            let ChatJson::Document::Chat { title, .. } = entry else {
-                                return Err("Expected a conversation".into());
-                            };
-                            store.importChatMessages(title, |emit| ChatJson::readChat(input, emit))
-                        })
-                    }
-                    "model" | "models" => {
-                        let store = ModelConfigManager::withStorage(manager.storageHost.clone());
-                        JsonBatch::import(&mut reader, |_, input| {
-                            ModelJson::importModel(&store, input)
-                        })
-                    }
-                    _ => Err("Unsupported JSON archive".into()),
-                }
-            },
-            |_, _| {},
-        )
-        .await
+        let manager = self.clone();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeBlockingAsyncTask(
+            "json-import",
+            Box::new(move || Box::pin(async move {
+                let result = manager.importJsonArchive(archive).await;
+                let _ = sender.send(result);
+            })),
+        ).map_err(|error| error.to_string())?;
+        receiver.await.map_err(|error| error.to_string())?
+    }
+
+    /// Validates a staged archive and acquires one edit guard for a streamed model batch.
+    async fn importJsonArchive(&self, archive: StagedArchive) -> Result<Vec<String>, String> {
+        let mut reader = self.jsonReader(&archive)?;
+        let preview = JsonBatch::inspect(&mut reader)?;
+        match preview.kind.as_str() {
+            "chat" | "chats" => {
+                let store = self.chatStore()?;
+                JsonBatch::import(&mut reader, |entry, input| {
+                    let ChatJson::Document::Chat { title, .. } = entry else {
+                        return Err("Expected a conversation".into());
+                    };
+                    store.importChatMessages(title, |emit| ChatJson::readChat(input, emit))
+                })
+            }
+            "model" | "models" => {
+                let store = ModelConfigManager::withStorage(self.storageHost.clone());
+                let mut transaction = super::ToolPkgProviderAuthService::ToolPkgProviderAuthService::beginProfileEdit(&self.storageHost).await;
+                JsonBatch::import(&mut reader, |_, input| {
+                    ModelJson::importModel(&store, &mut transaction, input)
+                })
+            }
+            _ => Err("Unsupported JSON archive".into()),
+        }
     }
 
     /// Opens the current runtime owner's shared chat store.
@@ -341,6 +352,29 @@ impl SnapshotImportManager {
         .restoreSnapshotSource(source)
     }
 
+    /// Derives the old owner from the sealed archive, never from a caller-supplied node id.
+    #[allow(non_snake_case)]
+    pub fn restoreAndRebindRawSnapshot(&self, archive: StagedArchive) -> Result<(), String> {
+        let source = self.archiveTransferManager.openStagedArchive(&archive)?;
+        AppDatabase::closeDatabase();
+        RawSnapshotBackupManager::new(
+            self.storageHost.clone(), self.storageWriteHost.clone(), self.secretStore.clone(),
+        ).restoreWithIdentity(source, true)
+    }
+
+    /// List unresolved owners after restoring an archive without exporter metadata.
+    pub fn detachedSnapshotOwners(&self) -> Result<Vec<String>, String> {
+        NodeIdentityReplacement::detachedOwners(self.storageHost.clone())
+    }
+
+    /// Recheck the user's choice against current ownership before scheduling the restart.
+    pub fn repairSnapshotOwner(&self, sourceNodeId: String) -> Result<(), String> {
+        if !self.detachedSnapshotOwners()?.contains(&sourceNodeId) {
+            return Err("The selected owner is not a detached snapshot device".into());
+        }
+        NodeIdentityReplacement::prepareSnapshotRebind(self.storageHost.clone(), sourceNodeId)
+    }
+
     /// Previews an Operit1 model-configuration snapshot from a sealed archive.
     #[allow(non_snake_case)]
     pub fn inspectOperit1ModelConfigSnapshot(
@@ -364,7 +398,7 @@ impl SnapshotImportManager {
 
     /// Imports an Operit1 model configuration from a sealed archive into the selected profile.
     #[allow(non_snake_case)]
-    pub fn importOperit1ModelConfigSnapshot(
+    pub async fn importOperit1ModelConfigSnapshot(
         &self,
         archive: StagedArchive,
         configId: String,
@@ -374,7 +408,7 @@ impl SnapshotImportManager {
             self.archiveTransferManager.openStagedArchive(&archive)?,
             configId,
             modelId,
-        )
+        ).await
     }
 
     /// Imports one sealed Operit1 snapshot and publishes progress events.
@@ -387,38 +421,39 @@ impl SnapshotImportManager {
         let source = self.archiveTransferManager.openStagedArchive(&archive)?;
         let importer = self.operit1Importer();
         let (resultSender, resultReceiver) = tokio::sync::oneshot::channel();
-        // Keep the synchronous migration on the host-owned scheduler. The
-        // importer performs blocking storage/SQLite work, and the scheduler
-        // is the runtime's supported boundary for that work; do not create a
-        // task/thread directly here.
+        // Run SQLite on the host storage worker. Keep the sender outside the panic boundary.
         defaultHostRuntimeTaskSchedulerHost()
-            .scheduleHostRuntimeAsyncTask(
+            .scheduleHostRuntimeBlockingAsyncTask(
                 "operit1-snapshot-import",
                 Box::new(move || {
                     Box::pin(async move {
-                        publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress {
-                            stage: "parse".to_string(),
-                            title: "解析快照".to_string(),
-                            detail: "正在读取 Operit1 快照内容。".to_string(),
-                            progress: 0.04,
-                            active: true,
-                        });
-                        let _ = resultSender.send(importer.importSnapshotSource(
-                            source,
-                            sections.unwrap_or_else(|| {
-                                [
-                                    "model_config",
-                                    "speech",
-                                    "preferences",
-                                    "files",
-                                    "characters",
-                                    "chats",
-                                    "statistics",
-                                ]
-                                .map(str::to_string)
-                                .to_vec()
-                            }),
-                        ));
+                        let outcome = operit_link::isolation::future("Operit1 snapshot import", async {
+                            publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress {
+                                stage: "parse".to_string(),
+                                title: "解析快照".to_string(),
+                                detail: "正在读取 Operit1 快照内容。".to_string(),
+                                progress: 0.04,
+                                active: true,
+                            });
+                            Ok(importer.importSnapshotSource(
+                                source,
+                                sections.unwrap_or_else(|| {
+                                    [
+                                        "model_config",
+                                        "speech",
+                                        "preferences",
+                                        "files",
+                                        "characters",
+                                        "chats",
+                                        "statistics",
+                                    ]
+                                    .map(str::to_string)
+                                    .to_vec()
+                                }),
+                            ).await)
+                        }).await;
+                        let result = outcome.unwrap_or_else(|error| Err(error.to_string()));
+                        let _ = resultSender.send(result);
                     })
                 }),
             )

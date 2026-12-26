@@ -287,6 +287,7 @@ fn config() -> ResolvedModelConfig {
         apiKeyPool: Vec::new(),
         currentKeyIndex: 0,
         keyRotationMode: "ROUND_ROBIN".into(),
+        httpOptions: Default::default(),
         customHeaders: "{}".into(),
         requestLimitPerMinute: 0,
         maxConcurrentRequests: 0,

@@ -1,8 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
+use arc_swap::ArcSwapOption;
 
 #[path = "compat/v1/ChatArchive.rs"]
 mod v1_chat_archive;
+#[path = "McpInputs.rs"]
+mod mcp_inputs;
+use operit_tools::tools::mcp_runtime::plugins::MCPBridge::McpInputHandler;
 
 use operit_host_api::HostEnvironmentDescriptor;
 use operit_model::FunctionType::FunctionType;
@@ -56,13 +60,13 @@ impl ToolRuntimeSupportService {
             hostManager,
             chatRuntimeHolder,
             preparedChatDelivery: Default::default(),
-            chatTurnTransport: Arc::new(std::sync::Mutex::new(ChatTurnTransport::default())),
+            chatTurnTransport: Arc::new(ChatTurnTransport::default()),
             runtimeBindings: OnceLock::new(),
             chatProcessingState: OnceLock::new(),
             chatHistoryManager: OnceLock::new(),
-            coreNodeToolRuntime: RwLock::new(None),
+            coreNodeToolRuntime: ArcSwapOption::empty(),
             deviceToolRuntime: OnceLock::new(),
-            coreRouteChangeHandler: RwLock::new(None),
+            coreRouteChangeHandler: ArcSwapOption::empty(),
             coreLinkCommandHandler: OnceLock::new(),
         })
     }
@@ -84,9 +88,9 @@ pub struct RuntimeToolSupport {
     runtimeBindings: OnceLock<RuntimeToolBindings>,
     chatProcessingState: OnceLock<ChatRuntimeProcessingState>,
     chatHistoryManager: OnceLock<operit_store::repository::ChatHistoryManager::ChatHistoryManager>,
-    coreNodeToolRuntime: RwLock<Option<Arc<dyn CoreNodeToolRuntime>>>,
+    coreNodeToolRuntime: ArcSwapOption<Arc<dyn CoreNodeToolRuntime>>,
     deviceToolRuntime: OnceLock<Arc<dyn operit_tools::tools::DeviceTools::DeviceToolRuntime>>,
-    coreRouteChangeHandler: RwLock<Option<CoreRouteChangeHandler>>,
+    coreRouteChangeHandler: ArcSwapOption<CoreRouteChangeHandler>,
 }
 
 impl RuntimeToolSupport {
@@ -169,7 +173,7 @@ impl RuntimeToolSupport {
     pub fn startScheduledChatDelivery(self: &Arc<Self>) -> Result<(), String> {
         if self.hostManager.runtimeStorageHost.is_none() { return Ok(()); }
         let manager = self.runtimeBindings()?.toolHandler.getOrCreatePackageManager();
-        let readiness = manager.lock().map_err(|error| error.to_string())?.packageRegistryReadiness();
+        let readiness = manager.load_full().packageRegistryReadiness();
         let scheduler = self.hostManager.hostRuntimeTaskSchedulerHost.clone().ok_or("Scheduled chat scheduler is unavailable")?;
         let timer = scheduler.clone();
         let weak = Arc::downgrade(self);
@@ -249,6 +253,13 @@ impl RuntimeToolSupport {
 }
 
 impl ToolRuntimeSupport for RuntimeToolSupport {
+    /// Advertises interactive inputs only while an owner is listening.
+    fn mcpInputHandler(&self) -> Option<&dyn McpInputHandler> {
+        crate::services::RuntimeHostInteractionService::hasSystemCollector(
+            &self.hostManager.ownerInteractionScope,
+        ).then_some(self)
+    }
+
     /// Installs the live command handler once when the owning Core is composed.
     fn bindCoreLinkCommandHandler(&self, handler: operit_tools::runtime_support::CoreLinkCommandHandler) -> Result<(), String> {
         self.coreLinkCommandHandler.set(handler).map_err(|_| "Core network command handler is already installed".into())
@@ -368,11 +379,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Installs the live routing capability provided by the outer Core proxy.
     #[allow(non_snake_case)]
     fn bindCoreNodeToolRuntime(&self, runtime: Arc<dyn CoreNodeToolRuntime>) -> Result<(), String> {
-        *self
-            .coreNodeToolRuntime
-            .write()
-            .map_err(|error| format!("CoreNode tool runtime lock poisoned: {error}"))? =
-            Some(runtime);
+        self.coreNodeToolRuntime.store(Some(Arc::new(runtime)));
         Ok(())
     }
 
@@ -381,9 +388,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     fn coreNodeRouteState(&self) -> Result<RuntimeCoreNodeRouteState, String> {
         let runtime = self
             .coreNodeToolRuntime
-            .read()
-            .map_err(|error| format!("CoreNode tool runtime lock poisoned: {error}"))?
-            .clone()
+            .load_full()
             .ok_or_else(|| "CoreNode routing is not initialized".to_string())?;
         runtime.coreNodeRouteState()
     }
@@ -391,14 +396,12 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Installs the route change controller supplied by the owning Core application.
     #[allow(non_snake_case)]
     fn bindCoreRouteChangeHandler(&self, handler: CoreRouteChangeHandler) -> Result<(), String> {
-        let mut current = self
-            .coreRouteChangeHandler
-            .write()
-            .map_err(|error| format!("Core route change handler lock poisoned: {error}"))?;
-        if current.is_some() {
+        let previous = self.coreRouteChangeHandler.compare_and_swap(
+            &None::<Arc<CoreRouteChangeHandler>>, Some(Arc::new(handler)),
+        );
+        if previous.is_some() {
             return Err("Core route change handler is already bound".to_string());
         }
-        *current = Some(handler);
         Ok(())
     }
 
@@ -410,11 +413,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         targetNodeId: String,
         resumeContext: CoreRouteResumeContext,
     ) -> ToolRuntimeSupportFuture<'a, Result<(), String>> {
-        let handler = self
-            .coreRouteChangeHandler
-            .read()
-            .expect("Core route change handler lock must not be poisoned")
-            .clone();
+        let handler = self.coreRouteChangeHandler.load_full();
         Box::pin(async move {
             let handler =
                 handler.ok_or_else(|| "Core route change handler is not bound".to_string())?;
@@ -983,7 +982,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         use crate::services::core::ChatSendStream::ChatSendObservation;
         let chatId = match &request { ChatSendRequest::Submit { chatId, .. } | ChatSendRequest::Continue { chatId, .. } => chatId.clone() };
         let (observation, iterator) = ChatSendObservation::create(chatId);
-        let admitted = self.chatTurnTransport.lock().map_err(|_| "Native chat transport mutex poisoned".to_string())?
+        let admitted = self.chatTurnTransport
             .admit(owner, request, self.runtimeChatHistoryManager()?, if observeParts { Some(observation.clone()) } else { None })?;
         let executionId = admitted.handle.executionId.clone();
         let owner = owner.to_string();
@@ -996,7 +995,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 let _executionGuard = admitted.lease.requestGuard();
                 let result = runAdmittedChatTurn(holder.clone(), &admitted, &taskOwner).await;
                 let captured = {
-                    let mut runtime = holder.lock().await;
+                    let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
                     runtime.getCore(admitted.slot.clone()).messageProcessingDelegate
                         .nativeCommittedTurnReceipt(&admitted.handle.chatId, &admitted.handle.executionId)
                 };
@@ -1011,7 +1010,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
             })));
         if let Err(error) = schedule {
             let message = format!("Native chat send scheduling failed: {error}");
-            self.chatTurnTransport.lock().map_err(|_| format!("{message}; native transport mutex poisoned"))?
+            self.chatTurnTransport
                 .rejectScheduling(&owner, &executionId, message.clone())?;
             return Err(message);
         }
@@ -1023,13 +1022,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         &self, owner: &str, chatId: &str,
     ) -> Result<operit_plugin_sdk::js_sdk::chat::ChatCancelResult, String> {
         use operit_plugin_sdk::js_sdk::chat::ChatCancelResult;
-        let captured = {
-            let mut transport = self.chatTurnTransport.lock().map_err(|_| "Native chat transport mutex poisoned".to_string())?;
-            match transport.ownedActiveExecution(owner, chatId)? {
-                Some(executionId) => transport.requestCancellation(owner, &executionId)?.map(|(chatId, slot)| (executionId, chatId, slot)),
-                None => None,
-            }
-        };
+        let captured = self.chatTurnTransport.cancelOwnedActiveExecution(owner, chatId)?;
         let Some((executionId, capturedChatId, slot)) = captured else {
             // Team interrupts may target a manually resumed chat. Never cancel another
             // plugin's admitted execution, or a replacement generation after scheduling.
@@ -1050,7 +1043,8 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                         let runtime = self.chatRuntimeHolder.clone();
                         operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
                             .scheduleHostRuntimeAsyncTask("team-interrupt", Box::new(move || Box::pin(async move {
-                                let mut delegate = runtime.lock().await.getCore(ChatRuntimeSlot::MAIN)
+                                let mut delegate = operit_host_api::tracked_lock!("chatRuntimeHolder", runtime)
+                                    .getCore(ChatRuntimeSlot::MAIN)
                                     .messageProcessingDelegate.clone_for_core();
                                 if let Err(error) = delegate.cancelWorkGeneration(id, turn_id).await {
                                     operit_util::AppLogger::AppLogger::e("TeamInterrupt", &error);
@@ -1066,13 +1060,13 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeAsyncTask("native-chat-cancel", Box::new(move || Box::pin(async move {
                 let pending = {
-                    let mut runtime = holder.lock().await;
+                    let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
                     runtime.getCore(slot).cancelNativeChatExecution(&capturedChatId, &executionId)
                 };
                 if let Err(error) = pending.await {
                     operit_util::AppLogger::AppLogger::e("NativeChatCancel", &error);
                 }
-                holder.lock().await.observeStats();
+                operit_host_api::tracked_lock!("chatRuntimeHolder", holder).observeStats();
             }))).map_err(|error| format!("Native chat cancellation scheduling failed: {error}"))?;
         Ok(ChatCancelResult { chatId: chatId.to_string(), cancelRequested: true })
     }
@@ -1088,7 +1082,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
             use operit_plugin_sdk::js_sdk::results::{JsOptional, MessageSendOutcome, MessageSendResultData};
             let slot = runtimeChatSlotToRuntimeSlot(request.slot);
             let (mut context, chatInputHandler) = {
-                let mut holder = self.chatRuntimeHolder.lock().await;
+                let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
                 let core = holder.getCore(slot.clone());
                 let chatId = match request.chatId.clone() {
                     Some(chatId) => chatId,
@@ -1128,17 +1122,17 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
             // Only this native, successfully awaited dispatch may mark the submit as handled.
             request.turnOptions.chatInputSubmitRequestedHandled = true;
             request.turnOptions.chatInputSubmittedHandled = true;
-            let submission = {
-                let mut holder = self.chatRuntimeHolder.lock().await;
+            let pending = {
+                let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder);
                 let core = holder.getCore(slot.clone());
                 let reply = request.replyToMessageTimestamp.map(|timestamp| core.chatHistoryDelegate.chatHistoryManager
                     .loadChatMessageVariant(&context.chatId, timestamp, 0).map_err(|error| error.to_string())).transpose()?;
-                let submission = core.startUserMessage(PromptFunctionType::CHAT, request.participantId,
+                core.startUserMessage(PromptFunctionType::CHAT, request.participantId,
                     Some(context.chatId), request.message, request.proxySenderName, None, None,
-                    request.attachments, reply, request.turnOptions, None).await?;
-                holder.observeStats();
-                submission
+                    request.attachments, reply, request.turnOptions, None)
             };
+            let submission = pending.await?;
+            operit_host_api::tracked_lock!("chatRuntimeHolder", self.chatRuntimeHolder).observeStats();
             submission.wait().await
         })
     }
@@ -1149,20 +1143,37 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         &'a self,
         request: RuntimeChatCallRequest,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> {
-        Box::pin(async move {
-            let chatId = operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolRuntimeContext()
-                .and_then(|context| context.callerChatId);
-            let modelErrors = self.chatRuntimeHolder.lock().await
+        Box::pin(async move { self.prepareFunctionalModel(request, None)().await.map(|(_, text)| text) })
+    }
+}
+
+impl RuntimeToolSupport {
+    /// Captures the originating chat before creating the local provider future on its executor.
+    fn prepareFunctionalModel(
+        &self,
+        request: RuntimeChatCallRequest,
+        sampling: Option<mcp_inputs::SamplingOptions>,
+    ) -> impl FnOnce() -> ToolRuntimeSupportFuture<'static, Result<(String, String), String>> + Send + 'static {
+        let chatId = operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolRuntimeContext()
+            .and_then(|context| context.callerChatId);
+        let bindings = self.runtimeBindings().cloned();
+        let hostManager = self.hostManager.clone();
+        let chatRuntimeHolder = self.chatRuntimeHolder.clone();
+        move || Box::pin(async move {
+            let modelErrors = operit_host_api::tracked_lock!("chatRuntimeHolder", chatRuntimeHolder)
                 .getCore(ChatRuntimeSlot::MAIN).messageProcessingDelegate.toastEventFlow.clone();
             let providerErrors = modelErrors.clone();
             let providerChatId = chatId.clone();
-            let bindings = self.runtimeBindings()?.clone();
+            let bindings = bindings?;
             let mut service =
                 EnhancedAIService::new(bindings.toolHandler, bindings.providerRuntimeContext);
-            let (modelConfig, modelParameters, aiService) = service
+            let (modelConfig, mut modelParameters, aiService) = service
                 .multi_service_manager
                 .getServiceBundleForFunction(request.functionType.clone())
                 .map_err(|error| error.to_string())?;
+            if let Some(options) = &sampling {
+                options.apply(&mut modelParameters);
+            }
             let providerModel = {
                 let provider = aiService.lock().await;
                 provider.provider_model()
@@ -1221,7 +1232,11 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 }
             }).await;
             if let Some(error) = eventError { return Err(error); }
-            let output = operit_model::MessagePartCodec::MessagePartCodec::assistantMarkup(state.parts());
+            let output = if sampling.is_some() {
+                operit_model::MessagePartCodec::MessagePartCodec::visibleText(state.parts())
+            } else {
+                operit_model::MessagePartCodec::MessagePartCodec::assistantMarkup(state.parts())
+            };
             ensure_response_completed(response.as_ref()).map_err(|error| {
                 let message = error.to_string();
                 modelErrors.set_value(Some(crate::services::core::MessageProcessingDelegate::ChatToastEvent {
@@ -1268,7 +1283,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     Some(cost) => cost,
                     None => (0.0, String::new()),
                 };
-                operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?, self.hostManager.runtimeSqliteHost.clone().ok_or("Runtime SQLite is unavailable")?)
+                operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?, hostManager.runtimeSqliteHost.clone().ok_or("Runtime SQLite is unavailable")?)
                     .recordProviderModelRequestDetailed(
                         operit_store::repository::UsageStatisticsStore::UsageRequestCapture {
                             reportedUsage,
@@ -1298,7 +1313,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     )
                     .map_err(|error| error.to_string())?;
             }
-            Ok(output)
+            Ok((modelConfig.modelId, output))
         })
     }
 
@@ -1311,21 +1326,19 @@ async fn finalizeAdmittedChatSend(
     captured: Option<operit_plugin_sdk::js_sdk::results::MessageSendResultData>,
 ) -> Result<operit_plugin_sdk::js_sdk::results::MessageSendResultData, String> {
     use operit_plugin_sdk::js_sdk::results::MessageSendOutcome;
-    let prepared = {
-        let mut registry = transport.lock().map_err(|_| "Native chat transport mutex poisoned".to_string())?;
-        registry.settle(&admitted.handle.executionId, result.clone(), captured)?;
-        registry.prepareFinish(owner, &admitted.handle.sequenceId)?
-    };
+    let prepared = transport.settleAndPrepareFinish(
+        owner, &admitted.handle.executionId, &admitted.handle.sequenceId, result.clone(), captured,
+    )?;
     let (slot, notifyReply, receipt) = prepared;
     let publication = if matches!(&result, Ok(value) if matches!(value.outcome, MessageSendOutcome::Blocked { .. } | MessageSendOutcome::Consumed { .. })) {
         Ok(())
     } else {
-        let mut runtime = holder.lock().await;
+        let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
         let publication = runtime.getCore(slot).finishNativeChatSequence(&receipt, notifyReply, matches!(admitted.work, AdmittedChatTurnWork::Submit { .. }));
         runtime.observeStats();
         publication
     };
-    let release = transport.lock().map_err(|_| "Native chat transport mutex poisoned".to_string())?
+    let release = transport
         .completeFinish(owner, &admitted.handle.sequenceId);
     let cleanup = match (publication, release) {
         (Ok(()), Ok(())) => Ok(()),
@@ -1336,7 +1349,7 @@ async fn finalizeAdmittedChatSend(
         (Ok(result), Ok(())) => {
             if let Some(participantId) = admitted.work.summaryParticipantAfter(&result.outcome) {
                 let (mut coordinator, mut service) = {
-                    let mut runtime = holder.lock().await;
+                    let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
                     let core = runtime.getCore(admitted.slot.clone());
                     let service = core.enhancedAiService.as_ref()
                         .ok_or("Completed chat execution has no enhanced AI service")?.clone();
@@ -1358,7 +1371,6 @@ async fn finalizeAdmittedChatSend(
 async fn runAdmittedChatTurn(
     holder: Arc<AsyncMutex<ChatRuntimeHolder>>, admitted: &AdmittedChatTurn, owner: &str,
 ) -> Result<operit_plugin_sdk::js_sdk::results::MessageSendResultData, String> {
-    use std::sync::atomic::Ordering;
     use operit_plugin_sdk::js_sdk::chat::ChatInitialTurn;
     use operit_plugin_sdk::js_sdk::results::{JsOptional, MessageSendOutcome, MessageSendResultData};
     use operit_model::ChatTurnOptions::{ChatTurnContinuation, ChatTurnOptions};
@@ -1366,7 +1378,7 @@ async fn runAdmittedChatTurn(
         ToolPkgChatInputHookBridge, CHAT_INPUT_EVENT_SUBMITTED, CHAT_INPUT_SUBMIT_ACTION_ALLOW,
         CHAT_INPUT_SUBMIT_ACTION_REPLACE, CHAT_INPUT_SUBMIT_ACTION_BLOCK, CHAT_INPUT_SUBMIT_ACTION_CONSUME,
     };
-    if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
+    if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
     let chatId = &admitted.handle.chatId;
     let (participantId, message, attachments, replyTimestamp, continuation, hideUserMessage, workParentChatId) = match &admitted.work {
         AdmittedChatTurnWork::Submit { input, turn } => {
@@ -1376,7 +1388,7 @@ async fn runAdmittedChatTurn(
                 mimeType: attachment.mimeType.clone(), fileSize: attachment.fileSize, content: attachment.content.clone(),
             }).collect::<Vec<_>>();
             let (mut context, sequenceHandler) = {
-                let mut runtime = holder.lock().await;
+                let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
                 let core = runtime.getCore(admitted.slot.clone());
                 let sequenceHandler = core.toolPkgHandlerForPluginHooks()?;
                 let context = core.prepareChatInputSubmit(
@@ -1408,11 +1420,11 @@ async fn runAdmittedChatTurn(
             context.selectionStart = context.text.chars().count() as i32;
             context.selectionEnd = context.selectionStart;
             ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&sequenceHandler, context).await?;
-            if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
+            if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
             match turn {
                 ChatInitialTurn::RecordOnly => {
-                    let mut runtime = holder.lock().await;
-                    if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
+                    let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
+                    if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
                     let result = runtime.getCore(admitted.slot.clone()).recordOnlySequenceInput(chatId, &text,
                         &attachments, input.replyToMessageTimestamp.as_value().copied(), &admitted.lease);
                     runtime.observeStats();
@@ -1425,8 +1437,8 @@ async fn runAdmittedChatTurn(
             (Some(participantId.clone()), String::new(), Vec::new(), None, Some(ChatTurnContinuation { userMessageTimestamp: *userMessageTimestamp }), false, None),
     };
     let submission = {
-        let mut runtime = holder.lock().await;
-        if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
+        let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
+        if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
         let core = runtime.getCore(admitted.slot.clone());
         let reply = replyTimestamp.map(|timestamp| core.chatHistoryDelegate.chatHistoryManager
             .loadChatMessageVariant(chatId, timestamp, 0).map_err(|error| error.to_string())).transpose()?;
@@ -1452,8 +1464,8 @@ async fn runAdmittedChatTurn(
     };
     let submission = submission.await?;
     let cancellation = {
-        let mut runtime = holder.lock().await;
-        let cancellation = admitted.cancelled.load(Ordering::Acquire).then(|| {
+        let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
+        let cancellation = admitted.isCancelled().then(|| {
             runtime.getCore(admitted.slot.clone())
                 .cancelNativeChatExecution(chatId, &admitted.handle.executionId)
         });
@@ -1462,7 +1474,7 @@ async fn runAdmittedChatTurn(
     };
     if let Some(cancellation) = cancellation {
         cancellation.await?;
-        holder.lock().await.observeStats();
+        operit_host_api::tracked_lock!("chatRuntimeHolder", holder).observeStats();
     }
     submission.wait().await
 }

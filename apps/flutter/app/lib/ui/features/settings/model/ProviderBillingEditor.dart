@@ -298,7 +298,7 @@ class ProviderBillingEditor extends StatelessWidget {
                             runSpacing: 5,
                             children: <Widget>[
                               for (final mult in _quickMultipliers)
-                                _SatinChoiceChip(
+                                ProviderChoiceChip(
                                   label: '${formatCompactMultiplier(mult)}×',
                                   selected: (active - mult).abs() < 0.0001,
                                   onTap: () {
@@ -559,7 +559,7 @@ class _RateWindowCardState extends State<_RateWindowCard> {
                   runSpacing: 4,
                   children: <Widget>[
                     for (var d = 0; d < 7; d++)
-                      _SatinChoiceChip(
+                      ProviderChoiceChip(
                         label: dayLabels[d],
                         selected: _days.contains(d),
                         compact: true,
@@ -1508,8 +1508,8 @@ class _SatinSegmentedPills<T> extends StatelessWidget {
   }
 }
 
-class _SatinChoiceChip extends StatelessWidget {
-  const _SatinChoiceChip({
+class ProviderChoiceChip extends StatelessWidget {
+  const ProviderChoiceChip({
     required this.label,
     required this.selected,
     required this.onTap,

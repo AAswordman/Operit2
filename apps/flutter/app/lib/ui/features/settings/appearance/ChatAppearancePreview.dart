@@ -177,7 +177,7 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
                     child: _wrapHotspot(
                       widget.onTapInput,
                       IgnorePointer(
-                        child: ExcludeFocus(child: _buildInput(l10n, snapshot)),
+                        child: ExcludeFocus(child: _buildInput(snapshot)),
                       ),
                     ),
                   ),
@@ -248,14 +248,9 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
   }
 
   /// Builds an inert production composer using the explicit preview appearance.
-  Widget _buildInput(AppLocalizations l10n, ThemePreferenceSnapshot snapshot) {
+  Widget _buildInput(ThemePreferenceSnapshot snapshot) {
     final viewModel = widget.viewModel ?? _defaultViewModel;
-    final inputState =
-        widget.showRichSamples && snapshot.showInputProcessingStatus
-        ? core_proxy.InputProcessingState.processing(
-            message: l10n.settingsAppearanceLivePreviewThinkingSample,
-          )
-        : core_proxy.InputProcessingState.idle();
+    final inputState = core_proxy.InputProcessingState.idle();
     switch (snapshot.inputStyle) {
       case UserPreferencesManager.INPUT_STYLE_AGENT:
         return AgentChatInputSection(

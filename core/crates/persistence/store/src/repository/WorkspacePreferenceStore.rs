@@ -116,6 +116,32 @@ impl WorkspacePreferenceStore {
         Ok(workspace)
     }
 
+    /// Rewrite only device-qualified mounts. Managed workspace roots already use local addresses.
+    pub fn rebindFolderOwner(&self, previousNodeId: &str, localNodeId: &str) -> Result<usize, PreferencesDataStoreError> {
+        if previousNodeId == localNodeId { return Ok(0); }
+        let mut changed = Vec::new();
+        for mut workspace in self.getAll()? {
+            let mut touched = false;
+            for folder in &mut workspace.folders {
+                let Some((owner, path)) = operit_vfs::VfsPath::splitNodePath(&folder.path) else { continue };
+                if owner == previousNodeId {
+                    folder.path = operit_vfs::VfsPath::nodePath(localNodeId, path);
+                    touched = true;
+                }
+            }
+            if touched {
+                changed.push((Self::workspaceDataKey(&workspace.id), serde_json::to_value(workspace)?));
+            }
+        }
+        let count = changed.len();
+        if count > 0 {
+            self.dataStore.edit(|preferences| {
+                for (key, value) in changed { preferences.set(&key, value); }
+            })?;
+        }
+        Ok(count)
+    }
+
     /// Deletes the independently synchronized record for one workspace.
     pub fn delete(&self, workspaceId: &str) -> Result<(), PreferencesDataStoreError> {
         if workspaceId.trim().is_empty() {

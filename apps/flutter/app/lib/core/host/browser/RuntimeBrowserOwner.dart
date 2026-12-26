@@ -810,36 +810,41 @@ class RuntimeBrowserOwner extends ChangeNotifier {
         runtimeBrowserPageDownloadScript,
       );
       _requireLiveTab(tab);
-      tab.controller
-        ..setOnConsoleMessage((message) {
-          _automation[tab.id]?.addConsoleMessage(message);
-          stores.userscripts.addLog('console', message.message);
-        })
-        ..addJavaScriptChannel(
-          'OperitUserscriptStorage',
-          onMessageReceived: (message) {
-            stores.userscripts.handleStorageMessage(message.message);
-          },
-        )
-        ..addJavaScriptChannel(
-          'OperitUserscriptRuntime',
-          onMessageReceived: (message) {
-            stores.userscripts.handleRuntimeMessage(message.message);
-            notifyListeners();
-          },
-        )
-        ..addJavaScriptChannel(
-          'OperitBrowserPopup',
-          onMessageReceived: (message) {
-            unawaited(_handlePopupMessage(tab.id, message.message));
-          },
-        )
-        ..addJavaScriptChannel(
-          'OperitBrowserNetwork',
-          onMessageReceived: (message) {
-            _automation[tab.id]?.addNetworkRequest(message.message);
-          },
-        );
+      await tab.controller.setOnConsoleMessage((message) {
+        _automation[tab.id]?.addConsoleMessage(message);
+        stores.userscripts.addLog('console', message.message);
+      });
+      await tab.controller.addJavaScriptChannel(
+        'OperitUserscriptStorage',
+        onMessageReceived: (message) {
+          stores.userscripts.handleStorageMessage(message.message);
+        },
+      );
+      await tab.controller.addJavaScriptChannel(
+        'OperitUserscriptRuntime',
+        onMessageReceived: (message) {
+          stores.userscripts.handleRuntimeMessage(message.message);
+          notifyListeners();
+        },
+      );
+      await tab.controller.addJavaScriptChannel(
+        'OperitBrowserPopup',
+        onMessageReceived: (message) {
+          unawaited(_handlePopupMessage(tab.id, message.message));
+        },
+      );
+      await tab.controller.addJavaScriptChannel(
+        'OperitBrowserNetwork',
+        onMessageReceived: (message) {
+          _automation[tab.id]?.addNetworkRequest(message.message);
+        },
+      );
+      _requireLiveTab(tab);
+      await tab.controller.addDocumentStartJavaScript(
+        _browserChromeHooks,
+        forMainFrameOnly: true,
+      );
+      _requireLiveTab(tab);
     }
     if (tab.capabilities.javaScriptDialogs &&
         tab.controller.platform.supportsAsynchronousJavaScriptDialogs) {
@@ -935,12 +940,13 @@ class RuntimeBrowserOwner extends ChangeNotifier {
           );
           _syncSessionRegistry(eventType: 'started', sessionId: tab.id);
           if (_supportsPageJavaScript(tab)) {
-            _injectUserscripts(
-              tab,
-              logicalUrl,
-              WorkspaceUserscriptRunAt.documentStart,
+            unawaited(
+              _injectUserscripts(
+                tab,
+                logicalUrl,
+                WorkspaceUserscriptRunAt.documentStart,
+              ),
             );
-            unawaited(_installBrowserChromeHooks(tab));
           }
         },
         onProgress: (progress) {
@@ -960,11 +966,18 @@ class RuntimeBrowserOwner extends ChangeNotifier {
             tag: _logTag,
             verboseLevel: VerboseLevel.level2,
           );
-          if (tab.isDisposed) {
-            return;
-          }
           if (tab.desktopMode && _supportsPageJavaScript(tab)) {
-            await _applyDesktopViewport(tab);
+            await _runPageSetup(tab, 'desktop viewport', () {
+              return tab.controller.runJavaScript(_desktopViewportScript);
+            });
+          }
+          // URL-backed web iframes cannot register scripts in their documents.
+          if (kIsWeb &&
+              tab.capabilities.pageHooks &&
+              _supportsPageJavaScript(tab)) {
+            await _runPageSetup(tab, 'browser hooks', () {
+              return tab.controller.runJavaScript(_browserChromeHooks);
+            });
           }
           if (tab.isDisposed) {
             return;
@@ -1102,27 +1115,37 @@ class RuntimeBrowserOwner extends ChangeNotifier {
     String url,
     WorkspaceUserscriptRunAt runAt,
   ) async {
-    if (tab.isDisposed) {
-      return;
-    }
     if (!_supportsPageJavaScript(tab)) {
       return;
     }
-    await stores.userscriptRuntime.injectForUrl(
-      tab.controller,
-      url,
-      runAt: runAt,
-    );
+    await _runPageSetup(tab, 'userscripts (${runAt.name})', () {
+      return stores.userscriptRuntime.injectForUrl(
+        tab.controller,
+        url,
+        runAt: runAt,
+      );
+    });
   }
 
-  Future<void> _installBrowserChromeHooks(WorkspaceBrowserTabState tab) {
-    if (tab.isDisposed) {
-      return Future<void>.value();
+  Future<void> _runPageSetup(
+    WorkspaceBrowserTabState tab,
+    String operation,
+    Future<void> Function() run,
+  ) async {
+    try {
+      await run();
+    } catch (error, stackTrace) {
+      if (tab.isDisposed) return;
+      ClientLogger.w(
+        'page setup failed tab=${tab.id} operation=$operation',
+        tag: _logTag,
+        error: error,
+        stackTrace: stackTrace,
+      );
     }
-    if (!_supportsPageJavaScript(tab)) {
-      return Future<void>.value();
-    }
-    return tab.controller.runJavaScript(r'''
+  }
+
+  static const _browserChromeHooks = r'''
 (function() {
   if (window.__operitBrowserChromeHooksInstalled) return;
   window.__operitBrowserChromeHooksInstalled = true;
@@ -1201,8 +1224,7 @@ class RuntimeBrowserOwner extends ChangeNotifier {
     return xhr;
   };
 })();
-''');
-  }
+''';
 
   /// Handles a popup command emitted by one real owner WebView session.
   Future<void> _handlePopupMessage(
@@ -1315,25 +1337,19 @@ class RuntimeBrowserOwner extends ChangeNotifier {
     await tab.controller.setZoomFactor(tab.zoomFactor);
   }
 
-  Future<void> _applyDesktopViewport(WorkspaceBrowserTabState tab) {
-    if (tab.isDisposed) {
-      return Future<void>.value();
-    }
-    if (!_supportsPageJavaScript(tab)) {
-      return Future<void>.value();
-    }
-    return tab.controller.runJavaScript(r'''
+  static const _desktopViewportScript = r'''
 (function() {
   let viewport = document.querySelector('meta[name="viewport"]');
   if (!viewport) {
     viewport = document.createElement('meta');
     viewport.setAttribute('name', 'viewport');
-    document.head.appendChild(viewport);
+    const container = document.head || document.documentElement;
+    if (!container) return;
+    container.appendChild(viewport);
   }
   viewport.setAttribute('content', 'width=1280, initial-scale=1.0');
 })();
-''');
-  }
+''';
 
   void _handlePermissionRequest(
     WorkspaceBrowserTabState tab,

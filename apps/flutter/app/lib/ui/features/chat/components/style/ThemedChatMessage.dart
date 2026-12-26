@@ -23,6 +23,7 @@ Widget buildThemedChatMessage({
   required ThemePreferenceSnapshot snapshot,
   required ColorScheme colorScheme,
   required ChatUiMessage message,
+  String? chatAvatarUri,
   VoidCallback? onIdentityTap,
   MarkdownContentSplitter? splitMarkdownContent,
   Future<void> Function(int timestamp)? onDeleteMessage,
@@ -46,7 +47,8 @@ Widget buildThemedChatMessage({
                 snapshot.showThinkingProcess),
       )
       .toList(growable: false);
-  final presentedBubbles = presentation?.bubbles
+  final presentedBubbles =
+      presentation?.bubbles
           .where(
             (parts) => _hasVisibleAssistantOutput(
               parts,
@@ -70,6 +72,12 @@ Widget buildThemedChatMessage({
     return SizedBox.shrink(key: key);
   }
   if (presentation != null) {
+    // A split reply without a personal portrait belongs to the chat avatar.
+    final portrait = readChatMessageIdentity(message)?.avatarUri;
+    final avatar =
+        message.sender == 'ai' && (portrait == null || portrait.trim().isEmpty)
+        ? chatAvatarUri
+        : portrait;
     final groups = <({String key, List<core_proxy.MessagePart> parts})>[
       if (structural.isNotEmpty) (key: 'response-structure', parts: structural),
       for (var index = 0; index < presentedBubbles.length; index++)
@@ -84,7 +92,8 @@ Widget buildThemedChatMessage({
           Padding(
             key: ValueKey(groups[index].key),
             padding: EdgeInsets.only(top: index == 0 ? 0 : 8),
-            child: buildThemedChatMessage(
+            child: _buildMessageBody(
+              identityAvatarUri: avatar,
               snapshot: snapshot,
               colorScheme: colorScheme,
               message: responseBubbleMessage(
@@ -102,7 +111,33 @@ Widget buildThemedChatMessage({
       ],
     );
   }
-  final identityAvatarUri = readChatMessageIdentity(message)?.avatarUri;
+  return _buildMessageBody(
+    key: key,
+    snapshot: snapshot,
+    colorScheme: colorScheme,
+    message: message,
+    identityAvatarUri: readChatMessageIdentity(message)?.avatarUri,
+    onIdentityTap: onIdentityTap,
+    splitMarkdownContent: splitMarkdownContent,
+    onDeleteMessage: onDeleteMessage,
+    onEditSummary: onEditSummary,
+    enableDialogs: enableDialogs,
+  );
+}
+
+/// Renders one message or a single part of a split response.
+Widget _buildMessageBody({
+  Key? key,
+  required ThemePreferenceSnapshot snapshot,
+  required ColorScheme colorScheme,
+  required ChatUiMessage message,
+  required String? identityAvatarUri,
+  VoidCallback? onIdentityTap,
+  MarkdownContentSplitter? splitMarkdownContent,
+  Future<void> Function(int timestamp)? onDeleteMessage,
+  ValueChanged<ChatUiMessage>? onEditSummary,
+  required bool enableDialogs,
+}) {
   // User messages pick their own style; AI, summary and system messages share
   // the AI style.
   final chatStyle = message.sender == 'user'

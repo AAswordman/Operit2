@@ -391,13 +391,13 @@ impl Operit1SnapshotImportManager {
 
     #[allow(non_snake_case)]
     /// Imports a full Operit1 snapshot from a range-readable source into runtime storage.
-    pub(crate) fn importSnapshotSource(
+    pub(crate) async fn importSnapshotSource(
         &self,
         source: Arc<dyn ArchiveSource>,
         sections: Vec<String>,
     ) -> Result<Operit1SnapshotImportResult, String> {
         AppLogger::i("Operit1SnapshotImport", "full snapshot import started");
-        let result = self.importSnapshotSourceInner(source, sections);
+        let result = self.importSnapshotSourceInner(source, sections).await;
         match &result {
             Ok(imported) => AppLogger::i(
                 "Operit1SnapshotImport",
@@ -422,7 +422,7 @@ impl Operit1SnapshotImportManager {
     }
 
     /// Runs the full Operit1 snapshot migration after its start has been logged.
-    fn importSnapshotSourceInner(
+    async fn importSnapshotSourceInner(
         &self,
         source: Arc<dyn ArchiveSource>,
         sections: Vec<String>,
@@ -439,9 +439,9 @@ impl Operit1SnapshotImportManager {
             publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::stage(
                 section, ["迁移模型配置", "迁移语音配置", "迁移偏好设置", "迁移资源文件", "迁移角色和记忆", "迁移聊天记录", "迁移用量统计"][index], "正在导入所选部分，异常内容将跳过并记录。", index as f32 / SECTIONS.len() as f32,
             ));
-            let outcome = (|| -> Result<(), String> {
+            let outcome: Result<(), String> = async {
                 match *section {
-                    "model_config" => result.modelConfig = Some(self.importAllModelConfigsFromParsed(&parsed, &mut result.issues)?),
+                    "model_config" => result.modelConfig = Some(self.importAllModelConfigsFromParsed(&parsed, &mut result.issues).await?),
                     "speech" => self.importSpeechPreferences(&parsed)?,
                     "preferences" => (result.importedDatastoreFiles, result.importedDatastoreKeys) =
                         self.importDataStorePreferences(&parsed, &plan, &mut result.issues)?,
@@ -453,11 +453,11 @@ impl Operit1SnapshotImportManager {
                         result.importedWorkspaceFiles = files.importedWorkspaceFiles;
                     }
                     "characters" => {
-                        let mut references = OperitChatArchive { archiveType: ARCHIVE_TYPE.to_string(), formatVersion: CURRENT_FORMAT_VERSION,
-                            exportedAt: currentTimeMillis(), workspaces: Vec::new(), chats: Vec::new() };
+                        let mut references = Operit1References::new();
                         if parsed.archive.hasEntry(ENTRY_DATABASE) {
                             match self.withStagedOperit1ChatDatabase(&parsed, |connection, schema| {
-                                buildChatArchiveFromOperit1Database(schema, connection, &plan, &mut |_| {}, &mut result.issues)
+                                AppLogger::trace_detail("Operit1SnapshotImport", "reading memory message references");
+                                readOperit1References(connection, schema)
                             }) {
                                 Ok(archive) => references = archive,
                                 Err(error) => result.issues.push(format!("characters/chat_references: {error}")),
@@ -471,7 +471,7 @@ impl Operit1SnapshotImportManager {
                     _ => unreachable!(),
                 }
                 Ok(())
-            })();
+            }.await;
             match outcome {
                 Ok(()) => result.completedSections.push(section.to_string()),
                 Err(error) => result.issues.push(format!("{section}: {error}（本部分可能已有内容写入，请核对结果）")),
@@ -503,16 +503,16 @@ impl Operit1SnapshotImportManager {
 
     #[allow(non_snake_case)]
     /// Imports one selected model configuration from a range-readable Operit1 source.
-    pub(crate) fn importModelConfigSnapshotSource(
+    pub(crate) async fn importModelConfigSnapshotSource(
         &self,
         source: Arc<dyn ArchiveSource>,
         configId: String,
         modelId: String,
     ) -> Result<Operit1ModelConfigImportResult, String> {
-        let result = (|| {
+        let result = async {
             let parsed = ParsedOperit1Snapshot::fromSource(source)?;
-            self.importModelConfigFromParsed(&parsed, configId, modelId)
-        })();
+            self.importModelConfigFromParsed(&parsed, configId, modelId).await
+        }.await;
         if let Err(error) = &result {
             AppLogger::e(
                 "Operit1SnapshotImport",
@@ -523,7 +523,7 @@ impl Operit1SnapshotImportManager {
     }
 
     #[allow(non_snake_case)]
-    fn importModelConfigFromParsed(
+    async fn importModelConfigFromParsed(
         &self,
         parsed: &ParsedOperit1Snapshot,
         configId: String,
@@ -547,7 +547,7 @@ impl Operit1SnapshotImportManager {
 
         let modelConfigManager = ModelConfigManager::withStorage(self.storageHost.clone());
         modelConfigManager
-            .replaceDefaultProviderProfile(provider.clone())
+            .replaceDefaultProviderProfile(provider.clone()).await
             .map_err(|error| error.to_string())?;
 
         let functionalConfigManager =
@@ -711,36 +711,34 @@ impl Operit1SnapshotImportManager {
                     );
                 }
             };
-            let mut archive = buildChatArchiveFromOperit1Database(
-                sourceSchema,
-                connection,
-                fileImportPlan,
-                &mut onMessageParsed,
-                issues,
-            )?;
-            if let Err(error) = resolveOperit1ArchiveBindings(&mut archive, self.sqliteHost.clone(), self.storageHost.clone()) {
-                issues.push(format!("chats/character_bindings: {error}"));
-            }
             let manager = ChatHistoryManager::getInstanceWithStorage(self.storageHost.clone(), self.sqliteHost.clone(), self.paths.clone())
                 .map_err(|error| error.to_string())?;
-            let importedChatIds = archive.chats.iter().map(|chat| chat.id.clone()).collect::<Vec<_>>();
-            let mut skipped = HashSet::new();
+            let mut archive = readOperit1ChatMetadata(sourceSchema, connection, fileImportPlan, issues)?;
+            let cards = resolveOperit1ArchiveBindings(&mut archive, self.sqliteHost.clone(), self.storageHost.clone())?;
+            for workspace in archive.workspaces {
+                manager.upsertWorkspace(workspace).map_err(|error| error.to_string())?;
+            }
             let mut chatCount = 0;
             let mut messageCount = 0;
-            let mut progressThrottle = Operit1SnapshotProgressThrottle::new();
-            manager.importChatArchiveWithSkipped(archive, |processed, total, messages| {
-                chatCount += 1;
-                messageCount += messages as i32;
-                if progressThrottle.shouldPublish(processed, total) {
-                    publishOperit1SnapshotCountedProgress("chats", "迁移聊天记录", format!("已处理 {processed}/{total} 个会话，已导入 {messageCount} 条消息"), 0.79, 0.85, processed, total);
+            for (index, chat) in archive.chats.into_iter().enumerate() {
+                let mut written = 0;
+                let result = manager.importArchivedChatStream(&chat, |write| {
+                    streamOperit1Messages(connection, sourceSchema, &chat.id, |mut message| {
+                        adoptOperit1Authors(&mut message, &cards)?;
+                        write(message)?;
+                        written += 1;
+                        onMessageParsed(index + 1);
+                        Ok(())
+                    })
+                });
+                if let Err(error) = result {
+                    issues.push(format!("chats/{}: {error}", chat.id));
+                    continue;
                 }
-            }, |id, error| {
-                issues.push(format!("chats/{id}: {error}（可能已部分写入，请核对）"));
-                skipped.insert(id);
-            }).map_err(|error| error.to_string())?;
-            for id in importedChatIds.into_iter().filter(|id| !skipped.contains(id)) {
-                if let Err(error) = publishOperit1ArchiveBindings(&[id.clone()], self.sqliteHost.clone(), self.storageHost.clone()) {
-                    issues.push(format!("chats/{id}/bindings: {error}"));
+                chatCount += 1;
+                messageCount += written;
+                if let Err(error) = publishOperit1ArchiveBindings(std::slice::from_ref(&chat.id), self.sqliteHost.clone(), self.storageHost.clone()) {
+                    issues.push(format!("chats/{}/bindings: {error}", chat.id));
                 }
             }
             Ok((chatCount, messageCount))

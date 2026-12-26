@@ -2,7 +2,6 @@
 
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../common/components/PageActivityMixin.dart';
@@ -14,6 +13,7 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
 import '../../../../core/runtime/RuntimeBootstrapManager.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/DeviceSpaceDiscoveryPanel.dart';
+import '../../../main/components/SidebarMoreMenu.dart';
 import '../../../common/PeerErrorText.dart';
 import '../../../common/device/DeviceSphere.dart';
 import '../../../common/SpaceJoinWidgets.dart';
@@ -21,6 +21,7 @@ import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../theme/OperitGlassSurface.dart';
 import '../../../theme/OperitTheme.dart';
 import '../components/SettingsControlStyles.dart';
+import '../components/SettingsSatinControls.dart';
 import '../profile/UserProfileSummaryTile.dart';
 import 'DeviceSpaceGraph.dart';
 import 'DeviceSpaceConnectionLabels.dart';
@@ -369,7 +370,14 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     }
     return <Widget>[
       for (var index = 0; index < rows.length; index++) ...<Widget>[
-        if (index > 0) const SizedBox(height: 10),
+        if (index > 0)
+          Divider(
+            height: 1,
+            indent: 44,
+            color: Theme.of(
+              context,
+            ).colorScheme.outlineVariant.withValues(alpha: 0.35),
+          ),
         rows[index],
       ],
     ];
@@ -448,7 +456,6 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     );
     final path = _relayPathText(l10n, names, projected);
     return _DeviceSpaceRow(
-      deviceId: deviceId,
       leading: incompatible
           ? Icon(
               Icons.link_off_outlined,
@@ -463,7 +470,6 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
           : member
           ? l10n.deviceSpaceMember
           : l10n.deviceSpaceNonMember,
-      path: path,
       actions: _pairedActions(
         l10n,
         device,
@@ -583,7 +589,6 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     );
     final path = _relayPathText(l10n, names, device);
     return _DeviceSpaceRow(
-      deviceId: device.deviceId,
       leading: Icon(
         icon,
         color: incompatible
@@ -596,7 +601,6 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
       identity: _identityLabel(l10n, device),
       status: status,
       tag: l10n.deviceSpaceMember,
-      path: path,
       actions: _managedDeviceActions(l10n, device, offerPairing: true),
       onTap: () => _showDeviceDetails(
         icon: icon,
@@ -1080,7 +1084,9 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
   }
 
   /// Shows the current space's retention policy to all members.
-  Widget? _transactionRetentionSetting(AppLocalizations l10n) {
+  SidebarMenuAction<VoidCallback>? _transactionRetentionSetting(
+    AppLocalizations l10n,
+  ) {
     final control = _control;
     if (control == null || control.spaceId != _currentDeviceSpace?.spaceId) {
       return null;
@@ -1089,20 +1095,16 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
         control.policies[_transactionRetentionPolicy] ??
         _defaultTransactionRetentionDays;
     final days = _parseTransactionRetentionDays(value);
-    final canEdit = _localHasCapability(_updatePolicyCapability);
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      leading: const Icon(Icons.history_outlined),
-      title: Text(l10n.settingsRuntimeTransactionRetention),
-      subtitle: Text(
-        days == null
-            ? l10n.settingsRuntimeTransactionRetentionInvalid
-            : l10n.settingsRuntimeTransactionRetentionDays(days),
-      ),
-      trailing: canEdit ? const Icon(Icons.edit_outlined) : null,
-      onTap: canEdit && !_busy
-          ? () => _editTransactionRetention(control.spaceId, value)
-          : null,
+    final duration = days == null
+        ? l10n.settingsRuntimeTransactionRetentionInvalid
+        : l10n.settingsRuntimeTransactionRetentionDays(days);
+    final label = '${l10n.settingsRuntimeTransactionRetention} · $duration';
+    return SidebarMenuAction(
+      value: () => _editTransactionRetention(control.spaceId, value),
+      enabled: _localHasCapability(_updatePolicyCapability),
+      icon: Icons.history_rounded,
+      label: label,
+      tooltip: label,
     );
   }
 
@@ -1470,19 +1472,33 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
             : peerErrorText(_connectionMessage!, l10n),
         connectionFailed: _connectionFailed,
       ),
-      _SectionCard(
+      SatinSectionCard(
+        icon: Icons.devices_rounded,
         title: l10n.deviceSpaceDevices,
-        headerActions: DeviceSpaceDiscoveryPanel(
-          key: ValueKey(_currentDeviceSpace?.spaceId),
-          clients: _clients,
-          enabled: !_busy,
-          onJoined: _handleJoinedDeviceSpace,
-          onBusyChanged: _handleDiscoveryBusyChanged,
-          onRequestsChanged: _applySpaceJoins,
+        margin: const EdgeInsets.only(bottom: 16),
+        action: FilledButtonTheme(
+          data: FilledButtonThemeData(
+            style: SettingsControlStyles.sectionTextButton().copyWith(
+              backgroundColor: const WidgetStatePropertyAll(Colors.transparent),
+              foregroundColor: WidgetStatePropertyAll(
+                Theme.of(context).colorScheme.primary,
+              ),
+              iconSize: const WidgetStatePropertyAll(16),
+            ),
+          ),
+          child: DeviceSpaceDiscoveryPanel(
+            key: ValueKey(_currentDeviceSpace?.spaceId),
+            clients: _clients,
+            enabled: !_busy,
+            onJoined: _handleJoinedDeviceSpace,
+            onBusyChanged: _handleDiscoveryBusyChanged,
+            onRequestsChanged: _applySpaceJoins,
+          ),
         ),
-        children: <Widget>[..._deviceSectionChildren(l10n)],
+        children: _deviceSectionChildren(l10n),
       ),
-      _SectionCard(
+      SatinSectionCard(
+        icon: Icons.shield_outlined,
         title: l10n.settingsRuntimeIdentitiesAndPermissions,
         children: <Widget>[
           NetworkControlPanel(
@@ -1499,85 +1515,10 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
         children: children,
       );
     }
-    return _DeviceSpaceBackdrop(
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-        children: children,
-      ),
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+      children: children,
     );
-  }
-}
-
-class _DeviceSpaceBackdrop extends StatelessWidget {
-  const _DeviceSpaceBackdrop({required this.child});
-
-  final Widget child;
-
-  /// Paints the violet starfield behind the complete device-space workflow.
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _DeviceSpaceBackdropPainter(
-        base: Theme.of(context).colorScheme.surface,
-        glow: Theme.of(context).colorScheme.primary,
-        secondary: Theme.of(context).colorScheme.secondary,
-      ),
-      child: child,
-    );
-  }
-}
-
-class _DeviceSpaceBackdropPainter extends CustomPainter {
-  const _DeviceSpaceBackdropPainter({
-    required this.base,
-    required this.glow,
-    required this.secondary,
-  });
-
-  final Color base;
-  final Color glow;
-  final Color secondary;
-
-  /// Draws a subtle diagonal gradient and fixed sparse stars.
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    canvas.drawRect(
-      rect,
-      Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topRight,
-          end: Alignment.bottomLeft,
-          colors: <Color>[
-            Color.alphaBlend(glow.withValues(alpha: 0.18), base),
-            Color.alphaBlend(secondary.withValues(alpha: 0.08), base),
-            base,
-          ],
-          stops: const <double>[0, 0.42, 1],
-        ).createShader(rect),
-    );
-    final starPaint = Paint()..color = glow.withValues(alpha: 0.26);
-    final stars = <Offset>[
-      Offset(size.width * 0.07, size.height * 0.12),
-      Offset(size.width * 0.22, size.height * 0.23),
-      Offset(size.width * 0.42, size.height * 0.13),
-      Offset(size.width * 0.64, size.height * 0.3),
-      Offset(size.width * 0.83, size.height * 0.18),
-      Offset(size.width * 0.91, size.height * 0.57),
-      Offset(size.width * 0.35, size.height * 0.72),
-      Offset(size.width * 0.74, size.height * 0.84),
-    ];
-    for (final star in stars) {
-      canvas.drawCircle(star, 1.8, starPaint);
-    }
-  }
-
-  /// Repaints the backdrop when the active theme colors change.
-  @override
-  bool shouldRepaint(covariant _DeviceSpaceBackdropPainter oldDelegate) {
-    return oldDelegate.base != base ||
-        oldDelegate.glow != glow ||
-        oldDelegate.secondary != secondary;
   }
 }
 
@@ -1653,7 +1594,7 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
   final VoidCallback onRenameDevice;
   final VoidCallback onLeave;
   final VoidCallback onResetTransactions;
-  final Widget? transactionRetentionSetting;
+  final SidebarMenuAction<VoidCallback>? transactionRetentionSetting;
   final VoidCallback onReplaceNodeIdentity;
   final VoidCallback onOpenProfile;
   final Future<generated.RuntimeDeviceSpaceTopology> Function(String deviceId)
@@ -1665,30 +1606,11 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final scheme = Theme.of(context).colorScheme;
     final space = deviceSpace;
     final graph = topology;
-    PopupMenuEntry<_DeviceSpaceMenuAction> actionItem(
-      _DeviceSpaceMenuAction action,
-      IconData icon,
-      String label,
-    ) => PopupMenuItem<_DeviceSpaceMenuAction>(
-      value: action,
-      enabled: !busy,
-      height: 32,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      child: Row(
-        children: <Widget>[
-          Icon(icon, size: 14.5),
-          const SizedBox(width: 9),
-          Flexible(
-            child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-          ),
-        ],
-      ),
-    );
     if (space == null || graph == null) {
-      return _SectionCard(
+      return SatinSectionCard(
+        icon: Icons.hub_outlined,
         title: l10n.settingsRuntimeCurrentSpace,
         children: <Widget>[
           if (connectionMessage != null)
@@ -1723,110 +1645,157 @@ class _DeviceSpaceOverviewCard extends StatelessWidget {
         ],
       );
     }
+    final scheme = Theme.of(context).colorScheme;
+    final radius = BorderRadius.circular(24);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: OperitGlassSurface(
-        color: scheme.surface.withValues(alpha: 0.88),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(
-          color: scheme.outlineVariant.withValues(alpha: 0.24),
-        ),
-        material: true,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final compact = constraints.maxWidth < 568;
-            return Padding(
-              padding: compact
-                  ? const EdgeInsets.all(10)
-                  : const EdgeInsets.fromLTRB(14, 14, 14, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
+      padding: const EdgeInsets.only(bottom: 16),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: CustomPaint(
+          painter: _DeviceSpaceBackdropPainter(
+            base: scheme.surface,
+            glow: scheme.primary,
+            secondary: scheme.secondary,
+          ),
+          child: OperitGlassSurface(
+            color: scheme.surface.withValues(alpha: 0.88),
+            borderRadius: radius,
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.24),
+            ),
+            material: true,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 568;
+                return Padding(
+                  padding: compact
+                      ? const EdgeInsets.all(10)
+                      : const EdgeInsets.fromLTRB(14, 14, 14, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      Expanded(
-                        child: _DeviceSpaceIdentityChip(onTap: onOpenProfile),
-                      ),
-                      const SizedBox(width: 8),
-                      OperitPopupMenuButton<_DeviceSpaceMenuAction>(
-                        tooltip: context.l10n.uiRuntimeSettingsPanelTooltip,
-                        onSelected: (action) {
-                          switch (action) {
-                            case _DeviceSpaceMenuAction.renameDevice:
-                              onRenameDevice();
-                            case _DeviceSpaceMenuAction.rename:
-                              onRename();
-                            case _DeviceSpaceMenuAction.resetTransactions:
-                              onResetTransactions();
-                            case _DeviceSpaceMenuAction.replaceNodeIdentity:
-                              onReplaceNodeIdentity();
-                            case _DeviceSpaceMenuAction.leave:
-                              onLeave();
-                          }
-                        },
-                        itemBuilder: (context) =>
-                            <PopupMenuEntry<_DeviceSpaceMenuAction>>[
-                              actionItem(
-                                _DeviceSpaceMenuAction.renameDevice,
-                                Icons.devices_outlined,
-                                l10n.settingsRuntimeRenameDevice,
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: <Widget>[
+                          Expanded(
+                            child: _DeviceSpaceIdentityChip(
+                              onTap: onOpenProfile,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          DeviceSpaceMoreButton(
+                            tooltip: l10n.uiRuntimeSettingsPanelTooltip,
+                            enabled: !busy,
+                            actions: [
+                              SidebarMenuAction(
+                                value: onRenameDevice,
+                                icon: Icons.devices_outlined,
+                                label: l10n.settingsRuntimeRenameDevice,
                               ),
-                              actionItem(
-                                _DeviceSpaceMenuAction.rename,
-                                Icons.edit_outlined,
-                                l10n.settingsRuntimeRenameSpace,
+                              SidebarMenuAction(
+                                value: onRename,
+                                icon: Icons.edit_outlined,
+                                label: l10n.settingsRuntimeRenameSpace,
                               ),
-                              actionItem(
-                                _DeviceSpaceMenuAction.resetTransactions,
-                                Icons.restart_alt_rounded,
-                                l10n.settingsRuntimeResetTransactions,
+                              ?transactionRetentionSetting,
+                              SidebarMenuAction(
+                                value: onResetTransactions,
+                                icon: Icons.restart_alt_rounded,
+                                label: l10n.settingsRuntimeResetTransactions,
                               ),
-                              actionItem(
-                                _DeviceSpaceMenuAction.replaceNodeIdentity,
-                                Icons.fingerprint_rounded,
-                                l10n.settingsRuntimeReplaceNodeIdentity,
+                              SidebarMenuAction(
+                                value: onReplaceNodeIdentity,
+                                icon: Icons.fingerprint_rounded,
+                                label: l10n.settingsRuntimeReplaceNodeIdentity,
                               ),
-                              actionItem(
-                                _DeviceSpaceMenuAction.leave,
-                                Icons.logout_outlined,
-                                l10n.settingsRuntimeLeaveSpace,
+                              SidebarMenuAction(
+                                value: onLeave,
+                                icon: Icons.logout_outlined,
+                                label: l10n.settingsRuntimeLeaveSpace,
+                                dividerBefore: true,
+                                danger: true,
                               ),
                             ],
-                        child: const Icon(Icons.more_horiz_rounded),
+                          ),
+                        ],
                       ),
+                      SizedBox(height: compact ? 8 : 12),
+                      DeviceSpaceGraph(
+                        topology: graph,
+                        onDisconnectDevice: onDisconnectDevice,
+                        busy: busy,
+                      ),
+                      if (connectionMessage != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        _InlineStatus(
+                          message: connectionMessage!,
+                          failed: connectionFailed,
+                        ),
+                      ],
                     ],
                   ),
-                  SizedBox(height: compact ? 8 : 12),
-                  DeviceSpaceGraph(
-                    topology: graph,
-                    onDisconnectDevice: onDisconnectDevice,
-                    busy: busy,
-                  ),
-                  ?transactionRetentionSetting,
-                  if (connectionMessage != null) ...<Widget>[
-                    const SizedBox(height: 8),
-                    _InlineStatus(
-                      message: connectionMessage!,
-                      failed: connectionFailed,
-                    ),
-                  ],
-                ],
-              ),
-            );
-          },
+                );
+              },
+            ),
+          ),
         ),
       ),
     );
   }
 }
 
-enum _DeviceSpaceMenuAction {
-  renameDevice,
-  rename,
-  resetTransactions,
-  replaceNodeIdentity,
-  leave,
+class _DeviceSpaceBackdropPainter extends CustomPainter {
+  const _DeviceSpaceBackdropPainter({
+    required this.base,
+    required this.glow,
+    required this.secondary,
+  });
+
+  final Color base;
+  final Color glow;
+  final Color secondary;
+
+  /// Draws a subtle diagonal gradient and fixed sparse stars.
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+          colors: <Color>[
+            Color.alphaBlend(glow.withValues(alpha: 0.18), base),
+            Color.alphaBlend(secondary.withValues(alpha: 0.08), base),
+            base,
+          ],
+          stops: const <double>[0, 0.42, 1],
+        ).createShader(rect),
+    );
+    final starPaint = Paint()..color = glow.withValues(alpha: 0.26);
+    final stars = <Offset>[
+      Offset(size.width * 0.07, size.height * 0.12),
+      Offset(size.width * 0.22, size.height * 0.23),
+      Offset(size.width * 0.42, size.height * 0.13),
+      Offset(size.width * 0.64, size.height * 0.3),
+      Offset(size.width * 0.83, size.height * 0.18),
+      Offset(size.width * 0.91, size.height * 0.57),
+      Offset(size.width * 0.35, size.height * 0.72),
+      Offset(size.width * 0.74, size.height * 0.84),
+    ];
+    for (final star in stars) {
+      canvas.drawCircle(star, 1.8, starPaint);
+    }
+  }
+
+  /// Repaints the backdrop when the active theme colors change.
+  @override
+  bool shouldRepaint(covariant _DeviceSpaceBackdropPainter oldDelegate) {
+    return oldDelegate.base != base ||
+        oldDelegate.glow != glow ||
+        oldDelegate.secondary != secondary;
+  }
 }
 
 class _DeviceSpaceIdentityChip extends StatefulWidget {
@@ -1903,74 +1872,52 @@ class _DeviceSpaceIdentityChipState extends State<_DeviceSpaceIdentityChip> {
       context,
     ).themePreferenceSnapshot.customUserAvatarUri;
     final suffix = context.l10n.uiRuntimeSettingsPanelBuild;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        return InkWell(
-          onTap: widget.onTap,
-          mouseCursor: SystemMouseCursors.click,
-          borderRadius: BorderRadius.circular(20),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: constraints.hasBoundedWidth
-                  ? constraints.maxWidth
-                  : double.infinity,
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: widget.onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Row(
+          children: <Widget>[
+            _IdentityChipAvatar(
+              customAvatarUri: customAvatarUri,
+              githubAvatarUrl: _githubAvatarUrl,
             ),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: scheme.outlineVariant.withValues(alpha: 0.4),
-                ),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(7, 4, 9, 4),
-                child: Row(
-                  children: <Widget>[
-                    _IdentityChipAvatar(
-                      customAvatarUri: customAvatarUri,
-                      githubAvatarUrl: _githubAvatarUrl,
-                    ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      flex: 2,
-                      child: Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          color: scheme.primary,
-                          fontWeight: OperitFontWeight.bold,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      flex: 3,
-                      child: Text(
-                        suffix,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          color: scheme.onSurface,
-                          fontWeight: OperitFontWeight.bold,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 17,
-                      color: scheme.onSurfaceVariant,
-                      semanticLabel: l10n.runtimeIdentityManage,
-                    ),
-                  ],
+            const SizedBox(width: 10),
+            Flexible(
+              flex: 2,
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  color: scheme.onSurface,
+                  fontWeight: OperitFontWeight.bold,
                 ),
               ),
             ),
-          ),
-        );
-      },
+            const SizedBox(width: 8),
+            Flexible(
+              flex: 3,
+              child: Text(
+                suffix,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 17,
+              color: scheme.onSurfaceVariant,
+              semanticLabel: l10n.runtimeIdentityManage,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1988,13 +1935,13 @@ class _IdentityChipAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final customPath = customAvatarUri?.trim();
     if (customPath != null && customPath.isNotEmpty) {
-      return UserProfileAvatar(storagePath: customPath, size: 40);
+      return UserProfileAvatar(storagePath: customPath, size: 34);
     }
     final githubUrl = githubAvatarUrl?.trim();
     final colorScheme = Theme.of(context).colorScheme;
     return Container(
-      width: 40,
-      height: 40,
+      width: 34,
+      height: 34,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
@@ -2004,67 +1951,16 @@ class _IdentityChipAvatar extends StatelessWidget {
         ),
       ),
       child: githubUrl == null || githubUrl.isEmpty
-          ? Icon(Icons.person_outline, size: 24, color: colorScheme.primary)
+          ? Icon(Icons.person_outline, size: 20, color: colorScheme.primary)
           : Image.network(
               githubUrl,
               fit: BoxFit.cover,
               errorBuilder: (context, error, stackTrace) => Icon(
                 Icons.person_outline,
-                size: 24,
+                size: 20,
                 color: colorScheme.primary,
               ),
             ),
-    );
-  }
-}
-
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({
-    required this.title,
-    required this.children,
-    this.headerActions,
-  });
-
-  final String title;
-  final List<Widget> children;
-  final Widget? headerActions;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: OperitGlassSurface(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.36),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.18),
-        ),
-        material: true,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      title,
-                      style: SettingsControlStyles.sectionTitleTextStyle(
-                        context,
-                      ),
-                    ),
-                  ),
-                  ?headerActions,
-                ],
-              ),
-              const SizedBox(height: 8),
-              ...children,
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
@@ -2210,24 +2106,20 @@ class _DeviceAvatar extends StatelessWidget {
 /// overflow menu depends on the local identity's device capabilities.
 class _DeviceSpaceRow extends StatelessWidget {
   const _DeviceSpaceRow({
-    required this.deviceId,
     required this.leading,
     required this.title,
     required this.identity,
     required this.status,
     required this.tag,
-    required this.path,
     required this.actions,
     required this.onTap,
   });
 
-  final String deviceId;
   final Widget leading;
   final String title;
   final String? identity;
   final String status;
   final String? tag;
-  final String? path;
   final List<Widget> actions;
   final VoidCallback onTap;
 
@@ -2236,84 +2128,75 @@ class _DeviceSpaceRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return Material(
-      color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.22),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.45),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-          child: Row(
-            children: <Widget>[
-              Stack(
-                alignment: AlignmentDirectional.bottomEnd,
-                children: [
-                  _DeviceAvatar(deviceId: deviceId, name: title),
-                  CircleAvatar(
-                    backgroundColor: colorScheme.surface,
-                    radius: 9,
-                    child: FittedBox(
-                      child: SizedBox.square(dimension: 24, child: leading),
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Row(
+          children: [
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              alignment: Alignment.center,
+              child: IconTheme.merge(
+                data: const IconThemeData(size: 17),
+                child: leading,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Flexible(
+                        flex: 2,
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelLarge?.copyWith(
+                            fontWeight: OperitFontWeight.medium,
+                          ),
+                        ),
+                      ),
+                      if (identity != null) ...<Widget>[
+                        const SizedBox(width: 6),
+                        Flexible(
+                          fit: FlexFit.loose,
+                          child: Text(
+                            identity!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    '$status${tag == null ? '' : ' · $tag'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.labelLarge?.copyWith(
-                              fontWeight: OperitFontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        if (identity != null) ...<Widget>[
-                          const SizedBox(width: 6),
-                          _IdentityBadge(label: identity!),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '$status${tag == null ? '' : ' · $tag'}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    if (path != null) ...<Widget>[
-                      const SizedBox(height: 2),
-                      Text(
-                        path!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.labelSmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: 6),
-              _DeviceRowMenu(actions: actions),
-            ],
-          ),
+            ),
+            const SizedBox(width: 6),
+            _DeviceRowMenu(actions: actions),
+          ],
         ),
       ),
     );
@@ -2336,44 +2219,10 @@ class _DeviceRowMenu extends StatelessWidget {
       builder: (context, controller, _) => IconButton(
         tooltip: context.l10n.deviceSpaceManageDevice,
         onPressed: controller.open,
-        visualDensity: VisualDensity.compact,
-        icon: const Icon(Icons.more_vert_outlined),
+        style: SettingsControlStyles.entityIconButton(),
+        icon: const Icon(Icons.more_vert_outlined, size: 18),
       ),
       menuChildren: actions,
-    );
-  }
-}
-
-/// Shows one device's Space identity beside its name.
-class _IdentityBadge extends StatelessWidget {
-  const _IdentityBadge({required this.label});
-
-  final String label;
-
-  /// Builds the compact identity badge.
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 120),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: scheme.secondaryContainer.withValues(alpha: 0.6),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: scheme.onSecondaryContainer,
-              fontWeight: OperitFontWeight.bold,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

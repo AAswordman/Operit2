@@ -1,13 +1,18 @@
+use arc_swap::ArcSwapOption;
+use crossbeam_utils::atomic::AtomicCell;
+use im::Vector;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 #[cfg(not(target_os = "espidf"))]
 use std::backtrace::Backtrace;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::sync::oneshot;
 
 #[cfg(not(target_os = "espidf"))]
 use chrono::{DateTime, Local, Utc};
-use operit_host_api::{FileAppendHandle};
+use operit_host_api::FileAppendHandle;
 use serde::{Deserialize, Serialize};
 
 /// Compile-time policy; selected only by the product, never by node role.
@@ -61,6 +66,7 @@ pub struct LogEntry {
     pub timestamp_ms: u128,
 }
 
+#[derive(Clone)]
 struct LoggerState {
     enable_file_logging: bool,
     enable_console_logging: bool,
@@ -68,7 +74,7 @@ struct LoggerState {
     console_max_verbose_level: i32,
     log_file: Option<Arc<LogFile>>,
     package_log_file: Option<Arc<LogFile>>,
-    entries: Vec<LogEntry>,
+    entries: Vector<Arc<LogEntry>>,
     retain_entries: bool,
 }
 
@@ -76,7 +82,7 @@ struct LoggerState {
 struct LogFile {
     host: Arc<VisualFileSystem>,
     path: String,
-    writer: Mutex<Option<Box<dyn FileAppendHandle>>>,
+    writer: AtomicCell<Option<Box<Box<dyn FileAppendHandle>>>>,
 }
 
 impl LogFile {
@@ -85,16 +91,13 @@ impl LogFile {
         Arc::new(Self {
             host,
             path: path.into(),
-            writer: Mutex::new(None),
+            writer: AtomicCell::new(None),
         })
     }
 
     /// Releases the descriptor before the caller truncates or prepares the path.
     fn close(&self) {
-        self.writer
-            .lock()
-            .expect("AppLogger append mutex poisoned")
-            .take();
+        self.writer.take();
     }
 }
 
@@ -112,6 +115,8 @@ struct LogFileWriteBatchState {
 
 thread_local! {
     static FILE_WRITE_BATCH: RefCell<LogFileWriteBatchState> = RefCell::new(LogFileWriteBatchState::default());
+    static IN_FILE_OPERATION: Cell<bool> = const { Cell::new(false) };
+    static IN_CONSOLE_SINK: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Flushes each file once when the owning thread leaves its outermost synchronous batch.
@@ -122,54 +127,141 @@ pub struct LogFileWriteBatch {
 impl Drop for LogFileWriteBatch {
     /// Flushes after releasing the thread-local borrow, including during error unwinding.
     fn drop(&mut self) {
-        let writes = FILE_WRITE_BATCH.with(|batch| {
+        let outermost = FILE_WRITE_BATCH.with(|batch| {
             let mut batch = batch.borrow_mut();
             batch.depth -= 1;
-            if batch.depth == 0 {
-                std::mem::take(&mut batch.writes)
-            } else {
-                Vec::new()
-            }
+            batch.depth == 0
         });
-        if writes.is_empty() {
-            return;
-        }
-        let _state_guard = state().lock().expect("AppLogger mutex poisoned");
-        for write in writes {
-            let _ = append_line_with_rotation_cap(&write.file, &write.content, LOG_ROTATE_BYTES);
+        if outermost {
+            flush_file_write_batch();
         }
     }
 }
 
-static STATE: OnceLock<Mutex<LoggerState>> = OnceLock::new();
-static HOST_LOG_SINK_INIT: Once = Once::new();
-/// Serializes file reads, rotation, preparation, resets, and appends.
-static FILE_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static STATE: ArcSwapOption<LoggerState> = ArcSwapOption::const_empty();
+static HOST_LOG_SINK_INSTALLED: AtomicBool = AtomicBool::new(false);
 
-/// Returns the process-wide logger state and installs the host log sink.
-fn state() -> &'static Mutex<LoggerState> {
-    install_host_log_sink_once();
-    STATE.get_or_init(|| {
-        Mutex::new(LoggerState {
+type FileTask = Box<dyn FnOnce() + Send>;
+type PendingFileTasks = Vector<Arc<AtomicCell<Option<Box<FileTask>>>>>;
+
+/// `None` means idle. A present queue belongs to one drainer, even while empty.
+static FILE_TASKS: ArcSwapOption<PendingFileTasks> = ArcSwapOption::const_empty();
+
+/// Publishes an operation before deciding who will drain it.
+fn enqueue_file_task(task: impl FnOnce() + Send + 'static) {
+    const { assert!(AtomicCell::<Option<Box<FileTask>>>::is_lock_free()) };
+    let task = Arc::new(AtomicCell::new(Some(Box::new(Box::new(task) as FileTask))));
+    let previous = FILE_TASKS.rcu(|pending| {
+        let mut next = pending.as_deref().cloned().unwrap_or_default();
+        next.push_back(task.clone());
+        Some(Arc::new(next))
+    });
+    if previous.is_some() {
+        return;
+    }
+
+    // Take a snapshot in enqueue order, or release ownership in the same CAS
+    // that observes an empty queue. A racing producer either joins this drain
+    // or starts the next one. Only the owner calls the synchronous VFS methods.
+    let empty = Arc::new(Vector::new());
+    let mut panic = None;
+    loop {
+        let pending = FILE_TASKS.rcu(|pending| {
+            pending.as_ref().filter(|tasks| !tasks.is_empty()).map(|_| empty.clone())
+        });
+        let pending = pending.expect("file queue must have a drainer");
+        if pending.is_empty() {
+            break;
+        }
+        for task in pending.iter() {
+            let task = task.take().expect("file task must run exactly once");
+            let outcome = IN_FILE_OPERATION.with(|active| {
+                active.set(true);
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(*task));
+                active.set(false);
+                outcome
+            });
+            if let Err(payload) = outcome {
+                panic.get_or_insert(payload);
+            }
+        }
+    }
+    if let Some(payload) = panic {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+/// Enqueues a file operation and asynchronously delivers its actual outcome.
+async fn complete_file_task<T: Send + 'static>(task: impl FnOnce() -> T + Send + 'static) -> T {
+    flush_file_write_batch();
+    let (send, receive) = oneshot::channel();
+    enqueue_file_task(move || {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+        let _ = send.send(outcome);
+    });
+    match receive.await.expect("file task must send a completion") {
+        Ok(value) => value,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
+/// Submits the current thread's records as one ordered file operation.
+fn flush_file_write_batch() {
+    let writes = FILE_WRITE_BATCH.with(|batch| std::mem::take(&mut batch.borrow_mut().writes));
+    if !writes.is_empty() {
+        enqueue_file_task(move || {
+            for write in writes {
+                let _ = append_record(&write.file, &write.content, LOG_ROTATE_BYTES);
+            }
+        });
+    }
+}
+
+impl Default for LoggerState {
+    /// Creates the initial configuration and history.
+    fn default() -> Self {
+        Self {
             enable_file_logging: true,
             enable_console_logging: true,
             console_min_level: INFO,
             console_max_verbose_level: VERBOSE_LEVEL_6,
             log_file: None,
             package_log_file: None,
-            entries: Vec::new(),
+            entries: Vector::new(),
             retain_entries: true,
-        })
-    })
+        }
+    }
 }
 
-/// Connects host diagnostics to AppLogger once per process.
-fn install_host_log_sink_once() {
-    HOST_LOG_SINK_INIT.call_once(|| {
-        operit_host_api::setHostLogSink(std::sync::Arc::new(|tag, message| {
+/// Obtains one immutable configuration and history snapshot.
+fn state() -> Arc<LoggerState> {
+    install_host_log_sink();
+    if let Some(state) = STATE.load_full() {
+        return state;
+    }
+    let initial = Arc::new(LoggerState::default());
+    let previous = STATE.compare_and_swap(&None::<Arc<LoggerState>>, Some(initial.clone()));
+    previous.as_ref().cloned().unwrap_or(initial)
+}
+
+/// Publishes a change using a persistent entry history.
+fn update_state(mut edit: impl FnMut(&mut LoggerState)) {
+    install_host_log_sink();
+    STATE.rcu(|current| {
+        let mut next = current.as_deref().cloned().unwrap_or_default();
+        edit(&mut next);
+        Some(Arc::new(next))
+    });
+}
+
+/// Records initialization only after the Host installs the callback.
+fn install_host_log_sink() {
+    if !HOST_LOG_SINK_INSTALLED.load(Ordering::Acquire) {
+        operit_host_api::setHostLogSink(Arc::new(|tag, message| {
             AppLogger::e(tag, message);
         }));
-    });
+        HOST_LOG_SINK_INSTALLED.store(true, Ordering::Release);
+    }
 }
 
 /// Process-wide application logger used by host and runtime code.
@@ -197,39 +289,32 @@ impl AppLogger {
     /// Controls in-memory history independently of console/file sinks.
     /// Constrained apps may disable retention without changing other hosts.
     pub fn set_retain_entries(enabled: bool) {
-        let mut guard = state().lock().expect("AppLogger mutex poisoned");
-        guard.retain_entries = enabled;
-        if !enabled {
-            guard.entries = Vec::new();
-        }
+        update_state(|state| {
+            state.retain_entries = enabled;
+            if !enabled {
+                state.entries.clear();
+            }
+        });
     }
 
     /// Enables or disables file logging.
     pub fn set_enable_file_logging(enabled: bool) {
-        let mut guard = state().lock().expect("AppLogger mutex poisoned");
-        guard.enable_file_logging = enabled;
+        update_state(|state| state.enable_file_logging = enabled);
     }
 
     /// Returns whether file logging is enabled.
     pub fn enable_file_logging() -> bool {
-        state()
-            .lock()
-            .expect("AppLogger mutex poisoned")
-            .enable_file_logging
+        state().enable_file_logging
     }
 
     /// Enables or disables console logging.
     pub fn set_enable_console_logging(enabled: bool) {
-        let mut guard = state().lock().expect("AppLogger mutex poisoned");
-        guard.enable_console_logging = enabled;
+        update_state(|state| state.enable_console_logging = enabled);
     }
 
     /// Returns whether console logging is enabled.
     pub fn enable_console_logging() -> bool {
-        state()
-            .lock()
-            .expect("AppLogger mutex poisoned")
-            .enable_console_logging
+        state().enable_console_logging
     }
 
     /// Sets the minimum severity emitted to the live console.
@@ -239,17 +324,13 @@ impl AppLogger {
                 "console log level must be between {VERBOSE} and {ASSERT}"
             ));
         }
-        let mut guard = state().lock().expect("AppLogger mutex poisoned");
-        guard.console_min_level = level;
+        update_state(|state| state.console_min_level = level);
         Ok(())
     }
 
     /// Returns the minimum severity emitted to the live console.
     pub fn console_min_level() -> i32 {
-        state()
-            .lock()
-            .expect("AppLogger mutex poisoned")
-            .console_min_level
+        state().console_min_level
     }
 
     /// Sets the maximum Verbose detail level emitted to the live console.
@@ -259,87 +340,53 @@ impl AppLogger {
                 "Verbose detail level must be between {VERBOSE_LEVEL_1} and {VERBOSE_LEVEL_6}"
             ));
         }
-        let mut guard = state().lock().expect("AppLogger mutex poisoned");
-        guard.console_max_verbose_level = level;
+        update_state(|state| state.console_max_verbose_level = level);
         Ok(())
     }
 
     /// Returns the maximum Verbose detail level emitted to the live console.
     pub fn console_max_verbose_level() -> i32 {
-        state()
-            .lock()
-            .expect("AppLogger mutex poisoned")
-            .console_max_verbose_level
+        state().console_max_verbose_level
     }
 
-    /// Installs runtime and ToolPkg log files only when the process has none yet.
-    ///
-    /// Returns whether this call performed the binding. A process hosting several
-    /// application runtimes keeps the first identity's files instead of letting the
-    /// last-constructed runtime silently steal every other identity's logs.
+    /// Queue the first runtime binding before any records produced by this runtime.
+    /// Explicit reconfiguration uses `configure_log_files` and awaits its result.
     pub fn install_log_files_if_absent(
         file_system_host: Arc<VisualFileSystem>,
         log_file: String,
         package_log_file: String,
-    ) -> Result<bool, String> {
-        {
-            let guard = state().lock().expect("AppLogger mutex poisoned");
-            if guard.log_file.is_some() || guard.package_log_file.is_some() {
-                return Ok(false);
+    ) {
+        flush_file_write_batch();
+        enqueue_file_task(move || {
+            let current = state();
+            if current.log_file.is_some() || current.package_log_file.is_some() {
+                Self::w("OperitApplication", "another application already owns the process log files; this instance shares the first identity's logs");
+                return;
             }
-        }
-        Self::configure_log_files(file_system_host, log_file, package_log_file)?;
-        Ok(true)
+            if let Err(error) = configure_files(file_system_host, log_file.clone(), package_log_file) {
+                report_log_io_error("bind", &log_file, &error);
+            }
+        });
     }
 
     /// Configures runtime and ToolPkg logs through the supplied file-system host.
-    /// Returns preparation failures and disables unprepared file sinks.
-    pub fn configure_log_files(
+    pub async fn configure_log_files(
         file_system_host: Arc<VisualFileSystem>,
         log_file: String,
         package_log_file: String,
     ) -> Result<(), String> {
-        let mut guard = state().lock().expect("AppLogger mutex poisoned");
-        {
-            let _file_guard = FILE_WRITE_LOCK
-                .lock()
-                .expect("AppLogger file mutex poisoned");
-            for file in [&guard.log_file, &guard.package_log_file]
-                .into_iter()
-                .flatten()
-            {
-                file.close();
-            }
-        }
-        if let Err(error) = ensure_log_file(&file_system_host, &log_file)
-            .and_then(|()| ensure_log_file(&file_system_host, &package_log_file))
-        {
-            guard.log_file = None;
-            guard.package_log_file = None;
-            guard.enable_file_logging = false;
-            return Err(error);
-        }
-        guard.log_file = Some(LogFile::new(file_system_host.clone(), &log_file));
-        guard.package_log_file = Some(LogFile::new(file_system_host, &package_log_file));
-        guard.enable_file_logging = true;
-        Ok(())
+        complete_file_task(move || configure_files(file_system_host, log_file, package_log_file))
+            .await
     }
 
     /// Returns the bound runtime log file path.
     pub fn get_log_file() -> Option<String> {
-        state()
-            .lock()
-            .expect("AppLogger mutex poisoned")
-            .log_file
-            .as_ref()
-            .map(|file| file.path.clone())
+        state().log_file.as_ref().map(|file| file.path.clone())
     }
 
     /// Returns the bound ToolPkg log file path.
     pub fn get_package_log_file() -> Option<String> {
         state()
-            .lock()
-            .expect("AppLogger mutex poisoned")
             .package_log_file
             .as_ref()
             .map(|file| file.path.clone())
@@ -357,28 +404,27 @@ impl AppLogger {
     }
 
     /// Clears current log files and in-memory log entries.
-    pub fn reset_log_file() {
-        let mut guard = state().lock().expect("AppLogger mutex poisoned");
-        let _file_guard = FILE_WRITE_LOCK
-            .lock()
-            .expect("AppLogger file mutex poisoned");
-        for file in [&guard.log_file, &guard.package_log_file]
-            .into_iter()
-            .flatten()
-        {
-            file.close();
-            let _ = file.host.writeFile(&file.path, "", false);
-        }
-        guard.entries.clear();
+    pub async fn reset_log_file() {
+        complete_file_task(|| {
+            let current = state();
+            for file in [&current.log_file, &current.package_log_file].into_iter().flatten() {
+                file.close();
+                if let Err(error) = file.host.writeFile(&file.path, "", false) {
+                    report_log_io_error("reset", &file.path, &error.to_string());
+                }
+            }
+            update_state(|state| state.entries.clear());
+        })
+        .await;
     }
 
     /// Returns a snapshot of in-memory log entries.
     pub fn entries() -> Vec<LogEntry> {
         state()
-            .lock()
-            .expect("AppLogger mutex poisoned")
             .entries
-            .clone()
+            .iter()
+            .map(|entry| (**entry).clone())
+            .collect()
     }
 
     /// Returns in-memory log entries as JSON.
@@ -387,97 +433,89 @@ impl AppLogger {
     }
 
     /// Reads the runtime log file as text.
-    pub fn text() -> Result<String, String> {
-        let (file_system_host, path) = log_file_access(false)?;
-        let _file_guard = FILE_WRITE_LOCK
-            .lock()
-            .map_err(|_| "AppLogger file mutex poisoned".to_string())?;
-        file_system_host
-            .readFile(&path)
-            .map_err(|error| error.to_string())
+    pub async fn text() -> Result<String, String> {
+        complete_file_task(|| read_log_file(false)).await
     }
 
     /// Reads the ToolPkg log file as text.
-    pub fn package_text() -> Result<String, String> {
-        let (file_system_host, path) = log_file_access(true)?;
-        let _file_guard = FILE_WRITE_LOCK
-            .lock()
-            .map_err(|_| "AppLogger file mutex poisoned".to_string())?;
-        file_system_host
-            .readFile(&path)
-            .map_err(|error| error.to_string())
+    pub async fn package_text() -> Result<String, String> {
+        complete_file_task(|| read_log_file(true)).await
     }
 
     /// Writes process or configuration lifecycle diagnostics at Verbose level one.
-    pub fn v(tag: &str, msg: &str) -> i32 {
-        Self::v_with_level(tag, msg, VERBOSE_LEVEL_1)
+    pub fn v(tag: &str, msg: &str) {
+        Self::v_with_level(tag, msg, VERBOSE_LEVEL_1);
     }
 
     /// Writes diagnostics at an explicit depth from lifecycle (V1) through per-item detail (V6).
-    pub fn v_with_level(tag: &str, msg: &str, verbose_level: i32) -> i32 {
+    pub fn v_with_level(tag: &str, msg: &str, verbose_level: i32) {
         assert!((VERBOSE_LEVEL_1..=VERBOSE_LEVEL_6).contains(&verbose_level));
-        match write_entry(VERBOSE, Some(verbose_level), tag, msg, None) {
-            Ok(()) => 0,
-            Err(_) => -1,
-        }
+        write_entry(VERBOSE, Some(verbose_level), tag, msg, None);
     }
 
     /// Writes routing, scheduling, persistence, or state propagation diagnostics at V5.
-    pub fn trace(tag: &str, msg: &str) -> i32 {
-        Self::v_with_level(tag, msg, VERBOSE_LEVEL_5)
+    pub fn trace(tag: &str, msg: &str) {
+        Self::v_with_level(tag, msg, VERBOSE_LEVEL_5);
     }
 
     /// Writes per-item, per-chunk, or repeated-loop diagnostics at V6.
-    pub fn trace_detail(tag: &str, msg: &str) -> i32 {
-        Self::v_with_level(tag, msg, VERBOSE_LEVEL_6)
+    pub fn trace_detail(tag: &str, msg: &str) {
+        Self::v_with_level(tag, msg, VERBOSE_LEVEL_6);
     }
 
     /// Writes a debug log message.
-    pub fn d(tag: &str, msg: &str) -> i32 {
-        Self::println(DEBUG, tag, msg)
+    pub fn d(tag: &str, msg: &str) {
+        Self::println(DEBUG, tag, msg);
     }
 
     /// Writes an info log message.
-    pub fn i(tag: &str, msg: &str) -> i32 {
-        Self::println(INFO, tag, msg)
+    pub fn i(tag: &str, msg: &str) {
+        Self::println(INFO, tag, msg);
     }
 
     /// Writes a warning log message.
-    pub fn w(tag: &str, msg: &str) -> i32 {
-        Self::println(WARN, tag, msg)
+    pub fn w(tag: &str, msg: &str) {
+        Self::println(WARN, tag, msg);
     }
 
     /// Writes an error log message.
-    pub fn e(tag: &str, msg: &str) -> i32 {
-        Self::println(ERROR, tag, msg)
+    pub fn e(tag: &str, msg: &str) {
+        Self::println(ERROR, tag, msg);
     }
 
     /// Writes an assert-level log message.
-    pub fn wtf(tag: &str, msg: &str) -> i32 {
-        Self::println(ASSERT, tag, msg)
+    pub fn wtf(tag: &str, msg: &str) {
+        Self::println(ASSERT, tag, msg);
     }
 
-    /// Writes a log message with an explicit priority.
-    pub fn println(priority: i32, tag: &str, msg: &str) -> i32 {
-        let verbose_level = (priority == VERBOSE).then_some(VERBOSE_LEVEL_1);
-        match write_entry(priority, verbose_level, tag, msg, None) {
-            Ok(()) => 0,
-            Err(_) => -1,
-        }
+    /// Submits a log message with an explicit priority and reports file failures to the console.
+    pub fn println(priority: i32, tag: &str, msg: &str) {
+        write_entry(priority, (priority == VERBOSE).then_some(VERBOSE_LEVEL_1), tag, msg, None);
     }
 
-    /// Writes a log message together with an error chain.
-    pub fn println_with_error(
-        priority: i32,
-        tag: &str,
-        msg: &str,
-        tr: &(dyn std::error::Error),
-    ) -> i32 {
-        let verbose_level = (priority == VERBOSE).then_some(VERBOSE_LEVEL_1);
-        match write_entry(priority, verbose_level, tag, msg, Some(error_chain(tr))) {
-            Ok(()) => 0,
-            Err(_) => -1,
+    /// Submits a log message together with an error chain.
+    pub fn println_with_error(priority: i32, tag: &str, msg: &str, tr: &dyn std::error::Error) {
+        write_entry(
+            priority,
+            (priority == VERBOSE).then_some(VERBOSE_LEVEL_1),
+            tag,
+            msg,
+            Some(error_chain(tr)),
+        );
+    }
+
+    /// Writes a record and waits for both configured file sinks to finish.
+    pub async fn println_checked(priority: i32, tag: &str, msg: &str) -> Result<(), String> {
+        let records = record_entry(priority, (priority == VERBOSE).then_some(VERBOSE_LEVEL_1), tag, msg, None);
+        if let Some(records) = records {
+            if IN_FILE_OPERATION.with(Cell::get) || IN_CONSOLE_SINK.with(Cell::get) {
+                return Err("Cannot wait for the AppLogger file sink from a log callback".into());
+            }
+            return complete_file_task(move || write_file_records(&records.0, records.1.as_deref()))
+                .await
+                .map_err(|()| "AppLogger file write failed".into());
         }
+        Ok(())
     }
 
     /// Captures the current stack trace as display text.
@@ -504,18 +542,51 @@ impl AppLogger {
     }
 }
 
-/// Stores one log entry and emits it to the configured sinks.
-///
-/// Returns `Err` when any configured file sink failed, so the failure reaches
-/// the caller as a value instead of only as a log line.
-fn write_entry(
+/// Submits one record to the file queue or the current synchronous batch.
+fn write_entry(priority: i32, verbose_level: Option<i32>, tag: &str, msg: &str, throwable: Option<String>) {
+    let Some((line, package_line)) = record_entry(priority, verbose_level, tag, msg, throwable) else {
+        return;
+    };
+    if IN_FILE_OPERATION.with(Cell::get) || IN_CONSOLE_SINK.with(Cell::get) {
+        return;
+    }
+    let batched = FILE_WRITE_BATCH.with(|batch| {
+        let mut batch = batch.borrow_mut();
+        if batch.depth == 0 {
+            return false;
+        }
+        let current = state();
+        if current.log_file.is_none() && current.package_log_file.is_none() {
+            return false;
+        }
+        if current.enable_file_logging {
+            if let Some(file) = &current.log_file {
+                append_batched(&mut batch.writes, file, &line);
+            }
+            if let (Some(file), Some(line)) = (&current.package_log_file, package_line.as_deref()) {
+                append_batched(&mut batch.writes, file, line);
+            }
+        }
+        true
+    });
+    if !batched {
+        enqueue_file_task(move || {
+            let _ = write_file_records(&line, package_line.as_deref());
+        });
+    }
+}
+
+/// Records the entry in memory and emits it to the console before submitting file output.
+fn record_entry(
     priority: i32,
     verbose_level: Option<i32>,
     tag: &str,
     msg: &str,
     throwable: Option<String>,
-) -> Result<(), ()> {
-    if !COMPILED { return Ok(()); }
+) -> Option<(String, Option<String>)> {
+    if !COMPILED {
+        return None;
+    }
     let timestamp_ms = operit_host_api::TimeUtils::currentTimeMillisU128();
     let entry = LogEntry {
         priority,
@@ -531,123 +602,107 @@ fn write_entry(
         .eq_ignore_ascii_case(TOOLPKG_LOG_TAG)
         .then(|| format_package_log_line(&entry));
 
-    let (enable_console_logging, console_min_level, console_max_verbose_level, write_result) = {
-        let mut guard = state().lock().expect("AppLogger mutex poisoned");
-        if guard.retain_entries {
-            push_entry_capped(&mut guard.entries, entry.clone());
-        }
-
-        // File operations run while the state lock is held: the config check,
-        // the rotation check, and the append are one critical section, so a
-        // concurrent reset/reconfigure cannot slip in between them.
-        let mut write_result = Ok(());
-        if guard.enable_file_logging {
-            if let Some(file) = &guard.log_file {
-                write_result = append_line(file, &line);
+    // An earlier binding may be preparing its files. Capture the queue before
+    // reading state so a just-completed binding cannot be missed.
+    let pending = FILE_TASKS.load().is_some();
+    let settings = state();
+    if settings.retain_entries {
+        let entry = Arc::new(entry);
+        update_state(|state| {
+            if state.retain_entries {
+                push_entry_capped(&mut state.entries, entry.clone());
             }
-            if let Some(file) = &guard.package_log_file {
-                if let Some(package_line) = &package_line {
-                    // Keep the first failure: the runtime log line that could
-                    // not be written is the one worth reporting.
-                    if write_result.is_ok() {
-                        write_result = append_line(file, package_line);
-                    }
-                }
-            }
-        }
-
-        (
-            guard.enable_console_logging,
-            guard.console_min_level,
-            guard.console_max_verbose_level,
-            write_result,
-        )
-    };
-
-    if enable_console_logging
+        });
+    }
+    if settings.enable_console_logging
         && is_console_loggable(
             priority,
             verbose_level,
-            console_min_level,
-            console_max_verbose_level,
+            settings.console_min_level,
+            settings.console_max_verbose_level,
         )
     {
-        if !operit_host_api::tryLogHostConsole(priority, tag, &line) {
-            use std::io::Write as _;
-            match priority {
-                ERROR | ASSERT => {
-                    let _ = std::io::stderr().write_all(line.as_bytes());
-                }
-                _ => {
-                    let _ = std::io::stdout().write_all(line.as_bytes());
-                }
-            }
+        emit_console(priority, tag, &line);
+    }
+    (pending || (settings.enable_file_logging && (settings.log_file.is_some() || settings.package_log_file.is_some())))
+        .then_some((line, package_line))
+}
+
+/// Writes using the file configuration current at the start of the I/O operation.
+fn write_file_records(line: &str, package_line: Option<&str>) -> Result<(), ()> {
+    let current = state();
+    if current.enable_file_logging {
+        if let Some(file) = &current.log_file {
+            append_record(file, line, LOG_ROTATE_BYTES)?;
+        }
+        if let (Some(file), Some(line)) = (&current.package_log_file, package_line) {
+            append_record(file, line, LOG_ROTATE_BYTES)?;
         }
     }
-    write_result
+    Ok(())
 }
 
-/// Appends one formatted log line through the configured file-system host.
-///
-/// Callers must hold the state lock; inside, rotation and the append also run
-/// while holding [`FILE_WRITE_LOCK`] (lock order: state → file-write, never the
-/// reverse) so concurrent writers cannot interleave the rotate/append sequence
-/// and drop lines. Returns `Err` if the rotation or the append failed.
-fn append_line(file: &Arc<LogFile>, line: &str) -> Result<(), ()> {
-    let batched =
-        FILE_WRITE_BATCH.with(|batch| {
-            let mut batch = batch.borrow_mut();
-            if batch.depth == 0 {
-                return false;
-            }
-            match batch.writes.iter_mut().find(|write| {
-                write.file.path == file.path && Arc::ptr_eq(&write.file.host, &file.host)
-            }) {
-                Some(write) => write.content.push_str(line),
-                None => batch.writes.push(BatchedLogFileWrite {
-                    file: file.clone(),
-                    content: line.to_string(),
-                }),
-            }
-            true
-        });
-    if batched {
-        return Ok(());
+/// Coalesces records for one path on the same filesystem instance.
+fn append_batched(writes: &mut Vec<BatchedLogFileWrite>, file: &Arc<LogFile>, line: &str) {
+    match writes.iter_mut().find(|write| {
+        write.file.path == file.path && Arc::ptr_eq(&write.file.host, &file.host)
+    }) {
+        Some(write) => write.content.push_str(line),
+        None => writes.push(BatchedLogFileWrite { file: file.clone(), content: line.to_owned() }),
     }
-    append_line_with_rotation_cap(file, line, LOG_ROTATE_BYTES)
 }
 
-/// [`append_line`] with an explicit rotation cap so tests can rotate cheaply.
-fn append_line_with_rotation_cap(
-    file: &Arc<LogFile>,
-    line: &str,
-    rotate_bytes: i64,
-) -> Result<(), ()> {
-    let _guard = FILE_WRITE_LOCK
-        .lock()
-        .map_err(|_| report_log_io_error("acquire-file-write-lock", &file.path, "lock poisoned"))?;
-    let mut writer = file.writer.lock().expect("AppLogger append mutex poisoned");
-    if writer.is_none() {
-        *writer = Some(
-            file.host
-                .openAppendFile(&file.path)
-                .map_err(|error| report_log_io_error("open-append", &file.path, &error.to_string()))?,
-        );
+/// Submits a fixture record through the same batching and file queue as production.
+#[cfg(test)]
+fn append_line(file: &Arc<LogFile>, line: &str) {
+    let batched = FILE_WRITE_BATCH.with(|batch| {
+        let mut batch = batch.borrow_mut();
+        if batch.depth == 0 {
+            return false;
+        }
+        append_batched(&mut batch.writes, file, line);
+        true
+    });
+    if !batched {
+        let file = file.clone();
+        let line = line.to_owned();
+        enqueue_file_task(move || append_record(&file, &line, LOG_ROTATE_BYTES).unwrap());
     }
-    if writer.as_ref().unwrap().byteLength() > rotate_bytes as u64 {
-        writer.take();
+}
+
+/// Awaits a fixture append with a smaller rotation cap.
+#[cfg(test)]
+async fn append_line_with_rotation_cap(file: &Arc<LogFile>, line: &str, rotate_bytes: i64) -> Result<(), ()> {
+    let file = file.clone();
+    let line = line.to_owned();
+    complete_file_task(move || append_record(&file, &line, rotate_bytes)).await
+}
+
+/// Reuses the append descriptor across serialized filesystem operations.
+fn append_record(file: &LogFile, line: &str, rotate_bytes: i64) -> Result<(), ()> {
+    const { assert!(AtomicCell::<Option<Box<Box<dyn FileAppendHandle>>>>::is_lock_free()) };
+    let open = || {
+        file.host
+            .openAppendFile(&file.path)
+            .map_err(|error| report_log_io_error("open-append", &file.path, &error.to_string()))
+    };
+    let mut writer = match file.writer.take() {
+        Some(writer) => writer,
+        None => Box::new(open()?),
+    };
+    if writer.byteLength() > rotate_bytes as u64 {
+        drop(writer);
         rotate_log_file(&file.host, &file.path)?;
-        *writer = Some(
-            file.host
-                .openAppendFile(&file.path)
-                .map_err(|error| report_log_io_error("open-append", &file.path, &error.to_string()))?,
-        );
+        writer = Box::new(open()?);
     }
-    if let Err(error) = writer.as_mut().unwrap().append(line.as_bytes()) {
-        // A partial write invalidates the cached length; do not retry the record.
-        writer.take();
-        return Err(report_log_io_error("append", &file.path, &error.to_string()));
+    if let Err(error) = writer.append(line.as_bytes()) {
+        return Err(report_log_io_error(
+            "append",
+            &file.path,
+            &error.to_string(),
+        ));
     }
+    file.writer.store(Some(writer));
     Ok(())
 }
 
@@ -665,7 +720,9 @@ fn rotate_log_file(file_system_host: &Arc<VisualFileSystem>, path: &str) -> Resu
         Ok(_) => {
             file_system_host
                 .deleteFile(&archive, false)
-                .map_err(|error| report_log_io_error("delete-archive", &archive, &error.to_string()))?;
+                .map_err(|error| {
+                    report_log_io_error("delete-archive", &archive, &error.to_string())
+                })?;
         }
         Err(error) => {
             return Err(report_log_io_error(
@@ -683,20 +740,45 @@ fn rotate_log_file(file_system_host: &Arc<VisualFileSystem>, path: &str) -> Resu
         .map_err(|error| report_log_io_error("rotate-recreate", path, &error.to_string()))
 }
 
-/// Reports file I/O failures to the host console and stderr without re-entering the logger.
+/// Reports a file failure directly to the console and stderr.
 fn report_log_io_error(action: &str, path: &str, message: &str) {
     use std::io::Write as _;
     let line = format!("AppLogger: failed to {action} '{path}': {message}\n");
-    let _ = operit_host_api::tryLogHostConsole(ERROR, "AppLogger", &line);
+    send_host_console(ERROR, "AppLogger", &line);
     let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
+/// Delivers a console record while keeping a reentrant sink from calling itself.
+fn send_host_console(priority: i32, tag: &str, line: &str) -> bool {
+    IN_CONSOLE_SINK.with(|active| {
+        if active.replace(true) {
+            return false;
+        }
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            operit_host_api::tryLogHostConsole(priority, tag, line)
+        }));
+        active.set(false);
+        outcome.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+    })
+}
+
+/// Emits to the host console or the standard stream for this priority.
+fn emit_console(priority: i32, tag: &str, line: &str) {
+    use std::io::Write as _;
+    if !send_host_console(priority, tag, line) {
+        match priority {
+            ERROR | ASSERT => { let _ = std::io::stderr().write_all(line.as_bytes()); }
+            _ => { let _ = std::io::stdout().write_all(line.as_bytes()); }
+        }
+    }
+}
+
 /// Appends one entry, evicting the oldest records once the history exceeds its cap.
-fn push_entry_capped(entries: &mut Vec<LogEntry>, entry: LogEntry) {
-    entries.push(entry);
+fn push_entry_capped(entries: &mut Vector<Arc<LogEntry>>, entry: Arc<LogEntry>) {
+    entries.push_back(entry);
     let overflow = entries.len().saturating_sub(MAX_MEMORY_ENTRIES);
     if overflow > 0 {
-        entries.drain(0..entries.len() - KEEP_MEMORY_ENTRIES);
+        *entries = entries.skip(entries.len() - KEEP_MEMORY_ENTRIES);
     }
 }
 
@@ -746,11 +828,37 @@ fn newest_log_records(content: &str, keep_bytes: usize) -> Option<String> {
     }
 }
 
-/// Creates an empty log file through the host when the path is absent.
+/// Prepares both files and publishes their binding within the serialized file operation.
+fn configure_files(
+    host: Arc<VisualFileSystem>,
+    log_file: String,
+    package_log_file: String,
+) -> Result<(), String> {
+    let current = state();
+    for file in [&current.log_file, &current.package_log_file]
+        .into_iter()
+        .flatten()
+    {
+        file.close();
+    }
+    let prepared =
+        ensure_log_file(&host, &log_file).and_then(|()| ensure_log_file(&host, &package_log_file));
+    let files = prepared.as_ref().ok().map(|_| {
+        (
+            LogFile::new(host.clone(), &log_file),
+            LogFile::new(host, &package_log_file),
+        )
+    });
+    update_state(|state| {
+        state.enable_file_logging = files.is_some();
+        state.log_file = files.as_ref().map(|(file, _)| file.clone());
+        state.package_log_file = files.as_ref().map(|(_, file)| file.clone());
+    });
+    prepared
+}
+
+/// Creates the log file through its filesystem when the path is absent.
 fn ensure_log_file(file_system_host: &Arc<VisualFileSystem>, path: &str) -> Result<(), String> {
-    let _file_guard = FILE_WRITE_LOCK
-        .lock()
-        .map_err(|_| "AppLogger file mutex poisoned".to_string())?;
     let metadata = file_system_host
         .fileExists(path)
         .map_err(|error| format!("Cannot inspect log file '{path}': {}", error.to_string()))?;
@@ -764,7 +872,10 @@ fn ensure_log_file(file_system_host: &Arc<VisualFileSystem>, path: &str) -> Resu
                 file_system_host
                     .makeDirectory(&parent, true)
                     .map_err(|error| {
-                        format!("Cannot create log directory '{parent}': {}", error.to_string())
+                        format!(
+                            "Cannot create log directory '{parent}': {}",
+                            error.to_string()
+                        )
                     })?;
             }
         }
@@ -779,15 +890,15 @@ fn ensure_log_file(file_system_host: &Arc<VisualFileSystem>, path: &str) -> Resu
 }
 
 /// Returns the host and path for one configured runtime or ToolPkg log file.
-fn log_file_access(package_log: bool) -> Result<(Arc<VisualFileSystem>, String), String> {
-    let guard = state().lock().expect("AppLogger mutex poisoned");
+fn read_log_file(package_log: bool) -> Result<String, String> {
+    let guard = state();
     let file = if package_log {
         guard.package_log_file.clone()
     } else {
         guard.log_file.clone()
     }
     .ok_or_else(|| "AppLogger log file is not bound".to_string())?;
-    Ok((file.host.clone(), file.path.clone()))
+    file.host.readFile(&file.path).map_err(|error| error.to_string())
 }
 
 /// Formats one runtime log record with its timestamp and error details.

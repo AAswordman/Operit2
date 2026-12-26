@@ -80,12 +80,13 @@ impl ChatAttachmentTask {
 
     /// Adds a file, pasted text, pasted image, package, screen capture, notification capture, or location capture as an attachment.
     pub(super) async fn handleAttachment(&mut self, _filePath: String) {
+        // Keep independent attachment futures out of the caller’s stack frame.
         if let Some(content) = _filePath.strip_prefix(PASTED_TEXT_ATTACHMENT_PREFIX) {
             self.attachPastedText(content.to_string());
             return;
         }
         if let Some(payloadJson) = _filePath.strip_prefix(PASTED_IMAGE_ATTACHMENT_PREFIX) {
-            self.attachPastedImage(payloadJson).await;
+            Box::pin(self.attachPastedImage(payloadJson)).await;
             return;
         }
 
@@ -96,23 +97,23 @@ impl ChatAttachmentTask {
         }
 
         if filePath == "screen_capture" {
-            self.captureScreenContent().await;
+            Box::pin(self.captureScreenContent()).await;
             return;
         }
         if filePath == "notifications_capture" {
-            self.captureNotifications(10).await;
+            Box::pin(self.captureNotifications(10)).await;
             return;
         }
         if filePath == "location_capture" {
-            self.captureLocation(true).await;
+            Box::pin(self.captureLocation(true)).await;
             return;
         }
         if let Some(packageName) = filePath.strip_prefix(PACKAGE_ATTACHMENT_PREFIX) {
-            self.attachPackageInternal(packageName.trim()).await;
+            Box::pin(self.attachPackageInternal(packageName.trim())).await;
             return;
         }
         if let Some(relativePath) = filePath.strip_prefix(WORKSPACE_MENTION_ATTACHMENT_PREFIX) {
-            match self.attachWorkspaceMentionInternal(relativePath).await {
+            match Box::pin(self.attachWorkspaceMentionInternal(relativePath)).await {
                 Ok(fileName) => {
                     self.showToast(format!("已添加工作区引用: {fileName}"));
                 }
@@ -373,9 +374,7 @@ impl ChatAttachmentTask {
         let isSkillPackage;
         let isMcpPackage;
         {
-            let packageManagerGuard = packageManager
-                .lock()
-                .expect("package manager mutex poisoned");
+            let packageManagerGuard = packageManager.load_full();
             isStandardPackage = packageManagerGuard
                 .getAvailablePackages()
                 .contains_key(packageName)
@@ -395,15 +394,11 @@ impl ChatAttachmentTask {
         }
 
         if isStandardPackage {
-            let enabled = packageManager.lock().expect("package manager mutex poisoned")
-                .enablePackage(packageName);
+            let enabled = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packageManager, |owner| owner.enablePackage(packageName)).await;
             enabled.await;
         }
         let packageContent = {
-            let mut packageManagerGuard = packageManager
-                .lock()
-                .expect("package manager mutex poisoned");
-            packageManagerGuard.usePackage(packageName)
+            operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packageManager, |owner| owner.usePackage(packageName)).await
         };
         if isPackageAttachmentError(packageName, &packageContent) {
             self.showToast(format!("添加包失败: {packageName}"));

@@ -133,7 +133,7 @@ fn buildOperit1PluginMemoryRecords(
     length: u64,
     owner: &str,
     plan: &SnapshotFileImportPlan,
-    archive: &OperitChatArchive,
+    references: &Operit1References,
     producerNodeId: &str,
 ) -> Result<(Vec<(String, String, Value)>, i32, i32), String> {
     use crate::data::backup::CharacterPluginMigration::{
@@ -196,22 +196,12 @@ fn buildOperit1PluginMemoryRecords(
                 let chat = table.requiredString(1, "MemoryAutoSaveCandidate.chatId")?;
                 let timestamp =
                     table.requiredI64(2, "MemoryAutoSaveCandidate.triggerMessageTimestamp")?;
-                let messages = archive
-                    .chats
-                    .iter()
-                    .filter(|entry| entry.id == chat)
-                    .flat_map(|entry| &entry.messages)
-                    .map(|message| (
-                        message.baseMessage.timestamp,
-                        i64::from(message.baseMessage.selectedVariantIndex),
-                        message.baseMessage.sender.clone(),
-                    ))
-                    .collect::<Vec<_>>();
+                let messages = references.get(&chat).map(Vec::as_slice).unwrap_or_default();
                 let mut candidate = serde_json::json!({"id":table.requiredI64(0,"MemoryAutoSaveCandidate.id")?,"producerNodeId":producerNodeId,"chatId":chat,"triggerMessageTimestamp":timestamp,
                     "createdAt":table.requiredI64(3,"MemoryAutoSaveCandidate.createdAt")?,"updatedAt":table.requiredI64(4,"MemoryAutoSaveCandidate.updatedAt")?,"status":table.requiredString(5,"MemoryAutoSaveCandidate.status")?,"attemptCount":table.scalarI32(6,"MemoryAutoSaveCandidate.attemptCount")?,"lastError":table.requiredString(7,"MemoryAutoSaveCandidate.lastError")?,"sourceType":table.requiredString(8,"MemoryAutoSaveCandidate.sourceType")?});
                 // The retired app deleted chats without clearing their queued extractions, and the
                 // plugin requires a resolvable source revision, so stale queue records are dropped.
-                if migrateCandidateTrigger(&mut candidate, &messages)?
+                if migrateCandidateTrigger(&mut candidate, messages)?
                     == CandidateSourceState::Unresolvable
                 {
                     dropped_candidates += 1;

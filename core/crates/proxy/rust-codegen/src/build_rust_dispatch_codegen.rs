@@ -579,24 +579,23 @@ fn render_shared_sync_call_expression(object: &SourceObject, receiver: &str) -> 
 }
 
 /// Renders dispatch from a freshly constructed generated object.
-/// Captures owned operations under the object lock and polls them only after unlocking.
+/// Publishes the edit before polling any operation captured by the receiver.
 fn render_constructed_dispatch(object: &SourceObject, mode: DispatchMode) -> String {
-    if object_uses_arc_mutex_instance(&object.access) {
+    if object_uses_arc_swap_instance(&object.access) {
         assert_owned_shared_methods(object);
-        let lock = "            let mut object = object.lock().expect(\"core proxy object mutex poisoned\");\n";
+        let ty = &object.full_type;
+        let name = &object.dispatch_name;
+        let sync = format!("{ty}::edit(&object, |receiver| generated_dispatch_{name}_call_sync(receiver, request)).await");
         return match mode {
             DispatchMode::Call if object.has_async_call_dispatch() => {
-                let capture = format!(
-                    "                let pending = {{\n    {}                    generated_dispatch_{}_capture(&mut object, request)?\n                }};\n                pending.await\n",
-                    lock, object.dispatch_name);
+                let capture = format!("let pending = {ty}::edit(&object, |receiver| generated_dispatch_{name}_capture(receiver, request)).await?;\n                pending.await");
                 if object.has_sync_call_dispatch() {
-                    format!("            if matches!(request.methodName.as_str(), {}) {{\n{}            }} else {{\n{}            generated_dispatch_{}_call_sync(&mut object, request)\n            }}\n",
-                        render_async_call_method_pattern(object), capture, lock, object.dispatch_name)
-                } else { capture }
+                    format!("            if matches!(request.methodName.as_str(), {}) {{\n                {capture}\n            }} else {{\n                {sync}\n            }}\n", render_async_call_method_pattern(object))
+                } else { format!("            {capture}\n") }
             }
-            DispatchMode::Call => format!("{}            generated_dispatch_{}_call_sync(&mut object, request)\n", lock, object.dispatch_name),
-            DispatchMode::WatchSnapshot => format!("{}            generated_dispatch_{}_watch_snapshot(&mut object, &request)?\n", lock, object.dispatch_name),
-            DispatchMode::Watch => format!("{}            generated_dispatch_{}_watch(&mut object, request, attachmentAdopter.clone())\n", lock, object.dispatch_name),
+            DispatchMode::Call => format!("            {sync}\n"),
+            DispatchMode::WatchSnapshot => format!("            generated_dispatch_{name}_watch_snapshot(&mut (**object.load()).clone(), &request)?\n"),
+            DispatchMode::Watch => format!("            generated_dispatch_{name}_watch(&mut (**object.load()).clone(), request, attachmentAdopter.clone())\n"),
         };
     }
     match mode {
@@ -692,13 +691,13 @@ fn render_object_constructor(object: &SourceObject) -> String {
                 object.full_type
             )
         }
-        ObjectAccess::ContextGetInstanceArcMutexConstruct => {
+        ObjectAccess::ContextGetInstanceArcSwapConstruct => {
             format!(
                 "            let object = {}::getInstance(proxy.hostManager.clone());\n",
                 object.full_type
             )
         }
-        ObjectAccess::ContextRefGetInstanceArcMutexConstruct => {
+        ObjectAccess::ContextRefGetInstanceArcSwapConstruct => {
             format!(
                 "            let object = {}::getInstance(&proxy.hostManager);\n",
                 object.full_type
@@ -734,7 +733,7 @@ fn render_object_constructor(object: &SourceObject) -> String {
             factory_method,
             factory_arg_types,
             returns_result,
-            returns_arc_mutex,
+            returns_arc_swap,
             ..
         } => render_factory_object_constructor(
             object,
@@ -743,7 +742,7 @@ fn render_object_constructor(object: &SourceObject) -> String {
             factory_method,
             factory_arg_types,
             *returns_result,
-            *returns_arc_mutex,
+            *returns_arc_swap,
         ),
         ObjectAccess::Application | ObjectAccess::ResolvedHolder { .. } => String::new(),
     }
@@ -757,7 +756,7 @@ fn render_factory_object_constructor(
     factory_method: &str,
     factory_arg_types: &[String],
     returns_result: bool,
-    returns_arc_mutex: bool,
+    returns_arc_swap: bool,
 ) -> String {
     let mut output = String::new();
     for (index, _) in factory_arg_types.iter().enumerate() {
@@ -770,7 +769,7 @@ fn render_factory_object_constructor(
             "            let __core_factory_arg_{index}: String = operit_rslink_runtime::decode_core_arg(&mut __core_constructor_args, \"__core_factory_arg_{index}\")?;\n"
         ));
     }
-    if returns_arc_mutex {
+    if returns_arc_swap {
         output.push_str("            let object = {\n");
     } else {
         output.push_str("            let mut object = {\n");
@@ -790,8 +789,8 @@ fn render_factory_object_constructor(
         })
         .collect::<Vec<_>>()
         .join(", ");
-    if object_uses_arc_mutex_instance(parent_access) {
-        output.push_str("            let mut __core_parent_object = __core_parent_object.lock().expect(\"core proxy object mutex poisoned\");\n");
+    if object_uses_arc_swap_instance(parent_access) {
+        output.push_str("            let mut __core_parent_object = (**__core_parent_object.load()).clone();\n");
     }
     output.push_str(&format!(
         "                __core_parent_object.{factory_method}({factory_args})"
@@ -862,12 +861,12 @@ fn render_object_constructor_for_access(
                 "            let mut {variable_name} = {full_type}::getInstance(&proxy.hostManager).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;\n"
             )
         }
-        ObjectAccess::ContextGetInstanceArcMutexConstruct => {
+        ObjectAccess::ContextGetInstanceArcSwapConstruct => {
             format!(
                 "            let {variable_name} = {full_type}::getInstance(proxy.hostManager.clone());\n"
             )
         }
-        ObjectAccess::ContextRefGetInstanceArcMutexConstruct => {
+        ObjectAccess::ContextRefGetInstanceArcSwapConstruct => {
             format!(
                 "            let {variable_name} = {full_type}::getInstance(&proxy.hostManager);\n"
             )
@@ -1045,9 +1044,12 @@ pub(crate) fn render_owned_call_dispatch(
     if methods.is_empty() {
         return String::new();
     }
+    // Keep unrelated futures out of the same stack frame on debug and Wasm builds.
+    let signature = format!("object: &mut {}, request: operit_link::CoreCallRequest) -> Result<std::pin::Pin<Box<dyn std::future::Future<Output = Result<operit_link::CoreValue, operit_link::CoreLinkError>> + 'static>>, operit_link::CoreLinkError>", object.full_type);
+    let mut helpers = String::new();
     let mut output = format!(
-        "/// Captures an operation without retaining the receiver or argument borrows.\n#[allow(unused_mut, unused_variables)]\nfn generated_dispatch_{}_capture(object: &mut {}, request: operit_link::CoreCallRequest) -> Result<std::pin::Pin<Box<dyn std::future::Future<Output = Result<operit_link::CoreValue, operit_link::CoreLinkError>> + 'static>>, operit_link::CoreLinkError> {{\n    let registryKey = request.registryKey();\n    match request.methodName.as_str() {{\n",
-        object.dispatch_name, object.full_type);
+        "/// Captures an operation without retaining the receiver or argument borrows.\n#[allow(unused_mut, unused_variables)]\nfn generated_dispatch_{}_capture({signature} {{\n    let registryKey = request.registryKey();\n    match request.methodName.as_str() {{\n",
+        object.dispatch_name);
     for method in methods {
         let conversion = match method.call_protocol().expect("call protocol") {
             CallProtocol::Unit => "pending.await; Ok(operit_link::CoreValue::Null)".to_string(),
@@ -1056,12 +1058,16 @@ pub(crate) fn render_owned_call_dispatch(
             CallProtocol::ResultValue { value_type, error_type } => render_core_value_result(value_type, &format!("pending.await{}?", render_call_error_conversion(error_type, error_types))),
         };
         output.push_str(&render_cfg_attrs(method));
-        output.push_str(&format!("        {:?} => {{\n            let mut __core_args = operit_rslink_runtime::object_args(request.args)?;\n{}            let pending = object.{}({});\n            Ok(Box::pin(async move {{ {} }}))\n        }}\n",
-            method.name, render_arg_decoders_with_indent(method, "            "), method.name, render_arg_call_list(method), conversion));
+        let helper = format!("generated_dispatch_{}_capture_{}", object.dispatch_name, method.name);
+        output.push_str(&format!("        {:?} => {helper}(object, request),\n", method.name));
+        helpers.push_str(&format!(
+            "/// Capture only the selected operation's arguments and future.\n{}#[inline(never)]\n#[allow(unused_mut, unused_variables)]\nfn {helper}({signature} {{\n    let mut __core_args = operit_rslink_runtime::object_args(request.args)?;\n{}    let pending = object.{}({});\n    Ok(Box::pin(async move {{ {conversion} }}))\n}}\n",
+            render_item_cfg_attrs(method), render_arg_decoders_with_indent(method, "    "), method.name, render_arg_call_list(method)));
     }
     output.push_str(
         "        _ => Err(operit_link::CoreLinkError::methodNotFound(&registryKey)),\n    }\n}\n",
     );
+    output.push_str(&helpers);
     output
 }
 

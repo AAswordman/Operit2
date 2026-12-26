@@ -202,7 +202,7 @@ impl ToolInvocationContext {
             .ok_or_else(|| "Plugin operations require a real ToolPkg execution owner".to_string())?;
         if owner.trim().is_empty() || owner.trim() != owner { return Err("Plugin execution owner is not exact nonblank text".into()); }
         let manager = self.host.getOrCreatePackageManager();
-        let registry = manager.lock().map_err(|_| "Package manager mutex poisoned")?;
+        let registry = manager.load_full();
         registry.requireEnabledToolPkgContainer(owner)?;
         Ok(owner.to_string())
     }

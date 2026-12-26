@@ -7,7 +7,8 @@ use operit_tools::tools::mcp_runtime::plugins::{MCPBridge::MCPBridge, MCPStarter
 use operit_tools::tools::mcp_runtime::MCPLocalServer::MCPLocalServer;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_util::AppLogger::AppLogger;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use arc_swap::ArcSwap;
 
 #[derive(Clone, Copy, Default)]
 struct Changes {
@@ -25,7 +26,7 @@ impl Changes {
         self.catalog |= other.catalog;
     }
 }
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Pending {
     changes: Changes,
     scheduled: bool,
@@ -33,7 +34,7 @@ struct Pending {
 struct Worker {
     host: HostManager,
     tools: AIToolHandler,
-    pending: Mutex<Pending>,
+    pending: ArcSwap<Pending>,
 }
 
 /// The owning application keeps this subscription alive and drops it on shutdown.
@@ -42,20 +43,22 @@ pub fn start(host: HostManager, tools: AIToolHandler) -> Option<SyncAppliedSubsc
     let worker = Arc::new(Worker {
         host,
         tools,
-        pending: Mutex::new(Pending::default()),
+        pending: ArcSwap::from_pointee(Pending::default()),
     });
     Some(SyncAppliedChanges::subscribe(storage, move |operations| {
         let changes = classify(operations);
         if !changes.catalog {
             return;
         }
-        let mut pending = worker.pending.lock().expect("extension refresh poisoned");
-        pending.changes.merge(changes);
-        if pending.scheduled {
+        let previous = worker.pending.rcu(|current| {
+            let mut pending = **current;
+            pending.changes.merge(changes);
+            pending.scheduled = true;
+            pending
+        });
+        if previous.scheduled {
             return;
         }
-        pending.scheduled = true;
-        drop(pending);
         let task = worker.clone();
         let result = worker
             .host
@@ -71,11 +74,7 @@ pub fn start(host: HostManager, tools: AIToolHandler) -> Option<SyncAppliedSubsc
                     .map_err(|e| e.to_string())
             });
         if let Err(error) = result {
-            worker
-                .pending
-                .lock()
-                .expect("extension refresh poisoned")
-                .scheduled = false;
+            worker.pending.rcu(|current| Pending { scheduled: false, ..**current });
             AppLogger::e("ExtensionRuntimeService", &error);
         }
     }))
@@ -108,14 +107,14 @@ impl Worker {
         // for the next notification; normal startup also reconstructs runtime state from storage.
         let mut failures = 0;
         loop {
-            let changes = {
-                let mut pending = self.pending.lock().expect("extension refresh poisoned");
-                if !pending.changes.catalog {
-                    pending.scheduled = false;
-                    return;
-                }
-                std::mem::take(&mut pending.changes)
-            };
+            let previous = self.pending.rcu(|current| Pending {
+                changes: Changes::default(),
+                scheduled: current.changes.catalog,
+            });
+            let changes = previous.changes;
+            if !changes.catalog {
+                return;
+            }
             match self.refresh(changes).await {
                 Ok(()) => failures = 0,
                 Err(error) => {
@@ -123,11 +122,14 @@ impl Worker {
                         "ExtensionRuntimeService",
                         &format!("Activation failed; sync data retained: {error}"),
                     );
-                    let mut pending = self.pending.lock().expect("extension refresh poisoned");
-                    pending.changes.merge(changes);
                     failures += 1;
+                    self.pending.rcu(|current| {
+                        let mut pending = **current;
+                        pending.changes.merge(changes);
+                        pending.scheduled = failures < 3;
+                        pending
+                    });
                     if failures >= 3 {
-                        pending.scheduled = false;
                         return;
                     }
                 }
@@ -149,7 +151,7 @@ impl Worker {
             operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::reloadRegistry(manager).await?;
         }
         if changes.a2a && !changes.packages {
-            self.tools.getOrCreatePackageManager().lock().map_err(|e| e.to_string())?.reloadA2APackages();
+            operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&self.tools.getOrCreatePackageManager(), |owner| owner.reloadA2APackages()).await;
         }
         if changes.mcp {
             // Propagate malformed/conflicting definitions BEFORE making destructive changes.

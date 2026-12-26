@@ -395,7 +395,7 @@ pub enum ComposeCommonPropsPadding {
     /// Applies independent horizontal and vertical insets.
     Variant2(ComposePadding),
 }
-/// Completion mode returned by a row click handler.
+/// Completion mode returned by a row or box click handler.
 pub enum RowPropsOnClickOutput {
     /// The click handler completed immediately.
     Variant1(()),
@@ -2421,6 +2421,8 @@ pub struct BoxProps {
     pub content: Option<ComposeChildren>,
     /// Default placement of children within the box bounds.
     pub contentAlignment: Option<ComposeAlignment>,
+    /// Optional click action for the entire box, including padding.
+    pub onClick: Option<Arc<dyn Fn() -> RowPropsOnClickOutput + Send + Sync>>,
 }
 /// Animated pointer with its hotspot at the native action coordinates.
 pub struct AutomationCursorProps {

@@ -443,6 +443,9 @@ abstract class PlatformWebViewController extends PlatformInterface {
     return Future<void>.value();
   }
 
+  /// Lets browsers with configurable viewport handling honor page metadata.
+  Future<void> setUseWideViewPort(bool use) async {}
+
   /// Set the current background color of this view.
   Future<void> setBackgroundColor(Color color) {
     throw UnimplementedError(

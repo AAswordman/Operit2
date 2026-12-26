@@ -2247,6 +2247,9 @@ pub trait RuntimeStorageHost: Send + Sync {
     /// Paths use the logical runtime namespace; exclusions include the entire addressed subtree.
     fn isSnapshotExcludedPath(&self, _path: &str) -> bool { false }
 
+    /// Reports whether another identity relies on this runtime's registered Host keys.
+    fn sharesSnapshotSecrets(&self) -> HostResult<bool> { Ok(false) }
+
     /// Opens a private sequential writer; commit publishes the complete file atomically.
     /// Returning None allows small legacy hosts to use their ordinary bounded write path.
     fn openWriteSession(&self, _path: &str) -> HostResult<Option<Box<dyn RuntimeStorageWriteSession>>> {
@@ -2354,6 +2357,10 @@ macro_rules! delegate_runtime_storage {
             /// Delegates portable snapshot ownership to the underlying storage Host.
             fn isSnapshotExcludedPath(&self, path: &str) -> bool {
                 $crate::RuntimeStorageHost::isSnapshotExcludedPath(&self.$field, path)
+            }
+            /// Keeps the underlying identity's secret ownership across storage wrappers.
+            fn sharesSnapshotSecrets(&self) -> $crate::HostResult<bool> {
+                $crate::RuntimeStorageHost::sharesSnapshotSecrets(&self.$field)
             }
             fn openWriteSession(&self, path: &str) -> $crate::HostResult<Option<Box<dyn $crate::RuntimeStorageWriteSession>>> {
                 $crate::RuntimeStorageHost::openWriteSession(&self.$field, path)
@@ -2659,7 +2666,7 @@ pub trait RuntimeSqliteHost: Send + Sync {
     fn openSqliteDatabase(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>>;
 }
 
-pub trait HostRuntimeEventRegistration: Send {}
+pub trait HostRuntimeEventRegistration: Send + Sync {}
 
 pub trait HostRuntimeEventHost: Send + Sync {
     fn startHostRuntimeEventStream(
@@ -3624,7 +3631,7 @@ pub struct LocalTtsInferenceHostResponse {
 
 #[async_trait]
 pub trait LocalInferenceHost: Send + Sync {    /// Generates chat text using a model capability resolved by the platform host.
-    fn generateLocalChat(&self, _engine: &str, _model: &dyn FileSource, _request: &str, _settings: &str) -> HostResult<String> {
+    fn generateLocalChat(&self, _engine: &str, _model: &dyn FileSource, _request: &str, _settings: &str, _onToken: Option<Box<dyn Fn(bool, &str) + Send>>) -> HostResult<String> {
         Err(HostError::new("Local chat inference is unavailable on this host"))
     }
     /// Releases the native model cache on its owning host.
@@ -3682,6 +3689,19 @@ pub trait ToastHost: Send + Sync {
 }
 
 pub trait ClipboardHost: Send + Sync {
+    /// Resolves the file at the clipboard host boundary and returns the committed revision.
+    fn setClipboardFile(&self, file: &dyn FileSource, cut: bool) -> HostOperationFuture<'_, i64> {
+        match file.nativePath() {
+            Ok(path) => self.setClipboardFilePath(path, cut),
+            Err(error) => Box::pin(std::future::ready(Err(error))),
+        }
+    }
+
+    /// Publishes a native file reference on hosts with a shell clipboard.
+    fn setClipboardFilePath(&self, _path: String, _cut: bool) -> HostOperationFuture<'_, i64> {
+        Box::pin(std::future::ready(Err(HostError::new("File clipboard is unavailable"))))
+    }
+
     /// Replaces the system clipboard text and returns the stored text.
     fn setClipboardText(&self, text: &str) -> HostOperationFuture<'_, String>;
 }

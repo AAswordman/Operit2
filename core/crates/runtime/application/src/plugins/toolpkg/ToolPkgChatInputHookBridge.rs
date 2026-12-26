@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use crate::plugins::PluginSnapshot::PluginSnapshot;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -12,8 +12,7 @@ use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_CHAT
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgChatInputHookRegistration;
 
 /// Owner-keyed runtimes so a second runtime in one process dispatches only its own hooks.
-static CHAT_INPUT_RUNTIMES: OnceLock<std::sync::Mutex<std::collections::HashMap<usize, ToolPkgBridgeRuntime>>> =
-    OnceLock::new();
+static CHAT_INPUT_RUNTIMES: PluginSnapshot<std::collections::HashMap<usize, ToolPkgBridgeRuntime>> = PluginSnapshot::empty();
 
 pub const CHAT_INPUT_EVENT_INPUT_CHANGED: &str = "input_changed";
 pub const CHAT_INPUT_EVENT_SUBMIT_REQUESTED: &str = "submit_requested";
@@ -62,11 +61,7 @@ impl ToolPkgChatInputHookBridge {
     /// Registers chat input hooks for one application runtime.
     pub fn register(runtime: ToolPkgBridgeRuntime) {
         let key = runtime.tool_handler().registryKey();
-        CHAT_INPUT_RUNTIMES
-            .get_or_init(Default::default)
-            .lock()
-            .expect("chat input runtime mutex poisoned")
-            .insert(key, runtime);
+        CHAT_INPUT_RUNTIMES.insert(key, runtime);
     }
 
     /// Executes submit handlers strictly; invocation, timeout and invalid-result errors never authorize sending.
@@ -143,9 +138,7 @@ impl ToolPkgChatInputHookBridge {
         context: ChatInputHookContext,
     ) -> Result<Option<ChatInputHookResult>, String> {
         let runtime = CHAT_INPUT_RUNTIMES
-            .get_or_init(Default::default)
-            .lock()
-            .expect("chat input runtime mutex poisoned")
+            .load()
             .get(&handler.registryKey())
             .cloned()
             .ok_or_else(|| "Chat input hook runtime is not registered".to_string())?;

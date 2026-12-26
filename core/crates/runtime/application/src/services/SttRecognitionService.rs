@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::Arc;
+
+use super::ServiceSnapshot::{AtomicTake, ServiceSnapshot};
 
 
 use operit_host_api::HostManager::HostManager;
@@ -197,11 +199,11 @@ impl SttRecognitionService {
             language,
             incremental,
             events,
-            eventReceiver: Mutex::new(Some(eventReceiver)),
-            state: Mutex::new(SttStreamState::default()),
+            eventReceiver: AtomicTake::new(eventReceiver),
+            state: ServiceSnapshot::empty(),
             idle: Notify::new(),
         });
-        lockSttStreamSessions()?.insert(sessionId.clone(), session);
+        STT_STREAM_SESSIONS.update(|sessions| sessions.insert(sessionId.clone(), session.clone()));
         Ok(sessionId)
     }
 
@@ -209,11 +211,7 @@ impl SttRecognitionService {
     pub fn streamPartialText(&self, sessionId: String) -> SttPartialTextStream {
         SttPartialTextStream {
             receiver: SttStreamSession::resolve(&sessionId).ok().and_then(|session| {
-                session
-                    .eventReceiver
-                    .lock()
-                    .ok()
-                    .and_then(|mut receiver| receiver.take())
+                session.eventReceiver.take()
             }),
         }
     }
@@ -240,7 +238,7 @@ impl SttRecognitionService {
     pub fn cancelStreamSession(&self, sessionId: String) -> Result<(), String> {
         let session = SttStreamSession::resolve(&sessionId)?;
         session.cancel();
-        lockSttStreamSessions()?.remove(&sessionId);
+        STT_STREAM_SESSIONS.update(|sessions| sessions.remove(&sessionId));
         Ok(())
     }
 }
@@ -466,11 +464,11 @@ impl Stream for SttPartialTextStream {
 }
 
 /// Audio and recognition progress shared by the feeder, the worker and the finisher.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SttStreamState {
     segmenter: SttPhraseSegmenter,
-    audio: Vec<u8>,
-    phrases: VecDeque<Vec<u8>>,
+    audio: Vec<Arc<Vec<u8>>>,
+    phrases: VecDeque<Arc<Vec<u8>>>,
     recognizing: bool,
     transcript: String,
     failure: Option<String>,
@@ -486,8 +484,8 @@ struct SttStreamSession {
     /// bill per request, so their audio is recognized once when the stream ends.
     incremental: bool,
     events: mpsc::UnboundedSender<String>,
-    eventReceiver: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
-    state: Mutex<SttStreamState>,
+    eventReceiver: AtomicTake<mpsc::UnboundedReceiver<String>>,
+    state: ServiceSnapshot<SttStreamState>,
     idle: Notify,
 }
 
@@ -496,26 +494,17 @@ struct FinishedSttSession(String);
 impl Drop for FinishedSttSession {
     /// Releases a finishing session when its request returns or is cancelled.
     fn drop(&mut self) {
-        if let Ok(mut sessions) = lockSttStreamSessions() {
-            sessions.remove(&self.0);
-        }
+        STT_STREAM_SESSIONS.update(|sessions| sessions.remove(&self.0));
     }
 }
 
 impl SttStreamSession {
     /// Resolves one live session by id.
     fn resolve(sessionId: &str) -> Result<Arc<Self>, String> {
-        lockSttStreamSessions()?
+        STT_STREAM_SESSIONS.read()
             .get(sessionId)
             .cloned()
             .ok_or_else(|| "STT stream session does not exist or has finished".to_string())
-    }
-
-    /// Locks the session state.
-    fn lockState(&self) -> Result<MutexGuard<'_, SttStreamState>, String> {
-        self.state
-            .lock()
-            .map_err(|_| "STT stream session mutex poisoned".to_string())
     }
 
     /// Buffers pushed audio and queues every phrase that ended at a pause.
@@ -523,8 +512,8 @@ impl SttStreamSession {
         if audio.is_empty() {
             return Ok(());
         }
-        {
-            let mut state = self.lockState()?;
+        let audio = Arc::new(audio);
+        self.state.update(|state| {
             if let Some(failure) = &state.failure {
                 return Err(failure.clone());
             }
@@ -533,23 +522,25 @@ impl SttStreamSession {
             }
             if self.incremental {
                 let phrases = state.segmenter.push(&audio);
-                state.phrases.extend(phrases);
+                state.phrases.extend(phrases.into_iter().map(Arc::new));
             } else {
-                state.audio.extend_from_slice(&audio);
+                state.audio.push(audio.clone());
             }
-        }
+            Ok(())
+        })?;
         self.scheduleRecognition()
     }
 
     /// Keeps a single worker draining queued phrases in order.
     fn scheduleRecognition(self: &Arc<Self>) -> Result<(), String> {
-        {
-            let mut state = self.lockState()?;
+        let claimed = self.state.update(|state| {
             if state.recognizing || state.phrases.is_empty() {
-                return Ok(());
+                return false;
             }
             state.recognizing = true;
-        }
+            true
+        });
+        if !claimed { return Ok(()); }
         let session = Arc::clone(self);
         let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
             "operit-stt-stream-phrase",
@@ -557,10 +548,11 @@ impl SttStreamSession {
         );
         if let Err(error) = scheduled {
             let error = errorString(error);
-            let mut state = self.lockState()?;
-            state.recognizing = false;
-            state.failure.get_or_insert_with(|| error.clone());
-            state.phrases.clear();
+            self.state.update(|state| {
+                state.recognizing = false;
+                state.failure.get_or_insert_with(|| error.clone());
+                state.phrases.clear();
+            });
             self.idle.notify_waiters();
             return Err(error);
         }
@@ -570,33 +562,21 @@ impl SttStreamSession {
     /// Recognizes queued phrases in arrival order until the queue is empty.
     async fn recognizeQueuedPhrases(self: &Arc<Self>) {
         loop {
-            let phrase = {
-                let mut state = match self.lockState() {
-                    Ok(state) => state,
-                    Err(_) => break,
-                };
-                match state.phrases.pop_front() {
-                    Some(phrase) => phrase,
-                    None => {
-                        state.recognizing = false;
-                        self.idle.notify_waiters();
-                        break;
-                    }
-                }
+            let phrase = self.state.update(|state| {
+                let phrase = state.phrases.pop_front();
+                if phrase.is_none() { state.recognizing = false; }
+                phrase
+            });
+            let Some(phrase) = phrase else {
+                self.idle.notify_waiters();
+                return;
             };
-            let skipped = match self.lockState() {
-                Ok(state) => state.failure.is_some(),
-                Err(_) => true,
-            };
-            let outcome = if skipped {
-                Ok(())
-            } else {
-                self.recognizePhrase(&phrase).await
-            };
-            if let Err(error) = outcome {
-                if let Ok(mut state) = self.lockState() {
-                    state.failure.get_or_insert(error);
-                    state.phrases.clear();
+            if self.state.read().failure.is_none() {
+                if let Err(error) = self.recognizePhrase(&phrase).await {
+                    self.state.update(|state| {
+                        state.failure.get_or_insert_with(|| error.clone());
+                        state.phrases.clear();
+                    });
                 }
             }
         }
@@ -612,11 +592,10 @@ impl SttStreamSession {
             "audio/wav".to_string(),
             self.language.clone(),
         ).await?;
-        let transcript = {
-            let mut state = self.lockState()?;
+        let transcript = self.state.update(|state| {
             appendPhraseText(&mut state.transcript, &response.text);
             state.transcript.clone()
-        };
+        });
         // A dropped receiver means nobody is watching; finish still returns the transcript.
         let _ = self.events.send(transcript);
         Ok(())
@@ -624,20 +603,22 @@ impl SttStreamSession {
 
     /// Closes the input and queues the final phrase behind earlier audio.
     fn finishInput(&self) -> Result<(), String> {
-        let mut state = self.lockState()?;
-        if state.finished {
-            return Err("STT stream session has already finished".to_string());
-        }
-        state.finished = true;
-        let remainder = if self.incremental {
-            state.segmenter.finish()
-        } else {
-            std::mem::take(&mut state.audio)
-        };
-        if !remainder.is_empty() {
-            state.phrases.push_back(remainder);
-        }
-        Ok(())
+        self.state.update(|state| {
+            if state.finished {
+                return Err("STT stream session has already finished".to_string());
+            }
+            state.finished = true;
+            let remainder = if self.incremental {
+                state.segmenter.finish()
+            } else {
+                std::mem::take(&mut state.audio).iter()
+                    .flat_map(|chunk| chunk.iter().copied()).collect()
+            };
+            if !remainder.is_empty() {
+                state.phrases.push_back(Arc::new(remainder));
+            }
+            Ok(())
+        })
     }
 
     /// Awaits the recognition worker and returns the complete transcript.
@@ -648,7 +629,7 @@ impl SttStreamSession {
             tokio::pin!(idle);
             idle.as_mut().enable();
             {
-                let state = self.lockState()?;
+                let state = self.state.read();
                 if !state.recognizing {
                     return match &state.failure {
                         Some(failure) => Err(failure.clone()),
@@ -662,34 +643,21 @@ impl SttStreamSession {
 
     /// Drops queued audio and stops recognizing without returning a transcript.
     fn cancel(&self) {
-        if let Ok(mut state) = self.lockState() {
+        self.state.update(|state| {
             state.finished = true;
             state.phrases.clear();
-            state
-                .failure
-                .get_or_insert_with(|| "STT stream session was cancelled".to_string());
-        }
+            state.failure.get_or_insert_with(|| "STT stream session was cancelled".to_string());
+        });
     }
 }
 
 /// Stores live sessions because the proxy rebuilds service objects per request.
-fn sttStreamSessionRegistry() -> &'static Mutex<BTreeMap<String, Arc<SttStreamSession>>> {
-    static REGISTRY: OnceLock<Mutex<BTreeMap<String, Arc<SttStreamSession>>>> =
-        OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-/// Locks the stream session registry.
-fn lockSttStreamSessions(
-) -> Result<MutexGuard<'static, BTreeMap<String, Arc<SttStreamSession>>>, String> {
-    sttStreamSessionRegistry()
-        .lock()
-        .map_err(|_| "STT stream session registry mutex poisoned".to_string())
-}
+static STT_STREAM_SESSIONS: ServiceSnapshot<BTreeMap<String, Arc<SttStreamSession>>> =
+    ServiceSnapshot::empty();
 
 /// Splits one PCM16 stream into phrases at pauses so that each phrase can be
 /// recognized while the speaker is still talking.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SttPhraseSegmenter {
     leftover: Vec<u8>,
     history: VecDeque<(i64, Vec<u8>)>,

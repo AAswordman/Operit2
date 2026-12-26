@@ -898,6 +898,11 @@ void main() {
     const ownerId = 'com.operit.coding_suite';
     final bridge = _CatalogBridge()
       ..runtime = _toolpkgRuntime(
+        displayNames: const {
+          'zh': '角色卡',
+          'en': 'Character Cards',
+          'fr': 'Fiches de personnage',
+        },
         dependencyIssues: const [
           core_proxy.ToolPkgDependencyIssue(
             id: ownerId,
@@ -930,18 +935,18 @@ void main() {
       ),
     );
     for (final (language, heading, title, description) in [
-      ('zh', '前置插件问题', '编程套装 · 被其他插件暂停', '被「编程套装」的工作环境暂停，插件数据和原有启用设置保留。'),
+      ('zh', '暂停原因', '角色卡 · 已暂停', '这两个插件不能同时使用。关闭「编程套装」后，本插件会自动恢复，数据和设置不会丢失。'),
       (
         'en',
-        'Plugin dependency issues',
-        'Coding Suite · Paused by another plugin',
-        'Paused by the workspace of “Coding Suite”. Plugin data and the previous enabled state are preserved.',
+        'Why this plugin is paused',
+        'Character Cards · Paused',
+        'This plugin cannot run while “Coding Suite” is enabled. Turn off “Coding Suite” to resume it. Your data and settings are safe.',
       ),
       (
         'fr',
-        'Problèmes de dépendances des plugins',
-        'Suite de programmation · Mis en pause par un autre plugin',
-        'Mis en pause par l’espace de travail de « Suite de programmation ». Les données du plugin et son état d’activation précédent sont conservés.',
+        'Motif de la pause',
+        'Fiches de personnage · En pause',
+        'Ce plugin ne peut pas fonctionner tant que « Suite de programmation » est activé. Désactivez « Suite de programmation » pour le relancer. Vos données et réglages sont conservés.',
       ),
     ]) {
       binding.platformDispatcher.localesTestValue = [Locale(language)];

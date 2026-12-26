@@ -25,8 +25,7 @@ listener, avoiding per-scroll channel traffic during ordinary browsing. ArkWeb's
 fractional offsets are rounded to the existing integer bridge contract before
 position queries or notifications; unchanged positions are not sent twice.
 
-The widget defaults to native display composition. It requires the operit.19
-engine's OHOS external-view compositor: ArkWeb stays in the ArkUI display tree
-and receives touch, mouse and wheel input directly. Flutter content above the
-view uses transparent overlay surfaces. The operit.18 engine does not implement
-this native composition path.
+The widget defaults to texture composition so Flutter can display ArkWeb
+content beneath its overlays. Native display composition remains available
+through `displayWithHybridComposition`. ArkWeb starts with `about:blank` so
+script calls can complete before the first navigation.

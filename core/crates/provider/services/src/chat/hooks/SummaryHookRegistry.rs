@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -57,7 +59,7 @@ pub trait SummaryGenerateHook: Send + Sync {
 /// so a second runtime assembled in the same process dispatches only its own bridges.
 #[derive(Default)]
 pub struct SummaryHookRegistry {
-    summary_generate_hooks: Mutex<Vec<Arc<dyn SummaryGenerateHook>>>,
+    summary_generate_hooks: ArcSwap<Vec<Arc<dyn SummaryGenerateHook>>>,
 }
 
 impl SummaryHookRegistry {
@@ -67,17 +69,27 @@ impl SummaryHookRegistry {
     }
 
     #[allow(non_snake_case)]
+    /// Registers the hook at the end of the dispatch order, replacing the same id.
     pub fn registerSummaryGenerateHook(&self, hook: Arc<dyn SummaryGenerateHook>) {
-        self.unregisterSummaryGenerateHook(hook.id());
-        self.summary_generate_hooks.lock().unwrap().push(hook);
+        let id = hook.id();
+        self.summary_generate_hooks.rcu(|current| {
+            let mut updated = current.as_ref().clone();
+            updated.retain(|old| old.id() != id);
+            updated.push(hook.clone());
+            updated
+        });
     }
 
     #[allow(non_snake_case)]
+    /// Removes the hook with the supplied id.
     pub fn unregisterSummaryGenerateHook(&self, hook_id: &str) {
-        self.summary_generate_hooks
-            .lock()
-            .unwrap()
-            .retain(|hook| hook.id() != hook_id);
+        self.summary_generate_hooks.rcu(|current| {
+            current
+                .iter()
+                .filter(|hook| hook.id() != hook_id)
+                .cloned()
+                .collect::<Vec<_>>()
+        });
     }
 
     #[allow(non_snake_case)]
@@ -86,9 +98,9 @@ impl SummaryHookRegistry {
         &self,
         initial_context: SummaryHookContext,
     ) -> Result<SummaryHookContext, String> {
-        let snapshot = self.summary_generate_hooks.lock().unwrap().clone();
+        let snapshot = self.summary_generate_hooks.load_full();
         let mut current = initial_context;
-        for hook in snapshot {
+        for hook in snapshot.iter() {
             if let Some(mutation) = hook.on_event_async(&current).await? {
                 current = applySummaryHookMutation(current, mutation);
             }

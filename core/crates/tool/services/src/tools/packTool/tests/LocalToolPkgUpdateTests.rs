@@ -319,7 +319,7 @@ struct LocalUpdateFixture {
     filesystem: Arc<FaultFileSystem>,
     provider: Arc<TestPackageProvider>,
     handler: AIToolHandler,
-    manager: Arc<Mutex<RuntimePackageManager>>,
+    manager: Arc<arc_swap::ArcSwap<RuntimePackageManager>>,
     scheduler: Arc<RecordingScheduler>,
 }
 
@@ -363,9 +363,9 @@ impl LocalUpdateFixture {
             hostEnvironment: HostEnvironmentDescriptor::linux(), ..Default::default()
         }, ToolRuntimeDependencies::new(Arc::new(TestPackageRuntimeSupport { builtin, bundled }), provider.clone()));
         let manager = handler.getOrCreatePackageManager();
-        assert!(manager.lock().unwrap().claimInitialPackageRegistryLoad().unwrap());
+        assert!(manager.load().claimInitialPackageRegistryLoad().unwrap());
         RuntimePackageManager::reloadRegistry(Arc::clone(&manager)).await.unwrap();
-        manager.lock().unwrap().packageRegistryReadiness().require_ready().unwrap();
+        manager.load().packageRegistryReadiness().require_ready().unwrap();
         Self { root, storage, filesystem, provider, handler, manager, scheduler }
     }
 
@@ -373,7 +373,7 @@ impl LocalUpdateFixture {
     async fn import(&self, filename: &str, bytes: &[u8]) -> Result<ExternalPackageImportResult, String> {
         let path = self.root.join("artifacts").join(filename);
         std::fs::write(&path, bytes).unwrap();
-        let import = self.manager.lock().unwrap().addPackageFileFromExternalStorageResult(&path.to_string_lossy());
+        let import = self.manager.load().addPackageFileFromExternalStorageResult(&path.to_string_lossy());
         import.await
     }
 
@@ -381,13 +381,13 @@ impl LocalUpdateFixture {
     async fn install(&self, scope: &str) {
         let bytes = packageArchive(TEST_ID, Some(scope), "1.0.0", "v1", &[("kept.child", true)]);
         self.import("previous.toolpkg", &bytes).await.unwrap();
-        let enable = self.manager.lock().unwrap().enablePackage(TEST_ID);
+        let enable = RuntimePackageManager::edit(&self.manager, |manager| manager.enablePackage(TEST_ID)).await;
         enable.await;
-        assert!(self.manager.lock().unwrap().isPackageEnabled(TEST_ID));
+        assert!(self.manager.load().isPackageEnabled(TEST_ID));
     }
 
     async fn probe(&self, payload: Value) -> Value {
-        let invocation = self.manager.lock().unwrap().invokeToolPkgPublicApiWithTimeoutMillis(
+        let invocation = self.manager.load().invokeToolPkgPublicApiWithTimeoutMillis(
             TEST_ID, "test.configuration", payload, 10_000,
         );
         invocation.await.unwrap()
@@ -395,7 +395,7 @@ impl LocalUpdateFixture {
 
     /// Fails archive validation only after the replacement runtime has been published.
     fn failNextPublication(&self) {
-        let registry = self.manager.lock().unwrap().toolPkgManager().clone();
+        let registry = self.manager.load().toolPkgManager().clone();
         *self.filesystem.failAfterPublication.lock().unwrap() =
             Some((self.nativeSuffix(), registry, "2.0.0".into()));
     }
@@ -442,8 +442,8 @@ impl Drop for LocalUpdateFixture {
     fn drop(&mut self) {
         self.filesystem.failAfterPublication.lock().unwrap().take();
         self.scheduler.pending.lock().unwrap().clear();
-        let shutdown = self.manager.lock().ok().map(|manager| manager.executionEngineShutdown());
-        if let Some(shutdown) = shutdown { shutdown(); }
+        let shutdown = self.manager.load().executionEngineShutdown();
+        shutdown();
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
@@ -562,7 +562,7 @@ async fn owner_check_skips_extension_scan_until_an_a2a_package_is_published() {
     let _serial = serialTest().await;
     let fixture = LocalUpdateFixture::new().await;
     fixture.install("device").await;
-    let mut manager = fixture.manager.lock().unwrap();
+    let manager = fixture.manager.load();
     let repository = A2ARepository::new(manager.context.as_ref().clone()).unwrap();
     repository.save("test-agent", A2AConfig { url: "https://example.invalid/".into(), ..Default::default() }).unwrap();
     let listings = &fixture.storage.extensionRecordListings;
@@ -571,7 +571,9 @@ async fn owner_check_skips_extension_scan_until_an_a2a_package_is_published() {
     assert_eq!(listings.load(Ordering::Relaxed), before);
     assert!(!manager.isPackageEnabled("a2a.test-agent"));
 
-    manager.reloadA2APackages();
+    drop(manager);
+    RuntimePackageManager::edit(&fixture.manager, |manager| manager.reloadA2APackages()).await;
+    let manager = fixture.manager.load();
     assert!(manager.isPackageEnabled("a2a.test-agent"));
     repository.set_enabled("test-agent", false).unwrap();
     assert!(!manager.isPackageEnabled("a2a.test-agent"));
@@ -599,7 +601,7 @@ async fn local_same_id_update_preserves_configuration_and_scope() {
         let read = fixture.probe(json!({})).await;
         assert_eq!(read["preference"], "saved preference");
         assert_eq!(read["codeVersion"], "v2");
-        let manager = fixture.manager.lock().unwrap();
+        let manager = fixture.manager.load();
         assert!(manager.isPackageEnabled("kept.child"));
         assert!(!manager.isPackageEnabled("new.child"));
         assert_eq!(manager.getToolPkgContainerRuntime(TEST_ID).unwrap().version, "2.0.0");
@@ -770,7 +772,7 @@ async fn transaction_file_failures_restore_the_old_installation() {
         let fixture = LocalUpdateFixture::new().await;
         fixture.install("device").await;
         let snapshot = InstallationSnapshot::capture(&fixture).await;
-        let (oldEngine, oldLease) = fixture.manager.lock().unwrap().toolPkgManager()
+        let (oldEngine, oldLease) = fixture.manager.load().toolPkgManager()
             .leaseToolPkgMainExecutionEngine(TEST_ID).unwrap();
         let suffix = fixture.nativeSuffix();
         if phase == "publication" {
@@ -786,7 +788,7 @@ async fn transaction_file_failures_restore_the_old_installation() {
                 "move" => Fault::new("move", &suffix, false),
                 "move_after" => Fault::new("move", &suffix, true),
                 "cache" => {
-                    let manager = fixture.manager.lock().unwrap();
+                    let manager = fixture.manager.load();
                     let runtime = manager.getToolPkgContainerRuntime(TEST_ID).unwrap();
                     let cache = manager.ensureToolPkgCache(&runtime).unwrap();
                     let key = RuntimeStorePaths::default().runtime_storage_key(&cache).unwrap();
@@ -801,15 +803,15 @@ async fn transaction_file_failures_restore_the_old_installation() {
             assert!(fixture.filesystem.failAfterPublication.lock().unwrap().is_none(), "publication fault was not exercised");
         }
         if matches!(phase, "staging" | "staging_after" | "backup" | "backup_after" | "record_backup") {
-            let current = fixture.manager.lock().unwrap().toolPkgManager()
+            let current = fixture.manager.load().toolPkgManager()
                 .findToolPkgExecutionEngine(&format!("toolpkg_main:{TEST_ID}"), TEST_ID).unwrap();
             assert!(Arc::ptr_eq(&oldEngine, &current), "pre-replacement {phase} must retain the old realm");
         }
         snapshot.assertRollback(&fixture).await;
-        let replacement = fixture.manager.lock().unwrap().toolPkgManager()
+        let replacement = fixture.manager.load().toolPkgManager()
             .findToolPkgExecutionEngine(&format!("toolpkg_main:{TEST_ID}"), TEST_ID).unwrap();
         drop(oldLease);
-        let current = fixture.manager.lock().unwrap().toolPkgManager()
+        let current = fixture.manager.load().toolPkgManager()
             .findToolPkgExecutionEngine(&format!("toolpkg_main:{TEST_ID}"), TEST_ID).unwrap();
         assert!(Arc::ptr_eq(&replacement, &current), "dropping an old lease must not release the current realm");
     }
@@ -871,7 +873,7 @@ async fn registration_load_issues_are_logged_without_relogging_ui_reads() {
     "#.into();
     fixture.storage.writeBytes(&fixture.archiveKey(), &archiveEntries(entries)).unwrap();
     RuntimePackageManager::reloadRegistry(Arc::clone(&fixture.manager)).await.unwrap();
-    let manager = fixture.manager.lock().unwrap();
+    let manager = fixture.manager.load();
     let issue = manager.getToolPkgLoadIssues().into_iter()
         .find(|issue| issue.message.contains("requires an exported ToolPkg function reference"))
         .expect("broken route must remain visible as a load diagnostic");
@@ -959,24 +961,24 @@ async fn disabled_parent_and_restarts_do_not_enable_new_children() {
     let fixture = LocalUpdateFixture::new().await;
     fixture.install("device").await;
     let snapshot = InstallationSnapshot::capture(&fixture).await;
-    fixture.manager.lock().unwrap().disablePackage(TEST_ID);
+    RuntimePackageManager::edit(&fixture.manager, |manager| manager.disablePackage(TEST_ID)).await;
     fixture.import("replacement.toolpkg", &nextArchive(None)).await.unwrap();
     {
-        let manager = fixture.manager.lock().unwrap();
+        let manager = fixture.manager.load();
         assert!(!manager.isPackageEnabled(TEST_ID));
         assert!(!manager.isPackageEnabled("new.child"));
     }
-    let enable = fixture.manager.lock().unwrap().enablePackage(TEST_ID);
+    let enable = RuntimePackageManager::edit(&fixture.manager, |manager| manager.enablePackage(TEST_ID)).await;
     enable.await;
-    assert!(fixture.manager.lock().unwrap().isPackageEnabled("kept.child"));
-    assert!(!fixture.manager.lock().unwrap().isPackageEnabled("new.child"));
+    assert!(fixture.manager.load().isPackageEnabled("kept.child"));
+    assert!(!fixture.manager.load().isPackageEnabled("new.child"));
     {
         let context = fixture.handler.getContext();
         let restarted = AIToolHandler::new(context, fixture.handler.runtimeDependencies());
         let shared = restarted.getOrCreatePackageManager();
-        assert!(shared.lock().unwrap().claimInitialPackageRegistryLoad().unwrap());
+        assert!(shared.load().claimInitialPackageRegistryLoad().unwrap());
         RuntimePackageManager::reloadRegistry(Arc::clone(&shared)).await.unwrap();
-        let manager = shared.lock().unwrap();
+        let manager = shared.load();
         assert!(manager.isPackageEnabled(TEST_ID));
         assert!(!manager.isPackageEnabled("new.child"));
         let shutdown = manager.executionEngineShutdown();
@@ -995,7 +997,7 @@ async fn raw_market_artifact_cannot_use_local_replacement() {
     let bytes = nextArchive(None);
     let path = fixture.root.join("artifacts/market-raw.toolpkg");
     std::fs::write(&path, &bytes).unwrap();
-    let import = fixture.manager.lock().unwrap().addMarketArtifactFile(
+    let import = fixture.manager.load().addMarketArtifactFile(
         path.to_string_lossy().into_owned(), sha256Hex(&bytes),
     );
     let result = import.await;
@@ -1038,7 +1040,7 @@ async fn builtin_and_customized_owners_keep_their_existing_import_flow() {
     let before = fixture.record();
     assert_eq!(before.settings["builtin"], true);
     let preview = RuntimePackageManager::readToolPkgImportManifest(&nextArchive(None)).unwrap();
-    assert!(fixture.manager.lock().unwrap().localToolPkgUpdateTarget(&preview).unwrap().is_none());
+    assert!(fixture.manager.load().localToolPkgUpdateTarget(&preview).unwrap().is_none());
     assert_eq!(fixture.record(), before, "the ordinary replacement gate must not customize a builtin");
     drop(fixture);
 
@@ -1048,7 +1050,7 @@ async fn builtin_and_customized_owners_keep_their_existing_import_flow() {
     settings["customized"] = json!(true);
     ExtensionStore::new(fixture.storage.clone()).setSettings("package", TEST_ID, settings).unwrap();
     let before = fixture.record();
-    assert!(fixture.manager.lock().unwrap().localToolPkgUpdateTarget(&preview).unwrap().is_none());
+    assert!(fixture.manager.load().localToolPkgUpdateTarget(&preview).unwrap().is_none());
     assert_eq!(fixture.record(), before);
 }
 
@@ -1057,10 +1059,10 @@ async fn bundled_source_cannot_be_replaced_by_local_import() {
     let _serial = serialTest().await;
     let bytes = packageArchive(TEST_ID, Some("device"), "1.0.0", "v1", &[("kept.child", true)]);
     let fixture = LocalUpdateFixture::withAssets(&[], bundledAsset("bundled-fixture.toolpkg", bytes)).await;
-    let imported = fixture.manager.lock().unwrap().importBundledExternalToolPkgContainer(TEST_ID);
+    let imported = RuntimePackageManager::edit(&fixture.manager, |manager| manager.importBundledExternalToolPkgContainer(TEST_ID)).await;
     assert!(imported.starts_with("Successfully imported"), "{imported}");
     RuntimePackageManager::reloadRegistry(Arc::clone(&fixture.manager)).await.unwrap();
-    let enable = fixture.manager.lock().unwrap().enablePackage(TEST_ID);
+    let enable = RuntimePackageManager::edit(&fixture.manager, |manager| manager.enablePackage(TEST_ID)).await;
     enable.await;
     let snapshot = InstallationSnapshot::capture(&fixture).await;
     let error = fixture.import("replacement.toolpkg", &nextArchive(None)).await.unwrap_err();
@@ -1075,7 +1077,7 @@ async fn market_and_mismatched_runtime_owners_are_rejected_without_staging() {
         let fixture = LocalUpdateFixture::new().await;
         fixture.install("device").await;
         let snapshot = InstallationSnapshot::capture(&fixture).await;
-        let mut manager = fixture.manager.lock().unwrap();
+        let manager = fixture.manager.load();
         let mut containers = manager.toolPkgManager().getToolPkgContainerRuntimeMap();
         let children = manager.toolPkgManager().getToolPkgSubpackageRuntimeMap();
         let original = containers.clone();
@@ -1086,8 +1088,8 @@ async fn market_and_mismatched_runtime_owners_are_rejected_without_staging() {
             "source_path" => changed.sourcePath = "/operitapp/data/extensions/device/packages/other.toolpkg".into(),
             _ => unreachable!(),
         }
-        manager.toolPkgManagerMut().replaceRuntimeMaps(containers, children.clone());
         drop(manager);
+        RuntimePackageManager::edit(&fixture.manager, |manager| manager.toolPkgManagerMut().replaceRuntimeMaps(containers, children.clone())).await;
         fixture.provider.failRegistration(0);
         fixture.filesystem.faults.mutations.lock().unwrap().clear();
         assert!(fixture.import("replacement.toolpkg", &nextArchive(None)).await.is_err(), "{mismatch}");
@@ -1095,7 +1097,7 @@ async fn market_and_mismatched_runtime_owners_are_rejected_without_staging() {
         assert!(fixture.filesystem.faults.mutations.lock().unwrap().is_empty());
         assert_eq!(fixture.record(), snapshot.record);
         snapshot.assertData(&fixture);
-        fixture.manager.lock().unwrap().toolPkgManagerMut().replaceRuntimeMaps(original, children);
+        RuntimePackageManager::edit(&fixture.manager, |manager| manager.toolPkgManagerMut().replaceRuntimeMaps(original, children)).await;
     }
 }
 
@@ -1189,17 +1191,17 @@ async fn same_version_size_and_mtime_update_refreshes_resources_and_syncs_bytes(
         assert_eq!(bytes.len(), snapshot.archive.len());
         let record = fixture.record();
         let archivePath = RuntimeStorePaths::default().runtime_storage_path(&fixture.archiveKey());
-        let info = fixture.manager.lock().unwrap().filesystem.fileInfo(&vfsPathString(&archivePath)).unwrap();
+        let info = fixture.manager.load().filesystem.fileInfo(&vfsPathString(&archivePath)).unwrap();
         *fixture.filesystem.frozen.lock().unwrap() = Some((fixture.nativeSuffix(), info.size, info.lastModified));
         let stamp = fixture.storage.inner.modifiedAt(&fixture.archiveKey()).unwrap();
         fixture.storage.frozen.lock().unwrap().insert(fixture.archiveKey(), stamp);
-        let (oldEngine, lease) = fixture.manager.lock().unwrap().toolPkgManager()
+        let (oldEngine, lease) = fixture.manager.load().toolPkgManager()
             .leaseToolPkgMainExecutionEngine(TEST_ID).unwrap();
         fixture.import("same-version.toolpkg", &bytes).await.unwrap();
         let read = fixture.probe(json!({})).await;
         assert_eq!(read["preference"], "saved preference");
         assert_eq!(read["codeVersion"], "v2", "metadata signatures alone cannot invalidate old resources");
-        let current = fixture.manager.lock().unwrap().toolPkgManager()
+        let current = fixture.manager.load().toolPkgManager()
             .findToolPkgExecutionEngine(&format!("toolpkg_main:{TEST_ID}"), TEST_ID).unwrap();
         assert!(!Arc::ptr_eq(&oldEngine, &current));
         drop(lease);
@@ -1219,7 +1221,7 @@ async fn rollback_does_not_deliver_uncommitted_new_runtime_notifications() {
     fixture.scheduler.runNotificationsInReverse();
     let observed = Arc::new(Mutex::new(Vec::new()));
     let notifications = observed.clone();
-    fixture.manager.lock().unwrap().addToolPkgRuntimeChangeListener(Arc::new(move |containers| {
+    fixture.manager.load().addToolPkgRuntimeChangeListener(Arc::new(move |containers| {
         for runtime in containers.into_iter().filter(|runtime| runtime.packageName == TEST_ID) {
             notifications.lock().unwrap().push(runtime.version);
         }
@@ -1254,8 +1256,8 @@ async fn removed_children_drop_state_but_keep_configuration_namespaces() {
     assert_eq!(record.settings["enabledNames"], json!([TEST_ID]));
     assert_eq!(record.settings["disabledNames"], json!([]));
     assert_eq!(record.settings["subpackageStates"], json!({"new.child": false}));
-    assert!(!fixture.manager.lock().unwrap().isPackageEnabled("new.child"));
-    assert!(fixture.manager.lock().unwrap().getToolPkgContainerRuntime(TEST_ID).unwrap()
+    assert!(!fixture.manager.load().isPackageEnabled("new.child"));
+    assert!(fixture.manager.load().getToolPkgContainerRuntime(TEST_ID).unwrap()
         .subpackages.iter().all(|child| child.packageName != "kept.child"));
     snapshot.assertData(&fixture);
     assert_eq!(fixture.probe(json!({})).await["codeVersion"], "v2");

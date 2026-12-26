@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::{ArcSwap, ArcSwapOption};
 
 use operit_host_api::{
     HostRuntimeTaskSchedulerHost, HttpHost, HttpRequestData, HttpResponseData, ManagedRuntimeHost,
@@ -79,7 +81,7 @@ impl StartupDeadline {
 }
 
 #[derive(Clone)]
-pub struct MCPBridge { state: Arc<Mutex<MCPBridgeState>> }
+pub struct MCPBridge { state: Arc<ArcSwap<MCPBridgeState>> }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ServiceInfo {
@@ -290,7 +292,7 @@ struct ServiceSnapshot {
 /// One async lock per service; registry and metadata locks are never held across I/O.
 struct ActiveServiceHandle {
     service: tokio::sync::Mutex<ActiveService>,
-    snapshot: Mutex<ServiceSnapshot>,
+    snapshot: ArcSwap<ServiceSnapshot>,
     cancellation: tokio::sync::watch::Sender<bool>,
 }
 
@@ -304,22 +306,19 @@ impl ActiveServiceHandle {
         };
         Self {
             service: tokio::sync::Mutex::new(service),
-            snapshot: Mutex::new(snapshot),
+            snapshot: ArcSwap::from_pointee(snapshot),
             cancellation,
         }
     }
     fn snapshot(&self) -> ServiceSnapshot {
-        self.snapshot
-            .lock()
-            .expect("MCP metadata mutex poisoned")
-            .clone()
+        (**self.snapshot.load()).clone()
     }
     fn publish(&self, active: &ActiveService) {
-        *self.snapshot.lock().expect("MCP metadata mutex poisoned") = ServiceSnapshot {
+        self.snapshot.store(Arc::new(ServiceSnapshot {
             ready: active.ready,
             tools: active.tools.clone(),
             logs: active.logs.clone(),
-        };
+        }));
     }
     fn cancel(&self) {
         self.cancellation.send_replace(true);
@@ -328,7 +327,7 @@ impl ActiveServiceHandle {
 
 /// A cancelled/dropped startup must not leave an initializing service or process registered.
 struct StartupLease {
-    state: Arc<Mutex<MCPBridgeState>>,
+    state: Arc<ArcSwap<MCPBridgeState>>,
     name: String,
     handle: Arc<ActiveServiceHandle>,
     committed: bool,
@@ -339,18 +338,18 @@ impl Drop for StartupLease {
             return;
         }
         self.handle.cancel();
-        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
-        if state
-            .active
-            .get(&self.name)
-            .is_some_and(|current| Arc::ptr_eq(current, &self.handle))
-        {
+        self.state.rcu(|current| {
+            if !current.active.get(&self.name).is_some_and(|handle| Arc::ptr_eq(handle, &self.handle)) {
+                return current.clone();
+            }
+            let mut state = (**current).clone();
             state.active.remove(&self.name);
-        }
+            Arc::new(state)
+        });
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct MCPBridgeState {
     services: BTreeMap<String, RegisteredService>,
     active: BTreeMap<String, Arc<ActiveServiceHandle>>,
@@ -358,21 +357,27 @@ struct MCPBridgeState {
     errors: BTreeMap<String, String>,
 }
 
-type RuntimeBridges = Vec<(std::sync::Weak<dyn operit_host_api::RuntimeStorageHost>, Arc<Mutex<MCPBridgeState>>)>;
-static STATES: OnceLock<Mutex<RuntimeBridges>> = OnceLock::new();
+type RuntimeBridges = Vec<(std::sync::Weak<dyn operit_host_api::RuntimeStorageHost>, Arc<ArcSwap<MCPBridgeState>>)>;
+static STATES: ArcSwapOption<RuntimeBridges> = ArcSwapOption::const_empty();
 
 impl MCPBridge {
     /// Shares protocol sessions only between callers with the same explicit storage owner.
     #[allow(non_snake_case)]
     pub fn getInstance(context: &HostManager) -> Self {
         let owner = Arc::downgrade(context.runtimeStorageHost.as_ref().expect("MCP bridge requires runtime storage"));
-        let mut states = STATES.get_or_init(Default::default).lock().expect("MCP bridge registry poisoned");
-        if let Some((_, state)) = states.iter().find(|(key, _)| std::sync::Weak::ptr_eq(key, &owner)) {
-            return Self { state: state.clone() };
+        let find = |states: &RuntimeBridges| states.iter()
+            .find(|(key, _)| std::sync::Weak::ptr_eq(key, &owner)).map(|(_, state)| state.clone());
+        if let Some(state) = STATES.load().as_deref().and_then(&find) {
+            return Self { state };
         }
-        let state = Arc::new(Mutex::new(MCPBridgeState::default()));
-        states.push((owner, state.clone()));
-        Self { state }
+        let state = Arc::new(ArcSwap::default());
+        let previous = STATES.rcu(|current| {
+            if current.as_deref().and_then(&find).is_some() { return current.clone(); }
+            let mut states = current.as_deref().cloned().unwrap_or_default();
+            states.push((owner.clone(), state.clone()));
+            Some(Arc::new(states))
+        });
+        Self { state: previous.as_deref().and_then(find).unwrap_or(state) }
     }
 
     /// Registers a local MCP service process with command, arguments, environment, and working directory.
@@ -389,22 +394,7 @@ impl MCPBridge {
         if name.trim().is_empty() || command.trim().is_empty() {
             return errorResponse("register", -32602, "Invalid local MCP service registration");
         }
-        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
-        state.errors.remove(&name);
-        if let Some(current) = state.services.get_mut(&name) {
-            if current.serviceType == "local" && current.command == command
-                && current.args == args && current.env == env && current.cwd == cwd
-            {
-                current.description = description.unwrap_or_else(|| format!("MCP Service: {name}"));
-                return successResponse("register", json!({ "name": name }));
-            }
-        }
-        if let Some(previous) = state.active.remove(&name) {
-            previous.cancel();
-        }
-        state.services.insert(
-            name.clone(),
-            RegisteredService {
+        let registered = RegisteredService {
                 name: name.clone(),
                 startupGate: Arc::new(tokio::sync::Mutex::new(())),
                 serviceType: "local".to_string(),
@@ -417,8 +407,21 @@ impl MCPBridge {
                 headers: BTreeMap::new(),
                 description: description.unwrap_or_else(|| format!("MCP Service: {name}")),
                 env,
-            },
-        );
+            };
+        let previous = self.update(|state| {
+            state.errors.remove(&name);
+            if let Some(current) = state.services.get_mut(&name) {
+                if current.serviceType == "local" && current.command == registered.command
+                && current.args == registered.args && current.env == registered.env && current.cwd == registered.cwd
+            {
+                    current.description = registered.description.clone();
+                    return None;
+                }
+            }
+            state.services.insert(name.clone(), registered.clone());
+            state.active.remove(&name)
+        });
+        if let Some(previous) = previous { previous.cancel(); }
         successResponse("register", json!({ "name": name }))
     }
 
@@ -447,26 +450,7 @@ impl MCPBridge {
                 return errorResponse("register", -32602, &error);
             }
         };
-        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
-        state.errors.remove(&name);
-        if let Some(current) = state.services.get_mut(&name) {
-            if current.serviceType == "remote"
-                && current.endpoint.as_ref() == Some(&endpoint)
-                && current.remoteTransport == Some(transport)
-                && current.bearerToken == bearerToken
-                && current.headers == headers
-            {
-                current.description =
-                    description.unwrap_or_else(|| format!("Remote MCP Service: {name}"));
-                return successResponse("register", json!({ "name": name }));
-            }
-        }
-        if let Some(previous) = state.active.remove(&name) {
-            previous.cancel();
-        }
-        state.services.insert(
-            name.clone(),
-            RegisteredService {
+        let registered = RegisteredService {
                 name: name.clone(),
                 startupGate: Arc::new(tokio::sync::Mutex::new(())),
                 serviceType: "remote".to_string(),
@@ -479,28 +463,44 @@ impl MCPBridge {
                 headers,
                 description: description.unwrap_or_else(|| format!("Remote MCP Service: {name}")),
                 env: BTreeMap::new(),
-            },
-        );
+            };
+        let previous = self.update(|state| {
+            state.errors.remove(&name);
+            if let Some(current) = state.services.get_mut(&name) {
+                if current.serviceType == "remote"
+                && current.endpoint == registered.endpoint
+                && current.remoteTransport == Some(transport)
+                && current.bearerToken == registered.bearerToken
+                && current.headers == registered.headers
+            {
+                    current.description = registered.description.clone();
+                    return None;
+                }
+            }
+            state.services.insert(name.clone(), registered.clone());
+            state.active.remove(&name)
+        });
+        if let Some(previous) = previous { previous.cancel(); }
         successResponse("register", json!({ "name": name }))
     }
 
     /// Unregisters an MCP service and stops its active process or session.
     #[allow(non_snake_case)]
     pub fn unregisterMcpService(&self, name: &str) -> Value {
-        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
-        state.services.remove(name);
-        if let Some(active) = state.active.remove(name) {
-            active.cancel();
-        }
-        state.cachedTools.remove(name);
-        state.errors.remove(name);
+        let active = self.update(|state| {
+            state.services.remove(name);
+            state.cachedTools.remove(name);
+            state.errors.remove(name);
+            state.active.remove(name)
+        });
+        if let Some(active) = active { active.cancel(); }
         successResponse("unregister", json!({ "name": name }))
     }
 
     /// Lists registered MCP services with active state and discovered tools.
     #[allow(non_snake_case)]
     pub fn listMcpServices(&self, serviceName: Option<&str>) -> Value {
-        let state = self.state.lock().expect("mcp bridge mutex poisoned");
+        let state = self.state.load();
         let mut services = Vec::new();
         for (name, registered) in &state.services {
             if serviceName.map(|target| target != name).unwrap_or(false) {
@@ -528,7 +528,7 @@ impl MCPBridge {
     /// Returns compact runtime information for one MCP service.
     #[allow(non_snake_case)]
     pub fn getServiceInfo(&self, serviceName: &str) -> Option<ServiceInfo> {
-        let state = self.state.lock().expect("mcp bridge mutex poisoned");
+        let state = self.state.load();
         if !state.services.contains_key(serviceName) && !state.errors.contains_key(serviceName) { return None; }
         let active = state.active.get(serviceName);
         let snapshot = active.map(|service| service.snapshot()).unwrap_or_default();
@@ -549,7 +549,7 @@ impl MCPBridge {
 
     /// Stores the current operation failure without discarding a working session.
     pub fn recordError(&self, serviceName: &str, error: String) {
-        self.state.lock().expect("mcp bridge mutex poisoned").errors.insert(serviceName.into(), error);
+        self.update(|state| { state.errors.insert(serviceName.into(), error.clone()); });
     }
 
     /// Starts a registered MCP service and initializes its tool list.
@@ -561,7 +561,7 @@ impl MCPBridge {
         timeoutMs: Option<u64>,
     ) -> Value {
         let registered = {
-            let state = self.state.lock().expect("mcp bridge mutex poisoned");
+            let state = self.state.load();
             match state.services.get(name).cloned() {
                 Some(service) => service,
                 None => return errorResponse("spawn", -32602, "Service is not registered"),
@@ -591,7 +591,7 @@ impl MCPBridge {
             }
         };
         {
-            let state = self.state.lock().expect("mcp bridge mutex poisoned");
+            let state = self.state.load();
             if !state
                 .services
                 .get(name)
@@ -626,27 +626,23 @@ impl MCPBridge {
         let active = match startResult {
             Ok(active) => active,
             Err(message) => {
-                self.state
-                    .lock()
-                    .expect("mcp bridge mutex poisoned")
-                    .errors
-                    .insert(name.into(), message.clone());
+                self.recordError(name, message.clone());
                 return errorResponse("spawn", -32603, &message);
             }
         };
         let handle = Arc::new(ActiveServiceHandle::new(active));
-        {
-            let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
-            if !state
-                .services
-                .get(name)
+        let installed = self.update(|state| {
+            if !state.services.get(name)
                 .is_some_and(|current| Arc::ptr_eq(&current.startupGate, &registered.startupGate))
             {
-                return errorResponse("spawn", -32603, "MCP service stopped while connecting");
+                return Err(());
             }
-            if let Some(previous) = state.active.insert(name.into(), handle.clone()) {
-                previous.cancel();
-            }
+            Ok(state.active.insert(name.into(), handle.clone()))
+        });
+        match installed {
+            Ok(Some(previous)) => previous.cancel(),
+            Ok(None) => {},
+            Err(()) => return errorResponse("spawn", -32603, "MCP service stopped while connecting"),
         }
         let mut lease = StartupLease {
             state: self.state.clone(),
@@ -669,60 +665,59 @@ impl MCPBridge {
             }
         };
         handle.publish(&active);
-        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
-        if !state
-            .active
-            .get(name)
-            .is_some_and(|current| Arc::ptr_eq(current, &handle))
-        {
+        let published = self.update(|state| {
+            if !state.active.get(name).is_some_and(|current| Arc::ptr_eq(current, &handle)) {
+                return false;
+            }
+            match &result {
+                Ok(()) => { state.errors.remove(name); }
+                Err(message) => {
+                    state.active.remove(name);
+                    state.errors.insert(name.into(), message.clone());
+                }
+            }
+            true
+        });
+        if !published {
             return errorResponse("spawn", -32603, "MCP service stopped while connecting");
         }
         match result {
             Ok(()) => {
                 lease.committed = true;
-                state.errors.remove(name);
                 successResponse(
                     "spawn",
                     json!({"status":"started","name":name,"toolCount":active.tools.len(),"ready":true}),
                 )
             }
-            Err(message) => {
-                handle.cancel();
-                state.active.remove(name);
-                state.errors.insert(name.into(), message.clone());
-                errorResponse("spawn", -32603, &message)
-            }
+            Err(message) => errorResponse("spawn", -32603, &message),
         }
     }
 
     /// Stops an active MCP service without removing its registration.
     #[allow(non_snake_case)]
     pub fn unspawnMcpService(&self, name: &str) -> Value {
-        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
-        if let Some(service) = state.services.get_mut(name) {
-            service.startupGate = Arc::new(tokio::sync::Mutex::new(()));
-        }
-        if let Some(active) = state.active.remove(name) {
-            active.cancel();
-        }
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let active = self.update(|state| {
+            if let Some(service) = state.services.get_mut(name) {
+                service.startupGate = gate.clone();
+            }
+            state.active.remove(name)
+        });
+        if let Some(active) = active { active.cancel(); }
         successResponse("unspawn", json!({ "name": name }))
     }
 
     /// Stores a tool list for a service when it is not currently active.
     #[allow(non_snake_case)]
     pub fn cacheTools(&self, serviceName: String, tools: Vec<Value>) -> Value {
-        self.state
-            .lock()
-            .expect("mcp bridge mutex poisoned")
-            .cachedTools
-            .insert(serviceName.clone(), tools);
+        self.update(|state| { state.cachedTools.insert(serviceName.clone(), tools.clone()); });
         successResponse("cachetools", json!({ "name": serviceName }))
     }
 
     /// Lists tools from an active service or its cached tool metadata.
     #[allow(non_snake_case)]
     pub fn listTools(&self, serviceName: &str) -> Value {
-        let state = self.state.lock().expect("mcp bridge mutex poisoned");
+        let state = self.state.load();
         let tools = state
             .active
             .get(serviceName)
@@ -744,8 +739,7 @@ impl MCPBridge {
     ) -> Value {
         let handle = {
             self.state
-                .lock()
-                .expect("mcp bridge mutex poisoned")
+                .load()
                 .active
                 .get(serviceName)
                 .cloned()
@@ -786,7 +780,7 @@ impl MCPBridge {
     /// Returns logs or the latest startup error for an MCP service.
     #[allow(non_snake_case)]
     pub fn getServiceLogs(&self, serviceName: &str) -> Value {
-        let state = self.state.lock().expect("mcp bridge mutex poisoned");
+        let state = self.state.load();
         let logs = state
             .active
             .get(serviceName)
@@ -799,14 +793,20 @@ impl MCPBridge {
     /// Stops all active MCP services and clears bridge registrations and cached tools.
     #[allow(non_snake_case)]
     pub fn resetBridge(&self) -> Value {
-        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
-        for (_, active) in std::mem::take(&mut state.active) {
-            active.cancel();
-        }
-        state.services.clear();
-        state.cachedTools.clear();
-        state.errors.clear();
+        let previous = self.state.swap(Arc::new(MCPBridgeState::default()));
+        for active in previous.active.values() { active.cancel(); }
         successResponse("reset", json!({ "status": "reset" }))
+    }
+
+    /// Commits metadata changes and returns the result calculated by the committed update.
+    fn update<T>(&self, mut edit: impl FnMut(&mut MCPBridgeState) -> T) -> T {
+        let mut result = None;
+        self.state.rcu(|current| {
+            let mut state = (**current).clone();
+            result = Some(edit(&mut state));
+            state
+        });
+        result.expect("The committed MCP edit produces a result")
     }
 }
 
@@ -1570,6 +1570,7 @@ mod startup_tests {
     }
 
     use super::*;
+    use std::sync::Mutex;
     use crate::tools::mcp_runtime::plugins::MCPBridgeClient::MCPBridgeClient;
     use operit_host_api::{HostError, HostResult};
     use std::collections::VecDeque;
@@ -2050,11 +2051,15 @@ mod startup_tests {
             BTreeMap::new(),
             None,
         );
-        bridge.state
-            .lock()
-            .unwrap()
-            .active
-            .insert(name.clone(), Arc::new(ActiveServiceHandle::new(active)));
+        let active = Arc::new(ActiveServiceHandle::new(active));
+        bridge.state.rcu(|current| {
+            if current.active.contains_key(&name) {
+                return current.clone();
+            }
+            let mut next = (**current).clone();
+            next.active.insert(name.clone(), active.clone());
+            Arc::new(next)
+        });
         let client = MCPBridgeClient::new(context, name.clone());
         let response = client
             .callTool("write_file", json!({"path": "test.txt"}))

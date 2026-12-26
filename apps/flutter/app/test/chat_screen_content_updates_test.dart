@@ -245,6 +245,7 @@ class _ContentFixture {
             isMultiSelectMode: selecting,
             selectedMessageTimestamps: selecting ? {0} : {},
             isPreparingChatSwitch: false,
+            showChatSwitchLoading: false,
             voiceInput: voice,
           ),
         ),

@@ -188,6 +188,10 @@ pub struct ChatHostGetMessagesRangeOptions {
     pub start: Option<f64>,
     /// Selects the zero-based last message index.
     pub end: Option<f64>,
+    /// Restricts the page to selected revisions at these timestamps.
+    pub timestamps: Option<Vec<f64>>,
+    /// Pages visible messages through this inclusive timestamp instead of using timestamps.
+    pub through_timestamp: Option<f64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 /// Selects the initial presentation mode used when the chat service opens.

@@ -32,7 +32,7 @@ export async function responseHook(event: ToolPkg.ChatResponseHookEvent): Promis
         const content = segment.kind === "image" ? `![${segment.emotion === null ? "图片" : segment.emotion}](<${segment.source}>)`
           : segment.kind === "markup" ? segment.content : segment.text;
         const delayMs = response.delivered > 0 && segment.kind === "text" ? Math.min(3000, Array.from(segment.text).length * response.settings.charDelayMs) : 0;
-        bubbles.push({ parts: [{ partId: `waifu-${response.delivered++}`, kind: "markdown", sequence: 0, content, toolCallId: null, toolName: null, attributes: {} }], delayMs });
+        bubbles.push({ parts: [{ partId: `waifu-${response.delivered++}`, kind: "markdown", sequence: 0, content, toolCallId: null, toolName: null, attributes: raw.kind === "emotion" ? { imageRole: "sticker" } : {} }], delayMs });
       }
       return { bubbles };
     }

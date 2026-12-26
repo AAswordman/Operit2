@@ -106,6 +106,46 @@ final class AppleRuntimeChannel: NSObject {
     }
   }
 
+  /// Collects recent readable Apple reports for this executable and bundle only.
+  private static func recentCrashFiles() -> [String: FlutterStandardTypedData] {
+    let manager = FileManager.default
+    guard let executable = Bundle.main.executableURL?.lastPathComponent,
+          let identifier = Bundle.main.bundleIdentifier,
+          let library = manager.urls(for: .libraryDirectory, in: .userDomainMask).first,
+          let entries = try? manager.contentsOfDirectory(
+            at: library.appendingPathComponent("Logs/DiagnosticReports"),
+            includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return [:] }
+    let now = Date()
+    var remaining = 26 * 1024 * 1024
+    let reports = entries.compactMap { url -> (URL, Date, Int)? in
+      let name = url.lastPathComponent
+      guard (name.hasPrefix(executable + "-") || name.hasPrefix(executable + "_")),
+            ["ips", "crash"].contains(url.pathExtension),
+            let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]),
+            info.isRegularFile == true, info.isSymbolicLink == false,
+            let date = info.contentModificationDate, date <= now, now.timeIntervalSince(date) <= 604800,
+            let size = info.fileSize, size > 0, size <= remaining else { return nil }
+      return (url, date, size)
+    }.sorted { $0.1 > $1.1 }
+    var files = [String: FlutterStandardTypedData]()
+    for (url, date, size) in reports.prefix(3) where size <= remaining {
+      guard let data = try? Data(contentsOf: url), data.count == size else { continue }
+      if url.pathExtension == "ips" {
+        guard let end = data.firstIndex(of: 10),
+              let metadata = try? JSONSerialization.jsonObject(with: data.prefix(upTo: end)) as? [String: Any],
+              metadata["bundleID"] as? String == identifier else { continue }
+      } else {
+        let lines = String(decoding: data.prefix(8192), as: UTF8.self).split(separator: "\n")
+        guard lines.contains(where: { line in
+          line.hasPrefix("Identifier:") && line.dropFirst(11).trimmingCharacters(in: .whitespaces) == identifier
+        }) else { continue }
+      }
+      remaining -= data.count
+      files["macos-\(Int(date.timeIntervalSince1970))-\(files.count).\(url.pathExtension)"] = FlutterStandardTypedData(bytes: data)
+    }
+    return files
+  }
+
   private func handle(call: FlutterMethodCall, result: @escaping FlutterResult) {
     switch call.method {
     case "connectCoreFfi":
@@ -136,6 +176,11 @@ final class AppleRuntimeChannel: NSObject {
       }
     case "localRuntimeStorageDefaults":
       localRuntimeStorageDefaults(result: result)
+    case "recentCrashFiles":
+      workQueue.async {
+        let files = Self.recentCrashFiles()
+        DispatchQueue.main.async { result(files) }
+      }
     case "dataRescue":
       guard let request = call.arguments as? String else {
         result(FlutterError(code: "INVALID_ARGS", message: "dataRescue expects JSON text", details: nil))

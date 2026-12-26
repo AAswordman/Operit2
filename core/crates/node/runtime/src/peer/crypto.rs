@@ -7,8 +7,9 @@ use ring::{aead, agreement, digest, hkdf, hmac, rand::{SecureRandom, SystemRando
 use serde::{Deserialize, Serialize};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use std::collections::BTreeMap;
-use std::sync::{atomic::Ordering, Arc, Mutex as StdMutex};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use std::sync::{atomic::Ordering, Arc};
+use arc_swap::{ArcSwap, ArcSwapOption};
+use tokio::sync::{mpsc, Mutex};
 
 #[path = "encoded_message.rs"]
 mod encoded_message;
@@ -484,9 +485,20 @@ impl Channel {
 }
 
 
+type ReplySender = mpsc::UnboundedSender<Result<EncodedMessage<CoreLinkResponse>, CoreLinkError>>;
+type WatchSender = mpsc::UnboundedSender<EncodedMessage<CoreEvent>>;
+
+/// Publish terminal failure and detach all logical routes in one transition.
+#[derive(Clone, Default)]
+struct ChannelRoutes {
+    pending: BTreeMap<String, ReplySender>,
+    watches: BTreeMap<String, WatchSender>,
+    failure: Option<CoreLinkError>,
+}
+
 /// Multiplexes correlated Call, Watch, and Push responses over one authenticated channel.
 pub(super) struct MultiplexedChannel {
-    connectionPermit: StdMutex<Option<tokio::sync::OwnedSemaphorePermit>>,
+    connectionPermit: ArcSwapOption<tokio::sync::OwnedSemaphorePermit>,
     activity: Arc<super::dispatch::LinkActivity>,
     lastBusinessAt: operit_host_api::AtomicCounter::AtomicU64,
     rttMs: operit_host_api::AtomicCounter::AtomicU64,
@@ -494,15 +506,11 @@ pub(super) struct MultiplexedChannel {
     peerNodeId: String,
     scheduler: Arc<dyn operit_host_api::HostRuntimeTaskSchedulerHost>,
     channel: Arc<Channel>,
-    pending: StdMutex<
-        BTreeMap<String, oneshot::Sender<Result<EncodedMessage<CoreLinkResponse>, CoreLinkError>>>,
-    >,
-    watches: StdMutex<BTreeMap<String, mpsc::UnboundedSender<EncodedMessage<CoreEvent>>>>,
-    failure: StdMutex<Option<CoreLinkError>>,
+    routes: ArcSwap<ChannelRoutes>,
     changed: Box<dyn Fn() + Send + Sync>,
     shutdown: tokio::sync::Notify,
     /// Routes peer requests independently while the shared reader correlates responses.
-    inboundRequests: StdMutex<Option<mpsc::UnboundedSender<EncodedMessage<PeerMessage>>>>,
+    inboundRequests: ArcSwapOption<mpsc::UnboundedSender<EncodedMessage<PeerMessage>>>,
     /// Signals that this channel's reader has stopped, for the accept path that
     /// closes the connection as soon as its serve call returns.
     stopped: tokio::sync::Notify,
@@ -510,10 +518,10 @@ pub(super) struct MultiplexedChannel {
     dispatchStopped: tokio::sync::Notify,
 }
 
-static LAST_ERROR: StdMutex<Option<String>> = StdMutex::new(None);
+static LAST_ERROR: ArcSwapOption<String> = ArcSwapOption::const_empty();
 
 /// Reports the first terminal failure from the shared channel implementation.
-pub(super) fn diagnostic() -> Option<String> { LAST_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() }
+pub(super) fn diagnostic() -> Option<String> { LAST_ERROR.load_full().as_deref().cloned() }
 
 impl MultiplexedChannel {
     /// Starts the common response reader and inbound dispatcher for both directions.
@@ -528,7 +536,7 @@ impl MultiplexedChannel {
             .map_err(|failure| error(failure.to_string()))?;
         let (sender, requests) = mpsc::unbounded_channel();
         let multiplexed = Arc::new(Self {
-            connectionPermit: StdMutex::new(None),
+            connectionPermit: ArcSwapOption::empty(),
             activity: inbound.activity.clone(),
             lastBusinessAt: operit_host_api::AtomicCounter::AtomicU64::new(now),
             rttMs: operit_host_api::AtomicCounter::AtomicU64::new(u64::MAX),
@@ -536,12 +544,10 @@ impl MultiplexedChannel {
             peerNodeId: inbound.peerNodeId().to_owned(),
             scheduler: scheduler.clone(),
             channel,
-            pending: StdMutex::new(BTreeMap::new()),
-            watches: StdMutex::new(BTreeMap::new()),
-            failure: StdMutex::new(None),
+            routes: ArcSwap::from_pointee(ChannelRoutes::default()),
             changed: Box::new(changed),
             shutdown: tokio::sync::Notify::new(),
-            inboundRequests: StdMutex::new(Some(sender)),
+            inboundRequests: ArcSwapOption::from(Some(Arc::new(sender))),
             stopped: tokio::sync::Notify::new(),
             dispatchStopped: tokio::sync::Notify::new(),
         });
@@ -571,7 +577,7 @@ impl MultiplexedChannel {
     }
 
     /// Returns whether the underlying authenticated channel has failed.
-    pub(super) fn isFailed(&self) -> bool { self.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some() }
+    pub(super) fn isFailed(&self) -> bool { self.routes.load().failure.is_some() }
 
     /// Identifies the authenticated carrier used by a Space client.
     pub(super) fn generation(&self) -> u32 {
@@ -585,8 +591,8 @@ impl MultiplexedChannel {
 
     /// Retains the pre-dial capacity reservation for exactly this carrier's lifetime.
     pub(super) fn retainConnectionPermit(&self, permit: tokio::sync::OwnedSemaphorePermit) {
-        let mut reservation = self.connectionPermit.lock().unwrap_or_else(|p| p.into_inner());
-        if !self.isFailed() { *reservation = Some(permit); }
+        self.connectionPermit.store(Some(Arc::new(permit)));
+        if self.isFailed() { self.connectionPermit.store(None); }
     }
 
     /// Returns a heartbeat measurement, preserving the distinction between unknown and zero RTT.
@@ -597,15 +603,62 @@ impl MultiplexedChannel {
 
     /// Allows topology replacement only after a quiet period with no active calls or streams.
     pub(super) fn isIdleForOptimization(&self, now: u64) -> bool {
+        let routes = self.routes.load();
         now.saturating_sub(self.lastBusinessAt.load(Ordering::Relaxed)) >= 30_000
             && self.activity.isIdle() && self.outgoingPushes.load(Ordering::Relaxed) == 0
-            && self.pending.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
-            && self.watches.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+            && routes.pending.is_empty()
+            && routes.watches.is_empty()
     }
 
     /// Terminates the carrier and all of its logical streams together.
     pub(super) async fn close(&self) {
         self.fail(CoreLinkError::new("PEER_CONNECTION_CLOSED", "Authenticated Link channel closed locally")).await;
+    }
+
+    /// Reserve a correlation only once, even when the channel closes concurrently.
+    fn registerReply(&self, key: &str, sender: ReplySender) -> Result<(), CoreLinkError> {
+        let previous = self.routes.rcu(|routes| {
+            if routes.failure.is_some() || routes.pending.contains_key(key) { return routes.clone(); }
+            let mut next = (**routes).clone();
+            next.pending.insert(key.to_owned(), sender.clone());
+            Arc::new(next)
+        });
+        if let Some(failure) = &previous.failure { return Err(failure.clone()); }
+        if previous.pending.contains_key(key) { return Err(error("Link request correlation is already in flight")); }
+        Ok(())
+    }
+
+    /// Only the successful removal owns delivery of this response.
+    fn takeReply(&self, key: &str) -> Option<ReplySender> {
+        self.routes.rcu(|routes| {
+            if !routes.pending.contains_key(key) { return routes.clone(); }
+            let mut next = (**routes).clone();
+            next.pending.remove(key);
+            Arc::new(next)
+        }).pending.get(key).cloned()
+    }
+
+    /// Keep an existing watch intact if a duplicate open races it.
+    fn registerWatch(&self, key: &str, sender: WatchSender) -> Result<(), CoreLinkError> {
+        let previous = self.routes.rcu(|routes| {
+            if routes.failure.is_some() || routes.watches.contains_key(key) { return routes.clone(); }
+            let mut next = (**routes).clone();
+            next.watches.insert(key.to_owned(), sender.clone());
+            Arc::new(next)
+        });
+        if let Some(failure) = &previous.failure { return Err(failure.clone()); }
+        if previous.watches.contains_key(key) { return Err(error("Link watch is already open")); }
+        Ok(())
+    }
+
+    /// Detach the event stream before requesting remote closure.
+    fn removeWatch(&self, key: &str) {
+        self.routes.rcu(|routes| {
+            if !routes.watches.contains_key(key) { return routes.clone(); }
+            let mut next = (**routes).clone();
+            next.watches.remove(key);
+            Arc::new(next)
+        });
     }
 
     /// Sends one correlated Link request and waits for its matching response.
@@ -618,21 +671,13 @@ impl MultiplexedChannel {
             self.lastBusinessAt.store(now, Ordering::Relaxed);
         }
         let key = requestKey(&request)?;
-        let (sender, receiver) = oneshot::channel();
-        {
-            let mut pending = self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if pending.contains_key(&key) {
-                return Err(error("Link request correlation is already in flight"));
-            }
-            pending.insert(key.clone(), sender);
-        }
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        self.registerReply(&key, sender)?;
         if let Err(error) = self.send(PeerMessage::Request(request)).await {
-            self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&key);
+            self.takeReply(&key);
             return Err(error);
         }
-        receiver
-            .await
-            .map_err(|_| error("Multiplexed response sender closed"))??
+        receiver.recv().await.ok_or_else(|| error("Multiplexed response sender closed"))??
             .decodeWith(decodeLinkResponse)
     }
 
@@ -643,10 +688,7 @@ impl MultiplexedChannel {
     ) -> Result<CoreEventStream, CoreLinkError> {
         let requestId = request.requestId.0.clone();
         let (sender, receiver) = mpsc::unbounded_channel();
-        self.watches
-            .lock()
-            .unwrap()
-            .insert(requestId.clone(), sender);
+        self.registerWatch(&requestId, sender)?;
         let response = self
             .exchange(CoreLinkRequest::Watch(CoreLinkWatchRequest::Open(request)))
             .await;
@@ -671,15 +713,15 @@ impl MultiplexedChannel {
             Ok(CoreLinkResponse::Watch {
                 result: Err(error), ..
             }) => {
-                self.watches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&requestId);
+                self.removeWatch(&requestId);
                 Err(error)
             }
             Ok(_) => {
-                self.watches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&requestId);
+                self.removeWatch(&requestId);
                 Err(error("Watch open response mismatch"))
             }
             Err(error) => {
-                self.watches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&requestId);
+                self.removeWatch(&requestId);
                 Err(error)
             }
         }
@@ -706,7 +748,7 @@ impl MultiplexedChannel {
 
     /// Closes one Watch without closing the shared authenticated channel.
     async fn closeWatch(&self, requestId: String) {
-        self.watches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&requestId);
+        self.removeWatch(&requestId);
         let _ = self
             .exchange(CoreLinkRequest::Watch(CoreLinkWatchRequest::Close {
                 requestId: CoreRequestId::new(requestId),
@@ -716,24 +758,21 @@ impl MultiplexedChannel {
 
     /// Publishes terminal state and releases every logical operation without suspension.
     fn terminate(&self, error: CoreLinkError) {
-        {
-            let mut failure = self.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if failure.is_some() {
-                return;
-            }
-            *failure = Some(error.clone());
-        }
-        *LAST_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.message.clone());
-        self.connectionPermit.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let drained = self.routes.rcu(|routes| {
+            if routes.failure.is_some() { return routes.clone(); }
+            Arc::new(ChannelRoutes { failure: Some(error.clone()), ..Default::default() })
+        });
+        if drained.failure.is_some() { return; }
+        LAST_ERROR.store(Some(Arc::new(error.message.clone())));
+        self.connectionPermit.store(None);
         operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!(
             "peer_channel.closed peer={} generation={} transport={:?} code={} error={}",
             self.peerNodeId, self.generation(), self.transport(), error.code, error.message));
-        let drained = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        for (_, sender) in drained {
+        for sender in drained.pending.values() {
             let _ = sender.send(Err(error.clone()));
         }
-        self.watches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
-        self.inboundRequests.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        drop(drained);
+        self.inboundRequests.store(None);
         self.dispatchStopped.notify_one();
         self.shutdown.notify_one();
         (self.changed)();
@@ -747,7 +786,7 @@ impl MultiplexedChannel {
 
     /// Sends one authenticated frame and terminates all logical operations on write failure.
     async fn send(&self, message: PeerMessage) -> Result<(), CoreLinkError> {
-        if let Some(failure) = self.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() {
+        if let Some(failure) = self.routes.load().failure.clone() {
             return Err(failure);
         }
         let result = self.channel.send(message).await;
@@ -759,7 +798,7 @@ impl MultiplexedChannel {
 
     /// Sends an ordered encoded reply batch through the same authenticated writer.
     async fn sendEncodedBatch(&self, messages: Vec<Vec<u8>>) -> Result<(), CoreLinkError> {
-        if let Some(failure) = self.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() {
+        if let Some(failure) = self.routes.load().failure.clone() {
             return Err(failure);
         }
         let result = self.channel.sendEncodedBatch(messages).await;
@@ -862,9 +901,7 @@ impl MultiplexedChannel {
         }
         let sender = self
             .inboundRequests
-            .lock()
-            .unwrap()
-            .clone()
+            .load_full()
             .ok_or_else(|| error("Multiplexed channel received an unexpected request"))?;
         sender
             .send(request)
@@ -881,11 +918,7 @@ impl MultiplexedChannel {
             if header.request {
                 return self.forwardInbound(message);
             }
-            if let Some(sender) = self
-                .pending
-                .lock()
-                .unwrap()
-                .remove(&format!("call:{}", header.requestId.0))
+            if let Some(sender) = self.takeReply(&format!("call:{}", header.requestId.0))
             {
                 let _ = sender.send(Ok(EncodedMessage::fromBytes(message.intoBytes())));
             }
@@ -931,7 +964,7 @@ impl MultiplexedChannel {
                 requestId,
                 result: Ok(CoreLinkWatchResponse::Event(event)),
             } => {
-                if let Some(sender) = self.watches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&requestId.0) {
+                if let Some(sender) = self.routes.load().watches.get(&requestId.0).cloned() {
                     let _ = sender.send(EncodedMessage::new(event)?);
                     return Ok(());
                 }
@@ -947,9 +980,9 @@ impl MultiplexedChannel {
             result: Ok(CoreLinkWatchResponse::Closed),
         } = &response
         {
-            self.watches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&requestId.0);
+            self.removeWatch(&requestId.0);
         }
-        if let Some(sender) = self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&responseKey(&response)) {
+        if let Some(sender) = self.takeReply(&responseKey(&response)) {
             let _ = sender.send(EncodedMessage::new(response));
         }
         Ok(())

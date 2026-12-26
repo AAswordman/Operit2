@@ -197,6 +197,14 @@ export namespace Chat {
      * Selects the zero-based last message index.
      */
     end?: number;
+    /**
+     * Restricts the page to selected revisions at these timestamps.
+     */
+    timestamps?: number[];
+    /**
+     * Pages visible messages through this inclusive timestamp instead of using timestamps.
+     */
+    through_timestamp?: number;
   }
 
   /**
