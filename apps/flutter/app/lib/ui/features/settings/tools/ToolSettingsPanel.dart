@@ -705,164 +705,182 @@ class _HostAuthorizationTile extends StatelessWidget {
       hostDescription: requirement.description,
     );
     final statusColor = _statusColor(requirement.status, colorScheme);
+    final statusLabel = _statusLabel(requirement.status, l10n);
+    final semanticLabel = <String>[
+      copy.title,
+      if (!requirement.isRequired) l10n.onboardingOptional,
+      statusLabel,
+      copy.description,
+    ].join('，');
+    final canActivate = requirement.canRequest && !requesting;
     final isSatisfied = requirement.status == 'Satisfied';
 
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: satin.trackFill.withValues(alpha: isDark ? 0.62 : 0.78),
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(
-          color: !isSatisfied
-              ? statusColor.withValues(alpha: isDark ? 0.34 : 0.28)
-              : satin.trackBorder.withValues(alpha: 0.48),
-          width: 0.8,
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: semanticLabel,
+      button: true,
+      enabled: canActivate,
+      hint: canActivate ? _actionLabel(requirement, l10n) : null,
+      onTap: canActivate ? onRequest : null,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: satin.trackFill.withValues(alpha: isDark ? 0.62 : 0.78),
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(
+            color: !isSatisfied
+                ? statusColor.withValues(alpha: isDark ? 0.34 : 0.28)
+                : satin.trackBorder.withValues(alpha: 0.48),
+            width: 0.8,
+          ),
         ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-        child: Row(
-          children: <Widget>[
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(9),
-                color: statusColor.withValues(alpha: isDark ? 0.15 : 0.11),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(9),
+                  color: statusColor.withValues(alpha: isDark ? 0.15 : 0.11),
+                ),
+                child: Icon(
+                  _statusIcon(requirement.status),
+                  size: 16.5,
+                  color: statusColor,
+                ),
               ),
-              child: Icon(
-                _statusIcon(requirement.status),
-                size: 16.5,
-                color: statusColor,
+              const SizedBox(width: 11),
+              Expanded(
+                flex: 3,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(
+                          copy.title,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: OperitFontWeight.medium,
+                            color: colorScheme.onSurface,
+                          ),
+                        ),
+                        if (!requirement.isRequired)
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: colorScheme.onSurface.withValues(
+                                alpha: isDark ? 0.07 : 0.06,
+                              ),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              child: Text(
+                                l10n.onboardingOptional,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: OperitFontWeight.medium,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (!isSatisfied)
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: statusColor.withValues(
+                                alpha: isDark ? 0.16 : 0.10,
+                              ),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1.5,
+                              ),
+                              child: Text(
+                                _statusLabel(requirement.status, l10n),
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: OperitFontWeight.medium,
+                                  color: statusColor,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      copy.description,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.38,
+                        color: colorScheme.onSurfaceVariant.withValues(
+                          alpha: 0.84,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(width: 11),
-            Expanded(
-              flex: 3,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: <Widget>[
-                      Text(
-                        copy.title,
-                        style: TextStyle(
-                          fontSize: 13,
+              const SizedBox(width: 10),
+              Flexible(
+                flex: 2,
+                child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: ExcludeSemantics(
+                    child: FilledButton.tonal(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 32),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(9),
+                        ),
+                        backgroundColor: requirement.canRequest && !isSatisfied
+                            ? colorScheme.primary.withValues(
+                                alpha: isDark ? 0.22 : 0.14,
+                              )
+                            : colorScheme.onSurface.withValues(
+                                alpha: isDark ? 0.07 : 0.06,
+                              ),
+                        foregroundColor: requirement.canRequest && !isSatisfied
+                            ? colorScheme.primary
+                            : colorScheme.onSurfaceVariant,
+                        disabledBackgroundColor: colorScheme.onSurface
+                            .withValues(alpha: isDark ? 0.06 : 0.05),
+                        disabledForegroundColor: isSatisfied
+                            ? colorScheme.primary.withValues(alpha: 0.80)
+                            : colorScheme.onSurfaceVariant.withValues(
+                                alpha: 0.55,
+                              ),
+                        textStyle: const TextStyle(
+                          fontSize: 12,
                           fontWeight: OperitFontWeight.medium,
-                          color: colorScheme.onSurface,
                         ),
                       ),
-                      if (!requirement.isRequired)
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: colorScheme.onSurface.withValues(
-                              alpha: isDark ? 0.07 : 0.06,
-                            ),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1.5,
-                            ),
-                            child: Text(
-                              l10n.onboardingOptional,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: OperitFontWeight.medium,
-                                color: colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                        ),
-                      if (!isSatisfied)
-                        DecoratedBox(
-                          decoration: BoxDecoration(
-                            color: statusColor.withValues(
-                              alpha: isDark ? 0.16 : 0.10,
-                            ),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1.5,
-                            ),
-                            child: Text(
-                              _statusLabel(requirement.status, l10n),
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: OperitFontWeight.medium,
-                                color: statusColor,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    copy.description,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      height: 1.38,
-                      color: colorScheme.onSurfaceVariant.withValues(
-                        alpha: 0.84,
+                      onPressed: canActivate ? onRequest : null,
+                      child: Text(
+                        _actionLabel(requirement, l10n),
+                        textAlign: TextAlign.center,
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            Flexible(
-              flex: 2,
-              child: Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: FilledButton.tonal(
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 32),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    backgroundColor: requirement.canRequest && !isSatisfied
-                        ? colorScheme.primary.withValues(
-                            alpha: isDark ? 0.22 : 0.14,
-                          )
-                        : colorScheme.onSurface.withValues(
-                            alpha: isDark ? 0.07 : 0.06,
-                          ),
-                    foregroundColor: requirement.canRequest && !isSatisfied
-                        ? colorScheme.primary
-                        : colorScheme.onSurfaceVariant,
-                    disabledBackgroundColor: colorScheme.onSurface.withValues(
-                      alpha: isDark ? 0.06 : 0.05,
-                    ),
-                    disabledForegroundColor: isSatisfied
-                        ? colorScheme.primary.withValues(alpha: 0.80)
-                        : colorScheme.onSurfaceVariant.withValues(alpha: 0.55),
-                    textStyle: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: OperitFontWeight.medium,
-                    ),
-                  ),
-                  onPressed: requirement.canRequest && !requesting
-                      ? onRequest
-                      : null,
-                  child: Text(
-                    _actionLabel(requirement, l10n),
-                    textAlign: TextAlign.center,
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

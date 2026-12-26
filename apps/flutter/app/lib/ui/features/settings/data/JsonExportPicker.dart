@@ -75,6 +75,7 @@ Future<List<T>?> _pickJsonItems<T>(
       elevation: 0,
       insetPadding: EdgeInsets.zero,
       child: SatinModalShell(
+        semanticLabel: title,
         width: 440,
         height: 480,
         animateDimensions: false,

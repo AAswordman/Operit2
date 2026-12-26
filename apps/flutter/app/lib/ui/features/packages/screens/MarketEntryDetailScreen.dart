@@ -1153,61 +1153,70 @@ class _LikeButton extends StatelessWidget {
     final theme = Theme.of(context);
     final motion = ExtensionMotion.of(context);
     final heart = liked ? _heart : theme.colorScheme.onSurfaceVariant;
-    return AnimatedContainer(
-      duration: motion.standard,
-      height: 38,
-      decoration: ShapeDecoration(
-        color: liked
-            ? _heart.withValues(alpha: 0.14)
-            : theme.colorScheme.surface.withValues(alpha: 0),
-        shape: StadiumBorder(
-          side: BorderSide(
-            color: liked
-                ? _heart.withValues(alpha: 0.4)
-                : theme.colorScheme.outlineVariant,
+    return Semantics(
+      container: true,
+      button: true,
+      selected: liked,
+      enabled: !busy,
+      label: '${context.l10n.marketFilterLikes}: $count',
+      onTap: busy ? null : onPressed,
+      excludeSemantics: true,
+      child: AnimatedContainer(
+        duration: motion.standard,
+        height: 38,
+        decoration: ShapeDecoration(
+          color: liked
+              ? _heart.withValues(alpha: 0.14)
+              : theme.colorScheme.surface.withValues(alpha: 0),
+          shape: StadiumBorder(
+            side: BorderSide(
+              color: liked
+                  ? _heart.withValues(alpha: 0.4)
+                  : theme.colorScheme.outlineVariant,
+            ),
           ),
         ),
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          customBorder: const StadiumBorder(),
-          onTap: busy ? null : onPressed,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                AnimatedScale(
-                  scale: busy ? 0.8 : 1,
-                  duration: motion.fast,
-                  child: Icon(
-                    liked
-                        ? Icons.favorite_rounded
-                        : Icons.favorite_border_rounded,
-                    size: 18,
-                    color: heart,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                AnimatedSwitcher(
-                  duration: motion.standard,
-                  transitionBuilder: (child, animation) => SlideTransition(
-                    position: Tween<Offset>(
-                      begin: const Offset(0, 0.6),
-                      end: Offset.zero,
-                    ).animate(animation),
-                    child: FadeTransition(opacity: animation, child: child),
-                  ),
-                  child: Text(
-                    storeCompactCount(count),
-                    key: ValueKey<int>(count),
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      fontWeight: OperitFontWeight.bold,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: busy ? null : onPressed,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  AnimatedScale(
+                    scale: busy ? 0.8 : 1,
+                    duration: motion.fast,
+                    child: Icon(
+                      liked
+                          ? Icons.favorite_rounded
+                          : Icons.favorite_border_rounded,
+                      size: 18,
+                      color: heart,
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 6),
+                  AnimatedSwitcher(
+                    duration: motion.standard,
+                    transitionBuilder: (child, animation) => SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.6),
+                        end: Offset.zero,
+                      ).animate(animation),
+                      child: FadeTransition(opacity: animation, child: child),
+                    ),
+                    child: Text(
+                      storeCompactCount(count),
+                      key: ValueKey<int>(count),
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        fontWeight: OperitFontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

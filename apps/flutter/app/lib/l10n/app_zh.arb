@@ -131,6 +131,29 @@
   "chatPleaseCreateNewChat": "请新建对话",
   "cancel": "取消",
   "send": "发送",
+  "chatVoiceInput": "语音输入",
+  "mediaPlay": "播放",
+  "mediaPlaybackProgress": "播放进度",
+  "mediaPlaybackPosition": "{position} / {duration}",
+  "@mediaPlaybackPosition": {
+    "placeholders": {
+      "position": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "removeAttachment": "移除附件：{name}",
+  "@removeAttachment": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dismissNotice": "关闭提示",
   "model": "模型",
   "processingInput": "正在处理输入...",
   "processingMessage": "正在处理消息...",
@@ -1692,6 +1715,10 @@
   "settingsAppearanceColorRose": "玫瑰",
   "settingsAppearanceColorCustom": "自定义颜色",
   "settingsAppearanceCustomColorsTitle": "自定义主题色",
+  "settingsAppearanceColorName": "{color, select, red{红色} pink{粉色} purple{紫色} deepPurple{深紫色} indigo{靛蓝色} blue{蓝色} lightBlue{浅蓝色} cyan{青色} teal{蓝绿色} green{绿色} lightGreen{浅绿色} lime{黄绿色} yellow{黄色} amber{琥珀色} orange{橙色} deepOrange{深橙色} brown{棕色} blueGrey{蓝灰色} dark{深蓝灰色} white{白色} other{颜色}}",
+  "settingsAppearanceColorSpectrum": "饱和度和明度",
+  "settingsAppearanceColorSpectrumHint": "使用 HSV 模式下的饱和度和明度控件调整颜色。",
+  "settingsAppearanceCurrentColor": "当前颜色",
   "settingsAppearancePrimaryColor": "主色",
   "settingsAppearanceSecondaryColor": "辅色",
   "settingsAppearanceHexColorHint": "#RRGGBB",
@@ -4844,6 +4871,8 @@
   "uiDrawerContentTooltip": "收起会话列表",
   "uiDrawerContentTooltip2": "收起侧边栏",
   "uiDrawerContentTooltip3": "收起搜索",
+  "uiDrawerContentSearchExpandHint": "展开搜索",
+  "uiDrawerContentSearchCollapseHint": "收起搜索",
   "uiDrawerContentText": "没有匹配的会话",
   "uiDrawerContentText2": "暂无会话",
   "uiDrawerContentTooltip4": "项目操作",

@@ -53,8 +53,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       final bounds = tester.getRect(text);
-      expect(bounds.left, greaterThanOrEqualTo(viewport.left));
-      expect(bounds.right, lessThanOrEqualTo(viewport.right));
+      expect(bounds.left, lessThan(viewport.right));
+      expect(bounds.right, greaterThan(viewport.left));
       final row = cell.parent!;
       final table = tester.getTopLeft(find.byType(Table));
       final rect = MatrixUtils.transformRect(cell.transform!, cell.rect)
@@ -67,6 +67,84 @@ void main() {
           .shift(table);
       expect(rect, rectMoreOrLessEquals(bounds));
     }
+  });
+
+  testWidgets('accessibility focus keeps visible table cells stationary', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    const headers = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+    await _pumpTable(
+      tester,
+      "| ${headers.join(' | ')} |\n| ${List.filled(7, '---').join(' | ')} |\n"
+      "| ${List.generate(7, (index) => 'value $index').join(' | ')} |",
+    );
+    final scroll = tester
+        .state<ScrollableState>(
+          find.descendant(
+            of: find.byType(EnhancedTableBlock),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .position;
+    final outerScroll = tester
+        .state<ScrollableState>(
+          find.ancestor(
+            of: find.byType(EnhancedTableBlock),
+            matching: find.byType(Scrollable),
+          ),
+        )
+        .position;
+    final outerOffset = outerScroll.pixels;
+    final viewport = tester.getRect(
+      find.descendant(
+        of: find.byType(EnhancedTableBlock),
+        matching: find.byType(SingleChildScrollView),
+      ),
+    );
+
+    Future<void> focus(String label) async {
+      final node = tester.getSemantics(find.text(label, findRichText: true));
+      node.owner!.performAction(
+        node.id,
+        SemanticsAction.didGainAccessibilityFocus,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    // Touch exploration must not recenter a cell already under the finger.
+    await focus('D');
+    expect(scroll.pixels, 0);
+
+    final clipped = tester.getRect(find.text('F', findRichText: true));
+    scroll.jumpTo(clipped.center.dx - viewport.right);
+    await tester.pumpAndSettle();
+    final offset = scroll.pixels;
+    final partial = tester.getRect(find.text('F', findRichText: true));
+    expect(partial.left, lessThan(viewport.right));
+    expect(partial.right, greaterThan(viewport.right));
+    await focus('F');
+    expect(scroll.pixels, offset);
+
+    // Linear traversal can still reveal an offscreen cell at the near edge.
+    await focus('G');
+    expect(scroll.pixels, greaterThan(offset));
+    expect(
+      tester.getRect(find.text('G', findRichText: true)).right,
+      closeTo(viewport.right, 0.01),
+    );
+    final revealed = scroll.pixels;
+    await focus('G');
+    expect(scroll.pixels, revealed);
+    await focus('A');
+    expect(scroll.pixels, lessThan(revealed));
+    expect(
+      tester.getRect(find.text('A', findRichText: true)).left,
+      closeTo(viewport.left, 0.01),
+    );
+    expect(outerScroll.pixels, outerOffset);
+    await tester.pumpWidget(const SizedBox.shrink());
+    semantics.dispose();
   });
 
   testWidgets('shares cell parsing only within the current table and parser', (

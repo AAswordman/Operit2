@@ -278,38 +278,43 @@ class _StatCell extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final icon = stat.icon;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Text(
-          stat.label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+    return Semantics(
+      container: true,
+      label: '${stat.label}: ${stat.value}',
+      excludeSemantics: true,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            stat.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
-        ),
-        const SizedBox(height: 4),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            if (icon != null) ...<Widget>[
-              Icon(icon, size: 15, color: theme.colorScheme.onSurfaceVariant),
-              const SizedBox(width: 4),
-            ],
-            Flexible(
-              child: Text(
-                stat.value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: OperitFontWeight.bold,
+          const SizedBox(height: 4),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (icon != null) ...<Widget>[
+                Icon(icon, size: 15, color: theme.colorScheme.onSurfaceVariant),
+                const SizedBox(width: 4),
+              ],
+              Flexible(
+                child: Text(
+                  stat.value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: OperitFontWeight.bold,
+                  ),
                 ),
               ),
-            ),
-          ],
-        ),
-      ],
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -455,20 +460,27 @@ class StoreGroupedList extends StatelessWidget {
       border: Border.all(color: storeCardBorderColor(colorScheme)),
       material: true,
       enableBackdropFilter: false,
-      child: Column(
-        children: <Widget>[
-          for (var index = 0; index < children.length; index += 1) ...<Widget>[
-            if (showDividers && index > 0)
-              Divider(
-                height: 1,
-                thickness: 1,
-                indent: 14,
-                endIndent: 14,
-                color: colorScheme.outlineVariant.withValues(alpha: 0.4),
-              ),
-            children[index],
+      child: Semantics(
+        explicitChildNodes: true,
+        child: Column(
+          children: <Widget>[
+            for (
+              var index = 0;
+              index < children.length;
+              index += 1
+            ) ...<Widget>[
+              if (showDividers && index > 0)
+                Divider(
+                  height: 1,
+                  thickness: 1,
+                  indent: 14,
+                  endIndent: 14,
+                  color: colorScheme.outlineVariant.withValues(alpha: 0.4),
+                ),
+              children[index],
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -741,27 +753,32 @@ class StoreInfoTable extends StatelessWidget {
     return StoreGroupedList(
       children: <Widget>[
         for (final item in rows)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                SizedBox(
-                  width: 92,
-                  child: Text(
-                    item.label,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
+          Semantics(
+            container: true,
+            label: '${item.label}: ${item.value}',
+            excludeSemantics: true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SizedBox(
+                    width: 92,
+                    child: Text(
+                      item.label,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
-                ),
-                Expanded(
-                  child: SelectableText(
-                    item.value,
-                    style: theme.textTheme.bodySmall,
+                  Expanded(
+                    child: SelectableText(
+                      item.value,
+                      style: theme.textTheme.bodySmall,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
       ],
@@ -922,6 +939,7 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
   bool _open = false;
   bool _loading = false;
   bool _failed = false;
+  bool _bodyExpanded = false;
   int _generation = 0;
 
   Future<void> _toggleConversation() async {
@@ -971,6 +989,7 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
       _open = false;
       _loading = false;
       _failed = false;
+      _bodyExpanded = false;
     }
   }
 
@@ -1040,135 +1059,219 @@ class _StoreCommentTileState extends State<StoreCommentTile> {
             16,
             12,
           ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              StoreAvatar(
-                name: comment.author.login,
-                url: comment.author.avatar,
-                radius: 14,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Wrap(
-                            spacing: 5,
-                            crossAxisAlignment: WrapCrossAlignment.center,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final hasMenu = widget.onEdit != null || widget.onDelete != null;
+              final bodyStyle = theme.textTheme.bodyMedium?.copyWith(
+                height: 1.6,
+                color: colors.onSurface.withValues(alpha: 0.88),
+              );
+              final painter =
+                  TextPainter(
+                    text: TextSpan(text: comment.body, style: bodyStyle),
+                    maxLines: 4,
+                    textDirection: Directionality.of(context),
+                    textScaler: MediaQuery.textScalerOf(context),
+                  )..layout(
+                    maxWidth: constraints.maxWidth - 38 - (hasMenu ? 24 : 0),
+                  );
+              final overflows = painter.didExceedMaxLines;
+              painter.dispose();
+              final date = formatMarketDate(comment.createdAt);
+              final contentLabel = <String>[
+                comment.author.login,
+                if (hasParent)
+                  <String>[
+                    context.l10n.chatMessageResponse,
+                    if (parent != null) parent.author.login,
+                  ].join(' '),
+                comment.body,
+                if (date.isNotEmpty) date,
+              ].join('\n');
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Semantics(
+                          container: true,
+                          label: contentLabel,
+                          excludeSemantics: true,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                comment.author.login,
-                                style: theme.textTheme.labelLarge?.copyWith(
-                                  fontWeight: OperitFontWeight.bold,
+                              StoreAvatar(
+                                name: comment.author.login,
+                                url: comment.author.avatar,
+                                radius: 14,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Wrap(
+                                      spacing: 5,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
+                                        Text(
+                                          comment.author.login,
+                                          style: theme.textTheme.labelLarge
+                                              ?.copyWith(
+                                                fontWeight:
+                                                    OperitFontWeight.bold,
+                                              ),
+                                        ),
+                                        if (hasParent) ...[
+                                          Text(
+                                            context.l10n.chatMessageResponse,
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                                  color:
+                                                      colors.onSurfaceVariant,
+                                                ),
+                                          ),
+                                          if (parent != null)
+                                            Text(
+                                              parent.author.login,
+                                              style: theme.textTheme.labelMedium
+                                                  ?.copyWith(
+                                                    color: colors.primary,
+                                                  ),
+                                            ),
+                                        ],
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    AnimatedSize(
+                                      duration: ExtensionMotion.of(
+                                        context,
+                                      ).emphasized,
+                                      curve: ExtensionMotion.enter,
+                                      alignment: Alignment.topCenter,
+                                      child: SelectableText(
+                                        comment.body,
+                                        style: bodyStyle,
+                                        maxLines: _bodyExpanded || !overflows
+                                            ? null
+                                            : 4,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              if (hasParent) ...[
-                                Text(
-                                  context.l10n.chatMessageResponse,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: colors.onSurfaceVariant,
-                                  ),
-                                ),
-                                if (parent != null)
-                                  Text(
-                                    parent.author.login,
-                                    style: theme.textTheme.labelMedium
-                                        ?.copyWith(color: colors.primary),
-                                  ),
-                              ],
                             ],
                           ),
                         ),
-                        if (widget.onEdit != null || widget.onDelete != null)
-                          SizedBox.square(
-                            dimension: 24,
-                            child: PopupMenuButton<String>(
-                              tooltip: context.l10n.uiStoreDetailKitTooltip,
-                              padding: EdgeInsets.zero,
-                              iconSize: 18,
-                              icon: Icon(
-                                Icons.more_horiz_rounded,
-                                color: colors.onSurfaceVariant,
-                              ),
-                              onSelected: (value) {
-                                if (value == 'edit') widget.onEdit?.call();
-                                if (value == 'delete') widget.onDelete?.call();
-                              },
-                              itemBuilder: (_) => [
-                                if (widget.onEdit != null)
-                                  PopupMenuItem(
-                                    value: 'edit',
-                                    child: Text(
-                                      context.l10n.uiStoreDetailKitChild2,
-                                    ),
-                                  ),
-                                if (widget.onDelete != null)
-                                  PopupMenuItem(
-                                    value: 'delete',
-                                    child: Text(
-                                      context.l10n.uiStoreDetailKitChild3,
-                                    ),
-                                  ),
-                              ],
+                      ),
+                      if (hasMenu)
+                        SizedBox.square(
+                          dimension: 24,
+                          child: PopupMenuButton<String>(
+                            tooltip: context.l10n.uiStoreDetailKitTooltip,
+                            padding: EdgeInsets.zero,
+                            iconSize: 18,
+                            icon: Icon(
+                              Icons.more_horiz_rounded,
+                              color: colors.onSurfaceVariant,
                             ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    StoreExpandableText(
-                      key: ValueKey(comment.id),
-                      text: comment.body,
-                    ),
-                    const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          formatMarketDate(comment.createdAt),
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: colors.onSurfaceVariant,
+                            onSelected: (value) {
+                              if (value == 'edit') widget.onEdit?.call();
+                              if (value == 'delete') widget.onDelete?.call();
+                            },
+                            itemBuilder: (_) => [
+                              if (widget.onEdit != null)
+                                PopupMenuItem(
+                                  value: 'edit',
+                                  child: Text(
+                                    context.l10n.uiStoreDetailKitChild2,
+                                  ),
+                                ),
+                              if (widget.onDelete != null)
+                                PopupMenuItem(
+                                  value: 'delete',
+                                  child: Text(
+                                    context.l10n.uiStoreDetailKitChild3,
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
-                        if (widget.onReply != null)
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 38),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (overflows)
                           TextButton(
-                            key: ValueKey('comment-reply-${comment.id}'),
-                            onPressed: widget.onReply,
-                            style: actionStyle,
-                            child: Text(context.l10n.chatMessageResponse),
+                            onPressed: () =>
+                                setState(() => _bodyExpanded = !_bodyExpanded),
+                            style: SettingsControlStyles.sectionTextButton(),
+                            child: Text(
+                              _bodyExpanded
+                                  ? context.l10n.noticeCollapse
+                                  : context.l10n.noticeExpand,
+                            ),
                           ),
-                        if (hasParent && widget.loadConversation != null)
-                          TextButton(
-                            key: ValueKey('comment-parent-${comment.id}'),
-                            onPressed: _loading ? null : _toggleConversation,
-                            style: actionStyle.copyWith(
-                              foregroundColor: WidgetStatePropertyAll(
-                                colors.primary,
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            ExcludeSemantics(
+                              child: Text(
+                                date,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
+                                ),
                               ),
                             ),
-                            child: Text(
-                              _open
-                                  ? context.l10n.uiStoreDetailKitChild4
-                                  : _failed
-                                  ? context.l10n.retry
-                                  : context.l10n.uiStoreDetailKitChild5,
-                            ),
-                          ),
-                        if (_loading)
-                          const SizedBox.square(
-                            dimension: 12,
-                            child: CircularProgressIndicator(strokeWidth: 1.5),
-                          ),
+                            if (widget.onReply != null)
+                              TextButton(
+                                key: ValueKey('comment-reply-${comment.id}'),
+                                onPressed: widget.onReply,
+                                style: actionStyle,
+                                child: Text(context.l10n.chatMessageResponse),
+                              ),
+                            if (hasParent && widget.loadConversation != null)
+                              TextButton(
+                                key: ValueKey('comment-parent-${comment.id}'),
+                                onPressed: _loading
+                                    ? null
+                                    : _toggleConversation,
+                                style: actionStyle.copyWith(
+                                  foregroundColor: WidgetStatePropertyAll(
+                                    colors.primary,
+                                  ),
+                                ),
+                                child: Text(
+                                  _open
+                                      ? context.l10n.uiStoreDetailKitChild4
+                                      : _failed
+                                      ? context.l10n.retry
+                                      : context.l10n.uiStoreDetailKitChild5,
+                                ),
+                              ),
+                            if (_loading)
+                              const SizedBox.square(
+                                dimension: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.5,
+                                ),
+                              ),
+                          ],
+                        ),
                       ],
                     ),
-                  ],
-                ),
-              ),
-            ],
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ],

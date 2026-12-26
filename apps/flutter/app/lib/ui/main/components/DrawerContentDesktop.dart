@@ -96,6 +96,10 @@ extension _DesktopWorkspaceContent on _DrawerContentState {
                   tooltip: _searchExpanded
                       ? context.l10n.uiDrawerContentTooltip3
                       : context.l10n.uiCollapsedDrawerContentHintText,
+                  semanticLabel: context.l10n.uiCollapsedDrawerContentHintText,
+                  semanticHint: _searchExpanded
+                      ? context.l10n.uiDrawerContentSearchCollapseHint
+                      : context.l10n.uiDrawerContentSearchExpandHint,
                   appearance: appearance,
                   active: _searchExpanded,
                   onClick: _toggleSearchExpanded,

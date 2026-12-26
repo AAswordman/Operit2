@@ -1200,6 +1200,17 @@ class ThemeComposerActionButton extends StatelessWidget {
         ],
       ),
     );
-    return tooltip.isEmpty ? button : Tooltip(message: tooltip, child: button);
+    final target = Semantics(
+      container: true,
+      excludeSemantics: true,
+      button: true,
+      enabled: onPressed != null,
+      label: tooltip,
+      onTap: onPressed,
+      child: button,
+    );
+    return tooltip.isEmpty
+        ? target
+        : Tooltip(message: tooltip, excludeFromSemantics: true, child: target);
   }
 }

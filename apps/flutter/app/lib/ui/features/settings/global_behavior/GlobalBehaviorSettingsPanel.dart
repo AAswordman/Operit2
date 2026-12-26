@@ -269,6 +269,13 @@ class _LongPastedTextBehaviorControlState
                       .settingsGlobalBehaviorLongPastedTextThresholdValue(
                         settings.threshold,
                       ),
+                  semanticStep: UserPreferencesManager
+                      .longPastedTextInputThresholdStep
+                      .toDouble(),
+                  semanticValueFormatter: (value) =>
+                      l10n.settingsGlobalBehaviorLongPastedTextThresholdValue(
+                        _snapThreshold(value),
+                      ),
                   value: settings.threshold.toDouble(),
                   min: minThreshold.toDouble(),
                   max: maxThreshold.toDouble(),
@@ -370,6 +377,10 @@ class _VoiceInputBehaviorControlState extends State<VoiceInputBehaviorControl> {
                 valueText: value == 0
                     ? l10n.speechVoiceInputManual
                     : l10n.speechVoiceInputSeconds(value),
+                semanticStep: 1,
+                semanticValueFormatter: (value) => value.round() == 0
+                    ? l10n.speechVoiceInputManual
+                    : l10n.speechVoiceInputSeconds(value.round()),
                 value: value.toDouble(),
                 min: 0,
                 max: 10,

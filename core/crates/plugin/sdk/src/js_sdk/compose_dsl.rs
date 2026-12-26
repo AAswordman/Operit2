@@ -2247,8 +2247,19 @@ pub struct ComposeTextFieldStyle {
     /// Foreground color used for the entered value.
     pub color: Option<ComposeColor>,
 }
+/// Accessibility metadata that does not change node layout, paint, or interaction.
+pub struct ComposeSemanticsProps {
+    /// Spoken label added to the node's existing accessible content and actions.
+    pub label: Option<String>,
+    /// Current selection state; omit for nodes that do not represent a choice.
+    pub selected: Option<bool>,
+    /// Merges descendant accessibility nodes into this control's semantic node.
+    pub mergeDescendants: Option<bool>,
+}
 /// Layout, drawing, identity, and lifecycle properties shared by Compose nodes.
 pub struct ComposeCommonProps {
+    /// Accessibility-only metadata, with no visible tooltip or styling changes.
+    pub semantics: Option<ComposeSemanticsProps>,
     /// Stable identity used to preserve node state across render passes.
     pub key: Option<String>,
     /// Runs after the host has created and loaded the node.

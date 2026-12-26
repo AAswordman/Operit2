@@ -363,9 +363,24 @@ class _RenderTableCellSemantics extends RenderProxyBox {
 
   _TableCellSemantics cell;
 
-  /// Move only the table, leaving the enclosing conversation in place.
+  /// Preserve touch exploration; only reveal targets outside the table viewport.
   void _reveal() {
-    cell.controller.position.ensureVisible(this, alignment: 0.5);
+    final viewport = RenderAbstractViewport.maybeOf(this);
+    if (viewport == null) return;
+    final bounds = MatrixUtils.transformRect(
+      getTransformTo(viewport),
+      paintBounds,
+    );
+    final visible = viewport.paintBounds;
+    // Even a partially visible cell can already be under the user's finger.
+    // Recentering it on focus moves the content during touch exploration.
+    if (bounds.right > visible.left && bounds.left < visible.right) return;
+    cell.controller.position.ensureVisible(
+      this,
+      alignmentPolicy: bounds.right <= visible.left
+          ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
+          : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+    );
   }
 
   /// Keep header spans together and preserve independent actions in body cells.

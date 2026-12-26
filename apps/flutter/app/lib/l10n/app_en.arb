@@ -152,6 +152,29 @@
   "chatPleaseCreateNewChat": "Please create a chat",
   "cancel": "Cancel",
   "send": "Send",
+  "chatVoiceInput": "Voice input",
+  "mediaPlay": "Play",
+  "mediaPlaybackProgress": "Playback progress",
+  "mediaPlaybackPosition": "{position} / {duration}",
+  "@mediaPlaybackPosition": {
+    "placeholders": {
+      "position": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "removeAttachment": "Remove attachment: {name}",
+  "@removeAttachment": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dismissNotice": "Dismiss notice",
   "model": "Model",
   "processingInput": "Processing input...",
   "processingMessage": "Processing message...",
@@ -1819,6 +1842,18 @@
   "settingsAppearanceColorRose": "Rose",
   "settingsAppearanceColorCustom": "Custom colors",
   "settingsAppearanceCustomColorsTitle": "Custom theme colors",
+  "settingsAppearanceColorName": "{color, select, red{Red} pink{Pink} purple{Purple} deepPurple{Deep purple} indigo{Indigo} blue{Blue} lightBlue{Light blue} cyan{Cyan} teal{Teal} green{Green} lightGreen{Light green} lime{Lime} yellow{Yellow} amber{Amber} orange{Orange} deepOrange{Deep orange} brown{Brown} blueGrey{Blue-grey} dark{Dark blue-grey} white{White} other{Color}}",
+  "@settingsAppearanceColorName": {
+    "description": "Accessible name of a preset swatch or RGB channel.",
+    "placeholders": {
+      "color": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsAppearanceColorSpectrum": "Saturation and brightness",
+  "settingsAppearanceColorSpectrumHint": "Use the saturation and brightness controls in HSV mode to adjust this color.",
+  "settingsAppearanceCurrentColor": "Current color",
   "settingsAppearancePrimaryColor": "Primary color",
   "settingsAppearanceSecondaryColor": "Secondary color",
   "settingsAppearanceHexColorHint": "#RRGGBB",
@@ -6954,6 +6989,8 @@
   "uiDrawerContentTooltip": "Collapse chat list",
   "uiDrawerContentTooltip2": "Collapse sidebar",
   "uiDrawerContentTooltip3": "Collapse search",
+  "uiDrawerContentSearchExpandHint": "Expand search",
+  "uiDrawerContentSearchCollapseHint": "Collapse search",
   "uiDrawerContentText": "No matching chats",
   "uiDrawerContentText2": "No chats yet",
   "uiDrawerContentTooltip4": "Project actions",

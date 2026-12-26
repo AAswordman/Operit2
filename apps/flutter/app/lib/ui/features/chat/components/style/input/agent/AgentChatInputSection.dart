@@ -311,6 +311,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
 
   void _insertAnchoredPopup({
     required _ManagedPopupSlot slot,
+    required String semanticLabel,
     required GlobalKey targetKey,
     required bool alignEnd,
     required Alignment alignment,
@@ -333,6 +334,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
           maxAllowedHeight: maxAllowedHeight,
         );
         return OperitModalOverlay(
+          semanticLabel: semanticLabel,
           onDismiss: () => _dismissPopupAnimated(slot),
           children: <Widget>[
             Positioned(
@@ -371,6 +373,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   void _showModelSettingsPopup() {
     _insertAnchoredPopup(
       slot: _modelPopup,
+      semanticLabel: context.l10n.uiAgentModelSelectorPopupHeaderTitle,
       targetKey: _modelPopupTargetKey,
       alignEnd: false,
       alignment: Alignment.bottomLeft,
@@ -402,6 +405,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
 
     _insertAnchoredPopup(
       slot: _inputMenuPopup,
+      semanticLabel: context.l10n.settings,
       targetKey: _inputMenuPopupTargetKey,
       alignEnd: true,
       alignment: Alignment.bottomRight,
@@ -420,6 +424,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   void _showAttachmentPopup() {
     _insertAnchoredPopup(
       slot: _attachmentPopup,
+      semanticLabel: context.l10n.addAttachment,
       targetKey: _attachmentPopupTargetKey,
       alignEnd: true,
       alignment: Alignment.bottomRight,
@@ -1207,7 +1212,7 @@ class _InputBody extends StatelessWidget {
                   ? l10n.chatQueueAddMessage
                   : showMissingHost
                   ? l10n.chatRouteClaimHostPrompt
-                  : (canSendMessage ? l10n.send : ''),
+                  : (canSendMessage ? l10n.send : l10n.chatVoiceInput),
               onPressed: () {
                 if (showCancelAction) {
                   onCancelMessage();

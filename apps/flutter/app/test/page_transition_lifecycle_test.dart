@@ -54,28 +54,53 @@ void main() {
   testWidgets('cached main pages remain mounted when hidden and restored', (
     tester,
   ) async {
+    final semantics = tester.ensureSemantics();
+    final routes = find.semantics.byPredicate((node) {
+      final flags = node.getSemanticsData().flagsCollection;
+      return flags.scopesRoute && flags.namesRoute;
+    });
     final selected = ValueNotifier<int>(0);
     addTearDown(selected.dispose);
     final counts = _PageCounts();
     await _pumpMainPages(tester, selected, counts);
     await tester.pumpAndSettle();
+    expect(routes, findsOneWidget);
+    expect(routes.evaluate().single.label, 'Route 0');
+    final firstRouteId = routes.evaluate().single.id;
     final original = tester.state(_probe(0));
     await tester.tap(find.text('Page 0: 0'));
     await tester.pump();
+    // Live content rebuilds must not be treated as a new window.
+    expect(routes.evaluate().single.id, firstRouteId);
 
     selected.value = 1;
+    await tester.pump();
+    // The outgoing page stays painted during the crossfade, but only the new
+    // page may supply a window name or expose its controls to accessibility.
+    expect(routes, findsOneWidget);
+    expect(routes.evaluate().single.label, 'Route 1');
+    final secondRouteId = routes.evaluate().single.id;
+    expect(secondRouteId, isNot(firstRouteId));
+    expect(find.semantics.byLabel('Page 0: 1'), findsNothing);
+    expect(find.semantics.byLabel('Page 1: 0'), findsOneWidget);
     await tester.pumpAndSettle();
+    expect(routes.evaluate().single.id, secondRouteId);
     expect(counts.initialized[0], 1);
     expect(counts.disposed[0], 0);
     expect(tester.state(_probe(0)), same(original));
     expect(TickerMode.valuesOf(tester.element(_probe(0))).enabled, isFalse);
 
     selected.value = 0;
+    await tester.pump();
+    expect(routes, findsOneWidget);
+    expect(routes.evaluate().single.label, 'Route 0');
+    expect(routes.evaluate().single.id, isNot(secondRouteId));
     await tester.pumpAndSettle();
     expect(tester.state(_probe(0)), same(original));
     expect(find.text('Page 0: 1'), findsOneWidget);
     expect(counts.initialized, <int>[1, 1, 0]);
     expect(TickerMode.valuesOf(tester.element(_probe(0))).enabled, isTrue);
+    semantics.dispose();
   });
 
   testWidgets('an earlier transition cannot hide the next outgoing page', (

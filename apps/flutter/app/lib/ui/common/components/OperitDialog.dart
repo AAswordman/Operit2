@@ -75,15 +75,21 @@ class OperitDialogScaffold extends StatelessWidget {
                       const SizedBox(width: 12),
                     ],
                     Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style:
-                            dialogTheme.titleTextStyle ??
-                            theme.textTheme.titleLarge?.copyWith(
-                              fontWeight: OperitFontWeight.bold,
-                            ),
+                      child: Semantics(
+                        container: true,
+                        header: true,
+                        // The surrounding DialogRoute owns the route scope.
+                        namesRoute: true,
+                        child: Text(
+                          title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              dialogTheme.titleTextStyle ??
+                              theme.textTheme.titleLarge?.copyWith(
+                                fontWeight: OperitFontWeight.bold,
+                              ),
+                        ),
                       ),
                     ),
                     for (final action in titleActions) action,

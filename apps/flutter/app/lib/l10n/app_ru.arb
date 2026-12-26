@@ -154,6 +154,29 @@
   "chatPleaseCreateNewChat": "Создайте чат",
   "cancel": "Отмена",
   "send": "Отправить",
+  "chatVoiceInput": "Голосовой ввод",
+  "mediaPlay": "Воспроизвести",
+  "mediaPlaybackProgress": "Позиция воспроизведения",
+  "mediaPlaybackPosition": "{position} / {duration}",
+  "@mediaPlaybackPosition": {
+    "placeholders": {
+      "position": {
+        "type": "String"
+      },
+      "duration": {
+        "type": "String"
+      }
+    }
+  },
+  "removeAttachment": "Удалить вложение: {name}",
+  "@removeAttachment": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dismissNotice": "Закрыть уведомление",
   "model": "Модель",
   "processingInput": "Обработка ввода…",
   "processingMessage": "Обработка сообщения…",
@@ -1805,6 +1828,10 @@
   "settingsAppearanceColorRose": "Роза",
   "settingsAppearanceColorCustom": "Настраиваемые цвета",
   "settingsAppearanceCustomColorsTitle": "Настраиваемые цвета темы",
+  "settingsAppearanceColorName": "{color, select, red{Красный} pink{Розовый} purple{Фиолетовый} deepPurple{Тёмно-фиолетовый} indigo{Индиго} blue{Синий} lightBlue{Голубой} cyan{Бирюзовый} teal{Сине-зелёный} green{Зелёный} lightGreen{Светло-зелёный} lime{Лаймовый} yellow{Жёлтый} amber{Янтарный} orange{Оранжевый} deepOrange{Тёмно-оранжевый} brown{Коричневый} blueGrey{Серо-синий} dark{Тёмный серо-синий} white{Белый} other{Цвет}}",
+  "settingsAppearanceColorSpectrum": "Насыщенность и яркость",
+  "settingsAppearanceColorSpectrumHint": "Для настройки цвета используйте регуляторы насыщенности и яркости в режиме HSV.",
+  "settingsAppearanceCurrentColor": "Текущий цвет",
   "settingsAppearancePrimaryColor": "Основной цвет",
   "settingsAppearanceSecondaryColor": "Дополнительный цвет",
   "settingsAppearanceHexColorHint": "#RRGGBB",
@@ -5685,6 +5712,8 @@
   "uiDrawerContentTooltip": "Свернуть список чатов",
   "uiDrawerContentTooltip2": "Свернуть боковую панель",
   "uiDrawerContentTooltip3": "Скрыть поиск",
+  "uiDrawerContentSearchExpandHint": "Развернуть поиск",
+  "uiDrawerContentSearchCollapseHint": "Свернуть поиск",
   "uiDrawerContentText": "Подходящих чатов нет",
   "uiDrawerContentText2": "Чатов пока нет",
   "uiDrawerContentTooltip4": "Действия с проектом",

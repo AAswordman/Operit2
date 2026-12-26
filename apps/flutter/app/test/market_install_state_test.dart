@@ -37,6 +37,312 @@ void main() {
   tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
   final entry = _entry();
 
+  testWidgets('market accessibility groups statistics and information by row', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pumpWidget(
+        _testApp(
+          const Scaffold(
+            body: Column(
+              children: [
+                StoreStatsStrip(
+                  stats: [
+                    StoreStat(label: '下载', value: '123', icon: Icons.download),
+                    StoreStat(label: '喜欢', value: '45', icon: Icons.favorite),
+                    StoreStat(label: '版本', value: '2.0.0'),
+                  ],
+                ),
+                StoreInfoTable(
+                  items: [
+                    StoreInfoItem('类型', '插件'),
+                    StoreInfoItem('作者', 'maker'),
+                    StoreInfoItem('空字段', ''),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final label in [
+        '下载: 123',
+        '喜欢: 45',
+        '版本: 2.0.0',
+        '类型: 插件',
+        '作者: maker',
+      ]) {
+        final target = find.bySemanticsLabel(label);
+        expect(target, findsOneWidget);
+        expect(tester.getSemantics(target).childrenCount, 0);
+      }
+      for (final label in [
+        '下载',
+        '123',
+        '喜欢',
+        '45',
+        '版本',
+        '2.0.0',
+        '类型',
+        '插件',
+        '作者',
+        'maker',
+        '空字段',
+      ]) {
+        expect(find.bySemanticsLabel(label), findsNothing);
+      }
+      expect(tester.getSemantics(find.byType(StoreGroupedList)).label, isEmpty);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('market accessibility separates comment content from its actions', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      const body =
+          'First line\nSecond line\nThird line\nFourth line\nFifth line\nSixth line';
+      const parent = MarketComment(
+        id: 'parent',
+        author: MarketAuthor(login: 'Parent'),
+      );
+      const comment = MarketComment(
+        id: 'child',
+        parentId: 'parent',
+        author: MarketAuthor(login: 'Alice'),
+        body: body,
+        createdAt: '2026-12-22T08:00:00Z',
+      );
+      var replies = 0;
+      await tester.pumpWidget(
+        _testApp(
+          Scaffold(
+            body: SingleChildScrollView(
+              child: StoreGroupedList(
+                children: [
+                  StoreCommentTile(
+                    comment: comment,
+                    parentComment: parent,
+                    loadConversation: () async => [parent, comment],
+                    onReply: () => replies++,
+                    onEdit: () {},
+                  ),
+                  const StoreCommentTile(
+                    comment: MarketComment(
+                      id: 'other',
+                      author: MarketAuthor(login: 'Bob'),
+                      body: 'Another comment',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final content = find.bySemanticsLabel(
+        RegExp(r'^Alice\n回复 Parent\nFirst line'),
+      );
+      expect(content, findsOneWidget);
+      final contentNode = tester.getSemantics(content);
+      expect(contentNode.label, contains(body));
+      expect(contentNode.childrenCount, 0);
+      expect(
+        contentNode.getSemanticsData().hasAction(ui.SemanticsAction.tap),
+        isFalse,
+      );
+      final contentId = contentNode.id;
+      final other = find.bySemanticsLabel(
+        RegExp(r'^Bob\nAnother comment(?:\n|$)'),
+      );
+      expect(other, findsOneWidget);
+      expect(tester.getSemantics(other).childrenCount, 0);
+      for (final label in ['Alice', 'A', 'Parent', 'Bob', 'B', body]) {
+        expect(find.bySemanticsLabel(label), findsNothing);
+      }
+      expect(tester.getSemantics(find.byType(StoreGroupedList)).label, isEmpty);
+      final l10n = AppLocalizationContext.current;
+      for (final label in [
+        l10n.noticeExpand,
+        l10n.chatMessageResponse,
+        l10n.uiStoreDetailKitChild5,
+      ]) {
+        final action = find.bySemanticsLabel(label);
+        expect(action, findsOneWidget);
+        expect(
+          tester.getSemantics(action),
+          isSemantics(isButton: true, hasTapAction: true),
+        );
+      }
+      expect(
+        tester.getSemantics(find.byTooltip(l10n.uiStoreDetailKitTooltip)),
+        isSemantics(
+          tooltip: l10n.uiStoreDetailKitTooltip,
+          isButton: true,
+          hasTapAction: true,
+        ),
+      );
+      // Invoke standard button callbacks without depending on platform ink shaders.
+      tester
+          .widget<TextButton>(
+            find.widgetWithText(TextButton, l10n.noticeExpand),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel(l10n.noticeCollapse), findsOneWidget);
+      expect(tester.getSemantics(content).id, contentId);
+      expect(tester.getSemantics(content).childrenCount, 0);
+      expect(
+        tester
+            .widget<SelectableText>(find.widgetWithText(SelectableText, body))
+            .maxLines,
+        isNull,
+      );
+      tester
+          .widget<TextButton>(find.byKey(const ValueKey('comment-reply-child')))
+          .onPressed!();
+      expect(replies, 1);
+      tester
+          .widget<TextButton>(
+            find.byKey(const ValueKey('comment-parent-child')),
+          )
+          .onPressed!();
+      await tester.pumpAndSettle();
+      expect(
+        find.bySemanticsLabel(l10n.uiStoreDetailKitChild4),
+        findsOneWidget,
+      );
+      expect(tester.getSemantics(content).childrenCount, 0);
+      expect(tester.getSemantics(find.byType(StoreGroupedList)).label, isEmpty);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('market accessibility labels the like count and selected state', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      final bridge = _MarketBridge();
+      await tester.pumpWidget(_detail(bridge));
+      await tester.pumpAndSettle();
+      final like = find.bySemanticsLabel('点赞: 0');
+      await tester.ensureVisible(like);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(like),
+        isSemantics(
+          label: '点赞: 0',
+          isButton: true,
+          hasSelectedState: true,
+          isSelected: false,
+          hasEnabledState: true,
+          isEnabled: true,
+          hasTapAction: true,
+        ),
+      );
+      final likeId = tester.getSemantics(like).id;
+      tester.binding.performSemanticsAction(
+        ui.SemanticsActionEvent(
+          type: ui.SemanticsAction.tap,
+          viewId: tester.view.viewId,
+          nodeId: likeId,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final selected = find.bySemanticsLabel('点赞: 1');
+      expect(selected, findsOneWidget);
+      expect(
+        tester.getSemantics(selected),
+        isSemantics(isSelected: true, isButton: true),
+      );
+      expect(tester.getSemantics(selected).id, likeId);
+      expect(tester.getSemantics(selected).childrenCount, 0);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('market accessibility retains the install focus while loading', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    try {
+      final bridge = _MarketBridge()..pendingInstall = Completer<String>();
+      await tester.pumpWidget(_detail(bridge));
+      await tester.pumpAndSettle();
+      final action = find
+          .descendant(
+            of: find.byType(StoreGetButton),
+            matching: find.byType(Semantics),
+          )
+          .first;
+      final id = tester.getSemantics(action).id;
+      expect(
+        tester.getSemantics(action),
+        isSemantics(
+          label: '安装',
+          isButton: true,
+          isFocusable: true,
+          isEnabled: true,
+          hasTapAction: true,
+        ),
+      );
+      tester.binding.performSemanticsAction(
+        ui.SemanticsActionEvent(
+          type: ui.SemanticsAction.tap,
+          viewId: tester.view.viewId,
+          nodeId: id,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(bridge.installCalls, 1);
+      expect(tester.getSemantics(action).id, id);
+      expect(
+        tester.getSemantics(action),
+        isSemantics(
+          label: '安装',
+          value: '加载中',
+          isButton: true,
+          isFocusable: true,
+          hasEnabledState: true,
+          isEnabled: false,
+          hasTapAction: false,
+        ),
+      );
+      expect(tester.getSemantics(action).childrenCount, 0);
+      bridge.pendingInstall!.complete('v2');
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(action).id, id);
+      expect(
+        tester.getSemantics(action),
+        isSemantics(
+          label: '已安装',
+          value: '',
+          isButton: true,
+          isFocusable: true,
+          hasEnabledState: true,
+          isEnabled: false,
+          hasTapAction: false,
+        ),
+      );
+      expect(bridge.installCalls, 1);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      semantics.dispose();
+    }
+  });
+
   testWidgets('ranking returns with loaded pages, sort and scroll intact', (
     tester,
   ) async {
@@ -937,6 +1243,8 @@ class _MarketBridge extends OperitRuntimeBridge {
               },
           ],
         };
+      case 'create_entry_reaction':
+        result = null;
       case 'get_current_github_user':
         result = {'id': 1, 'login': 'tester'};
       case 'isLoggedIn':

@@ -230,6 +230,7 @@ class _SummaryEditorState extends State<_SummaryEditor> {
       margin: EdgeInsets.zero,
       title: section.title,
       action: SatinMiniSwitch(
+        label: section.title,
         value: section.enabled,
         onChanged: (enabled) => setState(() => section.enabled = enabled),
       ),
@@ -287,6 +288,7 @@ class _SummaryDialog extends StatelessWidget {
     return PopScope(
       canPop: !busy,
       child: SatinModalShell(
+        semanticLabel: title,
         width: 560,
         maxHeight: 700,
         child: Column(

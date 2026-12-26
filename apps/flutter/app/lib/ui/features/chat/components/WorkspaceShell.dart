@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import 'package:operit2/l10n/AppLocalization.dart';
+
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../common/components/AdaptiveSidePanel.dart';
 import '../../../common/contributions/PluginWorkspacePresentation.dart';
@@ -135,6 +137,7 @@ class WorkspaceShell extends StatelessWidget {
         onOpenFile: (path) =>
             _openLinkedFile(path, Localizations.localeOf(context).languageCode),
         child: AdaptiveSidePanel(
+          semanticLabel: context.l10n.uiChatSidebarTabHostLabel,
           open: workspaceOpen,
           widePanelPadding: EdgeInsets.zero,
           onOpenChanged: onWorkspaceOpenChanged,

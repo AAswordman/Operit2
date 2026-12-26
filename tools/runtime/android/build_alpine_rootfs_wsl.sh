@@ -173,7 +173,7 @@ build_rootfs_for_abi() {
     test -n "$sha256"
 
     archive_path="$downloads_dir/$file"
-    download_checked "$mirror/$release_branch/releases/$alpine_arch/$file" "$archive_path" "$sha256"
+    download_checked "$mirror/$branch/releases/$alpine_arch/$file" "$archive_path" "$sha256"
 
     root_dir="$work_dir/$abi/rootfs"
     output_dir="$asset_dir/$abi"
