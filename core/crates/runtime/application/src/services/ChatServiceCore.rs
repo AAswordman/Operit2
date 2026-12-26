@@ -1,5 +1,6 @@
 #[path = "ChatAttachmentTask.rs"]
 mod attachment_task;
+use crate::services::core::MessageProcessingDelegate::ChatToastEvent;
 use attachment_task::ChatAttachmentTask;
 use crate::plugins::toolpkg::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
@@ -340,7 +341,7 @@ impl ChatUserMessageStarter {
                 match decision.action.as_str() {
                     CHAT_INPUT_SUBMIT_ACTION_BLOCK | CHAT_INPUT_SUBMIT_ACTION_CONSUME => {
                         if let Some(message) = &decision.message {
-                            self.delegate.messageProcessingDelegate.showToast(message.clone());
+                            self.delegate.messageProcessingDelegate.showToastForChat(Some(hookChatId.clone()), message.clone());
                         }
                         let outcome = if decision.action == CHAT_INPUT_SUBMIT_ACTION_CONSUME {
                             MessageSendOutcome::Consumed { metadata: decision.metadata.into_iter().collect() }
@@ -354,7 +355,7 @@ impl ChatUserMessageStarter {
                     }
                     CHAT_INPUT_SUBMIT_ACTION_REPLACE | CHAT_INPUT_SUBMIT_ACTION_ALLOW => {
                         if let Some(message) = &decision.message {
-                            self.delegate.messageProcessingDelegate.showToast(message.clone());
+                            self.delegate.messageProcessingDelegate.showToastForChat(Some(hookChatId.clone()), message.clone());
                         }
                         if let Some(updatedText) = decision.text {
                             messageText = updatedText;
@@ -619,14 +620,8 @@ impl ChatServiceCore {
                     .find(|chat| chat.id == chatId)
                 {
                     // Navigation restores counters without invalidating a computed context.
-                    let (windowSize, breakdown) = delegate.tokenStatisticsDelegate
-                        .windowFlow(chat.id.clone()).value().1.unwrap_or((chat.currentWindowSize, None));
-                    delegate.tokenStatisticsDelegate.setTokenCountsWithBreakdown(
-                        Some(chat.id),
-                        chat.inputTokens,
-                        chat.outputTokens,
-                        windowSize,
-                        breakdown,
+                    delegate.tokenStatisticsDelegate.restoreChatCounters(
+                        chat.id, chat.inputTokens, chat.outputTokens, chat.currentWindowSize,
                     );
                 }
             }
@@ -1337,7 +1332,7 @@ impl ChatServiceCore {
         ChatModelBindingService::resolve(&self.chatHistoryDelegate.chatHistoryManager, &chatId)
     }
 
-    /// Saves the conversation's SQL selection; selecting the global pair resumes inheritance.
+    /// Saves the conversation's SQL selection; clearing the override resumes inheritance.
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn setChatModelBinding(
         &self,
@@ -1345,12 +1340,11 @@ impl ChatServiceCore {
         binding: Option<FunctionModelBinding>,
     ) -> Result<(), String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let global = self.functionalConfigManager()
-            .getModelBindingForFunction(FunctionType::CHAT)
-            .map_err(|error| error.to_string())?;
-        let binding = binding.filter(|binding| {
-            binding.providerId != global.providerId || binding.modelId != global.modelId
-        });
+        // Equal model IDs do not imply that a conversation follows the global
+        // binding. A user may explicitly pin this conversation to the model
+        // that is currently global, then change the global model independently.
+        // Only an absent binding (or an explicit follow binding) resumes it.
+        let binding = binding.filter(|binding| !binding.followsChat);
         ChatModelBindingService::write(
             &self.chatHistoryDelegate.chatHistoryManager,
             &self.modelConfigManager(),
@@ -2365,7 +2359,7 @@ impl ChatServiceCore {
             }
         });
         if added {
-            self.messageProcessingDelegate.showToast(format!("已添加附件: {}", attachment.fileName));
+            self.messageProcessingDelegate.showToastForChat(expectedChatId, format!("已添加附件: {}", attachment.fileName));
         }
         Ok(())
     }
@@ -2430,7 +2424,7 @@ impl ChatServiceCore {
 
     /// Returns transient toast messages emitted by chat input actions.
     #[allow(non_snake_case)]
-    pub fn toastEventFlow(&self) -> StateFlow<Option<String>> {
+    pub fn toastEventFlow(&self) -> StateFlow<Option<ChatToastEvent>> {
         self.messageProcessingDelegate.toastEventFlow()
     }
 
@@ -2917,7 +2911,7 @@ impl ChatServiceCore {
         })())
     }
 
-    /// Captures shared accounting handles and releases the receiver before cold prompt estimation.
+    /// Returns cached/persisted context accounting without rebuilding the full prompt on chat open.
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn chatInputMenuSummary(
         &self,
@@ -2931,7 +2925,6 @@ impl ChatServiceCore {
         };
         let history = self.chatHistoryDelegate.clone_for_core();
         let statistics = self.getTokenStatisticsDelegate().cloned();
-        let service = chatId.as_ref().and_then(|id| self.newEnhancedAiServiceForChat(id));
         let models = self.modelConfigManager();
         async move {
             let binding = binding?;
@@ -2945,59 +2938,11 @@ impl ChatServiceCore {
                     .map_err(|e| e.to_string())?,
                 None => None,
             };
-            let flow = chatId.as_ref().and_then(|id| statistics.as_ref().map(|stats| stats.windowFlow(id.clone())));
-            let initial = flow.as_ref().map(|flow| flow.value()).unwrap_or_default();
-            let (mut liveWindowSize, liveBreakdown) = initial.1.unwrap_or_default();
             let persistedWindowSize = chat.as_ref().map(|c| c.currentWindowSize).unwrap_or(0);
-            let breakdown = if liveBreakdown.is_some() {
-                liveBreakdown
-            } else if let (Some(id), Some(chatRecord)) = (chatId.as_ref(), chat.as_ref()) {
-                let hasContent = persistedWindowSize > 0
-                    || history
-                        .chatHistoryManager
-                        .hasMessagesAfter(id.clone(), i64::MIN)
-                        .map_err(|error| error.to_string())?;
-                if hasContent {
-                    if let Some(mut service) = service {
-                        match MessageCoordinationDelegate::calculateStableWindowWithBreakdownFromDelegates(
-                            &history,
-                            &mut service,
-                            &chatRecord.id,
-                            None,
-                            PromptFunctionType::CHAT,
-                            None,
-                            None,
-                        )
-                        .await
-                        {
-                            Ok((windowSize, computedBreakdown)) => {
-                                liveWindowSize = windowSize;
-                                if let Some(flow) = &flow {
-                                    // A cold read must never overwrite a newer tool round or invalidation.
-                                    flow.compare_and_set(initial, (initial.0, Some((windowSize, computedBreakdown))));
-                                }
-                                computedBreakdown
-                            }
-                            Err(error) => {
-                                AppLogger::v_with_level(
-                                    "ChatServiceCore",
-                                    &format!("Cold context breakdown estimation skipped for {}: {}", id, error),
-                                    operit_util::AppLogger::VERBOSE_LEVEL_2,
-                                );
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let (liveWindowSize, breakdown) = flow.as_ref().and_then(|flow| flow.value().1)
-                .unwrap_or((liveWindowSize, breakdown));
+            // Normal requests publish breakdowns. Avoid rebuilding the prompt on a cold read.
+            let (liveWindowSize, breakdown) = chatId.as_ref().zip(statistics.as_ref())
+                .and_then(|(id, stats)| stats.windowFlow(id.clone()).value().1)
+                .unwrap_or_default();
             let summaryThresholdRatio = if config.summary.enableSummary {
                 let ratio = config.summary.tokenThresholdRatio();
                 (ratio.is_finite() && ratio > 0.0).then_some(ratio)
@@ -4004,6 +3949,7 @@ mod chat_input_menu_summary_tests {
         // Cold delegate cache (e.g. after restart): the persisted row is the only source.
         let summary = core.chatInputMenuSummary(Some("summary-stale".into())).await.unwrap();
         assert_eq!(summary.currentWindowSize, 1000);
+        assert_eq!(summary.breakdown, None);
         assert_eq!((summary.inputTokenCount, summary.outputTokenCount), (111, 22));
         assert!((summary.summaryThresholdRatio.unwrap() - 0.85).abs() < 1e-6);
 
@@ -4286,7 +4232,7 @@ mod pending_queue_attachment_tests {
 
         assert!(completion.now_or_never().is_some());
         assert_eq!(core.attachments(), vec![selected]);
-        assert_eq!(core.toastEventFlow().value().as_deref(), Some("Chat changed while preparing the attachment"));
+        assert_eq!(core.toastEventFlow().value().as_ref().map(|event| event.message.as_str()), Some("Chat changed while preparing the attachment"));
     }
 
     /// A newer pick must survive while the accepted attachment moves into the queue.

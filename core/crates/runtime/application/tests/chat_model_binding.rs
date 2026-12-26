@@ -117,6 +117,10 @@ fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices() {
     let global = FunctionModelBinding::new("provider-a".into(), "shared-model".into());
     let fixed = FunctionModelBinding::new("provider-b".into(), "shared-model".into());
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), global);
+    // Explicitly choosing the current global pair pins it to this conversation.
+    core.setChatModelBinding("chat-c".into(), Some(global.clone()))
+        .unwrap();
+    assert_eq!(core.chatModelBinding("chat-c".into()).unwrap(), global);
     core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
         .unwrap();
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
@@ -138,6 +142,8 @@ fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices() {
     let next = FunctionModelBinding::new("provider-a".into(), "global-next".into());
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
     assert_eq!(core.chatModelBinding("chat-b".into()).unwrap(), next);
+    assert_eq!(core.chatModelBinding("chat-c".into()).unwrap(), global);
+    core.setChatModelBinding("chat-c".into(), None).unwrap();
     assert_eq!(core.chatModelBinding("chat-c".into()).unwrap(), next);
     let reopened = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, filesystem, operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
     assert_eq!(reopened.chatModelBinding("chat-a".into()).unwrap(), fixed);
@@ -193,9 +199,11 @@ fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices() {
             global.modelId.clone(),
         )
         .unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), global);
+    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), next);
 
-    // Reselecting the global pair clears only this chat, even when it is already selected.
+    // Clearing a conversation override resumes global inheritance.
+    core.setChatModelBinding("chat-a".into(), None).unwrap();
+    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), global);
     core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
         .unwrap();
     core.setChatModelBinding("chat-c".into(), Some(fixed.clone()))
@@ -229,8 +237,7 @@ fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices() {
         .unwrap()
         .is_some());
 
-    core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
-        .unwrap();
+    core.setChatModelBinding("chat-a".into(), None).unwrap();
     let after_clear = operation_count();
     assert!(history
         .readPluginExtension("host.chat.model.selection", &target)
@@ -240,8 +247,7 @@ fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices() {
         history.readPluginExtension("another-owner", &target).unwrap(),
         Some(unrelated)
     );
-    core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
-        .unwrap();
+    core.setChatModelBinding("chat-a".into(), None).unwrap();
     assert_eq!(operation_count(), after_clear);
 
     functional
