@@ -287,6 +287,29 @@ class UserPreferencesManager {
         .distinct(mapEquals);
   }
 
+  static const _dynamicCompressionKey = 'dynamic_context_compression';
+  static Future<void> _compressionWrites = Future<void>.value();
+
+  /// Reads the selected summary mode directly from persisted preferences.
+  Future<bool> loadDynamicCompression() async {
+    await _compressionWrites;
+    final values = await _getValues([_dynamicCompressionKey]);
+    return values[_dynamicCompressionKey] == true;
+  }
+
+  /// Persists a selected summary mode and verifies the committed value.
+  Future<void> saveDynamicCompression(bool enabled) {
+    final write = _compressionWrites.then((_) async {
+      await _setValues({_dynamicCompressionKey: enabled});
+      final savedValues = await _getValues([_dynamicCompressionKey]);
+      if (savedValues[_dynamicCompressionKey] != enabled) {
+        throw StateError('Compression mode preference did not persist');
+      }
+    });
+    _compressionWrites = write.catchError((Object error) {});
+    return write;
+  }
+
   /// Observes the explicit Enter preference, preserving the unset default state.
   Stream<bool?> enterSendsMessageFlow() => preferencesFlow()
       .map(

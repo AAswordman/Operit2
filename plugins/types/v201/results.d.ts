@@ -721,6 +721,14 @@ export interface ChatCreationResultData {
  */
 export interface ChatInfo {
   /**
+   * Display name from the current workspace record, independent of its folder.
+   */
+  workspaceName: string | null;
+  /**
+   * Native conversation folder
+   */
+  group: string | null;
+  /**
    * Chat ID
    */
   id: string;

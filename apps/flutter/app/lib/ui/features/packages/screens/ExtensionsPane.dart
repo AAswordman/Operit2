@@ -10,6 +10,7 @@ import '../components/ExtensionEntryTiles.dart';
 import '../components/StoreDetailKit.dart';
 import '../components/StoreVisuals.dart';
 import '../model/ExtensionCatalogController.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 enum ExtensionGrouping { kind, location, status }
 
@@ -517,7 +518,7 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
     if (_controller.isBusy('diagnostic:${diagnostic.sourcePath}')) {
       return const SizedBox.square(
         dimension: 20,
-        child: CircularProgressIndicator(strokeWidth: 2),
+        child: M3LoadingIndicator(strokeWidth: 2),
       );
     }
     return IconButton(

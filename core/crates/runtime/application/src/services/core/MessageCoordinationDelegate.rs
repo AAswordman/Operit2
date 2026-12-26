@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 
 use crate::core::chat::AIMessageManager::{AIMessageManager, StableContextWindowRequest};
 use crate::services::core::ChatHistoryDelegate::ChatHistoryDelegate;
-use crate::services::core::MessageProcessingDelegate::ChatTurnSubmission;
+use crate::services::core::MessageProcessingDelegate::{ChatToastEvent, ChatTurnSubmission};
 use crate::services::core::MessageProcessingDelegate::{
     ChatSummaryTask, MessageProcessingDelegate, RegenerateAiMessageVariantRequest,
     SendUserMessageProcessingRequest,
@@ -637,7 +637,10 @@ impl MessageCoordinationDelegate {
             Some(_) => {
                 self.messageProcessingDelegate
                     .nonFatalErrorEventFlow
-                    .set_value(Some("Chat id is empty".to_string()));
+                    .set_value(Some(ChatToastEvent {
+                        chatId: None,
+                        message: "Chat id is empty".to_string(),
+                    }));
                 return Err("Chat id is empty".to_string());
             }
             None => match self.chatHistoryDelegate.currentChatIdFlow.value() {
@@ -651,7 +654,10 @@ impl MessageCoordinationDelegate {
                     Err(error) => {
                         self.messageProcessingDelegate
                             .nonFatalErrorEventFlow
-                            .set_value(Some(error.clone()));
+                            .set_value(Some(ChatToastEvent {
+                                chatId: None,
+                                message: error.clone(),
+                            }));
                         return Err(error);
                     }
                 },
@@ -918,8 +924,8 @@ impl MessageCoordinationDelegate {
     pub(crate) async fn checkSummaryAfterReply(
         &mut self, service: &mut EnhancedAIService, chatId: String, participantId: String,
     ) {
-        if let Err(error) = self.summarizeAfterReply(service, chatId, participantId).await {
-            Self::reportSummaryFailure(&mut self.messageProcessingDelegate, &error);
+        if let Err(error) = self.summarizeAfterReply(service, chatId.clone(), participantId).await {
+            Self::reportSummaryFailure(&mut self.messageProcessingDelegate, &chatId, &error);
         }
     }
 
@@ -977,12 +983,12 @@ impl MessageCoordinationDelegate {
     }
 
     /// Reports a summary failure directly to the consumable UI toast flow.
-    fn reportSummaryFailure(processing: &mut MessageProcessingDelegate, error: &str) {
+    fn reportSummaryFailure(processing: &mut MessageProcessingDelegate, chatId: &str, error: &str) {
         AppLogger::e(
             "MessageCoordinationDelegate",
             &format!("Conversation summary failed: {error}"),
         );
-        processing.showToast(if error.starts_with("chat.summary.") || error.starts_with("chat.context.limit:") {
+        processing.showToastForChat(Some(chatId.to_owned()), if error.starts_with("chat.summary.") || error.starts_with("chat.context.limit:") {
             error.to_owned()
         } else {
             "chat.summary.failed".into()
@@ -1064,7 +1070,10 @@ impl MessageCoordinationDelegate {
                             .is_some_and(|task| Arc::ptr_eq(&task.taskId, &errorTaskId));
                         if ownsTask {
                             AppLogger::w("MessageCoordinationDelegate", &format!("Summary retry: {error}"));
-                            errorDelegate.toastEventFlow.set_value(Some("chat.summary.retry".into()));
+                            errorDelegate.toastEventFlow.set_value(Some(ChatToastEvent {
+                                chatId: Some(errorChatId.clone()),
+                                message: "chat.summary.retry".into(),
+                            }));
                         }
                     });
                     let outcome = Abortable::new(
@@ -1077,6 +1086,7 @@ impl MessageCoordinationDelegate {
                             if let Err(error) = &result {
                                 Self::reportSummaryFailure(
                                     &mut worker.messageProcessingDelegate,
+                                    &workerChatId,
                                     error,
                                 );
                             }
@@ -1121,7 +1131,7 @@ impl MessageCoordinationDelegate {
         if let Err(error) = scheduled {
             cleanup.finishSummaryTask(&chatId, &taskId);
             let error = error.to_string();
-            Self::reportSummaryFailure(&mut cleanup, &error);
+            Self::reportSummaryFailure(&mut cleanup, &chatId, &error);
             return Err(error);
         }
         Ok(completion)
@@ -1290,6 +1300,7 @@ impl MessageCoordinationDelegate {
             Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error),
         };
         let summaryToast = self.messageProcessingDelegate.toastEventFlow.clone();
+        let summaryChatId = currentChatId.clone();
         let preview = self.chatHistoryDelegate.beginSummaryPreview(currentChatId.clone(), beforeTimestamp, afterTimestamp);
         let summaryMessage = match AIMessageManager::summarizeMemory(
             &mut enhancedAiService,
@@ -1302,7 +1313,10 @@ impl MessageCoordinationDelegate {
             None,
             std::sync::Arc::new(move |error| {
                 AppLogger::w("ChatSummary", &format!("Summary retry: {error}"));
-                summaryToast.set_value(Some("chat.summary.retry".into()));
+                summaryToast.set_value(Some(ChatToastEvent {
+                    chatId: Some(summaryChatId.clone()),
+                    message: "chat.summary.retry".into(),
+                }));
             }),
         )
         .await
@@ -1626,8 +1640,9 @@ mod automatic_summary_tests {
                 drop(holder);
                 // The completed-reply boundary returns unit; mandatory continuation errors remain Results.
                 coordinator.checkSummaryAfterReply(&mut service, "chat".into(), "model:chat".into()).await;
-                assert_eq!(coordinator.messageProcessingDelegate.toastEventFlow.value().as_deref(),
-                    Some("chat.summary.failed"));
+                let notice = coordinator.messageProcessingDelegate.toastEventFlow.value().unwrap();
+                assert_eq!(notice.chatId.as_deref(), Some("chat"));
+                assert_eq!(notice.message, "chat.summary.failed");
                 let states = coordinator.messageProcessingDelegate.executionStateByChatIdFlow().value();
                 let state = &states["chat"];
                 assert!(!state.isProcessing());

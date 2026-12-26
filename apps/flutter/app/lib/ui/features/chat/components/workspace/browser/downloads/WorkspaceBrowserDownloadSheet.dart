@@ -3,6 +3,7 @@
 import 'package:flutter/foundation.dart' show AsyncCallback;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../file_preview/WorkspaceExternalOpenAction.dart';
@@ -240,7 +241,7 @@ class _DownloadCard extends StatelessWidget {
                   SizedBox(
                     width: 44,
                     height: 44,
-                    child: PopupMenuButton<_DownloadAction>(
+                    child: OperitPopupMenuButton<_DownloadAction>(
                       tooltip: l10n.menu,
                       icon: const Icon(Icons.more_vert),
                       padding: EdgeInsets.zero,

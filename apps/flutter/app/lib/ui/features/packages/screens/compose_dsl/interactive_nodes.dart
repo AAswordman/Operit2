@@ -108,7 +108,7 @@ extension _ComposeInteractiveNodes on _ComposeProgramExecutorState {
     final items = _slotChildren('content', useChildren: true);
     final label = _plainSlotText('label') ?? _string(props['label']);
     final anchor = _dropdownMenuAnchor(label);
-    return PopupMenuButton<int>(
+    return OperitPopupMenuButton<int>(
       enabled: _enabled(),
       tooltip: label.isEmpty ? null : label,
       itemBuilder: (context) => <PopupMenuEntry<int>>[

@@ -10,7 +10,8 @@ export const MAX_ACTIVE_AGENTS = 8;
 /** Describes the shared admission limit and the currently reserved execution slots. */
 export interface Capacity { limit: number; active: number; available: number }
 
-export interface AgentSettings { defaultWaitMs: number; allowNested: boolean; expandPanel: boolean }
+export interface ModelChoice { providerId: string; modelId: string }
+export interface AgentSettings { messages?: boolean; history?: boolean; context?: boolean; memory?: boolean; models?: boolean; defaultWaitMs: number; allowNested: boolean; expandPanel: boolean }
 export const DEFAULT_SETTINGS: AgentSettings = { defaultWaitMs: DEFAULT_WAIT_MS, allowNested: true, expandPanel: false };
 
 /** Validates all user-configurable execution and display preferences. */
@@ -18,7 +19,14 @@ export function parseSettings(value: unknown): AgentSettings {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid subagent settings");
   const input = value as Record<string, unknown>;
   if (!Number.isSafeInteger(input.defaultWaitMs) || (input.defaultWaitMs as number) < 1000 || (input.defaultWaitMs as number) > 30000 || typeof input.allowNested !== "boolean" || typeof input.expandPanel !== "boolean") throw new Error("Invalid subagent settings");
-  return { defaultWaitMs: input.defaultWaitMs as number, allowNested: input.allowNested, expandPanel: input.expandPanel };
+  const flags = ["messages", "history", "context", "memory", "models"] as const;
+  const extra: Partial<AgentSettings> = {};
+  for (const key of flags) {
+    if (input[key] === undefined) continue;
+    if (typeof input[key] !== "boolean") throw new Error("Invalid " + key);
+    extra[key] = input[key] === true;
+  }
+  return { ...extra, defaultWaitMs: input.defaultWaitMs as number, allowNested: input.allowNested, expandPanel: input.expandPanel };
 }
 
 /** Rejects invalid concurrency settings before they reach storage or admission. */
@@ -43,6 +51,14 @@ export interface AgentSummary {
   chatId: string;
   name: string;
   task: string;
+  managedStatus?: AgentStatus;
+  nativeRound?: number;
+  nativeReply?: string;
+  teamInputs?: Record<string,string>;
+  parentInputs?: number[];
+  teamSource?: string;
+  fromAgent?: boolean;
+  modelChoice?: ModelChoice | null;
   participantId: string | null;
   status: AgentStatus;
   recoveryFence?: boolean;
@@ -73,10 +89,10 @@ export interface WaitResult {
 export interface TerminalCleanupResult { closed: string[]; retained: string[] }
 
 export type Request =
-  | { action: "spawn"; parentChatId: string; task: string; name: string; participantId: string | null }
+  | { action: "spawn"; modelChoice?: ModelChoice | null; parentChatId: string; task: string; name: string; participantId: string | null }
   | { action: "list"; parentChatId: string }
   | { action: "wait"; parentChatId: string; agentIds: string[]; timeoutMs: number }
-  | { action: "send"; parentChatId: string; agentId: string; message: string; interrupt: boolean }
+  | { action: "send"; teamSource?: string; fromAgent?: boolean; parentChatId: string; agentId: string; message: string; interrupt: boolean }
   | { action: "close" | "close_if_completed" | "release_idle_terminals"; parentChatId: string; agentId: string };
 
 export type Response = AgentSummary | ParentSnapshot | WaitResult | TerminalCleanupResult;

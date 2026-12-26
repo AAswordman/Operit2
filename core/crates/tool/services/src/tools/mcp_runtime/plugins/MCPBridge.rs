@@ -2051,11 +2051,15 @@ mod startup_tests {
             BTreeMap::new(),
             None,
         );
-        bridge.state
-            .lock()
-            .unwrap()
-            .active
-            .insert(name.clone(), Arc::new(ActiveServiceHandle::new(active)));
+        let active = Arc::new(ActiveServiceHandle::new(active));
+        bridge.state.rcu(|current| {
+            if current.active.contains_key(&name) {
+                return current.clone();
+            }
+            let mut next = (**current).clone();
+            next.active.insert(name.clone(), active.clone());
+            Arc::new(next)
+        });
         let client = MCPBridgeClient::new(context, name.clone());
         let response = client
             .callTool("write_file", json!({"path": "test.txt"}))

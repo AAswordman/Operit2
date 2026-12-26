@@ -1846,6 +1846,7 @@
   "settingsAppearanceTextSection": "Text",
   "settingsAppearanceFontFamily": "Font",
   "settingsAppearanceFontDefault": "Default",
+  "settingsAppearanceFontSystemDefault": "System",
   "settingsAppearanceCustomFont": "Custom font",
   "settingsAppearanceFontCustom": "Custom",
   "settingsAppearanceChooseCustomFont": "Choose custom font",
@@ -5306,6 +5307,9 @@
     }
   },
   "uiContextUsagePanelChildren": "Context Usage",
+  "uiContextUsagePanelCompressionMode": "Compression",
+  "uiContextUsagePanelCompressionModeMinimal": "Minimal",
+  "uiContextUsagePanelCompressionModeDynamic": "Dynamic",
   "uiContextUsagePanelMessage": "Manually compact current conversation history into a summary checkpoint",
   "uiContextUsagePanelMessage2": "No context window available to compact",
   "uiContextUsagePanelChild": "Compacting",

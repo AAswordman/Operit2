@@ -19,6 +19,7 @@ import '../features/settings/runtime/PeerListenerSettings.dart';
 import '../main/components/SidebarMoreMenu.dart';
 import '../theme/OperitFormStyles.dart';
 import 'components/OperitDialog.dart';
+import 'components/M3LoadingIndicator.dart';
 
 enum _DeviceSpaceAction { requests, settings }
 
@@ -707,7 +708,7 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
                     const SizedBox(
                       width: 18,
                       height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: M3LoadingIndicator(strokeWidth: 2),
                     ),
                     const SizedBox(width: 12),
                     Expanded(child: Text(l10n.backgroundWorkConnecting)),

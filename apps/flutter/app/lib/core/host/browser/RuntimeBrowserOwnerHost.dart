@@ -167,39 +167,71 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
     return tab.controller.platform.openExternalApplication(url);
   });
 
-  /// Resolves a real owner WebView permission request in the owner application.
+  // Share both pending prompts and explicit decisions for this tab only.
+  final _mediaDecisions = Expando<Map<String, Future<bool?>>>();
+
+  String? _webOrigin(String? value) {
+    final uri = value == null ? null : Uri.tryParse(value);
+    if (uri == null || uri.host.isEmpty ||
+        (uri.scheme != 'https' && uri.scheme != 'http')) {
+      return null;
+    }
+    return uri.origin;
+  }
+
   Future<void> _handlePermissionRequest(
     WorkspaceBrowserTabState tab,
     WebViewPermissionRequest request,
   ) async {
-    final uri = Uri.tryParse(tab.url);
-    final origin = uri == null || uri.host.isEmpty
-        ? tab.url
-        : '${uri.scheme}://${uri.host}';
-    final allowed = await showDialog<bool>(
+    if (!mounted || tab.isDisposed) {
+      await request.deny();
+      return;
+    }
+    final page = _webOrigin(tab.url);
+    final source = request.platform.requestingOrigin;
+    final origin = _webOrigin(source);
+    final label = origin ?? source ?? page ?? tab.url;
+    Future<bool?> prompt() => showDialog<bool>(
       context: context,
-      builder: (context) {
-        return WorkspaceBrowserPermissionDialog(
-          origin: origin,
-          types: request.types,
-        );
-      },
+      builder: (_) => WorkspaceBrowserPermissionDialog(
+        origin: label,
+        types: request.types,
+      ),
     );
-    if (allowed == true) {
-      _browserSessionStore.permissions.record(
-        origin: origin,
-        types: request.types.toList(growable: false),
-        allowed: true,
-      );
-      await request.grant();
+
+    bool? decision;
+    if (origin != null &&
+        origin == page &&
+        origin.startsWith('https://') &&
+        request.types.length == 1 &&
+        request.types.single.name == 'protectedMediaId') {
+      final decisions = _mediaDecisions[tab] ??= <String, Future<bool?>>{};
+      final pending = decisions.putIfAbsent(origin, prompt);
+      try {
+        decision = await pending;
+      } finally {
+        if (decision == null && identical(decisions[origin], pending)) {
+          decisions.remove(origin);
+        }
+      }
+    } else {
+      decision = await prompt();
+    }
+
+    if (!mounted || tab.isDisposed || page != _webOrigin(tab.url)) {
+      await request.deny();
       return;
     }
     _browserSessionStore.permissions.record(
-      origin: origin,
+      origin: label,
       types: request.types.toList(growable: false),
-      allowed: false,
+      allowed: decision == true,
     );
-    await request.deny();
+    if (decision == true) {
+      await request.grant();
+    } else {
+      await request.deny();
+    }
   }
 
   /// Unregisters the browser automation bridge handler.

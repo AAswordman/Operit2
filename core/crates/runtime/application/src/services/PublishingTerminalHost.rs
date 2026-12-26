@@ -109,6 +109,18 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
         self.publish_sessions()?;
         Ok(session)
     }
+    fn createOrGetProfileSessionWithAccess(
+        &self,
+        name: &str,
+        profileId: &str,
+        fullAccess: bool,
+    ) -> operit_host_api::HostResult<operit_host_api::TerminalSessionInfo> {
+        let session = self
+            .inner
+            .createOrGetProfileSessionWithAccess(name, profileId, fullAccess)?;
+        self.publish_sessions()?;
+        Ok(session)
+    }
     /// Preserves exact implementation selection when several implementations share a shell.
     fn createOrGetTerminalSession(
         &self,
@@ -343,6 +355,17 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
     ) -> operit_host_api::HostResult<operit_host_api::HiddenTerminalCommandOutput> {
         self.inner
             .executeHiddenCommand(command, executorKey, timeoutMs)
+    }
+
+    fn executeHiddenCommandWithAccess(
+        &self,
+        command: &str,
+        executorKey: &str,
+        timeoutMs: u64,
+        fullAccess: bool,
+    ) -> operit_host_api::HostResult<operit_host_api::HiddenTerminalCommandOutput> {
+        self.inner
+            .executeHiddenCommandWithAccess(command, executorKey, timeoutMs, fullAccess)
     }
 
     /// Sends text or control input to an existing terminal session.

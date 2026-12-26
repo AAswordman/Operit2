@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit2/core/device/DeviceSurfaceController.dart';
 import 'package:operit2/core/host/AppToastController.dart';
 import 'package:operit2/ui/window/OperitWindowPlatform.dart';
@@ -1189,7 +1190,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   /// Groups viewing, target selection, and manual control in a single menu.
   Widget _buildMenu() => ListenableBuilder(
     listenable: controller,
-    builder: (context, _) => PopupMenuButton<_DeviceSurfaceAction>(
+    builder: (context, _) => OperitPopupMenuButton<_DeviceSurfaceAction>(
       tooltip: controller.controlling
           ? context.l10n.uiWorkspaceDeviceSurfaceContentTooltip
           : context.l10n.uiWorkspaceDeviceSurfaceContentTooltip2,

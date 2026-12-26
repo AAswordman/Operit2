@@ -220,8 +220,17 @@ test("settings page commits behavior controls through the owner", async () => {
   /** Collects rendered controls without depending on visual positioning. */
   function nodes(node, type) { return [...(node.type === type ? [node] : []), ...node.children.flatMap(child => nodes(child, type))]; }
   const switches = nodes(tree, "Switch");
-  assert.equal(switches.length, 2);
-  switches[0].props.onCheckedChange(false); await flush();
+  assert.equal(switches.length, 7);
+  const keys = ["messages", "context", "history", "memory", "models"];
+  for (const [index, key] of keys.entries()) {
+    const control = nodes(ui.render(), "Switch")[index];
+    assert.equal(control.props.checked, false);
+    control.props.onCheckedChange(true);
+    await flush();
+    assert.equal((await h.manager.getSettings())[key], true);
+  }
+  for (const key of keys) assert.equal((await h.manager.getSettings())[key], true);
+  nodes(ui.render(), "Switch")[5].props.onCheckedChange(false); await flush();
   assert.equal((await h.manager.getSettings()).allowNested, false);
   assert.equal(ui.errors.length, 0);
   ui.dispose();

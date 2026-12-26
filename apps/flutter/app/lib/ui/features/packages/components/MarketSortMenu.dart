@@ -8,6 +8,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
 import '../market/ArtifactMarketSupport.dart';
 import '../market/MarketFilters.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 /// One entry point for sorting, publication period and category selection.
 class MarketSortMenu extends StatelessWidget {
@@ -310,7 +311,7 @@ class _MarketFilterPanelState extends State<MarketFilterPanel> {
                           child: SizedBox(
                             width: 18,
                             height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                            child: M3LoadingIndicator(strokeWidth: 2),
                           ),
                         ),
                     ]),

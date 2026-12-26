@@ -23,6 +23,7 @@ import 'permissions/WorkspaceBrowserPermissionSheet.dart';
 import 'surface/WorkspaceBrowserSurface.dart';
 import 'userscripts/WorkspaceUserscriptSheet.dart';
 import '../WorkspaceArtifactOwner.dart';
+import '../../../../../common/components/M3LoadingIndicator.dart';
 
 class WorkspaceBrowserContent extends StatefulWidget {
   const WorkspaceBrowserContent({
@@ -140,7 +141,7 @@ class _WorkspaceBrowserContentState extends State<WorkspaceBrowserContent> {
       builder: (context, child) {
         final tab = _activeTab;
         if (tab == null) {
-          return const Center(child: CircularProgressIndicator());
+          return const Center(child: M3LoadingIndicator());
         }
         return AnimatedBuilder(
           animation: Listenable.merge(<Listenable>[

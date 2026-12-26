@@ -32,6 +32,7 @@ import 'ThemeAppearanceErrorScreen.dart';
 import 'ThemeCircularRevealHost.dart';
 import 'ThemeColorPresets.dart';
 import 'ThemeVideoAssetLoader.dart';
+import '../common/components/M3LoadingIndicator.dart';
 
 class OperitTheme extends StatefulWidget {
   /// Creates one themed Flutter application root.
@@ -1331,7 +1332,7 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
         }
         if (_preparation != null &&
             preparation.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
+          return const Center(child: M3LoadingIndicator());
         }
         final snapshot = _controller.themePreferenceSnapshot;
         final brightness = switch (snapshot.themeMode) {
@@ -1855,7 +1856,7 @@ class _VideoThemeBackgroundState extends State<_VideoThemeBackground> {
   }
 }
 
-String operitMessageFontFamily(
+String? operitMessageFontFamily(
   ThemePreferenceSnapshot themePreferenceSnapshot, {
   required bool isUser,
 }) {
@@ -1896,15 +1897,16 @@ List<String> operitMessageFontFamilyFallback(
 }
 
 /// Resolves the primary font family configured for [themePreferenceSnapshot].
-String operitThemeFontFamily(ThemePreferenceSnapshot themePreferenceSnapshot) =>
-    _fontFamily(themePreferenceSnapshot);
+String? operitThemeFontFamily(
+  ThemePreferenceSnapshot themePreferenceSnapshot,
+) => _fontFamily(themePreferenceSnapshot);
 
 /// Resolves the font family fallback chain configured for [themePreferenceSnapshot].
 List<String> operitThemeFontFamilyFallback(
   ThemePreferenceSnapshot themePreferenceSnapshot,
 ) => _fontFamilyFallback(themePreferenceSnapshot);
 
-String _fontFamily(ThemePreferenceSnapshot themePreferenceSnapshot) {
+String? _fontFamily(ThemePreferenceSnapshot themePreferenceSnapshot) {
   return _fontFamilyForSettings(
     fontType: themePreferenceSnapshot.fontType,
     systemFontName: themePreferenceSnapshot.systemFontName,
@@ -1912,7 +1914,7 @@ String _fontFamily(ThemePreferenceSnapshot themePreferenceSnapshot) {
   );
 }
 
-String _fontFamilyForSettings({
+String? _fontFamilyForSettings({
   required String fontType,
   required String? systemFontName,
   required String? customFontPath,
@@ -1929,9 +1931,8 @@ String _fontFamilyForSettings({
   return switch (systemFontName) {
     UserPreferencesManager.SYSTEM_FONT_SERIF => 'Georgia',
     UserPreferencesManager.SYSTEM_FONT_MONOSPACE => 'Cascadia Mono',
-    UserPreferencesManager.SYSTEM_FONT_SANS_SERIF ||
-    UserPreferencesManager.SYSTEM_FONT_DEFAULT ||
-    null => _defaultFontFamily,
+    UserPreferencesManager.SYSTEM_FONT_SANS_SERIF => 'sans-serif',
+    UserPreferencesManager.SYSTEM_FONT_DEFAULT || null => _defaultFontFamily,
     _ => _defaultFontFamily,
   };
 }

@@ -305,6 +305,7 @@ impl TurnTokenUsage {
 mod tests {
     use super::*;
     use crate::chat::llmprovider::AIService::AIService;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CounterService(Option<Arc<Mutex<TokenCounts>>>);

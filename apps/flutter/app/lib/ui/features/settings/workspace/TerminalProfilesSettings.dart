@@ -31,7 +31,10 @@ class TerminalProfilesSettings extends StatefulWidget {
       _TerminalProfilesSettingsState();
 }
 
-class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
+class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings>
+    with WidgetsBindingObserver {
+  static const _loadTimeout = Duration(seconds: 20);
+
   TerminalProfileSettings? _settings;
   List<TerminalProfileSupport> _support = [];
   List<TerminalDistribution> _distributions = [];
@@ -44,6 +47,11 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
   bool _polling = false;
   Object? _progressError;
   Object? _error;
+  Object? _distributionError;
+  bool _profilesLoading = true;
+  bool _distributionsLoading = true;
+  int _loadGeneration = 0;
+  int _storageLoadGeneration = 0;
   bool _saving = false;
   bool _openingEditor = false;
   TerminalDistributionStorage? _storage;
@@ -61,27 +69,52 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_load());
     unawaited(_loadStorage());
   }
 
+  /// Retries transient Core reads when Android restores the foreground app.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    unawaited(_load());
+    unawaited(_loadStorage(force: true));
+  }
+
+  /// Reloads the page when its Core connection owner changes.
+  @override
+  void didUpdateWidget(covariant TerminalProfilesSettings oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.clients, widget.clients)) {
+      unawaited(_load());
+      unawaited(_loadStorage(force: true));
+    }
+  }
+
   /// Refreshes disk usage separately so a filesystem error never hides the profile editor.
-  Future<void> _loadStorage() async {
-    if (!mounted || _storageLoading) return;
+  Future<void> _loadStorage({bool force = false}) async {
+    if (!mounted || (_storageLoading && !force)) return;
+    final generation = ++_storageLoadGeneration;
     setState(() => _storageLoading = true);
     try {
       final storage = await widget.clients.servicesRuntimeTerminalService
-          .terminalDistributionStorage();
-      if (mounted) {
+          .terminalDistributionStorage()
+          .timeout(_loadTimeout);
+      if (mounted && generation == _storageLoadGeneration) {
         setState(() {
           _storage = storage;
           _storageError = null;
         });
       }
     } catch (error) {
-      if (mounted) setState(() => _storageError = error);
+      if (mounted && generation == _storageLoadGeneration) {
+        setState(() => _storageError = error);
+      }
     } finally {
-      if (mounted) setState(() => _storageLoading = false);
+      if (mounted && generation == _storageLoadGeneration) {
+        setState(() => _storageLoading = false);
+      }
     }
   }
 
@@ -210,35 +243,72 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
     }
   }
 
-  /// Replaces the visible snapshot only after both Core reads complete.
+  /// Loads profile and distribution groups independently so one slow group cannot hide the other.
   Future<void> _load() async {
-    try {
-      final api = widget.clients.servicesRuntimeTerminalService;
-      final (settings, support, distributions, installs) = await (
-        api.terminalProfileSettings(),
-        api.terminalProfileSupport(),
-        api.terminalDistributions(),
-        api.terminalDistributionInstalls(),
-      ).wait;
-      if (!mounted) return;
+    final generation = ++_loadGeneration;
+    if (mounted) {
       setState(() {
-        _settings = settings;
-        _support = support;
-        _distributions = distributions;
-        for (final install in installs) {
-          _installs[install.distributionId] = install;
-        }
+        _profilesLoading = true;
+        _distributionsLoading = true;
         _error = null;
+        _distributionError = null;
       });
-      _schedulePoll();
-    } catch (error) {
-      if (mounted) setState(() => _error = error);
     }
+    final api = widget.clients.servicesRuntimeTerminalService;
+    final profileLoad = () async {
+      try {
+        final (settings, support) = await (
+          api.terminalProfileSettings().timeout(_loadTimeout),
+          api.terminalProfileSupport().timeout(_loadTimeout),
+        ).wait.timeout(_loadTimeout);
+        if (!mounted || generation != _loadGeneration) return;
+        setState(() {
+          _settings = settings;
+          _support = support;
+          _error = null;
+        });
+      } catch (error) {
+        if (mounted && generation == _loadGeneration) {
+          setState(() => _error = error);
+        }
+      } finally {
+        if (mounted && generation == _loadGeneration) {
+          setState(() => _profilesLoading = false);
+        }
+      }
+    }();
+    final distributionLoad = () async {
+      try {
+        final (distributions, installs) = await (
+          api.terminalDistributions().timeout(_loadTimeout),
+          api.terminalDistributionInstalls().timeout(_loadTimeout),
+        ).wait.timeout(_loadTimeout);
+        if (!mounted || generation != _loadGeneration) return;
+        setState(() {
+          _distributions = distributions;
+          for (final install in installs) {
+            _installs[install.distributionId] = install;
+          }
+          _distributionError = null;
+        });
+        _schedulePoll();
+      } catch (error) {
+        if (mounted && generation == _loadGeneration) {
+          setState(() => _distributionError = error);
+        }
+      } finally {
+        if (mounted && generation == _loadGeneration) {
+          setState(() => _distributionsLoading = false);
+        }
+      }
+    }();
+    await Future.wait([profileLoad, distributionLoad]);
   }
 
   /// Stops UI observation while Core-owned installation workers retain their lifetime.
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
     super.dispose();
   }
@@ -574,7 +644,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
                 child: TextButton(onPressed: _load, child: Text(l10n.retry)),
               ),
             ],
-            if (settings == null && _error == null)
+            if (settings == null && _profilesLoading && _error == null)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 12),
                 child: Center(child: M3LoadingIndicator()),
@@ -604,12 +674,33 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
             ],
           ],
         ),
-        if (_storage != null || _storageError != null) _storageSection(l10n),
-        if (_distributions.isNotEmpty)
+        if (_storage != null || _storageError != null || _storageLoading)
+          _storageSection(l10n),
+        if (_distributions.isNotEmpty ||
+            _distributionsLoading ||
+            _distributionError != null)
           WorkspaceSettingsSection(
             icon: Icons.downloading_rounded,
             title: l10n.terminalDistributionsTitle,
             children: [
+              if (_distributionsLoading && _distributions.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 12),
+                  child: Center(child: M3LoadingIndicator()),
+                ),
+              if (_distributionError != null) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: SelectableText(
+                    '$_distributionError',
+                    style: TextStyle(color: colors.error),
+                  ),
+                ),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(onPressed: _load, child: Text(l10n.retry)),
+                ),
+              ],
               if (_progressError != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -618,12 +709,13 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
                     style: TextStyle(color: colors.error),
                   ),
                 ),
-              _TerminalSettingsRows(
-                rows: [
-                  for (final distribution in _distributions)
-                    _distributionRow(l10n, distribution),
-                ],
-              ),
+              if (_distributions.isNotEmpty)
+                _TerminalSettingsRows(
+                  rows: [
+                    for (final distribution in _distributions)
+                      _distributionRow(l10n, distribution),
+                  ],
+                ),
             ],
           ),
       ],

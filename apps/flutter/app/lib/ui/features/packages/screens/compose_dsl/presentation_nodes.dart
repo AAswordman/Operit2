@@ -87,7 +87,7 @@ extension _ComposePresentationNodes on _ComposeProgramExecutorState {
       case 'MenuAnchor':
         final entries = node.slots['content'] ?? node.children;
         final metadata = props['items'] as List?;
-        return PopupMenuButton<int>(
+        return OperitPopupMenuButton<int>(
           tooltip: _string(props['tooltip']),
           padding: EdgeInsets.zero,
           onSelected: (index) => _invokeAction(props['onSelect'], index),

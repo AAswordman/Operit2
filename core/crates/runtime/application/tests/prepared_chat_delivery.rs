@@ -387,8 +387,8 @@ fn prepared_delivery_persists_an_assistant_once_without_switching_chats() {
         let receipts = restored_service.list(&application.hostManager, "plugin-a").await.unwrap();
         let receipt = receipts.messages.iter().find(|receipt| receipt.id == stale.id).unwrap();
         assert_eq!(receipt.status, "invalidated");
+        drop(application);
+        AppDatabase::closeDatabase();
+        drop(database);
     });
-    drop(application);
-    AppDatabase::closeDatabase();
-    drop(database);
 }

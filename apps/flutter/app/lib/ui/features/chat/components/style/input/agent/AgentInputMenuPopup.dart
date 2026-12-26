@@ -21,6 +21,8 @@ import '../../../../../../common/icons/MaterialIconNameResolver.dart';
 import '../../../../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../../viewmodel/ChatSelectionTransition.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
+import '../../../workspace/context_stats/TopBarCapsuleModels.dart';
+import '../../../../../../common/components/M3LoadingIndicator.dart';
 
 const String _kSvgSliders =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></svg>';
@@ -87,6 +89,7 @@ class InputMenuPopupTransition extends StatefulWidget {
     this.targetRect,
     this.popupLeft,
     this.popupWidth,
+    this.opensBelowAnchor = false,
   }) : assert(child != null || builder != null);
 
   final Alignment alignment;
@@ -96,6 +99,7 @@ class InputMenuPopupTransition extends StatefulWidget {
   final Rect? targetRect;
   final double? popupLeft;
   final double? popupWidth;
+  final bool opensBelowAnchor;
 
   @override
   State<InputMenuPopupTransition> createState() =>
@@ -253,7 +257,10 @@ class InputMenuPopupTransitionState extends State<InputMenuPopupTransition>
             } else {
               dx = 0.0;
             }
-            dy = (8.0 + rect.height * 0.90) * (1.0 - t);
+            dy =
+                (8.0 + rect.height * 0.90) *
+                (1.0 - t) *
+                (widget.opensBelowAnchor ? -1.0 : 1.0);
           } else {
             final s = (0.90 + 0.10 * t).clamp(0.20, 1.06);
             scaleX = s;
@@ -647,7 +654,7 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
                   child: SizedBox(
                     width: 18,
                     height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                    child: M3LoadingIndicator(strokeWidth: 2),
                   ),
                 ),
               );

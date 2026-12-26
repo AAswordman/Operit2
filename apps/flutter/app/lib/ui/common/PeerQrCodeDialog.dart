@@ -13,6 +13,7 @@ import '../../core/runtime/PeerQrImage.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'components/OperitDialog.dart';
 import 'PairingErrorText.dart';
+import './components/M3LoadingIndicator.dart';
 
 enum PeerQrMode { scan, show }
 
@@ -314,7 +315,7 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
         if (_busy)
           const SizedBox(
             height: 240,
-            child: Center(child: CircularProgressIndicator()),
+            child: Center(child: M3LoadingIndicator()),
           )
         else if (code != null)
           LayoutBuilder(

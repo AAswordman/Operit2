@@ -9,6 +9,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../utils/PackageDisplayUtils.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 class PackageToolRunDialog extends StatefulWidget {
   const PackageToolRunDialog({
@@ -117,7 +118,7 @@ class _PackageToolRunDialogState extends State<PackageToolRunDialog> {
               ? const SizedBox(
                   width: 16,
                   height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: M3LoadingIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.play_arrow),
           label: Text(

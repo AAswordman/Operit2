@@ -109,6 +109,7 @@ class AppRouteCatalog {
       return ToolPkgComposeDslScreenRoute(
         containerPackageName: containerPackageName,
         uiModuleId: uiModuleId,
+        initialState: <String, Object?>{'input': entry.args},
         title: routeSpec.title,
         keepAlive: routeSpec.keepAlive,
       );

@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -123,7 +124,7 @@ class _UsageStatisticsDetailScreenState
   List<Widget> _buildTopBarActions(BuildContext context) {
     final l10n = context.l10n;
     return <Widget>[
-      PopupMenuButton<_UsageReportAction>(
+      OperitPopupMenuButton<_UsageReportAction>(
         key: const ValueKey('usage-report-actions-menu'),
         icon: const Icon(Icons.more_vert),
         position: PopupMenuPosition.under,
@@ -1317,7 +1318,7 @@ class _UsageStatisticsHeaderBar extends StatelessWidget {
                 ],
               );
               final exportButton = exportEnabled
-                  ? PopupMenuButton<bool>(
+                  ? OperitPopupMenuButton<bool>(
                       key: const ValueKey('usage-export-menu'),
                       onSelected: onExportSelected,
                       itemBuilder: (context) => <PopupMenuEntry<bool>>[
@@ -1368,7 +1369,7 @@ class _UsageStatisticsHeaderBar extends StatelessWidget {
                   onTap: onDateRangePressed,
                 ),
                 if (spaceDevices.isNotEmpty)
-                  PopupMenuButton<String>(
+                  OperitPopupMenuButton<String>(
                     key: const ValueKey('usage-device-scope-menu'),
                     onSelected: (value) =>
                         onDeviceScopeSelected(value.isEmpty ? null : value),
@@ -2089,7 +2090,7 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
       ],
     );
     final formatYear = MaterialLocalizations.of(context).formatYear;
-    final yearPicker = PopupMenuButton<int>(
+    final yearPicker = OperitPopupMenuButton<int>(
       key: const ValueKey('usage-heatmap-year'),
       initialValue: year,
       position: PopupMenuPosition.under,

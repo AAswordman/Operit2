@@ -1,5 +1,6 @@
 import { AgentManager, type ChatPort, type Clock } from "./manager.js";
 import { CHANNEL, requireText, type Request, type Response } from "./model.js";
+import { team, type TeamRequest } from "./team.js";
 import { Repository } from "./storage.js";
 
 let manager: AgentManager | null = null;
@@ -27,6 +28,12 @@ const chat: ChatPort = {
     if (result.sessionId !== sessionId || result.success !== true) throw new Error("Terminal close was not confirmed");
   },
   /** Reads the structured processing flag without using the visible chat selection. */
+  async observe(chatId, since) {
+    const status = await Tools.Chat.agentStatus(chatId);
+    if (status.isProcessing) return { running:true, round:status.currentRound };
+    const latest = (await Tools.Chat.getMessages(chatId,{order:"desc",limit:1})).messages[0];
+    return {running:false,round:status.currentRound,reply:latest && latest.sender==="ai" && latest.timestamp>since ? latest.content : undefined};
+  },
   async isProcessing(chatId) {
     const result = await Tools.Chat.agentStatus(chatId);
     if (result.chatId !== chatId || typeof result.isProcessing !== "boolean") throw new Error("Invalid native chat processing result");
@@ -61,7 +68,12 @@ export function decodeRequest(value: unknown): Request {
     case "list": return { action: "list", parentChatId };
     case "spawn": {
       const participantId = input.participantId === null ? null : requireText(input.participantId, "participantId");
-      return { action: "spawn", parentChatId, task: requireText(input.task, "task"), name: requireText(input.name, "name"), participantId };
+      const modelChoice = input.modelChoice as import("./model.js").ModelChoice | undefined;
+      if (modelChoice) {
+        requireText(modelChoice.providerId, "providerId");
+        requireText(modelChoice.modelId, "modelId");
+      }
+      return { action: "spawn", modelChoice, parentChatId, task: requireText(input.task, "task"), name: requireText(input.name, "name"), participantId };
     }
     case "wait": {
       if (!Array.isArray(input.agentIds) || !input.agentIds.every(id => typeof id === "string")) throw new Error("agentIds must be a string array");
@@ -70,7 +82,7 @@ export function decodeRequest(value: unknown): Request {
     }
     case "send": {
       if (typeof input.interrupt !== "boolean") throw new Error("interrupt must be boolean");
-      return { action: "send", parentChatId, agentId: requireText(input.agentId, "agentId"), message: requireText(input.message, "message"), interrupt: input.interrupt };
+      return { action: "send", fromAgent: input.fromAgent === true, parentChatId, agentId: requireText(input.agentId, "agentId"), message: requireText(input.message, "message"), interrupt: input.interrupt };
     }
     case "close":
     case "close_if_completed":
@@ -88,6 +100,12 @@ export async function receive(value: unknown): Promise<Response> {
 export async function capacityRequest(value: unknown) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid capacity request");
   const input = value as Record<string, unknown>;
+  if (input.action === "team" || input.action === "queue") {
+    return team(requireText(input.self,"chatId"), input.action === "queue" ? {action:"queue"} : input.request as TeamRequest,
+      async (parentChatId,agentId,message,teamSource) => {
+        await owner().request({action:"send",parentChatId,agentId,message,teamSource,interrupt:false});
+      }, input.action === "queue" ? input.change as import("./delivery.js").Change | undefined : undefined);
+  }
   if (input.action === "get") return owner().capacity();
   if (input.action === "set") return owner().setLimit(input.limit);
   if (input.action === "get_settings") return owner().getSettings();

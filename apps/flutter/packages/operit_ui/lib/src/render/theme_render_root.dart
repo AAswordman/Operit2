@@ -47,7 +47,7 @@ class ThemeRenderRoot extends StatelessWidget {
   final ThemePreferenceSnapshot themePreferenceSnapshot;
   final ColorScheme lightColorScheme;
   final ColorScheme darkColorScheme;
-  final String fontFamily;
+  final String? fontFamily;
   final List<String> fontFamilyFallback;
   final ThemeMode themeMode;
   final TransitionBuilder builder;

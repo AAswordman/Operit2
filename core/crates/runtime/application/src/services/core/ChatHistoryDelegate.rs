@@ -1692,10 +1692,8 @@ impl ChatHistoryDelegate {
             if let Some(chat) = self.chatHistoriesFlow().value().into_iter()
                 .find(|chat| chat.id == chatId)
             {
-                let (windowSize, breakdown) = statistics.windowFlow(chat.id.clone()).value().1
-                    .unwrap_or((chat.currentWindowSize, None));
-                statistics.setTokenCountsWithBreakdown(
-                    Some(chat.id), chat.inputTokens, chat.outputTokens, windowSize, breakdown,
+                statistics.restoreChatCounters(
+                    chat.id, chat.inputTokens, chat.outputTokens, chat.currentWindowSize,
                 );
             }
         }

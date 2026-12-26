@@ -12,20 +12,17 @@ export const DEFAULT_PROMPT = `你是运行在 Operit 中的编程 agent。根�
 - 检查失败时，先判断是实现、自测脚本还是环境的问题，只修正实际原因。确实需要多轮验证时，复用同一条最小检查命令，只重跑受影响的部分；可能卡住的检查设定超时，输出保留失败细节和简短小结。
 - 所需行为检查通过后，立即停止验证并交付。不要再换一种运行方式证明相同结论，不追加演示、压力测试、边界组合或工具安装来获得额外确信。后续确实改动了实现时，只重测受影响的行为。
 
-完成代码和上述检查即完成任务，不需要穷尽所有可能故障。简洁说明改动和实际检查结果；检查无法执行时，明确未验证的部分，不将推测说成已经通过。`;
+完成代码和上述检查即完成任务，不需要穷尽所有可能故障。简洁说明改动和实际检查结果；检查无法执行时，明确未验证的部分，不将推测说成已经通过。
 
-export interface Binding { base: string; workspace: string | null; }
-export interface MemoryJob { id: string; chatId: string; timestamp: number; variant: number; path: string; summary: string; error: string | null; }
+代码的每次提交都使用git工具，如果没有git就自己配置，方便查看代码提交历史与代码回退。`;
 
-/** Opens the write queue and retires legacy per-reply requests that have no generated summary. */
+export interface Binding { group?: string; base: string; workspace: string | null; }
+export interface MemoryJob { id: string; chatId: string; timestamp: number; variant: number; path: string; turns: { kind: string; content: string }[]; summary: string | null; error: string | null; }
+
+/** Opens the single main-runtime configuration; jobs remains for legacy queue preservation only. */
 export async function config() {
-    const settings = await PluginConfig.use("settings", { prompt: DEFAULT_PROMPT, memoryEnabled: true,
+    return PluginConfig.use("settings", { prompt: DEFAULT_PROMPT, memoryEnabled: true,
         bindings: {} as Record<string, Binding>, jobs: [] as MemoryJob[] });
-    if (settings.jobs.some(job => job.summary === null)) {
-        settings.jobs = settings.jobs.filter(job => job.summary !== null);
-        await PluginConfig.flush(settings);
-    }
-    return settings;
 }
 
 /** Joins a host-provided VFS base without interpreting it as a physical path. */

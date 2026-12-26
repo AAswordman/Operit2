@@ -95,7 +95,7 @@ impl PackageExecutionManager {
                 .ok_or_else(|| {
                     let available = executions.values().filter(|execution| &execution.owner == owner)
                         .map(|execution| execution.id.as_str()).collect::<Vec<_>>();
-                    format!("Unknown package execution in this conversation: {id}. Available execution IDs: {}. Use package_wait without execution_id to wait for pending results.",
+                    format!("Unknown package execution in this conversation: {id}. Available execution IDs: {}. Use execution_id from a running receipt, never terminal sessionId. Use package_wait without execution_id to wait for pending results.",
                         if available.is_empty() { "(none)".to_string() } else { available.join(", ") })
                 })?;
             return Ok(vec![execution.clone()]);

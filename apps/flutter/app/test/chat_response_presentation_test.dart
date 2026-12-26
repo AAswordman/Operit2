@@ -8,6 +8,7 @@ import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/ChatAvatarImage.dart';
 import 'package:operit2/ui/common/ChatResponsePresentation.dart';
+import 'package:operit2/ui/features/chat/components/part/StructuredMessagePartRenderer.dart';
 import 'package:operit2/ui/features/chat/components/style/ThemedChatMessage.dart';
 import 'package:operit2/ui/features/chat/components/style/bubble/BubbleAiMessageComposable.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
@@ -84,11 +85,19 @@ void main() {
     testWidgets(
       '$style renders independent bubbles without duplicating canonical output',
       (tester) async {
-        await pumpMessage(tester, message(['第一句。', '第二句。']), style);
+        await pumpMessage(
+          tester,
+          message(['第一句。', '   ', '第二句。']),
+          style,
+        );
         await tester.pumpAndSettle();
         expect(find.text('第一句。', findRichText: true), findsOneWidget);
         expect(find.text('第二句。', findRichText: true), findsOneWidget);
         expect(find.textContaining('canonical'), findsNothing);
+        expect(
+          find.byType(StreamingStructuredMessageRenderer),
+          findsNWidgets(2),
+        );
         if (style == 'bubble') {
           expect(find.byType(BubbleAiMessageComposable), findsNWidgets(2));
         }
@@ -96,6 +105,23 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
+  }
+  for (final style in ['cursor', 'bubble']) {
+    testWidgets('$style treats empty assistant output as no output', (
+      tester,
+    ) async {
+      for (final emptyMessage in [
+        message([]),
+        message([], includePresentation: false, canonicalContent: '   '),
+      ]) {
+        await pumpMessage(tester, emptyMessage, style);
+        await tester.pumpAndSettle();
+        expect(find.byType(StreamingStructuredMessageRenderer), findsNothing);
+        expect(find.byType(BubbleAiMessageComposable), findsNothing);
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
   for (final style in ['cursor', 'bubble']) {
     for (final showThinking in [false, true]) {
@@ -273,22 +299,24 @@ MessagePart part(
 ChatMessage message(
   List<String> bubbles, {
   bool pending = false,
+  bool includePresentation = true,
+  String canonicalContent =
+      'canonical model response with <emotion>happy</emotion>',
   List<MessagePart> structural = const [],
   Stream<MarkdownStreamEvent>? stream,
 }) => ChatMessage(
   sender: 'ai',
-  parts: [
-    ...structural,
-    part('canonical model response with <emotion>happy</emotion>'),
-  ],
+  parts: [...structural, part(canonicalContent)],
   timestamp: 10,
   roleName: 'Alice',
-  pluginExtensions: {
-    responsePresentationExtension: {
-      'bubbles': bubbles.map((text) => [part(text).toJson()]).toList(),
-      'pending': pending,
-    },
-  },
+  pluginExtensions: includePresentation
+      ? {
+          responsePresentationExtension: {
+            'bubbles': bubbles.map((text) => [part(text).toJson()]).toList(),
+            'pending': pending,
+          },
+        }
+      : const <String, Object?>{},
   selectedVariantIndex: 0,
   variantCount: 1,
   provider: 'Provider',

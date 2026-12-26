@@ -9,6 +9,7 @@ import '../features/chat/screens/AIChatScreen.dart';
 import '../features/chat/viewmodel/ChatViewModel.dart';
 import '../theme/OperitTheme.dart';
 import 'OperitWindowArguments.dart';
+import '../common/components/M3LoadingIndicator.dart';
 
 class DetachedChatWindowApp extends StatefulWidget {
   const DetachedChatWindowApp({super.key, required this.arguments});
@@ -103,7 +104,7 @@ class _DetachedChatWindowAppState extends State<DetachedChatWindowApp> {
       return Center(child: SelectableText(error.toString()));
     }
     if (!_ready) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(child: M3LoadingIndicator());
     }
     return AIChatEmbed(viewModel: _chatViewModel);
   }

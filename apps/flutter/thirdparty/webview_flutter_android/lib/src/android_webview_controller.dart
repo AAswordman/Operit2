@@ -1018,6 +1018,9 @@ class AndroidWebViewPermissionRequest extends PlatformWebViewPermissionRequest {
   final android_webview.PermissionRequest _request;
 
   @override
+  String? get requestingOrigin => _request.requestingOrigin;
+
+  @override
   Future<void> grant() {
     return _request.grant(
       types.map<String>((WebViewPermissionResourceType type) {

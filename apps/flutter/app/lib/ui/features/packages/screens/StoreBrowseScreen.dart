@@ -19,6 +19,7 @@ import '../market/ArtifactMarketSupport.dart';
 import '../market/MarketFilters.dart';
 import '../market/MarketCatalog.dart';
 import '../components/MarketSortMenu.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 export '../components/MarketSortMenu.dart' show MarketSortMenu;
 
@@ -404,7 +405,7 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
                 const SliverToBoxAdapter(
                   child: Padding(
                     padding: EdgeInsets.only(bottom: 32),
-                    child: Center(child: CircularProgressIndicator()),
+                    child: Center(child: M3LoadingIndicator()),
                   ),
                 ),
             ],

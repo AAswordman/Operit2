@@ -2,6 +2,7 @@ use crate::plugins::toolpkg::ToolPkgMessageTransformBridge::ToolPkgMessageTransf
 use crate::plugins::toolpkg::NativeTextTransform::{CompiledTextTransformProgram, NativeTextTransformStream};
 use operit_store::ChatExecutionLease::ChatExecutionLease;
 use crate::plugins::toolpkg::ToolPkgChatResponseHookBridge::{ToolPkgChatResponseHookBridge, PRESENTATION_EXTENSION};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use std::sync::Arc;
@@ -757,6 +758,14 @@ impl ChatSummaryTasks {
         });
     }
 }
+/// Carries a transient chat notice with the conversation that produced it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatToastEvent {
+    pub chatId: Option<String>,
+    pub message: String,
+}
+
 /// Manages message send state, streaming persistence, cancellation, and UI flows.
 pub struct MessageProcessingDelegate {
     pub(crate) tokenStatisticsDelegate: TokenStatisticsDelegate,
@@ -766,8 +775,8 @@ pub struct MessageProcessingDelegate {
     executionStateByChatIdFlow: MutableStateFlow<HashMap<String, ChatExecutionState>>,
     pub scrollToBottomEvent: Vec<()>,
     pub nonFatalErrorEvent: Vec<String>,
-    pub nonFatalErrorEventFlow: MutableStateFlow<Option<String>>,
-    pub toastEventFlow: MutableStateFlow<Option<String>>,
+    pub nonFatalErrorEventFlow: MutableStateFlow<Option<ChatToastEvent>>,
+    pub toastEventFlow: MutableStateFlow<Option<ChatToastEvent>>,
     pub turnCompleteCounterByChatId: HashMap<String, i64>,
     pub turnCompleteCounterByChatIdFlow: MutableStateFlow<HashMap<String, i64>>,
     pub currentTurnToolInvocationCountByChatId: HashMap<String, i32>,
@@ -789,7 +798,8 @@ pub struct MessageProcessingDelegate {
 /// Bridges enhanced AI callbacks back into processing delegate state flows.
 struct MessageProcessingCallbacks {
     environment: Option<Arc<ChatEnvironment::Submission>>,
-    nonFatalErrorEventFlow: MutableStateFlow<Option<String>>,
+    chatId: String,
+    nonFatalErrorEventFlow: MutableStateFlow<Option<ChatToastEvent>>,
     tokenLimitExceeded: Arc<AtomicBool>,
 }
 
@@ -805,7 +815,10 @@ impl SendMessageCallbacks for MessageProcessingCallbacks {
     /// Publishes non-fatal model/provider errors to observers.
     #[allow(non_snake_case)]
     fn onNonFatalError(&self, error: String) {
-        self.nonFatalErrorEventFlow.set_value(Some(error));
+        self.nonFatalErrorEventFlow.set_value(Some(ChatToastEvent {
+            chatId: Some(self.chatId.clone()),
+            message: error,
+        }));
     }
 
     /// Defers compaction until the completed stream has persisted its final tool results.
@@ -903,6 +916,7 @@ impl MessageProcessingDelegate {
     ) {
         let titleErrors = self.toastEventFlow.clone();
         let retryErrors = titleErrors.clone();
+        let chat_id_for_retry = chat_id.clone();
         defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeAsyncTask(
                 "conversation-title-generation",
@@ -917,7 +931,10 @@ impl MessageProcessingDelegate {
                                     .map(|attachment| attachment.fileName)
                                     .collect(),
                                 Arc::new(move |error| {
-                                    retryErrors.set_value(Some(format!("会话标题生成：{error}")));
+                                    retryErrors.set_value(Some(ChatToastEvent {
+                                        chatId: Some(chat_id_for_retry.clone()),
+                                        message: format!("会话标题生成：{error}"),
+                                    }));
                                 }),
                             )
                             .await
@@ -940,7 +957,10 @@ impl MessageProcessingDelegate {
                                     "MessageProcessingDelegate",
                                     &format!("conversation title generation failed: {error}"),
                                 );
-                                titleErrors.set_value(Some(format!("会话标题生成失败：{error}")));
+                                titleErrors.set_value(Some(ChatToastEvent {
+                                    chatId: Some(chat_id.clone()),
+                                    message: format!("会话标题生成失败：{error}"),
+                                }));
                             }
                         }
                     })
@@ -949,22 +969,37 @@ impl MessageProcessingDelegate {
             .expect("conversation title generation task must be scheduled by the Host");
     }
 
-    /// Emits a toast message to UI observers.
+    /// Emits a toast message without an explicit originating conversation.
     #[allow(non_snake_case)]
     pub fn showToast(&mut self, message: String) {
-        self.toastEventFlow.set_value(Some(message));
+        self.toastEventFlow.set_value(Some(ChatToastEvent {
+            chatId: None,
+            message,
+        }));
+    }
+
+    /// Emits a toast message for its originating conversation.
+    #[allow(non_snake_case)]
+    pub fn showToastForChat(&mut self, chatId: Option<String>, message: String) {
+        self.toastEventFlow.set_value(Some(ChatToastEvent {
+            chatId,
+            message,
+        }));
     }
 
     /// Emits a non-fatal error event and stores it in the local event list.
     #[allow(non_snake_case)]
     pub fn emitNonFatalError(&mut self, message: String) {
         self.nonFatalErrorEvent.push(message.clone());
-        self.nonFatalErrorEventFlow.set_value(Some(message));
+        self.nonFatalErrorEventFlow.set_value(Some(ChatToastEvent {
+            chatId: None,
+            message,
+        }));
     }
 
     /// Returns the observable non-fatal error event flow.
     #[allow(non_snake_case)]
-    pub fn nonFatalErrorEventFlow(&self) -> StateFlow<Option<String>> {
+    pub fn nonFatalErrorEventFlow(&self) -> StateFlow<Option<ChatToastEvent>> {
         self.nonFatalErrorEventFlow.asStateFlow()
     }
 
@@ -976,7 +1011,7 @@ impl MessageProcessingDelegate {
 
     /// Returns the observable toast event flow.
     #[allow(non_snake_case)]
-    pub fn toastEventFlow(&self) -> StateFlow<Option<String>> {
+    pub fn toastEventFlow(&self) -> StateFlow<Option<ChatToastEvent>> {
         self.toastEventFlow.asStateFlow()
     }
 
@@ -1502,7 +1537,7 @@ impl MessageProcessingDelegate {
     pub fn finishChatExecution(&mut self, chatId: String, terminalState: InputProcessingState) {
         if let InputProcessingState::Error { message } = &terminalState {
             self.failTurnReceipt(&chatId, message.clone());
-            self.showToast(message.clone());
+            self.showToastForChat(Some(chatId.clone()), message.clone());
         }
         debug_assert!(matches!(
             &terminalState,
@@ -2237,6 +2272,7 @@ impl MessageProcessingDelegate {
             disableWarning: request.turnOptions.disableWarning,
             callbacks: Some(Arc::new(MessageProcessingCallbacks {
                 environment: environment.clone(),
+                chatId: chatId.clone(),
                 nonFatalErrorEventFlow: self.nonFatalErrorEventFlow.clone(),
                 tokenLimitExceeded: tokenLimitExceeded.clone(),
             })),
@@ -3793,12 +3829,28 @@ mod tests {
         let tokenLimitExceeded = Arc::new(AtomicBool::new(false));
         let callbacks = MessageProcessingCallbacks {
             environment: None,
+            chatId: "source-chat".to_string(),
             nonFatalErrorEventFlow: mutableStateFlow(None),
             tokenLimitExceeded: tokenLimitExceeded.clone(),
         };
         callbacks.onTokenLimitExceeded();
         assert!(tokenLimitExceeded.load(Ordering::Acquire));
         assert!(callbacks.nonFatalErrorEventFlow.value().is_none());
+    }
+
+    /// Keeps retry errors attached to their originating turn after selection changes.
+    #[test]
+    fn provider_error_retains_its_originating_chat() {
+        let callbacks = MessageProcessingCallbacks {
+            environment: None,
+            chatId: "background-chat".to_string(),
+            nonFatalErrorEventFlow: mutableStateFlow(None),
+            tokenLimitExceeded: Arc::new(AtomicBool::new(false)),
+        };
+        callbacks.onNonFatalError("Provider failed".to_string());
+        let event = callbacks.nonFatalErrorEventFlow.value().unwrap();
+        assert_eq!(event.chatId.as_deref(), Some("background-chat"));
+        assert_eq!(event.message, "Provider failed");
     }
 
     /// Builds an active chat execution state for runtime statistic tests.

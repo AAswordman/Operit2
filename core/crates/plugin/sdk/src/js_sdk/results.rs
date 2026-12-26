@@ -1329,6 +1329,12 @@ pub struct ChatCreationResultData {
 #[derive(Clone, Serialize, Deserialize)]
 /// Summarizes a workspace conversation's activity, token use, and current status.
 pub struct ChatInfo {
+    /// Display name from the current workspace record, independent of its folder.
+    #[serde(rename = "workspaceName")]
+    pub workspaceName: JsNullable<String>,
+    /// Native conversation folder
+    #[serde(rename = "group")]
+    pub group: JsNullable<String>,
     ///Chat ID
     #[serde(rename = "id")]
     pub id: String,

@@ -162,7 +162,7 @@ fn createBaseRuntimeHostManager(
         webVisitHost,
         Arc::new(AndroidHttpHost::new()),
         systemOperationHost,
-        Arc::new(AndroidManagedRuntimeHost::new()),
+        Arc::new(AndroidManagedRuntimeHost::new(runtimeStorageHost.clone())),
         runtimeStorageHost,
         runtimeSqliteHost,
     )

@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'style/MessageHeaderMetadata.dart';
 
@@ -184,10 +185,6 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
     final overlay =
         Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
     final localPosition = overlay.globalToLocal(position);
-    final rect = RelativeRect.fromRect(
-      localPosition & const Size(1, 1),
-      Offset.zero & overlay.size,
-    );
     final useEnglish = Localizations.localeOf(context).languageCode == 'en';
     final toolPkgItems = widget.message.isHiddenUserPlaceholder
         ? const <core_proxy.ToolPkgChatMessageMenuItem>[]
@@ -198,11 +195,10 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
     if (!mounted) {
       return;
     }
-    final action = await showMenu<_MessageMenuSelection>(
-      context: context,
-      position: rect,
+    final action = await showOperitPopupMenu<_MessageMenuSelection>(
+      context,
+      anchor: Rect.fromLTWH(localPosition.dx, localPosition.dy, 24, 24),
       constraints: const BoxConstraints(minWidth: 180, maxWidth: 220),
-      popUpAnimationStyle: AnimationStyle.noAnimation,
       items: _menuItems(context, toolPkgItems),
     );
     if (!mounted || action == null) {

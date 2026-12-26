@@ -1,15 +1,14 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v200/compose-dsl";
 
-type SettingsAction = "read" | "save" | "retry";
+type SettingsAction = "read" | "save";
 
 interface SettingsSnapshot {
     prompt: string;
     memoryEnabled: boolean;
-    pending: number;
-    errors: string[];
+    legacyPending: number;
 }
 
-/** Presents the prompt editor and background memory controls in one scrollable page. */
+/** Presents the prompt editor and explicit project-memory controls in one scrollable page. */
 export default function Settings(ctx: ComposeDslContext): ComposeNode {
     const { UI, Modifier: M } = ctx;
     const colors = ctx.MaterialTheme.colorScheme;
@@ -38,7 +37,6 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
             }
             setSnapshot(result);
             if (action === "save") setNotice("设置已保存。");
-            if (action === "retry") setNotice("已重新安排写入。");
         } catch (error) {
             setRequestError(error instanceof Error ? error.message : String(error));
         } finally {
@@ -101,26 +99,20 @@ export default function Settings(ctx: ComposeDslContext): ComposeNode {
                 UI.Row({ fillMaxWidth: true, spacing: 12, verticalAlignment: "center" }, [
                     UI.Column({ weight: 1, spacing: 4 }, [
                         UI.Text({ text: "项目记忆", style: "titleMedium", color: colors.onSurface }),
-                        UI.Text({ text: "复用会话摘要，不额外调用模型", style: "bodySmall", color: colors.onSurfaceVariant }),
+                        UI.Text({ text: "按当前任务找回相关记忆，主动保存可复用信息", style: "bodySmall", color: colors.onSurfaceVariant }),
                     ]),
                     UI.Switch({ checked: memory, onCheckedChange: setMemory }),
                 ]),
                 UI.Text({
-                    text: "自动压缩上下文或手动生成会话摘要后，正文会追加到项目或对话产出目录的 .operit/coding-memory.md。AI 按需搜索，记忆不会自动载入。",
+                    text: "启用后，每轮对话都会注入项目记忆目录和重要条目摘要；当前助手通过搜索、读取、保存工具按需管理记忆，调用会显示在对话详情中。打开聊天侧栏里的“记忆”标签，可查看当前对话关联的记忆目录并点开条目。首次搜索会将旧档案原文一次性导入只读归档记忆并记录防重复标记；旧文件保留，完成后不会再读取。编译等可复用流程应保存脚本、前置条件和已验证结果；不会派另一个 AI 自动总结对话。",
                     style: "bodyMedium",
                     color: colors.onSurfaceVariant,
                 }),
-                UI.Divider({ color: colors.outlineVariant }),
-                UI.Text({
-                    text: `写入队列 ${snapshot.pending} 项 · 失败 ${snapshot.errors.length} 项`,
-                    style: "labelMedium",
+                ...(snapshot.legacyPending > 0 ? [UI.Text({
+                    text: `保留了 ${snapshot.legacyPending} 条旧版总结队列数据；新版不会执行这些后台总结。`,
+                    style: "bodySmall",
                     color: colors.onSurfaceVariant,
-                }),
-                ...snapshot.errors.map((error) => UI.Text({ text: error, style: "bodySmall", color: colors.error })),
-                ...(snapshot.errors.length > 0 ? [UI.OutlinedButton({
-                    enabled: !busy,
-                    onClick: () => request("retry"),
-                }, UI.Text({ text: activeAction === "retry" ? "正在重试…" : "重试写入", inheritStyle: true }))] : []),
+                })] : []),
             ]),
             UI.FlowRow({ fillMaxWidth: true, spacing: 12, runSpacing: 6, itemVerticalAlignment: "center" }, [
                 UI.Button({

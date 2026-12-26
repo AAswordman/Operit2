@@ -210,7 +210,7 @@ export interface MemoryGraph {
   edges: { id: string; sourceId: string; targetId: string; label: string | null; weight: number; metadata: Record<string, string>; isCrossFolderLink: boolean }[];
 }
 export interface MemoryGraphResult { graph: MemoryGraph; items: Memory[] }
-export type MemoryPageOptions = { after?: string; offset?: number; limit?: number; folderPath?: string | null; ids?: string[]; titles?: string[] }
+export type MemoryPageOptions = { importantFirst?: boolean; after?: string; offset?: number; limit?: number; folderPath?: string | null; ids?: string[]; titles?: string[] }
 export interface MemoryPage { items: Memory[]; total: number }
 export interface MemoryGraphPage extends MemoryGraphResult { total: number }
 export interface MemoryLinkFilter { linkId?: string; sourceMemoryId?: string; targetMemoryId?: string; linkType?: string; memoryIds?: string[]; limit: number }

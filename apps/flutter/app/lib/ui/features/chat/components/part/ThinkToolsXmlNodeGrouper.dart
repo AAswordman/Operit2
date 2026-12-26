@@ -19,7 +19,7 @@ import 'ToolDisplayComponents.dart';
 
 const Duration _groupFadeDuration = Duration(milliseconds: 800);
 const Duration _contentFadeDuration = Duration(milliseconds: 200);
-const Duration _arrowRotationDuration = Duration(milliseconds: 300);
+const Duration _arrowRotationDuration = _contentFadeDuration;
 const Duration _instantDuration = Duration.zero;
 
 class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
@@ -637,7 +637,11 @@ class _ThinkToolsContentVisibilityState
             });
           }
         });
-    _alpha = CurvedAnimation(parent: _controller, curve: Curves.linear);
+    _alpha = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
   }
 
   @override
@@ -672,7 +676,11 @@ class _ThinkToolsContentVisibilityState
     // Closing reuses the last visible tree for its exit fade. Do not prepare
     // updated details while collapsed, including during the outgoing animation.
     if (widget.visible) _body = widget.builder(context);
-    return FadeTransition(opacity: _alpha, child: _body);
+    return SizeTransition(
+      sizeFactor: _alpha,
+      axisAlignment: -1,
+      child: FadeTransition(opacity: _alpha, child: _body),
+    );
   }
 }
 

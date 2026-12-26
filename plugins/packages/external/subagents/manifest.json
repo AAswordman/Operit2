@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.subagents",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "api_version": "2.0.0",
   "main": "dist/main.js",
   "display_name": {
@@ -9,7 +9,7 @@
     "en": "Subagents", "ru": "Субагенты"
   },
   "description": {
-    "zh": "AI 创建独立执行的子代理，在输入框上方查看任务，在工作区打开子会话，支持等待、打断对话和关闭。",
+    "zh": "在工具箱 → 子代理设置 → 代理协作中配置代理通信、上下文继承、聊天记录互查、团队记忆和子代理模型。",
     "en": "AI-created agents with composer status, reusable workspace conversations, bounded waits, interruption and closure.", "ru": "ИИ может создавать помощников для отдельных задач. Их состояние отображается над полем ввода; задачи можно прерывать и закрывать."
   },
   "enabled_by_default": false,

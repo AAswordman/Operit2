@@ -189,7 +189,9 @@ export class DatabaseMemoryRepository {
     if (titles !== undefined) { conditions.push("json_extract(value,'$.record.title') IN (SELECT value FROM json_each(?))"); params.push(JSON.stringify(titles)); }
     const where = conditions.join(" AND ");
     const [count] = await this.memoryDatabase.query("SELECT COUNT(*) AS total FROM plugin_objects WHERE " + where, params);
-    const order = ids === undefined ? "key" : "(SELECT CAST(r.key AS INTEGER) FROM json_each(?) r WHERE r.value=json_extract(plugin_objects.value,'$.record.id'))";
+    const order = ids === undefined
+      ? (options.importantFirst ? "json_extract(value,'$.record.importance') DESC, json_extract(value,'$.record.updatedAt') DESC, key" : "key")
+      : "(SELECT CAST(r.key AS INTEGER) FROM json_each(?) r WHERE r.value=json_extract(plugin_objects.value,'$.record.id'))";
     const rows = await this.memoryDatabase.query("SELECT json_extract(value,'$.record') AS record FROM plugin_objects WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?", [...params, ...(ids === undefined ? [] : [JSON.stringify(ids)]), limit, offset]);
     const items: Memory[] = rows.map(row => JSON.parse(String(row.record)));
     return { items, total: Number(count.total) };

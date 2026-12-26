@@ -256,6 +256,15 @@ struct PtyProcess {
 
 impl Drop for PtyProcess {
     fn drop(&mut self) {
+        // The PTY shell is the leader of its session. Kill the complete session
+        // before reaping the shell so commands started by the shell cannot outlive
+        // a closed Operit terminal session.
+        #[cfg(unix)]
+        if let Some(pid) = self.child.process_id() {
+            // The shell may already have exited while one of its commands still
+            // holds the PTY open, so signal the session in either case.
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL); }
+        }
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             if self.child.kill().is_ok() {
                 // portable-pty escalates SIGHUP to SIGKILL; reap the shell as well.

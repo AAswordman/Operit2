@@ -17,8 +17,8 @@
             "name": "operit_editor",
             "display": {"label": {"zh": "管理 Operit 配置", "en": "Manage Operit settings"}, "icon": "edit"},
             "description": {
-                "zh": "执行 Operit2 平台编辑命令，直接调用 Tools.SoftwareSettings.exec(args)，与系统 execute_cli_command 使用同一执行入口。args=[] 获取实际命令帮助；例如 [\"package\",\"list\"]、[\"package\",\"enable\",\"包名\"]、[\"skill\",\"show\",\"PackageBuilder\"]、[\"prefs\",\"show\"]。先读取真实状态，变更用户配置或删除资源前取得用户确认，修改后重新读取状态核验。不执行 shell 命令或任意脚本片段，不接受自然语言 query。",
-                "en": "Execute Operit2 editing commands via Tools.SoftwareSettings.exec(args), using the same executor as execute_cli_command. Use [] for live help, or e.g. [\"package\",\"list\"], [\"package\",\"enable\",\"name\"], [\"prefs\",\"show\"]. Read state first, obtain user confirmation before mutations or deletion, and verify state afterward. Not a shell or arbitrary script evaluator; natural-language query is not supported."
+                "zh": "仅用于平台管理。项目命令优先用 super_admin:terminal，避免 terminal input/screen 轮询。执行 Operit2 平台编辑命令，直接调用 Tools.SoftwareSettings.exec(args)，与系统 execute_cli_command 使用同一执行入口。args=[] 获取实际命令帮助；例如 [\"package\",\"list\"]、[\"package\",\"enable\",\"包名\"]、[\"skill\",\"show\",\"PackageBuilder\"]、[\"prefs\",\"show\"]。先读取真实状态，变更用户配置或删除资源前取得用户确认，修改后重新读取状态核验。不执行 shell 命令或任意脚本片段，不接受自然语言 query。",
+                "en": "For platform administration only. Prefer super_admin:terminal for project commands. Execute Operit2 editing commands via Tools.SoftwareSettings.exec(args), using the same executor as execute_cli_command. Use [] for live help, or e.g. [\"package\",\"list\"], [\"package\",\"enable\",\"name\"], [\"prefs\",\"show\"]. Read state first, obtain user confirmation before mutations or deletion, and verify state afterward. Not a shell or arbitrary script evaluator; natural-language query is not supported."
             },
             "parameters": [
                 {
@@ -70,7 +70,12 @@ async function operit_editor(params: OperitEditorParams) {
     if (Object.prototype.hasOwnProperty.call(params, "query")) {
         throw new Error('operit_editor: query 已移除；请使用 args 字符串数组执行实际命令，用 [] 获取命令帮助。');
     }
-    return await Tools.SoftwareSettings.exec(commandArgs(params.args));
+    const args = commandArgs(params.args);
+    // Bound interactive snapshots for the model while leaving direct CLI clients intact.
+    if (args.length === 3 && args[0] === "terminal" && args[1] === "screen") {
+        return await Tools.SoftwareSettings.exec([...args, "4000"]);
+    }
+    return await Tools.SoftwareSettings.exec(args);
 }
 
 exports.operit_editor = operit_editor;

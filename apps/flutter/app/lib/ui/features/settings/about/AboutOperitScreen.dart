@@ -17,6 +17,7 @@ import '../../../theme/OperitGlassSurface.dart';
 import '../../update/AppUpdateBadge.dart';
 import '../../update/AppUpdateDialog.dart';
 import '../components/SettingsSatinControls.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 final Uri _websiteUri = Uri.parse('https://operit.app');
 final Uri _wikiUri = Uri.parse('https://luojiaping.github.io/Operit2-wiki/');
@@ -1311,7 +1312,7 @@ class _AboutUpdateAction extends StatelessWidget {
                   checking
                       ? const SizedBox.square(
                           dimension: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: M3LoadingIndicator(strokeWidth: 2),
                         )
                       : Icon(
                           Icons.chevron_right_rounded,

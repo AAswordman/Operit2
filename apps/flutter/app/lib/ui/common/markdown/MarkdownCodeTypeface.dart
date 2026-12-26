@@ -50,6 +50,10 @@ String operitCodeFontFamily(ThemePreferenceSnapshot? snapshot) {
       return family;
     }
   }
+  if (snapshot.codeFontType == 'system' &&
+      snapshot.codeFontSystemName == 'monospace') {
+    return 'monospace';
+  }
   return markdownCodeFontFamily;
 }
 

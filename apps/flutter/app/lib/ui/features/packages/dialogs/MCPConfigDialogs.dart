@@ -9,6 +9,7 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../theme/OperitFormStyles.dart';
 import '../utils/MCPCommandRunner.dart';
+import '../../../common/components/M3LoadingIndicator.dart';
 
 /// Edits the display metadata the MCP list shows for one server.
 class MCPMetadataEditDialog extends StatefulWidget {
@@ -140,7 +141,7 @@ class _MCPMetadataEditDialogState extends State<MCPMetadataEditDialog> {
               ? const SizedBox(
                   width: 16,
                   height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: M3LoadingIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.save_outlined),
           label: Text(
@@ -419,7 +420,7 @@ class _MCPConfigEditDialogState extends State<MCPConfigEditDialog> {
               ? const SizedBox(
                   width: 16,
                   height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                  child: M3LoadingIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.save_outlined),
           label: Text(

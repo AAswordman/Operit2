@@ -2490,12 +2490,17 @@ mod tests {
             Self::build_package_fixture(package_assets, provider)
         }
 
-        /// Installs the real scheduler before constructing providers that prepare engines eagerly.
+        /// Installs the real scheduler and JavaScript runtime before constructing providers that prepare engines eagerly.
         fn configure_package_scheduler() {
             static SCHEDULER: std::sync::Once = std::sync::Once::new();
-            SCHEDULER.call_once(|| operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
-                operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
-            )));
+            SCHEDULER.call_once(|| {
+                operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+                    operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
+                ));
+                operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
+                    operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
+                ));
+            });
         }
 
         /// Constructs isolated storage and registry state around the selected provider.
@@ -2780,9 +2785,13 @@ mod tests {
             received = log.localClock().unwrap();
             assert_eq!(target.modifiedAt(ARCHIVE).unwrap(), modified);
             RuntimePackageManager::reloadRegistry(Arc::clone(&manager)).await.unwrap();
-            let mut manager = manager.load_full();
+            let candidates = RuntimePackageManager::edit(&manager, |manager| {
+                manager.getBundledExternalPackageCandidates()
+            })
+            .await;
+            let manager = manager.load();
             assert_eq!(manager.getToolPkgContainerRuntime(ID).unwrap().version, version);
-            assert_eq!(manager.getBundledExternalPackageCandidates().iter()
+            assert_eq!(candidates.iter()
                 .any(|candidate| candidate.packageName == ID), available, "installed {version}");
         }
     }

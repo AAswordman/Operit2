@@ -133,7 +133,7 @@
     },
     {
       "name": "create_memory",
-      "description": "Create a full memory record with plugin-owned identity and persistence.",
+      "description": "Create one durable, user- or character-specific memory directly from the current conversation using this tool. Store meaningful relationship changes, shared experiences, stable preferences, boundaries, ongoing personal context, or persistent story-world facts; skip ordinary small talk, generic facts, and one-off details. Classify it yourself in a concise reusable folder: 关系, 共同经历, 用户偏好, 边界, 生活背景, or 世界观, with a focused subfolder only when useful. Do not delegate memory writing to another AI.",
       "parameters": [
         {
           "name": "target_owner_key",
@@ -175,7 +175,7 @@
           "name": "folder_path",
           "type": "string",
           "required": false,
-          "description": "Destination folder."
+          "description": "Meaningful folder path. For character and companion chats prefer 关系, 共同经历, 用户偏好, 边界, 生活背景, or 世界观; add a subfolder only for a real recurring topic."
         },
         {
           "name": "tags",
@@ -187,7 +187,7 @@
     },
     {
       "name": "update_memory",
-      "description": "Patch an exact memory title without replacing unspecified fields.",
+      "description": "Patch an exact memory title without replacing unspecified fields. Use the current conversation's memory tools to refine or reclassify a durable relationship, experience, preference, boundary, personal context, or story-world memory; do not store every chat turn.",
       "parameters": [
         {
           "name": "target_owner_key",
@@ -247,7 +247,7 @@
           "name": "folder_path",
           "type": "string",
           "required": false,
-          "description": "New folder."
+          "description": "New meaningful folder path, using the role-card memory scheme: 关系, 共同经历, 用户偏好, 边界, 生活背景, or 世界观, with focused subfolders when needed."
         },
         {
           "name": "tags",
@@ -283,7 +283,7 @@
     },
     {
       "name": "move_memory",
-      "description": "Move memories selected by titles and/or a source-folder intersection.",
+      "description": "Move selected memories into a consistent semantic folder. For role-card conversations prefer 关系, 共同经历, 用户偏好, 边界, 生活背景, or 世界观; preserve character and relationship context rather than applying coding-project categories.",
       "parameters": [
         {
           "name": "target_owner_key",

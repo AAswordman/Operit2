@@ -16,6 +16,7 @@ import { resolvePlanModeI18n, type PlanModeI18n } from "../shared/plan_mode_i18n
 import {
   PlanModeShared,
 } from "../shared/plan_mode_runtime_ipc.js";
+import { isPlanModeEnabledForChat } from "../shared/plan_mode_mode.js";
 import { appendPrompt, buildExistingPlanPrompt, buildPlanningModePrompt } from "../shared/plan_mode_prompt.js";
 import { type PlanModeRuntime } from "../shared/plan_mode_state.js";
 import {
@@ -332,6 +333,8 @@ export async function onChatViewEvent(event: ToolPkg.ChatViewHookEvent): Promise
     await PlanModeShared.removeTrackedChatView(runtime, viewId);
     return;
   }
+  // Warm the per-chat mode cache before the next tool-filter hook.
+  void isPlanModeEnabledForChat(chatId).catch(() => {});
   if (typeof title !== "string") return;
   await PlanModeShared.upsertTrackedChatView({ viewId, runtime, chatId, title, updatedAt: Date.now() });
 }
@@ -390,7 +393,7 @@ export async function onToolPromptCompose(
     if (chatId === undefined || availableTools === undefined || !usesChatPrompt(payload)) {
       return null;
     }
-    if (!(await PlanModeShared.isEnabled(chatId))) {
+    if (!(await isPlanModeEnabledForChat(chatId))) {
       return null;
     }
 

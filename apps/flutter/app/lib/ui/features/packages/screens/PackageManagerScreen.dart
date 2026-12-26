@@ -6,6 +6,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -261,7 +262,7 @@ class _PackageManagerScreenState extends State<PackageManagerScreen>
               onPressed: _showAddSheet,
               icon: const Icon(Icons.add_rounded),
             ),
-          PopupMenuButton<_MoreAction>(
+          OperitPopupMenuButton<_MoreAction>(
             tooltip: l10n.extensionsMore,
             icon: const Icon(Icons.more_vert_rounded),
             onSelected: _onMoreSelected,

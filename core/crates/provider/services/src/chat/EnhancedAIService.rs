@@ -3425,6 +3425,7 @@ mod provider_error_callback_tests {
 #[cfg(test)]
 mod estimate_hook_tests {
     use super::*;
+    use std::sync::Mutex;
     use crate::chat::hooks::PromptHookRegistry::{
         PromptEstimateFinalizeHook, PromptEstimateHistoryHook, PromptFinalizeHook,
         PromptHistoryHook, PromptHookFuture, PromptHookMutation,

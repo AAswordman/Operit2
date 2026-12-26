@@ -31,6 +31,7 @@ import '../../common/components/CommonNetworkErrorView.dart';
 import '../../main/navigation/StartupRouteStrategy.dart';
 import '../../theme/OperitFormStyles.dart';
 import 'OnboardingAgreement.dart';
+import '../../common/components/M3LoadingIndicator.dart';
 
 enum _AiSetupPage {
   intro,
@@ -2210,7 +2211,7 @@ class _AiSetupStoragePage extends StatelessWidget {
                   children: <Widget>[
                     const SizedBox.square(
                       dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: M3LoadingIndicator(strokeWidth: 2),
                     ),
                     const SizedBox(width: 12),
                     Text(
@@ -2592,7 +2593,7 @@ class _AiSetupModelPage extends StatelessWidget {
                                 icon: loadingModels
                                     ? const SizedBox.square(
                                         dimension: 18,
-                                        child: CircularProgressIndicator(
+                                        child: M3LoadingIndicator(
                                           strokeWidth: 2,
                                         ),
                                       )

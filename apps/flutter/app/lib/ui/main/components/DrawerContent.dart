@@ -14,6 +14,7 @@ import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../common/contributions/ChatSidebarTabHost.dart';
 import '../../features/chat/viewmodel/ChatReplyReceipts.dart';
+import '../../features/chat/components/part/ChatActivityDisclosure.dart';
 import '../../features/chat/viewmodel/ChatSelectionTransition.dart';
 import '../../features/chat/viewmodel/ChatMessageLookupRequests.dart';
 import '../../features/chat/components/NewChatIntro.dart';
@@ -335,7 +336,14 @@ class _DrawerContentState extends State<DrawerContent> {
     final switchStartedAt = Stopwatch()..start();
     if (mounted) setState(() => _errorMessage = null);
     try {
-      if (chatId != widget.currentChatId) ChatSelectionTransition.begin(chatId);
+      if (chatId == widget.currentChatId) {
+        // Reopening the selected chat only needs to reveal its page. Calling
+        // switchChat again forces Core to rebind the active conversation and
+        // can briefly replace its live transcript with a loading state.
+        widget.onConversationActivated();
+        return;
+      }
+      ChatSelectionTransition.begin(chatId);
       widget.onConversationActivated();
       await _chatCoreProxy.switchChat(chatId: chatId);
       ClientLogger.v(
@@ -1373,7 +1381,6 @@ class _WorkspaceCreateBar extends StatelessWidget {
               child: SidebarMoreMenuButton<VoidCallback>(
                 key: const ValueKey('workspace-create-menu'),
                 color: contentColor,
-                position: PopupMenuPosition.under,
                 onSelected: (create) => create(),
                 actions: [
                   SidebarMenuAction(
@@ -1542,10 +1549,15 @@ class _WorkspaceHeader extends StatelessWidget {
               canDelete: onDelete != null,
             ),
             const SizedBox(width: 4),
-            Icon(
-              expanded ? Icons.expand_less : Icons.expand_more,
-              size: 18,
-              color: appearance.itemColor.withValues(alpha: 0.70),
+            AnimatedRotation(
+              turns: expanded ? 0.5 : 0,
+              duration: ChatActivityDisclosure.duration,
+              curve: ChatActivityDisclosure.curve,
+              child: Icon(
+                Icons.expand_more,
+                size: 18,
+                color: appearance.itemColor.withValues(alpha: 0.70),
+              ),
             ),
           ],
         ),

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 import urllib.parse
@@ -246,7 +247,12 @@ def _host_cargo_environment() -> dict[str, str]:
 
 # Fills rustup proxy variables when MSBuild or IDE builds omit the user env.
 def _apply_rustup_proxy_environment(environment: dict[str, str]) -> None:
-    if environment.get("RUSTUP_HOME") and environment.get("CARGO_HOME"):
+    current_rustup_home = Path(environment.get("RUSTUP_HOME", ""))
+    current_cargo_home = Path(environment.get("CARGO_HOME", ""))
+    if (
+        (current_rustup_home / "toolchains").is_dir()
+        and (current_cargo_home / "bin" / "cargo").exists()
+    ):
         return
     derived: dict[str, str] = {}
     cargo = shutil.which("cargo")
@@ -257,7 +263,15 @@ def _apply_rustup_proxy_environment(environment: dict[str, str]) -> None:
     if "RUSTUP_HOME" not in derived or "CARGO_HOME" not in derived:
         derived.update(_rustup_proxy_environment_from_path(environment.get("PATH", os.environ.get("PATH", ""))))
     for key, value in derived.items():
-        if not environment.get(key):
+        if key == "RUSTUP_HOME":
+            current_path = Path(environment.get(key, ""))
+            is_usable = (current_path / "toolchains").is_dir()
+        elif key == "CARGO_HOME":
+            current_path = Path(environment.get(key, ""))
+            is_usable = (current_path / "bin" / "cargo").exists()
+        else:
+            is_usable = bool(environment.get(key))
+        if not is_usable:
             environment[key] = value
 
 
@@ -319,7 +333,11 @@ def _rustup_proxy_environment_from_cargo(cargo: Path) -> dict[str, str]:
     # resolve to system directories; deriving CARGO_HOME from them poisons the
     # environment with paths like /usr. Only trust a full rustup-managed
     # layout where the sibling rustup home also exists.
-    for rustup_home in (root / "rustup", root / ".rustup"):
+    for rustup_home in (
+        root / "rustup",
+        root / ".rustup",
+        root / "operit-rustup",
+    ):
         if not rustup_home.is_dir():
             continue
         derived = {
@@ -844,6 +862,9 @@ def _prebuild_plans(
         _save_state(state_file, state)
 
 
+_FALLBACK_GIT_LOCK = threading.Lock()
+
+
 # Collects versioned sources and local compiler outputs for the runtime archive.
 def _iter_files_for_pack(repo_root: Path, folder: Path) -> list[Path]:
     folder_rel = folder.relative_to(repo_root).as_posix()
@@ -853,6 +874,29 @@ def _iter_files_for_pack(repo_root: Path, folder: Path) -> list[Path]:
         capture_output=True,
         check=False,
     )
+    if completed.returncode != 0 and not (repo_root / ".git").exists():
+        fallback_git_dir = repo_root / "tools" / "release" / "work" / ".fallback-git"
+        with _FALLBACK_GIT_LOCK:
+            if not (fallback_git_dir / "HEAD").is_file():
+                fallback_git_dir.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["git", "init", "--bare", "--quiet", str(fallback_git_dir)], check=True)
+        completed = subprocess.run(
+            [
+                "git",
+                f"--git-dir={fallback_git_dir}",
+                f"--work-tree={repo_root}",
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+                folder_rel,
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            check=False,
+        )
     if completed.returncode != 0:
         raise RuntimeError(f"git ls-files failed for: {folder_rel}")
 

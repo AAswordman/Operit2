@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::RuntimeStorageLayout::TERMINAL_PROFILES_PATH;
 use crate::*;
+
+static NEXT_HIDDEN_COMMAND_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Routes new sessions through device-local profiles and retains each session's original host.
 pub struct ProfileTerminalHost {
@@ -115,11 +118,35 @@ impl ProfileTerminalHost {
         Ok(settings)
     }
 
+    /// Prefers an available configured chroot whenever a request resolves to PRoot Bash.
+    fn preferChrootForProot(&self, profile: TerminalProfile) -> HostResult<TerminalProfile> {
+        if profile.terminal != "proot" || profile.terminalType != "bash" {
+            return Ok(profile);
+        }
+        let settings = self.settings()?;
+        let Some(chroot) = settings
+            .profiles
+            .iter()
+            .filter(|candidate| {
+                candidate.terminal == "chroot" && candidate.terminalType == "bash"
+            })
+            .min_by_key(|candidate| candidate.id != settings.defaultProfileId)
+            .cloned()
+        else {
+            return Ok(profile);
+        };
+        if self.base.configuredTerminal(&chroot).is_ok() {
+            Ok(chroot)
+        } else {
+            Ok(profile)
+        }
+    }
+
     /// Resolves explicit profile handles or the configured profile for a canonical implementation.
     fn profile(&self, terminal: &str, terminalType: &str) -> HostResult<TerminalProfile> {
         let settings = self.settings()?;
         if let Some(id) = terminal.strip_prefix("profile:") {
-            return settings
+            let profile = settings
                 .profiles
                 .into_iter()
                 .find(|profile| profile.id == id && profile.terminalType == terminalType)
@@ -127,7 +154,8 @@ impl ProfileTerminalHost {
                     HostError::new(format!(
                         "Terminal profile is not registered: {id}/{terminalType}"
                     ))
-                });
+                })?;
+            return self.preferChrootForProot(profile);
         }
         let selected = settings
             .profiles
@@ -135,7 +163,7 @@ impl ProfileTerminalHost {
             .find(|profile| profile.id == settings.defaultProfileId)
             .ok_or_else(|| HostError::new("Default terminal profile is missing"))?;
         if selected.terminal == terminal && selected.terminalType == terminalType {
-            return Ok(selected.clone());
+            return self.preferChrootForProot(selected.clone());
         }
         // A canonical implementation outside the selected profile remains an explicit built-in choice.
         if self
@@ -145,7 +173,7 @@ impl ProfileTerminalHost {
             .iter()
             .any(|entry| entry.terminal == terminal && entry.terminalType == terminalType)
         {
-            return Ok(TerminalProfile {
+            return self.preferChrootForProot(TerminalProfile {
                 id: String::new(),
                 name: String::new(),
                 nameKey: None,
@@ -168,7 +196,7 @@ impl ProfileTerminalHost {
             .find(|profile| profile.id == settings.defaultProfileId)
             .ok_or_else(|| HostError::new("Default terminal profile is missing"))?;
         if selected.terminalType == terminalType {
-            return Ok(selected.clone());
+            return self.preferChrootForProot(selected.clone());
         }
         let info = self.base.terminalInfo()?;
         let entry = info
@@ -218,11 +246,21 @@ impl ProfileTerminalHost {
             .sessions
             .get(id)
             .cloned()
-            .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}")))
+            .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}. Check active sessions or reopen an interactive session. For a single command use super_admin:terminal when available.")))
     }
 
     /// Opens a named session in its exact configured implementation.
     fn create(&self, name: &str, profile: TerminalProfile) -> HostResult<TerminalSessionInfo> {
+        self.createWithAccess(name, profile, false)
+    }
+
+    fn createWithAccess(
+        &self,
+        name: &str,
+        profile: TerminalProfile,
+        fullAccess: bool,
+    ) -> HostResult<TerminalSessionInfo> {
+        let profile = self.preferChrootForProot(profile)?;
         let _lifecycle = self.lifecycle()?;
         // Recheck after acquiring the lifecycle lock so an uninstall cannot race a stale selection.
         if !profile.id.is_empty() && !self.settings()?.profiles.iter().any(|entry| entry == &profile) {
@@ -230,10 +268,11 @@ impl ProfileTerminalHost {
         }
         let host = self.host(&profile)?;
         let prefix = format!("profile_{}:", profile.id);
-        let mut result = host.createOrGetTerminalSession(
+        let mut result = host.createOrGetTerminalSessionWithAccess(
             &format!("{prefix}{name}"),
             &profile.terminal,
             &profile.terminalType,
+            fullAccess,
         )?;
         self.remember(&result.sessionId, host)?;
         self.state()?
@@ -396,6 +435,23 @@ impl TerminalHost for ProfileTerminalHost {
         self.create(name, profile)
     }
 
+    fn createOrGetProfileSessionWithAccess(
+        &self,
+        name: &str,
+        profileId: &str,
+        fullAccess: bool,
+    ) -> HostResult<TerminalSessionInfo> {
+        let profile = self
+            .settings()?
+            .profiles
+            .into_iter()
+            .find(|entry| entry.id == profileId)
+            .ok_or_else(|| {
+                HostError::new(format!("Terminal profile is not registered: {profileId}"))
+            })?;
+        self.createWithAccess(name, profile, fullAccess)
+    }
+
     /// Exposes editable fields declared by the underlying platform only.
     fn terminalProfileSupport(&self) -> HostResult<Vec<TerminalProfileSupport>> {
         self.base.terminalProfileSupport()
@@ -517,6 +573,7 @@ impl TerminalHost for ProfileTerminalHost {
             .iter()
             .find(|profile| profile.id == settings.defaultProfileId)
             .ok_or_else(|| HostError::new("Default terminal profile is missing"))?;
+        let selected = self.preferChrootForProot(selected.clone())?;
         let mut info = self.base.terminalInfo()?;
         info.terminal = selected.terminal.clone();
         info.terminalType = selected.terminalType.clone();
@@ -528,7 +585,7 @@ impl TerminalHost for ProfileTerminalHost {
             }) {
             Some(index) => index,
             None => {
-                let configured = self.host(selected)?.terminalInfo()?;
+                let configured = self.host(&selected)?.terminalInfo()?;
                 let entry = configured.types.into_iter().find(|entry| {
                     entry.terminal == selected.terminal && entry.terminalType == selected.terminalType
                 }).ok_or_else(|| HostError::new("Configured terminal implementation is no longer registered"))?;
@@ -590,7 +647,11 @@ impl TerminalHost for ProfileTerminalHost {
         let Some(host) = state.sessions.get(id) else {
             return Ok(());
         };
-        host.closePtySession(id)?;
+        if let Err(error) = host.closePtySession(id) {
+            if host.listSessions()?.iter().any(|session| session.sessionId == id) {
+                return Err(error);
+            }
+        }
         Self::forget(state, id);
         Ok(())
     }
@@ -635,6 +696,15 @@ impl TerminalHost for ProfileTerminalHost {
         kind: &str,
     ) -> HostResult<TerminalSessionInfo> {
         self.create(name, self.profile(terminal, kind)?)
+    }
+    fn createOrGetTerminalSessionWithAccess(
+        &self,
+        name: &str,
+        terminal: &str,
+        kind: &str,
+        fullAccess: bool,
+    ) -> HostResult<TerminalSessionInfo> {
+        self.createWithAccess(name, self.profile(terminal, kind)?, fullAccess)
     }
     /// Creates a typed session using the configured profile for that interpreter.
     fn createOrGetTypedSession(&self, name: &str, kind: &str) -> HostResult<TerminalSessionInfo> {
@@ -686,8 +756,48 @@ impl TerminalHost for ProfileTerminalHost {
         key: &str,
         timeout: u64,
     ) -> HostResult<HiddenTerminalCommandOutput> {
-        let session = self.createOrGetSession(&format!("hidden:{key}"))?;
-        let result = self.executeInSession(&session.sessionId, command, timeout)?;
+        self.executeHiddenCommandWithAccess(command, key, timeout, false)
+    }
+
+    fn executeHiddenCommandWithAccess(
+        &self,
+        command: &str,
+        key: &str,
+        timeout: u64,
+        fullAccess: bool,
+    ) -> HostResult<HiddenTerminalCommandOutput> {
+        // Hidden commands are one-shot work. A unique PTY prevents unrelated callers
+        // from sharing a shell and guarantees that the session can be reaped afterward.
+        let sequence = NEXT_HIDDEN_COMMAND_SESSION_ID.fetch_add(1, Ordering::Relaxed);
+        let settings = self.settings()?;
+        let profile = settings
+            .profiles
+            .into_iter()
+            .find(|profile| profile.id == settings.defaultProfileId)
+            .ok_or_else(|| HostError::new("Default terminal profile is missing"))?;
+        let session = self.createWithAccess(
+            &format!("hidden:{key}:once:{sequence}"),
+            profile,
+            fullAccess,
+        )?;
+        let result = self.executeInSession(&session.sessionId, command, timeout);
+        let cleanup = self.closePtySession(&session.sessionId);
+        let result = match (result, cleanup) {
+            (Ok(result), Ok(())) => result,
+            (Err(error), Ok(())) => return Err(error),
+            (Ok(_), Err(cleanup)) => {
+                return Err(HostError::new(format!(
+                    "Terminal command completed but its shell could not be closed: {}",
+                    cleanup.message
+                )))
+            }
+            (Err(error), Err(cleanup)) => {
+                return Err(HostError::new(format!(
+                    "{}; terminal shell cleanup failed: {}",
+                    error.message, cleanup.message
+                )))
+            }
+        };
         Ok(HiddenTerminalCommandOutput {
             command: result.command,
             output: result.output,
@@ -715,7 +825,7 @@ impl TerminalHost for ProfileTerminalHost {
         let host = state
             .sessions
             .get(id)
-            .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}")))?;
+            .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}. Check active sessions or reopen an interactive session. For a single command use super_admin:terminal when available.")))?;
         let result = host.closeSession(id)?;
         Self::forget(state, id);
         Ok(result)
@@ -730,7 +840,7 @@ impl TerminalHost for ProfileTerminalHost {
         let host = state
             .sessions
             .get(id)
-            .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}")))?;
+            .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}. Check active sessions or reopen an interactive session. For a single command use super_admin:terminal when available.")))?;
         let result = host.closeSessionIfIdle(id, &actual)?;
         Self::forget(state, id);
         Ok(result)

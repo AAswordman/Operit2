@@ -1887,10 +1887,13 @@ pub struct TerminalDirectoryMount {
 /// Opens either an interactive shell or one command process, with its directory set before execution.
 #[derive(Clone)]
 pub struct TerminalSessionRequest {
+    /// Native permission decision, never supplied by model arguments.
+    pub fullAccess: bool,
     pub sessionName: String,
     pub terminal: String,
     pub terminalType: String,
     pub workingDir: Option<String>,
+    /// Host filesystem locators; resource-backed directories are resolved by the selected host.
     pub workspaceDirectories: Vec<String>,
     pub remoteDirectory: Option<Arc<dyn TerminalDirectory>>,
     /// None opens an interactive shell; Some starts a fresh command whose process exit is final.
@@ -2044,6 +2047,15 @@ pub trait TerminalHost: Send + Sync {
     fn createOrGetProfileSession(&self, _name: &str, _profileId: &str) -> HostResult<TerminalSessionInfo> {
         Err(HostError::new("Terminal profile registry is not installed"))
     }
+    /// Creates a saved profile session while preserving the caller's terminal access mode.
+    fn createOrGetProfileSessionWithAccess(
+        &self,
+        name: &str,
+        profileId: &str,
+        _fullAccess: bool,
+    ) -> HostResult<TerminalSessionInfo> {
+        self.createOrGetProfileSession(name, profileId)
+    }
 
     /// Declares editable fields for each implementation without probing or starting processes.
     fn terminalProfileSupport(&self) -> HostResult<Vec<TerminalProfileSupport>> {
@@ -2120,6 +2132,16 @@ pub trait TerminalHost: Send + Sync {
         }
         self.createOrGetTypedSession(sessionName, terminalType)
     }
+    /// Creates a terminal session without dropping the caller's access mode.
+    fn createOrGetTerminalSessionWithAccess(
+        &self,
+        sessionName: &str,
+        terminal: &str,
+        terminalType: &str,
+        _fullAccess: bool,
+    ) -> HostResult<TerminalSessionInfo> {
+        self.createOrGetTerminalSession(sessionName, terminal, terminalType)
+    }
     /// Creates or reuses a named session of exactly the requested interpreter type.
     fn createOrGetTypedSession(
         &self,
@@ -2182,6 +2204,16 @@ pub trait TerminalHost: Send + Sync {
         executorKey: &str,
         timeoutMs: u64,
     ) -> HostResult<HiddenTerminalCommandOutput>;
+    /// Runs a hidden command while preserving the caller's terminal access mode.
+    fn executeHiddenCommandWithAccess(
+        &self,
+        command: &str,
+        executorKey: &str,
+        timeoutMs: u64,
+        _fullAccess: bool,
+    ) -> HostResult<HiddenTerminalCommandOutput> {
+        self.executeHiddenCommand(command, executorKey, timeoutMs)
+    }
     fn inputInSession(
         &self,
         sessionId: &str,

@@ -170,6 +170,7 @@ export interface MemoryGraphRecord {
 export interface LinkRecord { id: string; sourceMemoryId: string; targetMemoryId: string; type_: string; weight: number; description: string }
 /** Filters and paginates a memory library. */
 export interface MemoryPageOptions {
+  importantFirst?: boolean;
   after?: string;
   offset?: number;
   limit?: number;

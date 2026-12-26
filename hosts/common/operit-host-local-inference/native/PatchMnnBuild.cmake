@@ -20,16 +20,13 @@ endif()
 
 # The parent build enables /utf-8. MNN repeats the same option by assigning it
 # to both C and C++ flags, which CMake expands into incompatible
-# /source-charset:utf-8 and /utf-8 arguments under MSVC.
+# /source-charset:utf-8 and /utf-8 arguments under MSVC. Older MNN releases
+# used /utf-8 here while newer ones spell out /source-charset:utf-8.
 file(READ "CMakeLists.txt" mnnListsContent)
-string(REPLACE
-    "set(CMAKE_C_FLAGS \"${CMAKE_CXX_FLAGS} /utf-8\")"
-    ""
-    mnnListsContent "${mnnListsContent}")
-string(REPLACE
-    "set(CMAKE_CXX_FLAGS \"${CMAKE_CXX_FLAGS} /utf-8\")"
-    ""
-    mnnListsContent "${mnnListsContent}")
+string(REPLACE [==[set(CMAKE_C_FLAGS "${CMAKE_CXX_FLAGS} /utf-8")]==] "" mnnListsContent "${mnnListsContent}")
+string(REPLACE [==[set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /utf-8")]==] "" mnnListsContent "${mnnListsContent}")
+string(REPLACE [==[set(CMAKE_C_FLAGS "${CMAKE_CXX_FLAGS} /source-charset:utf-8")]==] "" mnnListsContent "${mnnListsContent}")
+string(REPLACE [==[set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /source-charset:utf-8")]==] "" mnnListsContent "${mnnListsContent}")
 file(WRITE "CMakeLists.txt" "${mnnListsContent}")
 
 # Include the standard declarations used by MNN's DFlash implementation.
