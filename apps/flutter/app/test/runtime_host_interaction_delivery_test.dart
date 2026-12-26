@@ -145,6 +145,16 @@ void main() {
     },
   );
 
+  test('a withdrawn request cannot answer on completion', () async {
+    nativeResult = Completer();
+    final pending = delivery.deliver(_request('expired'));
+    delivery.withdraw('expired');
+    nativeResult!.complete(result);
+    expect(await pending, isNull);
+    expect(sent, isEmpty);
+    expect(delivery.pending, isEmpty);
+  });
+
   test(
     'uninstall prevents an unfinished native action from answering',
     () async {

@@ -34,23 +34,21 @@ for (const provider of ['OpenAIProvider', 'ClaudeProvider', 'GeminiProvider']) {
   /** Requires every provider to decode complete lines, not individual HTTP chunks. */
   test(`${provider} uses the shared lossless streaming line decoder`, () => {
     const code = source(`${providerBase}${provider}.rs`);
-    assert.match(code, /use super::StreamingResponseLines::\{decodeStreamingTail, takeNextStreamingLine\};/);
-    assert.match(code, /extend_from_slice\(&bytes\)/);
-    assert.match(code, /while let Some\(line\) = takeNextStreamingLine\(/);
-    assert.match(code, /decodeStreamingTail\(/);
+    assert.match(code, /use super::StreamingResponseLines::SseDecoder;/);
+    assert.match(code, /decoder\.push\(&(?:bytes|item\?)\)\?/);
+    assert.match(code, /decoder\.finish\(\)\?/);
     assert.doesNotMatch(code, /String::from_utf8_lossy\(&bytes\)/);
   });
 }
 
-/** Checks that the shared production decoder uses strict decoding after line assembly. */
+/** Checks strict decoding of buffered lines and the final incomplete UTF-8 sequence. */
 test('shared streaming decoder never inserts replacement characters', () => {
-  const code = source(`${providerBase}StreamingResponseLines.rs`);
-  assert.match(code, /pending_bytes\.iter\(\)\.position\(/);
-  assert.match(code, /pending_bytes\.drain\(\.\.=newline_index\)/);
-  assert.match(code, /String::from_utf8\(line_bytes\)/);
-  assert.match(code, /String::from_utf8\(std::mem::take\(pending_bytes\)\)/);
+  const code = source(`${providerBase}StreamingResponseLines.rs`).split('#[cfg(test)]')[0];
+  assert.match(code, /self\.pending\.extend_from_slice\(bytes\)/);
+  assert.match(code, /str::from_utf8\(&self\.pending\[consumed\.\.end\]\)/);
+  assert.match(code, /str::from_utf8\(&self\.pending\)/);
   assert.match(code, /AiServiceError::ConnectionFailed/);
-  assert.doesNotMatch(code, /from_utf8_lossy|unwrap_or/);
+  assert.doesNotMatch(code, /from_utf8_lossy/);
 });
 
 /** Reproduces the transport-byte issue independently; this does not execute Rust code. */

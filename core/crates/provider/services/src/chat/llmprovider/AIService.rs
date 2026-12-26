@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use operit_model::ModelParameter::ModelParameter;
+use operit_model::ModelConfigData::{ApiProviderType, ResolvedModelConfig};
+use operit_model::ModelParameter::{ModelParameter, ParameterCategory, ParameterValueType};
 use operit_model::OpenAIModels::ModelOption;
 use operit_model::PromptTurn::PromptTurn;
 use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
@@ -15,6 +16,36 @@ use super::ThinkingDialect::RequestThinking;
 
 use serde_json::Value;
 use thiserror::Error;
+
+/// Resolves the wire protocol used for per-request generation parameters.
+pub fn request_protocol(config: &ResolvedModelConfig) -> Result<ApiProviderType, String> {
+    match config.apiProviderType {
+        ApiProviderType::LOCAL_GATEWAY => super::LocalGatewayTransport::protocol(&config.apiEndpoint),
+        _ => Ok(config.apiProviderType.clone()),
+    }
+}
+
+/// Matches every supported spelling of the same output budget.
+pub fn is_output_limit(name: &str) -> bool {
+    matches!(name, "max_tokens" | "max_completion_tokens" | "max_output_tokens" | "maxOutputTokens")
+}
+
+/// Builds the generation parameter consumed by the selected provider's serializer.
+pub fn output_limit_parameter(protocol: &ApiProviderType, tokens: u64) -> ModelParameter<Value> {
+    let name = match protocol {
+        ApiProviderType::OPENAI => "max_completion_tokens",
+        ApiProviderType::OPENAI_RESPONSES
+        | ApiProviderType::OPENAI_RESPONSES_GENERIC
+        | ApiProviderType::OPENAI_CODEX => "max_output_tokens",
+        _ => "max_tokens",
+    };
+    let mut limit = ModelParameter::new(
+        name.into(), "Output token limit".into(), name.into(),
+        tokens.into(), tokens.into(), true, ParameterValueType::INT,
+    );
+    limit.category = ParameterCategory::GENERATION;
+    limit
+}
 
 /// Complete request payload passed to an AI provider service.
 #[derive(Default)]

@@ -121,6 +121,12 @@ class RuntimeHostInteractionSubscriber {
           .ownerHostInteractionEvents(kinds: _ownerKinds)
           .listen(
             (event) {
+              if (!identical(_subscription, subscription)) return;
+              if (event.systemOperation?.operation == 'dismiss_input') {
+                _delivery.withdraw(event.requestId);
+                RuntimeInputDialog.dismiss(event.requestId);
+                return;
+              }
               // A replay may already be queued when the resumed response is accepted.
               if (resumingRequestIds.contains(event.requestId)) return;
               unawaited(_handleEvent(event, subscription));
@@ -194,6 +200,7 @@ class RuntimeHostInteractionSubscriber {
     final subscription = _subscription;
     _subscription = null;
     _delivery.clear();
+    RuntimeInputDialog.dismissAll();
     RuntimeFloatingWindowController.cancelRecording();
     await subscription?.cancel();
   }
@@ -223,6 +230,7 @@ class RuntimeHostInteractionSubscriber {
   ) {
     if (identical(_subscription, subscription)) {
       _subscription = null;
+      RuntimeInputDialog.dismissAll();
     }
   }
 
@@ -230,7 +238,7 @@ class RuntimeHostInteractionSubscriber {
   static void _reconnectAfterDeliveryFailure() {
     if (_uninstalled) return;
     final subscription = _subscription;
-    _subscription = null;
+    if (subscription != null) _releaseSubscription(subscription);
     unawaited(subscription?.cancel());
     _scheduleReconnect();
   }
@@ -341,6 +349,7 @@ class RuntimeHostInteractionSubscriber {
         ),
       RuntimeHostInteractionKind.systemOperation => _handleSystemOperation(
         _requirePayload(request.systemOperation, request.kind),
+        request.requestId,
       ),
       RuntimeHostInteractionKind.systemVideoRead => _handleSystemVideoRead(
         _requirePayload(request.systemVideoRead, request.kind),
@@ -623,9 +632,11 @@ class RuntimeHostInteractionSubscriber {
   /// Handles a generic system-operation request through the owner MethodChannel.
   static Future<RuntimeHostInteractionResponse> _handleSystemOperation(
     RuntimeHostInteractionSystemOperationPayload payload,
+    String requestId,
   ) async {
     if (payload.operation == 'request_input') {
       final result = await RuntimeInputDialog.request(
+        requestId,
         (jsonDecode(payload.paramsJson) as Map).cast<String, Object?>(),
       );
       return _response(

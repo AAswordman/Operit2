@@ -1633,7 +1633,8 @@ mod startup_tests {
         }
     }
 
-    struct DecliningClient;
+    #[derive(Default)]
+    struct DecliningClient(std::sync::atomic::AtomicUsize);
 
     #[async_trait::async_trait]
     impl McpInputHandler for DecliningClient {
@@ -1646,6 +1647,7 @@ mod startup_tests {
         async fn respond(&self, server: &str, method: &str, _: &Value) -> Result<Value, String> {
             assert_eq!(server, "fixture");
             assert_eq!(method, "elicitation/create");
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(json!({"action":"decline"}))
         }
     }
@@ -1675,7 +1677,7 @@ mod startup_tests {
             done.clone(), done,
         ]);
         for _ in 0..2 {
-            inputs::call(&mut service, "fixture", "echo", json!({"v":42}), 1000, Some(&DecliningClient)).await.unwrap();
+            inputs::call(&mut service, "fixture", "echo", json!({"v":42}), 1000, Some(&DecliningClient::default())).await.unwrap();
         }
         let calls: Vec<Value> = writes.lock().unwrap().iter().map(|s| serde_json::from_str(s).unwrap()).collect();
         assert_eq!(calls.len(), 4);
@@ -1700,9 +1702,27 @@ mod startup_tests {
             json!({"resultType":"complete","isError":true}),
         ] {
             let (mut service, writes) = inputFixture(vec![result]);
-            assert!(inputs::call(&mut service, "fixture", "echo", json!({}), 1000, Some(&DecliningClient)).await.is_err());
+            assert!(inputs::call(&mut service, "fixture", "echo", json!({}), 1000, Some(&DecliningClient::default())).await.is_err());
             assert_eq!(writes.lock().unwrap().len(), 1);
         }
+    }
+
+    /// A later unsupported input must stop the round before the first prompt.
+    #[tokio::test]
+    async fn validatesAllMethodsBeforePrompting() {
+        let (mut service, writes) = inputFixture(vec![json!({
+            "resultType": "input_required",
+            "inputRequests": {
+                "a": {"method": "elicitation/create", "params": {}},
+                "b": {"method": "roots/list"}
+            }
+        })]);
+        let client = DecliningClient::default();
+        let error = inputs::call(&mut service, "fixture", "echo", json!({}), 1000, Some(&client))
+            .await.unwrap_err();
+        assert_eq!(client.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(error, "Unadvertised MCP input method: roots/list");
+        assert_eq!(writes.lock().unwrap().len(), 1);
     }
 
     /// Limits state-only continuations even when each response arrives immediately.

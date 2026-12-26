@@ -8,12 +8,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::chat::enhance::MultiServiceManager::MultiServiceManager;
-use crate::chat::llmprovider::AIService::{collect_response_text, AIService, SendMessageRequest};
+use crate::chat::llmprovider::AIService::{
+    collect_response_text, is_output_limit, output_limit_parameter, request_protocol, AIService,
+    SendMessageRequest,
+};
 use crate::chat::llmprovider::StructuredToolCallBridge::StructuredToolCallBridge;
 use crate::chat::llmprovider::ThinkingDialect::RequestThinking;
 use crate::runtime_support::ProviderRuntimeContext;
 use operit_model::ModelConfigData::{ApiProviderType, ModelCapabilities, ResolvedModelConfig};
-use operit_model::ModelParameter::{ModelParameter, ParameterCategory, ParameterValueType};
+use operit_model::ModelParameter::ModelParameter;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ToolPrompt::{ToolParameterSchema, ToolPrompt};
 use operit_model::AiResponseStream::AiResponseStream;
@@ -52,7 +55,7 @@ pub struct ModelConnectionTestReport {
 pub struct ModelConfigConnectionTester;
 
 impl ModelConfigConnectionTester {
-    const TEST_OUTPUT_TOKEN_LIMIT: i64 = 1024;
+    const TEST_OUTPUT_TOKEN_LIMIT: u64 = 1024;
 
     /// Connection probes have their own output budget. Keep the configured
     /// sampling parameters, but send exactly one protocol-appropriate token limit.
@@ -60,33 +63,9 @@ impl ModelConfigConnectionTester {
         providerType: &ApiProviderType,
         parameters: Vec<ModelParameter<Value>>,
     ) -> Vec<ModelParameter<Value>> {
-        let apiName = match providerType {
-            ApiProviderType::OPENAI => "max_completion_tokens",
-            ApiProviderType::OPENAI_RESPONSES
-            | ApiProviderType::OPENAI_RESPONSES_GENERIC
-            | ApiProviderType::OPENAI_CODEX => "max_output_tokens",
-            _ => "max_tokens",
-        };
-        let mut parameters = parameters
-            .into_iter()
-            .filter(|parameter| {
-                !matches!(
-                    parameter.apiName.as_str(),
-                    "max_tokens" | "max_completion_tokens" | "max_output_tokens" | "maxOutputTokens"
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut limit = ModelParameter::new(
-            "connection_test_output_limit".to_string(),
-            "Connection test output limit".to_string(),
-            apiName.to_string(),
-            json!(Self::TEST_OUTPUT_TOKEN_LIMIT),
-            json!(Self::TEST_OUTPUT_TOKEN_LIMIT),
-            true,
-            ParameterValueType::INT,
-        );
-        limit.category = ParameterCategory::GENERATION;
-        parameters.push(limit);
+        let mut parameters = parameters;
+        parameters.retain(|p| !is_output_limit(&p.apiName));
+        parameters.push(output_limit_parameter(providerType, Self::TEST_OUTPUT_TOKEN_LIMIT));
         parameters
     }
 
@@ -117,7 +96,7 @@ impl ModelConfigConnectionTester {
                 return Ok(Self::report(config, items));
             }
         };
-        let protocol = Self::testProtocol(&configForTest)?;
+        let protocol = request_protocol(&configForTest)?;
         let parameters = Self::testParameters(&protocol, parameters);
         let thinking = RequestThinking::for_model(&configForTest.thinking, configForTest.thinkingLevel, true);
         let items = Self::testService(serviceHandle, &configForTest.capabilities, thinking, parameters, stream).await;
@@ -127,7 +106,7 @@ impl ModelConfigConnectionTester {
 
     /// Tests one explicit credential using the provider's actual chat request implementation.
     pub async fn testApiKey(config: ResolvedModelConfig, context: ProviderRuntimeContext) -> Result<(), String> {
-        let protocol = Self::testProtocol(&config)?;
+        let protocol = request_protocol(&config)?;
         let parameters = Self::testParameters(&protocol, config.parameters.clone());
         let thinking = RequestThinking::for_model(&config.thinking, config.thinkingLevel, true);
         let mut service = MultiServiceManager::new(context).createServiceForConfig(config).map_err(|error| error.to_string())?;
@@ -139,14 +118,6 @@ impl ModelConfigConnectionTester {
         }).await;
         service.release();
         result
-    }
-
-    /// Uses the configured gateway protocol for connection-test output parameters.
-    fn testProtocol(config: &ResolvedModelConfig) -> Result<ApiProviderType, String> {
-        match config.apiProviderType {
-            ApiProviderType::LOCAL_GATEWAY => super::LocalGatewayTransport::protocol(&config.apiEndpoint),
-            _ => Ok(config.apiProviderType.clone()),
-        }
     }
 
     /// Runs every supported probe with the same user-selected response mode.

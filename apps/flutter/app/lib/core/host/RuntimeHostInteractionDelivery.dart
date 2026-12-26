@@ -41,6 +41,9 @@ class RuntimeHostInteractionDelivery {
     return delivery.sending ??= _respond(delivery);
   }
 
+  /// Retires a withdrawn request before its dialog completes.
+  void withdraw(String requestId) => _pending.remove(requestId);
+
   /// Ends ownership so an operation still running cannot answer for a later session.
   void clear() => _pending.clear();
 
