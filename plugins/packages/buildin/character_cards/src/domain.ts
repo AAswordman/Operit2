@@ -224,7 +224,7 @@ const validators: Record<DomainOperation, Validator> = {
   "memory.searchConfig.read": ownerOnly,
   "memory.searchConfig.write": shape({ ownerKey: required(owner), config: required(searchConfig) }),
   "memory.graph": shape({ ownerKey: required(owner), after: optional(memoryIdentifier), offset: optional(number), limit: optional(number), folderPath: optional(nullable(text)), ids: optional(array(memoryIdentifier)), titles: optional(array(nonblank)) }),
-  "memory.list": shape({ ownerKey: required(owner), after: optional(memoryIdentifier), offset: optional(number), limit: optional(number), folderPath: optional(nullable(text)), ids: optional(array(memoryIdentifier)), titles: optional(array(nonblank)) }),
+  "memory.list": shape({ importantFirst: optional(boolean), ownerKey: required(owner), after: optional(memoryIdentifier), offset: optional(number), limit: optional(number), folderPath: optional(nullable(text)), ids: optional(array(memoryIdentifier)), titles: optional(array(nonblank)) }),
   "memory.links": shape({ ownerKey: required(owner), linkId: optional(memoryIdentifier), sourceTitle: optional(nonblank), targetTitle: optional(nonblank), linkType: optional(nonblank), limit: required(number) }),
   "memory.search": shape({ ownerKey: required(owner), query: required(nonblank) }),
   "memory.get": shape({ ownerKey: required(owner), title: required(nonblank) }),
