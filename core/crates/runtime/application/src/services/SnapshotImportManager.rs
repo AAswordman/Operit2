@@ -8,6 +8,8 @@ use operit_host_api::{
 use operit_store::db::AppDatabase::AppDatabase;
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 
+use crate::core::application::NodeIdentityReplacement;
+
 use crate::data::backup::Operit1SnapshotImportManager::{
     observeOperit1SnapshotImportProgress, publishOperit1SnapshotImportProgress,
     Operit1ModelConfigImportResult, Operit1ModelConfigSnapshotPreview,
@@ -339,6 +341,24 @@ impl SnapshotImportManager {
             self.secretStore.clone(),
         )
         .restoreSnapshotSource(source)
+    }
+
+    /// Stages a rebind of restored chat/session Bindings from the snapshot's
+    /// original CoreNode to this device's current CoreNode, applied at next startup.
+    ///
+    /// Snapshots deliberately keep node identity, pairing and Space membership on
+    /// the destination device. When a snapshot is restored onto an install whose
+    /// identity changed (reinstall / cleared data), portable Binding records still
+    /// name the exporting node, which is no longer a member of this device's Space.
+    /// Staging the rebind lets the startup identity pass move every Binding owned
+    /// by `sourceNodeId` onto the current node with fresh caches, so the same device
+    /// and workspace open again. Bindings owned by other nodes are untouched.
+    #[allow(non_snake_case)]
+    pub fn stageRestoredSnapshotRebind(&self, sourceNodeId: String) -> Result<(), String> {
+        NodeIdentityReplacement::prepareSnapshotRebind(
+            self.storageHost.clone(),
+            sourceNodeId,
+        )
     }
 
     /// Previews an Operit1 model-configuration snapshot from a sealed archive.

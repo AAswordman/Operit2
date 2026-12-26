@@ -297,7 +297,10 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
           widget.clients,
         ).stage(file);
         var restored = false;
+        _SnapshotIdentityChoice? identityChoice;
         try {
+          final topology = await widget.clients.server.runtimeRemoteLinkService.deviceSpaceTopology();
+          final currentNodeId = topology.currentDeviceId;
           final manifest = await session.completeRaw();
           if (!mounted) return;
           final confirmed = await _reviewTransfer(
@@ -310,8 +313,27 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
             ),
           );
           if (confirmed != true) return;
+
+          final sourceNodeId = manifest.sourceNodeId;
+          if (sourceNodeId != null &&
+              sourceNodeId.isNotEmpty &&
+              sourceNodeId != currentNodeId) {
+            identityChoice = await _reviewTransfer<_SnapshotIdentityChoice>(
+              () => _SnapshotDeviceMismatchDialog.show(
+                context: context,
+                sourceNodeId: sourceNodeId,
+                currentNodeId: currentNodeId,
+              ),
+            );
+            if (identityChoice == null || !mounted) return;
+          }
+
           await session.commitRaw();
           restored = true;
+          if (identityChoice == _SnapshotIdentityChoice.rebind) {
+            // Stage on the restored identity store; applied at next startup.
+            await session.stageRebind(sourceNodeId!);
+          }
         } finally {
           try {
             await session.discard();
@@ -319,7 +341,16 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
             if (restored) await platformCoreProxy.restartApplication();
           }
         }
-        if (mounted) _showMessage(l10n.settingsDataSnapshotImported);
+        if (mounted) {
+          if (identityChoice == _SnapshotIdentityChoice.rebind) {
+            _showMessage(l10n.settingsDataSnapshotDeviceMismatchRebindDone);
+          } else {
+            _showMessage(l10n.settingsDataSnapshotImported);
+          }
+        }
+        if (identityChoice == _SnapshotIdentityChoice.joinSpace) {
+          widget.onOpenDeviceSpace?.call();
+        }
       },
     );
   }
@@ -1698,3 +1729,64 @@ class _StorageRootEditField extends StatelessWidget {
     );
   }
 }
+
+enum _SnapshotIdentityChoice { rebind, joinSpace, skip }
+
+/// Warns that a snapshot's source device no longer matches this device and lets
+/// the user rebind, join the source device space, or restore without changes.
+class _SnapshotDeviceMismatchDialog extends StatelessWidget {
+  const _SnapshotDeviceMismatchDialog({
+    required this.sourceNodeId,
+    required this.currentNodeId,
+  });
+
+  final String sourceNodeId;
+  final String currentNodeId;
+
+  static Future<_SnapshotIdentityChoice?> show({
+    required BuildContext context,
+    required String sourceNodeId,
+    required String currentNodeId,
+  }) {
+    return showDialog<_SnapshotIdentityChoice>(
+      context: context,
+      builder: (context) => _SnapshotDeviceMismatchDialog(
+        sourceNodeId: sourceNodeId,
+        currentNodeId: currentNodeId,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    return AlertDialog(
+      title: Text(l10n.settingsDataSnapshotDeviceMismatchTitle),
+      scrollable: true,
+      content: Text(
+        l10n.settingsDataSnapshotDeviceMismatchMessage(
+          sourceNodeId,
+          currentNodeId,
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () =>
+              Navigator.of(context).pop(_SnapshotIdentityChoice.skip),
+          child: Text(l10n.settingsDataSnapshotDeviceMismatchSkip),
+        ),
+        TextButton(
+          onPressed: () =>
+              Navigator.of(context).pop(_SnapshotIdentityChoice.joinSpace),
+          child: Text(l10n.settingsDataSnapshotDeviceMismatchJoinSpace),
+        ),
+        FilledButton(
+          onPressed: () =>
+              Navigator.of(context).pop(_SnapshotIdentityChoice.rebind),
+          child: Text(l10n.settingsDataSnapshotDeviceMismatchRebind),
+        ),
+      ],
+    );
+  }
+}
+

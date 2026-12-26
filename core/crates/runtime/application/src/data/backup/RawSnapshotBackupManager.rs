@@ -5,6 +5,7 @@ use operit_data_rescue::secrets::{PortableSecrets, SYSTEM_SECRETS};
 use operit_data_rescue::{archive, secrets, RescueFile, RescueManifest};
 
 use operit_host_api::{HostSecretStore, RuntimeStorageHost, RuntimeStorageWriteHost};
+use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use operit_util::RuntimeStorageLayout;
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
@@ -19,6 +20,9 @@ pub struct RawSnapshotManifest {
     pub formatVersion: i32,
     pub createdAt: i64,
     pub includes: Vec<String>,
+    /// CoreNode id that produced the snapshot, when the archive records it.
+    /// Older snapshots leave this empty, which callers treat as "unknown".
+    pub sourceNodeId: Option<String>,
 }
 
 /// Exports, restores, and inspects raw runtime storage snapshots.
@@ -57,10 +61,21 @@ impl RawSnapshotBackupManager {
             byte_length: secretBytes.len() as u64,
             sha256: String::new(),
         });
+        // Record the exporting CoreNode id so a restore onto a fresh identity can
+        // detect the mismatch and offer a device rebind. Missing identity is not
+        // fatal: older/incomplete installs still export a portable snapshot.
+        let sourceNodeId = CoreNodeIdentityStore::new(self.storageHost.clone())
+            .identity()
+            .ok()
+            .map(|identity| identity.nodeId);
         archive::write_archive_with_skips(
             output,
             SNAPSHOT_LAYOUT,
-            |_| Ok(serde_json::json!({"createdAt": operit_host_api::TimeUtils::currentTimeMillis(), "skippedFiles": skipped})),
+            |_| Ok(serde_json::json!({
+                "createdAt": operit_host_api::TimeUtils::currentTimeMillis(),
+                "skippedFiles": skipped,
+                "sourceNodeId": sourceNodeId,
+            })),
             files,
             |path, offset, length| {
                 if path == SYSTEM_SECRETS {
@@ -156,6 +171,11 @@ impl RawSnapshotBackupManager {
                 .filter(|file| file.path != SYSTEM_SECRETS)
                 .map(|file| file.path)
                 .collect(),
+            sourceNodeId: manifest
+                .metadata
+                .get("sourceNodeId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
         })
     }
 
@@ -715,6 +735,32 @@ mod tests {
             RawSnapshotBackupManager::new(destination.host.clone(), destination.host.clone(), None);
         let error = destination.restoreError(manager, Arc::new(BytesSource(source.export())));
         assert!(error.contains("does not support"), "{error}");
+    }
+
+    /// Records the exporting CoreNode id so a restore can detect a changed identity.
+    #[test]
+    fn snapshot_records_source_node_identity() {
+        let source = Fixture::new();
+        let nodeId = CoreNodeIdentityStore::new(source.host.clone())
+            .initialize()
+            .unwrap()
+            .nodeId;
+        let manifest = source
+            .manager()
+            .inspectSnapshotSource(Arc::new(BytesSource(source.export())))
+            .unwrap();
+        assert_eq!(manifest.sourceNodeId.as_deref(), Some(nodeId.as_str()));
+    }
+
+    /// Older snapshots without a source id stay portable and report an unknown source.
+    #[test]
+    fn snapshot_without_source_node_identity_reports_none() {
+        let source = Fixture::new();
+        let manifest = source
+            .manager()
+            .inspectSnapshotSource(Arc::new(BytesSource(source.export())))
+            .unwrap();
+        assert_eq!(manifest.sourceNodeId, None);
     }
 
     /// Rejects the removed raw snapshot format without changing destination files or keys.

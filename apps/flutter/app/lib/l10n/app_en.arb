@@ -2390,6 +2390,22 @@
     }
   },
   "settingsDataSnapshotRestoreConfirmAction": "Restore",
+  "settingsDataSnapshotDeviceMismatchTitle": "Snapshot device identity mismatch",
+  "settingsDataSnapshotDeviceMismatchMessage": "This snapshot has no device ID matching this device.\nSnapshot source device: {sourceNodeId}\nCurrent device: {currentNodeId}\nRestoring as-is may leave the original device's workspaces unable to open. Choose how to proceed.",
+  "@settingsDataSnapshotDeviceMismatchMessage": {
+    "placeholders": {
+      "sourceNodeId": {
+        "type": "String"
+      },
+      "currentNodeId": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsDataSnapshotDeviceMismatchRebind": "Rebind to this device (recommended)",
+  "settingsDataSnapshotDeviceMismatchJoinSpace": "Join device space",
+  "settingsDataSnapshotDeviceMismatchSkip": "Skip and restore as-is",
+  "settingsDataSnapshotDeviceMismatchRebindDone": "Snapshot devices will be rebound to this device. The app will restart now.",
   "settingsDataImportOperit1Snapshot": "Import from Operit1",
   "settingsDataOperit1SnapshotImported": "Operit1 snapshot imported.",
   "settingsDataOperit1SnapshotImportError": "Operit1 snapshot import failed: {error}",
