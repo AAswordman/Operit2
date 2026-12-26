@@ -55,7 +55,7 @@ async fn restored_profile_migration_acceptance() {
     let reportPath = root.join(std::env::var("OPERIT_MIGRATION_ACCEPTANCE_REPORT").expect("Report name must be explicit"));
     assert_eq!(reportPath.parent(), Some(root.as_path()));
     std::fs::write(reportPath, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
-    let shutdown = application.toolHandler.getOrCreatePackageManager().lock().unwrap().executionEngineShutdown();
+    let shutdown = application.toolHandler.getOrCreatePackageManager().load_full().executionEngineShutdown();
     shutdown();
     println!("Production restored-profile migration and plugin reads passed; peer services were not started.");
 }

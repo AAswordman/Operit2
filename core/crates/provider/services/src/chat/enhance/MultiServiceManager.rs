@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use crate::snapshot::Snapshot;
 
 use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
@@ -41,10 +43,11 @@ pub type SharedAIServiceHandle = Arc<AsyncMutex<Box<dyn AIService>>>;
 /// Owns model-provider service instances for function bindings and explicit model requests.
 #[derive(Clone)]
 pub struct MultiServiceManager {
-    inner: Arc<Mutex<MultiServiceManagerState>>,
+    inner: Arc<Snapshot<MultiServiceManagerState>>,
 }
 
 /// Tracks the provider and model backing a function-bound service instance.
+#[derive(Clone)]
 struct FunctionServiceInstance {
     providerId: String,
     modelId: String,
@@ -54,13 +57,15 @@ struct FunctionServiceInstance {
 }
 
 /// Tracks the resolved configuration backing one explicitly addressed model service.
+#[derive(Clone)]
 struct ModelServiceInstance {
     config: ResolvedModelConfig,
     runtimeFingerprint: String,
     service: SharedAIServiceHandle,
 }
 
-/// Mutable service registry state protected by the manager mutex.
+/// Published state for the function and model service caches.
+#[derive(Clone)]
 struct MultiServiceManagerState {
     runtime_context: ProviderRuntimeContext,
     serviceInstances: HashMap<FunctionType, FunctionServiceInstance>,
@@ -72,7 +77,7 @@ impl MultiServiceManager {
     /// Creates a manager rooted at the supplied runtime data directory.
     pub fn new(runtime_context: ProviderRuntimeContext) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(MultiServiceManagerState {
+            inner: Arc::new(Snapshot::new(MultiServiceManagerState {
                 runtime_context,
                 serviceInstances: HashMap::new(),
                 modelServiceInstances: HashMap::new(),
@@ -88,54 +93,57 @@ impl MultiServiceManager {
         Ok(Self::new(runtime_context))
     }
 
+    /// Resolves a binding and publishes a single shared service for its current configuration.
     fn resolve_function_service(
         &mut self,
         functionType: FunctionType,
     ) -> Result<(ResolvedModelConfig, SharedAIServiceHandle), AiServiceError> {
-        let mut inner = self
-            .inner
-            .lock()
-            .expect("MultiServiceManager mutex poisoned");
-        let binding = inner
-            .runtime_context
-            .support()
-            .modelBindingForFunction(functionType.clone())
-            .map_err(AiServiceError::RequestFailed)?;
-        let config = inner
-            .runtime_context
-            .support()
-            .resolvedModelConfig(&binding.providerId, &binding.modelId)
-            .map_err(AiServiceError::RequestFailed)?;
-        let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&inner, &config);
-        if !Self::functionServiceMatchesBinding(
-            inner.serviceInstances.get(&functionType),
-            &binding.providerId,
-            &binding.modelId,
-            &config,
-            &runtimeFingerprint,
-        ) {
-            let service = Self::createServiceFromResolvedConfigLocked(&inner, config.clone())?;
-            inner.serviceInstances.insert(
+        loop {
+            let current = self.inner.load();
+            let binding = current
+                .runtime_context
+                .support()
+                .modelBindingForFunction(functionType.clone())
+                .map_err(AiServiceError::RequestFailed)?;
+            let config = current
+                .runtime_context
+                .support()
+                .resolvedModelConfig(&binding.providerId, &binding.modelId)
+                .map_err(AiServiceError::RequestFailed)?;
+            let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&current, &config);
+            if let Some(instance) = current.serviceInstances.get(&functionType) {
+                if Self::functionServiceMatchesBinding(
+                    Some(instance),
+                    &binding.providerId,
+                    &binding.modelId,
+                    &config,
+                    &runtimeFingerprint,
+                ) {
+                    return Ok((config, instance.service.clone()));
+                }
+            }
+            let service = Arc::new(AsyncMutex::new(Self::createServiceFromResolvedConfig(
+                &current,
+                config.clone(),
+            )?));
+            let mut updated = current.as_ref().clone();
+            updated.serviceInstances.insert(
                 functionType.clone(),
                 FunctionServiceInstance {
-                    providerId: binding.providerId.clone(),
-                    modelId: binding.modelId.clone(),
+                    providerId: binding.providerId,
+                    modelId: binding.modelId,
                     config: config.clone(),
                     runtimeFingerprint,
-                    service: Arc::new(AsyncMutex::new(service)),
+                    service: service.clone(),
                 },
             );
             if functionType == FunctionType::CHAT {
-                inner.defaultServiceKey = Some(FunctionType::CHAT);
+                updated.defaultServiceKey = Some(FunctionType::CHAT);
+            }
+            if self.inner.publish(&current, updated) {
+                return Ok((config, service));
             }
         }
-        let service = inner
-            .serviceInstances
-            .get(&functionType)
-            .expect("service must exist after creation")
-            .service
-            .clone();
-        Ok((config, service))
     }
 
     /// Returns a cached or newly created service for a functional model binding.
@@ -146,44 +154,43 @@ impl MultiServiceManager {
         self.resolve_function_service(functionType).map(|(_, service)| service)
     }
 
+    /// Resolves an explicit model and publishes a single shared service for its configuration.
     fn resolve_model_service(
         &mut self,
         providerId: String,
         modelId: String,
     ) -> Result<(ResolvedModelConfig, SharedAIServiceHandle), AiServiceError> {
-        let mut inner = self
-            .inner
-            .lock()
-            .expect("MultiServiceManager mutex poisoned");
         let serviceKey = Self::modelServiceKey(&providerId, &modelId);
-        let config = inner
-            .runtime_context
-            .support()
-            .resolvedModelConfig(&providerId, &modelId)
-            .map_err(AiServiceError::RequestFailed)?;
-        let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&inner, &config);
-        if !Self::modelServiceMatchesConfig(
-            inner.modelServiceInstances.get(&serviceKey),
-            &config,
-            &runtimeFingerprint,
-        ) {
-            let service = Self::createServiceFromResolvedConfigLocked(&inner, config.clone())?;
-            inner.modelServiceInstances.insert(
+        loop {
+            let current = self.inner.load();
+            let config = current
+                .runtime_context
+                .support()
+                .resolvedModelConfig(&providerId, &modelId)
+                .map_err(AiServiceError::RequestFailed)?;
+            let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&current, &config);
+            if let Some(instance) = current.modelServiceInstances.get(&serviceKey) {
+                if Self::modelServiceMatchesConfig(Some(instance), &config, &runtimeFingerprint) {
+                    return Ok((config, instance.service.clone()));
+                }
+            }
+            let service = Arc::new(AsyncMutex::new(Self::createServiceFromResolvedConfig(
+                &current,
+                config.clone(),
+            )?));
+            let mut updated = current.as_ref().clone();
+            updated.modelServiceInstances.insert(
                 serviceKey.clone(),
                 ModelServiceInstance {
                     config: config.clone(),
                     runtimeFingerprint,
-                    service: Arc::new(AsyncMutex::new(service)),
+                    service: service.clone(),
                 },
             );
+            if self.inner.publish(&current, updated) {
+                return Ok((config, service));
+            }
         }
-        let service = inner
-            .modelServiceInstances
-            .get(&serviceKey)
-            .expect("model service must exist after creation")
-            .service
-            .clone();
-        Ok((config, service))
     }
 
     /// Returns a cached or newly created service for a concrete provider and model.
@@ -248,34 +255,31 @@ impl MultiServiceManager {
         ),
         AiServiceError,
     > {
-        let inner = self
-            .inner
-            .lock()
-            .expect("MultiServiceManager mutex poisoned");
+        let inner = self.inner.load();
         let config = inner
             .runtime_context
             .support()
             .resolvedModelConfig(&providerId, &modelId)
             .map_err(AiServiceError::RequestFailed)?;
         let modelParameters = config.parameters.clone();
-        let service = Self::createServiceFromResolvedConfigLocked(&inner, config.clone())?;
+        let service = Self::createServiceFromResolvedConfig(&inner, config.clone())?;
         Ok((config, modelParameters, service))
     }
 
     /// Creates an uncached service for an explicit draft configuration.
-    pub fn createServiceForConfig(&self, config: ResolvedModelConfig) -> Result<Box<dyn AIService>, AiServiceError> {
-        let inner = self.inner.lock().expect("MultiServiceManager mutex poisoned");
-        Self::createServiceFromResolvedConfigLocked(&inner, config)
+    pub fn createServiceForConfig(
+        &self,
+        config: ResolvedModelConfig,
+    ) -> Result<Box<dyn AIService>, AiServiceError> {
+        let inner = self.inner.load();
+        Self::createServiceFromResolvedConfig(&inner, config)
     }
 
     /// Cancels all active streams across cached services.
     pub async fn cancelAllStreaming(&mut self) {
         let services = {
-            let inner = self
-                .inner
-                .lock()
-                .expect("MultiServiceManager mutex poisoned");
-            Self::collectServiceHandlesLocked(&inner)
+            let inner = self.inner.load();
+            Self::collectServiceHandles(&inner)
         };
         for service in services {
             service.lock().await.cancel_streaming();
@@ -285,11 +289,8 @@ impl MultiServiceManager {
     /// Resets token counters across cached services.
     pub async fn resetAllTokenCounters(&mut self) {
         let services = {
-            let inner = self
-                .inner
-                .lock()
-                .expect("MultiServiceManager mutex poisoned");
-            Self::collectServiceHandlesLocked(&inner)
+            let inner = self.inner.load();
+            Self::collectServiceHandles(&inner)
         };
         for service in services {
             service.lock().await.reset_token_counts();
@@ -311,11 +312,7 @@ impl MultiServiceManager {
         &mut self,
         functionType: FunctionType,
     ) -> Result<(), AiServiceError> {
-        let (oldService, oldModelServices) = {
-            let mut inner = self
-                .inner
-                .lock()
-                .expect("MultiServiceManager mutex poisoned");
+        let (oldService, oldModelServices) = self.inner.update(|inner| {
             let oldService = inner
                 .serviceInstances
                 .remove(&functionType)
@@ -331,7 +328,7 @@ impl MultiServiceManager {
                 Vec::new()
             };
             (oldService, oldModelServices)
-        };
+        });
         if let Some(oldService) = oldService {
             let mut service = oldService.lock().await;
             service.cancel_streaming();
@@ -351,17 +348,13 @@ impl MultiServiceManager {
         providerId: String,
         modelId: String,
     ) -> Result<(), AiServiceError> {
-        let oldService = {
-            let mut inner = self
-                .inner
-                .lock()
-                .expect("MultiServiceManager mutex poisoned");
+        let oldService = self.inner.update(|inner| {
             let serviceKey = Self::modelServiceKey(&providerId, &modelId);
             inner
                 .modelServiceInstances
                 .remove(&serviceKey)
                 .map(|instance| instance.service)
-        };
+        });
         if let Some(oldService) = oldService {
             let mut service = oldService.lock().await;
             service.cancel_streaming();
@@ -372,11 +365,7 @@ impl MultiServiceManager {
 
     /// Drops and releases every cached service.
     pub async fn refreshAllServices(&mut self) -> Result<(), AiServiceError> {
-        let oldServices = {
-            let mut inner = self
-                .inner
-                .lock()
-                .expect("MultiServiceManager mutex poisoned");
+        let oldServices = self.inner.update(|inner| {
             let mut oldServices = inner
                 .serviceInstances
                 .drain()
@@ -390,7 +379,7 @@ impl MultiServiceManager {
             );
             inner.defaultServiceKey = None;
             oldServices
-        };
+        });
         for oldService in oldServices {
             let mut service = oldService.lock().await;
             service.cancel_streaming();
@@ -490,7 +479,7 @@ impl MultiServiceManager {
     }
 
     /// Collects unique cached service handles while the state lock is held.
-    fn collectServiceHandlesLocked(inner: &MultiServiceManagerState) -> Vec<SharedAIServiceHandle> {
+    fn collectServiceHandles(inner: &MultiServiceManagerState) -> Vec<SharedAIServiceHandle> {
         let mut services = Vec::new();
         for instance in inner.serviceInstances.values() {
             if !services
@@ -512,7 +501,7 @@ impl MultiServiceManager {
     }
 
     /// Builds an AI service from a resolved model config and wraps configured limits.
-    fn createServiceFromResolvedConfigLocked(
+    fn createServiceFromResolvedConfig(
         inner: &MultiServiceManagerState,
         config: ResolvedModelConfig,
     ) -> Result<Box<dyn AIService>, AiServiceError> {
@@ -545,7 +534,8 @@ impl MultiServiceManager {
             provider_type_id: providerTypeId,
             tool_pkg_provider_registered: toolPkgProviderRegistered,
         })?;
-        let rawService = Self::instantiateServiceLocked(&inner.runtime_context, spec)?;
+        let mut rawService = Self::instantiateServiceLocked(&inner.runtime_context, spec)?;
+        rawService.set_http_options(config.httpOptions);
 
         if requestLimitPerMinute == 0 && maxConcurrentRequests == 0 {
             return Ok(rawService);
@@ -1014,10 +1004,7 @@ impl MultiServiceManager {
         &mut self,
         functionType: FunctionType,
     ) -> Result<ResolvedModelConfig, AiServiceError> {
-        let inner = self
-            .inner
-            .lock()
-            .expect("MultiServiceManager mutex poisoned");
+        let inner = self.inner.load();
         let binding = inner
             .runtime_context
             .support()
@@ -1036,10 +1023,7 @@ impl MultiServiceManager {
         providerId: String,
         modelId: String,
     ) -> Result<ResolvedModelConfig, AiServiceError> {
-        let inner = self
-            .inner
-            .lock()
-            .expect("MultiServiceManager mutex poisoned");
+        let inner = self.inner.load();
         inner
             .runtime_context
             .support()
@@ -1067,12 +1051,7 @@ impl MultiServiceManager {
         &self,
         functionType: FunctionType,
     ) -> Result<Option<ModelCapabilities>, AiServiceError> {
-        let context = self
-            .inner
-            .lock()
-            .expect("MultiServiceManager mutex poisoned")
-            .runtime_context
-            .clone();
+        let context = self.inner.load().runtime_context.clone();
         context
             .support()
             .modelCapabilitiesForFunction(functionType)

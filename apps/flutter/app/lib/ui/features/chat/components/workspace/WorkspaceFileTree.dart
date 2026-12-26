@@ -208,6 +208,29 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
       (row) => row.entry != null && row.path == _selected,
     );
     final entry = index < 0 ? null : rows[index].entry;
+    final keyboard = HardwareKeyboard.instance;
+    if (widget.onMutate != null &&
+        (keyboard.isControlPressed || keyboard.isMetaPressed) &&
+        !keyboard.isAltPressed &&
+        !keyboard.isShiftPressed &&
+        (key == LogicalKeyboardKey.keyC ||
+            key == LogicalKeyboardKey.keyX ||
+            key == LogicalKeyboardKey.keyV)) {
+      if (event is KeyDownEvent && !_mutating && !_menuOpen) {
+        if (key == LogicalKeyboardKey.keyV) {
+          _paste(
+            entry == null
+                ? widget.rootPath
+                : entry.isDirectory
+                ? entry.relativePath
+                : _parentPath(entry.relativePath),
+          );
+        } else if (entry != null) {
+          _copy(entry, cut: key == LogicalKeyboardKey.keyX);
+        }
+      }
+      return KeyEventResult.handled;
+    }
     var next = index;
     if (key == LogicalKeyboardKey.arrowDown ||
         key == LogicalKeyboardKey.arrowUp) {
@@ -271,13 +294,29 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
   String _joinPath(String parent, String name) =>
       parent.isEmpty ? name : '$parent/$name';
 
-  bool _canPaste(String directory) {
+  /// Shares copy and cut between the context menu and keyboard shortcuts.
+  Future<void> _copy(WorkspaceFileEntry entry, {required bool cut}) async {
+    if (cut &&
+        widget.protectWorkspaceRoots &&
+        !entry.relativePath.contains('/'))
+      return;
+    setState(() => _mutating = true);
+    try {
+      await _clipboard.copy(entry, cut: cut);
+    } catch (error) {
+      if (mounted) _showError(error);
+    } finally {
+      if (mounted) setState(() => _mutating = false);
+    }
+  }
+
+  /// Applies workspace root and subtree rules to both paste entry points.
+  bool _canPaste(String directory, {required bool external}) {
     final value = _clipboard.value;
-    if (value == null ||
-        _mutating ||
-        (widget.protectWorkspaceRoots && directory.isEmpty)) {
+    if (widget.protectWorkspaceRoots && directory.isEmpty) {
       return false;
     }
+    if (value == null) return external && _clipboard.importFiles != null;
     final source = value.entry.relativePath;
     if (value.cut && _parentPath(source) == directory) return false;
     return !value.entry.isDirectory ||
@@ -299,9 +338,22 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
   }) async {
     if (!_hasActionsFor(entry) || _mutating || _menuOpen) return;
     _menuOpen = true;
-    if (entry != null) setState(() => _selected = entry.relativePath);
+    _focus.requestFocus();
+    setState(() => _selected = entry?.relativePath);
     final l10n = context.l10n;
     final generation = _generation;
+    var external = false;
+    try {
+      if (widget.onMutate != null) {
+        external = (await _clipboard.read())?.paths.isNotEmpty == true;
+      }
+    } catch (error) {
+      if (mounted) _showError(error);
+    }
+    if (!mounted || generation != _generation) {
+      _menuOpen = false;
+      return;
+    }
     final mutable =
         entry != null &&
         !(widget.protectWorkspaceRoots && !entry.relativePath.contains('/'));
@@ -354,7 +406,7 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
           value: _FileAction.paste,
           icon: Icons.content_paste,
           label: l10n.workspaceFilePaste,
-          enabled: _canPaste(directory),
+          enabled: _canPaste(directory, external: external),
         ),
         if (entry != null)
           SidebarMenuAction(
@@ -382,10 +434,7 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
         await _openExternally(entry!);
       case _FileAction.copy:
       case _FileAction.cut:
-        _clipboard.value = WorkspaceFileClipboardEntry(
-          entry!,
-          cut: action == _FileAction.cut,
-        );
+        await _copy(entry!, cut: action == _FileAction.cut);
       case _FileAction.rename:
         await _rename(entry!);
       case _FileAction.paste:
@@ -497,12 +546,24 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
   }
 
   Future<void> _paste(String directory) async {
-    if (!_canPaste(directory)) return;
-    final clipboard = _clipboard.value!;
-    final entry = clipboard.entry;
     final generation = _generation;
+    if (_mutating) return;
+    final target = _clipboard;
     setState(() => _mutating = true);
     try {
+      final snapshot = await target.read();
+      if (!mounted ||
+          generation != _generation ||
+          !_canPaste(directory, external: snapshot?.paths.isNotEmpty == true))
+        return;
+      final clipboard = target.value;
+      if (clipboard == null) {
+        await target.importFiles!(directory, snapshot!.paths, snapshot.cut);
+        if (mounted) widget.onFilesChanged?.call();
+        if (snapshot.cut) await target.finishCut(snapshot.revision);
+        return;
+      }
+      final entry = clipboard.entry;
       var destination = _joinPath(directory, entry.name);
       if (!clipboard.cut && destination == entry.relativePath) {
         final entries = await widget.onListDirectory(directory);
@@ -550,6 +611,10 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
           (clipboard.entry.relativePath == path ||
               clipboard.entry.relativePath.startsWith('$path/'))) {
         _clipboard.value = null;
+        if (clipboard.published && clipboard.cut) {
+          await _clipboard.finishCut(clipboard.revision!);
+        }
+        if (!mounted) return;
       }
       // Forget stale expanded branches below a moved/deleted entry.
       if (operation != WorkspaceFileOperation.copy) {
@@ -692,6 +757,10 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
               ),
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  _focus.requestFocus();
+                  setState(() => _selected = null);
+                },
                 onLongPressStart: widget.onMutate == null
                     ? null
                     : (details) => _showActions(
@@ -737,7 +806,7 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
         (loading
             ? l10n.loading
             : error != null
-            ? l10n.retry
+            ? error.toString()
             : l10n.emptyFolder);
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -859,6 +928,14 @@ class _WorkspaceFileTreeState extends State<WorkspaceFileTree> {
                                       : colors.onSurfaceVariant,
                                 ),
                               const SizedBox(width: 6),
+                              if (entry == null && !loading && error != null) ...[
+                                Text(
+                                  l10n.retry,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(color: colors.error),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
                               Expanded(
                                 child: SingleChildScrollView(
                                   key: ValueKey(row.path),

@@ -33,6 +33,27 @@ public static class MsiContractTests
                 uint modeLength = 32;
                 RequireSuccess(MsiGetProperty(session, "REINSTALLMODE", mode, ref modeLength));
                 Require(mode.ToString() == "amus");
+                var hidden = new StringBuilder(16);
+                uint hiddenLength = 16;
+                RequireSuccess(MsiGetProperty(session, "ARPSYSTEMCOMPONENT", hidden, ref hiddenLength));
+                Require(hidden.ToString() == "1");
+                RequireSuccess(MsiDatabaseOpenView(database,
+                    @"SELECT `Value` FROM `Registry` WHERE `Root`=1 AND `Key`='Software\Microsoft\Windows\CurrentVersion\Uninstall\Operit2' AND `Name`='UninstallString'",
+                    out var uninstallView));
+                try
+                {
+                    RequireSuccess(MsiViewExecute(uninstallView, 0));
+                    RequireSuccess(MsiViewFetch(uninstallView, out var commandRecord));
+                    try
+                    {
+                        var command = new StringBuilder(256);
+                        uint length = 256;
+                        RequireSuccess(MsiRecordGetString(commandRecord, 1, command, ref length));
+                        Require(command.ToString() == "\"[System64Folder]msiexec.exe\" /x \"[ProductCode]\" /qf");
+                    }
+                    finally { MsiCloseHandle(commandRecord); }
+                }
+                finally { MsiCloseHandle(uninstallView); }
                 var prepare = ReadAction(database, "OperitPrepareRemoval");
                 var close = ReadAction(database, "OperitCloseApplications");
                 var validate = ReadAction(database, "InstallValidate");

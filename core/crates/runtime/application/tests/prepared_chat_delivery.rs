@@ -39,7 +39,12 @@ fn prepared_delivery_persists_an_assistant_once_without_switching_chats() {
     host.runtimeSqliteHost = Some(storage);
     host.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     host.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
-    let application = OperitApplication::newWithContext(host);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let application = OperitApplication::newWithContext(host);
     let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
     database
         .chatDao()
@@ -49,11 +54,6 @@ fn prepared_delivery_persists_an_assistant_once_without_switching_chats() {
             1,
         ))
         .unwrap();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
         let before = application
             .chatRuntimeHolder
             .lock()

@@ -6,10 +6,10 @@ use operit_host_api::ServiceDiscovery::{DiscoveredService, DiscoverySubscription
 
 #[derive(Default)]
 pub(super) struct DiscoveryState {
-    pub(super) records: Mutex<BTreeMap<String, CachedService>>,
+    pub(super) records: arc_swap::ArcSwap<BTreeMap<String, CachedService>>,
     #[cfg(feature = "peer-directory")]
     pub(super) directory: directory::Directory,
-    relay: Mutex<Option<RelayDiscovery>>,
+    relay: arc_swap::ArcSwapOption<RelayDiscovery>,
 }
 /// A complete relay directory snapshot scoped to its private configuration and monotonic lease.
 struct RelayDiscovery {
@@ -30,6 +30,7 @@ fn isDomainEndpoint(endpoint: &str, transport: PeerTransport) -> bool {
     matches!(url.host(), Some(url::Host::Domain(host)) if host.parse::<std::net::IpAddr>().is_err())
 }
 
+#[derive(Clone)]
 pub(super) struct CachedService {
     records: Vec<DiscoveredService>,
     pub(super) expires: Option<u64>,
@@ -57,12 +58,11 @@ impl HostRuntimePeerService {
             .map_err(error)?
             .and_then(|config| config.discovery);
         if self.state.discovery.directory.configure(&config) {
-            self.state
-                .discovery
-                .records
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .retain(|_, entry| entry.expires.is_none());
+            self.state.discovery.records.rcu(|current| {
+                let mut next = (**current).clone();
+                next.retain(|_, entry| entry.expires.is_none());
+                next
+            });
         }
         Ok(config)
     }
@@ -83,17 +83,17 @@ impl HostRuntimePeerService {
     pub(super) fn relayDiscoveryPeers(&self) -> Vec<DiscoveredPeer> {
         let config = self.state.store.relayConfig().ok().flatten();
         let now = self.discoveryNow().ok();
-        let mut snapshot = self.state.discovery.relay.lock().unwrap_or_else(|p| p.into_inner());
-        match (&*snapshot, config, now) {
+        let snapshot = self.state.discovery.relay.load_full();
+        match (&snapshot, config, now) {
             (Some(known), Some(config), Some(now)) if known.scope == Self::relayDiscoveryScope(&config) && known.expires > now => known.peers.clone(),
-            _ => { snapshot.take(); Vec::new() },
+            _ => { self.state.discovery.relay.compare_and_swap(&snapshot, None); Vec::new() },
         }
     }
 
     /// Refreshes relay candidates for the same manual and automatic reconnection consumers as LAN discovery.
     async fn refreshRelayDiscovery(&self, timeoutMs: u64) -> Result<bool, CoreLinkError> {
         let Some(config) = self.state.store.relayConfig().map_err(error)? else {
-            self.state.discovery.relay.lock().unwrap_or_else(|p| p.into_inner()).take();
+            self.state.discovery.relay.store(None);
             return Ok(false);
         };
         let result = self.timeout(std::time::Duration::from_millis(timeoutMs),
@@ -104,9 +104,9 @@ impl HostRuntimePeerService {
             address: operit_peer_link::relay_protocol::endpoint(&config.server, &device.endpoint).map_err(error)?,
         })).collect::<Result<Vec<_>, CoreLinkError>>()?;
         let expires = self.discoveryNow()?.saturating_add(RELAY_DISCOVERY_LEASE_MS);
-        *self.state.discovery.relay.lock().unwrap_or_else(|p| p.into_inner()) = Some(RelayDiscovery {
+        self.state.discovery.relay.store(Some(Arc::new(RelayDiscovery {
             scope: Self::relayDiscoveryScope(&config), expires, peers,
-        });
+        })));
         Ok(true)
     }
 
@@ -117,47 +117,60 @@ impl HostRuntimePeerService {
             let node = record.properties.get("nodeId").map(String::as_str).unwrap_or("");
             grouped.entry(format!("lan:{}:{node}", record.fullName)).or_default().push(record.clone());
         }
-        let mut known = self.state.discovery.records.lock().unwrap_or_else(|p| p.into_inner());
-        for (key, records) in grouped { known.insert(key, CachedService { records, expires: None }); }
+        self.state.discovery.records.rcu(|current| {
+            let mut next = (**current).clone();
+            for (key, records) in &grouped {
+                next.insert(key.clone(), CachedService { records: records.clone(), expires: None });
+            }
+            next
+        });
     }
     #[cfg(feature = "peer-directory")]
     pub(super) fn rememberDirectoryRecords(&self, records: &[directory::Announcement]) -> Result<(), CoreLinkError> {
         let now = self.discoveryNow()?;
-        let mut known = self.state.discovery.records.lock().unwrap_or_else(|p| p.into_inner());
-        known.retain(|_, entry| entry.expires.is_none_or(|expires| expires > now));
-        let mut count = known.values().filter(|entry| entry.expires.is_some()).count();
-        for announcement in records {
-            let services = announcement.records();
-            let Some(record) = services.first() else {
-                continue;
-            };
-            if record.properties.get("nodeId") == Some(&self.state.nodeId) {
-                continue;
-            }
-            let key = format!("directory:{}", record.properties["nodeId"]);
-            if !known.contains_key(&key) {
-                if count >= directory::MAX_PEERS {
+        self.state.discovery.records.rcu(|current| {
+            let mut known = (**current).clone();
+            known.retain(|_, entry| entry.expires.is_none_or(|expires| expires > now));
+            let mut count = known.values().filter(|entry| entry.expires.is_some()).count();
+            for announcement in records {
+                let services = announcement.records();
+                let Some(record) = services.first() else {
+                    continue;
+                };
+                if record.properties.get("nodeId") == Some(&self.state.nodeId) {
                     continue;
                 }
-                count += 1;
+                let key = format!("directory:{}", record.properties["nodeId"]);
+                if !known.contains_key(&key) {
+                    if count >= directory::MAX_PEERS {
+                        continue;
+                    }
+                    count += 1;
+                }
+                known.insert(
+                    key,
+                    CachedService {
+                        records: services,
+                        expires: Some(now.saturating_add(announcement.ttlMs.min(directory::LEASE_MS))),
+                    },
+                );
             }
-            known.insert(
-                key,
-                CachedService {
-                    records: services,
-                    expires: Some(now.saturating_add(announcement.ttlMs.min(directory::LEASE_MS))),
-                },
-            );
-        }
+            known
+        });
         Ok(())
     }
     pub(super) fn discoveryRecords(&self) -> Vec<DiscoveredService> {
         #[cfg(feature = "peer-directory")]
         let _ = self.directoryConfig();
         let now = self.discoveryNow().ok();
-        let mut known = self.state.discovery.records.lock().unwrap_or_else(|p| p.into_inner());
-        known.retain(|_, entry| entry.expires.is_none_or(|expires| now.is_some_and(|now| expires > now)));
-        known.values().flat_map(|entry| entry.records.iter().cloned()).filter_map(|mut record| {
+        let valid = |entry: &CachedService| entry.expires.is_none_or(|expires| now.is_some_and(|now| expires > now));
+        let known = self.state.discovery.records.load_full();
+        if known.values().any(|entry| !valid(entry)) {
+            let mut next = (*known).clone();
+            next.retain(|_, entry| valid(entry));
+            self.state.discovery.records.compare_and_swap(&known, Arc::new(next));
+        }
+        known.values().filter(|entry| valid(entry)).flat_map(|entry| entry.records.iter().cloned()).filter_map(|mut record| {
             // Filter before ranking so a restricted carrier never advertises an
             // unusable first choice when the same peer also offers TCP.
             let modes = record.properties.get_mut("transports")?;
@@ -168,13 +181,8 @@ impl HostRuntimePeerService {
         }).collect()
     }
     pub(super) fn clearDiscovery(&self) {
-        self.state.discovery.relay.lock().unwrap_or_else(|p| p.into_inner()).take();
-        self.state
-            .discovery
-            .records
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        self.state.discovery.relay.store(None);
+        self.state.discovery.records.store(Arc::new(BTreeMap::new()));
     }
     pub(super) fn subscribeDiscovery(&self) -> Option<Box<dyn DiscoverySubscription>> {
         let host = self.state.host.serviceDiscoveryHost.as_ref()?;
@@ -235,9 +243,7 @@ impl HostRuntimePeerService {
             if self
                 .state
                 .discovery
-                .records
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .records.load()
                 .values()
                 .any(|entry| entry.expires.is_some())
             {

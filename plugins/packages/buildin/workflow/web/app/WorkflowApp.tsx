@@ -343,6 +343,31 @@ function App() {
     if (dirty) setDialog("leave");
     else setWorkflow(null);
   }
+  const editing = workflow !== null;
+  // Keep a single history entry for the open graph, independent of edits.
+  React.useLayoutEffect(() => {
+    if (!editing) return;
+    history.pushState({ workflowEditor: true }, "", "#editor");
+    return () => {
+      if (history.state?.workflowEditor) history.back();
+    };
+  }, [editing]);
+  React.useLayoutEffect(() => {
+    if (!editing) return;
+    /** Dismiss the active surface or ask about unsaved changes before leaving. */
+    function onPop() {
+      if (history.state?.workflowEditor) return;
+      if (nodePicker || draftState.open || dialogState.open || dirty) {
+        history.pushState({ workflowEditor: true }, "", "#editor");
+      }
+      if (nodePicker) setNodePicker(false);
+      else if (draftState.open) setDraft(null);
+      else if (dialogState.open) setDialog("");
+      else back();
+    }
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  });
   /** Opens a new node draft at the next uncluttered grid position. */
   function addNode(kind: WorkflowNode["type"]): void {
     if (!workflow) return;

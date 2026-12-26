@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Mutex as StdMutex;
 use operit_host_api::{
     HostError, HostResult, HostRuntimeAsyncTask, HostRuntimeTask, HostRuntimeTaskSchedulerHost,
     HostRuntimeTurnFuture,
@@ -116,10 +117,10 @@ fn watchCloseUsesTheOwningSchedulerWithoutAmbientTokio() {
 fn failedWatchCloseSchedulingIsReportedWithoutFallback() {
     let scheduler = Arc::new(RecordingScheduler::default());
     let channel = channel(scheduler.clone());
-    let (pending, mut response) = oneshot::channel();
-    channel.pending.lock().unwrap().insert("call:pending".into(), pending);
+    let (pending, mut response) = mpsc::unbounded_channel();
+    channel.registerReply("call:pending", pending).unwrap();
     let (watch, mut events) = mpsc::unbounded_channel();
-    channel.watches.lock().unwrap().insert("watch-pending".into(), watch);
+    channel.registerWatch("watch-pending", watch).unwrap();
     scheduler.reject.store(true, Ordering::Relaxed);
     let (_sender, receiver) = mpsc::unbounded_channel();
     let stream =
@@ -128,7 +129,7 @@ fn failedWatchCloseSchedulingIsReportedWithoutFallback() {
     assert!(channel.isFailed());
     assert!(matches!(response.try_recv(), Ok(Err(error)) if error.message.contains("scheduler unavailable")));
     assert!(matches!(events.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
-    assert!(channel.inboundRequests.lock().unwrap().is_none());
+    assert!(channel.inboundRequests.load().is_none());
     scheduler.tasks.lock().unwrap().clear();
 }
 
@@ -136,8 +137,8 @@ fn failedWatchCloseSchedulingIsReportedWithoutFallback() {
 #[tokio::test]
 async fn duplicate_correlation_does_not_cancel_the_original_request() {
     let channel = channel(Arc::new(RecordingScheduler::default()));
-    let (sender, receiver) = oneshot::channel();
-    channel.pending.lock().unwrap().insert("call:same-id".into(), sender);
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    channel.registerReply("call:same-id", sender).unwrap();
     let duplicate = channel.exchange(CoreLinkRequest::Call(CoreCallRequest::new(
         "same-id", "test", "read", CoreValue::Null,
     ))).await.unwrap_err();
@@ -145,7 +146,7 @@ async fn duplicate_correlation_does_not_cancel_the_original_request() {
     channel.dispatchResponse(CoreLinkResponse::Call(CoreCallResponse::ok(
         CoreRequestId("same-id".into()), CoreValue::Null,
     ))).await.unwrap();
-    assert!(matches!(receiver.await.unwrap().unwrap().decodeWith(decodeLink).unwrap(), CoreLinkResponse::Call(CoreCallResponse { result: Ok(CoreValue::Null), .. })));
+    assert!(matches!(receiver.recv().await.unwrap().unwrap().decodeWith(decodeLink).unwrap(), CoreLinkResponse::Call(CoreCallResponse { result: Ok(CoreValue::Null), .. })));
 }
 
 /// Records ciphertext while the first write deliberately holds the authenticated writer.
@@ -295,18 +296,18 @@ async fn carrier_shutdown_is_not_an_authentication_failure() {
             super::super::dispatch::Authorization::Inbound);
         let scheduler = Arc::new(RecordingScheduler::default());
         let channel = MultiplexedChannel::start(encrypted, scheduler.clone(), side, || {}).unwrap();
-        let (pending, response) = oneshot::channel();
-        channel.pending.lock().unwrap().insert("call:waiting".into(), pending);
+        let (pending, mut response) = mpsc::unbounded_channel();
+        channel.registerReply("call:waiting", pending).unwrap();
         let (watch, mut events) = mpsc::unbounded_channel();
-        channel.watches.lock().unwrap().insert("watch:waiting".into(), watch);
+        channel.registerWatch("watch:waiting", watch).unwrap();
         channel.clone().readLoop(100).await;
-        let failure = response.await.unwrap().err().unwrap();
+        let failure = response.recv().await.unwrap().err().unwrap();
         assert_eq!(failure.code, "PEER_CONNECTION_CLOSED");
         assert_eq!(failure.message, if readFailure { "socket read failed" } else { "Authenticated channel closed by peer" });
         assert!(channel.isFailed());
-        assert!(channel.pending.lock().unwrap().is_empty());
+        assert!(channel.routes.load().pending.is_empty());
         assert!(matches!(events.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
-        assert!(channel.inboundRequests.lock().unwrap().is_none());
+        assert!(channel.inboundRequests.load().is_none());
         scheduler.tasks.lock().unwrap().clear();
     }
 }
@@ -349,7 +350,7 @@ async fn compact_calls_stay_encoded_through_correlation_and_dispatch_queues() {
         let bytes = if named { encodeLink(toCoreValue(&request).unwrap()).unwrap() } else { encodeLink(&request).unwrap() };
         let pointer = bytes.as_ptr();
         let (sent, mut received) = mpsc::unbounded_channel();
-        *channel.inboundRequests.lock().unwrap() = Some(sent);
+        channel.inboundRequests.store(Some(Arc::new(sent)));
         let message = EncodedMessage::fromBytes(bytes);
         let header = message.callHeader().unwrap();
         channel.routeIncoming(message, header).await.unwrap();
@@ -360,12 +361,12 @@ async fn compact_calls_stay_encoded_through_correlation_and_dispatch_queues() {
     let response = CoreLinkResponse::Call(CoreCallResponse::ok(CoreRequestId::new("deferred"), payload));
     let bytes = encodeLink(&response).unwrap();
     let pointer = bytes.as_ptr();
-    let (sent, received) = oneshot::channel();
-    channel.pending.lock().unwrap().insert("call:deferred".into(), sent);
+    let (sent, mut received) = mpsc::unbounded_channel();
+    channel.registerReply("call:deferred", sent).unwrap();
     let message = EncodedMessage::fromBytes(bytes);
     let header = message.callHeader().unwrap();
     channel.routeIncoming(message, header).await.unwrap();
-    let mut queued = received.await.unwrap().unwrap();
+    let mut queued = received.recv().await.unwrap().unwrap();
     assert_eq!(queued.bytesMut().as_ptr(), pointer);
     assert_eq!(queued.decodeWith(decodeLink).unwrap(), response);
 }

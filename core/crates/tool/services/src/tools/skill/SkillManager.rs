@@ -426,7 +426,7 @@ impl SkillManager {
                 self.storageHost.clone(),
                 operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
             )
-            .trackChanges(&[self.paths.runtime_storage_key(&skillRoot)?], install)
+            .trackOrdinaryChanges(&[self.paths.runtime_storage_key(&skillRoot)?], install)
         } else {
             install()
         };

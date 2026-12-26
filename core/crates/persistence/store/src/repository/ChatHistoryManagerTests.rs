@@ -624,6 +624,32 @@ fn streamed_chat_messages_round_trip_with_bounded_sync() {
     assert_eq!(batchSizes, [1, CHAT_ARCHIVE_BATCH_SIZE]);
 }
 
+/// Replacing an existing conversation must roll back both the reset and flushed pages on failure.
+#[test]
+fn streamed_chat_replacement_is_atomic() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (manager, database) = chatOrderFixture("streamed-replacement");
+    let id = manager.importChatMessages("Original".into(), |push| push(streamedArchiveMessage(0))).unwrap();
+    let mut metadata = manager.buildOperitArchivedChat(manager.loadChatHistories().unwrap().into_iter()
+        .find(|chat| chat.id == id).unwrap()).unwrap();
+    metadata.messages.clear();
+    metadata.title = "Updated".into();
+    let clock = manager.syncClock().unwrap();
+    let result = manager.importArchivedChatStream(&metadata, |push| {
+        for index in 1..=CHAT_ARCHIVE_BATCH_SIZE { push(streamedArchiveMessage(index))?; }
+        Err("source failed".into())
+    });
+    assert_eq!(result.unwrap_err(), "source failed");
+    assert_eq!(manager.syncClock().unwrap(), clock);
+    assert_eq!(database.chatDao().getChatById(&id).unwrap().unwrap().title, "Original");
+    manager.importArchivedChatStream(&metadata, |push| {
+        for index in (1..=CHAT_ARCHIVE_BATCH_SIZE + 1).rev() { push(streamedArchiveMessage(index))?; }
+        Ok(())
+    }).unwrap();
+    assert_eq!(manager.getTotalMessageCount().unwrap() as i32, CHAT_ARCHIVE_BATCH_SIZE + 1);
+    assert_eq!(database.chatDao().getChatById(&id).unwrap().unwrap().title, "Updated");
+}
+
 /// Rolls back already journaled batches when either the reader or plugin validation fails.
 #[test]
 fn streamed_chat_messages_roll_back_after_a_flushed_batch() {
@@ -1196,4 +1222,24 @@ fn cached_token_totals_aggregate_and_clamp_per_chat() {
 
     assert_eq!(manager.getChatCachedTokenTotals("recent").unwrap(), (1500, 1150));
     assert_eq!(manager.getChatCachedTokenTotals("older").unwrap(), (400, 100));
+}
+
+/// Concurrent cold opens must return the same live selection and history flows.
+#[test]
+fn concurrent_history_opens_share_published_flows() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (paths, _, _) = openTestStore("concurrent-history");
+    let storage = crate::RuntimeStorageHost::defaultRuntimeStorageHost();
+    let sqlite = crate::RuntimeStorageHost::defaultRuntimeSqliteHost();
+    let barrier = std::sync::Barrier::new(2);
+    let open = || {
+        barrier.wait();
+        ChatHistoryManager::getInstanceWithStorage(storage.clone(), sqlite.clone(), paths.clone()).unwrap()
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let other = scope.spawn(open);
+        (open(), other.join().unwrap())
+    });
+    first.currentChatIdFlow.set_value(Some("selected".into()));
+    assert_eq!(second.currentChatIdFlow.value().as_deref(), Some("selected"));
 }

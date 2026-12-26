@@ -1,3 +1,5 @@
+#[path = "AtomicState.rs"]
+mod AtomicState;
 #[path = "JsComposeCompiler.rs"]
 mod JsComposeCompiler;
 

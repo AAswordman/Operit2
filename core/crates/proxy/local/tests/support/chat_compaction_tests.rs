@@ -80,7 +80,7 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
         let mut model = ModelProfile::new("compact-model".into());
         model.custom = true;
         provider.models = vec![model];
-        models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![provider]).unwrap()).unwrap();
+        models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![provider]).unwrap()).await.unwrap();
         FunctionalConfigManager::withStorage(storage.clone()).setModelForFunction(
             FunctionType::CHAT, "compact-provider".into(), "compact-model".into(),
         ).unwrap();

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
 
 use serde_json::Value;
 
@@ -189,13 +191,13 @@ pub trait PromptEstimateFinalizeHook: Send + Sync {
 /// instead of letting the latest registration hijack the whole process.
 #[derive(Default)]
 pub struct PromptHookRegistry {
-    prompt_input_hooks: Mutex<Vec<Arc<dyn PromptInputHook>>>,
-    prompt_history_hooks: Mutex<Vec<Arc<dyn PromptHistoryHook>>>,
-    prompt_estimate_history_hooks: Mutex<Vec<Arc<dyn PromptEstimateHistoryHook>>>,
-    system_prompt_compose_hooks: Mutex<Vec<Arc<dyn SystemPromptComposeHook>>>,
-    tool_prompt_compose_hooks: Mutex<Vec<Arc<dyn ToolPromptComposeHook>>>,
-    prompt_finalize_hooks: Mutex<Vec<Arc<dyn PromptFinalizeHook>>>,
-    prompt_estimate_finalize_hooks: Mutex<Vec<Arc<dyn PromptEstimateFinalizeHook>>>,
+    prompt_input_hooks: ArcSwap<Vec<Arc<dyn PromptInputHook>>>,
+    prompt_history_hooks: ArcSwap<Vec<Arc<dyn PromptHistoryHook>>>,
+    prompt_estimate_history_hooks: ArcSwap<Vec<Arc<dyn PromptEstimateHistoryHook>>>,
+    system_prompt_compose_hooks: ArcSwap<Vec<Arc<dyn SystemPromptComposeHook>>>,
+    tool_prompt_compose_hooks: ArcSwap<Vec<Arc<dyn ToolPromptComposeHook>>>,
+    prompt_finalize_hooks: ArcSwap<Vec<Arc<dyn PromptFinalizeHook>>>,
+    prompt_estimate_finalize_hooks: ArcSwap<Vec<Arc<dyn PromptEstimateFinalizeHook>>>,
 }
 
 
@@ -208,8 +210,7 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Registers a prompt-input hook, replacing any hook with the same id.
     pub fn registerPromptInputHook(&self, hook: Arc<dyn PromptInputHook>) {
-        self.unregisterPromptInputHook(hook.id());
-        self.prompt_input_hooks.lock().unwrap().push(hook);
+        replace_by_id(&self.prompt_input_hooks, hook, |hook| hook.id());
     }
 
     #[allow(non_snake_case)]
@@ -221,8 +222,7 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Registers a prompt-history hook, replacing any hook with the same id.
     pub fn registerPromptHistoryHook(&self, hook: Arc<dyn PromptHistoryHook>) {
-        self.unregisterPromptHistoryHook(hook.id());
-        self.prompt_history_hooks.lock().unwrap().push(hook);
+        replace_by_id(&self.prompt_history_hooks, hook, |hook| hook.id());
     }
 
     #[allow(non_snake_case)]
@@ -234,8 +234,7 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Registers an estimate-history hook, replacing any hook with the same id.
     pub fn registerPromptEstimateHistoryHook(&self, hook: Arc<dyn PromptEstimateHistoryHook>) {
-        self.unregisterPromptEstimateHistoryHook(hook.id());
-        self.prompt_estimate_history_hooks.lock().unwrap().push(hook);
+        replace_by_id(&self.prompt_estimate_history_hooks, hook, |hook| hook.id());
     }
 
     #[allow(non_snake_case)]
@@ -251,8 +250,7 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Registers a system-prompt compose hook, replacing any hook with the same id.
     pub fn registerSystemPromptComposeHook(&self, hook: Arc<dyn SystemPromptComposeHook>) {
-        self.unregisterSystemPromptComposeHook(hook.id());
-        self.system_prompt_compose_hooks.lock().unwrap().push(hook);
+        replace_by_id(&self.system_prompt_compose_hooks, hook, |hook| hook.id());
     }
 
     #[allow(non_snake_case)]
@@ -268,8 +266,7 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Registers a tool-prompt compose hook, replacing any hook with the same id.
     pub fn registerToolPromptComposeHook(&self, hook: Arc<dyn ToolPromptComposeHook>) {
-        self.unregisterToolPromptComposeHook(hook.id());
-        self.tool_prompt_compose_hooks.lock().unwrap().push(hook);
+        replace_by_id(&self.tool_prompt_compose_hooks, hook, |hook| hook.id());
     }
 
     #[allow(non_snake_case)]
@@ -281,8 +278,7 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Registers a prompt-finalize hook, replacing any hook with the same id.
     pub fn registerPromptFinalizeHook(&self, hook: Arc<dyn PromptFinalizeHook>) {
-        self.unregisterPromptFinalizeHook(hook.id());
-        self.prompt_finalize_hooks.lock().unwrap().push(hook);
+        replace_by_id(&self.prompt_finalize_hooks, hook, |hook| hook.id());
     }
 
     #[allow(non_snake_case)]
@@ -294,8 +290,7 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Registers an estimate-finalize hook, replacing any hook with the same id.
     pub fn registerPromptEstimateFinalizeHook(&self, hook: Arc<dyn PromptEstimateFinalizeHook>) {
-        self.unregisterPromptEstimateFinalizeHook(hook.id());
-        self.prompt_estimate_finalize_hooks.lock().unwrap().push(hook);
+        replace_by_id(&self.prompt_estimate_finalize_hooks, hook, |hook| hook.id());
     }
 
     #[allow(non_snake_case)]
@@ -370,13 +365,9 @@ impl PromptHookRegistry {
         &self,
         initial_context: PromptHookContext,
     ) -> Result<PromptHookContext, String> {
-        let snapshot = self
-            .tool_prompt_compose_hooks
-            .lock()
-            .map_err(|error| error.to_string())?
-            .clone();
+        let snapshot = self.tool_prompt_compose_hooks.load_full();
         let mut current = initial_context;
-        for hook in snapshot {
+        for hook in snapshot.iter() {
             if let Some(mutation) = hook.on_event_async(&current).await? {
                 current = apply_mutation(current, mutation);
             }
@@ -413,28 +404,50 @@ impl PromptHookRegistry {
     }
 }
 
-fn remove_by_id<THook, F>(hooks: &Mutex<Vec<Arc<THook>>>, hook_id: &str, id_of: F)
+/// Removes a hook by publishing an updated registration snapshot.
+fn remove_by_id<THook, F>(hooks: &ArcSwap<Vec<Arc<THook>>>, hook_id: &str, id_of: F)
 where
     THook: ?Sized,
     F: Fn(&Arc<THook>) -> &str,
 {
-    hooks.lock().unwrap().retain(|hook| id_of(hook) != hook_id);
+    hooks.rcu(|current| {
+        current
+            .iter()
+            .filter(|hook| id_of(hook) != hook_id)
+            .cloned()
+            .collect::<Vec<_>>()
+    });
+}
+
+/// Replaces a hook and appends it to the registration order in one publication.
+fn replace_by_id<THook: ?Sized>(
+    hooks: &ArcSwap<Vec<Arc<THook>>>,
+    hook: Arc<THook>,
+    id_of: impl Fn(&Arc<THook>) -> &str,
+) {
+    let id = id_of(&hook);
+    hooks.rcu(|current| {
+        let mut updated = current.as_ref().clone();
+        updated.retain(|old| id_of(old) != id);
+        updated.push(hook.clone());
+        updated
+    });
 }
 
 /// Dispatches hook mutations in order and propagates execution failures.
 async fn dispatch<THook, F>(
     initial_context: PromptHookContext,
-    hooks: &Mutex<Vec<Arc<THook>>>,
+    hooks: &ArcSwap<Vec<Arc<THook>>>,
     invoke: F,
 ) -> Result<PromptHookContext, String>
 where
     THook: ?Sized,
     F: for<'a> Fn(&'a Arc<THook>, &'a PromptHookContext) -> PromptHookFuture<'a>,
 {
-    let snapshot = hooks.lock().unwrap().clone();
+    let snapshot = hooks.load_full();
     let mut current = initial_context;
-    for hook in snapshot {
-        if let Some(mutation) = invoke(&hook, &current).await? {
+    for hook in snapshot.iter() {
+        if let Some(mutation) = invoke(hook, &current).await? {
             current = apply_mutation(current, mutation);
         }
     }
@@ -512,7 +525,7 @@ mod execution_failure_tests {
     #[tokio::test]
     async fn before_hook_failure_stops_dispatch_and_reaches_the_caller() {
         let continued = Arc::new(AtomicBool::new(false));
-        let hooks: Mutex<Vec<Arc<dyn PromptInputHook>>> = Mutex::new(vec![
+        let hooks: ArcSwap<Vec<Arc<dyn PromptInputHook>>> = ArcSwap::from_pointee(vec![
             Arc::new(FailingBeforeHook),
             Arc::new(LaterHook(continued.clone())),
         ]);

@@ -22,22 +22,33 @@ enum ProjectType {
 
 #[allow(non_snake_case)]
 /// Creates a blank app-owned directory independent of chat ids and display names.
-pub fn createNewDefaultWorkspace(storage: Arc<dyn RuntimeStorageHost>) -> Result<String, String> {
-    createAndGetDefaultWorkspace(storage, uuid::Uuid::new_v4().to_string(), Some("blank".into()))
+pub async fn createNewDefaultWorkspace(storage: Arc<dyn RuntimeStorageHost>) -> Result<String, String> {
+    createAndGetDefaultWorkspace(storage, uuid::Uuid::new_v4().to_string(), Some("blank".into())).await
 }
 
 #[allow(non_snake_case)]
-pub fn createAndGetDefaultWorkspace(
+/// Admit a workspace write before generating its initial files.
+pub async fn createAndGetDefaultWorkspace(
     storage: Arc<dyn RuntimeStorageHost>,
     chatId: String,
     projectType: Option<String>,
 ) -> Result<String, String> {
-    workspaceSyncStore(storage.clone()).trackPaths(&[getWorkspaceRelativePath(&chatId)], || {
+    let inventory = workspaceSyncStore(storage.clone()).inventory().await;
+    createTrackedWorkspace(&inventory, storage, chatId, projectType)
+}
+
+/// Keep checking and creating a named area in the same inventory change.
+pub(crate) fn createTrackedWorkspace(
+    inventory: &operit_store::WorkspaceFileSyncStore::WorkspaceInventory,
+    storage: Arc<dyn RuntimeStorageHost>, chatId: String, projectType: Option<String>,
+) -> Result<String, String> {
+    inventory.trackPaths(&[getWorkspaceRelativePath(&chatId)], || {
         createDefaultWorkspace(storage, chatId, projectType)
     })
 }
 
-fn workspaceSyncStore(
+/// Locate this runtime's managed inventory.
+pub(crate) fn workspaceSyncStore(
     storage: Arc<dyn RuntimeStorageHost>,
 ) -> operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore {
     operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(
@@ -63,12 +74,12 @@ fn createDefaultWorkspace(
 }
 
 #[allow(non_snake_case)]
-pub fn createAndResetWorkspaceDirectory(
+pub async fn createAndResetWorkspaceDirectory(
     storage: Arc<dyn RuntimeStorageHost>,
     chatId: String,
 ) -> Result<String, String> {
     let workspaceRelativePath = getWorkspaceRelativePath(&chatId);
-    workspaceSyncStore(storage.clone()).trackPaths(&[&workspaceRelativePath], || storage
+    workspaceSyncStore(storage.clone()).inventory().await.trackPaths(&[&workspaceRelativePath], || storage
         .delete(&workspaceRelativePath, true)
         .map_err(|error| error.to_string()))?;
     VfsPath::workspacePath(&chatId)
@@ -78,6 +89,7 @@ pub fn createAndResetWorkspaceDirectory(
 /// Mounted host directories are never passed to the filesystem delete operation.
 #[allow(non_snake_case)]
 pub(crate) fn deleteWorkspaceFiles(
+    inventory: &operit_store::WorkspaceFileSyncStore::WorkspaceInventory,
     storage: Arc<dyn RuntimeStorageHost>,
     filesystem: &operit_vfs::VisualFileSystem::VisualFileSystem,
     workspace: &operit_model::Workspace::Workspace,
@@ -122,7 +134,7 @@ pub(crate) fn deleteWorkspaceFiles(
     }
     for path in ownedPaths {
         if storage.exists(&path).map_err(|error| error.to_string())? {
-            workspaceSyncStore(storage.clone()).trackPaths(&[&path], || {
+            inventory.trackPaths(&[&path], || {
                 storage
                     .delete(&path, true)
                     .map_err(|error| error.to_string())

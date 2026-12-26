@@ -77,7 +77,7 @@ impl ChatOutputStore {
         })
         .map_err(|e| e.to_string())?;
         RuntimeFileSyncStore::new(self.host.clone(), RUNTIME_SYNC_DIR_PATH)
-            .writeBytes(&Self::bindingPath(chatId)?, &bytes)?;
+            .writeOrdinaryBytes(&Self::bindingPath(chatId)?, &bytes)?;
         Ok(directory)
     }
     /// Prepares a chat's bound output directory on this storage host.

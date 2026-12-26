@@ -920,7 +920,9 @@ fn processCommand(powershell: &PowerShellSource, profile: Option<&operit_host_ap
             let mut command = CommandBuilder::new(configuredExecutable(profile)?);
             command.args(operit_host_api::TerminalProfiles::profileArguments(profile)?);
             command.args(["--distribution", distribution, "--cd", directory, "--exec", "/usr/bin/env",
-                "TERM=xterm-256color", "COLORTERM=truecolor", "LANG=C.UTF-8", "/bin/bash", "--noprofile", "--norc"]);
+                "TERM=xterm-256color", "COLORTERM=truecolor", "LANG=C.UTF-8"]);
+            if script.is_some() { command.arg("GIT_PAGER=cat"); }
+            command.args(["/bin/bash", "--noprofile", "--norc"]);
             match script { Some(script) => { command.arg(wslDirectory(profile, &script.to_string_lossy())?); }, None => { command.arg("-i"); } }
             return Ok(command);
         }
@@ -940,6 +942,8 @@ fn processCommand(powershell: &PowerShellSource, profile: Option<&operit_host_ap
     command.env_remove("PS1");
     command.env_remove("PROMPT_COMMAND");
     command.current_dir(directory);
+    // Git sees a TTY even for one-shot scripts, but no reader is there to dismiss less.
+    if script.is_some() { command.env("GIT_PAGER", "cat"); }
     match (kind, script) {
         (TerminalKind::Bash, Some(script)) => { command.arg(script.to_string_lossy().replace('\\', "/")); },
         (TerminalKind::Bash, None) => { command.arg("-i"); },
@@ -1822,6 +1826,22 @@ mod tests {
             ["/bin/bash", "--noprofile", "--norc", "-i"]
         );
         assert!(command.get_current_dir().is_none());
+    }
+
+    /// Only one-shot scripts should override Git's interactive pager.
+    #[test]
+    fn git_pager_is_disabled_only_for_scripts() {
+        let profile = operit_host_api::TerminalProfile {
+            id: "powershell".into(), name: "PowerShell".into(), nameKey: None,
+            terminal: "native".into(), terminalType: "powershell".into(),
+            options: BTreeMap::from([("executable".into(), "C:/pwsh.exe".into())]),
+        };
+        for script in [None, Some(Path::new("C:/run.ps1"))] {
+            let command = processCommand(&PowerShellSource::Bundled, Some(&profile),
+                TerminalKind::PowerShell, "C:/work", script).unwrap();
+            let pager = command.get_envs().find(|(key, _)| *key == "GIT_PAGER");
+            assert_eq!(pager, script.map(|_| ("GIT_PAGER".as_ref(), Some("cat".as_ref()))));
+        }
     }
 
     /// Preserves exact PowerShell 5 or 7 executable selection and argv boundaries.

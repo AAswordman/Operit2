@@ -326,7 +326,7 @@ pub(super) fn newTestJsEngineState(
         runtime,
         executionHost,
         None,
-        Arc::new(Mutex::new(None)),
+        Arc::new(arc_swap::ArcSwapOption::empty()),
         operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(),
         Arc::default(),
     )
@@ -378,7 +378,9 @@ impl ToolPkgTextResourceHost for StaticToolPkgTextResourceHost {
 
 impl JsExecutionHost for TestPluginConfigExecutionHost {
     /// Uses a concrete Binding identity to exercise native decorator selection.
-    fn should_route_toolpkg(&self, binding: String, _streaming: bool) -> Result<bool, String> { Ok(binding == "remote") }
+    fn should_route_toolpkg(&self, binding: String, _streaming: bool) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
+        Box::pin(async move { Ok(Value::Bool(binding == "remote")) })
+    }
 
     /// Captures the private native envelope produced by an ordinary decorated call.
     fn call_core_route(&self, target: String, method: String, args: Value) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
@@ -750,13 +752,13 @@ impl JsExecutionHost for TestPluginConfigExecutionHost {
     }
 
     /// Rejects unexpected package removal.
-    fn remove_package(&self, _package_name: &str) -> Result<String, String> {
-        panic!("Package removal is not part of the plugin config test")
+    fn remove_package(&self, _package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<String, String>> {
+        Box::pin(async { panic!("Package removal is not part of the plugin config test") })
     }
 
     /// Rejects unexpected package activation.
-    fn use_package(&self, _package_name: &str) -> Result<String, String> {
-        panic!("Package activation is not part of the plugin config test")
+    fn use_package(&self, _package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<String, String>> {
+        Box::pin(async { panic!("Package activation is not part of the plugin config test") })
     }
 
     /// Rejects unexpected package listing.

@@ -1,10 +1,11 @@
 use crate::AppLogger::AppLogger;
 use crate::ChatUtils::ChatUtils;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Default)]
 /// Tracks cached and total input counts, output counts, and the previous history prefix.
 pub struct TokenCacheManager {
-    previous_chat_history: Vec<(String, String)>,
+    previous_chat_history: Arc<[(String, String)]>,
     previous_history_token_count: i64,
     cached_input_token_count: i64,
     total_input_token_count: i64,
@@ -53,7 +54,9 @@ impl TokenCacheManager {
     pub fn update_actual_tokens(&mut self, total_input: i64, cached_input: i64) {
         self.total_input_token_count = total_input.max(0);
         self.cached_input_token_count = cached_input.max(0).min(self.total_input_token_count);
-        self.previous_history_token_count = self.total_input_token_count;
+        if total_input > 0 {
+            self.previous_history_token_count = total_input;
+        }
     }
 
     /// Estimates input tokens from chat message content.
@@ -84,9 +87,7 @@ impl TokenCacheManager {
             self.cached_input_token_count = cached_tokens;
             self.total_input_token_count = cached_tokens + new_tokens;
             self.previous_history_token_count = cached_tokens + new_tokens;
-            if !chat_history.is_empty() {
-                self.previous_chat_history = history_with_tools;
-            }
+            self.previous_chat_history = history_with_tools.into();
             let _ = AppLogger::trace(
                 "TokenCacheManager",
                 &format!(

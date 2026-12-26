@@ -2,22 +2,31 @@
 use std::path::PathBuf;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Weak};
+use arc_swap::{ArcSwap, ArcSwapOption};
 use operit_providers::chat::llmprovider::ApiKeyProvider::{ApiKeyOutcome, ApiKeyPoolState};
 
-type PoolStateRegistry = Vec<(Weak<dyn operit_host_api::RuntimeStorageHost>, Arc<Mutex<ApiKeyPoolState>>)>;
+type PoolStateRegistry = Vec<(Weak<dyn operit_host_api::RuntimeStorageHost>, Arc<ArcSwap<ApiKeyPoolState>>)>;
 
 /// Shares node-local key health between managers using the same storage host.
-fn keyPoolState(storage: &Arc<dyn operit_host_api::RuntimeStorageHost>) -> Arc<Mutex<ApiKeyPoolState>> {
-    static REGISTRY: OnceLock<Mutex<PoolStateRegistry>> = OnceLock::new();
-    let mut registry = REGISTRY.get_or_init(|| Mutex::new(Vec::new())).lock().expect("key health registry mutex poisoned");
-    registry.retain(|(owner, _)| owner.strong_count() > 0);
-    if let Some((_, state)) = registry.iter().find(|(owner, _)| owner.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, storage))) {
-        return state.clone();
+fn keyPoolState(storage: &Arc<dyn operit_host_api::RuntimeStorageHost>) -> Arc<ArcSwap<ApiKeyPoolState>> {
+    static REGISTRY: ArcSwapOption<PoolStateRegistry> = ArcSwapOption::const_empty();
+    let owner = Arc::downgrade(storage);
+    let state = Arc::new(ArcSwap::from_pointee(ApiKeyPoolState::default()));
+    let mut current = REGISTRY.load_full();
+    loop {
+        let mut entries = current.as_deref().cloned().unwrap_or_default();
+        if let Some((_, existing)) = entries.iter().find(|(key, _)| key.ptr_eq(&owner)) {
+            return existing.clone();
+        }
+        entries.retain(|(key, _)| key.strong_count() > 0);
+        entries.push((owner.clone(), state.clone()));
+        let previous = REGISTRY.compare_and_swap(&current, Some(Arc::new(entries)));
+        if previous.as_ref().map(Arc::as_ptr) == current.as_ref().map(Arc::as_ptr) {
+            return state;
+        }
+        current = arc_swap::Guard::into_inner(previous);
     }
-    let state = Arc::new(Mutex::new(ApiKeyPoolState::default()));
-    registry.push((Arc::downgrade(storage), state.clone()));
-    state
 }
 
 use sha2::{Digest, Sha256};
@@ -30,7 +39,7 @@ use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::{
     RegisteredToolPkgAiProvider, ToolPkgAiProviderRegistry,
 };
 use crate::services::ModelCatalogService;
-use crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService;
+use crate::services::ToolPkgProviderAuthService::{ProviderProfileEdit, ToolPkgProviderAuthService};
 use operit_local_models::LocalEngineManifest::LocalPlatformTarget;
 use operit_local_models::LocalModelManifest::LocalModelKind;
 use operit_local_models::LocalModelRegistryStore::LocalModelRegistryStore;
@@ -110,6 +119,11 @@ pub enum ModelConfigError {
     FunctionalConfig(String),
 }
 
+/// Stores binding invalidation with the profile while keeping credentials node-local.
+fn authProfileRevisionKey(providerId: &str) -> operit_store::PreferencesDataStore::PreferencesKey {
+    stringPreferencesKey(&format!("toolpkg_auth_revision_{providerId}"))
+}
+
 /// Reports the result of importing model configuration backup data.
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 #[allow(non_snake_case)]
@@ -151,7 +165,7 @@ pub struct ModelConfigManager {
     pub(crate) storage: Arc<dyn operit_host_api::RuntimeStorageHost>,
     modelConfigDataStore: PreferencesDataStore,
     connectionTestDataStore: CoreNodeStateStore,
-    keyPoolState: Arc<Mutex<ApiKeyPoolState>>,
+    keyPoolState: Arc<ArcSwap<ApiKeyPoolState>>,
 }
 
 impl ModelConfigManager {
@@ -287,6 +301,15 @@ impl ModelConfigManager {
     ) -> Result<ProviderProfile, ModelConfigError> {
         let provider = self.loadProviderFromDataStore(providerId)?;
         self.hydrateLocalProviderModels(provider)
+    }
+
+    /// Reads the profile and its credential revision from one preference snapshot.
+    pub(crate) fn providerAuthProfile(&self, providerId: &str) -> Result<(ProviderProfile, Option<String>), ModelConfigError> {
+        let preferences = self.modelConfigDataStore.data()?;
+        let profile = self.readProviderFromPreferences(&preferences, providerId)?;
+        let revision = preferences.get(&authProfileRevisionKey(providerId)).cloned()
+            .map(serde_json::from_value).transpose()?;
+        Ok((profile, revision))
     }
 
     /// Reports capabilities only for an existing model, independently of request-time validation.
@@ -489,7 +512,7 @@ impl ModelConfigManager {
     }
 
     /// Replaces an existing provider profile after validation.
-    pub fn updateProviderProfile(
+    pub async fn updateProviderProfile(
         &self,
         mut provider: ProviderProfile,
     ) -> Result<ProviderProfile, ModelConfigError> {
@@ -536,10 +559,10 @@ impl ModelConfigManager {
                     entry.lastUsed = saved.lastUsed;
                     entry.errorCount = saved.errorCount;
                     if entry.availabilityStatus != saved.availabilityStatus || (!saved.isEnabled && entry.isEnabled) {
-                        self.keyPoolState.lock().expect("key health mutex poisoned").clear(&provider.id, &entry.key);
+                        self.clearKeyHealth(&provider.id, std::iter::once(entry.key.as_str()));
                     }
                 } else {
-                    self.keyPoolState.lock().expect("key health mutex poisoned").clear(&provider.id, &entry.key);
+                    self.clearKeyHealth(&provider.id, std::iter::once(entry.key.as_str()));
                 }
             }
             Self::assertProviderNameUniqueInPreferences(
@@ -550,25 +573,39 @@ impl ModelConfigManager {
             Self::writeProvider(preferences, &provider)?;
             let staleIds = clearToolPkgCredential.then(|| provider.id.clone()).into_iter().collect();
             Ok(((), staleIds))
-        })?;
+        }).await?;
         Ok(provider)
     }
 
     /// Orders profile identity changes and secret cleanup against the node's auth operations.
-    fn editProviderProfiles<T>(
+    async fn editProviderProfiles<T>(
         &self,
         edit: impl FnOnce(&mut Preferences) -> Result<(T, Vec<String>), ModelConfigError>,
     ) -> Result<T, ModelConfigError> {
-        ToolPkgProviderAuthService::editProviderProfiles(&self.storage, || {
-            self.modelConfigDataStore.try_edit_result(edit)
-        })
+        let mut transaction = ToolPkgProviderAuthService::beginProfileEdit(&self.storage).await;
+        self.commitProviderEdit(&mut transaction, edit)
+    }
+
+    /// Saves the new profile and its authorization revision in one preference edit.
+    fn commitProviderEdit<T>(
+        &self,
+        transaction: &mut ProviderProfileEdit,
+        edit: impl FnOnce(&mut Preferences) -> Result<(T, Vec<String>), ModelConfigError>,
+    ) -> Result<T, ModelConfigError> {
+        transaction.commit(|| self.modelConfigDataStore.try_edit_result(|preferences| {
+            let (result, stale) = edit(preferences)?;
+            for providerId in &stale {
+                preferences.set(&authProfileRevisionKey(providerId), serde_json::json!(uuid::Uuid::new_v4().to_string()));
+            }
+            Ok((result, stale))
+        }))
     }
 
     /// Reserves and persists one credential under the preference store's atomic edit lock.
     pub(crate) fn reserveProviderApiKey(&self, providerId: &str) -> Result<String, ModelConfigError> {
         self.modelConfigDataStore.try_edit_result(|preferences| {
             let mut provider = self.readProviderFromPreferences(preferences, providerId)?;
-            let key = self.keyPoolState.lock().expect("key health mutex poisoned")
+            let key = self.keyPoolState.load()
                 .reserve(&mut provider, operit_host_api::TimeUtils::currentTimeMillis())
                 .map_err(ModelConfigError::ApiKeyPool)?;
             Self::writeProvider(preferences, &provider)?;
@@ -580,9 +617,14 @@ impl ModelConfigManager {
     pub(crate) fn reportProviderApiKey(&self, providerId: &str, key: &str, startedAt: i64, outcome: ApiKeyOutcome) -> Result<(), ModelConfigError> {
         self.modelConfigDataStore.try_edit_result(|preferences| {
             let mut provider = self.readProviderFromPreferences(preferences, providerId)?;
-            self.keyPoolState.lock().expect("key health mutex poisoned").report(
-                &mut provider, key, startedAt, outcome, operit_host_api::TimeUtils::currentTimeMillis(),
-            );
+            let now = operit_host_api::TimeUtils::currentTimeMillis();
+            let original = provider.clone();
+            self.keyPoolState.rcu(|current| {
+                let mut state = (**current).clone();
+                provider.clone_from(&original);
+                state.report(&mut provider, key, startedAt, outcome, now);
+                state
+            });
             if outcome != ApiKeyOutcome::Success { Self::writeProvider(preferences, &provider)?; }
             Ok(())
         })
@@ -591,13 +633,21 @@ impl ModelConfigManager {
     /// Clears node-local credential blocks and cooldowns after an explicit user action.
     pub fn clearProviderApiKeyFailures(&self, providerId: &str) -> Result<(), ModelConfigError> {
         let provider = self.getProviderProfile(providerId)?;
-        let mut state = self.keyPoolState.lock().expect("key health mutex poisoned");
-        for entry in &provider.apiKeyPool { state.clear(providerId, &entry.key); }
+        self.clearKeyHealth(providerId, provider.apiKeyPool.iter().map(|entry| entry.key.as_str()));
         Ok(())
     }
 
+    /// Publishes a single health revision for the specified credentials.
+    fn clearKeyHealth<'a>(&self, providerId: &str, keys: impl Iterator<Item = &'a str> + Clone) {
+        self.keyPoolState.rcu(|current| {
+            let mut state = (**current).clone();
+            for key in keys.clone() { state.clear(providerId, key); }
+            state
+        });
+    }
+
     /// Replaces the default provider profile and preserves its id.
-    pub fn replaceDefaultProviderProfile(
+    pub async fn replaceDefaultProviderProfile(
         &self,
         mut provider: ProviderProfile,
     ) -> Result<ProviderProfile, ModelConfigError> {
@@ -616,12 +666,12 @@ impl ModelConfigManager {
             Self::writeProvider(preferences, &provider)?;
             let staleIds = clearToolPkgCredential.then(|| provider.id.clone()).into_iter().collect();
             Ok(((), staleIds))
-        })?;
+        }).await?;
         Ok(provider)
     }
 
     /// Deletes one provider profile and removes it from provider order.
-    pub fn deleteProvider(&self, providerId: &str) -> Result<(), ModelConfigError> {
+    pub async fn deleteProvider(&self, providerId: &str) -> Result<(), ModelConfigError> {
         let providerKey = self.providerKey(providerId);
         self.editProviderProfiles(|preferences| {
             self.assertProviderExistsInPreferences(preferences, providerId)?;
@@ -630,7 +680,7 @@ impl ModelConfigManager {
             let staleIds = ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId)
                 .then(|| providerId.to_string()).into_iter().collect();
             Ok(((), staleIds))
-        })?;
+        }).await?;
         for (key, stored) in self
             .connectionTestDataStore
             .typedEntries::<StoredModelConnectionTest>()?
@@ -643,7 +693,7 @@ impl ModelConfigManager {
     }
 
     /// Adds another account to a saved profile by joining its API key pool.
-    pub fn addProviderAccount(
+    pub async fn addProviderAccount(
         &self,
         providerId: &str,
         apiKey: String,
@@ -695,7 +745,7 @@ impl ModelConfigManager {
             ));
             Self::writeProvider(preferences, &provider)?;
             Ok(((), Vec::new()))
-        })?;
+        }).await?;
         self.getProviderProfile(providerId)
     }
 
@@ -1411,6 +1461,7 @@ impl ModelConfigManager {
             "apiKeyPool": keys,
             "keyRotationMode": provider.keyRotationMode,
             "customHeaders": provider.customHeaders,
+            "httpOptions": provider.httpOptions,
             "requestLimitPerMinute": provider.requestLimitPerMinute,
             "maxConcurrentRequests": provider.maxConcurrentRequests,
             "modelId": model.id,
@@ -1509,7 +1560,7 @@ impl ModelConfigManager {
     }
 
     /// Imports provider profiles, assigning numeric name suffixes to resolve display-name collisions.
-    pub fn importAllProvidersFromBackupContent(
+    pub async fn importAllProvidersFromBackupContent(
         &self,
         jsonContent: &str,
     ) -> Result<ModelConfigImportResult, String> {
@@ -1523,12 +1574,22 @@ impl ModelConfigManager {
             serde_json::from_value::<ProviderProfile>(record)
                 .map_err(|error| format!("模型配置备份第 {} 项无法解析：{error}", index + 1))
         }).collect::<Result<Vec<_>, _>>()?;
-        self.importProviderProfiles(providers)
+        self.importProviderProfiles(providers).await
     }
 
     /// Applies the same validation and name collision policy to decoded provider imports.
-    pub(crate) fn importProviderProfiles(
+    pub(crate) async fn importProviderProfiles(
         &self,
+        providers: Vec<ProviderProfile>,
+    ) -> Result<ModelConfigImportResult, String> {
+        let mut transaction = ToolPkgProviderAuthService::beginProfileEdit(&self.storage).await;
+        self.importProviderProfilesIn(&mut transaction, providers)
+    }
+
+    /// Applies a streamed import inside the already acquired authorization transaction.
+    pub(crate) fn importProviderProfilesIn(
+        &self,
+        transaction: &mut ProviderProfileEdit,
         mut providers: Vec<ProviderProfile>,
     ) -> Result<ModelConfigImportResult, String> {
         if providers.is_empty() {
@@ -1587,7 +1648,7 @@ impl ModelConfigManager {
             }
         }
 
-        self.editProviderProfiles(|preferences| {
+        self.commitProviderEdit(transaction, |preferences| {
             let providerIds = Self::readProviderList(preferences)?;
             let currentProviderIds = providerIds.iter().cloned().collect::<HashSet<_>>();
             let mut occupiedNames = HashSet::new();
@@ -1677,6 +1738,7 @@ impl ModelConfigManager {
             currentKeyIndex: provider.currentKeyIndex,
             keyRotationMode: provider.keyRotationMode.clone(),
             customHeaders: provider.customHeaders.clone(),
+            httpOptions: provider.httpOptions.clone(),
             requestLimitPerMinute: provider.requestLimitPerMinute,
             maxConcurrentRequests: provider.maxConcurrentRequests,
             pricing,
@@ -2334,8 +2396,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    #[test]
-    fn completed_connection_tests_survive_reopen_and_follow_model_lifecycle() {
+    #[tokio::test]
+    async fn completed_connection_tests_survive_reopen_and_follow_model_lifecycle() {
         use operit_model::FunctionType::FunctionType;
         use operit_model::ModelConfigData::{ModelProfile, ProviderProfile};
         use operit_providers::chat::llmprovider::ModelConfigConnectionTester::{
@@ -2482,7 +2544,7 @@ mod tests {
                 .getModelConnectionTestResults(&provider.id)
                 .unwrap()
                 .is_empty());
-            manager.deleteProvider(&other.id).unwrap();
+            manager.deleteProvider(&other.id).await.unwrap();
             assert!(manager
                 .connectionTestDataStore
                 .typedEntries::<super::StoredModelConnectionTest>()
@@ -2730,8 +2792,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn local_llm_settings_and_remote_inference_references_survive_hydration() {
+    #[tokio::test]
+    async fn local_llm_settings_and_remote_inference_references_survive_hydration() {
         use operit_local_models::{
             LocalModelCatalog::LocalModelCatalog,
             LocalModelRegistry::{InstalledLocalModel, LocalModelRegistrySnapshot},
@@ -2753,7 +2815,7 @@ mod tests {
                 installedAtMs: 1,
                 verifiedAtMs: Some(1),
             });
-            registry_store.write(&registry).unwrap();
+            registry_store.write(&registry).await.unwrap();
             let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let provider_id = local_provider(&manager);
             let mut model = manager.getModelProfile(&provider_id, &model_id).unwrap();
@@ -2785,15 +2847,15 @@ mod tests {
             provider.models.push(remote.clone());
             manager.saveProviderToDataStore(&provider).unwrap();
             registry.installedModels.clear();
-            registry_store.write(&registry).unwrap();
+            registry_store.write(&registry).await.unwrap();
             let models = manager.getProviderProfile(&provider_id).unwrap().models;
             assert_eq!(models, vec![remote]);
         }
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[test]
-    fn local_model_installation_preserves_an_explicit_remote_inference_binding() {
+    #[tokio::test]
+    async fn local_model_installation_preserves_an_explicit_remote_inference_binding() {
         use operit_local_models::{
             LocalModelCatalog::LocalModelCatalog,
             LocalModelRegistry::{InstalledLocalModel, LocalModelRegistrySnapshot},
@@ -2813,7 +2875,7 @@ mod tests {
                 installedAtMs: 1,
                 verifiedAtMs: Some(1),
             });
-            registry_store.write(&registry).unwrap();
+            registry_store.write(&registry).await.unwrap();
             let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let provider_id = local_provider(&manager);
             let local = manager.getModelProfile(&provider_id, &model_id).unwrap();
@@ -2840,12 +2902,13 @@ mod tests {
             // Removing and reinstalling this node's weights must not change the remote reference.
             registry_store
                 .write(&LocalModelRegistrySnapshot::empty())
+                .await
                 .unwrap();
             assert_eq!(
                 reloaded.getModelProfile(&provider_id, &model_id).unwrap(),
                 remote
             );
-            registry_store.write(&registry).unwrap();
+            registry_store.write(&registry).await.unwrap();
             assert_eq!(
                 reloaded.getModelProfile(&provider_id, &model_id).unwrap(),
                 remote
@@ -2912,15 +2975,15 @@ mod tests {
         fs::remove_dir_all(root).expect("remove model config test root");
     }
 
-    #[test]
-    fn delete_and_recreate_local_provider() {
+    #[tokio::test]
+    async fn delete_and_recreate_local_provider() {
         let root = unique_test_root("delete_and_recreate_local_provider");
         setup_test_runtime(root.clone());
         {
             let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let original_id = local_provider(&manager);
             manager
-                .deleteProvider(&original_id)
+                .deleteProvider(&original_id).await
                 .expect("delete first local provider");
             assert!(matches!(
                 manager.getProviderProfile(&original_id),
@@ -2946,7 +3009,7 @@ mod tests {
             assert_eq!(provider.name, "Local Models");
             assert_eq!(provider.providerType, ApiProviderType::LOCAL_MODEL);
             manager
-                .deleteProvider(&provider_id)
+                .deleteProvider(&provider_id).await
                 .expect("delete recreated local provider");
             assert!(!manager
                 .getProviderIds()
@@ -2962,8 +3025,8 @@ mod tests {
     }
 
     /// Verifies concurrent requests retain affinity and stale drafts preserve fault-driven selection.
-    #[test]
-    fn api_key_pool_reservations_are_atomic_and_survive_editor_save() {
+    #[tokio::test]
+    async fn api_key_pool_reservations_are_atomic_and_survive_editor_save() {
         use operit_model::ApiKeyInfo::ApiKeyInfo;
         let root = unique_test_root("api_key_pool_atomic");
         setup_test_runtime(root.clone());
@@ -2972,7 +3035,7 @@ mod tests {
         let mut provider = manager.getProviderProfile(id).unwrap();
         provider.useMultipleApiKeys = true;
         provider.apiKeyPool = (0..3).map(|i| ApiKeyInfo::new(i.to_string(), format!("fixture-{i}"))).collect();
-        let stale_editor = manager.updateProviderProfile(provider).unwrap();
+        let stale_editor = manager.updateProviderProfile(provider).await.unwrap();
         let workers: Vec<_> = (0..12).map(|_| {
             let manager = manager.clone();
             std::thread::spawn(move || manager.reserveProviderApiKey(id).unwrap())
@@ -2982,7 +3045,7 @@ mod tests {
         assert!(keys.iter().all(|key| key == "fixture-0"));
         manager.reportProviderApiKey(id, "fixture-0", 0, super::ApiKeyOutcome::Authentication).unwrap();
         assert_eq!(manager.reserveProviderApiKey(id).unwrap(), "fixture-1");
-        manager.updateProviderProfile(stale_editor).unwrap();
+        manager.updateProviderProfile(stale_editor).await.unwrap();
         let saved = manager.getProviderProfile(id).unwrap();
         assert_eq!(saved.currentKeyIndex, 1);
         assert_eq!(saved.apiKeyPool.iter().map(|key| key.usageCount).sum::<i64>(), 13);
@@ -2992,7 +3055,7 @@ mod tests {
         let mut edited = manager.getProviderProfile(id).unwrap();
         edited.apiKeyPool[2].isEnabled = false;
         edited.apiKeyPool.insert(0, ApiKeyInfo::new("new".into(), "fixture-new".into()));
-        manager.updateProviderProfile(edited).unwrap();
+        manager.updateProviderProfile(edited).await.unwrap();
         let another_manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         assert_eq!(another_manager.reserveProviderApiKey(id).unwrap(), "fixture-1");
         assert_eq!(another_manager.getProviderProfile(id).unwrap().currentKeyIndex, 2);
@@ -3001,8 +3064,8 @@ mod tests {
         assert_eq!(manager.getProviderProfile(id).unwrap().apiKeyPool[1].errorCount, 1);
     }
 
-    #[test]
-    fn provider_model_update_keeps_existing_api_key() {
+    #[tokio::test]
+    async fn provider_model_update_keeps_existing_api_key() {
         let root = unique_test_root("provider_internal_update_keeps_latest_api_key");
         setup_test_runtime(root.clone());
         let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
@@ -3012,7 +3075,7 @@ mod tests {
             .expect("default provider");
         provider.apiKey = "sk-latest".to_string();
         manager
-            .updateProviderProfile(provider)
+            .updateProviderProfile(provider).await
             .expect("update api key");
 
         manager
@@ -3031,8 +3094,8 @@ mod tests {
     }
 
     /// Restores only explicitly retired provider types and rejects unknown types with an item index.
-    #[test]
-    fn import_all_providers_normalizes_retired_types_only() {
+    #[tokio::test]
+    async fn import_all_providers_normalizes_retired_types_only() {
         let root = unique_test_root("import_retired_provider");
         setup_test_runtime(root.clone());
         let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
@@ -3041,16 +3104,16 @@ mod tests {
         let mut backup = serde_json::to_value(vec![provider]).unwrap();
         backup[0]["providerType"] = serde_json::json!("IFLOW");
         backup[0]["providerTypeId"] = serde_json::json!("IFLOW");
-        assert_eq!(manager.importAllProvidersFromBackupContent(&backup.to_string()).unwrap().new, 1);
+        assert_eq!(manager.importAllProvidersFromBackupContent(&backup.to_string()).await.unwrap().new, 1);
         assert_eq!(manager.getProviderProfile("restored-iflow").unwrap().providerType, ApiProviderType::OTHER);
         backup[0]["providerType"] = serde_json::json!("UNKNOWN_PROVIDER");
-        assert!(manager.importAllProvidersFromBackupContent(&backup.to_string()).unwrap_err().contains("第 1 项"));
+        assert!(manager.importAllProvidersFromBackupContent(&backup.to_string()).await.unwrap_err().contains("第 1 项"));
         let _ = fs::remove_dir_all(root);
     }
 
     /// Verifies exported provider JSON restores a new provider with its API key.
-    #[test]
-    fn import_all_providers_from_backup_content_restores_provider() {
+    #[tokio::test]
+    async fn import_all_providers_from_backup_content_restores_provider() {
         use operit_model::ModelConfigData::{ModelSummarySettings, ProviderProfile};
         let root = unique_test_root("import_all_providers_from_backup_content_restores_provider");
         setup_test_runtime(root.clone());
@@ -3069,7 +3132,7 @@ mod tests {
         let backup = backup.to_string();
 
         let result = manager
-            .importAllProvidersFromBackupContent(&backup)
+            .importAllProvidersFromBackupContent(&backup).await
             .expect("import model configuration backup");
 
         assert_eq!(result.new, 1);
@@ -3101,8 +3164,8 @@ mod tests {
     }
 
     /// Resolves backup and target name collisions without changing provider data or reimport identities.
-    #[test]
-    fn import_all_providers_assigns_numeric_suffixes_to_duplicate_names() {
+    #[tokio::test]
+    async fn import_all_providers_assigns_numeric_suffixes_to_duplicate_names() {
         let root = unique_test_root("import_provider_name_collisions");
         setup_test_runtime(root.clone());
         let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
@@ -3129,7 +3192,7 @@ mod tests {
             providers.push(provider);
         }
         let backup = serde_json::to_string(&providers).unwrap();
-        let result = manager.importAllProvidersFromBackupContent(&backup).unwrap();
+        let result = manager.importAllProvidersFromBackupContent(&backup).await.unwrap();
         assert_eq!((result.new, result.updated, result.skipped, result.total), (5, 0, 0, 5));
         for (source, expectedName) in providers.iter().zip(["Shared3", "Shared4", "Shared2", "Untouched", "Untouched1"]) {
             let imported = manager.getProviderProfile(&source.id).unwrap();
@@ -3139,21 +3202,21 @@ mod tests {
         }
         assert_eq!(serde_json::to_value(manager.getProviderProfile(&retainedId).unwrap()).unwrap(), retainedBefore);
         let beforeReimport = manager.exportAllProviders().unwrap();
-        let result = manager.importAllProvidersFromBackupContent(&backup).unwrap();
+        let result = manager.importAllProvidersFromBackupContent(&backup).await.unwrap();
         assert_eq!((result.new, result.updated, result.skipped, result.total), (0, 5, 0, 5));
         assert_eq!(manager.exportAllProviders().unwrap(), beforeReimport);
     }
 
     /// Keeps identity collisions invalid even when duplicate display names can be renamed.
-    #[test]
-    fn import_all_providers_rejects_duplicate_ids_before_writing() {
+    #[tokio::test]
+    async fn import_all_providers_rejects_duplicate_ids_before_writing() {
         let root = unique_test_root("import_provider_duplicate_ids");
         setup_test_runtime(root.clone());
         let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         let provider = manager.getProviderProfile(ModelConfigManager::DEFAULT_PROVIDER_ID).unwrap();
         let beforeImport = manager.exportAllProviders().unwrap();
         let backup = serde_json::to_string(&vec![provider.clone(), provider]).unwrap();
-        assert!(manager.importAllProvidersFromBackupContent(&backup).unwrap_err().starts_with("模型配置备份包含重复 ID："));
+        assert!(manager.importAllProvidersFromBackupContent(&backup).await.unwrap_err().starts_with("模型配置备份包含重复 ID："));
         assert_eq!(manager.exportAllProviders().unwrap(), beforeImport);
     }
 
@@ -3188,8 +3251,8 @@ mod tests {
     }
 
     /// Verifies renaming a provider onto an occupied name is rejected.
-    #[test]
-    fn update_provider_profile_rejects_duplicate_name() {
+    #[tokio::test]
+    async fn update_provider_profile_rejects_duplicate_name() {
         let root = unique_test_root("update_provider_profile_rejects_duplicate_name");
         setup_test_runtime(root.clone());
         let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
@@ -3214,7 +3277,7 @@ mod tests {
             .expect("created provider");
         provider.name = "Second provider".to_string();
         let error = manager
-            .updateProviderProfile(provider)
+            .updateProviderProfile(provider).await
             .expect_err("duplicate provider name should be rejected");
         assert!(matches!(
             error,
@@ -4056,21 +4119,21 @@ mod tests {
             assert!(codex.models.iter().any(|m| m.id == "gpt-codex-new-fast" && !m.custom));
 
             let pooled = manager
-                .addProviderAccount(&codexId, "first-account".to_string())
+                .addProviderAccount(&codexId, "first-account".to_string()).await
                 .expect("add first account");
             assert!(pooled.useMultipleApiKeys);
             let pooled = manager
-                .addProviderAccount(&codexId, "second-account".to_string())
+                .addProviderAccount(&codexId, "second-account".to_string()).await
                 .expect("add second account");
             assert_eq!(pooled.apiKeyPool.len(), 2);
             assert_eq!(pooled.apiKeyPool[0].key, "first-account");
             assert_eq!(pooled.apiKeyPool[1].key, "second-account");
             assert!(matches!(
-                manager.addProviderAccount(&codexId, "second-account".to_string()),
+                manager.addProviderAccount(&codexId, "second-account".to_string()).await,
                 Err(ModelConfigError::ApiKeyPool(_))
             ));
             assert!(matches!(
-                manager.addProviderAccount(&codexId, "  ".to_string()),
+                manager.addProviderAccount(&codexId, "  ".to_string()).await,
                 Err(ModelConfigError::ApiKeyPool(_))
             ));
         }

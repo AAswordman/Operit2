@@ -14,6 +14,7 @@ default = ["javascript"]
 javascript = []
 
 [dependencies]
+arc-swap = "1.9.5"
 operit-vfs = { version = "0.1.0", path = "../../foundation/vfs" }
 async-trait.workspace = true
 aes = "0.8"

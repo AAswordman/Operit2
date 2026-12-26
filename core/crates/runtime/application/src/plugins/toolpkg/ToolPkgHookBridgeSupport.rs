@@ -1,3 +1,7 @@
+use arc_swap::ArcSwapOption;
+use std::sync::Arc;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+
 use operit_host_api::HostManager::HostManager;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
@@ -22,8 +26,8 @@ impl ToolPkgBridgeRuntime {
     pub fn package_manager(&self) -> RuntimePackageManager {
         self.tool_handler
             .getOrCreatePackageManager()
-            .lock()
-            .expect("package manager mutex poisoned")
+            .load_full()
+            .as_ref()
             .clone()
     }
 
@@ -38,6 +42,50 @@ impl ToolPkgBridgeRuntime {
     }
 }
 
+/// Starts a single asynchronous consumer and accepts submissions during startup.
+pub(super) struct NotificationQueue<T> {
+    sender: ArcSwapOption<UnboundedSender<T>>,
+    start_error: ArcSwapOption<String>,
+}
+
+impl<T> NotificationQueue<T> {
+    /// Creates an empty queue with no scheduled consumer.
+    pub(super) const fn new() -> Self {
+        Self {
+            sender: ArcSwapOption::const_empty(),
+            start_error: ArcSwapOption::const_empty(),
+        }
+    }
+
+    /// Enqueues one item and lets the first submitter schedule the consumer.
+    pub(super) fn send(
+        &self,
+        item: T,
+        start: impl FnOnce(UnboundedReceiver<T>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let sender = match self.sender.load_full() {
+            Some(sender) => sender,
+            None => {
+                let (sender, receiver) = mpsc::unbounded_channel();
+                let sender = Arc::new(sender);
+                let previous = self.sender.compare_and_swap(&None::<Arc<UnboundedSender<T>>>, Some(sender.clone()));
+                if let Some(previous) = &*previous {
+                    previous.clone()
+                } else {
+                    if let Err(error) = start(receiver) {
+                        self.start_error.store(Some(Arc::new(error.clone())));
+                        return Err(error);
+                    }
+                    sender
+                }
+            }
+        };
+        sender.send(item).map_err(|error| {
+            self.start_error.load_full().map_or_else(|| error.to_string(), |error| (*error).clone())
+        })
+    }
+}
+
 /// Enqueues notifications in order on one Host-owned asynchronous consumer.
 pub fn scheduleToolPkgNotification(
     task_name: &'static str,
@@ -45,11 +93,8 @@ pub fn scheduleToolPkgNotification(
 ) {
     type Notification =
         Box<dyn FnOnce() -> operit_plugin_sdk::javascript::JsExecutionFuture<()> + Send>;
-    static QUEUE: std::sync::OnceLock<
-        Result<tokio::sync::mpsc::UnboundedSender<Notification>, String>,
-    > = std::sync::OnceLock::new();
-    let queue = QUEUE.get_or_init(|| {
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Notification>();
+    static QUEUE: NotificationQueue<Notification> = NotificationQueue::new();
+    let result = QUEUE.send(Box::new(task), |mut receiver| {
         operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeAsyncTask(
                 "operit-toolpkg-notifications",
@@ -61,15 +106,8 @@ pub fn scheduleToolPkgNotification(
                     })
                 }),
             )
-            .map_err(|error| error.to_string())?;
-        Ok(sender)
+            .map_err(|error| error.to_string())
     });
-    let result = match queue {
-        Ok(sender) => sender
-            .send(Box::new(task))
-            .map_err(|error| error.to_string()),
-        Err(error) => Err(error.clone()),
-    };
     if let Err(error) = result {
         operit_util::AppLogger::AppLogger::e(
             "ToolPkgHookBridge",

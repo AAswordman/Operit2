@@ -1,5 +1,8 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use arc_swap::ArcSwap;
+use std::sync::Arc;
+
+use crate::services::core::snapshotEntry;
 
 use operit_model::ContextWindowBreakdown::ContextWindowBreakdown;
 use operit_providers::chat::EnhancedAIService::EnhancedAIService;
@@ -22,7 +25,7 @@ pub struct TokenStatisticsDelegate {
     pub cumulativeInputTokensByChatKey: HashMap<String, i64>,
     pub cumulativeOutputTokensByChatKey: HashMap<String, i64>,
     // Sends and summaries run on deep-cloned workers; estimates must reach the owning Core.
-    windows: Arc<Mutex<HashMap<String, MutableStateFlow<WindowState>>>>,
+    windows: Arc<ArcSwap<HashMap<String, MutableStateFlow<WindowState>>>>,
     pub perRequestTokenCountByChatKey: HashMap<String, Option<(i64, i64)>>,
     pub activeChatId: Option<String>,
 }
@@ -41,7 +44,7 @@ impl TokenStatisticsDelegate {
             lastCurrentWindowSize: 0,
             cumulativeInputTokensByChatKey: HashMap::new(),
             cumulativeOutputTokensByChatKey: HashMap::new(),
-            windows: Arc::new(Mutex::new(HashMap::new())),
+            windows: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             perRequestTokenCountByChatKey: HashMap::new(),
             activeChatId: None,
         }
@@ -145,7 +148,7 @@ impl TokenStatisticsDelegate {
         self.lastCurrentWindowSize = 0;
         self.cumulativeInputTokensByChatKey.clear();
         self.cumulativeOutputTokensByChatKey.clear();
-        let flows: Vec<_> = self.windows.lock().unwrap().values().cloned().collect();
+        let flows: Vec<_> = self.windows.load().values().cloned().collect();
         for flow in flows {
             flow.update(|state| *state = (state.0 + 1, None));
         }
@@ -232,8 +235,7 @@ impl TokenStatisticsDelegate {
 
     /// Shares a revision and an atomic window snapshot across workers for one chat.
     pub(crate) fn windowFlow(&self, key: String) -> MutableStateFlow<WindowState> {
-        self.windows.lock().expect("window cache poisoned")
-            .entry(key).or_insert_with(|| mutableStateFlow((0, None))).clone()
+        snapshotEntry(&self.windows, key, || mutableStateFlow((0, None)))
     }
 
     #[cfg(test)]

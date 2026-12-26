@@ -380,7 +380,7 @@ mod tests {
                 device.host.clone(),
                 RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
             )
-            .writeBytes(path, b"remote language")
+            .writeOrdinaryBytes(path, b"remote language")
             .is_err());
         }
     }
@@ -413,7 +413,7 @@ mod tests {
             let saved = device.host.readBytes(path).unwrap();
             assert_eq!(RuntimeStorageLayout::runtimeStorageOwnership(path).unwrap(), RuntimeStorageLayout::RuntimeStorageOwnership::CoreNode);
             assert!(operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore::new(device.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH)
-                .writeBytes(path, b"remote selection").is_err());
+                .writeOrdinaryBytes(path, b"remote selection").is_err());
             prepareLayout(device.host.clone()).unwrap();
             let declarations = schema();
             let registry = operit_store::PreferenceMerge::registry(device.host.clone(), &declarations, [], |_, _| true).unwrap();

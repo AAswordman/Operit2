@@ -8,15 +8,16 @@ function __operitInstallToolPkgRouteApi() {
     /** Uses the existing scoped host Promise bridge. */
     function invoke(binding, args) { return __operitInvokeHostAsync(binding, args); }
     /** Creates a collector whose cancellation interrupts the source's pending storage wait. */
-    function watch(route, receiver, args, binding, remote) {
+    function watch(route, receiver, args, binding) {
+        var remote;
         var opening = null, closing = null, stopped = false, pending = false;
         var controller = new AbortController();
         /** Opens the selected implementation once on the first consumer read. */
-        function open() {
-            if (opening === null) opening = remote
-                ? invoke(__operitNativeOpenCoreRouteWatch, ["watchToolPkgRoute", route.name, { bindingKey: binding, arguments: args }])
-                : Promise.resolve({ iterator: route.implementation.apply(receiver, args.concat(controller.signal)) });
-            return opening;
+        async function open() {
+            remote = await invoke(__operitNativeShouldRouteToolPkg, [binding, true]);
+            if (stopped) return null;
+            if (remote) return invoke(__operitNativeOpenCoreRouteWatch, ["watchToolPkgRoute", route.name, { bindingKey: binding, arguments: args }]);
+            return { iterator: route.implementation.apply(receiver, args.concat(controller.signal)) };
         }
         /** Aborts pending source waits before returning the generator. */
         function close() {
@@ -24,6 +25,7 @@ function __operitInstallToolPkgRouteApi() {
             controller.abort();
             if (opening === null) return Promise.resolve();
             if (closing === null) closing = opening.then(/** Releases the exact opened collector. */ function (source) {
+                if (source === null) return;
                 if (remote) { __operitNativeCloseCoreRouteWatch(source.subscriptionId); return; }
                 return source.iterator.return();
             });
@@ -38,7 +40,8 @@ function __operitInstallToolPkgRouteApi() {
                 if (pending) throw new Error("Route stream already has a pending read");
                 pending = true;
                 try {
-                    var source = await open();
+                    if (opening === null) opening = open();
+                    var source = await opening;
                     if (stopped) return { done: true, value: undefined };
                     var result = remote ? await invoke(__operitNativeNextCoreRouteWatch, [source.subscriptionId]) : await source.iterator.next();
                     if (stopped || result === null || result.done) { await close(); return { done: true, value: undefined }; }
@@ -68,6 +71,19 @@ function __operitInstallToolPkgRouteApi() {
             throw error;
         }
     }
+    /** Resolves routing outside the realm before invoking the selected implementation. */
+    async function call(route, receiver, args, binding) {
+        if (!(await invoke(__operitNativeShouldRouteToolPkg, [binding, false]))) {
+            return route.implementation.apply(receiver, args);
+        }
+        var inputs = [];
+        args.forEach(/** Finds async input streams by their standard protocol. */ function (value, index) {
+            if (value !== null && value !== undefined && typeof value[Symbol.asyncIterator] === "function") inputs.push(index);
+        });
+        if (inputs.length > 1) throw new TypeError("A routed method supports one async input stream");
+        if (inputs.length === 1) return push(route, args, binding, inputs[0]);
+        return invoke(__operitNativeCallCoreRoute, ["callToolPkgRoute", route.name, { bindingKey: binding, arguments: args }]);
+    }
     /** Retains the actual local method and derives its remote identity from its declaring service. */
     api.route = function (options) {
         if (!options || !Number.isInteger(options.binding) || options.binding < 0) throw new TypeError("Route binding must be an argument index");
@@ -91,16 +107,8 @@ function __operitInstallToolPkgRouteApi() {
                 var args = Array.from(arguments);
                 var binding = args[route.binding];
                 if (typeof binding !== "string" || !binding.trim()) throw new TypeError("Route Binding key must be a nonempty string");
-                var remote = __operitNativeShouldRouteToolPkg(binding, generator);
-                if (generator) return watch(route, this, args, binding, remote);
-                if (!remote) return implementation.apply(this, args);
-                var inputs = [];
-                args.forEach(/** Finds async input streams by their standard protocol. */ function (value, index) {
-                    if (value !== null && value !== undefined && typeof value[Symbol.asyncIterator] === "function") inputs.push(index);
-                });
-                if (inputs.length > 1) throw new TypeError("A routed method supports one async input stream");
-                if (inputs.length === 1) return push(route, args, binding, inputs[0]);
-                return invoke(__operitNativeCallCoreRoute, ["callToolPkgRoute", route.name, { bindingKey: binding, arguments: args }]);
+                if (generator) return watch(route, this, args, binding);
+                return call(route, this, args, binding);
             };
         };
     };

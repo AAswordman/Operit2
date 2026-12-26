@@ -1,9 +1,11 @@
+import 'package:archive/archive.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/host/AppToastController.dart';
@@ -20,6 +22,15 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 /// Verifies data settings layout, typography, and explicit transfer actions.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('operit/runtime'), (
+          call,
+        ) async {
+          expect(call.method, 'recentCrashFiles');
+          return <String, Uint8List>{};
+        });
+  });
   final originalFileSelector = FileSelectorPlatform.instance;
 
   tearDown(() => FileSelectorPlatform.instance = originalFileSelector);
@@ -242,11 +253,11 @@ void main() {
     expect(saver.text, contains('[CLIENT] '));
     expect(saver.text, contains('客户端诊断测试 🚀'));
     expect(saver.name, startsWith('operit-diagnostics-'));
-    expect(saver.name, endsWith('.log'));
-    expect(saver.mimeType, 'text/plain');
-    expect(saver.extensions, <String>['log', 'txt']);
+    expect(saver.name, endsWith('.zip'));
+    expect(saver.mimeType, 'application/zip');
+    expect(saver.extensions, <String>['zip']);
     expect(
-      find.text(l10n.savedTo('/selected/diagnostics.log')),
+      find.text(l10n.savedTo('/selected/diagnostics.zip')),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
@@ -284,7 +295,7 @@ void main() {
     expect(saver.text, contains('客户端诊断测试 🚀'));
     expect(
       find.text(
-        l10n.settingsDataLogsExportPartial('/selected/diagnostics.log'),
+        l10n.settingsDataLogsExportPartial('/selected/diagnostics.zip'),
       ),
       findsOneWidget,
     );
@@ -447,8 +458,12 @@ class _LogSavePlatform extends FileSelectorPlatform {
     if (cancel) {
       return null;
     }
-    text = utf8.decode(await file.readAsBytes());
-    return FileSaveLocation('/selected/diagnostics.log');
+    final zip = ZipDecoder().decodeBytes(
+      await file.readAsBytes(),
+      verify: true,
+    );
+    text = utf8.decode(zip.findFile('diagnostics.log')!.content);
+    return FileSaveLocation('/selected/diagnostics.zip');
   }
 }
 

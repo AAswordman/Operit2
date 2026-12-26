@@ -9,12 +9,15 @@ use operit_providers::runtime_support::ProviderRuntimeContext;
 use operit_store::PreferencesDataStore::StateFlow;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
-use std::sync::{Arc, RwLock};
+use arc_swap::ArcSwap;
+use std::sync::Arc;
+
+use crate::services::core::updateSnapshot;
 
 /// Shares each live core's authoritative execution flow without borrowing its runtime holder.
 #[derive(Clone, Default)]
 pub(crate) struct ChatRuntimeProcessingState {
-    sources: Arc<RwLock<HashMap<ChatRuntimeSlot, StateFlow<HashMap<String, ChatExecutionState>>>>>,
+    sources: Arc<ArcSwap<HashMap<ChatRuntimeSlot, StateFlow<HashMap<String, ChatExecutionState>>>>>,
 }
 
 impl ChatRuntimeProcessingState {
@@ -24,10 +27,7 @@ impl ChatRuntimeProcessingState {
         &self,
         chatId: &str,
     ) -> Result<operit_plugin_sdk::js_sdk::results::AgentStatusResultData, String> {
-        let sources = self
-            .sources
-            .read()
-            .map_err(|_| "Chat processing state registry lock poisoned".to_string())?;
+        let sources = self.sources.load();
         let state = sources
             .values()
             .filter_map(|source| source.value().get(chatId).cloned())
@@ -49,18 +49,12 @@ impl ChatRuntimeProcessingState {
         slot: ChatRuntimeSlot,
         source: StateFlow<HashMap<String, ChatExecutionState>>,
     ) {
-        self.sources
-            .write()
-            .expect("Chat processing state registry lock poisoned")
-            .insert(slot, source);
+        updateSnapshot(&self.sources, |sources| sources.insert(slot.clone(), source.clone()));
     }
 
     /// Removes stopped cores so retained worker clones cannot report obsolete runtime activity.
     fn clear(&self) {
-        self.sources
-            .write()
-            .expect("Chat processing state registry lock poisoned")
-            .clear();
+        self.sources.store(Arc::new(HashMap::new()));
     }
 }
 

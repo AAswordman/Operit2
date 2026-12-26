@@ -1,5 +1,6 @@
+use crate::plugins::PluginSnapshot::PluginSnapshot;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::MessagePart::MessagePartKind;
@@ -18,32 +19,32 @@ use super::NativeTextTransform::{CompiledTextTransformProgram, TextTransformBatc
 /// One transform state per assembled application runtime, keyed by its tool handler.
 struct MessageTransformState {
     runtime: ToolPkgBridgeRuntime,
-    hooks: Mutex<Vec<ToolPkgChatMessageHookRegistration>>,
-    streamHooks: Mutex<Vec<ToolPkgChatMessageHookRegistration>>,
+    hooks: PluginSnapshot<Vec<ToolPkgChatMessageHookRegistration>>,
+    streamHooks: PluginSnapshot<Vec<ToolPkgChatMessageHookRegistration>>,
     revision: MutableStateFlow<i64>,
-    prepared: Mutex<PreparedDisplayCache>,
-    fileChanges: Mutex<Vec<operit_vfs::FileChanges::FileChangeSubscription>>,
+    prepared: PluginSnapshot<PreparedDisplayCache>,
+    fileChanges: PluginSnapshot<Vec<operit_vfs::FileChanges::FileChangeSubscription>>,
 }
 
-static STATES: OnceLock<Mutex<HashMap<usize, Arc<MessageTransformState>>>> = OnceLock::new();
+static STATES: PluginSnapshot<HashMap<usize, Arc<MessageTransformState>>> = PluginSnapshot::empty();
 
 impl ToolPkgMessageTransformBridge {
     /// Returns the transform state registered for this tool handler's runtime.
     fn stateFor(handler: &AIToolHandler) -> Option<Arc<MessageTransformState>> {
-        let states = STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let states = &STATES;
         let key = handler.registryKey();
-        states.lock().expect("message transform states mutex poisoned").get(&key).cloned()
+        states.load().get(&key).cloned()
     }
 }
 
 /// Compares hook-visible metadata directly; JSON is constructed only on preparation misses.
-#[derive(PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 struct DisplayContextKey {
     chatId: String,
     messages: Vec<DisplayContext>,
 }
 
-#[derive(PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 struct DisplayContext {
     timestamp: i64,
     sender: String,
@@ -53,7 +54,7 @@ struct DisplayContext {
 }
 
 /// Bounds immutable preparation reuse to sixteen exact context windows until plugin data changes.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct PreparedDisplayCache {
     revision: u64,
     windows: VecDeque<(DisplayContextKey, Vec<CompiledTextTransformProgram>)>,
@@ -81,11 +82,11 @@ impl ToolPkgMessageTransformBridge {
     /// Binds the transformer to the owning application runtime.
     pub fn register(runtime: ToolPkgBridgeRuntime) {
         let state = Arc::new(MessageTransformState {
-            hooks: Mutex::new(Vec::new()),
-            streamHooks: Mutex::new(Vec::new()),
+            hooks: PluginSnapshot::new(Vec::new()),
+            streamHooks: PluginSnapshot::new(Vec::new()),
             revision: MutableStateFlow::new(0),
-            prepared: Mutex::new(PreparedDisplayCache::default()),
-            fileChanges: Mutex::new(Vec::new()),
+            prepared: PluginSnapshot::new(PreparedDisplayCache::default()),
+            fileChanges: PluginSnapshot::new(Vec::new()),
             runtime: runtime.clone(),
         });
         let watcherState = Arc::downgrade(&state);
@@ -102,10 +103,10 @@ impl ToolPkgMessageTransformBridge {
                 }),
             ).expect("Plugin data directory must resolve through VFS"));
         }
-        *state.fileChanges.lock().expect("message transform file subscriptions mutex poisoned") = subscriptions;
-        let states = STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        state.fileChanges.replace(subscriptions);
+        let states = &STATES;
         let key = runtime.tool_handler().registryKey();
-        states.lock().expect("message transform states mutex poisoned").insert(key, state);
+        states.insert(key, state);
     }
 
     /// Replaces the enabled handlers before invalidating existing display projections.
@@ -117,20 +118,20 @@ impl ToolPkgMessageTransformBridge {
                 functionName: hook.function.clone(), functionSource: hook.functionSource.clone(),
             })
         }).collect();
-        *state.hooks.lock().expect("message transform hooks mutex poisoned") = hooks;
+        state.hooks.replace(hooks);
         let hooks = containers.iter().flat_map(|container| {
             container.messageStreamTransforms.iter().map(|hook| ToolPkgChatMessageHookRegistration {
                 containerPackageName: container.packageName.clone(), hookId: hook.id.clone(),
                 functionName: hook.function.clone(), functionSource: hook.functionSource.clone(),
             })
         }).collect();
-        *state.streamHooks.lock().expect("native transform hooks mutex poisoned") = hooks;
+        state.streamHooks.replace(hooks);
         Self::invalidateState(&state);
     }
 
     /// Invalidates presentation copies after plugin settings or registrations change.
     fn invalidateState(state: &MessageTransformState) {
-        state.prepared.lock().expect("display preparation cache mutex poisoned").invalidate();
+        state.prepared.update(PreparedDisplayCache::invalidate);
         state.revision.update(|revision| *revision += 1);
     }
 
@@ -145,7 +146,7 @@ impl ToolPkgMessageTransformBridge {
     /// Reports whether text transformation is enabled for this runtime.
     pub fn hasDisplayHooks(handler: &AIToolHandler) -> bool {
         Self::stateFor(handler).is_some_and(|state| {
-            !state.streamHooks.lock().expect("native transform hooks mutex poisoned").is_empty()
+            !state.streamHooks.load().is_empty()
         })
     }
 
@@ -159,9 +160,8 @@ impl ToolPkgMessageTransformBridge {
         if messages.len() != depths.len() { return Err("Display context count does not match messages".into()); }
         let mut programs = vec![CompiledTextTransformProgram::default(); messages.len()];
         let Some(state) = Self::stateFor(handler) else { return Ok(programs); };
-        let revision = state.prepared.lock().expect("display preparation cache mutex poisoned").revision;
-        let hooks = state.streamHooks.lock()
-            .expect("native transform hooks mutex poisoned").clone();
+        let revision = state.prepared.load().revision;
+        let hooks = state.streamHooks.load().as_ref().clone();
         if hooks.is_empty() || messages.is_empty() { return Ok(programs); }
         let runtime = &state.runtime;
         let configuration = crate::services::ProviderRuntimeSupportService::ChatConfigurationApi::ready(&runtime.tool_handler()).await;
@@ -172,7 +172,7 @@ impl ToolPkgMessageTransformBridge {
             depth: *depth, isEdit,
         }).collect() };
         {
-            let cache = state.prepared.lock().expect("display preparation cache mutex poisoned");
+            let cache = state.prepared.load();
             if cache.revision == revision {
                 if let Some((_, programs)) = cache.windows.iter().find(|(context, _)| context == &key) {
                     return Ok(programs.clone());
@@ -200,8 +200,7 @@ impl ToolPkgMessageTransformBridge {
                 }
             }
         }
-        state.prepared.lock().expect("display preparation cache mutex poisoned")
-            .insert(revision, key, programs.clone());
+        state.prepared.update(|cache| cache.insert(revision, key.clone(), programs.clone()));
         Ok(programs)
     }
 
@@ -235,7 +234,7 @@ impl ToolPkgMessageTransformBridge {
     ) -> Result<ChatMessage, String> {
         let Some(state) = Self::stateFor(handler) else { return Ok(message); };
         let hooks = if stage == "before_persist" {
-            state.hooks.lock().expect("message transform hooks mutex poisoned").clone()
+            state.hooks.load().as_ref().clone()
         } else { Vec::new() };
         transformPreparedWithHooks(Some(&state.runtime), hooks, chatId, message, stage, depth, isEdit, program).await
     }

@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// Creates an isolated live Core with real Host TCP and the same command executor used by mobile tools.
-fn core(root: &std::path::Path, name: &str) -> CoreApplication {
+async fn core(root: &std::path::Path, name: &str) -> CoreApplication {
     let runtime = root.join(name).join("runtime");
     let workspaces = root.join(name).join("workspaces");
     std::fs::create_dir_all(&runtime).unwrap();
@@ -30,9 +30,7 @@ fn core(root: &std::path::Path, name: &str) -> CoreApplication {
     });
     application
         .toolHandler
-        .getOrCreatePackageManager()
-        .lock()
-        .unwrap()
+        .getOrCreatePackageManager().load_full()
         .loadAvailablePackages();
     CoreApplication::startWithLocalClient(
         LocalCoreProxy::new(application),
@@ -66,8 +64,8 @@ async fn application_commands_pair_and_admit_a_server_without_cli_or_second_core
         .run_until(async {
             let root =
                 std::env::temp_dir().join(format!("operit-link-commands-{}", uuid::Uuid::new_v4()));
-            let phone = core(&root, "phone");
-            let server = core(&root, "server");
+            let phone = core(&root, "phone").await;
+            let server = core(&root, "server").await;
             let phone_id = phone.localNodeId();
             let server_id = server.localNodeId();
             let phone_exec = phone

@@ -433,11 +433,16 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
       _toolPkgUiRoutes = results[0] as List<core_proxy.ToolPkgUiRoute>;
       _toolPkgNavigationEntries =
           results[1] as List<core_proxy.ToolPkgNavigationEntry>;
-      _navigationModel = AppRouteCatalog.build(
+      final nextModel = AppRouteCatalog.build(
         context,
         toolPkgUiRoutes: _toolPkgUiRoutes,
         toolPkgNavigationEntries: _toolPkgNavigationEntries,
       );
+      // Resolve the outgoing page against its catalog before retiring routes.
+      _moveRouter(() {
+        _navigationModel = nextModel;
+        _routerState.reconcileRoutes(nextModel, AppRouteCatalog.initialEntry);
+      });
       AppRouteDiscoveryGateway.install(() => _navigationModel.routes);
       _synchronizeSidebarDock();
     });

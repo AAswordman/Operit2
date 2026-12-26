@@ -1,5 +1,7 @@
 //! Bridges JavaScript preference callbacks to native JSON transactions and the Space journal.
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
 
 use operit_host_api::PluginStorage::{
     StoragePreferencesEdit, StoragePreferencesSnapshot, StorageRequest, StorageResponse,
@@ -39,7 +41,7 @@ struct PendingEdit {
 /// Owns a native preference handle and one explicitly bounded callback invocation.
 pub(super) struct DataStore {
     store: Store,
-    pending: Mutex<Option<PendingEdit>>,
+    pending: ArcSwap<Option<PendingEdit>>,
 }
 
 impl DataStore {
@@ -53,7 +55,7 @@ impl DataStore {
             RuntimeStorageOwnership::CoreNode => Store::Device(CoreNodeStateStore::newWithStorage(host, path)),
             RuntimeStorageOwnership::Ephemeral => return Err(failure("DataStore requires durable storage ownership")),
         };
-        let result = Self { store, pending: Mutex::new(None) };
+        let result = Self { store, pending: ArcSwap::from_pointee(None) };
         snapshot(&result.preferences()?.data()?)?;
         if let Some(merge) = merge {
             crate::PreferenceMerge::validatePluginDeclaration(path, merge).map_err(failure)?;
@@ -86,7 +88,7 @@ impl DataStore {
     pub(super) fn request(&self, request: StorageRequest) -> Result<StorageResponse, SqliteStoreError> {
         match request {
             StorageRequest::PreferencesSchema { schema, .. } => {
-                if self.pending.lock().map_err(|_|failure("Preferences edit state is poisoned"))?.is_some() {
+                if self.pending.load().is_some() {
                     return Err(failure("Cannot declare a schema during an edit"));
                 }
                 crate::PluginPreferenceSchema::declare(self.raw(),schema)?;
@@ -96,34 +98,55 @@ impl DataStore {
                 Ok(StorageResponse::PreferencesData(snapshot(&self.preferences()?.data()?)?))
             }
             StorageRequest::PreferencesBeginEdit { .. } => {
-                let mut pending = self.pending.lock().map_err(|_| failure("Preferences edit state is poisoned"))?;
-                if pending.is_some() { return Err(failure("DataStore already has an active edit callback")); }
-                let baseline = self.preferences()?.data()?;
-                let token = uuid::Uuid::new_v4().to_string();
-                let result = StoragePreferencesEdit { token: token.clone(), snapshot: snapshot(&baseline)? };
-                *pending = Some(PendingEdit { token, baseline });
-                Ok(StorageResponse::PreferencesBeginEdit(result))
+                self.begin().map(StorageResponse::PreferencesBeginEdit)
             }
             StorageRequest::PreferencesFinishEdit { token, edits, schema_version, .. } => {
                 self.finish(token, edits, schema_version).map(StorageResponse::PreferencesFinishEdit)
             }
             StorageRequest::PreferencesCancelEdit { token, .. } => {
-                let mut pending = self.pending.lock().map_err(|_| failure("Preferences edit state is poisoned"))?;
-                requireToken(&pending, &token)?;
-                *pending = None;
+                self.takeEdit(&token)?;
                 Ok(StorageResponse::PreferencesCancelEdit)
             }
             _ => Err(failure("DataStore requires preference operations")),
         }
     }
 
+    /// Publishes a callback baseline only if the edit slot is still at the same idle state.
+    fn begin(&self) -> Result<StoragePreferencesEdit, SqliteStoreError> {
+        let token = uuid::Uuid::new_v4().to_string();
+        loop {
+            let current = self.pending.load_full();
+            if current.is_some() {
+                return Err(failure("DataStore already has an active edit callback"));
+            }
+            let baseline = self.preferences()?.data()?;
+            let result = StoragePreferencesEdit { token: token.clone(), snapshot: snapshot(&baseline)? };
+            let next = Arc::new(Some(PendingEdit { token: token.clone(), baseline }));
+            let previous = self.pending.compare_and_swap(&current, next);
+            if Arc::ptr_eq(&previous, &current) {
+                return Ok(result);
+            }
+        }
+    }
+
+    /// Consumes only the invocation identified by this token.
+    fn takeEdit(&self, token: &str) -> Result<Preferences, SqliteStoreError> {
+        let previous = self.pending.rcu(|current| {
+            if current.as_ref().as_ref().is_some_and(|edit| edit.token == token) {
+                Arc::new(None)
+            } else {
+                current.clone()
+            }
+        });
+        match previous.as_ref() {
+            Some(edit) if edit.token == token => Ok(edit.baseline.clone()),
+            _ => Err(failure("Unknown or completed DataStore edit")),
+        }
+    }
+
     /// Atomically validates the baseline and publishes the entire edit through the native journal.
     fn finish(&self, token: String, edits: Vec<StoragePreferenceEdit>, version: u32) -> Result<StoragePreferencesSnapshot, SqliteStoreError> {
-        let baseline = {
-            let mut pending = self.pending.lock().map_err(|_| failure("Preferences edit state is poisoned"))?;
-            requireToken(&pending, &token)?;
-            pending.take().expect("validated preference edit").baseline
-        };
+        let baseline = self.takeEdit(&token)?;
         for edit in &edits {
             let key = match edit {
                 StoragePreferenceEdit::Set { key, .. } | StoragePreferenceEdit::Remove { key }
@@ -159,14 +182,6 @@ impl DataStore {
             .map_err(|error| failure(error.to_string()))?;
         let content = serde_json::to_vec(&value).map_err(|error| failure(error.to_string()))?;
         Ok(StorageValueEntry { value, version: format!("{:x}", Sha256::digest(content)) })
-    }
-}
-
-/// Requires the exact token for the outstanding callback without consuming another invocation.
-fn requireToken(pending: &Option<PendingEdit>, token: &str) -> Result<(), SqliteStoreError> {
-    match pending {
-        Some(edit) if edit.token == token => Ok(()),
-        _ => Err(failure("Unknown or completed DataStore edit")),
     }
 }
 

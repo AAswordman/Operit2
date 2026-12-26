@@ -1,6 +1,7 @@
 //! Display semantics declared by a tool owner and carried separately from model parameters.
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use once_cell::race::OnceBox;
+use std::collections::BTreeMap;
 
 /// Selects a renderer by explicit tool-owner intent, independently of the result's type.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,10 +35,10 @@ impl ToolDisplayDeclaration {
         target: Option<&str>,
         result_renderer: ToolResultRenderer,
     ) -> Self {
-        static LABELS: OnceLock<BTreeMap<String, BTreeMap<String, String>>> = OnceLock::new();
+        static LABELS: OnceBox<BTreeMap<String, BTreeMap<String, String>>> = OnceBox::new();
         let labels = LABELS.get_or_init(|| {
-            serde_json::from_str(include_str!("tool_display_labels.json"))
-                .expect("valid tool display resources")
+            Box::new(serde_json::from_str(include_str!("tool_display_labels.json"))
+                .expect("valid tool display resources"))
         });
         Self {
             label: labels

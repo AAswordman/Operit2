@@ -2,6 +2,7 @@ use crate::output::CoreCommandOutput;
 use operit_host_api::HostManager::HostManager;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
 
+/// Runs host information commands.
 pub fn run_host_command(
     context: HostManager,
     args: &[String],

@@ -107,6 +107,7 @@ impl SqlChatSyncStore {
         database: &AppDatabase,
     ) -> Result<Self, SqlChatSyncStoreError> {
         prepareChatSchema(database.store())?;
+        crate::Transaction::compaction::migrate_coverage(database.store())?;
         database.store().transaction(|tx| {
             if tx.queryOne("SELECT 1 FROM _operit_compaction_progress WHERE version=1",vec![])?.is_none() {
                 for row in tx.queryRows("SELECT * FROM sync_sql_operations ORDER BY createdAt,originDeviceId,sequence",vec![])? {
@@ -356,7 +357,7 @@ impl SqlChatSyncStore {
             replacePartRows(transaction, &payload.partRows)?;
 
             let origin = localOrigin(transaction, &self.originDeviceId)?;
-            let sequence = sequenceFor(transaction, &origin)? + 1;
+            let sequence = nextLocalSequence(transaction, &origin)?;
             let operation = SyncOperation {
                 opId: format!("{origin}:{sequence}"),
                 originDeviceId: origin,
@@ -410,7 +411,7 @@ impl SqlChatSyncStore {
             if chat.is_none() { return Ok(false); }
             applyDeletion(transaction, &payload.deletions[0])?;
             let origin = localOrigin(transaction, &self.originDeviceId)?;
-            let sequence = sequenceFor(transaction, &origin)? + 1;
+            let sequence = nextLocalSequence(transaction, &origin)?;
             let operation = SyncOperation {
                 opId: format!("{origin}:{sequence}"),
                 originDeviceId: origin, sequence,
@@ -745,11 +746,11 @@ impl SqlChatSyncStore {
 
     /// Marks local SQL operations before the Space join as unexportable.
     #[allow(non_snake_case)]
-    pub fn markLocalOperationsUnexportable(&self) -> Result<(), SqlChatSyncStoreError> {
+    pub async fn markLocalOperationsUnexportable(&self) -> Result<(), SqlChatSyncStoreError> {
         let origin = self.store.transaction(|tx| localOrigin(tx, &self.originDeviceId))?;
         let sequence = self.localClock()?.sequenceFor(&origin);
         self.syncOperationStore
-            .setExportFloor(&origin, sequence)?;
+            .setExportFloor(&origin, sequence).await?;
         Ok(())
     }
 
@@ -770,7 +771,7 @@ impl SqlChatSyncStore {
             let Some((result, payload)) = action(transaction)? else { return Ok(None); };
             for chatId in payloadChatIds(&payload) { requireLiveChatId(transaction, chatId)?; }
             let origin = localOrigin(transaction, &self.originDeviceId)?;
-            let sequence = sequenceFor(transaction, &origin)? + 1;
+            let sequence = nextLocalSequence(transaction, &origin)?;
             let operation = SyncOperation {
                 opId: format!("{origin}:{sequence}"),
                 originDeviceId: origin,
@@ -1533,35 +1534,34 @@ fn replaceRevision(tx: &mut SqliteTransaction<'_>, chat: &str, time: i64, varian
     Ok(())
 }
 
-fn sequenceFor(
+/// Allocate above every durable identity of this author, even when its clock is stale.
+fn nextLocalSequence(
     transaction: &mut SqliteTransaction<'_>,
-    originDeviceId: &str,
+    origin: &str,
 ) -> Result<i64, SqliteStoreError> {
-    let sequence = transaction
-        .queryOne(
-            "SELECT sequence FROM sync_sql_clocks WHERE originDeviceId = ?1",
-            sqliteParams![originDeviceId],
-        )?
-        .map(|row| row.get(0))
-        .transpose()?;
-    Ok(sequence.unwrap_or(0))
+    let highest: i64 = transaction.queryOne(
+        "SELECT MAX(
+            COALESCE((SELECT sequence FROM sync_sql_clocks WHERE originDeviceId=?1), 0),
+            COALESCE((SELECT MAX(sequence) FROM sync_sql_operations WHERE originDeviceId=?1), 0),
+            COALESCE((SELECT MAX(sequence) FROM _operit_compacted WHERE origin=?1), 0),
+            COALESCE((SELECT MAX(last) FROM _operit_initialization_coverage_ranges WHERE origin=?1), 0)
+        )",
+        sqliteParams![origin],
+    )?.ok_or_else(|| SqliteStoreError::Message("Missing SQL sequence high water mark".into()))?.get(0)?;
+    highest.checked_add(1).ok_or_else(|| SqliteStoreError::Message("SQL sequence exhausted".into()))
 }
 
+/// Advance the observed clock independently of the already inserted operation.
 fn observeOperation(
     transaction: &mut SqliteTransaction<'_>,
     operation: &SyncOperation,
 ) -> Result<(), SqliteStoreError> {
-    let current = sequenceFor(transaction, &operation.originDeviceId)?;
-    if operation.sequence > current {
-        transaction.execute(
-            r#"
-            INSERT INTO sync_sql_clocks(originDeviceId, sequence)
-            VALUES (?1, ?2)
-            ON CONFLICT(originDeviceId) DO UPDATE SET sequence = excluded.sequence
-            "#,
-            sqliteParams![operation.originDeviceId, operation.sequence],
-        )?;
-    }
+    transaction.execute(
+        "INSERT INTO sync_sql_clocks(originDeviceId, sequence) VALUES (?1, ?2)
+         ON CONFLICT(originDeviceId) DO UPDATE SET sequence = excluded.sequence
+         WHERE excluded.sequence > sync_sql_clocks.sequence",
+        sqliteParams![operation.originDeviceId, operation.sequence],
+    )?;
     Ok(())
 }
 

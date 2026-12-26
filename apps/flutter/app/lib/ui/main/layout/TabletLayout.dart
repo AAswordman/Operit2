@@ -67,6 +67,8 @@ class _TabletLayoutState extends State<TabletLayout> {
     milliseconds: 160,
   );
 
+  // Reparent the live sidebar when theme materials change its ancestor tree.
+  final _conversationSidebarKey = GlobalKey();
   late bool _isSidebarWidthExpanded;
   late bool _isSidebarContentExpanded;
   Timer? _contentSwitchTimer;
@@ -303,6 +305,7 @@ class _TabletLayoutState extends State<TabletLayout> {
           ),
           child: isChatRoute
               ? AnimatedSwitcher(
+                  key: _conversationSidebarKey,
                   duration: _sidebarContentFadeDuration,
                   child: _isSidebarContentExpanded
                       ? ValueListenableBuilder<DrawerConversationState>(

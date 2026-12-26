@@ -8,7 +8,7 @@ import '../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../style/MessageHeaderMetadata.dart';
-import '../../style/input/common/InputProcessingStatusLane.dart';
+import '../../style/input/common/InputProcessingStatus.dart';
 
 /// Semantic visual tone of the elongated top-bar status capsule.
 enum TopBarCapsuleTone { idle, active, success, warning, error }

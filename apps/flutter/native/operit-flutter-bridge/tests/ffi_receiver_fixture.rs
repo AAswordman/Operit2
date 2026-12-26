@@ -310,12 +310,11 @@ pub unsafe extern "C" fn ffi_receiver_configure_logs(root: *const c_char) {
         root.clone(),
         root.join("workspace"),
     );
-    operit_util::AppLogger::AppLogger::configure_log_files(
+    operit_util::AppLogger::AppLogger::install_log_files_if_absent(
         Arc::new(filesystem),
         "/app/data/ffi.log".into(),
         "/app/data/packages.log".into(),
-    )
-    .unwrap();
+    );
 }
 
 /// Connects the production App FFI session to a real identity gateway for end-to-end benchmarks.

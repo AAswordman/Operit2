@@ -259,6 +259,10 @@ export interface ComposeGeneratedBoxProps extends ComposeCommonProps {
    */
   contentAlignment?: ComposeAlignment;
   /**
+   * Optional click action for the entire box, including padding.
+   */
+  onClick?: () => ComposeGeneratedRowPropsOnClickOutput;
+  /**
    * Passes the parent's minimum constraints through to child content when true.
    */
   propagateMinConstraints?: boolean;

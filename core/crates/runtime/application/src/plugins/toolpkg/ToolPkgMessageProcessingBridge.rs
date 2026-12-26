@@ -1,6 +1,7 @@
+use crate::plugins::PluginSnapshot::PluginSnapshot;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc};
 
 use operit_host_api::HostRuntimeTaskSchedulerHost;
 use serde_json::Value;
@@ -22,18 +23,17 @@ use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 /// One message-processing state per assembled application runtime, keyed by its tool handler.
 struct MessageProcessingState {
     runtime: ToolPkgBridgeRuntime,
-    hooks: Mutex<Vec<ToolPkgMessageProcessingHookRegistration>>,
+    hooks: PluginSnapshot<Vec<ToolPkgMessageProcessingHookRegistration>>,
 }
 
-static MESSAGE_PROCESSING_STATES: OnceLock<Mutex<HashMap<usize, Arc<MessageProcessingState>>>> =
-    OnceLock::new();
+static MESSAGE_PROCESSING_STATES: PluginSnapshot<HashMap<usize, Arc<MessageProcessingState>>> = PluginSnapshot::empty();
 
 /// Returns the state registered for this tool handler's runtime.
 #[allow(non_snake_case)]
 fn stateFor(handler: &AIToolHandler) -> Option<Arc<MessageProcessingState>> {
-    let states = MESSAGE_PROCESSING_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let states = &MESSAGE_PROCESSING_STATES;
     let key = handler.registryKey();
-    states.lock().expect("toolpkg message processing states mutex poisoned").get(&key).cloned()
+    states.load().get(&key).cloned()
 }
 
 pub struct ToolPkgMessageProcessingBridge;
@@ -42,12 +42,12 @@ impl ToolPkgMessageProcessingBridge {
     /// Registers message processing hooks for one application runtime.
     pub fn register(runtime: ToolPkgBridgeRuntime) {
         let state = Arc::new(MessageProcessingState {
-            hooks: Mutex::new(Vec::new()),
+            hooks: PluginSnapshot::new(Vec::new()),
             runtime: runtime.clone(),
         });
-        let states = MESSAGE_PROCESSING_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let states = &MESSAGE_PROCESSING_STATES;
         let key = runtime.tool_handler().registryKey();
-        states.lock().expect("toolpkg message processing states mutex poisoned").insert(key, state);
+        states.insert(key, state);
     }
 
     /// Synchronizes this bridge from the committed active package catalog.
@@ -68,10 +68,8 @@ impl ToolPkgMessageProcessingBridge {
             })
             .collect::<Vec<_>>();
         let hookCount = hooks.len();
-        *state
-            .hooks
-            .lock()
-            .expect("toolpkg message processing hook mutex poisoned") = hooks;
+        state
+            .hooks.replace(hooks);
         ChainLogger::verbose_with_level(
             PLUGIN_CHAIN,
             "plugin.toolpkg.message_processing.sync",
@@ -88,10 +86,7 @@ impl ToolPkgMessageProcessingBridge {
     ) -> Option<MessageProcessingExecution<Box<dyn MessageProcessingController + Send + Sync>>> {
         let state = stateFor(handler)?;
         let hooks = state
-            .hooks
-            .lock()
-            .expect("toolpkg message processing hook mutex poisoned")
-            .clone();
+            .hooks.load().as_ref().clone();
         let runtime = &state.runtime;
         let probeEventPayload = buildMessageEventPayload(&params, true);
         let manager = runtime.package_manager();

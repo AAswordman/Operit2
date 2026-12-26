@@ -19,6 +19,7 @@ class RuntimeMethodChannelRouter(
         runtimeChannel = MethodChannel(messenger, "operit/runtime").also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when {
+                    call.method == "recentCrashFiles" -> collectCrashFiles(activity.applicationContext, result)
                     externalRuntimeChannel?.handle(call, result) == true -> Unit
                     call.method == "notificationActivationInitial" ->
                         result.success(activity.takeNotificationActivation())

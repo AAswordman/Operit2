@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import uuid
+import winreg
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "build_scripts"))
@@ -90,7 +91,15 @@ def package(folder, identity, revision, policy):
     for search in node.findall(".//w:RegistrySearch", NS):
         if search.get("Id") == "PreviousInstallFolder":
             search.set("Key", registry)
-    for value in node.findall(".//w:RegistryValue", NS):
+    shortcuts = node.find(".//w:Component[@Id='AppShortcuts']", NS)
+    entry = shortcuts.find("w:RegistryKey", NS)
+    if revision == 1:
+        # Older releases exposed only the default Windows Installer entry.
+        shortcuts.remove(entry)
+        node.remove(node.find("w:Property[@Id='ARPSYSTEMCOMPONENT']", NS))
+    else:
+        entry.set("Key", registry + "\\Uninstall")
+    for value in node.findall(".//w:RegistryValue[@Key]", NS):
         value.set("Key", registry)
     for component in node.findall(".//w:Component", NS):
         component.set("Guid", str(uuid.uuid5(identity, component.get("Id"))))
@@ -152,6 +161,18 @@ def occupied_repair(package_path, target, release):
             helper.wait(timeout=10)
 
 
+# Check that the registered command follows the upgraded product, including its new product code.
+def verify_uninstall_entry(folder, identity):
+    product = ET.parse(folder / "Package-2.wxs").find("w:Package", NS)
+    code = "{" + product.get("ProductCode").upper() + "}"
+    key = rf"Software\Operit\InstallerLifecycleTests\{identity}\Uninstall"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as entry:
+        command = winreg.QueryValueEx(entry, "UninstallString")[0]
+        exe = Path(os.environ["WINDIR"]) / "System32/msiexec.exe"
+        assert command.casefold() == f'"{exe}" /x "{code}" /qf'.casefold(), command
+    print("PASS old MSI upgraded to full UI uninstall with the new product code", flush=True)
+
+
 # Prove the old failure and test custom-directory installation, repair, upgrade and relocation.
 def scenario(root, *, policy):
     identity = uuid.uuid4()
@@ -198,6 +219,7 @@ def scenario(root, *, policy):
         transact(new, target, "upgrade", registered=True)
         active = new
         verify(target, new_release)
+        verify_uninstall_entry(folder, identity)
         assert not (target / "retired.txt").exists()
         assert unrelated.read_text() == "preserve"
         print("PASS major upgrade discovers custom path, replaces all files and removes retired files", flush=True)

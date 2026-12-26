@@ -22,9 +22,17 @@ such as `/root` belong to the persistent Alpine filesystem.
 
 On a device, host paths start with the app's `/var/mobile/...` container path;
 simulators use `/Users/...`. iOS can change the container UUID during an update.
-The native bootstrap channel restores persisted runtime/workspace roots to the
-current container. Scripts should use `$HOME` for terminal-owned files and the
-current absolute workspace path supplied by the host for shared files.
+The native storage host stores app-owned runtime and workspace roots relative
+to the container. It resolves both roots on launch and migrates old absolute
+paths only after checking the active identity. It never copies the old sandbox.
+Scripts should use `$HOME` for terminal-owned files and the current absolute
+workspace path supplied by the host for shared files.
+
+If the registry is missing or damaged, startup pauses when local identity data
+is present. To inspect identities manually, quit the app and long-press its
+icon to open **Data Rescue**. Check the identifier, chat count and database size
+before confirming a selection. Registration keeps the original database in
+place and takes effect on the next launch.
 
 ## Serial transport
 

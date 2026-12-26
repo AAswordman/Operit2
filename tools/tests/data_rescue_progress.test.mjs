@@ -84,14 +84,14 @@ test('browser rescue task errors release the active job without reporting succes
 test('browser rescue includes settings publication in the active restore task', async () => {
   const host = transport();
   host.stored.set('operit2.old', 'old');
-  const started = await host.call({ operation: 'start', request: { operation: 'resumeRestore' } });
+  const started = await host.call({ operation: 'start', request: { operation: 'resumeRestore', identityId: 'identity-a' } });
   const worker = host.workers[0];
-  worker.respond(worker.requests[0].id, { ok: true, value: { requiresLocalStorageCommit: true, localStorage: { 'operit2.restored': 'restored' } } });
+  worker.respond(worker.requests[0].id, { ok: true, value: { requiresLocalStorageCommit: true, identityId: 'identity-a', secretChanges: [['test-key', 'restored']] } });
   await flush();
-  assert.equal(worker.requests[1].request.operation, 'finishPublication');
+  assert.deepEqual(worker.requests[1].request, { operation: 'finishPublication', identityId: 'identity-a' });
   const pending = await host.call({ operation: 'poll', jobId: started.value.jobId });
   assert.equal(pending.value.done, false);
-  assert.deepEqual([...host.stored], [['operit2.restored', 'restored']]);
+  assert.deepEqual([...host.stored], [['operit2.old', 'old'], ['operit2.identities.identity-a.secrets.test-key', 'restored']]);
   assert.equal(pending.value.progress.phase, 'publishSettings');
   assert.equal(pending.value.progress.completed, pending.value.progress.total);
   worker.respond(worker.requests[1].id, { ok: true, value: { restored: true } });

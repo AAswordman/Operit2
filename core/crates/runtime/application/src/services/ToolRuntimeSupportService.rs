@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
+use arc_swap::ArcSwapOption;
 
 #[path = "compat/v1/ChatArchive.rs"]
 mod v1_chat_archive;
@@ -59,13 +60,13 @@ impl ToolRuntimeSupportService {
             hostManager,
             chatRuntimeHolder,
             preparedChatDelivery: Default::default(),
-            chatTurnTransport: Arc::new(std::sync::Mutex::new(ChatTurnTransport::default())),
+            chatTurnTransport: Arc::new(ChatTurnTransport::default()),
             runtimeBindings: OnceLock::new(),
             chatProcessingState: OnceLock::new(),
             chatHistoryManager: OnceLock::new(),
-            coreNodeToolRuntime: RwLock::new(None),
+            coreNodeToolRuntime: ArcSwapOption::empty(),
             deviceToolRuntime: OnceLock::new(),
-            coreRouteChangeHandler: RwLock::new(None),
+            coreRouteChangeHandler: ArcSwapOption::empty(),
             coreLinkCommandHandler: OnceLock::new(),
         })
     }
@@ -87,9 +88,9 @@ pub struct RuntimeToolSupport {
     runtimeBindings: OnceLock<RuntimeToolBindings>,
     chatProcessingState: OnceLock<ChatRuntimeProcessingState>,
     chatHistoryManager: OnceLock<operit_store::repository::ChatHistoryManager::ChatHistoryManager>,
-    coreNodeToolRuntime: RwLock<Option<Arc<dyn CoreNodeToolRuntime>>>,
+    coreNodeToolRuntime: ArcSwapOption<Arc<dyn CoreNodeToolRuntime>>,
     deviceToolRuntime: OnceLock<Arc<dyn operit_tools::tools::DeviceTools::DeviceToolRuntime>>,
-    coreRouteChangeHandler: RwLock<Option<CoreRouteChangeHandler>>,
+    coreRouteChangeHandler: ArcSwapOption<CoreRouteChangeHandler>,
 }
 
 impl RuntimeToolSupport {
@@ -172,7 +173,7 @@ impl RuntimeToolSupport {
     pub fn startScheduledChatDelivery(self: &Arc<Self>) -> Result<(), String> {
         if self.hostManager.runtimeStorageHost.is_none() { return Ok(()); }
         let manager = self.runtimeBindings()?.toolHandler.getOrCreatePackageManager();
-        let readiness = manager.lock().map_err(|error| error.to_string())?.packageRegistryReadiness();
+        let readiness = manager.load_full().packageRegistryReadiness();
         let scheduler = self.hostManager.hostRuntimeTaskSchedulerHost.clone().ok_or("Scheduled chat scheduler is unavailable")?;
         let timer = scheduler.clone();
         let weak = Arc::downgrade(self);
@@ -378,11 +379,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Installs the live routing capability provided by the outer Core proxy.
     #[allow(non_snake_case)]
     fn bindCoreNodeToolRuntime(&self, runtime: Arc<dyn CoreNodeToolRuntime>) -> Result<(), String> {
-        *self
-            .coreNodeToolRuntime
-            .write()
-            .map_err(|error| format!("CoreNode tool runtime lock poisoned: {error}"))? =
-            Some(runtime);
+        self.coreNodeToolRuntime.store(Some(Arc::new(runtime)));
         Ok(())
     }
 
@@ -391,9 +388,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     fn coreNodeRouteState(&self) -> Result<RuntimeCoreNodeRouteState, String> {
         let runtime = self
             .coreNodeToolRuntime
-            .read()
-            .map_err(|error| format!("CoreNode tool runtime lock poisoned: {error}"))?
-            .clone()
+            .load_full()
             .ok_or_else(|| "CoreNode routing is not initialized".to_string())?;
         runtime.coreNodeRouteState()
     }
@@ -401,14 +396,12 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Installs the route change controller supplied by the owning Core application.
     #[allow(non_snake_case)]
     fn bindCoreRouteChangeHandler(&self, handler: CoreRouteChangeHandler) -> Result<(), String> {
-        let mut current = self
-            .coreRouteChangeHandler
-            .write()
-            .map_err(|error| format!("Core route change handler lock poisoned: {error}"))?;
-        if current.is_some() {
+        let previous = self.coreRouteChangeHandler.compare_and_swap(
+            &None::<Arc<CoreRouteChangeHandler>>, Some(Arc::new(handler)),
+        );
+        if previous.is_some() {
             return Err("Core route change handler is already bound".to_string());
         }
-        *current = Some(handler);
         Ok(())
     }
 
@@ -420,11 +413,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         targetNodeId: String,
         resumeContext: CoreRouteResumeContext,
     ) -> ToolRuntimeSupportFuture<'a, Result<(), String>> {
-        let handler = self
-            .coreRouteChangeHandler
-            .read()
-            .expect("Core route change handler lock must not be poisoned")
-            .clone();
+        let handler = self.coreRouteChangeHandler.load_full();
         Box::pin(async move {
             let handler =
                 handler.ok_or_else(|| "Core route change handler is not bound".to_string())?;
@@ -993,7 +982,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         use crate::services::core::ChatSendStream::ChatSendObservation;
         let chatId = match &request { ChatSendRequest::Submit { chatId, .. } | ChatSendRequest::Continue { chatId, .. } => chatId.clone() };
         let (observation, iterator) = ChatSendObservation::create(chatId);
-        let admitted = self.chatTurnTransport.lock().map_err(|_| "Native chat transport mutex poisoned".to_string())?
+        let admitted = self.chatTurnTransport
             .admit(owner, request, self.runtimeChatHistoryManager()?, if observeParts { Some(observation.clone()) } else { None })?;
         let executionId = admitted.handle.executionId.clone();
         let owner = owner.to_string();
@@ -1021,7 +1010,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
             })));
         if let Err(error) = schedule {
             let message = format!("Native chat send scheduling failed: {error}");
-            self.chatTurnTransport.lock().map_err(|_| format!("{message}; native transport mutex poisoned"))?
+            self.chatTurnTransport
                 .rejectScheduling(&owner, &executionId, message.clone())?;
             return Err(message);
         }
@@ -1033,13 +1022,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         &self, owner: &str, chatId: &str,
     ) -> Result<operit_plugin_sdk::js_sdk::chat::ChatCancelResult, String> {
         use operit_plugin_sdk::js_sdk::chat::ChatCancelResult;
-        let captured = {
-            let mut transport = self.chatTurnTransport.lock().map_err(|_| "Native chat transport mutex poisoned".to_string())?;
-            match transport.ownedActiveExecution(owner, chatId)? {
-                Some(executionId) => transport.requestCancellation(owner, &executionId)?.map(|(chatId, slot)| (executionId, chatId, slot)),
-                None => None,
-            }
-        };
+        let captured = self.chatTurnTransport.cancelOwnedActiveExecution(owner, chatId)?;
         let Some((executionId, capturedChatId, slot)) = captured else {
             return Ok(ChatCancelResult { chatId: chatId.to_string(), cancelRequested: false });
         };
@@ -1303,11 +1286,9 @@ async fn finalizeAdmittedChatSend(
     captured: Option<operit_plugin_sdk::js_sdk::results::MessageSendResultData>,
 ) -> Result<operit_plugin_sdk::js_sdk::results::MessageSendResultData, String> {
     use operit_plugin_sdk::js_sdk::results::MessageSendOutcome;
-    let prepared = {
-        let mut registry = transport.lock().map_err(|_| "Native chat transport mutex poisoned".to_string())?;
-        registry.settle(&admitted.handle.executionId, result.clone(), captured)?;
-        registry.prepareFinish(owner, &admitted.handle.sequenceId)?
-    };
+    let prepared = transport.settleAndPrepareFinish(
+        owner, &admitted.handle.executionId, &admitted.handle.sequenceId, result.clone(), captured,
+    )?;
     let (slot, notifyReply, receipt) = prepared;
     let publication = if matches!(&result, Ok(value) if matches!(value.outcome, MessageSendOutcome::Blocked { .. } | MessageSendOutcome::Consumed { .. })) {
         Ok(())
@@ -1317,7 +1298,7 @@ async fn finalizeAdmittedChatSend(
         runtime.observeStats();
         publication
     };
-    let release = transport.lock().map_err(|_| "Native chat transport mutex poisoned".to_string())?
+    let release = transport
         .completeFinish(owner, &admitted.handle.sequenceId);
     let cleanup = match (publication, release) {
         (Ok(()), Ok(())) => Ok(()),
@@ -1350,7 +1331,6 @@ async fn finalizeAdmittedChatSend(
 async fn runAdmittedChatTurn(
     holder: Arc<AsyncMutex<ChatRuntimeHolder>>, admitted: &AdmittedChatTurn,
 ) -> Result<operit_plugin_sdk::js_sdk::results::MessageSendResultData, String> {
-    use std::sync::atomic::Ordering;
     use operit_plugin_sdk::js_sdk::chat::ChatInitialTurn;
     use operit_plugin_sdk::js_sdk::results::{JsOptional, MessageSendOutcome, MessageSendResultData};
     use operit_model::ChatTurnOptions::{ChatTurnContinuation, ChatTurnOptions};
@@ -1358,7 +1338,7 @@ async fn runAdmittedChatTurn(
         ToolPkgChatInputHookBridge, CHAT_INPUT_EVENT_SUBMITTED, CHAT_INPUT_SUBMIT_ACTION_ALLOW,
         CHAT_INPUT_SUBMIT_ACTION_REPLACE, CHAT_INPUT_SUBMIT_ACTION_BLOCK, CHAT_INPUT_SUBMIT_ACTION_CONSUME,
     };
-    if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
+    if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
     let chatId = &admitted.handle.chatId;
     let (participantId, message, attachments, replyTimestamp, continuation, hideUserMessage, workParentChatId) = match &admitted.work {
         AdmittedChatTurnWork::Submit { input, turn } => {
@@ -1400,11 +1380,11 @@ async fn runAdmittedChatTurn(
             context.selectionStart = context.text.chars().count() as i32;
             context.selectionEnd = context.selectionStart;
             ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&sequenceHandler, context).await?;
-            if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
+            if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
             match turn {
                 ChatInitialTurn::RecordOnly => {
                     let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
-                    if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
+                    if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
                     let result = runtime.getCore(admitted.slot.clone()).recordOnlySequenceInput(chatId, &text,
                         &attachments, input.replyToMessageTimestamp.as_value().copied(), &admitted.lease);
                     runtime.observeStats();
@@ -1418,7 +1398,7 @@ async fn runAdmittedChatTurn(
     };
     let submission = {
         let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
-        if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
+        if admitted.isCancelled() { return Ok(cancelledBeforeNativeTurn(admitted)); }
         let core = runtime.getCore(admitted.slot.clone());
         let reply = replyTimestamp.map(|timestamp| core.chatHistoryDelegate.chatHistoryManager
             .loadChatMessageVariant(chatId, timestamp, 0).map_err(|error| error.to_string())).transpose()?;
@@ -1434,7 +1414,7 @@ async fn runAdmittedChatTurn(
     let submission = submission.await?;
     let cancellation = {
         let mut runtime = operit_host_api::tracked_lock!("chatRuntimeHolder", holder);
-        let cancellation = admitted.cancelled.load(Ordering::Acquire).then(|| {
+        let cancellation = admitted.isCancelled().then(|| {
             runtime.getCore(admitted.slot.clone())
                 .cancelNativeChatExecution(chatId, &admitted.handle.executionId)
         });

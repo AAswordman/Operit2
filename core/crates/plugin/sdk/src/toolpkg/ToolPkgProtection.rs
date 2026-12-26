@@ -746,11 +746,11 @@ pub fn readScriptMarketOrigin(script: &str, packageId: &str) -> Option<ToolPkgMa
 
 /// Decodes the publisher's trailing data envelope without parsing or evaluating the main script.
 pub fn readMainScriptMarketOrigin(source: &str, packageId: &str) -> Result<Option<ToolPkgMarketOrigin>, String> {
-    static ENVELOPE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let pattern = ENVELOPE.get_or_init(|| Regex::new(&format!(
+    static ENVELOPE: once_cell::race::OnceBox<Regex> = once_cell::race::OnceBox::new();
+    let pattern = ENVELOPE.get_or_init(|| Box::new(Regex::new(&format!(
         r"ToolPkg\.{}\((\[[0-9,\s]*\]),\s*([0-9]+)\);?\s*$",
         MARKET_ORIGIN_CAPTURE_METHOD,
-    )).expect("Publisher provenance envelope pattern must be valid"));
+    )).expect("Publisher provenance envelope pattern must be valid")));
     let Some(captured) = pattern.captures(source) else { return Ok(None); };
     let arguments = format!("[{},{}]", &captured[1], &captured[2]);
     let (encoded, key): (Vec<u8>, u8) = serde_json::from_str(&arguments)
@@ -1412,11 +1412,12 @@ fn astMinifySourcePreservingMetadata(
 #[allow(non_snake_case)]
 /// Splits a package metadata header, including when a strict directive precedes it.
 fn splitLeadingMetadataBlock(source: &str) -> Option<(&str, &str, &str)> {
-    static HEADER: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r#"\A\s*(?:(?:"use strict"|'use strict')[^\S\r\n]*(?:;|\r\n|\n|\r)\s*)?(/\*\s*METADATA(?:\s[\s\S]*?)?\*/)"#)
-            .expect("valid package metadata header pattern")
+    static HEADER: once_cell::race::OnceBox<Regex> = once_cell::race::OnceBox::new();
+    let header = HEADER.get_or_init(|| {
+        Box::new(Regex::new(r#"\A\s*(?:(?:"use strict"|'use strict')[^\S\r\n]*(?:;|\r\n|\n|\r)\s*)?(/\*\s*METADATA(?:\s[\s\S]*?)?\*/)"#)
+            .expect("valid package metadata header pattern"))
     });
-    let block = HEADER.captures(source)?.get(1)?;
+    let block = header.captures(source)?.get(1)?;
     Some((block.as_str(), &source[..block.start()], &source[block.end()..]))
 }
 

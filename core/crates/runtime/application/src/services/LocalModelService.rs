@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+use super::ServiceSnapshot::ServiceSnapshot;
 
 use operit_host_api::HostManager::HostManager;
 use operit_host_api::TimeUtils::currentTimeMillis;
@@ -102,13 +105,10 @@ struct LocalEngineInstallLockKey {
     target: String,
 }
 
-static LOCAL_MODEL_INSTALL_OPERATIONS: OnceLock<
-    Mutex<BTreeMap<String, LocalModelInstallOperation>>,
-> = OnceLock::new();
-
-static LOCAL_ENGINE_INSTALL_LOCKS: OnceLock<
-    Mutex<BTreeMap<LocalEngineInstallLockKey, Arc<Mutex<()>>>>,
-> = OnceLock::new();
+static LOCAL_MODEL_INSTALL_OPERATIONS: ServiceSnapshot<BTreeMap<String, LocalModelInstallOperation>> =
+    ServiceSnapshot::empty();
+static LOCAL_ENGINE_INSTALL_LOCKS: ServiceSnapshot<BTreeMap<LocalEngineInstallLockKey, Arc<Mutex<()>>>> =
+    ServiceSnapshot::empty();
 
 #[derive(Clone)]
 /// Manages the local model and engine asset repository.
@@ -192,7 +192,7 @@ impl LocalModelService {
         )?;
         super::LocalLlmService::generateRoutedLocalLlm(self.context.clone(), key, modelBinding,
             serde_json::json!({"messages":[{"role":"user", "content":prompt}], "max_tokens":256, "enable_thinking":false}).to_string(),
-            serde_json::to_string(&settings).map_err(errorString)?).await
+            serde_json::to_string(&settings).map_err(errorString)?, None).await
     }
 
     /// Releases cached model weights on this device.
@@ -213,7 +213,7 @@ impl LocalModelService {
     }
 
     /// Sets and persists the preferred model download source kind.
-    pub fn setPreferredSource(
+    pub async fn setPreferredSource(
         &self,
         sourceKind: LocalModelSourceKind,
     ) -> Result<LocalModelRegistrySnapshot, String> {
@@ -222,6 +222,7 @@ impl LocalModelService {
                 registry.setPreferredSource(sourceKind);
                 registry.clone()
             })
+            .await
             .map_err(errorString)
     }
 
@@ -258,6 +259,7 @@ impl LocalModelService {
         ).await?;
         self.registryStore()?
             .update(|registry| registry.upsertCustomModel(manifest.clone()))
+            .await
             .map_err(errorString)?;
         self.catalogStatus(&manifest.id, &manifest.version)
     }
@@ -298,11 +300,11 @@ impl LocalModelService {
             &target,
         ))?;
         let store = self.registryStore()?;
-        let result = import
+        let result = async {
+            let manifest = import
             .receive(self.runtimeStorageHost.as_ref(), writers.as_ref(), bytes)
-            .await
-            .and_then(|manifest| {
-                let _guard = engineLock.lock().map_err(errorString)?;
+            .await?;
+                let _guard = engineLock.lock().await;
                 let installedAtMs = currentTimeMillis();
                 store
                     .update(|registry| {
@@ -328,8 +330,9 @@ impl LocalModelService {
                             verifiedAtMs: Some(installedAtMs),
                         });
                     })
+                    .await
                     .map_err(errorString)
-            });
+            }.await;
         if result.is_err() {
             if let Err(cleanup) = self.runtimeStorageHost.delete(&import.storagePath, true) {
                 operit_host_api::logHostError("LocalModelImport", &cleanup.to_string());
@@ -359,7 +362,7 @@ impl LocalModelService {
     }
 
     /// Removes one custom imported model from the local catalog and deletes any installed artifacts.
-    pub fn removeCustomModel(&self, modelId: String, version: String) -> Result<(), String> {
+    pub async fn removeCustomModel(&self, modelId: String, version: String) -> Result<(), String> {
         let store = self.registryStore()?;
         let registry = store.read().map_err(errorString)?;
         if registry.getCustomModel(&modelId, &version).is_none() {
@@ -369,9 +372,10 @@ impl LocalModelService {
                 version.trim()
             ));
         }
-        self.deleteModel(modelId.clone(), version.clone())?;
+        self.deleteModel(modelId.clone(), version.clone()).await?;
         store
             .update(|registry| registry.removeCustomModel(&modelId, &version))
+            .await
             .map_err(errorString)?;
         Ok(())
     }
@@ -382,7 +386,7 @@ impl LocalModelService {
     }
 
     /// Installs one model and its exact platform engine dependency.
-    pub fn installModel(
+    pub async fn installModel(
         &self,
         modelId: String,
         version: String,
@@ -416,9 +420,7 @@ impl LocalModelService {
             &target,
         ))?;
         let (engineControl, modelControl, engineResult) = {
-            let _engineInstallGuard = engineLock
-                .lock()
-                .map_err(|error| format!("local engine install lock poisoned: {error}"))?;
+            let _engineInstallGuard = engineLock.lock().await;
             let engineInstaller = self.engineInstaller()?;
             let currentRegistry = engineInstaller.readRegistry().map_err(errorString)?;
             let engineInstalled = currentRegistry
@@ -450,19 +452,20 @@ impl LocalModelService {
                 engineInstalled,
                 operationId.clone(),
                 engineControl.clone(),
-            );
+            ).await;
             (engineControl, modelControl, engineResult)
         };
-        let result = engineResult.and_then(|(installedEngine, engineDownloadedBytes)| {
-            self.performInstall(
+        let result = match engineResult {
+            Ok((installedEngine, engineDownloadedBytes)) => self.performInstall(
                 manifest,
                 installedEngine,
                 engineDownloadedBytes,
                 operationId.clone(),
                 engineControl,
                 modelControl,
-            )
-        });
+            ).await,
+            Err(error) => Err(error),
+        };
         match result {
             Ok(result) => {
                 completeInstallOperation(&operationId, &result)?;
@@ -477,9 +480,7 @@ impl LocalModelService {
 
     /// Returns every installation operation retained by this runtime process.
     pub fn getInstallStatuses(&self) -> Result<Vec<LocalModelInstallStatus>, String> {
-        let operations = installOperations()
-            .lock()
-            .map_err(|error| format!("local model install operation lock poisoned: {error}"))?;
+        let operations = LOCAL_MODEL_INSTALL_OPERATIONS.read();
         Ok(operations
             .values()
             .map(|operation| operation.status.clone())
@@ -493,9 +494,7 @@ impl LocalModelService {
         version: String,
     ) -> Result<Option<LocalModelInstallStatus>, String> {
         let operationId = installOperationId(modelId.trim(), version.trim());
-        let operations = installOperations()
-            .lock()
-            .map_err(|error| format!("local model install operation lock poisoned: {error}"))?;
+        let operations = LOCAL_MODEL_INSTALL_OPERATIONS.read();
         Ok(operations
             .get(&operationId)
             .map(|operation| operation.status.clone()))
@@ -508,25 +507,22 @@ impl LocalModelService {
         version: String,
     ) -> Result<LocalModelInstallStatus, String> {
         let operationId = installOperationId(modelId.trim(), version.trim());
-        let mut operations = installOperations()
-            .lock()
-            .map_err(|error| format!("local model install operation lock poisoned: {error}"))?;
-        let operation = operations
-            .get_mut(&operationId)
-            .ok_or_else(|| format!("local model install operation not found: {operationId}"))?;
-        if isTerminalInstallPhase(&operation.status.phase) {
-            return Err(format!(
-                "local model install operation is not active: {operationId}"
-            ));
-        }
-        operation.engineControl.cancel();
-        operation.modelControl.cancel();
-        operation.status.phase = LocalModelInstallPhase::Cancelling;
-        Ok(operation.status.clone())
+        let (status, engineControl, modelControl) = LOCAL_MODEL_INSTALL_OPERATIONS.update(|operations| {
+            let operation = operations.get_mut(&operationId)
+                .ok_or_else(|| format!("local model install operation not found: {operationId}"))?;
+            if isTerminalInstallPhase(&operation.status.phase) {
+                return Err(format!("local model install operation is not active: {operationId}"));
+            }
+            operation.status.phase = LocalModelInstallPhase::Cancelling;
+            Ok((operation.status.clone(), operation.engineControl.clone(), operation.modelControl.clone()))
+        })?;
+        engineControl.cancel();
+        modelControl.cancel();
+        Ok(status)
     }
 
     /// Installs or verifies the engine required by one registered model installation.
-    fn installRequiredEngine(
+    async fn installRequiredEngine(
         &self,
         engineManifest: LocalEngineManifest,
         target: LocalPlatformTarget,
@@ -543,6 +539,7 @@ impl LocalModelService {
                     &target,
                     currentTimeMillis(),
                 )
+                .await
                 .map(|installedEngine| (installedEngine, 0))
                 .map_err(errorString),
             false => engineInstaller
@@ -555,13 +552,14 @@ impl LocalModelService {
                     engineControl,
                     engineInstallProgressCallback(operationId),
                 )
+                .await
                 .map(|result| (result.installedEngine, result.downloadedBytes))
                 .map_err(errorString),
         }
     }
 
     /// Downloads and registers one model after its required engine has been resolved.
-    fn performInstall(
+    async fn performInstall(
         &self,
         manifest: LocalModelManifest,
         installedEngine: InstalledLocalEngine,
@@ -586,7 +584,7 @@ impl LocalModelService {
             },
             modelControl,
             modelInstallProgressCallback(operationId, engineDownloadedBytes),
-        );
+        ).await;
         let modelResult = modelResult.map_err(errorString)?;
         if modelResult.installedModel.manifest.kind == operit_local_models::LocalModelManifest::LocalModelKind::Chat {
             super::LocalLlmService::ensureLocalLlmBinding(self.runtimeStorageHost.clone(), &modelResult.installedModel.manifest.registryKey())?;
@@ -600,7 +598,7 @@ impl LocalModelService {
     }
 
     /// Verifies one installed model and its exact platform engine.
-    pub fn verifyModel(
+    pub async fn verifyModel(
         &self,
         modelId: String,
         version: String,
@@ -609,6 +607,7 @@ impl LocalModelService {
         self.requirePlatformCompatibleModel(&manifest)?;
         self.modelInstaller()?
             .verifyInstalledModel(&modelId, &version, currentTimeMillis())
+            .await
             .map_err(errorString)?;
         let requirement = manifest.engineRequirement.as_ref().ok_or_else(|| {
             format!("local model engine requirement is missing: {modelId}@{version}")
@@ -620,12 +619,13 @@ impl LocalModelService {
                 &LocalPlatformTarget::current()?,
                 currentTimeMillis(),
             )
+            .await
             .map_err(errorString)?;
         self.catalogStatus(&modelId, &version)
     }
 
     /// Deletes one installed or retained local model download from the asset repository.
-    pub fn deleteModel(&self, modelId: String, version: String) -> Result<(), String> {
+    pub async fn deleteModel(&self, modelId: String, version: String) -> Result<(), String> {
         let operationId = installOperationId(&modelId, &version);
         removeTerminalInstallOperation(&operationId)?;
         let manifest = self.catalogModel(&modelId, &version)?;
@@ -638,6 +638,7 @@ impl LocalModelService {
         if registry.getInstalledModel(&modelId, &version).is_some() {
             modelInstaller
                 .deleteInstalledModel(&modelId, &version)
+                .await
                 .map_err(errorString)?;
         } else {
             modelInstaller
@@ -660,7 +661,7 @@ impl LocalModelService {
     }
 
     /// Deletes one engine target that is not required by installed models.
-    pub fn deleteEngine(&self, engineId: String, version: String) -> Result<(), String> {
+    pub async fn deleteEngine(&self, engineId: String, version: String) -> Result<(), String> {
         let target = LocalPlatformTarget::current()?;
         let engineLock = engineInstallLock(engineInstallLockKey(
             self.storageIdentity,
@@ -668,7 +669,7 @@ impl LocalModelService {
             &version,
             &target,
         ))?;
-        let _guard = engineLock.lock().map_err(errorString)?;
+        let _guard = engineLock.lock().await;
         let registry = self.modelInstaller()?.readRegistry().map_err(errorString)?;
         let dependentModels = registry
             .installedModels
@@ -689,6 +690,7 @@ impl LocalModelService {
         }
         self.engineInstaller()?
             .deleteInstalledEngine(&engineId, &version, &target)
+            .await
             .map_err(errorString)?;
         Ok(())
     }
@@ -795,25 +797,12 @@ fn errorString(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-/// Returns the shared installation operation table.
-fn installOperations() -> &'static Mutex<BTreeMap<String, LocalModelInstallOperation>> {
-    LOCAL_MODEL_INSTALL_OPERATIONS.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-/// Returns the process-wide registry of exclusive engine installation locks.
-fn engineInstallLocks() -> &'static Mutex<BTreeMap<LocalEngineInstallLockKey, Arc<Mutex<()>>>> {
-    LOCAL_ENGINE_INSTALL_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
 /// Returns the exclusive installation lock assigned to one engine artifact location.
 fn engineInstallLock(key: LocalEngineInstallLockKey) -> Result<Arc<Mutex<()>>, String> {
-    let mut locks = engineInstallLocks()
-        .lock()
-        .map_err(|error| format!("local engine install lock registry poisoned: {error}"))?;
-    Ok(locks
-        .entry(key)
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone())
+    if let Some(lock) = LOCAL_ENGINE_INSTALL_LOCKS.read().get(&key) { return Ok(lock.clone()); }
+    Ok(LOCAL_ENGINE_INSTALL_LOCKS.update(|locks| {
+        locks.entry(key.clone()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+    }))
 }
 
 /// Builds the exact engine artifact location identity used for installation exclusion.
@@ -853,36 +842,35 @@ fn registerInstallOperation(
     version: String,
     totalBytes: u64,
 ) -> Result<(HttpDownloadControl, HttpDownloadControl), String> {
-    let mut operations = installOperations()
-        .lock()
-        .map_err(|error| format!("local model install operation lock poisoned: {error}"))?;
-    if let Some(operation) = operations.get(&operationId) {
-        if !isTerminalInstallPhase(&operation.status.phase) {
-            return Err(format!(
-                "local model install operation is already active: {operationId}"
-            ));
+    LOCAL_MODEL_INSTALL_OPERATIONS.update(|operations| {
+        if let Some(operation) = operations.get(&operationId) {
+            if !isTerminalInstallPhase(&operation.status.phase) {
+                return Err(format!(
+                    "local model install operation is already active: {operationId}"
+                ));
+            }
         }
-    }
-    let engineControl = HttpDownloadControl::new();
-    let modelControl = HttpDownloadControl::new();
-    operations.insert(
-        operationId.clone(),
-        LocalModelInstallOperation {
-            status: LocalModelInstallStatus {
-                operationId,
-                modelId,
-                version,
-                phase: LocalModelInstallPhase::Preparing,
-                currentFile: None,
-                downloadedBytes: 0,
-                totalBytes,
-                error: None,
+        let engineControl = HttpDownloadControl::new();
+        let modelControl = HttpDownloadControl::new();
+        operations.insert(
+            operationId.clone(),
+            LocalModelInstallOperation {
+                status: LocalModelInstallStatus {
+                    operationId: operationId.clone(),
+                    modelId: modelId.clone(),
+                    version: version.clone(),
+                    phase: LocalModelInstallPhase::Preparing,
+                    currentFile: None,
+                    downloadedBytes: 0,
+                    totalBytes,
+                    error: None,
+                },
+                engineControl: engineControl.clone(),
+                modelControl: modelControl.clone(),
             },
-            engineControl: engineControl.clone(),
-            modelControl: modelControl.clone(),
-        },
-    );
-    Ok((engineControl, modelControl))
+        );
+        Ok((engineControl, modelControl))
+    })
 }
 
 /// Marks one installation as complete with its exact downloaded byte count.
@@ -890,57 +878,55 @@ fn completeInstallOperation(
     operationId: &str,
     result: &LocalModelBundleInstallResult,
 ) -> Result<(), String> {
-    let mut operations = installOperations()
-        .lock()
-        .map_err(|error| format!("local model install operation lock poisoned: {error}"))?;
-    let operation = operations
-        .get_mut(operationId)
-        .ok_or_else(|| format!("local model install operation not found: {operationId}"))?;
-    operation.status.phase = LocalModelInstallPhase::Completed;
-    operation.status.currentFile = None;
-    operation.status.downloadedBytes = result
-        .engineDownloadedBytes
-        .checked_add(result.modelDownloadedBytes)
-        .ok_or_else(|| format!("local model installed byte total overflowed: {operationId}"))?;
-    operation.status.error = None;
-    Ok(())
+    LOCAL_MODEL_INSTALL_OPERATIONS.update(|operations| {
+        let operation = operations
+            .get_mut(operationId)
+            .ok_or_else(|| format!("local model install operation not found: {operationId}"))?;
+        operation.status.phase = LocalModelInstallPhase::Completed;
+        operation.status.currentFile = None;
+        operation.status.downloadedBytes = result
+            .engineDownloadedBytes
+            .checked_add(result.modelDownloadedBytes)
+            .ok_or_else(|| format!("local model installed byte total overflowed: {operationId}"))?;
+        operation.status.error = None;
+        Ok(())
+    })
 }
 
 /// Marks one installation as cancelled or failed from its control state.
 fn failInstallOperation(operationId: &str, errorMessage: &str) -> Result<(), String> {
-    let mut operations = installOperations()
-        .lock()
-        .map_err(|error| format!("local model install operation lock poisoned: {error}"))?;
-    let operation = operations
-        .get_mut(operationId)
-        .ok_or_else(|| format!("local model install operation not found: {operationId}"))?;
-    let cancelled = operation.engineControl.isCancelled() || operation.modelControl.isCancelled();
-    operation.status.phase = match cancelled {
-        true => LocalModelInstallPhase::Cancelled,
-        false => LocalModelInstallPhase::Failed,
-    };
-    operation.status.currentFile = None;
-    operation.status.error = match cancelled {
-        true => None,
-        false => Some(errorMessage.to_string()),
-    };
-    Ok(())
+    LOCAL_MODEL_INSTALL_OPERATIONS.update(|operations| {
+        let operation = operations
+            .get_mut(operationId)
+            .ok_or_else(|| format!("local model install operation not found: {operationId}"))?;
+        let cancelled = operation.status.phase == LocalModelInstallPhase::Cancelling
+            || operation.engineControl.isCancelled() || operation.modelControl.isCancelled();
+        operation.status.phase = match cancelled {
+            true => LocalModelInstallPhase::Cancelled,
+            false => LocalModelInstallPhase::Failed,
+        };
+        operation.status.currentFile = None;
+        operation.status.error = match cancelled {
+            true => None,
+            false => Some(errorMessage.to_string()),
+        };
+        Ok(())
+    })
 }
 
 /// Removes one terminal installation operation after its retained files are deleted.
 fn removeTerminalInstallOperation(operationId: &str) -> Result<(), String> {
-    let mut operations = installOperations()
-        .lock()
-        .map_err(|error| format!("local model install operation lock poisoned: {error}"))?;
-    if let Some(operation) = operations.get(operationId) {
-        if !isTerminalInstallPhase(&operation.status.phase) {
-            return Err(format!(
-                "local model installation must be cancelled before deletion: {operationId}"
-            ));
+    LOCAL_MODEL_INSTALL_OPERATIONS.update(|operations| {
+        if let Some(operation) = operations.get(operationId) {
+            if !isTerminalInstallPhase(&operation.status.phase) {
+                return Err(format!(
+                    "local model installation must be cancelled before deletion: {operationId}"
+                ));
+            }
         }
-    }
-    operations.remove(operationId);
-    Ok(())
+        operations.remove(operationId);
+        Ok(())
+    })
 }
 
 /// Updates one active installation from a concrete download progress event.
@@ -950,22 +936,21 @@ fn updateInstallProgress(
     currentFile: Option<String>,
     downloadedBytes: Option<u64>,
 ) {
-    let mut operations = installOperations()
-        .lock()
-        .expect("local model install operation lock must remain available");
-    let operation = operations
-        .get_mut(operationId)
-        .expect("local model install operation must exist while progress is emitted");
-    if isTerminalInstallPhase(&operation.status.phase) {
-        return;
-    }
-    if operation.status.phase != LocalModelInstallPhase::Cancelling {
-        operation.status.phase = phase;
-    }
-    operation.status.currentFile = currentFile;
-    if let Some(downloadedBytes) = downloadedBytes {
-        operation.status.downloadedBytes = operation.status.downloadedBytes.max(downloadedBytes);
-    }
+    LOCAL_MODEL_INSTALL_OPERATIONS.update(|operations| {
+        let operation = operations
+            .get_mut(operationId)
+            .expect("local model install operation must exist while progress is emitted");
+        if isTerminalInstallPhase(&operation.status.phase) {
+            return;
+        }
+        if operation.status.phase != LocalModelInstallPhase::Cancelling {
+            operation.status.phase = phase.clone();
+        }
+        operation.status.currentFile = currentFile.clone();
+        if let Some(downloadedBytes) = downloadedBytes {
+            operation.status.downloadedBytes = operation.status.downloadedBytes.max(downloadedBytes);
+        }
+    })
 }
 
 /// Maps engine download progress into the shared bundle operation state.
@@ -1081,7 +1066,7 @@ mod tests {
 
         assert!(Arc::ptr_eq(&first, &second));
         assert!(!Arc::ptr_eq(&first, &different));
-        let guard = first.lock().unwrap();
+        let guard = first.try_lock().unwrap();
         assert!(second.try_lock().is_err());
         drop(guard);
     }
@@ -1181,9 +1166,7 @@ mod tests {
 
     /// Returns one test operation status from the shared table.
     fn testInstallStatus(operationId: &str) -> LocalModelInstallStatus {
-        installOperations()
-            .lock()
-            .unwrap()
+        LOCAL_MODEL_INSTALL_OPERATIONS.read()
             .get(operationId)
             .unwrap()
             .status
@@ -1192,6 +1175,6 @@ mod tests {
 
     /// Removes one test operation from the shared table.
     fn removeTestInstallOperation(operationId: &str) {
-        installOperations().lock().unwrap().remove(operationId);
+        LOCAL_MODEL_INSTALL_OPERATIONS.update(|operations| operations.remove(operationId));
     }
 }

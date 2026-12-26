@@ -1,14 +1,9 @@
 // ignore_for_file: file_names
 
-import 'package:flutter/material.dart';
-
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import '../../../ChatCompactionMessage.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
-
-/// The fixed vertical space reserved at the bottom of the transcript.
-const double inputProcessingStatusLaneHeight = 56;
 
 /// Resolves the progress rendered by either composer style.
 double inputProcessingProgress(core_proxy.InputProcessingState state) =>
@@ -19,80 +14,6 @@ double inputProcessingProgress(core_proxy.InputProcessingState state) =>
       'ToolProgress' => state.progress.clamp(0, 1),
       _ => 1,
     };
-
-/// Identifies processing phases whose activity is already shown in the message.
-bool inputProcessingStatusExcluded(core_proxy.InputProcessingState state) =>
-    switch (state.tag) {
-      'ExecutingTool' ||
-      'ProcessingToolResult' ||
-      'ToolProgress' ||
-      'Receiving' ||
-      'Processing' ||
-      'Connecting' => true,
-      _ => switch (state.message) {
-        'enhanced_receiving_tool_result' ||
-        'enhanced_receiving_response' ||
-        'enhanced_processing_message' ||
-        'enhanced_processing_input' ||
-        'message_processing' => true,
-        _ => false,
-      },
-    };
-
-/// Paints the input-processing status inside the transcript overlay lane.
-class InputProcessingStatusLane extends StatelessWidget {
-  const InputProcessingStatusLane({
-    super.key,
-    required this.visible,
-    required this.status,
-    required this.textStyle,
-    this.isSummarizing = false,
-  });
-
-  final bool visible;
-  final String status;
-  final TextStyle? textStyle;
-  final bool isSummarizing;
-
-  /// Builds the always-reserved status lane and its optional floating label.
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      height: inputProcessingStatusLaneHeight,
-      child: Stack(
-        children: <Widget>[
-          if (visible)
-            Positioned(
-              left: 12,
-              right: 12,
-              bottom: 4,
-              child: IgnorePointer(
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (isSummarizing) ...[
-                        const SizedBox(
-                          key: ValueKey('summary-processing-indicator'),
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        ),
-                        const SizedBox(width: 8),
-                      ],
-                      Flexible(child: Text(status, style: textStyle)),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
 
 /// Converts a processing state into a visible status message.
 String inputProcessingStatusText(

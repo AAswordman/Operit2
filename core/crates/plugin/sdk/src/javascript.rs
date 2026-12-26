@@ -359,10 +359,10 @@ pub trait JsExecutionHost: Send + Sync {
     fn import_package(&self, package_name: &str) -> JsExecutionFuture<Result<String, String>>;
 
     /// Removes one package from the active package set.
-    fn remove_package(&self, package_name: &str) -> Result<String, String>;
+    fn remove_package(&self, package_name: &str) -> JsExecutionFuture<Result<String, String>>;
 
     /// Activates one imported package for the current execution.
-    fn use_package(&self, package_name: &str) -> Result<String, String>;
+    fn use_package(&self, package_name: &str) -> JsExecutionFuture<Result<String, String>>;
 
     /// Lists all currently imported package names.
     fn list_imported_packages(&self) -> Result<Vec<String>, String>;
@@ -381,9 +381,9 @@ pub trait JsExecutionHost: Send + Sync {
         Err("media registration is not available on this host".to_string())
     }
 
-    /// Calls one Core route through the Rust route runtime and generated route rules.
-    fn should_route_toolpkg(&self, _binding: String, _streaming: bool) -> Result<bool, String> {
-        Err("Plugin route resolution is unavailable on this host".to_string())
+    /// Resolves the binding without holding the JavaScript state worker.
+    fn should_route_toolpkg(&self, _binding: String, _streaming: bool) -> JsExecutionFuture<Result<Value, String>> {
+        Box::pin(async { Err("Plugin route resolution is unavailable on this host".to_string()) })
     }
 
     /// Opens a plugin consumer using the standard Link Push family.

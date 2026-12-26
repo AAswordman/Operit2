@@ -104,7 +104,8 @@ export class WebViewPlatformView extends PlatformView {
   private documentStartScriptHostWaiters: Array<DocumentStartScriptHostWaiter> = [];
   private documentStartScriptHostDisposed: boolean = false;
 
-  private url: string = '';
+  // ArkWeb needs a valid document to complete scripts before the first navigation.
+  private url: string = 'about:blank';
   private downloadListener: DownloadListener | null = null;
   private nativeDownloadDelegate?: web_webview.WebDownloadDelegate;
   private onNativeDownloadDispose?: () => void;

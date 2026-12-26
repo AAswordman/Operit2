@@ -11,6 +11,9 @@
     <string name="operit_documents_workspaces">Operit2 工作区</string>
     <string name="data_rescue_shortcut_short">数据救援</string>
     <string name="data_rescue_shortcut_long">打开独立数据救援</string>
+    <string name="data_rescue_handoff_busy">数据救援仍在使用应用数据。请等待当前操作完成，然后重试。</string>
+    <string name="data_rescue_runtime_busy">Operit 仍在使用应用数据。请等待主应用的任务完成，完全退出 Operit 后再打开数据救援。</string>
+    <string name="data_rescue_handoff_retry">重试</string>
     <string name="operit_core_service_name">Operit 核心服务</string>
     <string name="operit_core_service_status">核心服务正在后台运行</string>
     <string name="background_task_settings">持续任务</string>

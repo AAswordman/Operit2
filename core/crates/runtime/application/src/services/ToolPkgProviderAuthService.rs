@@ -1,7 +1,10 @@
 #![allow(non_snake_case)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Weak};
+
+use arc_swap::ArcSwap;
+use super::ServiceSnapshot::ServiceSnapshot;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -71,6 +74,7 @@ pub struct ToolPkgProviderAuthSession {
 #[derive(Clone)]
 pub struct AuthBinding {
     pub profileId: String,
+    profileRevision: Option<String>,
     pub providerTypeId: String,
     pub pluginProviderId: String,
     pub containerPackageName: String,
@@ -126,11 +130,11 @@ struct PendingAuthSession {
     expiresAtMillis: i64,
     intervalMillis: i64,
     lastPollAtMillis: Option<i64>,
-    inFlight: bool,
+    inFlight: Weak<()>,
 }
 
 enum AuthPhase {
-    Starting,
+    Starting(Weak<()>),
     Pending(PendingAuthSession),
 }
 
@@ -146,21 +150,25 @@ struct AuthState {
     refreshGates: BTreeMap<String, Weak<AsyncMutex<()>>>,
 }
 
-type AuthStateRegistry = Vec<(Weak<dyn RuntimeStorageHost>, Weak<Mutex<AuthState>>)>;
+type AuthStateRegistry = Vec<(Weak<dyn RuntimeStorageHost>, Weak<AsyncMutex<AuthState>>)>;
 
 
 impl AuthState {
-    fn start(&mut self, sessionId: String, binding: AuthBinding, now: i64) {
+    /// Reserves a start while its caller owns the attempt token.
+    fn start(&mut self, sessionId: String, binding: AuthBinding, now: i64, attempt: &Arc<()>) {
         self.flows.retain(|_, flow| {
             flow.binding.profileId != binding.profileId
-                && !matches!(&flow.phase, AuthPhase::Pending(session) if session.expiresAtMillis <= now)
+                && match &flow.phase {
+                    AuthPhase::Starting(owner) => owner.strong_count() != 0,
+                    AuthPhase::Pending(session) => session.expiresAtMillis > now,
+                }
         });
-        self.flows.insert(sessionId, AuthFlow { binding, phase: AuthPhase::Starting });
+        self.flows.insert(sessionId, AuthFlow { binding, phase: AuthPhase::Starting(Arc::downgrade(attempt)) });
     }
 
     fn requireStarting(&self, sessionId: &str) -> Result<(), String> {
         match self.flows.get(sessionId).map(|flow| &flow.phase) {
-            Some(AuthPhase::Starting) => Ok(()),
+            Some(AuthPhase::Starting(owner)) if owner.strong_count() != 0 => Ok(()),
             _ => Err("ToolPkg provider auth session was superseded or cancelled".to_string()),
         }
     }
@@ -192,14 +200,15 @@ impl AuthState {
         &mut self,
         sessionId: &str,
         now: i64,
+        attempt: &Arc<()>,
     ) -> Result<bool, String> {
         let (_, session) = self.pending(sessionId, now)?;
-        if session.inFlight
+        if session.inFlight.strong_count() != 0
             || session.lastPollAtMillis.is_some_and(|last| now.saturating_sub(last) < session.intervalMillis)
         {
             return Ok(false);
         }
-        session.inFlight = true;
+        session.inFlight = Arc::downgrade(attempt);
         session.lastPollAtMillis = Some(now);
         Ok(true)
     }
@@ -222,45 +231,13 @@ impl AuthState {
         if providerIds.is_empty() {
             return Ok(());
         }
-        self.flows.retain(|_, flow| !providerIds.contains(&flow.binding.profileId));
         secretStore.edit(|preferences| {
             for providerId in providerIds {
                 preferences.remove(&credentialKey(providerId));
             }
-        }).map_err(|error| error.to_string())
-    }
-}
-
-#[derive(Clone, Copy)]
-enum AuthAttemptKind {
-    Start,
-    Complete,
-}
-
-/// Cleans up failed or dropped futures, scoped to the particular reservation or poll.
-struct AuthAttempt<'a> {
-    authState: &'a Mutex<AuthState>,
-    sessionId: &'a str,
-    kind: AuthAttemptKind,
-}
-
-impl Drop for AuthAttempt<'_> {
-    fn drop(&mut self) {
-        let Ok(mut state) = self.authState.lock() else { return; };
-        let remove = match state.flows.get_mut(self.sessionId) {
-            Some(flow) => match (self.kind, &mut flow.phase) {
-                (AuthAttemptKind::Start, AuthPhase::Starting) => true,
-                (AuthAttemptKind::Complete, AuthPhase::Pending(session)) => {
-                    session.inFlight = false;
-                    false
-                }
-                _ => false,
-            },
-            None => false,
-        };
-        if remove {
-            state.flows.remove(self.sessionId);
-        }
+        }).map_err(|error| error.to_string())?;
+        self.flows.retain(|_, flow| !providerIds.contains(&flow.binding.profileId));
+        Ok(())
     }
 }
 
@@ -272,6 +249,8 @@ struct StoredToolPkgProviderCredential {
     #[serde(default)]
     revision: String,
     providerId: String,
+    #[serde(default)]
+    profileRevision: Option<String>,
     providerTypeId: String,
     containerPackageName: String,
     version: String,
@@ -293,6 +272,7 @@ impl StoredToolPkgProviderCredential {
         Self {
             revision: Uuid::new_v4().to_string(),
             providerId: binding.profileId.clone(),
+            profileRevision: binding.profileRevision.clone(),
             providerTypeId: binding.providerTypeId.clone(),
             containerPackageName: binding.containerPackageName.clone(),
             version: binding.version.clone(),
@@ -357,31 +337,47 @@ impl AuthHookAttempt<'_> {
 /// Owns ToolPkg provider authorization sessions and Core-node-only credentials.
 #[derive(Clone)]
 pub struct ToolPkgProviderAuthService {
-    packageManager: Arc<Mutex<RuntimePackageManager>>,
+    packageManager: Arc<ArcSwap<RuntimePackageManager>>,
     storage: Arc<dyn RuntimeStorageHost>,
     secretStore: CoreNodeSecretStore,
-    authState: Arc<Mutex<AuthState>>,
+    authState: Arc<AsyncMutex<AuthState>>,
+}
+
+/// Holds profile mutations against authorization completion, refresh, and sign-out.
+pub(crate) struct ProviderProfileEdit {
+    state: tokio::sync::OwnedMutexGuard<AuthState>,
+    secrets: CoreNodeSecretStore,
+}
+
+impl ProviderProfileEdit {
+    /// Persists a profile edit and removes credentials retired by that revision.
+    pub(crate) fn commit<T>(
+        &mut self,
+        edit: impl FnOnce() -> Result<(T, Vec<String>), ModelConfigError>,
+    ) -> Result<T, ModelConfigError> {
+        let (result, staleProviderIds) = edit()?;
+        let cleanup = self.state.clearProfiles(&self.secrets, &staleProviderIds);
+        if let Err(error) = cleanup {
+            // The profile revision already revoked these attempts and credentials.
+            self.state.flows.retain(|_, flow| !staleProviderIds.contains(&flow.binding.profileId));
+            return Err(ModelConfigError::ToolPkgProviderAuth(error));
+        }
+        Ok(result)
+    }
 }
 
 impl ToolPkgProviderAuthService {
-    /// Serializes binding edits and credential invalidation with interactive auth and refresh commits.
-    pub(crate) fn editProviderProfiles<T>(
-        storage: &Arc<dyn RuntimeStorageHost>,
-        edit: impl FnOnce() -> Result<(T, Vec<String>), ModelConfigError>,
-    ) -> Result<T, ModelConfigError> {
-        let state = authStateFor(storage);
-        let mut state = lockAuthState(&state).map_err(ModelConfigError::ToolPkgProviderAuth)?;
-        let (result, staleProviderIds) = edit()?;
-        if !staleProviderIds.is_empty() {
-            state.clearProfiles(&authSecretStore(storage.clone()), &staleProviderIds)
-                .map_err(ModelConfigError::ToolPkgProviderAuth)?;
+    /// Awaits the same owner that validates and writes authorization credentials.
+    pub(crate) async fn beginProfileEdit(storage: &Arc<dyn RuntimeStorageHost>) -> ProviderProfileEdit {
+        ProviderProfileEdit {
+            state: authStateFor(storage).lock_owned().await,
+            secrets: authSecretStore(storage.clone()),
         }
-        Ok(result)
     }
 
     /// Creates an authorization service with the application's package manager and storage host.
     pub fn new(
-        packageManager: Arc<Mutex<RuntimePackageManager>>,
+        packageManager: Arc<ArcSwap<RuntimePackageManager>>,
         storage: Arc<dyn RuntimeStorageHost>,
     ) -> Self {
         Self {
@@ -394,13 +390,12 @@ impl ToolPkgProviderAuthService {
 
     /// Publishes the application's service for preference-only callers (quota, check-in).
     pub fn registerShared(service: &Self) {
-        sharedServices().lock().expect("Provider runtime registry poisoned")
-            .insert(storageKey(&service.storage), service.clone());
+        SHARED_SERVICES.update(|services| services.insert(storageKey(&service.storage), service.clone()));
     }
 
     /// Resolves authorization strictly from the requesting runtime's storage identity.
     pub(crate) fn sharedFor(storage: &Arc<dyn RuntimeStorageHost>) -> Result<Self, String> {
-        sharedServices().lock().expect("Provider runtime registry poisoned")
+        SHARED_SERVICES.read()
             .get(&storageKey(storage)).cloned()
             .ok_or_else(|| "Provider authorization is not initialized for this runtime".into())
     }
@@ -423,9 +418,9 @@ impl ToolPkgProviderAuthService {
 
     /// Returns public sign-in state without refreshing or returning a token.
     #[allow(non_snake_case)]
-    pub fn getAuthStatus(&self, providerId: &str) -> Result<ToolPkgProviderAuthStatus, String> {
-        let _state = lockAuthState(&self.authState)?;
-        let manager = self.lockPackageManager()?;
+    pub async fn getAuthStatus(&self, providerId: &str) -> Result<ToolPkgProviderAuthStatus, String> {
+        let _state = self.authState.lock().await;
+        let manager = self.packageManager.load_full();
         let binding = self.resolveBinding(&manager, providerId)?;
         match binding.method.kind.as_str() {
             "none" => Ok(ToolPkgProviderAuthStatus { signedIn: true, accountLabel: None }),
@@ -450,9 +445,10 @@ impl ToolPkgProviderAuthService {
     #[allow(non_snake_case)]
     pub async fn startAuth(&self, providerId: String) -> Result<ToolPkgProviderAuthSession, String> {
         let sessionId = Uuid::new_v4().to_string();
+        let attempt = Arc::new(());
         let binding = {
-            let mut state = lockAuthState(&self.authState)?;
-            let manager = self.lockPackageManager()?;
+            let mut state = self.authState.lock().await;
+            let manager = self.packageManager.load_full();
             let binding = self.resolveBinding(&manager, &providerId)?;
             if !matches!(binding.method.kind.as_str(), "oauth" | "device_code") {
                 return Err(format!(
@@ -463,13 +459,8 @@ impl ToolPkgProviderAuthService {
             if binding.method.complete.is_none() {
                 return Err("ToolPkg provider auth complete hook is unavailable".to_string());
             }
-            state.start(sessionId.clone(), binding.clone(), currentTimeMillis());
+            state.start(sessionId.clone(), binding.clone(), currentTimeMillis(), &attempt);
             binding
-        };
-        let attempt = AuthAttempt {
-            authState: &self.authState,
-            sessionId: &sessionId,
-            kind: AuthAttemptKind::Start,
         };
         let start = binding.method.start.as_ref()
             .ok_or_else(|| "ToolPkg provider auth start hook is unavailable".to_string())?;
@@ -498,11 +489,11 @@ impl ToolPkgProviderAuthService {
             expiresAtMillis: currentTimeMillis().saturating_add(i64::from(expiresInSeconds) * 1_000),
             intervalMillis: i64::from(intervalSeconds) * 1_000,
             lastPollAtMillis: None,
-            inFlight: false,
+            inFlight: Weak::new(),
         };
         {
-            let mut state = lockAuthState(&self.authState)?;
-            let manager = self.lockPackageManager()?;
+            let mut state = self.authState.lock().await;
+            let manager = self.packageManager.load_full();
             self.requireCurrentBinding(&manager, &binding)?;
             binding.requireOwner(&manager, &session.owner)?;
             state.publish(&sessionId, session)?;
@@ -519,27 +510,24 @@ impl ToolPkgProviderAuthService {
         code: Option<String>,
     ) -> Result<ToolPkgProviderAuthStatus, String> {
         let code = normalizeCode(code)?;
+        // The weak reservation clears on every return and on future cancellation.
+        let attempt = Arc::new(());
         let (binding, privateState) = {
-            let mut state = lockAuthState(&self.authState)?;
+            let mut state = self.authState.lock().await;
             let (binding, session) = state.pending(&sessionId, currentTimeMillis())?;
             let binding = binding.clone();
             let privateState = session.state.clone();
-            let manager = self.lockPackageManager()?;
+            let manager = self.packageManager.load_full();
             let current = self.requireCurrentBinding(&manager, &binding)
                 .and_then(|_| binding.requireOwner(&manager, &session.owner));
             if let Err(error) = current {
                 state.flows.remove(&sessionId);
                 return Err(error);
             }
-            if !state.claimPoll(&sessionId, currentTimeMillis())? {
+            if !state.claimPoll(&sessionId, currentTimeMillis(), &attempt)? {
                 return Ok(ToolPkgProviderAuthStatus::default());
             }
             (binding, privateState)
-        };
-        let _attempt = AuthAttempt {
-            authState: &self.authState,
-            sessionId: &sessionId,
-            kind: AuthAttemptKind::Complete,
         };
         let complete = binding.method.complete.as_ref()
             .ok_or_else(|| "ToolPkg provider auth complete hook is unavailable".to_string())?;
@@ -552,8 +540,8 @@ impl ToolPkgProviderAuthService {
             .await
             .and_then(|(value, _)| parseAuthorizationResult(&value));
 
-        let mut state = lockAuthState(&self.authState)?;
-        let manager = self.lockPackageManager()?;
+        let mut state = self.authState.lock().await;
+        let manager = self.packageManager.load_full();
         // The hook can outlive expiry, cancellation, or replacement by a newer start.
         let (_, session) = state.pending(&sessionId, currentTimeMillis())?;
         let current = self.requireCurrentBinding(&manager, &binding)
@@ -575,18 +563,18 @@ impl ToolPkgProviderAuthService {
 
     /// Cancels a session. It is idempotent so a closed UI cannot resurrect a flow.
     #[allow(non_snake_case)]
-    pub fn cancelAuth(&self, sessionId: &str) -> Result<(), String> {
+    pub async fn cancelAuth(&self, sessionId: &str) -> Result<(), String> {
         if sessionId.trim().is_empty() {
             return Err("ToolPkg provider auth session id is empty".to_string());
         }
-        lockAuthState(&self.authState)?.flows.remove(sessionId);
+        self.authState.lock().await.flows.remove(sessionId);
         Ok(())
     }
 
     /// Clears only the selected profile's Core-node credential and active login sessions.
     #[allow(non_snake_case)]
-    pub fn clearAuth(&self, providerId: &str) -> Result<(), String> {
-        let mut state = lockAuthState(&self.authState)?;
+    pub async fn clearAuth(&self, providerId: &str) -> Result<(), String> {
+        let mut state = self.authState.lock().await;
         let profile = self.modelConfig().getProviderProfile(providerId).map_err(|error| error.to_string())?;
         if profile.providerType != ApiProviderType::OTHER
             || !ApiProviderType::isToolPkgProviderTypeId(&profile.providerTypeId)
@@ -606,22 +594,10 @@ impl ToolPkgProviderAuthService {
         endpoint: &str,
     ) -> Result<Option<String>, String> {
         let binding = {
-            let _state = lockAuthState(&self.authState)?;
-            let manager = self.lockPackageManager()?;
-            self.resolveBinding(&manager, providerId)?
+            let _state = self.authState.lock().await;
+            self.requireRequestBinding(providerTypeId, providerId, endpoint)?
         };
-        if !binding.providerTypeId.eq_ignore_ascii_case(providerTypeId.trim()) {
-            return Err("ToolPkg provider type changed while resolving credentials".to_string());
-        }
-        if binding.endpoint != endpoint {
-            return Err("ToolPkg provider endpoint changed while resolving credentials".to_string());
-        }
-        match binding.method.kind.as_str() {
-            "api_key" => Ok(None),
-            "none" => Ok(Some(String::new())),
-            "oauth" | "device_code" => self.authorizedCredential(binding).await.map(Some),
-            _ => Err(format!("Unsupported ToolPkg provider auth method: {}", binding.method.id)),
-        }
+        self.credentialContext(binding).await.map(|auth| auth.accessToken)
     }
 
     /// Returns the auth method and stored account facts of a profile, whatever its kind.
@@ -635,17 +611,8 @@ impl ToolPkgProviderAuthService {
         providerId: &str,
         endpoint: &str,
     ) -> Result<ToolPkgProviderAuthFacts, String> {
-        let binding = {
-            let _state = lockAuthState(&self.authState)?;
-            let manager = self.lockPackageManager()?;
-            self.resolveBinding(&manager, providerId)?
-        };
-        if !binding.providerTypeId.eq_ignore_ascii_case(providerTypeId.trim()) {
-            return Err("ToolPkg provider type changed while resolving credentials".to_string());
-        }
-        if binding.endpoint != endpoint {
-            return Err("ToolPkg provider endpoint changed while resolving credentials".to_string());
-        }
+        let _state = self.authState.lock().await;
+        let binding = self.requireRequestBinding(providerTypeId, providerId, endpoint)?;
         let stored = loadCredential(&self.secretStore, providerId)?;
         let (account_label, plugin_data) = match stored.and_then(|(_, credential)| {
             credentialMatchesBinding(&credential, &binding).then_some(credential)
@@ -667,25 +634,40 @@ impl ToolPkgProviderAuthService {
         providerId: &str,
         endpoint: &str,
     ) -> Result<ToolPkgProviderAuthContext, String> {
-        let credential = self.providerCredential(providerTypeId, providerId, endpoint).await;
-        let (binding, stored) = {
-            let _state = lockAuthState(&self.authState)?;
-            let manager = self.lockPackageManager()?;
-            let binding = self.resolveBinding(&manager, providerId)?;
-            let stored = loadCredential(&self.secretStore, providerId)?;
-            (binding, stored)
+        let binding = {
+            let _state = self.authState.lock().await;
+            self.requireRequestBinding(providerTypeId, providerId, endpoint)?
         };
-        let (account_label, plugin_data) = match stored.and_then(|(_, credential)| {
-            credentialMatchesBinding(&credential, &binding).then_some(credential)
-        }) {
-            Some(credential) => (credential.accountLabel, credential.pluginData),
-            None => (None, None),
-        };
-        Ok(ToolPkgProviderAuthContext {
-            accessToken: credential?,
-            accountLabel: account_label,
-            pluginData: plugin_data,
-        })
+        self.credentialContext(binding).await
+    }
+
+    /// Validates that a request still identifies the configured provider and endpoint.
+    fn requireRequestBinding(&self, providerTypeId: &str, providerId: &str, endpoint: &str) -> Result<AuthBinding, String> {
+        let binding = self.resolveBinding(&self.packageManager.load(), providerId)?;
+        if !binding.providerTypeId.eq_ignore_ascii_case(providerTypeId.trim()) {
+            return Err("ToolPkg provider type changed while resolving credentials".to_string());
+        }
+        if binding.endpoint != endpoint {
+            return Err("ToolPkg provider endpoint changed while resolving credentials".to_string());
+        }
+        Ok(binding)
+    }
+
+    /// Returns the execution token and public facts from the same credential revision.
+    async fn credentialContext(&self, binding: AuthBinding) -> Result<ToolPkgProviderAuthContext, String> {
+        match binding.method.kind.as_str() {
+            "api_key" => Ok(ToolPkgProviderAuthContext { accessToken: None, accountLabel: None, pluginData: None }),
+            "none" => Ok(ToolPkgProviderAuthContext { accessToken: Some(String::new()), accountLabel: None, pluginData: None }),
+            "oauth" | "device_code" => {
+                let credential = self.authorizedCredential(binding).await?;
+                Ok(ToolPkgProviderAuthContext {
+                    accessToken: Some(credential.accessToken),
+                    accountLabel: credential.accountLabel,
+                    pluginData: credential.pluginData,
+                })
+            }
+            _ => Err(format!("Unsupported ToolPkg provider auth method: {}", binding.method.id)),
+        }
     }
 
     /// Invokes one provider hook of a profile's active registration with its signed-in context.
@@ -701,8 +683,8 @@ impl ToolPkgProviderAuthService {
         payload: Value,
     ) -> Result<Value, String> {
         let binding = {
-            let _state = lockAuthState(&self.authState)?;
-            let manager = self.lockPackageManager()?;
+            let _state = self.authState.lock().await;
+            let manager = self.packageManager.load_full();
             self.resolveBinding(&manager, providerId)?
         };
         let auth = self.authContext(&binding.providerTypeId, &binding.profileId, &binding.endpoint).await?;
@@ -711,7 +693,7 @@ impl ToolPkgProviderAuthService {
             Some(token) => token,
             None => self.modelConfig().getProviderProfile(providerId).map_err(|error| error.to_string())?.apiKey,
         };
-        let manager = self.lockPackageManager()?.clone();
+        let manager = self.packageManager.load_full();
         let context_key = binding.contextKey();
         let engine = manager.getToolPkgExecutionEngine(&context_key, &binding.containerPackageName)
             .map_err(|_| "ToolPkg provider hook failed".to_string())?;
@@ -742,8 +724,8 @@ impl ToolPkgProviderAuthService {
             PROVIDER_HOOK_TIMEOUT_MILLIS,
         );
         {
-            let _state = lockAuthState(&self.authState)?;
-            let manager = self.lockPackageManager()?;
+            let _state = self.authState.lock().await;
+            let manager = self.packageManager.load_full();
             self.requireCurrentBinding(&manager, &binding)?;
             binding.requireOwner(&manager, &owner)?;
         }
@@ -754,9 +736,9 @@ impl ToolPkgProviderAuthService {
 
     /// Builds the base payload a provider hook receives for a profile: identity, endpoint,
     /// and the public profile fields (never the key, which `invokeProviderHook` adds).
-    pub(crate) fn binding_base_payload(&self, providerId: &str) -> Result<Value, String> {
-        let _state = lockAuthState(&self.authState)?;
-        let manager = self.lockPackageManager()?;
+    pub(crate) async fn binding_base_payload(&self, providerId: &str) -> Result<Value, String> {
+        let _state = self.authState.lock().await;
+        let manager = self.packageManager.load_full();
         let binding = self.resolveBinding(&manager, providerId)?;
         let profile = self.modelConfig().getProviderProfile(providerId).map_err(|error| error.to_string())?;
         let mut payload = binding.baseProviderPayload();
@@ -771,19 +753,19 @@ impl ToolPkgProviderAuthService {
 
     /// Reads the active registration of a ToolPkg provider profile.
     pub fn activeRegistration(&self, providerId: &str) -> Result<RegisteredToolPkgAiProvider, String> {
-        let _state = lockAuthState(&self.authState)?;
-        let manager = self.lockPackageManager()?;
+        let manager = self.packageManager.load_full();
         let binding = self.resolveBinding(&manager, providerId)?;
         ToolPkgAiProviderRegistry::activeEntry(&manager, &binding.providerTypeId)
             .ok_or_else(|| format!("ToolPkg provider package is unavailable: {}", binding.providerTypeId))
     }
 
-    async fn authorizedCredential(&self, binding: AuthBinding) -> Result<String, String> {
-        let gate = lockAuthState(&self.authState)?.refreshGate(&binding.profileId);
+    /// Revalidates the binding and commits a refresh only over the credential it read.
+    async fn authorizedCredential(&self, binding: AuthBinding) -> Result<StoredToolPkgProviderCredential, String> {
+        let gate = self.authState.lock().await.refreshGate(&binding.profileId);
         let _refreshGuard = gate.lock().await;
         let (snapshot, credential) = {
-            let _state = lockAuthState(&self.authState)?;
-            let manager = self.lockPackageManager()?;
+            let _state = self.authState.lock().await;
+            let manager = self.packageManager.load_full();
             self.requireCurrentBinding(&manager, &binding)?;
             loadCredential(&self.secretStore, &binding.profileId)?
                 .ok_or_else(|| "ToolPkg provider authorization is required".to_string())?
@@ -799,7 +781,7 @@ impl ToolPkgProviderAuthService {
         if !credential.expiresAtMillis.is_some_and(|expiresAt| {
             expiresAt <= currentTimeMillis().saturating_add(REFRESH_SKEW_MILLIS)
         }) {
-            return Ok(credential.accessToken);
+            return Ok(credential);
         }
         let refreshToken = credential.refreshToken.as_ref()
             .filter(|token| !token.trim().is_empty())
@@ -820,12 +802,12 @@ impl ToolPkgProviderAuthService {
         authorized.pluginData = authorized.pluginData.or(credential.pluginData);
         let refreshed = StoredToolPkgProviderCredential::new(&binding, authorized);
 
-        let _state = lockAuthState(&self.authState)?;
-        let manager = self.lockPackageManager()?;
+        let _state = self.authState.lock().await;
+        let manager = self.packageManager.load_full();
         self.requireCurrentBinding(&manager, &binding)?;
         binding.requireOwner(&manager, &owner)?;
         writeCredential(&self.secretStore, &refreshed, Some(&snapshot))?;
-        Ok(refreshed.accessToken)
+        Ok(refreshed)
     }
 
     async fn invokeAuthHook(
@@ -835,10 +817,10 @@ impl ToolPkgProviderAuthService {
         attempt: AuthHookAttempt<'_>,
         payload: Value,
     ) -> Result<(Value, AuthOwner), String> {
-        let manager = self.lockPackageManager()?.clone();
+        let manager = self.packageManager.load_full();
         let contextKey = binding.contextKey();
-        // Worker startup can call into the canonical package manager. Prepare outside
-        // its lock; the main realm stays registered until the SDK revokes its owner.
+        // Worker startup can call into the canonical package manager. Validate the
+        // resulting realm against the current binding before dispatch.
         let engine = manager.getToolPkgExecutionEngine(&contextKey, &binding.containerPackageName)
             .map_err(|_| "ToolPkg provider authorization hook failed".to_string())?;
         let owner = AuthOwner(Arc::downgrade(&engine));
@@ -858,8 +840,8 @@ impl ToolPkgProviderAuthService {
             AUTH_HOOK_TIMEOUT_MILLIS,
         );
         {
-            let mut state = lockAuthState(&self.authState)?;
-            let manager = self.lockPackageManager()?;
+            let mut state = self.authState.lock().await;
+            let manager = self.packageManager.load_full();
             self.requireCurrentBinding(&manager, binding)?;
             binding.requireOwner(&manager, &owner)?;
             match attempt {
@@ -882,15 +864,14 @@ impl ToolPkgProviderAuthService {
         Ok((value, owner))
     }
 
-    fn lockPackageManager(&self) -> Result<MutexGuard<'_, RuntimePackageManager>, String> {
-        self.packageManager.lock().map_err(|_| "ToolPkg package manager is unavailable".to_string())
-    }
+
 
     pub(crate) fn resolveBinding(&self, manager: &RuntimePackageManager, providerId: &str) -> Result<AuthBinding, String> {
         if providerId.trim().is_empty() {
             return Err("ToolPkg provider profile id is empty".to_string());
         }
-        let profile = self.modelConfig().getProviderProfile(providerId).map_err(|error| error.to_string())?;
+        let (profile, profileRevision) = self.modelConfig().providerAuthProfile(providerId)
+            .map_err(|error| error.to_string())?;
         if profile.providerType != ApiProviderType::OTHER
             || !ApiProviderType::isToolPkgProviderTypeId(&profile.providerTypeId)
         {
@@ -912,6 +893,7 @@ impl ToolPkgProviderAuthService {
         }
         Ok(AuthBinding {
             profileId: profile.id,
+            profileRevision,
             providerTypeId: entry.providerTypeId,
             pluginProviderId: entry.definition.id,
             containerPackageName: entry.containerPackageName,
@@ -929,6 +911,7 @@ impl ToolPkgProviderAuthService {
 
 fn ensureSameBinding(left: &AuthBinding, right: &AuthBinding) -> Result<(), String> {
     if left.profileId != right.profileId
+        || left.profileRevision != right.profileRevision
         || left.providerTypeId != right.providerTypeId
         || left.pluginProviderId != right.pluginProviderId
         || left.containerPackageName != right.containerPackageName
@@ -944,6 +927,7 @@ fn ensureSameBinding(left: &AuthBinding, right: &AuthBinding) -> Result<(), Stri
 
 fn credentialMatchesBinding(credential: &StoredToolPkgProviderCredential, binding: &AuthBinding) -> bool {
     credential.providerId == binding.profileId
+        && credential.profileRevision == binding.profileRevision
         && credential.providerTypeId.trim().eq_ignore_ascii_case(&binding.providerTypeId)
         && credential.containerPackageName == binding.containerPackageName
         && credential.version == binding.version
@@ -958,25 +942,21 @@ fn authMethodRevision(method: &ToolPkgAiProviderAuthMethod) -> String {
     format!("{:x}", Sha256::digest(definition))
 }
 
-fn authStateFor(storage: &Arc<dyn RuntimeStorageHost>) -> Arc<Mutex<AuthState>> {
-    static REGISTRY: OnceLock<Mutex<AuthStateRegistry>> = OnceLock::new();
-    let mut registry = REGISTRY.get_or_init(|| Mutex::new(Vec::new()))
-        .lock().expect("ToolPkg provider auth registry poisoned");
+fn authStateFor(storage: &Arc<dyn RuntimeStorageHost>) -> Arc<AsyncMutex<AuthState>> {
+    static REGISTRY: ServiceSnapshot<AuthStateRegistry> = ServiceSnapshot::empty();
     let owner = Arc::downgrade(storage);
-    registry.retain(|(owner, state)| owner.strong_count() > 0 && state.strong_count() > 0);
-    if let Some(state) = registry.iter()
-        .find(|(registered, _)| registered.ptr_eq(&owner))
-        .and_then(|(_, state)| state.upgrade())
-    {
-        return state;
-    }
-    let state = Arc::new(Mutex::new(AuthState::default()));
-    registry.push((owner, Arc::downgrade(&state)));
-    state
-}
-
-fn lockAuthState(state: &Mutex<AuthState>) -> Result<MutexGuard<'_, AuthState>, String> {
-    state.lock().map_err(|_| "ToolPkg provider auth session state is unavailable".to_string())
+    REGISTRY.update(|registry| {
+        registry.retain(|(owner, state)| owner.strong_count() > 0 && state.strong_count() > 0);
+        if let Some(state) = registry.iter()
+            .find(|(registered, _)| registered.ptr_eq(&owner))
+            .and_then(|(_, state)| state.upgrade())
+        {
+            return state;
+        }
+        let state = Arc::new(AsyncMutex::new(AuthState::default()));
+        registry.push((owner.clone(), Arc::downgrade(&state)));
+        state
+    })
 }
 
 fn authSecretStore(storage: Arc<dyn RuntimeStorageHost>) -> CoreNodeSecretStore {
@@ -1224,7 +1204,5 @@ fn storageKey(storage: &Arc<dyn RuntimeStorageHost>) -> usize {
 }
 
 /// Holds the explicitly published authorization service for each runtime.
-fn sharedServices() -> &'static Mutex<BTreeMap<usize, ToolPkgProviderAuthService>> {
-    static SERVICES: OnceLock<Mutex<BTreeMap<usize, ToolPkgProviderAuthService>>> = OnceLock::new();
-    SERVICES.get_or_init(Default::default)
-}
+static SHARED_SERVICES: ServiceSnapshot<BTreeMap<usize, ToolPkgProviderAuthService>> =
+    ServiceSnapshot::empty();

@@ -6,7 +6,7 @@ impl Operit1SnapshotImportManager {
         &self,
         parsed: &ParsedOperit1Snapshot,
         plan: &SnapshotFileImportPlan,
-        archive: &OperitChatArchive,
+        references: &Operit1References,
     ) -> Result<(i32, i32), String> {
         use crate::data::backup::CharacterPluginLegacyData::SharedMemoryStore;
         use crate::data::backup::CharacterPluginMigration::{
@@ -117,7 +117,7 @@ impl Operit1SnapshotImportManager {
                     metadata.uncompressedSize,
                     &owner,
                     plan,
-                    archive,
+                    references,
                     &producerNodeId,
                 );
                 self.storageHost
@@ -182,7 +182,7 @@ fn resolveOperit1ArchiveBindings(
     archive: &mut OperitChatArchive,
     sqlite: Arc<dyn RuntimeSqliteHost>,
     storage: Arc<dyn RuntimeStorageHost>,
-) -> Result<(), String> {
+) -> Result<Vec<Value>, String> {
     use crate::data::backup::CharacterPluginMigration::{
         CharacterPluginWriter, LEGACY_BINDING_NAMESPACE, PLUGIN_ID, resolveBinding,
     };
@@ -215,23 +215,26 @@ fn resolveOperit1ArchiveBindings(
                 return Err("Operit1 archive already has a character namespace".into());
             }
         }
-        for message in &mut chat.messages {
-            if message.baseMessage.sender != "ai" {
-                continue;
-            }
-            adoptOperit1MessageIdentity(
-                &mut message.baseMessage.pluginExtensions,
-                &message.baseMessage.roleName,
-                &cards,
-            )?;
-            for variant in &mut message.variants {
-                adoptOperit1MessageIdentity(
-                    &mut variant.pluginExtensions,
-                    &variant.roleName,
-                    &cards,
-                )?;
-            }
-        }
+    }
+    Ok(cards)
+}
+
+/// Resolve only the current message and its variants using the catalog loaded before the write.
+fn adoptOperit1Authors(message: &mut OperitArchivedMessage, cards: &[Value]) -> Result<(), String> {
+    if message.baseMessage.sender != "ai" {
+        return Ok(());
+    }
+    adoptOperit1MessageIdentity(
+        &mut message.baseMessage.pluginExtensions,
+        &message.baseMessage.roleName,
+        cards,
+    )?;
+    for variant in &mut message.variants {
+        adoptOperit1MessageIdentity(
+            &mut variant.pluginExtensions,
+            &variant.roleName,
+            cards,
+        )?;
     }
     Ok(())
 }

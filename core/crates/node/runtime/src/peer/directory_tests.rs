@@ -68,7 +68,7 @@ async fn directory() -> (HostRuntimePeerService, String, u16) {
     );
     drop(reservation);
     service.startListening(&[PeerTransport::Tcp]).await.unwrap();
-    assert!(service.state.discovery.directory.worker.lock().unwrap().is_some());
+    assert!(service.state.discovery.directory.worker.lock().await.is_some());
     (service, format!("http://127.0.0.1:{port}"), port)
 }
 fn saveConfig(service: &HostRuntimePeerService, discovery: PeerDiscoveryConfig) {
@@ -260,7 +260,7 @@ async fn only_the_directory_host_opens_an_extra_listener_and_reports_port_confli
     let client = service("client");
     configure(&client, "https://discovery.example", GROUP);
     client.startListening(&[PeerTransport::Tcp]).await.unwrap();
-    assert!(client.state.discovery.directory.worker.lock().unwrap().is_none());
+    assert!(client.state.discovery.directory.worker.lock().await.is_none());
     client.stop().await.unwrap();
     let server = service("server");
     let busy = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
@@ -442,7 +442,7 @@ async fn first_pairing_falls_back_from_an_unreachable_discovered_address() {
 async fn default_discovery_does_not_hide_multicast_errors_or_open_a_directory() {
     let server = service("server");
     server.startListening(&[PeerTransport::Tcp]).await.unwrap();
-    assert!(server.state.discovery.directory.worker.lock().unwrap().is_none());
+    assert!(server.state.discovery.directory.worker.lock().await.is_none());
     assert!(server.discoverPeers(100).await.is_err());
     server.stop().await.unwrap();
 }
@@ -455,9 +455,11 @@ async fn directory_cache_expires_and_retains_hints_during_a_temporary_outage() {
     assert!(!client.discoverPeers(2000).await.unwrap().is_empty());
     directory.stop().await.unwrap();
     assert!(!client.discoverPeers(100).await.unwrap().is_empty());
-    for entry in client.state.discovery.records.lock().unwrap().values_mut() {
-        entry.expires = Some(0);
-    }
+    client.state.discovery.records.rcu(|current| {
+        let mut next = (**current).clone();
+        for entry in next.values_mut() { entry.expires = Some(0); }
+        next
+    });
     assert!(client.discoveryRecords().is_empty());
     assert!(client.discoverPeers(100).await.is_err());
 }
@@ -470,12 +472,12 @@ async fn endpoint_directory_mode_rejects_hosting_and_keeps_client_discovery() {
     client.startDirectory().await.unwrap();
     saveConfig(&client, PeerDiscoveryConfig { groupKey: GROUP.into(), ..Default::default() });
     assert!(client.startDirectory().await.unwrap_err().message.contains("HTTP server Host"));
-    assert!(client.state.discovery.directory.worker.lock().unwrap().is_none());
+    assert!(client.state.discovery.directory.worker.lock().await.is_none());
     configure(&client, &url, GROUP);
     Arc::get_mut(&mut Arc::get_mut(&mut client.state).unwrap().host).unwrap().httpServerHost = None;
     client.startListening(&[PeerTransport::Tcp]).await.unwrap();
     assert!(!client.discoverPeers(2000).await.unwrap().is_empty());
-    assert!(client.state.discovery.directory.worker.lock().unwrap().is_none());
+    assert!(client.state.discovery.directory.worker.lock().await.is_none());
     client.stop().await.unwrap();
     directory.stop().await.unwrap();
 }

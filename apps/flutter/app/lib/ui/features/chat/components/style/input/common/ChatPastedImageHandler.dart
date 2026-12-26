@@ -82,10 +82,22 @@ class ChatPastedImageHandler extends StatefulWidget {
     }
     final handler = editor.context
         .findAncestorStateOfType<_ChatPastedImageHandlerState>()!;
+    final items = editor.contextMenuButtonItems;
+    final canAttach =
+        handler.widget.enabled &&
+        handler.widget.onPasteFiles != null &&
+        !editor.widget.readOnly;
     return AdaptiveTextSelectionToolbar.buttonItems(
       anchors: editor.contextMenuAnchors,
       buttonItems: [
-        for (final item in editor.contextMenuButtonItems)
+        if (canAttach &&
+            !items.any((item) => item.type == ContextMenuButtonType.paste))
+          ContextMenuButtonItem(
+            type: ContextMenuButtonType.paste,
+            onPressed: () =>
+                handler._paste(editor, SelectionChangedCause.toolbar),
+          ),
+        for (final item in items)
           if (item.type == ContextMenuButtonType.paste &&
               item.onPressed != null)
             item.copyWith(
@@ -134,14 +146,14 @@ class _ChatPastedImageHandlerState extends State<ChatPastedImageHandler> {
         !editor.widget.selectionEnabled) {
       return;
     }
+    if (widget.onPasteFiles != null && await _pasteFiles()) {
+      if (editor.mounted) editor.hideToolbar();
+      return;
+    }
+    if (!mounted || !editor.mounted) return;
     if (cause == SelectionChangedCause.keyboard &&
-        (widget.onPasteFiles != null || widget.onPasteImages != null)) {
-      if (await _pasteFiles()) {
-        return;
-      }
-      if (widget.onPasteImages != null) {
-        unawaited(_pasteImages());
-      }
+        widget.onPasteImages != null) {
+      unawaited(_pasteImages());
     }
     final value = editor.textEditingValue;
     final text = await _readWordClipboardText();

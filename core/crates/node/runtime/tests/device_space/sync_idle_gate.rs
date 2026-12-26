@@ -858,6 +858,7 @@ impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
     }
 }
 
+/// Explicit repairs recapture in one pass. Clean background reads defer stale snapshots once.
 #[tokio::test]
 async fn snapshot_changes_finish_in_the_same_pass_and_storage_errors_do_not_retry() {
     use operit_store::Transaction::{Backend, Data, Owner, Revision, Snapshot};
@@ -887,7 +888,19 @@ async fn snapshot_changes_finish_in_the_same_pass_and_storage_errors_do_not_retr
         peers[1].link(&routers[0]);
         peers[0].link(&routers[1]);
         let observer = idleObserver(&routers[1]);
-        let result = observer.synchronizeOnce().await;
+        let result = match fault {
+            "syncReadSnapshot" | "syncReadCoverage" => {
+                observer.synchronizeOnce().await.unwrap();
+                assert_ne!(snapshots[0].lock().unwrap().data, snapshots[1].lock().unwrap().data,
+                    "{fault} must defer a stale background read");
+                assert_eq!(synchronizedMethodCount(&peers[1], "syncConsistency"), 1, "{fault}");
+                observer.synchronizeOnce().await
+            }
+            "syncRepairSnapshot" | "repeated-writes" => {
+                observer.synchronizeReachablePeer(routers[0].localNodeId(), 512).await
+            }
+            _ => observer.synchronizeOnce().await,
+        };
         if matches!(fault, "stage" | "missing-blob") {
             assert!(result.is_err(), "{fault}");
             assert_eq!(synchronizedMethodCount(&peers[1], "syncStageInitialization"), usize::from(fault == "stage"));

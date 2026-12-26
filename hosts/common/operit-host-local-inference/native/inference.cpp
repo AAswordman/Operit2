@@ -1,6 +1,7 @@
 #include "operit_local_llm_export.h"
 #if OPERIT_ENABLE_LLAMA || OPERIT_ENABLE_MNN
 #include "NativeChatSession.hpp"
+#include "unicode.h"
 #endif
 #if OPERIT_ENABLE_LLAMA
 #include "llama.h"
@@ -24,7 +25,98 @@
 #include <vector>
 
 using json = nlohmann::json;
+using TokenCallback = bool (*)(void *, bool, const char *, size_t);
 namespace {
+/// Collects engine writes and publishes only complete UTF-8 outside possible stop sequences.
+class TokenStream final : public std::streambuf {
+    operit::NativeChatSession *chat;
+    TokenCallback callback;
+    void *context;
+    std::vector<std::string> stops;
+    std::string output;
+    size_t fed = 0, reasoning = 0, content = 0;
+    bool stopped = false;
+
+    /// Publishes only the newly parsed suffix, leaving tool arguments for final validation.
+    void emit(bool thinking, const std::string &text, size_t &offset) {
+        if (text.size() <= offset) return;
+        if (!callback(context, thinking, text.data() + offset, text.size() - offset))
+            throw std::runtime_error("Local token callback failed");
+        offset = text.size();
+    }
+
+    /// Receives MNN's decoded token writes directly from its output stream.
+    std::streamsize xsputn(const char *data, std::streamsize count) override {
+        append(data, count);
+        return count;
+    }
+
+    /// Preserves single-byte writes, including partial multibyte characters.
+    int_type overflow(int_type value) override {
+        if (!traits_type::eq_int_type(value, traits_type::eof())) {
+            const char byte = traits_type::to_char_type(value);
+            append(&byte, 1);
+        }
+        return traits_type::not_eof(value);
+    }
+
+public:
+    /// Combines request stops and model template stops for both engines.
+    TokenStream(const json &body, operit::NativeChatSession *chat, TokenCallback callback, void *context)
+        : chat(chat), callback(callback), context(context) {
+        auto stop = body.value("stop", json::array());
+        if (stop.is_string()) stop = json::array({stop});
+        if (chat) for (const auto &item : chat->stops()) stop.push_back(item);
+        if (stop.is_array()) for (const auto &item : stop) {
+            if (item.is_string() && !item.get_ref<const std::string &>().empty()) stops.push_back(item.get<std::string>());
+        }
+    }
+
+    /// Returns false when the engine should stop decoding.
+    bool append(const char *data, size_t length) {
+        if (stopped) return false;
+        const auto previous = output.size();
+        output.append(data, length);
+        size_t safe = output.size();
+        for (const auto &stop : stops) {
+            const auto start = previous >= stop.size() ? previous - stop.size() + 1 : 0;
+            const auto match = output.find(stop, start);
+            if (match != std::string::npos) {
+                output.resize(match);
+                stopped = true;
+                safe = std::min(safe, match);
+            }
+            for (size_t n = std::min(output.size(), stop.size() - 1); n > 0; --n) {
+                if (output.compare(output.size() - n, n, stop, 0, n) == 0) {
+                    safe = std::min(safe, output.size() - n);
+                    break;
+                }
+            }
+        }
+        if (callback && safe > fed) {
+            const auto chunk = output.substr(fed, safe - fed);
+            if (!common_utf8_is_complete(chunk)) return !stopped;
+            if (chat) {
+                const auto &message = chat->feed(chunk);
+                emit(true, message.reasoning_content, reasoning);
+                emit(false, message.content, content);
+            } else if (!callback(context, false, chunk.data(), chunk.size())) {
+                throw std::runtime_error("Local token callback failed");
+            }
+            fed = safe;
+        }
+        return !stopped;
+    }
+
+    /// Finalizes the parser with only the unconsumed tail.
+    json finish(json metadata) {
+        json result = {{"text", output}, {"metadata", std::move(metadata)}};
+        if (chat) result["message"] = chat->finish(output.substr(fed));
+        else if (callback && fed < output.size()) emit(false, output, fed);
+        return result;
+    }
+};
+
 #if OPERIT_ENABLE_LLAMA
 using Model = std::unique_ptr<llama_model, decltype(&llama_model_free)>;
 using Context = std::unique_ptr<llama_context, decltype(&llama_free)>;
@@ -62,7 +154,7 @@ std::string text_content(const json &message) {
 }
 
 #if OPERIT_ENABLE_LLAMA
-json llama_generate(const std::string &path, const json &messages, const json &body, const json &settings) {
+json llama_generate(const std::string &path, const json &messages, const json &body, const json &settings, TokenCallback callback, void *user) {
     static std::once_flag init;
     std::call_once(init, [] { llama_backend_init(); });
     if (!llama_model_cache) {
@@ -140,10 +232,7 @@ json llama_generate(const std::string &path, const json &messages, const json &b
     if (nativeChat) nativeChat->applySampling(sampling);
     Sampler sampler(common_sampler_init(model, sampling), common_sampler_free);
     if (!sampler) throw std::runtime_error("llama.cpp could not initialize chat sampling");
-    std::string output;
-    auto stop = body.value("stop", json::array());
-    if (stop.is_string()) stop = json::array({stop});
-    if (nativeChat) for (const auto &item : nativeChat->stops()) stop.push_back(item);
+    TokenStream stream(body, nativeChat.get(), callback, user);
     for (; generated < maximum && count + generated < static_cast<int>(llama_n_ctx(context.get()));) {
         auto token = common_sampler_sample(sampler.get(), context.get(), -1);
         common_sampler_accept(sampler.get(), token, true);
@@ -152,20 +241,11 @@ json llama_generate(const std::string &path, const json &messages, const json &b
         int size = llama_token_to_piece(vocab, token, piece.data(), piece.size(), 0, nativeTools);
         if (size < 0) { piece.resize(-size); size = llama_token_to_piece(vocab, token, piece.data(), piece.size(), 0, nativeTools); }
         if (size < 0) throw std::runtime_error("Token decoding failed");
-        output.append(piece.data(), size);
         ++generated;
-        bool stopped = false;
-        if (stop.is_array()) for (const auto &item : stop) {
-            if (!item.is_string() || item.get_ref<const std::string&>().empty()) continue;
-            auto position = output.find(item.get_ref<const std::string&>());
-            if (position != std::string::npos) { output.resize(position); stopped = true; break; }
-        }
-        if (stopped || generated == maximum) break;
+        if (!stream.append(piece.data(), size) || generated == maximum) break;
         if (llama_decode(context.get(), llama_batch_get_one(&token, 1))) throw std::runtime_error("llama.cpp token evaluation failed");
     }
-    json result = {{"text", output}, {"metadata", {{"engine", "llama.cpp"}, {"inputTokens", count}, {"outputTokens", generated}}}};
-    if (nativeChat) result["message"] = nativeChat->finish(output);
-    return result;
+    return stream.finish({{"engine", "llama.cpp"}, {"inputTokens", count}, {"outputTokens", generated}});
 }
 
 #endif
@@ -262,7 +342,7 @@ std::string prepare_mnn_config(const std::string &path, bool nativeTools) {
     return runtime_config.string();
 }
 
-json mnn_generate(const std::string &path, const json &messages, const json &body, const json &settings) {
+json mnn_generate(const std::string &path, const json &messages, const json &body, const json &settings, TokenCallback callback, void *user) {
     json generation = {{"sampler_type", body.value("temperature", 0.7) <= 0 ? "greedy" : "mixed"},
         {"max_new_tokens", body.value("max_tokens", 512)}, {"temperature", body.value("temperature", 0.7)},
         {"top_p", body.value("top_p", 0.9)}, {"top_k", body.value("top_k", 40)},
@@ -297,30 +377,21 @@ json mnn_generate(const std::string &path, const json &messages, const json &bod
     const int limit = settings.value("llamaContextSize", 2048);
     if (tokens.empty() || tokens.size() >= static_cast<size_t>(limit))
         throw std::runtime_error("Prompt exceeds the configured local context size or is empty");
-    std::ostringstream sink;
+    TokenStream stream(body, nativeChat.get(), callback, user);
+    std::ostream sink(&stream);
+    sink.exceptions(std::ios::badbit | std::ios::failbit);
     mnn_cache->response(tokens, &sink, "", std::min(body.value("max_tokens", 512), limit - static_cast<int>(tokens.size())));
     const auto *context = mnn_cache->getContext();
     if (context->status == MNN::Transformer::LlmStatus::INTERNAL_ERROR || context->status == MNN::Transformer::LlmStatus::NOT_LOADED || context->status == MNN::Transformer::LlmStatus::TIMEOUT)
         throw std::runtime_error("MNN generation failed");
-    auto output = context->generate_str;
-    auto stop = body.value("stop", json::array());
-    if (stop.is_string()) stop = json::array({stop});
-    if (nativeChat) for (const auto &item : nativeChat->stops()) stop.push_back(item);
-    if (stop.is_array()) for (const auto &item : stop) {
-        if (!item.is_string() || item.get_ref<const std::string&>().empty()) continue;
-        const auto position = output.find(item.get_ref<const std::string&>());
-        if (position != std::string::npos) output.resize(position);
-    }
-    json result = {{"text", output}, {"metadata", {{"engine", "MNN"}, {"inputTokens", context->prompt_len}, {"outputTokens", context->gen_seq_len}}}};
-    if (nativeChat) result["message"] = nativeChat->finish(output);
-    return result;
+    return stream.finish({{"engine", "MNN"}, {"inputTokens", context->prompt_len}, {"outputTokens", context->gen_seq_len}});
 }
 
 #endif
 } // namespace
 
 /// Generates one response and keeps C++ exception ownership inside the engine.
-extern "C" OPERIT_LOCAL_LLM_EXPORT char *operit_local_llm_generate(const char *engine, const char *path, const char *request_json, const char *settings_json) noexcept {
+extern "C" OPERIT_LOCAL_LLM_EXPORT char *operit_local_llm_generate(const char *engine, const char *path, const char *request_json, const char *settings_json, TokenCallback callback, void *user) noexcept {
     std::lock_guard<std::mutex> lock(inference_mutex);
     json result;
     try {
@@ -332,13 +403,13 @@ extern "C" OPERIT_LOCAL_LLM_EXPORT char *operit_local_llm_generate(const char *e
         if (loaded_key != key) { clear_models(); loaded_key = key; }
         if (std::strcmp(engine, "llama-cpp") == 0) {
 #if OPERIT_ENABLE_LLAMA
-            result = llama_generate(path, body.at("messages"), body, settings);
+            result = llama_generate(path, body.at("messages"), body, settings, callback, user);
 #else
             throw std::runtime_error("llama.cpp was disabled when this application was built");
 #endif
         } else if (std::strcmp(engine, "mnn") == 0) {
 #if OPERIT_ENABLE_MNN
-            result = mnn_generate(path, body.at("messages"), body, settings);
+            result = mnn_generate(path, body.at("messages"), body, settings, callback, user);
 #else
             throw std::runtime_error("MNN was disabled when this application was built");
 #endif

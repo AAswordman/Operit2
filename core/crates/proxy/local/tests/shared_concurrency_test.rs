@@ -263,7 +263,7 @@ fn proxy_with_loaded_packages(mut hosts: HostManager) -> LocalCoreProxy {
     ui_resource_tests::configure_package_hosts(&mut hosts);
     let app = OperitApplication::newWithContext(hosts.clone());
     let packages = app.packageManager();
-    let mut manager = packages.lock().unwrap();
+    let mut manager = packages.load_full();
     manager.loadAvailablePackages();
     assert!(manager.getToolPkgLoadIssues().is_empty(), "embedded test packages must load");
     drop(manager);
@@ -420,7 +420,7 @@ async fn reset_transactions_preserves_plugin_definitions_and_replay() {
                 PluginStorage::snapshotDefinition(storage.clone(), &path).unwrap()));
         }
         for _ in 0..2 {
-            let result = app.syncResetTransactions().expect("plugin database definitions must accompany reset baselines");
+            let result = app.syncResetTransactions().await.expect("plugin database definitions must accompany reset baselines");
             assert!(result["owners"].as_u64().unwrap() >= 2);
             let exported = PluginStorage::operationsSince(storage.clone(), &SyncClock::empty(), &[], 100).unwrap();
             assert_eq!(exported.len(), captured.len());
@@ -453,7 +453,7 @@ async fn skipped_file_states_recover_without_structured_initialization() {
         let files = RuntimeFileSyncStore::new(source.clone(), "runtime/sync");
         let source_journal = SyncOperationStore::new(source.clone(), "runtime/sync");
         for bytes in [b"superseded".as_slice(), b"second"] {
-            files.writeBytes(path, bytes).unwrap();
+            files.writeOrdinaryBytes(path, bytes).unwrap();
             source.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap()
                 .executeBatch("INSERT OR IGNORE INTO journal_work SELECT id,2 FROM originals WHERE domain='runtime_file'").unwrap();
         }
@@ -471,25 +471,25 @@ async fn skipped_file_states_recover_without_structured_initialization() {
         hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
         hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
         let app = OperitApplication::newWithContext(hosts);
-        let clock = app.syncClock().unwrap();
+        let clock = app.syncClock().await.unwrap();
         assert_eq!(clock["pending"], 2);
         assert_eq!(clock["pendingBlobs"].as_array().unwrap().len(), 1);
-        assert_eq!(app.syncApplyOperations(json!([])).unwrap()["pending"], 2);
+        assert_eq!(app.syncApplyOperations(json!([])).await.unwrap()["pending"], 2);
         assert_eq!(journal.skippedOperations().unwrap().len(), 2);
         // A newer complete state must supersede missing older blobs without a blocked recovery intent.
-        files.writeBytes(path, b"winner").unwrap();
+        files.writeOrdinaryBytes(path, b"winner").unwrap();
         let winner = source_journal.operationsSince(&journal.receipt().unwrap(), &[], 100).unwrap().pop().unwrap();
         journal.receiveOperations(std::slice::from_ref(&winner)).unwrap();
-        assert_eq!(app.syncClock().unwrap()["pendingBlobs"].as_array().unwrap().len(), 1);
+        assert_eq!(app.syncClock().await.unwrap()["pendingBlobs"].as_array().unwrap().len(), 1);
         assert_eq!(journal.skippedOperations().unwrap().len(), 2, "preference preparation must not skip a healthy file operation");
         let reference = RuntimeFileSyncStore::requiredBlob(&winner).unwrap().unwrap();
         RuntimeFileSyncStore::new(target.clone(), "runtime/sync").writeBlob(&reference, &files.readBlob(&reference).unwrap()).unwrap();
-        assert_eq!(app.syncApplyOperations(json!([winner])).unwrap()["pending"], 0);
+        assert_eq!(app.syncApplyOperations(json!([winner])).await.unwrap()["pending"], 0);
         assert!(journal.skippedOperations().unwrap().is_empty());
         assert_eq!(target.readBytes(path).unwrap(), b"winner");
         assert_eq!(source.modifiedAt(path).unwrap(), target.modifiedAt(path).unwrap());
-        assert_eq!(app.syncApplyOperations(json!([])).unwrap()["applied"], 0);
-        assert_eq!(app.syncClock().unwrap()["pending"], 0);
+        assert_eq!(app.syncApplyOperations(json!([])).await.unwrap()["applied"], 0);
+        assert_eq!(app.syncClock().await.unwrap()["pending"], 0);
         assert!(app.syncConsistency().unwrap()["skipped"].as_object().unwrap().is_empty());
     }).await;
 }
@@ -783,7 +783,7 @@ async fn chat_creation_survives_removing_its_model_provider_package() {
         profile.providerTypeId = format!("toolpkg:{package}:chat");
         profile.models.push(ModelProfile::new("removed-model".into()));
         let models = ModelConfigManager::withStorage(storage.clone());
-        models.importAllProvidersFromBackupContent(&serde_json::to_string(&[&profile]).unwrap()).unwrap();
+        models.importAllProvidersFromBackupContent(&serde_json::to_string(&[&profile]).unwrap()).await.unwrap();
         let bindings = FunctionalConfigManager::withStorage(storage.clone());
         bindings.setModelForFunction(FunctionType::CHAT, profile.id.clone(), "removed-model".into()).unwrap();
         packages.delete("package", package, storage.clone()).unwrap();
@@ -1244,7 +1244,7 @@ async fn owned_package_call_releases_locks_while_registry_is_loading() {
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     let application = OperitApplication::newWithContext(hosts);
     let manager = application.packageManager();
-    let readiness = manager.lock().unwrap().packageRegistryReadiness();
+    let readiness = manager.load_full().packageRegistryReadiness();
     assert!(readiness.claim_initial_load().unwrap());
     let proxy = LocalCoreProxy::new(application);
     let target = LocalCoreProxy::generatedTargetForSchema("application.packageManager").unwrap();
@@ -1255,7 +1255,7 @@ async fn owned_package_call_releases_locks_while_registry_is_loading() {
         assert!(std::future::Future::poll(pending.as_mut(), context).is_pending());
         std::task::Poll::Ready(())
     }).await;
-    assert!(manager.try_lock().is_ok(), "startup must be able to acquire the canonical manager");
+    assert!(futures_util::FutureExt::now_or_never(operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&manager, |_| ())).is_some(), "startup must be able to acquire the canonical manager");
     let unrelated = CoreLinkSharedClient::call(&proxy, CoreCallRequest::new(
         "owned-unrelated", target, "getToolPkgUiRoutes",
         toCoreValue(json!({"runtime": "compose_dsl", "useEnglish": false})).unwrap()));
@@ -1279,7 +1279,7 @@ async fn owned_core_command_releases_application_while_registry_is_loading() {
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     ui_resource_tests::configure_package_hosts(&mut hosts);
     let application = OperitApplication::newWithContext(hosts);
-    let readiness = application.packageManager().lock().unwrap().packageRegistryReadiness();
+    let readiness = application.packageManager().load_full().packageRegistryReadiness();
     assert!(readiness.claim_initial_load().unwrap());
     let proxy = LocalCoreProxy::new(application);
     let app_target = LocalCoreProxy::generatedTargetForSchema("application").unwrap();

@@ -13,10 +13,11 @@ use operit_plugin_sdk::js_sdk::results::{
     TerminalType, ToolResultData,
 };
 use operit_plugin_sdk::js_sdk::system::{TerminalExecEvent, TerminalExecRequest, TerminalRunStreamRequest};
+use arc_swap::{ArcSwap, ArcSwapOption};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    Arc, Mutex,
+    Arc,
 };
 
 const MAX_OBSERVATIONS: usize = 32;
@@ -64,7 +65,7 @@ pub(crate) struct TerminalStreamExecutor {
     selfRef: std::sync::Weak<TerminalStreamExecutor>,
     host: Option<Arc<dyn TerminalHost>>,
     scheduler: Option<Arc<dyn HostRuntimeTaskSchedulerHost>>,
-    observations: Mutex<HashMap<String, Arc<Observation>>>,
+    observations: ArcSwap<HashMap<String, Arc<Observation>>>,
     workers: Arc<AtomicUsize>,
 }
 // A disposed handle still counts until its native command actually stops.
@@ -100,8 +101,9 @@ struct Observation {
     metadata: TerminalCommandResultData,
     pulling: AtomicBool,
     ready: tokio::sync::Notify,
-    inner: Mutex<ObservationState>,
+    inner: ArcSwap<ObservationState>,
 }
+#[derive(Clone)]
 struct ObservationState {
     receipt: Option<TerminalCommandResultData>,
     output: String,
@@ -127,8 +129,8 @@ impl TerminalStreamExecutor {
         let session = host.listSessions().map_err(|error| error.message)?.into_iter()
             .find(|session| session.sessionId == sessionId).ok_or("Terminal session does not exist")?;
         if session.commandRunning { return Err("Terminal session already has a running command".into()); }
-        for value in self.observations.lock().map_err(|_| "Terminal observations are poisoned")?.values() {
-            if value.sessionId == sessionId && value.inner.lock().map_err(|_| "Terminal observation is poisoned")?.result.is_none() {
+        for value in self.observations.load().values() {
+            if value.sessionId == sessionId && value.inner.load().result.is_none() {
                 return Err("Terminal session already has a running command".into());
             }
         }
@@ -137,15 +139,24 @@ impl TerminalStreamExecutor {
 
     /// Reuses admission and observations whenever tool handlers share one terminal host.
     pub(crate) fn shared(tools: StandardTerminalTools, scheduler: Option<Arc<dyn HostRuntimeTaskSchedulerHost>>) -> Arc<Self> {
-        static EXECUTORS: std::sync::OnceLock<Mutex<HashMap<usize, std::sync::Weak<TerminalStreamExecutor>>>> = std::sync::OnceLock::new();
+        type Executors = HashMap<usize, std::sync::Weak<TerminalStreamExecutor>>;
+        static EXECUTORS: ArcSwapOption<Executors> = ArcSwapOption::const_empty();
         let Some(host) = tools.terminalHost.as_ref() else { return Self::new(tools, scheduler); };
         let key = Arc::as_ptr(host) as *const () as usize;
-        let mut executors = EXECUTORS.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        executors.retain(|_, executor| executor.strong_count() > 0);
-        if let Some(existing) = executors.get(&key).and_then(std::sync::Weak::upgrade) { return existing; }
+        let mut selected = EXECUTORS.load().as_deref()
+            .and_then(|current| current.get(&key)).and_then(std::sync::Weak::upgrade);
+        if let Some(executor) = selected { return executor; }
         let executor = Self::new(tools, scheduler);
-        executors.insert(key, Arc::downgrade(&executor));
-        executor
+        EXECUTORS.rcu(|current| {
+            selected = current.as_deref().and_then(|current| current.get(&key))
+                .and_then(std::sync::Weak::upgrade);
+            if selected.is_some() { return current.clone(); }
+            let mut executors = current.as_deref().cloned().unwrap_or_default();
+            executors.retain(|_, executor| executor.strong_count() > 0);
+            executors.insert(key, Arc::downgrade(&executor));
+            Some(Arc::new(executors))
+        });
+        selected.unwrap_or(executor)
     }
 
     /// Binds terminal execution to the host-owned cooperative task scheduler.
@@ -159,7 +170,7 @@ impl TerminalStreamExecutor {
             managedAdmission: Arc::new(tokio::sync::Mutex::new(())),
             selfRef: selfRef.clone(),
             scheduler,
-            observations: Mutex::new(HashMap::new()),
+            observations: ArcSwap::default(),
             workers: Arc::new(AtomicUsize::new(0)),
         })
     }
@@ -231,7 +242,7 @@ impl TerminalStreamExecutor {
             },
             pulling: AtomicBool::new(false),
             ready: tokio::sync::Notify::new(),
-            inner: Mutex::new(ObservationState {
+            inner: ArcSwap::from_pointee(ObservationState {
                 receipt: None,
                 output: String::new(),
                 events: VecDeque::from([TerminalExecEvent::Start {
@@ -246,26 +257,26 @@ impl TerminalStreamExecutor {
             }),
         });
         let handle = uuid::Uuid::new_v4().to_string();
-        let permit = {
-            let mut registry = self
-                .observations
-                .lock()
-                .map_err(|_| "Terminal observation registry is poisoned")?;
+        self.workers.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            (count < MAX_OBSERVATIONS).then_some(count + 1)
+        }).map_err(|_| "Too many terminal observations; close an existing stream")?;
+        let permit = WorkerPermit(self.workers.clone());
+        let mut accepted = false;
+        self.observations.rcu(|current| {
+            let mut registry = (**current).clone();
             registry.retain(|_, value| value.sessionId != request.sessionId);
             if registry.len() >= MAX_OBSERVATIONS {
                 let completed = registry.iter().find_map(|(key, value)|
-                    value.inner.lock().ok().filter(|inner| inner.result.is_some()).map(|_| key.clone()));
+                    value.inner.load().result.is_some().then(|| key.clone()));
                 if let Some(key) = completed { registry.remove(&key); }
             }
-            if registry.len() >= MAX_OBSERVATIONS
-                || self.workers.load(Ordering::Acquire) >= MAX_OBSERVATIONS
-            {
-                return Err("Too many terminal observations; close an existing stream".into());
-            }
-            registry.insert(handle.clone(), observation.clone());
-            self.workers.fetch_add(1, Ordering::AcqRel);
-            WorkerPermit(self.workers.clone())
-        };
+            accepted = registry.len() < MAX_OBSERVATIONS;
+            if accepted { registry.insert(handle.clone(), observation.clone()); }
+            registry
+        });
+        if !accepted {
+            return Err("Too many terminal observations; close an existing stream".into());
+        }
         let onOutput = {
             let mut decoder = OutputDecoder::default();
             let mut chunkIndex = 0;
@@ -275,50 +286,46 @@ impl TerminalStreamExecutor {
             Box::new(move |data: &[u8], finalFrame: bool| -> HostResult<()> {
                 let text = decoder.feed(data, finalFrame)?;
                 if !text.is_empty() {
-                    let mut inner = observation
-                        .inner
-                        .lock()
-                        .map_err(|_| HostError::new("Terminal observation is poisoned"))?;
-                    {
+                    let event = if receiptOnly || observation.detached.load(Ordering::Acquire) {
+                        None
+                    } else {
+                        receivedChars += text.encode_utf16().count() as u64;
+                        let event = TerminalExecEvent::Chunk {
+                            sessionId: request.sessionId.clone(),
+                            command: request.command.clone(),
+                            platform: session.platform.clone(),
+                            terminal: terminal.clone(),
+                            terminalType: terminalType.clone(),
+                            chunk: text.clone(),
+                            chunkIndex,
+                            receivedChars,
+                        };
+                        chunkIndex += 1;
+                        Some(event)
+                    };
+                    observation.inner.rcu(|current| {
+                        let mut inner = (**current).clone();
                         inner.output.push_str(&text);
                         if inner.output.len() > MAX_QUEUED_BYTES {
                             let mut start = inner.output.len() - MAX_QUEUED_BYTES;
-                            while !inner.output.is_char_boundary(start) {
-                                start += 1;
-                            }
+                            while !inner.output.is_char_boundary(start) { start += 1; }
                             inner.output.drain(..start);
                         }
-                    }
-                    if receiptOnly || observation.detached.load(Ordering::Acquire) {
-                        return Ok(());
-                    }
-                    receivedChars += text.encode_utf16().count() as u64;
-                    let event = TerminalExecEvent::Chunk {
-                        sessionId: request.sessionId.clone(),
-                        command: request.command.clone(),
-                        platform: session.platform.clone(),
-                        terminal: terminal.clone(),
-                        terminalType: terminalType.clone(),
-                        chunk: text,
-                        chunkIndex,
-                        receivedChars,
-                    };
-                    let cost = chunkCost(&event);
-                    while inner.queuedBytes + cost > MAX_QUEUED_BYTES {
-                        let index = inner
-                            .events
-                            .iter()
-                            .position(|event| matches!(event, TerminalExecEvent::Chunk { .. }));
-                        let Some(index) = index else {
-                            break;
-                        };
-                        let event = inner.events.remove(index).unwrap();
-                        inner.queuedBytes -= chunkCost(&event);
-                    }
-                    inner.queuedBytes += cost;
-                    inner.events.push_back(event);
-                    chunkIndex += 1;
-                    observation.ready.notify_one();
+                        if let Some(event) = &event {
+                            let cost = chunkCost(event);
+                            while inner.queuedBytes + cost > MAX_QUEUED_BYTES {
+                                let index = inner.events.iter().position(|event|
+                                    matches!(event, TerminalExecEvent::Chunk { .. }));
+                                let Some(index) = index else { break; };
+                                let event = inner.events.remove(index).expect("Located queued chunk");
+                                inner.queuedBytes -= chunkCost(&event);
+                            }
+                            inner.queuedBytes += cost;
+                            inner.events.push_back(event.clone());
+                        }
+                        inner
+                    });
+                    if event.is_some() { observation.ready.notify_one(); }
                 }
                 Ok(())
             }) as operit_host_api::TerminalOutputCallback
@@ -330,19 +337,19 @@ impl TerminalStreamExecutor {
         let onComplete: operit_host_api::TerminalCompletionCallback = Box::new(move |result| {
                 let _executorLease = executorLease;
                 drop(permit);
-                if let Ok(mut inner) = observation.inner.lock() {
-                    let result = result.and_then(|receipt| terminalCommandResultData(&receipt));
-                    inner.result = Some(match result {
+                let result = result.and_then(|receipt| terminalCommandResultData(&receipt));
+                observation.inner.rcu(|current| {
+                    let mut inner = (**current).clone();
+                    inner.result = Some(match &result {
                         Ok(receipt) => {
                             inner.receipt = Some(receipt.clone());
-                            inner
-                                .events
-                                .push_back(TerminalExecEvent::Completed { result: receipt });
+                            inner.events.push_back(TerminalExecEvent::Completed { result: receipt.clone() });
                             Ok(())
                         }
-                        Err(error) => Err(error.message),
+                        Err(error) => Err(error.message.clone()),
                     });
-                }
+                    inner
+                });
                 observation.ready.notify_waiters();
             });
         let scheduled = if processOwned {
@@ -351,7 +358,7 @@ impl TerminalStreamExecutor {
             scheduler.scheduleHostRuntimeCooperativeAsyncTask("terminal-process-observe", Box::new(move || Box::pin(async move {
                 let result = operit_host_api::TerminalCommand::observeTerminalProcess(host, clock,
                     request.sessionId, onOutput).await.and_then(|code| {
-                    let inner = processObservation.inner.lock().map_err(|_| HostError::new("Terminal observation is poisoned"))?;
+                    let inner = processObservation.inner.load();
                     let metadata = &processObservation.metadata;
                     Ok(operit_host_api::TerminalCommandOutput { sessionId: metadata.sessionId.clone(), command: metadata.command.clone(),
                         platform: metadata.platform.clone(), terminal: metadata.terminal.as_str().into(), terminalType: metadata.terminalType.as_str().into(),
@@ -363,10 +370,11 @@ impl TerminalStreamExecutor {
             host.scheduleInSessionStreaming(scheduler.clone(), request.sessionId, request.command, 0, onOutput, onComplete)
         };
         if let Err(error) = scheduled {
-            self.observations
-                .lock()
-                .map_err(|_| "Terminal observation registry is poisoned")?
-                .remove(&handle);
+            self.observations.rcu(|current| {
+                let mut registry = (**current).clone();
+                registry.remove(&handle);
+                registry
+            });
             return Err(format!(
                 "Cannot schedule terminal streaming task: {}",
                 error.message
@@ -449,8 +457,7 @@ impl TerminalStreamExecutor {
     ) -> Result<TerminalCommandResultData, String> {
         let observation = self
             .observations
-            .lock()
-            .map_err(|_| "Terminal observation registry is poisoned")?
+            .load()
             .values()
             .find(|value| value.owner == owner && value.sessionId == sessionId)
             .cloned()
@@ -473,8 +480,7 @@ impl TerminalStreamExecutor {
             {
                 let inner = observation
                     .inner
-                    .lock()
-                    .map_err(|_| "Terminal observation is poisoned")?;
+                    .load();
                 if let Some(Err(error)) = &inner.result {
                     return Err(error.clone());
                 }
@@ -500,8 +506,7 @@ impl TerminalStreamExecutor {
     fn owned(&self, owner: &str, handle: &str) -> Result<Arc<Observation>, String> {
         let registry = self
             .observations
-            .lock()
-            .map_err(|_| "Terminal observation registry is poisoned")?;
+            .load();
         let observation = registry
             .get(handle)
             .filter(|value| value.owner == owner)
@@ -543,8 +548,7 @@ impl TerminalStreamExecutor {
             if expired
                 && observation
                     .inner
-                    .lock()
-                    .map_err(|_| "Terminal observation is poisoned")?
+                    .load()
                     .result
                     .is_none()
             {
@@ -552,21 +556,24 @@ impl TerminalStreamExecutor {
                 let result = self.waitManaged(owner, &observation.sessionId, 0).await?;
                 return Ok(Some(TerminalExecEvent::Completed { result }));
             }
-            {
-                let mut inner = observation
-                    .inner
-                    .lock()
-                    .map_err(|_| "Terminal observation is poisoned")?;
-                if observation.detached.load(Ordering::Acquire) {
-                    return Ok(None);
+            if observation.detached.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            let snapshot = observation.inner.load();
+            if !snapshot.events.is_empty() {
+                let previous = observation.inner.rcu(|current| {
+                    let mut inner = (**current).clone();
+                    if let Some(event) = inner.events.pop_front() {
+                        inner.queuedBytes -= chunkCost(&event);
+                    }
+                    inner
+                });
+                if let Some(event) = previous.events.front() {
+                    return Ok(Some(event.clone()));
                 }
-                if let Some(event) = inner.events.pop_front() {
-                    inner.queuedBytes -= chunkCost(&event);
-                    return Ok(Some(event));
-                }
-                if let Some(result) = &inner.result {
-                    return result.clone().map(|_| None);
-                }
+            }
+            if let Some(result) = &snapshot.result {
+                return result.clone().map(|_| None);
             }
             match elapsed.as_mut() {
                 Some(elapsed) => tokio::select! {
@@ -662,9 +669,9 @@ impl TerminalStreamExecutor {
     async fn closeSession(&self, sessionId: &str, sessionName: &str, idleOnly: bool) -> Result<ToolResultData, String> {
         let _admission = self.managedAdmission.lock().await;
         if idleOnly {
-            let registry = self.observations.lock().map_err(|_| "Terminal observation registry is poisoned")?;
+            let registry = self.observations.load();
             for observation in registry.values().filter(|value| value.sessionId == sessionId) {
-                if observation.inner.lock().map_err(|_| "Terminal observation is poisoned")?.result.is_none() {
+                if observation.inner.load().result.is_none() {
                     return Err(format!("Error closing terminal session {sessionId}: terminal command is queued or running"));
                 }
             }
@@ -845,6 +852,7 @@ impl OutputDecoder {
 #[cfg(all(test, not(target_arch = "wasm32"), not(target_os = "windows")))]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use operit_host_native_terminal::NativePtyTerminalHost;
     use std::time::Duration;
 
@@ -943,22 +951,28 @@ mod tests {
         assert_eq!(observation.deadline, None);
         assert!(matches!(tools.next("owner", &handle).await.unwrap(), Some(TerminalExecEvent::Start { .. })));
         {
-            let mut state = observation.inner.lock().unwrap();
+            observation.inner.rcu(|current| {
+                let mut state = (**current).clone();
             state.events.push_back(TerminalExecEvent::Chunk {
                 sessionId: observation.sessionId.clone(), command: "printf queued".into(), platform: "linux".into(),
                 terminal: observation.metadata.terminal.clone(), terminalType: observation.metadata.terminalType.clone(),
                 chunk: "late output".into(), chunkIndex: 0, receivedChars: 11,
             });
             state.queuedBytes = state.events.iter().map(chunkCost).sum();
+                state
+            });
         }
         assert!(matches!(tools.next("owner", &handle).await.unwrap(), Some(TerminalExecEvent::Chunk { chunk, .. }) if chunk == "late output"));
         let mut receipt = observation.metadata.clone();
         receipt.timedOut = false;
         receipt.exitCode = 0;
         {
-            let mut state = observation.inner.lock().unwrap();
+            observation.inner.rcu(|current| {
+                let mut state = (**current).clone();
             state.result = Some(Ok(()));
             state.events.push_back(TerminalExecEvent::Completed { result: receipt });
+                state
+            });
         }
         assert!(matches!(tools.next("owner", &handle).await.unwrap(), Some(TerminalExecEvent::Completed { result }) if !result.timedOut));
         tools.close("owner", &handle).unwrap();
@@ -1343,7 +1357,7 @@ mod tests {
         let observation = tools.owned("owner", &handle).unwrap();
         tokio::time::timeout(Duration::from_secs(8), async {
             loop {
-                if observation.inner.lock().unwrap().result.is_some() {
+                if observation.inner.load().result.is_some() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1352,7 +1366,7 @@ mod tests {
         .await
         .unwrap();
         {
-            let inner = observation.inner.lock().unwrap();
+            let inner = observation.inner.load();
             assert!(inner.queuedBytes <= MAX_QUEUED_BYTES);
             assert!(inner.result.as_ref().unwrap().is_ok());
             assert_eq!(inner.receipt.as_ref().unwrap().exitCode, 0);

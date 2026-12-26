@@ -16,6 +16,7 @@ import '../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
 import '../../core/runtime/PeerEndpointTransport.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../features/settings/runtime/PeerListenerSettings.dart';
+import '../main/components/SidebarMoreMenu.dart';
 import '../theme/OperitFormStyles.dart';
 import 'components/OperitDialog.dart';
 
@@ -138,44 +139,72 @@ class _DeviceSpaceDiscoveryPanelState extends State<DeviceSpaceDiscoveryPanel> {
           label: Text(l10n.deviceSpaceAddDevice),
         ),
         const SizedBox(width: 4),
-        PopupMenuButton<_DeviceSpaceAction>(
+        DeviceSpaceMoreButton(
           enabled: widget.enabled,
           tooltip: l10n.deviceSpaceMore,
-          onSelected: _secondary,
-          icon: Badge(
-            isLabelVisible: _pending > 0,
-            label: Text('$_pending'),
-            child: const Icon(Icons.more_horiz_rounded),
-          ),
-          itemBuilder: (_) => [
-            PopupMenuItem(
-              value: _DeviceSpaceAction.requests,
-              child: Row(
-                children: [
-                  const Icon(Icons.pending_actions_outlined, size: 20),
-                  const SizedBox(width: 12),
-                  Expanded(child: Text(l10n.spaceJoinRequests)),
-                  if (_pending > 0)
-                    Text(
-                      '$_pending',
-                      style: Theme.of(context).textTheme.labelMedium,
-                    ),
-                ],
-              ),
+          pending: _pending,
+          actions: [
+            SidebarMenuAction(
+              value: () => _secondary(_DeviceSpaceAction.requests),
+              icon: Icons.pending_actions_outlined,
+              label: _pending > 0
+                  ? '${l10n.spaceJoinRequests} ($_pending)'
+                  : l10n.spaceJoinRequests,
             ),
-            PopupMenuItem(
-              value: _DeviceSpaceAction.settings,
-              child: Row(
-                children: [
-                  const Icon(Icons.tune_rounded, size: 20),
-                  const SizedBox(width: 12),
-                  Text(l10n.deviceSpaceConnectionSettings),
-                ],
-              ),
+            SidebarMenuAction(
+              value: () => _secondary(_DeviceSpaceAction.settings),
+              icon: Icons.tune_rounded,
+              label: l10n.deviceSpaceConnectionSettings,
             ),
           ],
         ),
       ],
+    );
+  }
+}
+
+/// Anchors both device-space menus to the trailing edge of their buttons.
+class DeviceSpaceMoreButton extends StatelessWidget {
+  /// Creates a compact menu with an optional request count.
+  const DeviceSpaceMoreButton({
+    super.key,
+    required this.enabled,
+    required this.tooltip,
+    required this.actions,
+    this.pending = 0,
+  });
+
+  final bool enabled;
+  final String tooltip;
+  final List<SidebarMenuAction<VoidCallback>> actions;
+  final int pending;
+
+  /// Opens the same compact action list used in model settings.
+  Future<void> _open(BuildContext context) async {
+    final box = context.findRenderObject()! as RenderBox;
+    final edge = Directionality.of(context) == TextDirection.ltr
+        ? box.size.bottomRight(Offset.zero)
+        : box.size.bottomLeft(Offset.zero);
+    final action = await showSidebarContextMenu<VoidCallback>(
+      context,
+      position: box.localToGlobal(edge),
+      constraints: const BoxConstraints(minWidth: 138, maxWidth: 224),
+      actions: actions,
+    );
+    if (context.mounted) action?.call();
+  }
+
+  /// Keeps the tap target independent of the glyph size.
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: enabled ? () => _open(context) : null,
+      icon: Badge(
+        isLabelVisible: pending > 0,
+        label: Text('$pending'),
+        child: const Icon(Icons.more_horiz_rounded, size: 20),
+      ),
     );
   }
 }

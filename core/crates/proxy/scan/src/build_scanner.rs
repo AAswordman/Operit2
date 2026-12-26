@@ -158,7 +158,7 @@ pub(crate) fn discover_factory_object_specs(
             continue;
         }
         for method in &object.methods {
-            let Some((returned_type, returns_result, returns_arc_mutex)) =
+            let Some((returned_type, returns_result, returns_arc_swap)) =
                 factory_returned_object_type(&method.rust_return_type)
             else {
                 continue;
@@ -207,7 +207,7 @@ pub(crate) fn discover_factory_object_specs(
                     factory_method: method.name.clone(),
                     factory_arg_types: method.args.iter().map(|arg| arg.ty.clone()).collect(),
                     returns_result,
-                    returns_arc_mutex,
+                    returns_arc_swap,
                 },
                 path_match: ObjectPathMatch::Exact,
             });
@@ -226,8 +226,8 @@ fn factory_returned_object_type(return_type: &str) -> Option<(&str, bool, bool)>
     let Some(arc_inner) = single_generic_arg(value_type, "Arc") else {
         return Some((value_type, returns_result, false));
     };
-    let mutex_inner = single_generic_arg(arc_inner, "Mutex")?;
-    Some((mutex_inner, returns_result, true))
+    let snapshot_inner = single_generic_arg(arc_inner, "ArcSwap")?;
+    Some((snapshot_inner, returns_result, true))
 }
 
 pub(crate) fn has_proxyable_instance_methods(methods: &[SourceMethod]) -> bool {
@@ -488,8 +488,8 @@ fn discover_constructible_type(file: &syn::File) -> Option<(String, ObjectAccess
         let mut has_context_ref_get_instance = false;
         let mut has_result_context_get_instance = false;
         let mut has_result_context_ref_get_instance = false;
-        let mut has_context_get_instance_arc_mutex = false;
-        let mut has_context_ref_get_instance_arc_mutex = false;
+        let mut has_context_get_instance_arc_swap = false;
+        let mut has_context_ref_get_instance_arc_swap = false;
         let mut has_store_paths_new = false;
         let mut has_result_store_paths_new = false;
         let mut has_core_proxy_new = false;
@@ -568,16 +568,16 @@ fn discover_constructible_type(file: &syn::File) -> Option<(String, ObjectAccess
                         let returns_result_self = return_type.starts_with("Result < Self")
                             || return_type.starts_with("Result<Self");
                         if arg_type.trim_start().starts_with('&') {
-                            if returns_arc_mutex_self(&return_type) {
-                                has_context_ref_get_instance_arc_mutex = true;
+                            if returns_arc_swap_self(&return_type) {
+                                has_context_ref_get_instance_arc_swap = true;
                             } else if returns_result_self {
                                 has_result_context_ref_get_instance = true;
                             } else {
                                 has_context_ref_get_instance = true;
                             }
                         } else {
-                            if returns_arc_mutex_self(&return_type) {
-                                has_context_get_instance_arc_mutex = true;
+                            if returns_arc_swap_self(&return_type) {
+                                has_context_get_instance_arc_swap = true;
                             } else if returns_result_self {
                                 has_result_context_get_instance = true;
                             } else {
@@ -613,13 +613,13 @@ fn discover_constructible_type(file: &syn::File) -> Option<(String, ObjectAccess
         if !has_public_instance_method {
             continue;
         }
-        if has_context_get_instance_arc_mutex {
-            return Some((type_name, ObjectAccess::ContextGetInstanceArcMutexConstruct));
+        if has_context_get_instance_arc_swap {
+            return Some((type_name, ObjectAccess::ContextGetInstanceArcSwapConstruct));
         }
-        if has_context_ref_get_instance_arc_mutex {
+        if has_context_ref_get_instance_arc_swap {
             return Some((
                 type_name,
-                ObjectAccess::ContextRefGetInstanceArcMutexConstruct,
+                ObjectAccess::ContextRefGetInstanceArcSwapConstruct,
             ));
         }
         if has_result_context_get_instance {
@@ -713,14 +713,13 @@ fn function_has_single_named_argument(function: &ImplItemFn, expected_name: &str
             .is_some_and(|segment| segment.ident == expected_name)
 }
 
-fn returns_arc_mutex_self(return_type: &str) -> bool {
+fn returns_arc_swap_self(return_type: &str) -> bool {
     let compact = return_type
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect::<String>();
-    compact == "Arc<Mutex<Self>>"
-        || compact == "std::sync::Arc<std::sync::Mutex<Self>>"
-        || compact == "::std::sync::Arc<::std::sync::Mutex<Self>>"
+    compact == "Arc<ArcSwap<Self>>"
+        || compact == "std::sync::Arc<arc_swap::ArcSwap<Self>>"
 }
 
 fn first_function_arg_type(function: &ImplItemFn) -> Option<String> {

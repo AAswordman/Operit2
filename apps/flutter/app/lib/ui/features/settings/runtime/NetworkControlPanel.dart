@@ -193,11 +193,6 @@ class _NetworkControlPanelState extends State<NetworkControlPanel> {
                 spacing: 8,
                 runSpacing: 4,
                 children: <Widget>[
-                  Icon(
-                    Icons.verified_user_outlined,
-                    size: 18,
-                    color: theme.colorScheme.primary,
-                  ),
                   Text(
                     l10n.settingsRuntimeControlLocalIdentity,
                     style: theme.textTheme.bodySmall?.copyWith(
@@ -698,7 +693,7 @@ class _CollapsibleSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.only(top: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -711,12 +706,11 @@ class _CollapsibleSection extends StatelessWidget {
               shape: const Border(),
               collapsedShape: const Border(),
               dense: true,
-              minTileHeight: 48,
+              minTileHeight: 56,
               controlAffinity: ListTileControlAffinity.leading,
-              title: Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              title: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
                     title,
@@ -724,7 +718,13 @@ class _CollapsibleSection extends StatelessWidget {
                       fontWeight: OperitFontWeight.bold,
                     ),
                   ),
-                  _SmallLabel(label: summary),
+                  const SizedBox(height: 3),
+                  Text(
+                    summary,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ],
               ),
               trailing: action ?? const SizedBox.shrink(),

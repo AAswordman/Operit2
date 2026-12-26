@@ -442,7 +442,7 @@ export type ComposeCommonPropsOnLoadOutput = void | Promise<void> | ToolPkg.Json
 export type ComposeCommonPropsPadding = number | ComposePadding;
 
 /**
- * Completion mode returned by a row click handler.
+ * Completion mode returned by a row or box click handler.
  */
 export type RowPropsOnClickOutput = void | Promise<void> | ToolPkg.JsonValue | Promise<ToolPkg.JsonValue>;
 
@@ -2958,6 +2958,10 @@ export interface BoxProps extends ComposeCommonProps {
    * Default placement of children within the box bounds.
    */
   contentAlignment?: ComposeAlignment;
+  /**
+   * Optional click action for the entire box, including padding.
+   */
+  onClick?: () => RowPropsOnClickOutput;
 }
 
 /**

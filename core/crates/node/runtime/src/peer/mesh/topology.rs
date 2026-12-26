@@ -4,11 +4,7 @@ use super::*;
 impl HostRuntimePeerService {
     /// Schedules the next topology publication immediately after a carrier changes state.
     pub(in crate::HostRuntimePeerService) fn invalidateConnectionTopology(&self) {
-        self.state
-            .mesh
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .nextTopologyAt = 0;
+        self.state.updateMesh(|mesh| mesh.nextTopologyAt = 0);
     }
     /// Selects the owning store's projection mode without platform branches or duplicated wire code.
     pub(super) fn meshSpaceStore(
@@ -32,8 +28,7 @@ impl HostRuntimePeerService {
         &self,
     ) -> Result<bool, CoreLinkError> {
         let now = self.discoveryNow()?;
-        let (publish, exchange) = {
-            let mut mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
+        let (publish, exchange) = self.state.updateMesh(|mesh| {
             let publish = now >= mesh.nextTopologyAt;
             let exchange = publish || mesh.topologyDirty;
             mesh.topologyDirty = false;
@@ -41,7 +36,7 @@ impl HostRuntimePeerService {
                 mesh.nextTopologyAt = now.saturating_add(15_000);
             }
             (publish, exchange)
-        };
+        });
         if !publish {
             return Ok(exchange);
         }
@@ -61,9 +56,7 @@ impl HostRuntimePeerService {
             .map_err(CoreLinkError::internal)?;
         let mut hints = self
             .state
-            .mesh
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .mesh.load()
             .dialHints
             .clone();
         for peer in self.pairedPeers()? {
@@ -135,11 +128,7 @@ impl HostRuntimePeerService {
             .map_err(CoreLinkError::internal)?;
         let current = store.topologyRecords().map_err(CoreLinkError::internal)?;
         if current != previous {
-            self.state
-                .mesh
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .topologyDirty = true;
+            self.state.updateMesh(|mesh| mesh.topologyDirty = true);
             self.changed();
         }
         toCoreValue(TopologyExchange {

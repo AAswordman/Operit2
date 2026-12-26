@@ -42,6 +42,47 @@ pub extern "system" fn Java_app_operit_PeerDocuments_fetch(
     })
 }
 
+/// Pins the guest mount point without traversing guest symlinks or existing host mounts.
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_operit_AndroidChrootProcess_mountFuse(
+    mut env: JNIEnv, _class: JClass, root: JString, target: JString, fd: i32, uid: i32,
+) {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let root = CString::new(String::from(env.get_string(&root)?))?;
+        let target = String::from(env.get_string(&target)?);
+        if libc::geteuid() != 0 || uid % 100_000 < 10_000 || !target.starts_with('/') {
+            return Err("Invalid FUSE mount identity or target".into());
+        }
+        let flags = libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_RDONLY;
+        let raw = libc::open(root.as_ptr(), flags);
+        if raw < 0 { return Err(std::io::Error::last_os_error().into()); }
+        let mut dir = OwnedFd::from_raw_fd(raw);
+        for part in target[1..].split('/') {
+            if matches!(part, "" | "." | "..") { return Err("Invalid FUSE path component".into()); }
+            let name = CString::new(part)?;
+            if libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::EEXIST) { return Err(error.into()); }
+            }
+            let next = libc::openat(dir.as_raw_fd(), name.as_ptr(), flags);
+            if next < 0 { return Err(std::io::Error::last_os_error().into()); }
+            dir = OwnedFd::from_raw_fd(next);
+        }
+        let path = CString::new(format!("/proc/self/fd/{}", dir.as_raw_fd()))?;
+        let options = CString::new(format!("fd={fd},rootmode=40000,user_id={uid},group_id={uid},default_permissions,max_read=65536"))?;
+        if libc::mount(c"operit".as_ptr(), path.as_ptr(), c"fuse".as_ptr(),
+            libc::MS_NODEV | libc::MS_NOSUID, options.as_ptr().cast()) != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = env.throw_new("java/io/IOException", format!("Chroot FUSE mount failed: {error}"));
+    }
+}
+
 /// Enters the mounted guest and replaces the bootstrap with an app-owned shell.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_AndroidChrootProcess_enter(

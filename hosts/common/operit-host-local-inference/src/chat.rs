@@ -70,14 +70,30 @@ pub(crate) fn nativeGenerate(
     path: &str,
     body: &Value,
     settings: &Value,
+    onToken: Option<Box<dyn Fn(bool, &str) + Send>>,
 ) -> Result<LocalChatResponse, String> {
-    use std::ffi::{c_char, CStr, CString};
+    use std::ffi::{c_char, c_void, CStr, CString};
+    type Callback = unsafe extern "C" fn(*mut c_void, bool, *const u8, usize) -> bool;
+
+    /// Borrows the callback only during synchronous generation and contains Rust panics.
+    unsafe extern "C" fn emit(ctx: *mut c_void, thinking: bool, data: *const u8, len: usize) -> bool {
+        let callback = unsafe { &*ctx.cast::<Box<dyn Fn(bool, &str) + Send>>() };
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        let Ok(text) = std::str::from_utf8(bytes) else { return false };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(thinking, text))).is_ok()
+    }
+    let (callback, context): (Option<Callback>, _) = match onToken.as_ref() {
+        Some(handler) => (Some(emit), std::ptr::from_ref(handler).cast_mut().cast::<c_void>()),
+        None => (None, std::ptr::null_mut()),
+    };
     extern "C" {
         fn operit_local_llm_generate(
             engine: *const c_char,
             path: *const c_char,
             request: *const c_char,
             settings: *const c_char,
+            callback: Option<Callback>,
+            context: *mut c_void,
         ) -> *mut c_char;
         fn operit_local_llm_free(text: *mut c_char);
     }
@@ -92,6 +108,8 @@ pub(crate) fn nativeGenerate(
             path.as_ptr(),
             body.as_ptr(),
             settings.as_ptr(),
+            callback,
+            context,
         );
         if output.is_null() {
             return Err("Native local inference ran out of memory".into());
@@ -114,6 +132,7 @@ pub(crate) fn nativeGenerate(
     _: &str,
     _: &Value,
     _: &Value,
+    _: Option<Box<dyn Fn(bool, &str) + Send>>,
 ) -> Result<LocalChatResponse, String> {
     Err("Native local LLM inference is unavailable in this build".into())
 }
@@ -138,10 +157,15 @@ mod tests {
     #[ignore = "requires OPERIT_LLAMA_TEST_MODEL pointing to downloaded GGUF weights"]
     fn nativeLlamaCppGeneratesText() {
         let path = std::env::var("OPERIT_LLAMA_TEST_MODEL").expect("Set OPERIT_LLAMA_TEST_MODEL");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let callback = Box::new(move |thinking: bool, text: &str| {
+            assert!(!thinking);
+            tx.send(text.to_owned()).unwrap();
+        });
         let response = nativeGenerate("llama-cpp", &path,
             &json!({"messages":[{"role":"user","content":"Say hello in one short sentence."}],"max_tokens":16,"temperature":0.0}),
-            &json!({"llamaUseMmap":true,"llamaContextSize":512,"llamaBatchSize":128,"llamaUBatchSize":128})).unwrap();
-        println!("Native response: {response:?}");
+            &json!({"llamaUseMmap":true,"llamaContextSize":512,"llamaBatchSize":128,"llamaUBatchSize":128}), Some(callback)).unwrap();
+        assert_eq!(rx.try_iter().collect::<String>(), response.text);
         assert!(!response.text.trim().is_empty());
         assert!(response.metadata["inputTokens"].as_i64().unwrap() > 0);
         assert!(response.metadata["outputTokens"].as_i64().unwrap() > 0);
@@ -154,9 +178,14 @@ mod tests {
     #[ignore = "requires OPERIT_MNN_TEST_CONFIG pointing to a downloaded MNN model bundle"]
     fn nativeMnnGeneratesText() {
         let path = std::env::var("OPERIT_MNN_TEST_CONFIG").expect("Set OPERIT_MNN_TEST_CONFIG");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let callback = Box::new(move |thinking: bool, text: &str| {
+            assert!(!thinking);
+            tx.send(text.to_owned()).unwrap();
+        });
         let response = nativeGenerate("mnn", &path,
-            &json!({"messages":[{"role":"user","content":"Say hello in one short sentence."}],"max_tokens":16,"temperature":0.0}), &json!({})).unwrap();
-        println!("Native response: {response:?}");
+            &json!({"messages":[{"role":"user","content":"Say hello in one short sentence."}],"max_tokens":16,"temperature":0.0}), &json!({}), Some(callback)).unwrap();
+        assert_eq!(rx.try_iter().collect::<String>(), response.text);
         assert!(!response.text.trim().is_empty());
         assert!(response.metadata["inputTokens"].as_i64().unwrap() > 0);
         assert!(response.metadata["outputTokens"].as_i64().unwrap() > 0);
@@ -184,11 +213,11 @@ mod tests {
         let request = json!({"messages":[{"role":"user","content":"Hello"}]});
         let path = directory.join("config.json");
         let error =
-            nativeGenerate("mnn", &path.to_string_lossy(), &request, &json!({})).unwrap_err();
+            nativeGenerate("mnn", &path.to_string_lossy(), &request, &json!({}), None).unwrap_err();
         assert!(error.contains("embeddings_bf16.bin"), "{error}");
         std::fs::write(&path, r#"{"base_dir":"../"}"#).unwrap();
         let error =
-            nativeGenerate("mnn", &path.to_string_lossy(), &request, &json!({})).unwrap_err();
+            nativeGenerate("mnn", &path.to_string_lossy(), &request, &json!({}), None).unwrap_err();
         assert!(error.contains("base_dir"), "{error}");
         std::fs::remove_dir_all(directory).unwrap();
     }

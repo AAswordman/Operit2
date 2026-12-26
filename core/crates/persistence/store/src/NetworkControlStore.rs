@@ -1,6 +1,6 @@
 use operit_util::RuntimeStorageLayout::{RUNTIME_SPACE_CONTROL_PROJECTION_PATH, RUNTIME_SPACE_MEMBERS_DIR_PATH, RUNTIME_SPACE_DEVICE_PROFILES_DIR_PATH};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, Weak};
 
 use operit_host_api::RuntimeStorageHost;
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
@@ -10,7 +10,6 @@ use uuid::Uuid;
 use crate::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use crate::CoreSpaceStore::{CoreSpace, CoreSpaceDeviceProfile, CoreSpaceStore};
 use crate::PreferencesDataStore::{stringPreferencesKey, CoreNodeStateStore};
-use crate::NetworkControlReadModel::{lockControlReadModel};
 use crate::SyncOperationStore::{
     NewSyncOperation, SyncOperation, SyncOperationOrder, SyncOperationSemantics,
     SyncOperationStore,
@@ -55,7 +54,8 @@ const NETWORK_CONTROL_OPERATION: &str = "apply";
 const TRANSACTION_RETENTION_DAYS_POLICY_ID: &str = "sync.transactionRetentionDays";
 const DEFAULT_TRANSACTION_RETENTION_DAYS: u32 = 7;
 
-static NETWORK_CONTROL_MUTATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+type ControlWriters = Vec<(Weak<dyn RuntimeStorageHost>, Arc<Mutex<()>>)>;
+static CONTROL_WRITERS: arc_swap::ArcSwapOption<ControlWriters> = arc_swap::ArcSwapOption::const_empty();
 
 /// Describes one role whose identifier and capabilities are owned by a Space policy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +250,20 @@ impl NetworkControlState {
 /// Owns the compact, auditable authorization policy for one synchronized Space.
 #[derive(Clone)]
 pub struct NetworkControlStore {
+    // TEMPORARY WASM EXCEPTION (build_platform_api_guard.rs, store_mutex_budget).
+    // The build warning remains intentional. Contention can still block execution.
+    // One writer orders authorization, command append and projection changes for
+    // all facades of a storage host. A peer replay may revoke the very permission
+    // being checked. Splitting the check from the append can admit a stale grant
+    // or allocate the same endpoint sequence twice. A reentrant listener must
+    // run after release, including when clock persistence fails after an append.
+    //
+    // Migration: reserve an asynchronous write turn before entering the command,
+    // join, bootstrap and replay paths. Create CommitNotices on the executing
+    // thread after admission and drop the turn before delivering notifications.
+    // Retire this exception after racing revocation against local commands and
+    // checking endpoint sequencing and replay after partial persistence.
+    writer: Arc<Mutex<()>>,
     storage: Arc<dyn RuntimeStorageHost>,
     spaceStore: CoreSpaceStore,
     syncOperationStore: SyncOperationStore,
@@ -281,6 +295,7 @@ impl NetworkControlStore {
         Self {
             spaceStore,
             syncOperationStore,
+            writer: controlWriter(&storage),
             controlProjection: Self::projectionStore(storage.clone()),
             boundedStorage: !storage.retainPreferencesCache(),
             storage,
@@ -311,7 +326,8 @@ impl NetworkControlStore {
     /// Full Core journals are scoped by Space id and retain their business history.
     #[allow(non_snake_case)]
     pub fn resetLocalProjection(&self) -> Result<(), String> {
-        let _lock = networkControlMutationLock().lock().map_err(|error| error.to_string())?;
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer.lock().map_err(|error| error.to_string())?;
         self.controlProjection.delete().map_err(|error| error.to_string())?;
         self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, self.nodeLocalOnly)
     }
@@ -329,16 +345,22 @@ impl NetworkControlStore {
     /// Creates the initial administrator command for a newly created single-device Space.
     #[allow(non_snake_case)]
     pub fn bootstrapCurrentSpace(&self) -> Result<NetworkControlState, String> {
-        let _lock = networkControlMutationLock()
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer
             .lock()
             .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
+        self.bootstrapUnlocked(false)
+    }
+
+    /// Rechecks membership and the durable policy in the same write turn as the bootstrap command.
+    fn bootstrapUnlocked(&self, allowExisting: bool) -> Result<NetworkControlState, String> {
         let space = self.spaceStore.initialize()?;
-        if space.members.len() != 1 || space.members.first() != Some(&self.localNodeId) {
-            return Err(
-                "only a new single-device Space can bootstrap its control policy".to_string(),
-            );
-        }
         let state = self.stateForSpace(&space.spaceId)?;
+        if allowExisting && state.initialized { return Ok(state); }
+        if space.members.len() != 1 || space.members.first() != Some(&self.localNodeId) {
+            if allowExisting { return Ok(state); }
+            return Err("only a new single-device Space can bootstrap its control policy".to_string());
+        }
         if state.initialized {
             return Err("Space control policy is already initialized".to_string());
         }
@@ -360,7 +382,9 @@ impl NetworkControlStore {
         }
         let space = self.spaceStore.initialize()?;
         if space.members.len() == 1 && space.members.first() == Some(&self.localNodeId) {
-            return self.bootstrapCurrentSpace();
+            let _notices = crate::SyncOperationStore::CommitNotices::begin();
+            let _lock = self.writer.lock().map_err(|error| error.to_string())?;
+            return self.bootstrapUnlocked(true);
         }
         Ok(state)
     }
@@ -376,7 +400,6 @@ impl NetworkControlStore {
     pub fn transaction_retention(&self, now: i64) -> Result<Option<(i64, bool)>, String> {
         let space = self.spaceStore.initializeSpaceId()?;
         let model = self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|e| e.to_string())?;
-        let model = lockControlReadModel(&model).map_err(|e| e.to_string())?;
         let state = model.state(&space)?;
         if !state.initialized || !state.memberNodeIds.contains(&self.localNodeId)
             || state.disconnectedNodeIds.contains(&self.localNodeId)
@@ -396,7 +419,7 @@ impl NetworkControlStore {
     pub fn withCurrentSpaceIdState<R>(&self, read: impl FnOnce(&str, &NetworkControlState) -> R) -> Result<R, String> {
         let spaceId = self.spaceStore.initializeSpaceId()?;
         let model = self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|error| error.to_string())?;
-        let state = lockControlReadModel(&model).map_err(|error| error.to_string())?.state(&spaceId)?;
+        let state = model.state(&spaceId)?;
         Ok(read(&spaceId, &state))
     }
 
@@ -410,7 +433,7 @@ impl NetworkControlStore {
     pub fn withCurrentSpaceState<R>(&self, read: impl FnOnce(&CoreSpace, &NetworkControlState) -> R) -> Result<R, String> {
         let space = self.spaceStore.initialize()?;
         let model = self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|error| error.to_string())?;
-        let state = lockControlReadModel(&model).map_err(|error| error.to_string())?.state(&space.spaceId)?;
+        let state = model.state(&space.spaceId)?;
         Ok(read(&space, &state))
     }
 
@@ -493,7 +516,6 @@ impl NetworkControlStore {
         &self,
         assignment: NetworkControlIdentityAssignment,
     ) -> Result<SyncOperation, String> {
-        self.requireKnownSpaceMember(&assignment.nodeId)?;
         self.submitLocalCommand(NetworkControlCommand::GrantRole { grant: assignment })
     }
 
@@ -503,7 +525,6 @@ impl NetworkControlStore {
     /// no in-band recovery path.
     #[allow(non_snake_case)]
     pub fn clearIdentity(&self, nodeId: String) -> Result<SyncOperation, String> {
-        self.requireKnownSpaceMember(&nodeId)?;
         self.submitLocalCommand(NetworkControlCommand::RevokeRole { nodeId })
     }
 
@@ -514,18 +535,21 @@ impl NetworkControlStore {
     #[allow(non_snake_case)]
     pub fn removeMember(&self, nodeId: String) -> Result<SyncOperation, String> {
         validateNodeId(&nodeId)?;
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer.lock().map_err(|error| error.to_string())?;
         // The removal revokes the generation this device announced while it
         // was admitted; a stale local profile simply carries an older value.
         let revokedIncarnation = self.spaceStore.deviceProfiles()?
             .get(&nodeId).and_then(|profile| profile.pairingIncarnation.clone());
-        self.submitLocalCommand(NetworkControlCommand::RemoveMember { nodeId, revokedIncarnation })
+        self.submitLocalCommandUnlocked(NetworkControlCommand::RemoveMember { nodeId, revokedIncarnation })
     }
 
     /// Records a local exit before the node switches Spaces. Retrying an
     /// interrupted exit reuses its receipt; a later admission permits a new exit.
     #[allow(non_snake_case)]
     pub fn leaveCurrentSpace(&self) -> Result<Option<SyncOperation>, String> {
-        let _lock = networkControlMutationLock().lock().map_err(|error| error.to_string())?;
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer.lock().map_err(|error| error.to_string())?;
         let space = self.spaceStore.initialize()?;
         let state = self.stateForSpace(&space.spaceId)?;
         if !state.memberNodeIds.contains(&self.localNodeId) {
@@ -609,7 +633,8 @@ impl NetworkControlStore {
     #[allow(non_snake_case)]
     #[inline(never)]
     pub fn admitSpaceForReview(&self, sourceSpaceId: String, identities: BTreeMap<String, String>, reviewKey: &str) -> Result<SyncOperation, String> {
-        let _lock = networkControlMutationLock()
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer
             .lock()
             .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
         let space = self.spaceStore.initialize()?;
@@ -759,7 +784,6 @@ impl NetworkControlStore {
     /// Prevents a device from being used as a direct connection or transit route.
     #[allow(non_snake_case)]
     pub fn disconnectNode(&self, nodeId: String) -> Result<SyncOperation, String> {
-        self.requireKnownSpaceMember(&nodeId)?;
         self.submitLocalCommand(NetworkControlCommand::DisconnectNode { nodeId })
     }
 
@@ -777,7 +801,8 @@ impl NetworkControlStore {
 
     /// Applies one Space's received commands with one durable control-clock publication.
     pub fn applySyncedOperations(&self, operations: &[SyncOperation]) -> Result<(), String> {
-        let _lock = networkControlMutationLock()
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer
             .lock()
             .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
         for operation in operations { validateControlOperation(operation)?; }
@@ -795,7 +820,8 @@ impl NetworkControlStore {
     #[allow(non_snake_case)]
     pub fn applyBootstrapOperation(&self, operation: &SyncOperation) -> Result<(), String> {
         if !self.nodeLocalOnly { return self.applySyncedOperation(operation); }
-        let _lock = networkControlMutationLock().lock()
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer.lock()
             .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
         // An explicit bootstrap may install the validated destination policy
         // before its membership is published. Ordinary peer projection remains
@@ -809,7 +835,8 @@ impl NetworkControlStore {
     /// or file operations if this device subsequently becomes a storage node.
     #[allow(non_snake_case)]
     pub fn projectControlOperations(&self, operations: &[SyncOperation]) -> Result<(), String> {
-        let _lock = networkControlMutationLock().lock()
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer.lock()
             .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
         self.projectControlOperationsUnlocked(operations)
     }
@@ -818,7 +845,8 @@ impl NetworkControlStore {
     /// facts, but must not invent commands attributed to another device.
     #[allow(non_snake_case)]
     pub fn projectPeerControlOperations(&self, peer: &str, operations: &[SyncOperation]) -> Result<(), String> {
-        let _lock = networkControlMutationLock().lock()
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer.lock()
             .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
         let spaceId = self.spaceStore.space()?.spaceId;
         let compact = self.nodeLocalOnly && self.boundedStorage;
@@ -884,7 +912,8 @@ impl NetworkControlStore {
     #[allow(non_snake_case)]
     pub fn migrateNodeLocalProjection(&self, storage: &dyn RuntimeStorageHost) -> Result<(), String> {
         if !self.nodeLocalOnly { return Err("Replica retirement is endpoint-only".into()); }
-        let _lock = networkControlMutationLock().lock()
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer.lock()
             .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
         let entries = storage.list("runtime/sync/").map_err(|error| error.to_string())?;
         let hasJournal = self.syncOperationStore.hasTransactionJournal().map_err(|e|e.to_string())?;
@@ -961,7 +990,8 @@ impl NetworkControlStore {
     /// and synchronization journal remain untouched.
     pub fn pruneNodeLocalProjection(&self) -> Result<(), String> {
         if !self.nodeLocalOnly { return Ok(()); }
-        let _lock = networkControlMutationLock().lock().map_err(|e| e.to_string())?;
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer.lock().map_err(|e| e.to_string())?;
         let spaceId = self.spaceStore.space()?.spaceId;
         let mut preferences = self.controlProjection.data().map_err(|e| e.to_string())?;
         let mut retired = Vec::new();
@@ -1027,26 +1057,32 @@ impl NetworkControlStore {
     /// Submits a local command after materializing the latest Space policy under one lock.
     #[allow(non_snake_case)]
     fn submitLocalCommand(&self, command: NetworkControlCommand) -> Result<SyncOperation, String> {
-        let _lock = networkControlMutationLock()
+        let _notices = crate::SyncOperationStore::CommitNotices::begin();
+        let _lock = self.writer
             .lock()
             .map_err(|error| format!("Network control mutation lock poisoned: {error}"))?;
+        self.submitLocalCommandUnlocked(command)
+    }
+
+    /// Validates the target and issuer against the same ordered policy used for the append.
+    fn submitLocalCommandUnlocked(&self, command: NetworkControlCommand) -> Result<SyncOperation, String> {
         let space = self.spaceStore.initialize()?;
         let state = self.stateForSpace(&space.spaceId)?;
+        let target = match &command {
+            NetworkControlCommand::GrantRole { grant } => Some(&grant.nodeId),
+            NetworkControlCommand::RevokeRole { nodeId }
+            | NetworkControlCommand::DisconnectNode { nodeId } => Some(nodeId),
+            _ => None,
+        };
+        if let Some(nodeId) = target {
+            validateNodeId(nodeId)?;
+            if !state.memberNodeIds.contains(nodeId) {
+                return Err(format!("device has not been admitted to the current Space: {nodeId}"));
+            }
+        }
         authorizeCommand(&state, &self.localNodeId, &command)?;
         drop(state);
         self.appendLocalCommand(&space.spaceId, command)
-    }
-
-    /// Rejects a policy mutation whose target device does not belong to this Space.
-    #[allow(non_snake_case)]
-    fn requireKnownSpaceMember(&self, nodeId: &str) -> Result<(), String> {
-        validateNodeId(nodeId)?;
-        if self.currentState()?.memberNodeIds.contains(nodeId) {
-            return Ok(());
-        }
-        Err(format!(
-            "device has not been admitted to the current Space: {nodeId}"
-        ))
     }
 
     /// Appends one issuer-bound command into the common synchronization operation log.
@@ -1120,7 +1156,7 @@ impl NetworkControlStore {
     /// Reads the state maintained by committed control mutations.
     #[allow(non_snake_case)]
     fn stateForSpace(&self, spaceId: &str) -> Result<NetworkControlState, String> {
-        lockControlReadModel(&self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?.state(spaceId).map(|state| state.as_ref().clone())
+        self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|error| error.to_string())?.state(spaceId).map(|state| state.as_ref().clone())
     }
 
     /// Order borrowed encoded records once, decoding at most one payload at a time.
@@ -1179,7 +1215,7 @@ impl NetworkControlStore {
     /// Reads the exact policy revision in deterministic authorization order.
     fn orderedCommands(&self, spaceId: &str) -> Result<Vec<SyncOperation>, String> {
         validateSpaceId(spaceId)?;
-        lockControlReadModel(&self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?.commands(spaceId)
+        self.syncOperationStore.networkControlReadModel(self.nodeLocalOnly).map_err(|error| error.to_string())?.commands(spaceId)
     }
 
     /// Replays authorization commands and reads display profiles only for explicit audits.
@@ -1252,9 +1288,26 @@ pub(crate) fn replayControlCommands<'a>(
     Ok((state, audit))
 }
 
-/// Stores only the accepted state and its source revisions, never a decoded command history.
-fn networkControlMutationLock() -> &'static Mutex<()> {
-    NETWORK_CONTROL_MUTATION_LOCK.get_or_init(|| Mutex::new(()))
+/// Share command ordering across endpoint and full handles for one storage host.
+/// Publish only the writer identity here, never replay commands inside a CAS retry.
+#[allow(non_snake_case)]
+pub(crate) fn controlWriter(storage: &Arc<dyn RuntimeStorageHost>) -> Arc<Mutex<()>> {
+    let host = Arc::downgrade(storage);
+    let mut current = CONTROL_WRITERS.load_full();
+    loop {
+        let entries = current.as_deref().map(Vec::as_slice).unwrap_or_default();
+        if let Some((_, writer)) = entries.iter().find(|(owner, _)| owner.ptr_eq(&host)) {
+            return writer.clone();
+        }
+        let mut next: ControlWriters = entries.iter().filter(|(owner, _)| owner.strong_count() > 0).cloned().collect();
+        let writer = Arc::new(Mutex::new(()));
+        next.push((host.clone(), writer.clone()));
+        let previous = CONTROL_WRITERS.compare_and_swap(&current, Some(Arc::new(next)));
+        if previous.as_ref().map(Arc::as_ptr) == current.as_ref().map(Arc::as_ptr) {
+            return writer;
+        }
+        current = arc_swap::Guard::into_inner(previous);
+    }
 }
 
 /// Returns the immutable built-in roles exposed alongside user-defined roles.

@@ -3,7 +3,7 @@ use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use tokio::sync::Mutex;
 
 /// Each plugin shares its own allowance across its sequential hooks in one dispatch.
 pub struct ToolPkgPreHookTimeout {
@@ -70,7 +70,7 @@ impl ToolPkgPreHookTimeout {
         match budget {
             Some(budget) => {
                 let timeout = budget
-                    .remainingMillis(packageName, 0)?
+                    .remainingMillis(packageName, 0).await
                     .ok_or_else(|| manager.reportToolPkgHookTimeout(packageName, hookId, stage))?;
                 let started = currentTimeMillis();
                 let result = manager
@@ -89,7 +89,7 @@ impl ToolPkgPreHookTimeout {
                     )
                     .await?;
                 let elapsed = currentTimeMillis().saturating_sub(started).max(0) as u64;
-                if budget.remainingMillis(packageName, elapsed)?.is_none() {
+                if budget.remainingMillis(packageName, elapsed).await.is_none() {
                     return Err(manager.reportToolPkgHookTimeout(packageName, hookId, stage));
                 }
                 Ok(result)
@@ -114,14 +114,14 @@ impl ToolPkgPreHookTimeout {
     }
 
     /// Deducts only the current invocation. Never hold the lock across plugin execution.
-    fn remainingMillis(&self, package: &str, elapsed: u64) -> Result<Option<u64>, String> {
-        let mut remaining = self.remaining.lock().map_err(|error| error.to_string())?;
+    async fn remainingMillis(&self, package: &str, elapsed: u64) -> Option<u64> {
+        let mut remaining = self.remaining.lock().await;
         let millis = remaining.get(package).copied().unwrap_or(self.limitMillis)
             .saturating_sub(elapsed);
         if elapsed > 0 {
             remaining.insert(package.to_owned(), millis);
         }
-        Ok((millis > 0).then_some(millis))
+        (millis > 0).then_some(millis)
     }
 }
 
@@ -148,26 +148,26 @@ mod tests {
     }
 
     /// Interleaved plugins cannot consume or refresh each other's allowance.
-    #[test]
-    fn pre_hook_budgets_are_isolated_by_plugin() {
+    #[tokio::test]
+    async fn pre_hook_budgets_are_isolated_by_plugin() {
         assert!(ToolPkgPreHookTimeout::stageCreatesDeadline("filter_tool_call_tools"));
         let budget = ToolPkgPreHookTimeout::fromSeconds(4);
-        assert_eq!(budget.remainingMillis("a", 3500).unwrap(), Some(500));
-        assert_eq!(budget.remainingMillis("b", 0).unwrap(), Some(4000));
-        assert_eq!(budget.remainingMillis("b", 3900).unwrap(), Some(100));
-        assert_eq!(budget.remainingMillis("a", 0).unwrap(), Some(500));
-        assert_eq!(budget.remainingMillis("a", 500).unwrap(), None);
-        assert_eq!(budget.remainingMillis("a", 0).unwrap(), None);
-        assert_eq!(budget.remainingMillis("b", 0).unwrap(), Some(100));
+        assert_eq!(budget.remainingMillis("a", 3500).await, Some(500));
+        assert_eq!(budget.remainingMillis("b", 0).await, Some(4000));
+        assert_eq!(budget.remainingMillis("b", 3900).await, Some(100));
+        assert_eq!(budget.remainingMillis("a", 0).await, Some(500));
+        assert_eq!(budget.remainingMillis("a", 500).await, None);
+        assert_eq!(budget.remainingMillis("a", 0).await, None);
+        assert_eq!(budget.remainingMillis("b", 0).await, Some(100));
     }
 
     /// New dispatches start with the configured allowance bounded to 1 to 60 seconds.
-    #[test]
-    fn pre_hook_duration_bounds() {
+    #[tokio::test]
+    async fn pre_hook_duration_bounds() {
         for (seconds, maximum) in [(0, 1000), (4, 4000), (61, 60000)] {
             let budget = ToolPkgPreHookTimeout::fromSeconds(seconds);
-            assert_eq!(budget.remainingMillis("a", 0).unwrap(), Some(maximum));
-            assert_eq!(budget.remainingMillis("a", maximum + 1).unwrap(), None);
+            assert_eq!(budget.remainingMillis("a", 0).await, Some(maximum));
+            assert_eq!(budget.remainingMillis("a", maximum + 1).await, None);
         }
     }
 }

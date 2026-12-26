@@ -573,13 +573,21 @@ async function sync(): Promise<void> {
   } catch (error) { const node = $("#transport-status"); if (node) node.textContent = `连接异常：${String(error).slice(0, 90)}`; }
   finally { syncing = false; }
 }
+/** Expands a render destination into a full file path: a trailing slash means "directory, name it after the project". */
+function resolveDestination(raw: string, p: Project): string {
+  if (!raw.endsWith("/")) return raw;
+  const name = p.name.trim().replace(/[\\/:*?"<>|]/g, "_").slice(0, 120) || p.id;
+  return `${raw}${name}.wav`;
+}
 async function exportAudio(command?: Command): Promise<string> {
   if (rendering) throw new Error("已有渲染任务进行中"); rendering = true; engine.pause(); audition.stopAll(); const p = copy(project());
+  const destination = command?.path ? resolveDestination(command.path, p) : undefined;
   const overlay = document.createElement("div"); overlay.className = "render-overlay"; overlay.setAttribute("role", "status"); overlay.innerHTML = '<div class="render-spinner"></div><h2>把灵感变成声音文件。</h2><div class="muted" id="render-progress">准备离线渲染…</div><div class="small muted">本地渲染 · 不上传任何音频</div>'; document.body.append(overlay);
   try {
     const result = await renderWav(p, message => { overlay.querySelector("#render-progress")!.textContent = message; });
     if (command) { const current = await request({ action: "get" }); if (current.project.id !== command.projectId || current.project.revision !== command.revision || !current.commands.some(c => c.id === command.id)) throw new Error("工程在渲染期间被修改，已取消导出；请重新渲染"); }
-    const path = await saveFile(`${p.id}_r${p.revision}_${Date.now()}.wav`, result.bytes);
+    // With a destination the bytes go straight to disk; otherwise the save dialog suggests the ASCII-safe legacy name.
+    const path = await saveFile(destination ? destination.split("/").pop()! : `${p.id}_r${p.revision}_${Date.now()}.wav`, result.bytes, destination);
     log(`WAV · ${(result.bytes.length / 1048576).toFixed(2)} MB · ${result.dropped ? `丢弃${result.dropped}个超限音符` : "完成"}`);
     notify(`WAV 已保存：${path}${result.dropped ? `（${result.dropped} 个音符超过声部上限）` : ""}`); return path;
   } finally { rendering = false; overlay.remove(); updateTransport(); }

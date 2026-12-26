@@ -49,6 +49,8 @@ function session(source, { forbidCompilation = false, captureLog = null } = {}) 
   }
   install(source);
   return { context, events, install,
+    /** Sends the transport ID captured by the host before a subsequent UI commit. */
+    hostAction(id) { return rawAction({ __action_id: id }); },
     /** Renders or updates the explicitly identified retained session. */
     render(options = {}) { const response = context.__operit_render_compose_dsl({ executionContextKey: 'page-a', ...options }); return response; },
     /** Starts a command while leaving its completion unconsumed, as independent Rust tasks can do. */
@@ -412,10 +414,16 @@ test('removed dynamic UI callbacks expire and a returning branch gets a fresh ad
   const hidden = await s.action('toggle');
   assert.ok(hidden.update.removed.includes(webview.id.split('#')[0]));
   assert.throws(() => s.context.__operit_dispatch_compose_dsl_action({ actionId: expired }), /compose action not found/);
+  const before = s.events.length;
+  assert.equal(await s.hostAction(expired), null);
+  assert.equal(s.events.length, before + 1);
+  assert.deepEqual(s.events.at(-1), { navigationCommands: [] });
+  assert.throws(() => s.hostAction('__action_999999'), /compose action not found/);
   const restored = await s.action('toggle');
   const current = restored.nodes.find(node => node.nodeType === 'WebView').props.onConsoleMessage.__actionId;
   assert.notEqual(current, expired);
-  assert.equal((await s.context.__operit_dispatch_compose_dsl_action({ actionId: current })).actionResult, 'live');
+  await s.hostAction(current);
+  assert.equal(s.events.at(-1).actionResult, 'live');
 });
 
 /** Loads the same controller registration pattern used by the character-card HTML screen. */

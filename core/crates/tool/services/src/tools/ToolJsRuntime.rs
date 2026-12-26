@@ -32,14 +32,14 @@ async function(params) {
 /// Adapts the Operit package manager to the SDK JavaScript package contract.
 #[derive(Clone)]
 pub struct PackageManagerJsRuntime {
-    package_manager: Arc<std::sync::Mutex<RuntimePackageManager>>,
+    package_manager: Arc<arc_swap::ArcSwap<RuntimePackageManager>>,
     tool_handler: AIToolHandler,
 }
 
 impl PackageManagerJsRuntime {
     /// Creates an SDK package runtime backed by the shared package manager.
     pub fn new(
-        package_manager: Arc<std::sync::Mutex<RuntimePackageManager>>,
+        package_manager: Arc<arc_swap::ArcSwap<RuntimePackageManager>>,
         tool_handler: AIToolHandler,
     ) -> Self {
         Self {
@@ -71,8 +71,7 @@ impl JsPackageRuntime for PackageManagerJsRuntime {
     ) -> Result<operit_plugin_sdk::javascript::JsPackageToolSelection, String> {
         let manager = self
             .package_manager
-            .lock()
-            .map_err(|error| error.to_string())?;
+            .load_full();
         manager.packageRegistryReadiness().require_ready()?;
         if !manager.isPackageEnabled(package_name) {
             return Err(format!("Package is disabled: {package_name}"));
@@ -95,8 +94,7 @@ impl JsPackageRuntime for PackageManagerJsRuntime {
     ) -> Result<Arc<dyn JsExecutionEngine>, String> {
         let engines = self
             .package_manager
-            .lock()
-            .map_err(|error| error.to_string())?
+            .load_full()
             .toolPkgManager()
             .clone();
         // Only the Arc-backed engine registry crosses the lock boundary. Engine
@@ -118,8 +116,7 @@ pub fn materializeToolPkgResource(
     let resourceKey = requiredText(&request.resource_key, "ToolPkg resource key")?;
     let packageManager = toolHandler.getOrCreatePackageManager();
     let guard = packageManager
-        .lock()
-        .expect("package manager mutex poisoned");
+        .load_full();
     let outputFileName = match request.output_file_name {
         Some(value) => requiredText(&value, "ToolPkg resource output file name")?,
         None => guard
@@ -191,8 +188,7 @@ pub fn resolveJsToolName(
     }
     let packageManager = toolHandler.getOrCreatePackageManager();
     let guard = packageManager
-        .lock()
-        .expect("package manager mutex poisoned");
+        .load_full();
     let packageName = match (request.package_name, request.subpackage_id) {
         (Some(packageName), None) => {
             let packageName = requiredText(&packageName, "Package name")?;

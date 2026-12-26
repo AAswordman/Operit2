@@ -3,77 +3,9 @@
 part of 'DrawerContent.dart';
 
 extension _DesktopWorkspaceContent on _DrawerContentState {
-  /// Uses canonical activity times across projects, independently of manual order.
-  List<core_proxy.ChatHistoryListItem> _desktopRecentHistories(
-    List<_WorkspaceSection> sections,
-  ) {
-    final visibleIds = {
-      for (final section in sections)
-        for (final history in section.histories) history.id,
-    };
-    final recent = widget.histories.indexed
-        .where((entry) => visibleIds.contains(entry.$2.id))
-        .map(
-          (entry) => (
-            history: entry.$2,
-            updatedAt:
-                DateTime.tryParse(entry.$2.updatedAt)?.microsecondsSinceEpoch ??
-                0,
-            originalOrder: entry.$1,
-          ),
-        )
-        .toList();
-    recent.sort((left, right) {
-      final activity = right.updatedAt.compareTo(left.updatedAt);
-      return activity != 0
-          ? activity
-          : left.originalOrder.compareTo(right.originalOrder);
-    });
-    return recent.map((entry) => entry.history).toList(growable: false);
-  }
-
-  /// Builds only the recent-section header; conversation rows belong to the lazy sliver.
-  Widget _desktopRecentHeader() {
-    final appearance = widget.appearance;
-    final open =
-        _searchController.text.trim().isNotEmpty || !_recentHistoryCollapsed;
-    return Padding(
-      key: const ValueKey('recent-history-section'),
-      padding: const EdgeInsetsDirectional.fromSTEB(14, 2, 12, 0),
-      child: InkWell(
-        key: const ValueKey('recent-history-header'),
-        borderRadius: BorderRadius.circular(8),
-        onTap: _toggleRecentHistory,
-        child: Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(8, 4, 6, 4),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  AppLocalizationContext.current.uiDrawerContentDesktopChild,
-                  style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    color: appearance.titleColor,
-                    fontSize: 12.5,
-                    fontWeight: OperitFontWeight.medium,
-                  ),
-                ),
-              ),
-              Icon(
-                open ? Icons.expand_less : Icons.expand_more,
-                size: 18,
-                color: appearance.itemColor.withValues(alpha: 0.7),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   /// Keeps creation above a single list of expanded projects and their groups.
   Widget _desktopWorkspaceContent(BuildContext context, {Widget? tabs}) {
     final sections = _workspaceSections();
-    final recent = _desktopRecentHistories(sections);
     final searching = _searchController.text.trim().isNotEmpty;
     final error = _errorMessage ?? widget.errorMessage;
     final appearance = widget.appearance;
@@ -128,7 +60,7 @@ extension _DesktopWorkspaceContent on _DrawerContentState {
                 key: const PageStorageKey<String>('desktop-workspace-scroll'),
                 primary: false,
                 slivers: <Widget>[
-                  _workspaceHistorySliver(sections, searching, recent: recent),
+                  _workspaceHistorySliver(sections, searching),
                   if (sections.isEmpty && !widget.loading)
                     SliverToBoxAdapter(
                       child: SidebarStatusText(

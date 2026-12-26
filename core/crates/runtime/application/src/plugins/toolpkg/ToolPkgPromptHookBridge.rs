@@ -1,4 +1,5 @@
-use std::sync::{Arc, Mutex};
+use crate::plugins::PluginSnapshot::PluginSnapshot;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -30,13 +31,13 @@ use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 /// syncs and dispatches only its own committed package catalog.
 #[derive(Clone, Default)]
 pub struct ToolPkgPromptHookLists {
-    promptInput: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    promptHistory: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    promptEstimateHistory: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    systemPromptCompose: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    toolPromptCompose: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    promptFinalize: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    promptEstimateFinalize: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
+    promptInput: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    promptHistory: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    promptEstimateHistory: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    systemPromptCompose: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    toolPromptCompose: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    promptFinalize: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    promptEstimateFinalize: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
 }
 
 /// One application runtime's bridge across all ToolPkg prompt hook families.
@@ -210,10 +211,10 @@ pub fn bindApplicationChatHookBridges(
 
 /// Stores prompt hooks in the committed scope and user order.
 fn replace_hooks(
-    target: &Mutex<Vec<ToolPkgPromptHookRegistration>>,
+    target: &PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>,
     updated: Vec<ToolPkgPromptHookRegistration>,
 ) {
-    *target.lock().expect("toolpkg prompt hook mutex poisoned") = updated;
+    target.replace(updated);
 }
 
 /// Expands one owner's prompt hooks in manifest order.
@@ -399,14 +400,12 @@ pub(super) fn decode_tool_prompt_policy_result(raw: Option<String>) -> Result<Op
 /// Runs prompt handlers under their declared stage policy and propagates failures.
 async fn dispatch_prompt_hooks(
     runtime: &ToolPkgBridgeRuntime,
-    hooks: &Mutex<Vec<ToolPkgPromptHookRegistration>>,
+    hooks: &PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>,
     event: &str,
     context: &PromptHookContext,
 ) -> Result<Option<PromptHookMutation>, String> {
     let snapshot = hooks
-        .lock()
-        .expect("toolpkg prompt hook mutex poisoned")
-        .clone();
+        .load().as_ref().clone();
     let mut current = context.clone();
     let mut mutation = PromptHookMutation::default();
     let mut changed = false;
@@ -829,14 +828,14 @@ mod tool_policy_result_tests {
     #[test]
     fn prompt_registration_preserves_committed_owner_order() {
         let owners = ["z.shared", "b.shared", "a.device"];
-        let target = std::sync::Mutex::new(Vec::new());
+        let target = super::PluginSnapshot::new(Vec::new());
         super::replace_hooks(&target, owners.iter().map(|owner| {
             operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgPromptHookRegistration {
                 containerPackageName: (*owner).into(), hookId: "compose".into(),
                 functionName: "compose".into(), functionSource: None,
             }
         }).collect());
-        let hooks = target.lock().unwrap();
+        let hooks = target.load();
         assert_eq!(hooks.iter().map(|hook| hook.containerPackageName.as_str()).collect::<Vec<_>>(), owners);
     }
 

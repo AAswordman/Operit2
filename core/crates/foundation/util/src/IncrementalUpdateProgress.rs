@@ -1,38 +1,47 @@
 //! Throttles real local-work counters without estimating compression time.
 use crate::GithubReleaseUtil::{FullUpdateProgressEvent, UpdatePreparationPhase};
-use std::sync::{Arc, Mutex};
+use crate::OrderedCallbacks::OrderedCallbacks;
+use std::sync::Arc;
+
+type Sample = (UpdatePreparationPhase, u64, u64, u128);
+type ProgressConsumer = Box<dyn FnMut(Sample) + Send>;
 
 pub(super) struct PreparationProgress {
-    events: Arc<dyn Fn(FullUpdateProgressEvent) + Send + Sync>,
-    latest: Mutex<Option<(UpdatePreparationPhase, u64, u64, u128)>>,
+    reports: OrderedCallbacks<Sample, ProgressConsumer>,
 }
 
 impl PreparationProgress {
-    /// Shares one bounded progress stream across parallel Host operations.
+    /// Shares one ordered progress stream across parallel Host operations.
     pub(super) fn new(events: Arc<dyn Fn(FullUpdateProgressEvent) + Send + Sync>) -> Self {
+        let mut latest: Option<Sample> = None;
+        let consume: ProgressConsumer = Box::new(move |(phase, completed, total, now)| {
+            if let Some((previous_phase, previous, previous_total, at)) = latest {
+                if phase == previous_phase && total == previous_total {
+                    if completed <= previous || (completed != total && now.saturating_sub(at) < 250)
+                    {
+                        return;
+                    }
+                }
+            }
+            latest = Some((phase, completed, total, now));
+            events(FullUpdateProgressEvent::PreparationProgress {
+                phase,
+                completedBytes: completed,
+                totalBytes: total,
+            });
+        });
         Self {
-            events,
-            latest: Mutex::new(None),
+            reports: OrderedCallbacks::new(consume),
         }
     }
 
     /// Emits phase transitions and completion immediately, with at most four intermediate events per second.
     pub(super) fn report(&self, phase: UpdatePreparationPhase, completed: u64, total: u64) {
-        let now = operit_host_api::TimeUtils::currentTimeMillisU128();
-        let mut latest = self.latest.lock().expect("update preparation progress");
-        let completed = completed.min(total);
-        if let Some((previous_phase, previous, previous_total, at)) = *latest {
-            if phase == previous_phase && total == previous_total {
-                if completed <= previous || (completed != total && now.saturating_sub(at) < 250) {
-                    return;
-                }
-            }
-        }
-        *latest = Some((phase, completed, total, now));
-        (self.events)(FullUpdateProgressEvent::PreparationProgress {
+        self.reports.submit((
             phase,
-            completedBytes: completed,
-            totalBytes: total,
-        });
+            completed.min(total),
+            total,
+            operit_host_api::TimeUtils::currentTimeMillisU128(),
+        ));
     }
 }

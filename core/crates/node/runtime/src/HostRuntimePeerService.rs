@@ -266,6 +266,7 @@ impl PeerRuntimeLimits {
 }
 
 /// One locally observed protocol rejection while automatic dialing is paused.
+#[derive(Clone)]
 struct ProtocolFailure {
     failure: CoreLinkError,
     retryAt: u64,
@@ -283,24 +284,24 @@ struct State {
     info: LinkDeviceInfo,
     router: Weak<dyn PeerRouter>,
     listeners: AsyncMutex<BTreeMap<PeerTransport, Arc<dyn PeerListener>>>,
-    connections: Mutex<BTreeMap<String, Vec<Weak<dyn PeerConnection>>>>,
-    channels: Mutex<BTreeMap<String, Weak<MultiplexedChannel>>>,
-    advertisements: Mutex<Vec<Box<dyn operit_host_api::ServiceDiscovery::DiscoveryAdvertisement>>>,
+    connections: arc_swap::ArcSwap<BTreeMap<String, Vec<Weak<dyn PeerConnection>>>>,
+    channels: arc_swap::ArcSwap<BTreeMap<String, Weak<MultiplexedChannel>>>,
+    advertisements: arc_swap::ArcSwap<Vec<Box<dyn operit_host_api::ServiceDiscovery::DiscoveryAdvertisement>>>,
     slots: Arc<tokio::sync::Semaphore>,
     connectionSlots: Arc<tokio::sync::Semaphore>,
     automaticSlots: Arc<tokio::sync::Semaphore>,
-    mesh: Mutex<mesh::MeshState>,
-    active: Mutex<BTreeSet<String>>, changes: broadcast::Sender<()>,
+    mesh: arc_swap::ArcSwap<mesh::MeshState>,
+    active: arc_swap::ArcSwap<BTreeSet<String>>, changes: broadcast::Sender<()>,
     reconnect: Arc<tokio::sync::Notify>,
-    availability: Mutex<Option<availability::AvailabilityWorker>>,
+    availability: arc_swap::ArcSwapOption<availability::AvailabilityWorker>,
     discovery: discovery::DiscoveryState,
     lifecycle: AsyncMutex<()>,
-    connectLocks: Mutex<BTreeMap<String, Weak<AsyncMutex<()>>>>,
+    connectLocks: arc_swap::ArcSwap<BTreeMap<String, Weak<AsyncMutex<()>>>>,
     /// Local protocol rejections pause dialing without persisting a Space policy change.
-    protocolFailures: Mutex<BTreeMap<String, ProtocolFailure>>,
+    protocolFailures: arc_swap::ArcSwap<BTreeMap<String, ProtocolFailure>>,
     /// Cross-session budgets for unauthenticated pairing work.
-    pairingThrottle: Mutex<PairingThrottle>,
-    invitation: Mutex<Option<PairingInvitation>>,
+    pairingThrottle: AsyncMutex<PairingThrottle>,
+    invitation: arc_swap::ArcSwapOption<PairingInvitation>,
     iceQr: AsyncMutex<Option<Arc<ice_qr::Exchange>>>,
     /// 本节点的配对/撤销持久化操作串行化，不持锁执行网络 I/O。
     mutation: Mutex<()>,
@@ -377,23 +378,23 @@ impl HostRuntimePeerService {
                 info,
                 router: Arc::downgrade(&(router.clone() as Arc<dyn PeerRouter>)),
                 listeners: AsyncMutex::new(BTreeMap::new()),
-                connections: Mutex::new(BTreeMap::new()),
-                channels: Mutex::new(BTreeMap::new()),
-                advertisements: Mutex::new(Vec::new()),
+                connections: Default::default(),
+                channels: Default::default(),
+                advertisements: Default::default(),
                 slots: Arc::new(tokio::sync::Semaphore::new(limits.incomingSessions)),
                 connectionSlots: Arc::new(tokio::sync::Semaphore::new(limits.maxConnections)),
                 automaticSlots: Arc::new(tokio::sync::Semaphore::new(limits.automaticConnections)),
-                mesh: Mutex::new(mesh::MeshState::default()),
-                active: Mutex::new(BTreeSet::new()),
+                mesh: Default::default(),
+                active: Default::default(),
                 changes: broadcast::channel(32).0,
-                availability: Mutex::new(None),
+                availability: Default::default(),
                 reconnect: Arc::default(),
                 discovery: discovery::DiscoveryState::default(),
                 lifecycle: AsyncMutex::new(()),
-                connectLocks: Mutex::new(BTreeMap::new()),
-                protocolFailures: Mutex::new(BTreeMap::new()),
-                pairingThrottle: Mutex::new(PairingThrottle::default()),
-                invitation: Mutex::new(None),
+                connectLocks: Default::default(),
+                protocolFailures: Default::default(),
+                pairingThrottle: AsyncMutex::new(PairingThrottle::default()),
+                invitation: Default::default(),
                 iceQr: AsyncMutex::new(None),
                 mutation: Mutex::new(()),
             }),
@@ -486,19 +487,30 @@ impl HostRuntimePeerService {
         self.state.router.upgrade().ok_or_else(|| CoreLinkError::new("PEER_ROUTER_CLOSED", "Peer router was released"))
     }
 
+    /// Shares one asynchronous dial gate per destination, retiring unused entries on insertion.
     fn connectionLock(&self, key: &str) -> Arc<AsyncMutex<()>> {
-        let mut locks = self.state.connectLocks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        locks.retain(|_, lock| lock.strong_count() != 0);
-        if let Some(lock) = locks.get(key).and_then(Weak::upgrade) { return lock; }
-        let lock = Arc::new(AsyncMutex::new(()));
-        locks.insert(key.to_owned(), Arc::downgrade(&lock));
-        lock
+        let gates = &self.state.connectLocks;
+        let candidate = Arc::new(AsyncMutex::new(()));
+        loop {
+            let current = gates.load_full();
+            if let Some(gate) = current.get(key).and_then(Weak::upgrade) { return gate; }
+            let mut next = (*current).clone();
+            next.retain(|_, gate| gate.strong_count() != 0);
+            next.insert(key.to_owned(), Arc::downgrade(&candidate));
+            if Arc::ptr_eq(&current, &gates.compare_and_swap(&current, Arc::new(next))) {
+                return candidate;
+            }
+        }
     }
     fn changed(&self) { let _ = self.state.changes.send(()); }
     fn track(&self, node: &str, raw: &Arc<dyn PeerConnection>) {
-        let mut connections = self.state.connections.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let list = connections.entry(node.into()).or_default();
-        list.retain(|c| c.strong_count() != 0); list.push(Arc::downgrade(raw));
+        self.state.connections.rcu(|current| {
+            let mut connections = (**current).clone();
+            let list = connections.entry(node.into()).or_default();
+            list.retain(|c| c.strong_count() != 0);
+            list.push(Arc::downgrade(raw));
+            connections
+        });
     }
     /// Loads one owned confirmation transaction without copying it into callers.
     fn pending(&self, inbound: bool, id: &str) -> Result<Box<Pending>, CoreLinkError> {
@@ -744,29 +756,42 @@ impl HostRuntimePeerService {
     }
     /// Returns the peer's only authenticated connection while it remains usable.
     fn peerChannel(&self, node: &str) -> Option<Arc<MultiplexedChannel>> {
-        self.state.channels.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(node).and_then(Weak::upgrade).filter(|channel| !channel.isFailed())
+        self.state.channels.load().get(node).and_then(Weak::upgrade).filter(|channel| !channel.isFailed())
     }
 
     /// Rejects a second authenticated carrier instead of distributing operations across sockets.
     fn registerChannel(&self, node: &str, channel: &Arc<MultiplexedChannel>) -> Result<(), CoreLinkError> {
         self.requirePeerConnectionAllowed(node)?;
-        let mut channels = self.state.channels.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if channels.get(node).and_then(Weak::upgrade).is_some_and(|current| !current.isFailed()) {
-            return Err(CoreLinkError::new("PEER_CHANNEL_EXISTS", "Peer already has an authenticated Link channel"));
+        let channels = &self.state.channels;
+        loop {
+            let current = channels.load_full();
+            if current.get(node).and_then(Weak::upgrade).is_some_and(|live| !live.isFailed()) {
+                return Err(CoreLinkError::new("PEER_CHANNEL_EXISTS", "Peer already has an authenticated Link channel"));
+            }
+            let mut next = (*current).clone();
+            next.insert(node.into(), Arc::downgrade(channel));
+            if Arc::ptr_eq(&current, &channels.compare_and_swap(&current, Arc::new(next))) { break; }
         }
-        channels.insert(node.into(), Arc::downgrade(channel));
-        drop(channels);
         self.clearPeerProtocolFailure(node);
         self.refreshPeerAvailability(node);
         Ok(())
     }
 
+    /// Returns whether this update changed the published membership.
+    fn setPeerActive(&self, node: &str, available: bool) -> bool {
+        let previous = self.state.active.rcu(|current| {
+            if current.contains(node) == available { return current.clone(); }
+            let mut next = (**current).clone();
+            if available { next.insert(node.to_owned()); } else { next.remove(node); }
+            Arc::new(next)
+        });
+        previous.contains(node) != available
+    }
+
     /// Derives availability from the same channel used by every business operation.
     fn refreshPeerAvailability(&self, node: &str) {
         let available = self.requirePeerConnectionAllowed(node).is_ok() && self.hasLiveChannel(node);
-        let mut active = self.state.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let changed = if available { active.insert(node.into()) } else { active.remove(node) };
-        drop(active);
+        let changed = self.setPeerActive(node, available);
         if changed {
             if !available { self.state.reconnect.notify_one(); }
             self.invalidateConnectionTopology();
@@ -870,7 +895,7 @@ impl HostRuntimePeerService {
                 sessionSecret: BASE64.encode(&secret), transport: transportName(pending.transport).into(),
             }).map_err(error)?;
             self.state.store.deleteRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, id).map_err(error)?;
-            self.state.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(pending.peerNodeId.clone());
+            self.setPeerActive(&pending.peerNodeId, true);
         }
         self.changed();
         Ok(PairedPeer { nodeId: pending.peerNodeId, displayName: pending.info.displayName(),
@@ -1034,7 +1059,7 @@ impl HostRuntimePeerService {
         let invitation = if hello.purpose == "start" {
             match hello.invitationId.as_deref() {
                 Some(id) => {
-                    let invitation = self.state.invitation.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                    let invitation = self.state.invitation.load_full().as_deref().cloned();
                     match invitation {
                         Some(invitation) if invitation.id == id && invitation.consent.expiresAt > currentTimeMillis() => Some(invitation),
                         _ => return sendError(&raw, helloRequest.requestId, error("QR invitation expired; refresh the QR code")).await,
@@ -1045,7 +1070,7 @@ impl HostRuntimePeerService {
         } else { None };
         let source = pairingSource(&raw);
         let allowed = {
-            let mut throttle = self.state.pairingThrottle.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut throttle = self.state.pairingThrottle.lock().await;
             match hello.purpose.as_str() {
                 "start" => throttle.allowCreation(&source, currentTimeMillis()),
                 "finish" => throttle.allowConfirmation(&source, currentTimeMillis()),
@@ -1144,7 +1169,7 @@ impl HostRuntimePeerService {
                 let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 let pending = self.pending(true, &id)?;
                 if let Some(invitationId) = &pending.invitationId {
-                    let invitation = self.state.invitation.lock().unwrap_or_else(|p| p.into_inner());
+                    let invitation = self.state.invitation.load_full();
                     if !invitation.as_ref().is_some_and(|invite| &invite.id == invitationId && invite.consent.expiresAt > currentTimeMillis()) {
                         return Err(error("Pairing invitation expired or was already used"));
                     }
@@ -1171,7 +1196,7 @@ impl HostRuntimePeerService {
                 }
                 self.state.store.deleteRecord(RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH, &id).map_err(error)?;
                 if pending.invitationId.is_some() {
-                    self.state.invitation.lock().unwrap_or_else(|p| p.into_inner()).take();
+                    self.state.invitation.store(None);
                 }
                 Ok(CoreValue::Null)
             })();
@@ -1182,7 +1207,7 @@ impl HostRuntimePeerService {
             }
             if result.is_ok() {
                 // A verified confirmation also proves this peer is online.
-                self.state.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(hello.nodeId.clone());
+                self.setPeerActive(&hello.nodeId, true);
                 self.changed();
             }
             channel.send(PeerMessage::Response(CoreLinkResponse::Call(CoreCallResponse { requestId: request.requestId, result }))).await?;
@@ -1276,7 +1301,7 @@ impl RuntimePeerService for HostRuntimePeerService {
     /// Keeps adjacency publication owned by connection lifecycle rather than business replication.
     fn publishConnectionState(&self) -> Result<(), CoreLinkError> {
         if self.publishConnectionTopology()? {
-            self.state.mesh.lock().unwrap_or_else(|p| p.into_inner()).topologyDirty = true;
+            self.state.updateMesh(|mesh| mesh.topologyDirty = true);
         }
         Ok(())
     }
@@ -1294,7 +1319,7 @@ impl RuntimePeerService for HostRuntimePeerService {
 
     /// Shares actual channel measurements with topology and route quality publication.
     fn peerRoundTripTimes(&self) -> BTreeMap<String, u64> {
-        self.state.channels.lock().unwrap_or_else(|p| p.into_inner()).iter().filter_map(|(peer, channel)| {
+        self.state.channels.load().iter().filter_map(|(peer, channel)| {
             let channel = channel.upgrade()?;
             if channel.isFailed() { return None; }
             Some((peer.clone(), channel.smoothedRttMs()?))
@@ -1312,8 +1337,8 @@ impl RuntimePeerService for HostRuntimePeerService {
     /// Returns only unpaired candidates using the current state after discovery completes.
     async fn discoverPeers(&self, timeoutMs: u64) -> Result<Vec<DiscoveredPeer>, CoreLinkError> {
         if timeoutMs == 0 { return Err(error("Discovery timeout must be positive")); }
-        self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner()).clear();
-        *self.state.mesh.lock().unwrap_or_else(|p| p.into_inner()) = mesh::MeshState::default();
+        self.state.protocolFailures.store(Arc::new(BTreeMap::new()));
+        self.state.mesh.store(Arc::default());
         self.changed();
         self.refreshDiscovery(timeoutMs, false).await.scan?;
         let records = self.discoveryRecords();
@@ -1374,7 +1399,7 @@ impl RuntimePeerService for HostRuntimePeerService {
         if server.trim().is_empty() {
             {
                 let _mutation = self.state.mutation.lock().unwrap_or_else(|p| p.into_inner());
-                self.state.invitation.lock().unwrap_or_else(|p| p.into_inner()).take();
+                self.state.invitation.store(None);
             }
             let listener = self.state.listeners.lock().await.remove(&PeerTransport::Relay);
             if let Some(listener) = listener { listener.close().await; }
@@ -1398,7 +1423,7 @@ impl RuntimePeerService for HostRuntimePeerService {
             && self.state.listeners.lock().await.contains_key(&PeerTransport::Relay) { return Ok(()); }
         {
             let _mutation = self.state.mutation.lock().unwrap_or_else(|p| p.into_inner());
-            self.state.invitation.lock().unwrap_or_else(|p| p.into_inner()).take();
+            self.state.invitation.store(None);
         }
         if let Some(old) = self.state.listeners.lock().await.remove(&PeerTransport::Relay) { old.close().await; }
         self.startRelayReceiver(&config).await?;
@@ -1426,7 +1451,7 @@ impl RuntimePeerService for HostRuntimePeerService {
         let id = uuid::Uuid::new_v4().to_string();
         let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crypto::random()?);
         let consent = QrJoinConsent { spaceId: spaceId.into(), expiresAt: currentTimeMillis() + PAIRING_LIFETIME_MS };
-        *self.state.invitation.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(PairingInvitation { id: id.clone(), secret: secret.clone(), consent });
+        self.state.invitation.store(Some(Arc::new(PairingInvitation { id: id.clone(), secret: secret.clone(), consent })));
         Ok((id, secret))
     }
 
@@ -1526,7 +1551,7 @@ impl RuntimePeerService for HostRuntimePeerService {
                 let socket: std::net::SocketAddr = config.bindAddress.parse().map_err(|_| error("Discovery requires a concrete network bindAddress"))?;
                 let properties = [("nodeId".into(), self.state.nodeId.clone()), ("displayName".into(), self.state.store.announcedDeviceInfo(&self.state.info).displayName()),
                     ("transports".into(), requested.iter().filter(|t| isNetworkTransport(**t)).map(|t| transportName(*t)).collect::<Vec<_>>().join(","))].into();
-                if !opened.is_empty() || self.state.advertisements.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty() {
+                if !opened.is_empty() || self.state.advertisements.load().is_empty() {
                     match host.advertise(operit_host_api::ServiceDiscovery::ServiceAdvertisement {
                         serviceType: "_operit-link._tcp.local.".into(), instance: self.state.nodeId.clone(),
                         hostname: format!("{}.local.", self.state.nodeId), port: socket.port(), properties,
@@ -1575,7 +1600,7 @@ impl RuntimePeerService for HostRuntimePeerService {
                     for listener in rejected { listener.close().await; }
                     return Err(failure);
                 }
-                if !advertisements.is_empty() { *self.state.advertisements.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = advertisements; }
+                if !advertisements.is_empty() { self.state.advertisements.store(Arc::new(advertisements)); }
                 if let Some(config) = self.state.store.relayConfig().map_err(error)? { self.startRelayReceiver(&config).await?; }
                 self.startAvailabilityWorker()?;
                 self.changed(); Ok(())
@@ -1593,15 +1618,15 @@ impl RuntimePeerService for HostRuntimePeerService {
         #[cfg(feature = "peer-directory")]
         self.stopDirectory().await;
         self.clearDiscovery();
-        self.state.advertisements.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+        self.state.advertisements.store(Arc::default());
         let listeners = std::mem::take(&mut *self.state.listeners.lock().await);
         for listener in listeners.into_values() { listener.close().await; }
-        let channels = std::mem::take(&mut *self.state.channels.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        for channel in channels.into_values().filter_map(|channel| channel.upgrade()) { channel.close().await; }
-        let connections = std::mem::take(&mut *self.state.connections.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        for raw in connections.into_values().flatten().filter_map(|v| v.upgrade()) { raw.close().await; }
-        self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner()).clear();
-        self.state.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear(); self.changed(); Ok(())
+        let channels = self.state.channels.swap(Arc::default());
+        for channel in channels.values().filter_map(|channel| channel.upgrade()) { channel.close().await; }
+        let connections = self.state.connections.swap(Arc::default());
+        for raw in connections.values().flatten().filter_map(|v| v.upgrade()) { raw.close().await; }
+        self.state.protocolFailures.store(Arc::new(BTreeMap::new()));
+        self.state.active.store(Arc::default()); self.changed(); Ok(())
     }
     /// Explicit retries override a cached protocol pause and start fresh negotiation.
     async fn connectPeer(&self, peerNodeId: &str) -> Result<(), CoreLinkError> {
@@ -1662,7 +1687,7 @@ impl RuntimePeerService for HostRuntimePeerService {
         Ok(())
     }
     fn outboundPeerNodeIds(&self) -> Result<BTreeSet<String>, CoreLinkError> { Ok(self.pairedPeers()?.into_iter().filter(|p| p.outbound).map(|p| p.nodeId).collect()) }
-    fn activePeerNodeIds(&self) -> Result<BTreeSet<String>, CoreLinkError> { Ok(self.state.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()) }
+    fn activePeerNodeIds(&self) -> Result<BTreeSet<String>, CoreLinkError> { Ok((**self.state.active.load()).clone()) }
     /// Returns the same negotiation failures used to pause automatic dialing.
     fn peerProtocolFailures(&self) -> BTreeMap<String, CoreLinkError> {
         self.activePeerProtocolFailures()
@@ -1674,11 +1699,19 @@ impl RuntimePeerService for HostRuntimePeerService {
                 peerNodeId: p.clientDeviceId, displayName: p.info.displayName(), confirmationCode: p.confirmationCode.unwrap_or_default() }).collect())
     }
     async fn disconnectPeer(&self, node: &str) -> Result<(), CoreLinkError> {
-        let channel = self.state.channels.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(node).and_then(|channel| channel.upgrade());
+        let channel = self.state.channels.rcu(|current| {
+            let mut next = (**current).clone();
+            next.remove(node);
+            next
+        }).get(node).cloned().and_then(|channel| channel.upgrade());
         if let Some(channel) = channel { channel.close().await; }
-        let connections = self.state.connections.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(node).unwrap_or_default();
+        let connections = self.state.connections.rcu(|current| {
+            let mut next = (**current).clone();
+            next.remove(node);
+            next
+        }).get(node).cloned().unwrap_or_default();
         for raw in connections.into_iter().filter_map(|v| v.upgrade()) { raw.close().await; }
-        self.state.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(node); self.changed(); Ok(())
+        self.setPeerActive(node, false); self.changed(); Ok(())
     }
     async fn removePairedPeer(&self, node: &str) -> Result<(), CoreLinkError> {
         self.blockAutomaticConnection(node)?;
@@ -1997,18 +2030,18 @@ mod single_channel_tests {
             nodeId: "self".into(),
             info: LinkDeviceInfo { platform: "test".into(), model: "test".into(), customName: None, pairingIncarnation: None },
             router: Arc::downgrade(&router),
-            listeners: AsyncMutex::default(), connections: Mutex::default(), channels: Mutex::default(),
-            advertisements: Mutex::default(), slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            listeners: AsyncMutex::default(), connections: Default::default(), channels: Default::default(),
+            advertisements: Default::default(), slots: Arc::new(tokio::sync::Semaphore::new(2)),
             connectionSlots: Arc::new(tokio::sync::Semaphore::new(32)),
-            automaticSlots: Arc::new(tokio::sync::Semaphore::new(4)), mesh: Mutex::default(),
-            active: Mutex::default(), changes: broadcast::channel(32).0,
-            availability: Mutex::new(None), reconnect: Arc::default(),
+            automaticSlots: Arc::new(tokio::sync::Semaphore::new(4)), mesh: Default::default(),
+            active: Default::default(), changes: broadcast::channel(32).0,
+            availability: Default::default(), reconnect: Arc::default(),
             lifecycle: AsyncMutex::new(()), mutation: Mutex::new(()),
-            connectLocks: Mutex::default(),
-            protocolFailures: Mutex::default(),
+            connectLocks: Default::default(),
+            protocolFailures: Default::default(),
             discovery: discovery::DiscoveryState::default(),
-            pairingThrottle: Mutex::new(PairingThrottle::default()),
-            invitation: Mutex::new(None),
+            pairingThrottle: AsyncMutex::new(PairingThrottle::default()),
+            invitation: Default::default(),
             iceQr: AsyncMutex::new(None),
         })}
     }
@@ -2111,8 +2144,8 @@ mod single_channel_tests {
         let task = scheduler.tasks.lock().unwrap().pop().unwrap();
         task().await;
         assert!(scheduler.tasks.lock().unwrap().is_empty());
-        assert!(service.state.connectLocks.lock().unwrap().is_empty());
-        assert!(service.state.active.lock().unwrap().is_empty());
+        assert!(service.state.connectLocks.load().is_empty());
+        assert!(service.state.active.load().is_empty());
     }
 
     /// Concurrent operations reuse the inbound carrier even beyond the deleted pool threshold.

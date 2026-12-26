@@ -1,24 +1,108 @@
-use crate::SqliteStore::{SqliteStore, SqliteStoreError};
+use crate::SqliteStore::{SqliteStore, SqliteStoreError, SqliteTransaction};
+use arc_swap::{ArcSwap, Guard};
 use operit_model::PluginExtensionTarget::PluginExtensionTarget;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-/// Tracks running conversations and the exact revisions whose execution snapshots are still dirty.
+/// Tracks active generations and exclusive idle operations for one database.
 #[derive(Default)]
-pub(crate) struct ChatExecutionLeaseState {
+pub(crate) struct ChatExecutionLeases {
+    state: ArcSwap<ChatExecutionLeaseState>,
+}
+
+#[derive(Clone, Default)]
+struct ChatExecutionLeaseState {
     nextId: u64,
     active: BTreeMap<String, ActiveExecution>,
+    idleOperation: bool,
 }
 
-impl ChatExecutionLeaseState {
-    /// Allows background database work only between conversation executions.
-    pub(crate) fn is_idle(&self) -> bool { self.active.is_empty() }
-}
-
-/// Identifies one running generation without interpreting any plugin extension contents.
+/// Identifies one running generation and the exact message revisions it protects.
+#[derive(Clone)]
 struct ActiveExecution {
     id: u64,
     dirtyRevisions: BTreeSet<(i64, i32)>,
+}
+
+impl ChatExecutionLeases {
+    /// Publishes a replayable edit and returns the result from the winning snapshot.
+    fn edit<T>(
+        &self,
+        mut edit: impl FnMut(&mut ChatExecutionLeaseState) -> Result<T, SqliteStoreError>,
+    ) -> Result<T, SqliteStoreError> {
+        let mut previous = self.state.load_full();
+        loop {
+            let mut next = (*previous).clone();
+            let result = edit(&mut next)?;
+            let current = self.state.compare_and_swap(&previous, Arc::new(next));
+            if Arc::ptr_eq(&previous, &current) {
+                return Ok(result);
+            }
+            previous = Guard::into_inner(current);
+        }
+    }
+
+    /// Rejects admission while an idle operation or another generation owns the conversation.
+    pub(crate) fn checkAdmission(&self, chatId: &str) -> Result<(), SqliteStoreError> {
+        self.state.load().checkAdmission(chatId)
+    }
+
+    /// Publishes a validated conversation's new generation while the database record is current.
+    pub(crate) fn admit(self: &Arc<Self>, chatId: &str) -> Result<ChatExecutionLease, SqliteStoreError> {
+        let id = self.edit(|state| {
+            state.checkAdmission(chatId)?;
+            let id = state.nextId.checked_add(1).ok_or_else(|| {
+                SqliteStoreError::Message("Chat execution lease id overflow".into())
+            })?;
+            state.nextId = id;
+            state.active.insert(chatId.to_string(), ActiveExecution {
+                id,
+                dirtyRevisions: BTreeSet::new(),
+            });
+            Ok(id)
+        })?;
+        Ok(ChatExecutionLease {
+            inner: Arc::new(ExecutionLeaseOwner { leases: self.clone(), chatId: chatId.to_string(), id }),
+        })
+    }
+
+    /// Reserves an idle interval atomically with execution admission and other idle operations.
+    pub(crate) fn reserveIdle(&self) -> Result<IdleConversations<'_>, SqliteStoreError> {
+        self.edit(|state| {
+            if !state.active.is_empty() {
+                return Err(SqliteStoreError::Message("Stop running conversations before restoring a chat snapshot".into()));
+            }
+            if state.idleOperation {
+                return Err(SqliteStoreError::Message("A chat database idle operation is already running".into()));
+            }
+            state.idleOperation = true;
+            Ok(())
+        })?;
+        Ok(IdleConversations(self))
+    }
+}
+
+impl ChatExecutionLeaseState {
+    /// Checks whether this snapshot can admit the given conversation.
+    fn checkAdmission(&self, chatId: &str) -> Result<(), SqliteStoreError> {
+        if self.active.contains_key(chatId) {
+            return Err(SqliteStoreError::Message(format!("Conversation is executing: {chatId}")));
+        }
+        if self.idleOperation {
+            return Err(SqliteStoreError::Message("Chat database is reserved for an idle operation".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Releases the idle interval on success, error and unwinding.
+pub(crate) struct IdleConversations<'a>(&'a ChatExecutionLeases);
+
+impl Drop for IdleConversations<'_> {
+    /// Clears only the idle reservation this guard owns.
+    fn drop(&mut self) {
+        self.0.state.rcu(|state| ChatExecutionLeaseState { idleOperation: false, ..(**state).clone() });
+    }
 }
 
 /// Shares one idempotently releasable lease across the awaited request and streaming completion lifecycle.
@@ -29,7 +113,7 @@ pub struct ChatExecutionLease {
 
 /// Releases only its own generation when the last request or runtime owner disappears.
 struct ExecutionLeaseOwner {
-    state: Arc<Mutex<ChatExecutionLeaseState>>,
+    leases: Arc<ChatExecutionLeases>,
     chatId: String,
     id: u64,
 }
@@ -47,26 +131,22 @@ impl std::fmt::Debug for ChatExecutionLease {
 
 impl ExecutionLeaseOwner {
     /// Removes only this generation and never clears a newer execution lease for the same conversation.
-    fn release(&self) -> Result<(), SqliteStoreError> {
-        let mut state = self.state.lock().map_err(|_| {
-            SqliteStoreError::Message("Chat execution lease mutex poisoned".to_string())
-        })?;
-        if state
-            .active
-            .get(&self.chatId)
-            .is_some_and(|execution| execution.id == self.id)
-        {
-            state.active.remove(&self.chatId);
-        }
-        Ok(())
+    fn release(&self) {
+        self.leases.state.rcu(|state| {
+            if !state.active.get(&self.chatId).is_some_and(|execution| execution.id == self.id) {
+                return state.clone();
+            }
+            let mut next = (**state).clone();
+            next.active.remove(&self.chatId);
+            Arc::new(next)
+        });
     }
 }
 
 impl Drop for ExecutionLeaseOwner {
     /// Guarantees failed requests and cancelled futures release their generation ownership.
     fn drop(&mut self) {
-        self.release()
-            .expect("Chat execution lease must release without a poisoned mutex");
+        self.release();
     }
 }
 
@@ -89,110 +169,46 @@ impl ChatExecutionLease {
                 "Dirty revision index must be nonnegative".to_string(),
             ));
         }
-        let mut state = self.inner.state.lock().map_err(|_| {
-            SqliteStoreError::Message("Chat execution lease mutex poisoned".to_string())
-        })?;
-        let execution = state
-            .active
-            .get_mut(&self.inner.chatId)
-            .filter(|execution| execution.id == self.inner.id)
-            .ok_or_else(|| {
-                SqliteStoreError::Message("Chat execution lease is no longer active".to_string())
-            })?;
-        execution
-            .dirtyRevisions
-            .insert((messageTimestamp, variantIndex));
-        Ok(())
+        self.inner.leases.edit(|state| {
+            let execution = state.active.get_mut(&self.inner.chatId)
+                .filter(|execution| execution.id == self.inner.id)
+                .ok_or_else(|| SqliteStoreError::Message("Chat execution lease is no longer active".into()))?;
+            execution.dirtyRevisions.insert((messageTimestamp, variantIndex));
+            Ok(())
+        })
     }
 
     /// Ends this execution explicitly while allowing stale callback clones to drop safely.
     pub fn release(&self) -> Result<(), SqliteStoreError> {
-        self.inner.release()
+        self.inner.release();
+        Ok(())
     }
 }
 
 impl SqliteStore {
-    /// Prevents restore-versus-generation races while replacing all conversation state.
+    /// Keeps a database-wide restore exclusive with execution admission and maintenance.
     pub fn withIdleConversations<T>(&self, action: impl FnOnce() -> Result<T, SqliteStoreError>) -> Result<T, SqliteStoreError> {
-        let state = self.executionLeases.lock().map_err(|_| SqliteStoreError::Message("Chat execution lease mutex poisoned".into()))?;
-        if !state.active.is_empty() {
-            return Err(SqliteStoreError::Message("Stop running conversations before restoring a chat snapshot".into()));
-        }
-        let result = action();
-        drop(state);
-        result
-    }
-    /// Reserves one generation per conversation, releasing all locks before awaiting plugins.
-    pub fn beginChatExecution(&self, chatId: &str) -> Result<ChatExecutionLease, SqliteStoreError> {
-        if chatId.trim().is_empty() {
-            return Err(SqliteStoreError::Message(
-                "Execution requires a real chat id".to_string(),
-            ));
-        }
-        let mut state = self.executionLeases.lock().map_err(|_| {
-            SqliteStoreError::Message("Chat execution lease mutex poisoned".to_string())
-        })?;
-        if state.active.contains_key(chatId) {
-            return Err(SqliteStoreError::Message(format!(
-                "Conversation is executing: {chatId}"
-            )));
-        }
-        if self
-            .queryOne(
-                "SELECT id FROM chats WHERE id = ?1",
-                crate::sqliteParams![chatId],
-            )?
-            .is_none()
-        {
-            return Err(SqliteStoreError::Message(format!(
-                "Execution chat does not exist: {chatId}"
-            )));
-        }
-        state.nextId = state.nextId.checked_add(1).ok_or_else(|| {
-            SqliteStoreError::Message("Chat execution lease id overflow".to_string())
-        })?;
-        let id = state.nextId;
-        state.active.insert(
-            chatId.to_string(),
-            ActiveExecution {
-                id,
-                dirtyRevisions: BTreeSet::new(),
-            },
-        );
-        Ok(ChatExecutionLease {
-            inner: Arc::new(ExecutionLeaseOwner {
-                state: self.executionLeases.clone(),
-                chatId: chatId.to_string(),
-                id,
-            }),
-        })
+        let _reservation = self.executionLeases.reserveIdle()?;
+        action()
     }
 
-    /// Protects exact dirty message revisions while conversation configuration remains editable.
+    /// Checks protection inside the write transaction so later reads see any mutation already admitted.
     pub(crate) fn withPluginExtensionMutation<T>(
         &self,
         target: &PluginExtensionTarget,
-        action: impl FnOnce() -> Result<T, SqliteStoreError>,
+        action: impl FnOnce(&mut SqliteTransaction<'_>) -> Result<T, SqliteStoreError>,
     ) -> Result<T, SqliteStoreError> {
-        let state = self.executionLeases.lock().map_err(|_| {
-            SqliteStoreError::Message("Chat execution lease mutex poisoned".to_string())
-        })?;
-        if let PluginExtensionTarget::Message {
-            chatId,
-            messageTimestamp,
-            variantIndex,
-        } = target {
-            if state.active.get(chatId).is_some_and(|execution| {
-                execution.dirtyRevisions.contains(&(*messageTimestamp, *variantIndex))
-            }) {
-                return Err(SqliteStoreError::Message(format!(
-                    "Cannot mutate a dirty message revision: {target:?}"
-                )));
+        self.transaction(|transaction| {
+            if let PluginExtensionTarget::Message { chatId, messageTimestamp, variantIndex } = target {
+                let state = self.executionLeases.state.load();
+                if state.active.get(chatId).is_some_and(|execution| {
+                    execution.dirtyRevisions.contains(&(*messageTimestamp, *variantIndex))
+                }) {
+                    return Err(SqliteStoreError::Message(format!("Cannot mutate a dirty message revision: {target:?}")));
+                }
             }
-        }
-        let result = action();
-        drop(state);
-        result
+            action(transaction)
+        })
     }
 }
 
@@ -212,9 +228,7 @@ impl Drop for ChatExecutionRequestGuard {
     /// Releases a failed or cancelled awaited request without unlocking any newer generation.
     fn drop(&mut self) {
         if let Some(lease) = self.lease.take() {
-            lease
-                .release()
-                .expect("Failed execution request lease must release");
+            lease.inner.release();
         }
     }
 }

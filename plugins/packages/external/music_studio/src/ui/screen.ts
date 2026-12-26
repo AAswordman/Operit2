@@ -1,6 +1,28 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../../types/v201/compose-dsl";
 import { LIMITS, type Request } from "../shared/model";
 const URL = "https://music.operit.local/";
+
+/**
+ * Writes rendered bytes to an explicit VFS destination without opening the save dialog.
+ * Only AI-issued commands carry a destination; the interactive path keeps the native picker.
+ */
+async function saveToPath(destination: string, contentBase64: string): Promise<{ cancelled: false; path: string }> {
+  const target = destination.trim();
+  const maxBase64 = 4 * Math.ceil(64 * 1024 * 1024 / 3);
+  if (!target.startsWith("/")) throw new Error("导出目的地必须是绝对路径");
+  if (target.endsWith("/")) throw new Error("导出目的地必须是文件路径，不能是目录");
+  if (target.split("/").some(segment => segment === "..")) throw new Error("导出目的地不能包含上级目录跳转");
+  if (typeof contentBase64 !== "string" || contentBase64.length > maxBase64
+    || contentBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(contentBase64)) throw new Error("无效的音乐导出文件或文件超过 64 MiB");
+  const directory = target.slice(0, target.lastIndexOf("/"));
+  if (directory) {
+    const created = await Tools.Files.mkdir(directory, true);
+    if (!created.successful) throw new Error(created.details || "无法创建导出目录");
+  }
+  const written = await Tools.Files.writeBinary(target, contentBase64);
+  if (!written.successful) throw new Error(written.details || "写入导出文件失败");
+  return { cancelled: false, path: written.path || target };
+}
 /** Only the bundled page gets a bridge; remote navigation and resources are rejected. */
 export default function screen(ctx: ComposeDslContext): ComposeNode {
   const controller = ctx.createWebViewController("music-studio");
@@ -25,7 +47,9 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
           return { name: file.name || "我的采样", data: file.contentBase64 };
         },
         saveFile: async (...args: unknown[]) => {
-          const [name, contentBase64] = args[0] as [string, string];
+          const [name, contentBase64, destination] = args[0] as [string, string, string | undefined];
+          // An explicit destination writes straight to disk; only the interactive path opens the save dialog.
+          if (typeof destination === "string" && destination.trim()) return saveToPath(destination, contentBase64);
           // 240 seconds of stereo PCM plus the effect tail fits within 64 MiB.
           const maxBase64 = 4 * Math.ceil(64 * 1024 * 1024 / 3);
           if (typeof name !== "string" || !/^[a-zA-Z0-9_-]+\.(wav|operitmusic\.json)$/.test(name)

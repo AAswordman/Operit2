@@ -1062,6 +1062,29 @@ class _ChatAreaState extends State<ChatArea>
     return const ValueKey<String>('row-status');
   }
 
+  /// Transfers the layout origin to a surviving visible row when its page retires.
+  void _rebaseWindow(Set<int> timestamps) {
+    _layoutAnchorTimestamp = null;
+    _layoutAnchorAtBottom = false;
+    _initialLayoutOriginChosen = false;
+    _scrollLayoutKey = UniqueKey();
+    _lastScrollMaxExtent = null;
+    final scroll = widget.scrollController;
+    if (_ownsBottomScroll() || !scroll.hasClients) return;
+    final viewport = _viewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (viewport == null || !viewport.hasSize) return;
+    for (final timestamp in timestamps) {
+      final row = _messageKeys[timestamp]?.currentContext?.findRenderObject() as RenderBox?;
+      if (row == null || !row.attached || !row.hasSize) continue;
+      final top = row.localToGlobal(Offset.zero, ancestor: viewport).dy;
+      if (top + row.size.height <= 0 || top >= viewport.size.height) continue;
+      _layoutAnchorTimestamp = timestamp;
+      final padding = timestamp == widget.messages.first.timestamp ? 16.0 : 0.0;
+      _layoutScrollController.nextOriginOffset = padding - top;
+      break;
+    }
+  }
+
   /// Refreshes cached rows and anchors after the message window changes.
   @override
   void didUpdateWidget(ChatArea oldWidget) {
@@ -1102,22 +1125,18 @@ class _ChatAreaState extends State<ChatArea>
     if (_bottomStreamCompleted(oldWidget)) {
       _beginBottomFollowCompletion();
     }
-    final messagesChanged =
-        chatChanged ||
-        oldWidget.messages.length != widget.messages.length ||
-        oldWidget.messages.firstOrNull?.timestamp !=
-            widget.messages.firstOrNull?.timestamp ||
-        oldWidget.messages.lastOrNull?.timestamp !=
-            widget.messages.lastOrNull?.timestamp;
-    if (_layoutAnchorTimestamp != null &&
-        !widget.messages.any(
-          (message) => message.timestamp == _layoutAnchorTimestamp,
-        )) {
-      _layoutAnchorTimestamp = null;
-      _layoutAnchorAtBottom = false;
-      _initialLayoutOriginChosen = false;
-      _scrollLayoutKey = UniqueKey();
+    final firstChanged = oldWidget.messages.firstOrNull?.timestamp !=
+        widget.messages.firstOrNull?.timestamp;
+    final lastChanged = oldWidget.messages.lastOrNull?.timestamp !=
+        widget.messages.lastOrNull?.timestamp;
+    final messagesChanged = chatChanged || firstChanged || lastChanged ||
+        oldWidget.messages.length != widget.messages.length;
+    final timestamps = widget.messages.map((message) => message.timestamp).toSet();
+    if (_layoutAnchorTimestamp != null && !timestamps.contains(_layoutAnchorTimestamp)) {
+      _rebaseWindow(timestamps);
     }
+    if (firstChanged) _requestedOlderBoundary = null;
+    if (lastChanged) _requestedNewerBoundary = null;
     _applyPendingNavigation();
     final bottomInsetChanged =
         oldWidget.bottomContentInset != widget.bottomContentInset;
@@ -1131,9 +1150,18 @@ class _ChatAreaState extends State<ChatArea>
       _scheduleHistoryLoad(_historyLoadDirection);
       _scheduleMessageAnchorCollection();
     }
-    final timestamps = widget.messages
-        .map((message) => message.timestamp)
-        .toSet();
+    if (messagesChanged && widget.messages.isNotEmpty) {
+      // Keep only measurements from this window and the immediately previous one.
+      final previous = oldWidget.messages.map((message) => message.timestamp).toSet();
+      final retired = <ChatMessageExtent>[];
+      _rowExtents.removeWhere((key, extent) {
+        if (key is! ValueKey<int> || timestamps.contains(key.value)) return false;
+        if (previous.contains(key.value)) return false;
+        retired.add(extent);
+        return true;
+      });
+      _releaseRowExtents(retired);
+    }
     _messageKeys.removeWhere(
       (timestamp, key) => !timestamps.contains(timestamp),
     );
@@ -1225,6 +1253,7 @@ class _ChatAreaState extends State<ChatArea>
           colorScheme: colorScheme,
           key: ValueKey<String>(_messageWidgetKey(message)),
           message: displayMessage,
+          chatAvatarUri: widget.identityAvatarUri,
           onIdentityTap: widget.onIdentityTap,
           splitMarkdownContent: widget.splitMarkdownContent,
           onDeleteMessage: widget.onDeleteMessage,
@@ -1414,6 +1443,7 @@ class _ChatLayoutScrollController extends ScrollController {
   final ValueGetter<double> leadingScrollExtent;
   final ValueGetter<double> layoutOriginTopPadding;
   ScrollPosition? _origin;
+  double? nextOriginOffset;
 
   /// Requests bottom alignment in the current position's next layout pass.
   void alignBottom() {
@@ -1476,10 +1506,12 @@ class _ChatLayoutScrollController extends ScrollController {
     ScrollContext context,
     ScrollPosition? oldPosition,
   ) {
+    final offset = nextOriginOffset ?? _delegate.initialScrollOffset;
+    nextOriginOffset = null;
     return _ChatLayoutScrollPosition(
       physics: physics,
       context: context,
-      initialPixels: _delegate.initialScrollOffset,
+      initialPixels: offset,
       oldPosition: oldPosition,
       shouldAlignBottom: shouldAlignBottom,
       shouldInitiallyAlignBottom: shouldInitiallyAlignBottom,

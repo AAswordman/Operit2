@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
 
 use operit_util::RuntimeStorageLayout::*;
-use operit_util::RuntimeStoreRoot::{default_runtime_dir, default_workspace_dir};
+use operit_util::RuntimeStoreRoot::default_workspace_dir;
 
 #[derive(Clone, Debug)]
 /// Resolves persisted runtime and workspace paths from two explicit roots.

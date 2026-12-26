@@ -130,57 +130,65 @@ impl RuntimeStorageRepository {
 
     #[allow(non_snake_case)]
     /// Writes UTF-8 text content to runtime storage.
-    pub fn writeText(&self, path: String, content: String) -> Result<(), String> {
+    pub fn writeText(&self, path: String, content: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         let storageHost = self.storageHost.clone();
-        match runtimeStorageOwnership(&path)? {
-            RuntimeStorageOwnership::Space => {
-                runtimeFileSyncStore(storageHost).writeBytes(&path, content.as_bytes())
+        async move {
+            match runtimeStorageOwnership(&path)? {
+                RuntimeStorageOwnership::Space => {
+                    runtimeFileSyncStore(storageHost).writeBytes(&path, content.as_bytes()).await
+                }
+                RuntimeStorageOwnership::CoreNode | RuntimeStorageOwnership::Ephemeral => storageHost
+                    .writeBytes(&path, content.as_bytes())
+                    .map_err(|error| error.message),
             }
-            RuntimeStorageOwnership::CoreNode | RuntimeStorageOwnership::Ephemeral => storageHost
-                .writeBytes(&path, content.as_bytes())
-                .map_err(|error| error.message),
         }
     }
 
     #[allow(non_snake_case)]
     /// Appends UTF-8 text content to runtime storage.
-    pub fn appendText(&self, path: String, content: String) -> Result<(), String> {
+    pub fn appendText(&self, path: String, content: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         let storageHost = self.storageHost.clone();
-        match runtimeStorageOwnership(&path)? {
-            RuntimeStorageOwnership::Space => {
-                runtimeFileSyncStore(storageHost).appendBytes(&path, content.as_bytes())
+        async move {
+            match runtimeStorageOwnership(&path)? {
+                RuntimeStorageOwnership::Space => {
+                    runtimeFileSyncStore(storageHost).appendBytes(&path, content.as_bytes()).await
+                }
+                RuntimeStorageOwnership::CoreNode | RuntimeStorageOwnership::Ephemeral => storageHost
+                    .appendBytes(&path, content.as_bytes())
+                    .map_err(|error| error.message),
             }
-            RuntimeStorageOwnership::CoreNode | RuntimeStorageOwnership::Ephemeral => storageHost
-                .appendBytes(&path, content.as_bytes())
-                .map_err(|error| error.message),
         }
     }
 
     #[allow(non_snake_case)]
     /// Decodes base64 content and writes the bytes to runtime storage.
-    pub fn writeBase64(&self, path: String, base64Content: String) -> Result<(), String> {
-        let bytes = STANDARD
-            .decode(base64Content.as_bytes())
-            .map_err(|error| error.to_string())?;
+    pub fn writeBase64(&self, path: String, base64Content: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         let storageHost = self.storageHost.clone();
-        match runtimeStorageOwnership(&path)? {
-            RuntimeStorageOwnership::Space => {
-                runtimeFileSyncStore(storageHost).writeBytes(&path, &bytes)
+        async move {
+            let bytes = STANDARD
+                .decode(base64Content.as_bytes())
+                .map_err(|error| error.to_string())?;
+            match runtimeStorageOwnership(&path)? {
+                RuntimeStorageOwnership::Space => {
+                    runtimeFileSyncStore(storageHost).writeBytes(&path, &bytes).await
+                }
+                RuntimeStorageOwnership::CoreNode | RuntimeStorageOwnership::Ephemeral => storageHost
+                    .writeBytes(&path, &bytes)
+                    .map_err(|error| error.message),
             }
-            RuntimeStorageOwnership::CoreNode | RuntimeStorageOwnership::Ephemeral => storageHost
-                .writeBytes(&path, &bytes)
-                .map_err(|error| error.message),
         }
     }
 
     /// Deletes one runtime storage object using its registered synchronization scope.
-    pub fn delete(&self, path: String) -> Result<(), String> {
+    pub fn delete(&self, path: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         let storageHost = self.storageHost.clone();
-        match runtimeStorageOwnership(&path)? {
-            RuntimeStorageOwnership::Space => runtimeFileSyncStore(storageHost).delete(&path),
-            RuntimeStorageOwnership::CoreNode | RuntimeStorageOwnership::Ephemeral => storageHost
-                .delete(&path, false)
-                .map_err(|error| error.message),
+        async move {
+            match runtimeStorageOwnership(&path)? {
+                RuntimeStorageOwnership::Space => runtimeFileSyncStore(storageHost).delete(&path).await,
+                RuntimeStorageOwnership::CoreNode | RuntimeStorageOwnership::Ephemeral => storageHost
+                    .delete(&path, false)
+                    .map_err(|error| error.message),
+            }
         }
     }
 

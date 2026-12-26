@@ -16,6 +16,9 @@ no-app-logging = []
 full = ["dep:lopdf", "dep:regex", "dep:zip"]
 
 [dependencies]
+arc-swap = "1.9.5"
+crossbeam-utils = "0.8"
+im = "15.1"
 operit-vfs = { version = "0.1.0", path = "../vfs" }
 operit-host-api = { version = "0.1.0", path = "../host-api" }
 base64.workspace = true

@@ -67,7 +67,7 @@ async fn run_core_owned_command(
 ) -> Result<(), String> {
     if args.first().map(String::as_str) == Some("scope") {
         if let Some(kind) = root.scope_alias_kind() {
-            return extension::run_scope_command(application, kind, &args[1..], output);
+            return extension::run_scope_command(application, kind, &args[1..], output).await;
         }
     }
 
@@ -84,7 +84,7 @@ async fn run_core_owned_command(
         }
         BuiltinRoot::Terminal => terminal::run_terminal_command(application, args, output).await,
         BuiltinRoot::Theme => theme::run_theme_command(application, args, output),
-        BuiltinRoot::Extension => extension::run_extension_command(application, args, output),
+        BuiltinRoot::Extension => extension::run_extension_command(application, args, output).await,
         BuiltinRoot::Tool => tool::run_tool_command(application, args, output).await,
         BuiltinRoot::Package => package::run_package_command(application, args, output).await,
         BuiltinRoot::Plugin => {
@@ -94,7 +94,7 @@ async fn run_core_owned_command(
         BuiltinRoot::Mcp => mcp::run_mcp_command(application, args, output).await,
         BuiltinRoot::Market => market::run_market_command(application, args, output).await,
         BuiltinRoot::Host => host::run_host_command(application.hostManager.clone(), args, output),
-        BuiltinRoot::Log => log::run_log_command(args, output),
+        BuiltinRoot::Log => log::run_log_command(args, output).await,
         BuiltinRoot::LocalModels => {
             local_models::run_local_models_command(application, args, output).await
         }
@@ -112,7 +112,7 @@ async fn run_core_owned_command(
         BuiltinRoot::Storage => storage::run_storage_command(application, args, output),
         BuiltinRoot::Stt => stt::run_stt_command(application, args, output).await,
         BuiltinRoot::Tts => tts::run_tts_command(application, args, output).await,
-        BuiltinRoot::Sync => sync::run_sync_command(application, args, output),
+        BuiltinRoot::Sync => sync::run_sync_command(application, args, output).await,
         BuiltinRoot::Update => update::run_update_command(&application.hostManager, args, output).await,
         BuiltinRoot::Usage => usage::run_usage_command(application, args, output),
     }

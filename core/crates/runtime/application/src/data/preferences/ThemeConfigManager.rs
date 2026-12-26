@@ -103,7 +103,7 @@ impl ThemeConfigManager {
                 candidates.remove(&path);
             }
             for path in candidates.iter().filter(|path| isThemeAsset(path)) {
-                files.delete(path).map_err(PreferencesDataStoreError::Message)?;
+                files.deleteOrdinary(path).map_err(PreferencesDataStoreError::Message)?;
             }
             Ok::<_, PreferencesDataStoreError>(())
         });

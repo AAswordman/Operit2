@@ -1,4 +1,5 @@
-use super::ModelConfigConnectionTester;
+use super::{ModelConfigConnectionTester, RequestThinking};
+use operit_model::ModelThinking::{ModelThinkingSpec, ThinkingLevel};
 use crate::chat::llmprovider::AIService::{response_stream_from_chunks, AiServiceError, AIService, SendMessageRequest};
 use operit_model::AiResponseStream::{AiResponseEvent, AiResponseStream, ColdAiResponseStream, TerminalFailureState};
 use operit_util::stream::Stream::FnStream;
@@ -22,6 +23,9 @@ impl AIService for ModeCheckingService {
         &mut self,
         request: SendMessageRequest,
     ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
+        let mut body = json!({});
+        crate::chat::llmprovider::ThinkingDialect::ThinkingDialect::ChatEffort.apply(&mut body, &request.thinking)?;
+        assert_eq!(body["reasoning_effort"], "max");
         self.requests.lock().unwrap().push(request.stream);
         if request.stream != self.expected_stream {
             return Err(AiServiceError::RequestFailed("HTTP 503: unsupported response mode".into()));
@@ -50,6 +54,9 @@ async fn connection_probe_honors_selected_mode_for_all_capabilities() {
         let items = ModelConfigConnectionTester::testService(
             service,
             &capabilities,
+            RequestThinking::for_model(&ModelThinkingSpec {
+                supported: true, efforts: vec![ThinkingLevel::Max], ..Default::default()
+            }, Some(ThinkingLevel::Max), true),
             ModelConfigConnectionTester::testParameters(&ApiProviderType::OPENAI, Vec::new()),
             stream,
         ).await;
@@ -90,7 +97,7 @@ async fn tool_probe_replays_real_signed_response_before_sending_result() {
     for stream in [true, false] {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let mut service: Box<dyn AIService> = Box::new(ToolProbeService { requests: requests.clone(), responses: VecDeque::from([Ok(vec![AiResponseEvent::Part(call.clone())]), Ok(vec![AiResponseEvent::text("ping")])]) });
-        ModelConfigConnectionTester::testToolCall(&mut service, &[], stream).await.unwrap();
+        ModelConfigConnectionTester::testToolCall(&mut service, &[], &RequestThinking::default(), stream).await.unwrap();
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         let history = &requests[1].chat_history;
@@ -108,7 +115,7 @@ async fn tool_probe_rejects_invalid_calls_before_continuation() {
     for response in [vec![AiResponseEvent::text("I cannot call tools.")], vec![echo_call("other", json!({"text":"ping"}))], vec![echo_call("echo", json!({"text":"wrong"}))], vec![echo_call("echo", json!({}))], vec![echo_call("echo", json!({"text":"ping"})), crate::chat::llmprovider::ProviderResponse::native_tool_call("second", "echo", json!({"text":"ping"})).unwrap()]] {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let mut service: Box<dyn AIService> = Box::new(ToolProbeService { requests: requests.clone(), responses: VecDeque::from([Ok(response)]) });
-        assert!(ModelConfigConnectionTester::testToolCall(&mut service, &[], false).await.is_err());
+        assert!(ModelConfigConnectionTester::testToolCall(&mut service, &[], &RequestThinking::default(), false).await.is_err());
         assert_eq!(requests.lock().unwrap().len(), 1);
     }
 }
@@ -129,7 +136,7 @@ async fn tool_probe_propagates_errors_from_both_requests() {
             responses,
         });
         assert_eq!(
-            ModelConfigConnectionTester::testToolCall(&mut service, &[], true).await,
+            ModelConfigConnectionTester::testToolCall(&mut service, &[], &RequestThinking::default(), true).await,
             Err(error.to_string()),
         );
         assert_eq!(requests.lock().unwrap().len(), if fail_first { 1 } else { 2 });
@@ -195,7 +202,6 @@ fn responses_connection_probe_serializes_its_output_budget() {
     use crate::chat::llmprovider::AIService::SendMessageRequest;
     use crate::chat::llmprovider::OpenAIProvider::OpenAIProvider;
     use crate::chat::llmprovider::OpenAIResponsesProvider::OpenAIResponsesPayloadAdapter;
-    use crate::chat::llmprovider::ThinkingDialect::RequestThinking;
     use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 
     let provider = OpenAIProvider::new(

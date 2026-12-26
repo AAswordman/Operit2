@@ -1,12 +1,12 @@
 use super::*;
 
-pub(crate) fn object_uses_arc_mutex_instance(access: &ObjectAccess) -> bool {
+pub(crate) fn object_uses_arc_swap_instance(access: &ObjectAccess) -> bool {
     matches!(
         access,
-        ObjectAccess::ContextGetInstanceArcMutexConstruct
-            | ObjectAccess::ContextRefGetInstanceArcMutexConstruct
+        ObjectAccess::ContextGetInstanceArcSwapConstruct
+            | ObjectAccess::ContextRefGetInstanceArcSwapConstruct
             | ObjectAccess::FactoryMethodConstruct {
-                returns_arc_mutex: true,
+                returns_arc_swap: true,
                 ..
             }
     )

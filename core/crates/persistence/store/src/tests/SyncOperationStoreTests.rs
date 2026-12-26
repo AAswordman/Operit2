@@ -119,6 +119,7 @@ impl RuntimeStorageHost for MemoryStorageHost {
         match self.failAtomic.load(Ordering::SeqCst) {
             1 if path.ends_with("receive_state.json") => return Err(HostError::new("receive ledger commit failed")),
             2 if path.contains("/pending/") => return Err(HostError::new("pending record commit failed")),
+            4 if path.ends_with(".quarantine") => return Err(HostError::new("quarantine commit failed")),
             3 if path.ends_with("clocks.json") => return Err(HostError::new("clock commit failed")),
             _ => {},
         }
@@ -389,8 +390,8 @@ fn domain_filtered_reads_do_not_publish_unrelated_preference_outboxes() {
 }
 
 /// Ensures domain reads avoid unrelated encrypted payloads and observe every append path.
-#[test]
-fn domain_reads_reuse_logs_and_observe_local_remote_and_unobserved_appends() {
+#[tokio::test]
+async fn domain_reads_reuse_logs_and_observe_local_remote_and_unobserved_appends() {
     let storage = Arc::new(MemoryStorageHost::default());
     let store = SyncOperationStore::new(storage.clone(), "domain-read-test");
     let mut unrelated = operationFromOrigin("peer", 1, "preference", "secret", "upsert", json!({
@@ -423,7 +424,7 @@ fn domain_reads_reuse_logs_and_observe_local_remote_and_unobserved_appends() {
     let mut clock = SyncClock::empty();
     clock.setSequence("peer", local.sequence);
     assert_eq!(shared.operationsSince(&clock, &domains, usize::MAX).unwrap(), vec![unobserved]);
-    shared.setExportFloor("peer", 7).unwrap();
+    shared.setExportFloor("peer", 7).await.unwrap();
     assert!(shared.operationsSince(&SyncClock::empty(), &domains, usize::MAX).unwrap().is_empty());
 }
 
@@ -1243,8 +1244,8 @@ fn local_operation_records_its_entity_version() {
 }
 
 /// Verifies pre-join local operations are excluded from later Space exports.
-#[test]
-fn pre_join_operations_are_excluded_from_space_exports() {
+#[tokio::test]
+async fn pre_join_operations_are_excluded_from_space_exports() {
     let host = Arc::new(MemoryStorageHost::default());
     let store = SyncOperationStore::new(host, "sync-pre-join-export");
     let deviceId = store.localDeviceId().unwrap();
@@ -1261,7 +1262,7 @@ fn pre_join_operations_are_excluded_from_space_exports() {
             },
         )
         .unwrap();
-    store.markLocalOperationsUnexportable().unwrap();
+    store.markLocalOperationsUnexportable().await.unwrap();
     store
         .appendLocalOperation(
             &deviceId,
@@ -1651,6 +1652,10 @@ fn quarantine_moves_damaged_lines_to_a_reversible_sidecar() {
     let offsets: Vec<u64> = scan.findings.iter().map(|finding| finding.byteOffset).collect();
     assert_eq!(offsets, vec![badOffset]);
 
+    storage.failAtomic.store(4, Ordering::SeqCst);
+    assert!(store.quarantineOperationLines("device-a", &offsets).is_err());
+    assert_eq!(storage.readBytes(path).unwrap(), corrupted);
+    storage.failAtomic.store(0, Ordering::SeqCst);
     let moved = store.quarantineOperationLines("device-a", &offsets).unwrap();
     assert_eq!(moved.len(), 1);
     assert_eq!(moved[0].byteOffset, badOffset);
@@ -2287,8 +2292,8 @@ fn receive_and_completion_keep_payloads_and_receipts_atomic() {
 
 /// The adapted authority reader keeps the bounded journal path without publishing
 /// unrelated preference outboxes, and retains archived/pending export semantics.
-#[test]
-fn archived_control_replay_is_bounded_and_does_not_publish_preference_outboxes() {
+#[tokio::test]
+async fn archived_control_replay_is_bounded_and_does_not_publish_preference_outboxes() {
     use crate::PreferencesDataStore::{PreferencesDataStore, stringPreferencesKey};
     use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 
@@ -2318,7 +2323,7 @@ fn archived_control_replay_is_bounded_and_does_not_publish_preference_outboxes()
     assert_eq!(reopened.archivedControlOperations(false).unwrap(), vec![archived, pending.clone()]);
     assert_eq!(host.readBytes(path).unwrap(), before);
 
-    reopened.setExportFloor("device-a", 1).unwrap();
+    reopened.setExportFloor("device-a", 1).await.unwrap();
     assert_eq!(reopened.archivedControlOperations(false).unwrap(), vec![pending]);
     assert_eq!(host.readBytes(path).unwrap(), before);
     // The fixture has a real pending outbox: an explicit export still publishes it.
@@ -2786,7 +2791,7 @@ fn control_state_is_storage_scoped_without_retaining_hosts() {
     registry.insert(
         &registryHost,
         "control",
-        Arc::new(Mutex::new(NetworkControlReadModel::default())),
+        Arc::new(arc_swap::ArcSwap::from_pointee(NetworkControlReadModel::default())),
     );
     drop(registryHost);
     assert!(weak.upgrade().is_none());
@@ -3149,4 +3154,41 @@ fn binding_inventory_does_not_peel_one_revision_per_sync_pass() {
     assert!(errors.is_empty());
     assert_eq!(inventory.len(), 5);
     assert_eq!(page.iter().map(|op| op.sequence).collect::<Vec<_>>(), [1, 3, 4, 5, 6]);
+}
+
+/// Queued writers yield, merge different origins and never lower a durable floor.
+#[tokio::test]
+async fn queued_export_floors_preserve_every_origin() {
+    let host = Arc::new(MemoryStorageHost::default());
+    let store = SyncOperationStore::new(host.clone(), "queued-floors");
+    {
+        let guard = store.sharedState.exportWrite.lock().await;
+        let first = store.setExportFloor("first", 9);
+        tokio::pin!(first);
+        tokio::select! {
+            biased;
+            result = &mut first => panic!("writer bypassed the queue: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(guard);
+        let (a, b) = tokio::join!(first, store.setExportFloor("second", 7));
+        a.unwrap();
+        b.unwrap();
+    }
+    store.setExportFloor("first", 3).await.unwrap();
+    drop(store);
+    let reopened = SyncOperationStore::new(host, "queued-floors");
+    assert_eq!(reopened.exportFloorFor("first").unwrap(), 9);
+    assert_eq!(reopened.exportFloorFor("second").unwrap(), 7);
+}
+
+/// Control projection may check journal presence while the connection is in use.
+#[test]
+fn journal_presence_during_transaction_does_not_reacquire_connection() {
+    let store = SyncOperationStore::new(Arc::new(MemoryStorageHost::default()), "journal-presence");
+    assert!(!store.hasTransactionJournal().unwrap());
+    store.withJournal(|_| {
+        assert!(store.hasTransactionJournal()?);
+        Ok(())
+    }).unwrap();
 }

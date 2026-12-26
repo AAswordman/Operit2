@@ -1,3 +1,4 @@
+use crate::core::application::NodeIdentityReplacement;
 use std::io::{Seek, Write};
 use std::sync::Arc;
 
@@ -5,21 +6,14 @@ use operit_data_rescue::secrets::{PortableSecrets, SYSTEM_SECRETS};
 use operit_data_rescue::{archive, secrets, RescueFile, RescueManifest};
 
 use operit_host_api::{HostSecretStore, RuntimeStorageHost, RuntimeStorageWriteHost};
+use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use operit_util::RuntimeStorageLayout;
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 use crate::data::archive::ArchiveSource::{ArchiveSource, ArchiveSourceReader};
 
-const SNAPSHOT_LAYOUT: &str = "operit.runtime.v1";
-const LIVE_ONLY_PATHS: [&str; 6] = [
-    RuntimeStorageLayout::OPERIT1_STAGING.path,
-    RuntimeStorageLayout::FILE_CACHE_LIMIT.path,
-    "runtime/logs",
-    "runtime/sync.rollback",
-    "runtime/sync/transactions.sqlite-shm",
-    RuntimeStorageLayout::RUNTIME_CLEAN_ON_EXIT_DIR_PATH,
-];
+use operit_data_rescue::snapshot::{self, LAYOUT as SNAPSHOT_LAYOUT};
 
 /// Describes the contents and format version of a raw runtime snapshot archive.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -27,6 +21,9 @@ pub struct RawSnapshotManifest {
     pub formatVersion: i32,
     pub createdAt: i64,
     pub includes: Vec<String>,
+    /// CoreNode id that produced the snapshot, when the archive records it.
+    /// Older snapshots leave this empty, which callers treat as "unknown".
+    pub sourceNodeId: Option<String>,
 }
 
 /// Exports, restores, and inspects raw runtime storage snapshots.
@@ -57,16 +54,24 @@ impl RawSnapshotBackupManager {
         let secretBytes = serde_json::to_vec(&secrets::read_secrets(self.secretStore.as_deref())?)
             .map_err(|error| error.to_string())?;
         let mut skipped = Vec::new();
-        let mut files = self.collectFileEntries(RuntimeStorageLayout::RUNTIME_ROOT_DIR_PATH, &mut skipped)?;
+        let mut files = snapshot::collect(
+            self.storageHost.as_ref(), RuntimeStorageLayout::RUNTIME_ROOT_DIR_PATH, &mut skipped,
+        )?;
         files.push(RescueFile {
             path: SYSTEM_SECRETS.into(),
             byte_length: secretBytes.len() as u64,
             sha256: String::new(),
         });
+        // Identity is host-private and optional for portable exports from offline storage.
+        let sourceNodeId = CoreNodeIdentityStore::new(self.storageHost.clone()).identity().ok().map(|id| id.nodeId);
         archive::write_archive_with_skips(
             output,
             SNAPSHOT_LAYOUT,
-            |_| Ok(serde_json::json!({"createdAt": operit_host_api::TimeUtils::currentTimeMillis(), "skippedFiles": skipped})),
+            |_| Ok(serde_json::json!({
+                "createdAt": operit_host_api::TimeUtils::currentTimeMillis(),
+                "skippedFiles": skipped,
+                "sourceNodeId": sourceNodeId,
+            })),
             files,
             |path, offset, length| {
                 if path == SYSTEM_SECRETS {
@@ -97,6 +102,11 @@ impl RawSnapshotBackupManager {
         &self,
         source: Arc<dyn ArchiveSource>,
     ) -> Result<(), String> {
+        self.restoreWithIdentity(source, false)
+    }
+
+    /// Validate the archive and destination before staging a restart or replacing files.
+    pub(crate) fn restoreWithIdentity(&self, source: Arc<dyn ArchiveSource>, rebind: bool) -> Result<(), String> {
         let (mut zip, manifest) = self.openSnapshot(source)?;
         let secretFile = manifest
             .files
@@ -114,6 +124,27 @@ impl RawSnapshotBackupManager {
         let imported: PortableSecrets =
             serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
         secrets::validate_destination(&imported, self.secretStore.as_deref())?;
+        let shared = self.storageHost.sharesSnapshotSecrets().map_err(|error| error.to_string())?;
+        if shared && imported != secrets::read_secrets(self.secretStore.as_deref())? {
+            return Err("The snapshot's Host secrets differ from the secrets shared by other identities".into());
+        }
+        let identity = CoreNodeIdentityStore::new(self.storageHost.clone());
+        if rebind {
+            let owner = manifest.metadata.get("sourceNodeId").and_then(serde_json::Value::as_str)
+                .ok_or("Snapshot has no source node identity")?;
+            NodeIdentityReplacement::prepareSnapshotRebind(self.storageHost.clone(), owner.to_owned())?;
+        }
+        let result = self.installFiles(&mut zip, &manifest).and_then(|()| {
+            if shared { Ok(()) } else { secrets::restore_secrets(&imported, self.secretStore.as_deref()) }
+        });
+        if rebind && result.is_err() {
+            NodeIdentityReplacement::clearSnapshotRebind(&identity)?;
+        }
+        result
+    }
+
+    /// Stream the validated files to destination storage while preserving host-private state.
+    fn installFiles(&self, zip: &mut ZipArchive<ArchiveSourceReader>, manifest: &RescueManifest) -> Result<(), String> {
         self.clearSnapshotDirectory(RuntimeStorageLayout::RUNTIME_ROOT_DIR_PATH)?;
         for file in manifest
             .files
@@ -124,7 +155,7 @@ impl RawSnapshotBackupManager {
                 .storageWriteHost
                 .createWriteSession(&file.path)
                 .map_err(|error| error.to_string())?;
-            let result = archive::read_payload(&mut zip, file, |chunk| {
+            let result = archive::read_payload(zip, file, |chunk| {
                 writer.writeChunk(chunk).map_err(|error| error.to_string())
             });
             if let Err(error) = result {
@@ -135,7 +166,7 @@ impl RawSnapshotBackupManager {
             }
             writer.commit().map_err(|error| error.to_string())?;
         }
-        secrets::restore_secrets(&imported, self.secretStore.as_deref())
+        Ok(())
     }
 
     /// Reads snapshot manifest metadata from a range-readable source without writing storage.
@@ -157,6 +188,11 @@ impl RawSnapshotBackupManager {
                 .filter(|file| file.path != SYSTEM_SECRETS)
                 .map(|file| file.path)
                 .collect(),
+            sourceNodeId: manifest
+                .metadata
+                .get("sourceNodeId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
         })
     }
 
@@ -168,55 +204,15 @@ impl RawSnapshotBackupManager {
         let mut zip =
             ZipArchive::new(ArchiveSourceReader::new(source)).map_err(|error| error.to_string())?;
         let mut manifest = archive::inspect_archive(&mut zip, SNAPSHOT_LAYOUT, |_| {})?;
-        if !manifest
-            .files
-            .iter()
-            .any(|file| file.path == SYSTEM_SECRETS)
-        {
-            return Err("Snapshot is missing its Host secret payload".into());
-        }
-        for file in &manifest.files {
-            if file.path != SYSTEM_SECRETS && !file.path.starts_with("runtime/") {
-                return Err(format!("invalid snapshot runtime path: {}", file.path));
-            }
-        }
-        manifest.files.retain(|file| !self.storageHost.isSnapshotExcludedPath(&file.path));
+        snapshot::validate(&mut manifest, self.storageHost.as_ref())?;
         Ok((zip, manifest))
-    }
-
-    /// Lists runtime payloads for the shared archive writer to sort and hash.
-    #[allow(non_snake_case)]
-    fn collectFileEntries(&self, prefix: &str, skipped: &mut Vec<serde_json::Value>) -> Result<Vec<RescueFile>, String> {
-        let mut files = Vec::new();
-        let Some(entries) = operit_host_api::FileScan::read(self.storageHost.list(prefix), |error| {
-            operit_util::AppLogger::AppLogger::w("RawSnapshotBackupManager",
-                &format!("Skipping inaccessible snapshot directory {prefix}: {error}"));
-            skipped.push(serde_json::json!({"path": prefix, "reason": error.to_string()}));
-        }).map_err(|error| error.to_string())? else { return Ok(files); };
-        for entry in entries {
-            if self.storageHost.isSnapshotExcludedPath(&entry.path)
-                || LIVE_ONLY_PATHS.iter().any(|path| *path == entry.path)
-            {
-                continue;
-            }
-            if entry.isDirectory {
-                files.extend(self.collectFileEntries(&entry.path, skipped)?);
-            } else {
-                files.push(RescueFile {
-                    path: entry.path,
-                    byte_length: 0,
-                    sha256: String::new(),
-                });
-            }
-        }
-        Ok(files)
     }
 
     /// Removes replaced application data while retaining Host-owned entries and their ancestors.
     fn clearSnapshotDirectory(&self, prefix: &str) -> Result<bool, String> {
         let mut retained = false;
         for entry in self.storageHost.list(prefix).map_err(|error| error.to_string())? {
-            if self.storageHost.isSnapshotExcludedPath(&entry.path)
+            if snapshot::preserved(self.storageHost.as_ref(), &entry.path)
                 || (entry.isDirectory && self.clearSnapshotDirectory(&entry.path)?)
             {
                 retained = true;
@@ -333,8 +329,8 @@ mod tests {
         serde_json::to_vec(&json!({"format":"operit.preferences.encryption.key","version":1,"algorithm":"XChaCha20Poly1305","keyId":"snapshot-test-key","key":base64::engine::general_purpose::STANDARD_NO_PAD.encode([9u8;32])})).unwrap()
     }
 
-    #[test]
-    fn snapshot_restores_copied_markers_with_or_without_existing_sync_state() {
+    #[tokio::test]
+    async fn snapshot_restores_copied_markers_with_or_without_existing_sync_state() {
         for includeSync in [false, true] {
             let source = Fixture::new();
             let output = "runtime/data/chat_outputs/chat";
@@ -348,7 +344,7 @@ mod tests {
             assert!(!source.host.exists(&policy).unwrap());
             if includeSync {
                 assert_eq!(WorkspaceFileSyncStore::new(source.host.clone(), RUNTIME_SYNC_DIR_PATH)
-                    .scan().unwrap(), 2);
+                    .inventory().await.scan().unwrap(), 2);
             }
             let destination = Fixture::new();
             destination.manager()
@@ -361,19 +357,19 @@ mod tests {
             let workspace =
                 WorkspaceFileSyncStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH);
             // Archive restore assigns new file times; re-inventory once, then stay idle.
-            assert_eq!(workspace.scan().unwrap(), 2);
+            assert_eq!(workspace.inventory().await.scan().unwrap(), 2);
             let journal = SyncOperationStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH);
             let operations = journal.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
             let versions = journal.shouldApplyOperations(&operations).unwrap();
             for _ in 0..5 {
                 assert_eq!(WorkspaceFileSyncStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH)
-                    .scan().unwrap(), 0);
+                    .inventory().await.scan().unwrap(), 0);
             }
             assert_eq!(journal.operationsSince(&SyncClock::empty(), &[], 100).unwrap(), operations);
             assert_eq!(journal.shouldApplyOperations(&operations).unwrap(), versions);
 
             // Subsequent application writes and another device restore use the same path.
-            workspace.trackPaths(&[&database], || {
+            workspace.inventory().await.trackPaths(&[&database], || {
                 destination.host.writeBytes(&database, b"edited copied file")
                     .map_err(|error| error.to_string())
             }).unwrap();
@@ -385,8 +381,8 @@ mod tests {
             assert_eq!(next.host.readBytes(&marker).unwrap(), markerBytes);
             assert!(!next.host.exists(&policy).unwrap());
             let restoredWorkspace = WorkspaceFileSyncStore::new(next.host.clone(), RUNTIME_SYNC_DIR_PATH);
-            assert_eq!(restoredWorkspace.scan().unwrap(), 2);
-            assert_eq!(restoredWorkspace.scan().unwrap(), 0);
+            assert_eq!(restoredWorkspace.inventory().await.scan().unwrap(), 2);
+            assert_eq!(restoredWorkspace.inventory().await.scan().unwrap(), 0);
         }
     }
 
@@ -395,6 +391,7 @@ mod tests {
     fn snapshot_excludes_host_storage_and_preserves_destination_environment() {
         let source = Fixture::new();
         let private = [
+            "runtime/identity.json",
             "runtime/identities/a/terminal/rootfs/image/sdcard/file",
             "runtime/config/preferences/terminal_profiles.json",
             "runtime/sync/local_device_id",
@@ -438,6 +435,23 @@ mod tests {
         for path in private { assert_eq!(target.host.readBytes(path).unwrap(), b"target Host bytes"); }
     }
 
+    /// Rejects a different application key before clearing the selected identity.
+    #[test]
+    fn snapshot_preserves_other_identity_keys() {
+        let source = Fixture::new();
+        let target = Fixture::new();
+        let identities = target.root.join("runtime/identities");
+        std::fs::create_dir_all(identities.join("identity-b")).unwrap();
+        let storage = Arc::new(NativeRuntimeStorageHost::new(identities.join("identity-a"), target.root.join("workspaces")));
+        storage.writeBytes("runtime/data/current", b"keep").unwrap();
+        target.secrets.writeSecret(secrets::SECRET_KEYS[0], b"shared").unwrap();
+        let manager = RawSnapshotBackupManager::new(storage.clone(), storage.clone(), Some(target.secrets.clone()));
+        let error = manager.restoreSnapshotSource(Arc::new(BytesSource(source.export()))).unwrap_err();
+        assert!(error.contains("shared by other identities"));
+        assert_eq!(storage.readBytes("runtime/data/current").unwrap(), b"keep");
+        assert_eq!(target.secrets.readSecret(secrets::SECRET_KEYS[0]).unwrap().unwrap(), b"shared");
+    }
+
     /// Restores old snapshots while ignoring source-device environments and launch profiles.
     #[test]
     fn snapshot_import_ignores_archived_host_storage() {
@@ -463,10 +477,14 @@ mod tests {
                 Ok(bytes[start..start.saturating_add(length).min(bytes.len())].to_vec())
             }, |_| Ok(None), |_| {}).unwrap();
         let target = Fixture::new();
-        let private = [profiles, identity, node];
+        let private = [
+            "runtime/identity.json",profiles, identity, node];
         for path in private { target.host.writeBytes(path, b"local").unwrap(); }
         let source = Arc::new(BytesSource(output.into_inner()));
-        assert_eq!(target.manager().inspectSnapshotSource(source.clone()).unwrap().includes, vec!["runtime/data/record"]);
+        let manifest = target.manager().inspectSnapshotSource(source.clone()).unwrap();
+        assert_eq!(manifest.includes, vec!["runtime/data/record"]);
+        assert_eq!(manifest.sourceNodeId, None);
+        assert!(target.manager().restoreWithIdentity(source.clone(), true).is_err());
         target.manager().restoreSnapshotSource(source.clone()).unwrap();
         assert_eq!(target.host.readBytes("runtime/data/record").unwrap(), b"portable data");
         for path in private { assert_eq!(target.host.readBytes(path).unwrap(), b"local"); }
@@ -739,7 +757,46 @@ mod tests {
         assert!(error.contains("does not support"), "{error}");
     }
 
-    /// Rejects the removed raw snapshot format without changing destination files or keys.
+    /// Records the exporting CoreNode id so a restore can detect a changed identity.
+    #[test]
+    fn snapshot_records_source_node_identity() {
+        let source = Fixture::new();
+        let nodeId = CoreNodeIdentityStore::new(source.host.clone())
+            .initialize()
+            .unwrap()
+            .nodeId;
+        let manifest = source
+            .manager()
+            .inspectSnapshotSource(Arc::new(BytesSource(source.export())))
+            .unwrap();
+        assert_eq!(manifest.sourceNodeId.as_deref(), Some(nodeId.as_str()));
+    }
+
+    /// Restore a real archive, restart, then read the same routing and VFS owners used by tools.
+    #[test]
+    fn snapshot_rebind_preserves_destination_identity_and_peer_routes() {
+        use operit_store::CoreNodeBindingStore::CoreNodeBindingStore;
+        use operit_store::repository::WorkspacePreferenceStore::WorkspacePreferenceStore;
+        let source = Fixture::new();
+        let origin = CoreNodeIdentityStore::new(source.host.clone()).initialize().unwrap().nodeId;
+        let bindings = CoreNodeBindingStore::new(source.host.clone()).unwrap();
+        bindings.create("local-chat", &origin).unwrap();
+        bindings.create("peer-chat", "core-peer").unwrap();
+        let workspace = operit_model::Workspace::Workspace::fromSingleFolder(
+            "Mount".into(), "Mount".into(), operit_vfs::VfsPath::nodePath(&origin, "/virtual/local/project"), 1);
+        WorkspacePreferenceStore::withStorage(source.host.clone()).upsert(workspace.clone()).unwrap();
+        drop(bindings);
+        let target = Fixture::new();
+        let local = CoreNodeIdentityStore::new(target.host.clone()).initialize().unwrap().nodeId;
+        target.manager().restoreWithIdentity(Arc::new(BytesSource(source.export())), true).unwrap();
+        NodeIdentityReplacement::completeSnapshotRebind(target.host.clone()).unwrap();
+        let routes = CoreNodeBindingStore::new(target.host.clone()).unwrap();
+        assert_eq!(routes.binding("local-chat").unwrap().nodeId, local);
+        assert_eq!(routes.binding("peer-chat").unwrap().nodeId, "core-peer");
+        let mount = WorkspacePreferenceStore::withStorage(target.host.clone()).getById(&workspace.id).unwrap().unwrap();
+        assert_eq!(operit_vfs::VfsPath::localPath(&mount.folders[0].path, Some(&local)), Some("/virtual/local/project"));
+    }
+
     #[test]
     fn snapshot_rejects_legacy_format_before_restore() {
         let destination = Fixture::new();

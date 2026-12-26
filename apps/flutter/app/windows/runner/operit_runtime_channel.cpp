@@ -8,6 +8,7 @@
 #include <gdiplus.h>
 #include <objidl.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -19,6 +20,8 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <regex>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -557,28 +560,55 @@ bool ReadWindowsClipboardImages(HWND window,
   return true;
 }
 
-/// Reads the copied file paths from the Windows clipboard.
-bool ReadWindowsClipboardFiles(HWND window,
-                               flutter::EncodableValue* output,
-                               std::string* error) {
-  if (output == nullptr) {
-    if (error != nullptr) {
-      *error = "clipboard output is required";
-    }
+/// Publishes a double-terminated Unicode file list and the Explorer transfer intent.
+bool WriteClipboardFile(HWND window, const std::string& source, bool cut,
+                        int64_t* revision) {
+  const auto path = PathFromUtf8(source).make_preferred();
+  const UINT format = ::RegisterClipboardFormatW(L"Preferred DropEffect");
+  if (!format || !path.is_absolute() || !::OpenClipboard(window)) return false;
+  ClipboardClose close;
+  const size_t bytes = sizeof(DROPFILES) + (path.native().size() + 2) * sizeof(wchar_t);
+  using Block = std::unique_ptr<void, decltype(&::GlobalFree)>;
+  Block files(::GlobalAlloc(GHND, bytes), ::GlobalFree);
+  Block effect(::GlobalAlloc(GHND, sizeof(DWORD)), ::GlobalFree);
+  if (!files || !effect) return false;
+  auto* header = static_cast<DROPFILES*>(::GlobalLock(files.get()));
+  if (!header) return false;
+  header->pFiles = sizeof(DROPFILES);
+  header->fWide = TRUE;
+  std::copy(path.native().begin(), path.native().end(), reinterpret_cast<wchar_t*>(header + 1));
+  ::GlobalUnlock(files.get());
+  auto* action = static_cast<DWORD*>(::GlobalLock(effect.get()));
+  if (!action) return false;
+  *action = cut ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+  ::GlobalUnlock(effect.get());
+  if (!::EmptyClipboard() || !::SetClipboardData(format, effect.get())) return false;
+  effect.release();
+  if (!::SetClipboardData(CF_HDROP, files.get())) {
+    ::EmptyClipboard();
     return false;
   }
-  flutter::EncodableList files;
-  if (!::OpenClipboard(window)) {
-    if (error != nullptr) {
-      *error = "Windows clipboard could not be opened";
-    }
-    return false;
-  }
-  ClipboardClose close_clipboard;
-  if (!::IsClipboardFormatAvailable(CF_HDROP)) {
-    *output = flutter::EncodableValue(std::move(files));
-    return true;
-  }
+  files.release();
+  *revision = ::GetClipboardSequenceNumber();
+  return true;
+}
+
+/// Reads the shell move hint without treating an unspecified operation as a cut.
+bool ClipboardRequestsMove() {
+  const UINT format = ::RegisterClipboardFormatW(L"Preferred DropEffect");
+  if (!format || !::IsClipboardFormatAvailable(format)) return false;
+  const auto data = ::GetClipboardData(format);
+  if (!data || ::GlobalSize(data) < sizeof(DWORD)) return false;
+  const auto* action = static_cast<const DWORD*>(::GlobalLock(data));
+  if (!action) return false;
+  const bool move = *action == DROPEFFECT_MOVE;
+  ::GlobalUnlock(data);
+  return move;
+}
+
+/// Reads the copied file paths while the caller holds the clipboard open.
+bool ReadWindowsClipboardFiles(flutter::EncodableList& files, std::string* error) {
+  if (!::IsClipboardFormatAvailable(CF_HDROP)) return true;
   const HDROP drop = static_cast<HDROP>(::GetClipboardData(CF_HDROP));
   if (drop == nullptr) {
     if (error != nullptr) {
@@ -599,7 +629,6 @@ bool ReadWindowsClipboardFiles(HWND window,
     files.emplace_back(
         flutter::EncodableValue(PathToUtf8(std::filesystem::path(path))));
   }
-  *output = flutter::EncodableValue(std::move(files));
   return true;
 }
 
@@ -1028,9 +1057,58 @@ void ShutdownOperitRuntimeChannelInstance(
   }
 }
 
+/// Reads complete recent files produced by native_crash_report.cpp on the host worker.
+bool RecentCrashFiles(flutter::EncodableMap* files, std::string* error) {
+  namespace fs = std::filesystem;
+  wchar_t local[MAX_PATH] = {};
+  const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+  if (length == 0 || length >= MAX_PATH) {
+    *error = "Local application data directory unavailable";
+    return false;
+  }
+  const auto directory = fs::path(local) / OPERIT_WIDEN(OPERIT_APP_NAME) / L"crashes";
+  std::error_code ec;
+  if (!fs::exists(directory, ec) && !ec) return true;
+  if (GetFileAttributesW(directory.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) {
+    *error = "Cannot read crash directory";
+    return false;
+  }
+  const std::wregex pattern(LR"(native-[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9]+-[0-9]+\.(txt|dmp))");
+  const auto now = fs::file_time_type::clock::now();
+  std::vector<fs::path> recent;
+  for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+    const auto& path = it->path();
+    if (!std::regex_match(path.filename().wstring(), pattern) ||
+        (GetFileAttributesW(path.c_str()) & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) continue;
+    std::error_code stat_error;
+    const auto modified = it->last_write_time(stat_error);
+    if (stat_error || modified > now || now - modified > std::chrono::hours(168)) continue;
+    // UTC names sort newest first, with the small text report before its dump.
+    recent.push_back(path);
+    std::sort(recent.rbegin(), recent.rend());
+    if (recent.size() > 6) recent.pop_back();
+  }
+  if (ec) {
+    *error = "Cannot enumerate native crash reports";
+    return false;
+  }
+  size_t remaining = 26 * 1024 * 1024;
+  for (const auto& path : recent) {
+    const auto size = fs::file_size(path, ec);
+    if (ec || size == 0 || size > remaining) continue;
+    std::ifstream input(path, std::ios::binary);
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    if (!input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size))) continue;
+    remaining -= bytes.size();
+    files->emplace(flutter::EncodableValue(PathToUtf8(path.filename())),
+                   flutter::EncodableValue(std::move(bytes)));
+  }
+  return true;
+}
+
 /// Runs one Rust bridge operation off the Windows platform thread.
-template <typename Operation>
-void RespondRuntimeStringAsync(
+template <typename Response = std::string, typename Operation>
+void RespondRuntimeAsync(
     const std::shared_ptr<OperitRuntimeChannelOwner>& channel_owner,
     Operation operation,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
@@ -1045,7 +1123,7 @@ void RespondRuntimeStringAsync(
       std::move(result));
   const bool submitted = workers->Post(
       [channel_owner, operation = std::move(operation), result_holder]() mutable {
-    std::string response;
+    Response response;
     std::string error;
     const bool ok = operation(&response, &error);
     auto platform_result = std::move(*result_holder);
@@ -1056,7 +1134,7 @@ void RespondRuntimeStringAsync(
             return;
           }
           if (ok) {
-            result->Success(flutter::EncodableValue(response));
+            result->Success(flutter::EncodableValue(std::move(response)));
           } else {
             result->Error("RUNTIME_BRIDGE_ERROR", error);
           }
@@ -1224,7 +1302,7 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
             return;
           }
           auto library = g_operit_runtime_library;
-          RespondRuntimeStringAsync(channel_owner,
+          RespondRuntimeAsync(channel_owner,
               [library, runtime = *runtime, workspace = *workspace](std::string* response, std::string* error) {
                 return library->SwitchIdentity(runtime, workspace, response, error);
               }, std::move(result));
@@ -1232,7 +1310,7 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
         }
         if (method_call.method_name().compare("stopGateway") == 0) {
           auto library = g_operit_runtime_library;
-          RespondRuntimeStringAsync(channel_owner,
+          RespondRuntimeAsync(channel_owner,
               [library](std::string* response, std::string* error) {
                 return library->StopGateway(response, error);
               }, std::move(result));
@@ -1263,14 +1341,52 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
           result->Success(images);
           return;
         }
-        if (method_call.method_name().compare("readClipboardFiles") == 0) {
-          flutter::EncodableValue files;
-          if (!ReadWindowsClipboardFiles(
-                  channel_owner->window, &files, &error)) {
+        if (method_call.method_name() == "copyClipboardFile" ||
+            method_call.method_name() == "cutClipboardFile") {
+          const auto* path = StringArgument(method_call);
+          int64_t revision = 0;
+          if (!path || !WriteClipboardFile(channel_owner->window, *path,
+                  method_call.method_name() == "cutClipboardFile", &revision)) {
+            result->Error("CLIPBOARD_WRITE_ERROR", "Could not publish clipboard file");
+            return;
+          }
+          result->Success(flutter::EncodableValue(revision));
+          return;
+        }
+        if (method_call.method_name() == "clearClipboardCut" ||
+            method_call.method_name() == "readWorkspaceClipboard" ||
+            method_call.method_name() == "readClipboardFiles") {
+          if (!::OpenClipboard(channel_owner->window)) {
+            result->Error("CLIPBOARD_OPEN_ERROR", "Windows clipboard could not be opened");
+            return;
+          }
+          ClipboardClose close;
+          if (method_call.method_name() == "clearClipboardCut") {
+            int64_t revision = 0;
+            if (IntegerMapValue(method_call, "revision", &revision) &&
+                revision == ::GetClipboardSequenceNumber() && ClipboardRequestsMove() &&
+                !::EmptyClipboard()) {
+              result->Error("CLIPBOARD_CLEAR_ERROR", "Could not clear clipboard cut");
+              return;
+            }
+            result->Success();
+            return;
+          }
+          flutter::EncodableList files;
+          if (!ReadWindowsClipboardFiles(files, &error)) {
             result->Error("CLIPBOARD_FILE_READ_ERROR", error);
             return;
           }
-          result->Success(files);
+          using Value = flutter::EncodableValue;
+          if (method_call.method_name() == "readClipboardFiles") {
+            result->Success(Value(std::move(files)));
+          } else {
+            const bool cut = !files.empty() && ClipboardRequestsMove();
+            result->Success(Value(flutter::EncodableMap{
+                {Value("paths"), Value(std::move(files))},
+                {Value("cut"), Value(cut)},
+                {Value("revision"), Value(static_cast<int64_t>(::GetClipboardSequenceNumber()))}}));
+          }
           return;
         }
         if (method_call.method_name() == "readClipboardHtml") {
@@ -1289,13 +1405,17 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
           result->Success(WindowsStoragePaths(runtime_root, workspace_root));
           return;
         }
+        if (method_call.method_name() == "recentCrashFiles") {
+          RespondRuntimeAsync<flutter::EncodableMap>(channel_owner, RecentCrashFiles, std::move(result));
+          return;
+        }
         if (method_call.method_name() == "dataRescue") {
           const auto* request = StringArgument(method_call);
           if (request == nullptr) { result->Error("INVALID_ARGS", "dataRescue expects JSON text"); return; }
           std::string root;
           std::string workspace;
           if (!ResolveWindowsDefaultStorageRoots(&root, &workspace, &error)) { result->Error("DATA_RESCUE_ERROR", error); return; }
-          RespondRuntimeStringAsync(channel_owner,
+          RespondRuntimeAsync(channel_owner,
             [root, request = *request](std::string* response, std::string* error) {
               return InvokeDataRescue(root, request, response, error);
             }, std::move(result));
@@ -1386,7 +1506,7 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
           return;
         }
         if (method_call.method_name().compare("connectCoreFfi") == 0) {
-          RespondRuntimeStringAsync(
+          RespondRuntimeAsync(
               channel_owner,
               [runtime_library](std::string* response, std::string* operation_error) {
                 return runtime_library->ConnectCoreFfi(response, operation_error);

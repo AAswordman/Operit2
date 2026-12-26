@@ -3,7 +3,9 @@
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use super::ServiceSnapshot::{AtomicTake, OrderedPublications, ServiceSnapshot};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -94,7 +96,7 @@ enum RuntimeHostInteractionTarget {
     OwnerHost,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct RuntimeHostInteractionPending {
     target: RuntimeHostInteractionTarget,
     request: RuntimeHostInteractionRequest,
@@ -102,10 +104,10 @@ struct RuntimeHostInteractionPending {
     completion: RuntimeHostInteractionCompletion,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum RuntimeHostInteractionCompletion {
     Acknowledgement,
-    Asynchronous(oneshot::Sender<RuntimeHostInteractionResponse>),
+    Asynchronous(Arc<AtomicTake<oneshot::Sender<RuntimeHostInteractionResponse>>>),
 }
 
 impl RuntimeHostInteractionRequest {
@@ -797,7 +799,7 @@ pub struct RuntimeHostInteractionAppNotificationPayload {
     pub messageTimestamp: Option<i64>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct RuntimeHostInteractionState {
     pending: BTreeMap<String, RuntimeHostInteractionPending>,
     nextSequence: u64,
@@ -805,7 +807,7 @@ struct RuntimeHostInteractionState {
 
 pub(crate) struct RuntimeHostInteractionBroker {
     systemCollectors: std::sync::atomic::AtomicUsize,
-    state: Mutex<RuntimeHostInteractionState>,
+    state: ServiceSnapshot<RuntimeHostInteractionState>,
     asyncChanged: Notify,
 }
 
@@ -814,13 +816,19 @@ struct PendingAsyncInteraction<'a> {
     requestId: String,
 }
 
+impl PendingAsyncInteraction<'_> {
+    /// Withdraws the request if no responder has claimed it.
+    fn withdraw(&self) -> bool {
+        let removed = self.broker.state.update(|state| state.pending.remove(&self.requestId)).is_some();
+        if removed { self.broker.notifyChanged(); }
+        removed
+    }
+}
+
 impl Drop for PendingAsyncInteraction<'_> {
     /// Withdraws a request when its caller times out or is cancelled.
     fn drop(&mut self) {
-        let mut state = self.broker.state.lock().expect("host interaction mutex poisoned");
-        if state.pending.remove(&self.requestId).is_some() {
-            self.broker.notifyChanged();
-        }
+        self.withdraw();
     }
 }
 
@@ -828,7 +836,7 @@ impl Default for RuntimeHostInteractionBroker {
     fn default() -> Self {
         Self {
             systemCollectors: Default::default(),
-            state: Mutex::new(RuntimeHostInteractionState::default()),
+            state: ServiceSnapshot::empty(),
             asyncChanged: Notify::new(),
         }
     }
@@ -836,15 +844,16 @@ impl Default for RuntimeHostInteractionBroker {
 
 
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ChatToolPermissionState {
     pending: BTreeMap<String, RuntimeHostInteractionToolPermissionRequest>,
     decisions: BTreeMap<String, String>,
+    publications: OrderedPublications<Vec<RuntimeHostInteractionToolPermissionRequest>>,
 }
 
 struct ChatToolPermissionBroker {
     scope: String,
-    state: Mutex<ChatToolPermissionState>,
+    state: ServiceSnapshot<ChatToolPermissionState>,
     changed: Notify,
     requests: MutableStateFlow<Vec<RuntimeHostInteractionToolPermissionRequest>>,
 }
@@ -853,14 +862,15 @@ impl Default for ChatToolPermissionBroker {
     fn default() -> Self {
         Self {
             scope: String::new(),
-            state: Mutex::new(ChatToolPermissionState::default()),
+            state: ServiceSnapshot::empty(),
             changed: Notify::new(),
             requests: mutableStateFlow(Vec::new()),
         }
     }
 }
 
-static CHAT_TOOL_PERMISSIONS: OnceLock<Mutex<BTreeMap<String, Arc<ChatToolPermissionBroker>>>> = OnceLock::new();
+static CHAT_TOOL_PERMISSIONS: ServiceSnapshot<BTreeMap<String, Arc<ChatToolPermissionBroker>>> =
+    ServiceSnapshot::empty();
 
 /// Retires a pending approval when its awaiting tool future completes or is cancelled.
 struct ChatToolPermissionRequestGuard<'a> {
@@ -871,39 +881,53 @@ struct ChatToolPermissionRequestGuard<'a> {
 impl Drop for ChatToolPermissionRequestGuard<'_> {
     /// Removes both request and decision so cancellation cannot leave an actionable stale prompt.
     fn drop(&mut self) {
-        let mut state = self.broker.state.lock().expect("tool permission mutex poisoned");
-        let removed = state.pending.remove(&self.requestId).is_some();
-        state.decisions.remove(&self.requestId);
-        if removed { self.broker.refreshRequests(&state); }
+        self.broker.change(|state| {
+            let removed = state.pending.remove(&self.requestId).is_some();
+            state.decisions.remove(&self.requestId);
+            ((), removed)
+        });
         self.broker.changed.notify_waiters();
     }
 }
 
 /// Returns approval state only for the addressed Core owner namespace.
 fn chatToolPermissionBroker(scope: &str) -> Arc<ChatToolPermissionBroker> {
-    CHAT_TOOL_PERMISSIONS.get_or_init(Default::default).lock().expect("Permission registry poisoned")
-        .entry(scope.into()).or_insert_with(|| Arc::new(ChatToolPermissionBroker { scope: scope.into(), ..Default::default() })).clone()
+    if let Some(broker) = CHAT_TOOL_PERMISSIONS.read().get(scope) { return broker.clone(); }
+    let broker = Arc::new(ChatToolPermissionBroker { scope: scope.into(), ..Default::default() });
+    CHAT_TOOL_PERMISSIONS.update(|brokers| brokers.entry(scope.into()).or_insert_with(|| broker.clone()).clone())
 }
 
 impl ChatToolPermissionBroker {
-    /// Publishes all unresolved requests to subscribed chat state flows.
-    fn refreshRequests(&self, state: &ChatToolPermissionState) {
-        let mut requests = state
-            .pending
-            .iter()
-            .filter(|(requestId, _)| !state.decisions.contains_key(*requestId))
-            .map(|(_, request)| request.clone())
-            .collect::<Vec<_>>();
-        requests.sort_by(|left, right| {
-            left.requestedAtMillis
-                .cmp(&right.requestedAtMillis)
-                .then_with(|| left.requestId.cmp(&right.requestId))
+    /// Commits a permission change, then publishes queued revisions in order.
+    fn change<T>(&self, apply: impl Fn(&mut ChatToolPermissionState) -> (T, bool)) -> T {
+        let (result, drain) = self.state.update(|state| {
+            let (result, publish) = apply(state);
+            let drain = if publish {
+                let requests = Self::pendingRequests(state);
+                state.publications.push(Arc::new(requests))
+            } else { false };
+            (result, drain)
         });
-        crate::services::WorkActivityService::permissionsChanged(&self.scope, requests.clone());
-        if self.requests.value() != requests {
-            self.requests.set_value(requests);
-            crate::plugins::toolpkg::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::notify(&self.scope);
+        if drain {
+            while let Some(requests) = self.state.update(|state| state.publications.pop()) {
+                crate::services::WorkActivityService::permissionsChanged(&self.scope, (*requests).clone());
+                if self.requests.value() != *requests {
+                    self.requests.set_value((*requests).clone());
+                    crate::plugins::toolpkg::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::notify(&self.scope);
+                }
+            }
         }
+        result
+    }
+
+    /// Reads unresolved requests in the order presented to the host.
+    fn pendingRequests(state: &ChatToolPermissionState) -> Vec<RuntimeHostInteractionToolPermissionRequest> {
+        let mut requests = state.pending.iter()
+            .filter(|(id, _)| !state.decisions.contains_key(*id))
+            .map(|(_, request)| request.clone()).collect::<Vec<_>>();
+        requests.sort_by(|left, right| left.requestedAtMillis.cmp(&right.requestedAtMillis)
+            .then_with(|| left.requestId.cmp(&right.requestId)));
+        requests
     }
 
     /// Adds one chat-bound request and awaits its decision or deadline.
@@ -919,80 +943,48 @@ impl ChatToolPermissionBroker {
         let requestId = Uuid::new_v4().to_string();
         let requestedAtMillis = i64::try_from(tryCurrentTimeMillisU128()?)
             .map_err(|_| "tool permission timestamp exceeds i64 milliseconds")?;
-        let _guard = ChatToolPermissionRequestGuard { broker: self, requestId: requestId.clone() };
-        {
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|error| format!("tool permission mutex poisoned: {error}"))?;
-            state.pending.insert(
-                requestId.clone(),
-                RuntimeHostInteractionToolPermissionRequest {
-                    requestId: requestId.clone(),
-                    chatId,
-                    tool,
-                    description,
-                    requestedAtMillis,
-                },
-            );
-            self.refreshRequests(&state);
-        }
+        let guard = ChatToolPermissionRequestGuard { broker: self, requestId: requestId.clone() };
+        let request = RuntimeHostInteractionToolPermissionRequest {
+            requestId: requestId.clone(), chatId, tool, description, requestedAtMillis,
+        };
+        self.change(|state| {
+            state.pending.insert(requestId.clone(), request.clone());
+            ((), true)
+        });
         self.changed.notify_waiters();
 
         let (timeoutSender, mut timeoutReceiver) = oneshot::channel();
-        if let Err(error) = defaultHostRuntimeTaskSchedulerHost()
-            .scheduleDelayedHostRuntimeTask(
-                "chat-tool-permission-timeout",
-                timeoutMillis,
-                Box::new(move || {
-                    let _ = timeoutSender.send(());
-                }),
-            )
-        {
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|lockError| format!("tool permission mutex poisoned: {lockError}"))?;
-            state.pending.remove(&requestId);
-            self.refreshRequests(&state);
-            self.changed.notify_waiters();
-            return Err(error.message);
-        }
+        defaultHostRuntimeTaskSchedulerHost().scheduleDelayedHostRuntimeTask(
+            "chat-tool-permission-timeout", timeoutMillis,
+            Box::new(move || { let _ = timeoutSender.send(()); }),
+        ).map_err(|error| error.message)?;
 
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            {
-                let mut state = self
-                    .state
-                    .lock()
-                    .map_err(|error| format!("tool permission mutex poisoned: {error}"))?;
-                if let Some(result) = state.decisions.remove(&requestId) {
-                    state.pending.remove(&requestId);
-                    self.refreshRequests(&state);
-                    return Ok(result);
-                }
+            if self.state.read().decisions.contains_key(&requestId) {
+                if let Some(result) = self.retire(&requestId, false) { return Ok(result); }
             }
             tokio::select! {
                 _ = &mut changed => {}
                 timeout = &mut timeoutReceiver => {
                     timeout.map_err(|_| "tool permission timeout task was cancelled".to_string())?;
-                    let mut state = self
-                        .state
-                        .lock()
-                        .map_err(|error| format!("tool permission mutex poisoned: {error}"))?;
-                    if let Some(result) = state.decisions.remove(&requestId) {
-                        state.pending.remove(&requestId);
-                        self.refreshRequests(&state);
-                        return Ok(result);
-                    }
-                    state.pending.remove(&requestId);
-                    self.refreshRequests(&state);
-                    return Err(format!("chat tool permission timed out: {requestId}"));
+                    let result = self.retire(&requestId, true);
+                    drop(guard);
+                    return result.ok_or_else(|| format!("chat tool permission timed out: {requestId}"));
                 }
             }
         }
+    }
+
+    /// Takes a decision and retires the request, also withdrawing it when the deadline wins.
+    fn retire(&self, requestId: &str, timedOut: bool) -> Option<String> {
+        self.change(|state| {
+            let result = state.decisions.remove(requestId);
+            let removed = (timedOut || result.is_some()) && state.pending.remove(requestId).is_some();
+            (result, removed)
+        })
     }
 
     /// Applies a decision only when the request belongs to the addressed chat.
@@ -1000,25 +992,19 @@ impl ChatToolPermissionBroker {
         if !matches!(result.as_str(), "allow" | "deny" | "allow_session") {
             return Err(format!("invalid tool permission decision: {result}"));
         }
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|error| format!("tool permission mutex poisoned: {error}"))?;
-        let Some(request) = state.pending.get(requestId) else {
-            return Err(format!(
-                "chat tool permission request not found: {requestId}"
-            ));
-        };
-        if request.chatId != chatId {
-            return Err(format!(
-                "chat does not own tool permission request: {requestId}"
-            ));
-        }
-        if state.decisions.contains_key(requestId) {
-            return Err(format!("tool permission request already resolved: {requestId}"));
-        }
-        state.decisions.insert(requestId.to_string(), result);
-        self.refreshRequests(&state);
+        self.change(|state| {
+            let Some(request) = state.pending.get(requestId) else {
+                return (Err(format!("chat tool permission request not found: {requestId}")), false);
+            };
+            if request.chatId != chatId {
+                return (Err(format!("chat does not own tool permission request: {requestId}")), false);
+            }
+            if state.decisions.contains_key(requestId) {
+                return (Err(format!("tool permission request already resolved: {requestId}")), false);
+            }
+            state.decisions.insert(requestId.to_string(), result.clone());
+            (Ok(()), true)
+        })?;
         self.changed.notify_waiters();
         Ok(())
     }
@@ -1059,37 +1045,67 @@ impl Drop for RuntimeImageRequest {
     }
 }
 
-/// Accumulates at most sixteen MiB without buffering an unbounded chunk queue.
-#[derive(Default)]
+/// Tracks the accepted chunks for one image, bounded by the download byte budget.
+#[derive(Clone, Default)]
+struct RuntimeImageChunks {
+    chunks: Vec<Arc<Vec<u8>>>,
+    len: usize,
+    closed: bool,
+}
+
+/// Accepts synchronous host callbacks and delivers a single terminal result.
 struct RuntimeImageBuffer {
-    bytes: Vec<u8>,
-    completion: Option<oneshot::Sender<Result<Vec<u8>, String>>>,
+    state: ServiceSnapshot<RuntimeImageChunks>,
+    completion: AtomicTake<oneshot::Sender<Result<Vec<u8>, String>>>,
 }
 
 impl RuntimeImageBuffer {
-    /// Accepts a chunk or terminates the request when its byte budget is exceeded.
-    fn push(&mut self, chunk: Vec<u8>) {
-        if self.completion.is_none() {
-            return;
+    /// Creates an empty buffer with exclusive terminal delivery ownership.
+    fn new(completion: oneshot::Sender<Result<Vec<u8>, String>>) -> Self {
+        Self {
+            state: ServiceSnapshot::empty(),
+            completion: AtomicTake::new(completion),
         }
-        if chunk.len() > 16 * 1024 * 1024 - self.bytes.len() {
-            self.finish(Err("Image exceeded 16 MiB size limit".to_string()));
-            return;
-        }
-        self.bytes.extend_from_slice(&chunk);
     }
 
-    /// Publishes exactly one terminal result and releases the buffered bytes.
-    fn finish(&mut self, result: Result<(), String>) {
+    /// Accepts a chunk or closes the buffer when its byte budget is exceeded.
+    fn push(&self, chunk: Vec<u8>) {
+        if chunk.is_empty() { return; }
+        let chunk = Arc::new(chunk);
+        let oversized = self.state.update(|state| {
+            if state.closed { return false; }
+            if chunk.len() > 16 * 1024 * 1024 - state.len {
+                state.closed = true;
+                state.chunks.clear();
+                return true;
+            }
+            state.len += chunk.len();
+            state.chunks.push(chunk.clone());
+            false
+        });
+        if oversized { self.deliver(Err("Image exceeded 16 MiB size limit".to_string())); }
+    }
+
+    /// Claims completion and assembles the downloaded bytes in callback order.
+    fn finish(&self, result: Result<(), String>) {
+        let chunks = self.state.update(|state| {
+            if state.closed { return None; }
+            state.closed = true;
+            Some((state.len, std::mem::take(&mut state.chunks)))
+        });
+        if let Some((len, chunks)) = chunks {
+            self.deliver(result.and_then(|()| {
+                if len == 0 { return Err("Image response was empty".to_string()); }
+                let mut bytes = Vec::with_capacity(len);
+                for chunk in chunks { bytes.extend_from_slice(&chunk); }
+                Ok(bytes)
+            }));
+        }
+    }
+
+    /// Sends the terminal result claimed by the winning state update.
+    fn deliver(&self, result: Result<Vec<u8>, String>) {
         if let Some(completion) = self.completion.take() {
-            let bytes = std::mem::take(&mut self.bytes);
-            let result = result.and_then(|()| {
-                if bytes.is_empty() {
-                    Err("Image response was empty".to_string())
-                } else {
-                    Ok(bytes)
-                }
-            });
             let _ = completion.send(result);
         }
     }
@@ -1104,28 +1120,23 @@ mod runtimeImageBufferTests {
     #[test]
     fn rejectsOversizedImage() {
         let (sender, mut receiver) = oneshot::channel();
-        let mut buffer = RuntimeImageBuffer {
-            bytes: vec![0; 16 * 1024 * 1024],
-            completion: Some(sender),
-        };
+        let buffer = RuntimeImageBuffer::new(sender);
+        buffer.push(vec![0; 16 * 1024 * 1024]);
         buffer.push(vec![1]);
         assert_eq!(
             receiver.try_recv().unwrap().unwrap_err(),
             "Image exceeded 16 MiB size limit"
         );
-        assert!(buffer.bytes.is_empty());
+        assert!(buffer.state.read().chunks.is_empty());
         buffer.push(vec![2]);
-        assert!(buffer.bytes.is_empty());
+        assert!(buffer.state.read().chunks.is_empty());
     }
 
     /// Verifies ordered chunks are delivered only after successful completion.
     #[test]
     fn completesOrderedImage() {
         let (sender, mut receiver) = oneshot::channel();
-        let mut buffer = RuntimeImageBuffer {
-            bytes: Vec::new(),
-            completion: Some(sender),
-        };
+        let buffer = RuntimeImageBuffer::new(sender);
         buffer.push(vec![1, 2]);
         buffer.push(vec![3]);
         buffer.finish(Ok(()));
@@ -1136,10 +1147,7 @@ mod runtimeImageBufferTests {
     #[test]
     fn rejectsEmptyImage() {
         let (sender, mut receiver) = oneshot::channel();
-        let mut buffer = RuntimeImageBuffer {
-            bytes: Vec::new(),
-            completion: Some(sender),
-        };
+        let buffer = RuntimeImageBuffer::new(sender);
         buffer.finish(Ok(()));
         assert_eq!(
             receiver.try_recv().unwrap().unwrap_err(),
@@ -1201,10 +1209,7 @@ impl RuntimeImageStream {
             host,
         };
         let (sender, receiver) = oneshot::channel();
-        let buffer = Arc::new(Mutex::new(RuntimeImageBuffer {
-            bytes: Vec::new(),
-            completion: Some(sender),
-        }));
+        let buffer = Arc::new(RuntimeImageBuffer::new(sender));
         let chunkBuffer = buffer.clone();
         request
             .host
@@ -1226,8 +1231,8 @@ impl RuntimeImageStream {
                     proxyPort: 0,
                 },
                 Arc::new(|| {}),
-                Arc::new(move |chunk| chunkBuffer.lock().expect("image buffer lock").push(chunk)),
-                Arc::new(move |result| buffer.lock().expect("image buffer lock").finish(result)),
+                Arc::new(move |chunk| chunkBuffer.push(chunk)),
+                Arc::new(move |result| buffer.finish(result)),
             )
             .map_err(|error| error.message)?;
         let scheduler = defaultHostRuntimeTaskSchedulerHost();
@@ -1319,8 +1324,7 @@ impl Stream for RuntimeHostInteractionEventStream {
                 changed.as_mut().enable();
                 let next = broker
                     .state
-                    .lock()
-                    .expect("host interaction mutex poisoned")
+                    .read()
                     .pending
                     .values()
                     .filter(|pending| {
@@ -1668,7 +1672,7 @@ pub async fn requestOwnerLocalInference(
 
 /// Returns unresolved public requests for plugin approval presenters across chats.
 pub fn pendingToolPermissions(scope: &str) -> Vec<RuntimeHostInteractionToolPermissionRequest> {
-    let mut requests = chatToolPermissionBroker(scope).requests.value();
+    let mut requests = ChatToolPermissionBroker::pendingRequests(&chatToolPermissionBroker(scope).state.read());
     for request in &mut requests {
         request.tool.parameters.retain(|parameter| !matches!(parameter.name.as_str(),
             "__operit_package_caller_name" | "__operit_package_chat_id" | "__operit_package_caller_card_id"));
@@ -1736,9 +1740,10 @@ fn runtimeHostInteractionBroker() -> Arc<RuntimeHostInteractionBroker> {
 
 /// Shares a broker only between hosts carrying the same explicit owner namespace.
 pub(crate) fn scopedBroker(scope: &str) -> Arc<RuntimeHostInteractionBroker> {
-    static BROKERS: OnceLock<Mutex<BTreeMap<String, Arc<RuntimeHostInteractionBroker>>>> = OnceLock::new();
-    BROKERS.get_or_init(Default::default).lock().expect("Owner broker registry poisoned")
-        .entry(scope.into()).or_default().clone()
+    static BROKERS: ServiceSnapshot<BTreeMap<String, Arc<RuntimeHostInteractionBroker>>> =
+        ServiceSnapshot::empty();
+    if let Some(broker) = BROKERS.read().get(scope) { return broker.clone(); }
+    BROKERS.update(|brokers| brokers.entry(scope.into()).or_default().clone())
 }
 
 impl RuntimeHostInteractionEventStream {
@@ -1768,17 +1773,17 @@ impl RuntimeHostInteractionBroker {
         let scheduler = defaultHostRuntimeTaskSchedulerHost();
         let requestId = request.requestId.clone();
         let (sender, mut receiver) = oneshot::channel();
-        {
-            let mut state = self.state.lock().map_err(|_| "host interaction mutex poisoned")?;
+        let reply = Arc::new(AtomicTake::new(sender));
+        self.state.update(|state| {
             let sequence = state.nextSequence;
             state.nextSequence = state.nextSequence.wrapping_add(1);
             state.pending.insert(requestId.clone(), RuntimeHostInteractionPending {
-                target,
-                request,
+                target: target.clone(),
+                request: request.clone(),
                 sequence,
-                completion: RuntimeHostInteractionCompletion::Asynchronous(sender),
+                completion: RuntimeHostInteractionCompletion::Asynchronous(reply.clone()),
             });
-        }
+        });
         let pending = PendingAsyncInteraction {
             broker: self,
             requestId: requestId.clone(),
@@ -1789,9 +1794,11 @@ impl RuntimeHostInteractionBroker {
             result = &mut receiver => result.map_err(|_| "host interaction reply channel closed")?,
             result = scheduler.waitForHostRuntimeDelay(timeoutMillis) => {
                 result.map_err(|error| error.message)?;
-                // Withdraw under the same lock that guards reply delivery.
-                drop(pending);
-                receiver.try_recv().map_err(|_| format!("host interaction timed out: {requestId}"))?
+                if pending.withdraw() {
+                    return Err(format!("host interaction timed out: {requestId}"));
+                }
+                // The responder already claimed the request and owns delivery.
+                receiver.await.map_err(|_| "host interaction reply channel closed")?
             }
         };
         match response.error.as_ref() {
@@ -1806,24 +1813,18 @@ impl RuntimeHostInteractionBroker {
         requestId: &str,
         response: RuntimeHostInteractionResponse,
     ) -> Result<(), String> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|error| format!("host interaction mutex poisoned: {error}"))?;
-        let Some(pending) = state.pending.get(requestId) else {
-            return Err(format!("host interaction request not found: {requestId}"));
-        };
-        if matches!(pending.completion, RuntimeHostInteractionCompletion::Acknowledgement) {
-            return Err(format!(
-                "host interaction notification must be acknowledged: {requestId}"
-            ));
-        }
-        let pending = state.pending.remove(requestId).expect("response target was validated");
-        match pending.completion {
-            RuntimeHostInteractionCompletion::Asynchronous(reply) => {
-                let _ = reply.send(response);
-            }
-            RuntimeHostInteractionCompletion::Acknowledgement => unreachable!("response target was validated"),
+        let reply = self.state.update(|state| {
+            let pending = state.pending.get(requestId)
+                .ok_or_else(|| format!("host interaction request not found: {requestId}"))?;
+            let RuntimeHostInteractionCompletion::Asynchronous(reply) = &pending.completion else {
+                return Err(format!("host interaction notification must be acknowledged: {requestId}"));
+            };
+            let reply = reply.clone();
+            state.pending.remove(requestId);
+            Ok(reply)
+        })?;
+        if let Some(reply) = reply.take() {
+            let _ = reply.send(response);
         }
         self.notifyChanged();
         Ok(())
@@ -1836,34 +1837,30 @@ impl RuntimeHostInteractionBroker {
         request: RuntimeHostInteractionRequest,
     ) {
         let requestId = request.requestId.clone();
-        let mut state = self.state.lock().expect("host interaction mutex poisoned");
-        let sequence = state.nextSequence;
-        state.nextSequence = state.nextSequence.wrapping_add(1);
-        state.pending.insert(
-            requestId,
-            RuntimeHostInteractionPending {
-                target,
-                request,
+        self.state.update(|state| {
+            let sequence = state.nextSequence;
+            state.nextSequence = state.nextSequence.wrapping_add(1);
+            state.pending.insert(requestId.clone(), RuntimeHostInteractionPending {
+                target: target.clone(),
+                request: request.clone(),
                 sequence,
                 completion: RuntimeHostInteractionCompletion::Acknowledgement,
-            },
-        );
+            });
+        });
         self.notifyChanged();
     }
 
     /// Removes one non-blocking notification after the owner host consumes it.
     fn acknowledge(&self, requestId: &str) -> Result<(), String> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|error| format!("host interaction mutex poisoned: {error}"))?;
-        let Some(pending) = state.pending.get(requestId) else {
-            return Err(format!("host interaction request not found: {requestId}"));
-        };
-        if !matches!(pending.completion, RuntimeHostInteractionCompletion::Acknowledgement) {
-            return Err(format!("host interaction requires a response: {requestId}"));
-        }
-        state.pending.remove(requestId);
+        self.state.update(|state| {
+            let pending = state.pending.get(requestId)
+                .ok_or_else(|| format!("host interaction request not found: {requestId}"))?;
+            if !matches!(pending.completion, RuntimeHostInteractionCompletion::Acknowledgement) {
+                return Err(format!("host interaction requires a response: {requestId}"));
+            }
+            state.pending.remove(requestId);
+            Ok(())
+        })?;
         self.notifyChanged();
         Ok(())
     }
@@ -1883,10 +1880,10 @@ mod tests {
             tool: RuntimeHostInteractionToolPermissionTool { name: "write_file".into(), parameters: vec![] },
             description: "Write".into(), requestedAtMillis: 1,
         };
-        let mut state = first.state.lock().unwrap();
-        state.pending.insert(request.requestId.clone(), request);
-        first.refreshRequests(&state);
-        drop(state);
+        first.change(|state| {
+            state.pending.insert(request.requestId.clone(), request.clone());
+            ((), true)
+        });
         assert_eq!(pendingToolPermissions("permission-core-first").len(), 1);
         assert!(pendingToolPermissions("permission-core-second").is_empty());
         assert!(second.respond("same-chat", "owner-request", "allow".into()).is_err());
@@ -1904,8 +1901,8 @@ mod tests {
         let request = RuntimeHostInteractionRequest::fileOpen(RuntimeHostInteractionFileOpenPayload { path: "/operitapp/data/test".into() });
         let id = request.requestId.clone();
         first.publish(RuntimeHostInteractionTarget::OwnerHost, request);
-        assert!(first.state.lock().unwrap().pending.contains_key(&id));
-        assert!(!second.state.lock().unwrap().pending.contains_key(&id));
+        assert!(first.state.read().pending.contains_key(&id));
+        assert!(!second.state.read().pending.contains_key(&id));
         assert!(second.acknowledge(&id).is_err());
         assert!(second.respond(&id, RuntimeHostInteractionResponse::empty()).is_err());
         first.acknowledge(&id).unwrap();
@@ -1920,7 +1917,7 @@ mod tests {
             RuntimeHostInteractionTarget::OwnerHost, request, Duration::from_secs(5),
         ));
         assert!(futures_util::poll!(waiting.as_mut()).is_pending());
-        assert!(!second.state.lock().unwrap().pending.contains_key(&id));
+        assert!(!second.state.read().pending.contains_key(&id));
         let mut response = RuntimeHostInteractionResponse::empty();
         response.systemOperation = Some(RuntimeHostInteractionSystemOperationResponse { resultJson: "{\"success\":true}".into() });
         first.respond(&id, response).unwrap();
@@ -1966,23 +1963,23 @@ mod tests {
             RuntimeHostInteractionTarget::OwnerHost, expiring, Duration::ZERO,
         ).await.unwrap_err();
         assert_eq!(error, format!("host interaction timed out: {expiringId}"));
-        let state = broker.state.lock().unwrap();
+        let state = broker.state.read();
         assert!(state.pending.is_empty());
     }
 
     /// Creates an isolated broker snapshot with requests in two different chats.
     fn permissionBroker() -> ChatToolPermissionBroker {
         let broker = ChatToolPermissionBroker::default();
-        let mut state = broker.state.lock().unwrap();
-        for (id, chat, time) in [("first", "chat-a", 1), ("second", "chat-b", 2)] {
-            state.pending.insert(id.into(), RuntimeHostInteractionToolPermissionRequest {
-                requestId: id.into(), chatId: chat.into(),
-                tool: RuntimeHostInteractionToolPermissionTool { name: "write_file".into(), parameters: vec![] },
-                description: "Write a file".into(), requestedAtMillis: time,
-            });
-        }
-        broker.refreshRequests(&state);
-        drop(state);
+        broker.change(|state| {
+            for (id, chat, time) in [("first", "chat-a", 1), ("second", "chat-b", 2)] {
+                state.pending.insert(id.into(), RuntimeHostInteractionToolPermissionRequest {
+                    requestId: id.into(), chatId: chat.into(),
+                    tool: RuntimeHostInteractionToolPermissionTool { name: "write_file".into(), parameters: vec![] },
+                    description: "Write a file".into(), requestedAtMillis: time,
+                });
+            }
+            ((), true)
+        });
         broker
     }
 
@@ -1995,7 +1992,7 @@ mod tests {
         assert_eq!(broker.requests.value().len(), 2);
         broker.respond("chat-a", "first", "allow_session".into()).unwrap();
         assert!(broker.respond("chat-a", "first", "deny".into()).is_err());
-        assert_eq!(broker.state.lock().unwrap().decisions["first"], "allow_session");
+        assert_eq!(broker.state.read().decisions["first"], "allow_session");
         let pending = broker.requests.value();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].requestId, "second");
@@ -2010,7 +2007,7 @@ mod tests {
         assert_eq!(broker.requests.value()[0].requestId, "second");
         broker.respond("chat-b", "second", "deny".into()).unwrap();
         drop(ChatToolPermissionRequestGuard { broker: &broker, requestId: "second".into() });
-        let state = broker.state.lock().unwrap();
+        let state = broker.state.read();
         assert!(state.pending.is_empty());
         assert!(state.decisions.is_empty());
         assert!(broker.requests.value().is_empty());
@@ -2093,22 +2090,23 @@ mod tests {
         );
         let requestId = request.requestId.clone();
         let (sender, mut receiver) = oneshot::channel();
-        broker.state.lock().unwrap().pending.insert(
+        let reply = Arc::new(AtomicTake::new(sender));
+        broker.state.update(|state| state.pending.insert(
             requestId.clone(),
             RuntimeHostInteractionPending {
                 target: RuntimeHostInteractionTarget::OwnerHost,
-                request,
+                request: request.clone(),
                 sequence: 0,
-                completion: RuntimeHostInteractionCompletion::Asynchronous(sender),
+                completion: RuntimeHostInteractionCompletion::Asynchronous(reply.clone()),
             },
-        );
+        ));
         let mut response = RuntimeHostInteractionResponse::empty();
         response.error = Some("native open failed".to_string());
 
         broker.respond(&requestId, response).unwrap();
 
         {
-            let state = broker.state.lock().unwrap();
+            let state = broker.state.read();
             assert!(!state.pending.contains_key(&requestId));
             assert_eq!(
                 receiver.try_recv().unwrap().error.as_deref(),

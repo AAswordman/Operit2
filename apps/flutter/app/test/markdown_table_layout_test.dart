@@ -10,12 +10,52 @@ import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/common/components/RetainedPage.dart';
 import 'package:operit2/ui/common/markdown/EnhancedTableBlock.dart';
 import 'package:operit2/ui/common/markdown/MarkdownLatexBlock.dart';
+import 'package:operit2/ui/common/markdown/MarkdownRemoteImage.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 import 'support/semantic_markdown_fixture.dart';
 
 /// Verifies table sizing with indivisible math and wrapping prose.
 void main() {
+  testWidgets('table renders image blocks as previewable thumbnails', (
+    tester,
+  ) async {
+    const source = '![默认状态](device-space.png)';
+    await _pumpTable(
+      tester,
+      '| 截图 |\n| --- |\n| $source |',
+      settle: false,
+      split: (text) async {
+        if (text != source) return _splitCell(text);
+        return [
+          for (final event in [
+            'markdownBlockStart',
+            'markdownBlockChunk',
+            'markdownBlockEnd',
+          ])
+            MarkdownStreamEvent(
+              chatId: 'test',
+              eventType: event,
+              value: event == 'markdownBlockChunk' ? text : null,
+              id: null,
+              blockId: 1,
+              inlineId: null,
+              parentBlockId: null,
+              nodeType: 'Image',
+              headerLevel: null,
+              xml: null,
+            ),
+        ];
+      },
+    );
+    final image = tester.widget<MarkdownRemoteImage>(
+      find.byType(MarkdownRemoteImage),
+    );
+    expect(image.url, 'device-space.png');
+    expect(image.alt, '默认状态');
+    expect(image.enablePreview, isTrue);
+    expect(find.text(source, findRichText: true), findsNothing);
+  });
   testWidgets('table exposes ordered cells and reveals accessibility focus', (
     tester,
   ) async {
@@ -393,6 +433,7 @@ Future<void> _pumpTable(
   WidgetTester tester,
   String table, {
   Future<List<MarkdownStreamEvent>> Function(String)? split,
+  bool settle = true,
   bool retained = false,
   bool active = true,
 }) async {
@@ -424,7 +465,12 @@ Future<void> _pumpTable(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    // Render the parsed cell without waiting for the runtime file service.
+    await tester.pump();
+  }
 }
 
 /// Supplies the semantic events for one plain-text or inline-math cell.

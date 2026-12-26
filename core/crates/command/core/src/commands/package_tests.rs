@@ -60,7 +60,7 @@ async fn exercise_package_commands() {
     operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(storage.clone());
     let mut app = OperitApplication::newWithContext(hosts);
     let package_manager = app.packageManager();
-    package_manager.lock().unwrap().claimInitialPackageRegistryLoad().unwrap();
+    package_manager.load_full().claimInitialPackageRegistryLoad().unwrap();
     RuntimePackageManager::reloadRegistry(Arc::clone(&package_manager)).await.unwrap();
 
     let archive_path = root.join("artifacts/cli.toolpkg");

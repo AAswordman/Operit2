@@ -135,13 +135,20 @@ impl Journal {
     pub(crate) fn write_entity_version(
         tx: &mut dyn RuntimeSqliteTransaction, key: &str, order: &Revision, bootstrap: bool,
     ) -> Result<(), Error> {
-        tx.execute("INSERT INTO entity_versions(entity_key,business_time,origin,sequence) VALUES(?1,?2,?3,?4)
+        Self::advance_entity_version(tx, key, order, bootstrap).map(|_| ())
+    }
+
+    /// Return the conflict decision made by the same statement that persists it.
+    pub(crate) fn advance_entity_version(
+        tx: &mut dyn RuntimeSqliteTransaction, key: &str, order: &Revision, bootstrap: bool,
+    ) -> Result<bool, Error> {
+        let changed = tx.execute("INSERT INTO entity_versions(entity_key,business_time,origin,sequence) VALUES(?1,?2,?3,?4)
             ON CONFLICT(entity_key) DO UPDATE SET business_time=excluded.business_time,
                 origin=excluded.origin,sequence=excluded.sequence
             WHERE ?5 OR (excluded.business_time,excluded.origin,excluded.sequence) > (business_time,origin,sequence)",
             vec![text(key), SqliteValue::Integer(order.createdAt), text(&order.originDeviceId),
                 SqliteValue::Integer(order.sequence), SqliteValue::Integer(i64::from(bootstrap))])?;
-        Ok(())
+        Ok(changed != 0)
     }
 
     /// Reads only the requested conflict keys in one indexed snapshot.

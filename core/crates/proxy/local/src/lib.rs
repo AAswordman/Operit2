@@ -39,7 +39,7 @@ pub struct LocalCoreProxy {
     application: Arc<Mutex<OperitApplication>>,
     // Factory access shares live services without contending with application calls.
     applicationServices: Arc<OperitApplication>,
-    applicationSharedClient: Arc<std::sync::Mutex<std::sync::Weak<LocalApplicationSharedClient<Self>>>>,
+    applicationSharedClient: Arc<arc_swap::ArcSwap<std::sync::Weak<LocalApplicationSharedClient<Self>>>>,
     // Retains the shared command view; its executor holds only a Weak reference.
     #[cfg(not(target_arch = "wasm32"))]
     _coreCommandRuntime: Option<Arc<OperitApplication>>,
@@ -141,8 +141,7 @@ impl LocalCoreProxy {
         let spaceRuntime = Arc::new(operit_node_runtime::SpaceRuntime::SpaceRuntime::new(
             chatRuntimeHolder.clone(),
         ));
-        let toolPkgShutdown = Arc::new(application.toolHandler.getOrCreatePackageManager()
-            .lock().expect("package manager mutex poisoned").executionEngineShutdown());
+        let toolPkgShutdown = Arc::new(application.toolHandler.getOrCreatePackageManager().load_full().executionEngineShutdown());
         Self {
             peerServices: Arc::new(std::sync::OnceLock::new()),
             hostManager: application.hostManager.clone(),
@@ -151,7 +150,7 @@ impl LocalCoreProxy {
             toolPkgShutdown,
             applicationServices: Arc::new(application.sharedCoreCommandRuntime()),
             application: Arc::new(Mutex::new(application)),
-            applicationSharedClient: Arc::new(std::sync::Mutex::new(std::sync::Weak::new())),
+            applicationSharedClient: Arc::new(arc_swap::ArcSwap::from_pointee(std::sync::Weak::new())),
             #[cfg(not(target_arch = "wasm32"))]
             _coreCommandRuntime: coreCommandRuntime,
             chatRuntimeHolder,
@@ -253,14 +252,18 @@ impl LocalCoreProxy {
     /// Shares the live application client across generated facades without retaining a cycle.
     #[allow(non_snake_case)]
     pub fn localApplicationSharedClient(&self) -> Arc<dyn CoreLinkSharedClient + Send + Sync> {
-        let mut shared = self.applicationSharedClient.lock()
-            .expect("Local application client lock poisoned");
-        if let Some(client) = shared.upgrade() {
-            return client;
+        let mut current = self.applicationSharedClient.load_full();
+        loop {
+            if let Some(client) = current.upgrade() {
+                return client;
+            }
+            let client = Arc::new(LocalApplicationSharedClient::new(Arc::new(self.clone()), "core/application"));
+            let previous = self.applicationSharedClient.compare_and_swap(&current, Arc::new(Arc::downgrade(&client)));
+            if Arc::ptr_eq(&previous, &current) {
+                return client;
+            }
+            current = arc_swap::Guard::into_inner(previous);
         }
-        let client = Arc::new(LocalApplicationSharedClient::new(Arc::new(self.clone()), "core/application"));
-        *shared = Arc::downgrade(&client);
-        client
     }
 
     /// Builds the shared node capability container over this Core's Host APIs.

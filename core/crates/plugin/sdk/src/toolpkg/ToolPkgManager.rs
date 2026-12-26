@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Arc;
+
+use arc_swap::{ArcSwap, Guard};
 
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use serde_json::Value;
@@ -81,8 +83,8 @@ impl Drop for ToolPkgExecutionEngineLease {
     }
 }
 
-/// Tracks live engines and revocation generations under the same registry lock.
-#[derive(Default)]
+/// Tracks live engines and revocation generations together.
+#[derive(Clone, Default)]
 struct ToolPkgExecutionEngineRegistry {
     mainScripts: BTreeMap<String, String>,
     entries: BTreeMap<String, ToolPkgExecutionEngineEntry>,
@@ -91,23 +93,55 @@ struct ToolPkgExecutionEngineRegistry {
     closed: bool,
 }
 
+impl ToolPkgExecutionEngineRegistry {
+    /// Returns the generations that must survive engine creation before publication.
+    fn generation(&self, owner: &str) -> ExecutionEngineGeneration {
+        (self.factoryGeneration, self.packageGeneration(owner))
+    }
+
+    /// Returns the current revocation generation for a container.
+    fn packageGeneration(&self, owner: &str) -> u64 {
+        self.packageGenerations.get(owner).copied().unwrap_or(0)
+    }
+
+    /// Removes matching entries for shutdown after the snapshot is published.
+    fn detach(&mut self, should_remove: impl Fn(&ToolPkgExecutionEngineEntry) -> bool) -> Vec<Arc<dyn JsExecutionEngine>> {
+        self.entries.extract_if(.., |_, entry| should_remove(entry))
+            .map(|(_, entry)| entry.engine).collect()
+    }
+
+    /// Revokes contexts and cached sources for the selected containers.
+    fn revokeContainers(&mut self, names: &[String]) -> Vec<Arc<dyn JsExecutionEngine>> {
+        for name in names {
+            self.mainScripts.remove(name);
+            *self.packageGenerations.entry(name.clone()).or_insert(0) += 1;
+        }
+        self.detach(|entry| names.contains(&entry.containerPackageName))
+    }
+}
+
 type ExecutionEngineGeneration = (u64, u64);
 
-/// Holds source fingerprints prepared before entering the owning registry's publication lock.
+/// Holds catalog declarations and their prepared source fingerprints.
+#[derive(Clone, Default)]
 pub struct PreparedToolPkgRuntimeMaps {
     containers: BTreeMap<String, ToolPkgContainerRuntime>,
     subpackages: BTreeMap<String, ToolPkgSubpackageRuntime>,
     revisions: BTreeMap<String, Option<u64>>,
 }
 
+/// Publishes catalog declarations and execution generations together.
+#[derive(Clone, Default)]
+struct ToolPkgState {
+    catalog: Arc<PreparedToolPkgRuntimeMaps>,
+    engines: Arc<ToolPkgExecutionEngineRegistry>,
+}
+
 /// Manages loaded ToolPkg runtimes, resources, listeners, and execution engines.
 #[derive(Clone)]
 pub struct ToolPkgManager {
-    containers: Arc<RwLock<BTreeMap<String, ToolPkgContainerRuntime>>>,
-    subpackageByPackageName: Arc<RwLock<BTreeMap<String, ToolPkgSubpackageRuntime>>>,
-    runtimeRevisions: Arc<RwLock<BTreeMap<String, Option<u64>>>>,
-    runtimeChangeListeners: Arc<Mutex<Vec<ToolPkgRuntimeChangeListener>>>,
-    toolPkgExecutionEngines: Arc<Mutex<ToolPkgExecutionEngineRegistry>>,
+    state: Arc<ArcSwap<ToolPkgState>>,
+    runtimeChangeListeners: Arc<ArcSwap<Vec<ToolPkgRuntimeChangeListener>>>,
     executionEngineFactory: Arc<dyn ToolPkgExecutionEngineFactory>,
     assetSource: Arc<dyn ToolPkgAssetSource>,
     filesystem: Arc<VisualFileSystem>,
@@ -121,14 +155,25 @@ impl ToolPkgManager {
         filesystem: Arc<VisualFileSystem>,
     ) -> Self {
         Self {
-            containers: Arc::new(RwLock::new(BTreeMap::new())),
-            subpackageByPackageName: Arc::new(RwLock::new(BTreeMap::new())),
-            runtimeRevisions: Arc::new(RwLock::new(BTreeMap::new())),
-            runtimeChangeListeners: Arc::new(Mutex::new(Vec::new())),
-            toolPkgExecutionEngines: Arc::new(Mutex::new(ToolPkgExecutionEngineRegistry::default())),
+            state: Arc::new(ArcSwap::from_pointee(ToolPkgState::default())),
+            runtimeChangeListeners: Arc::new(ArcSwap::from_pointee(Vec::new())),
             executionEngineFactory,
             assetSource,
             filesystem,
+        }
+    }
+
+    /// Applies a pure transition and returns the result of the committed snapshot.
+    fn updateState<R>(&self, change: impl Fn(&mut ToolPkgState) -> R) -> R {
+        let mut previous = self.state.load_full();
+        loop {
+            let mut next = (*previous).clone();
+            let result = change(&mut next);
+            let observed = self.state.compare_and_swap(&previous, Arc::new(next));
+            if Arc::ptr_eq(&previous, &observed) {
+                return result;
+            }
+            previous = Guard::into_inner(observed);
         }
     }
 
@@ -156,28 +201,21 @@ impl ToolPkgManager {
     /// Returns whether a package name belongs to a registered ToolPkg container.
     #[allow(non_snake_case)]
     pub fn isToolPkgContainer(&self, packageName: &str) -> bool {
-        self.containers
-            .read()
-            .expect("toolpkg container runtime lock poisoned")
+        self.state.load().catalog.containers
             .contains_key(packageName.trim())
     }
 
     /// Returns whether a package name resolves to a ToolPkg subpackage.
     #[allow(non_snake_case)]
     pub fn hasSubpackage(&self, packageName: &str) -> bool {
-        self.subpackageByPackageName
-            .read()
-            .expect("toolpkg subpackage runtime lock poisoned")
+        self.state.load().catalog.subpackages
             .contains_key(packageName.trim())
     }
 
     /// Returns all registered ToolPkg container runtimes in stable name order.
     #[allow(non_snake_case)]
     pub fn getToolPkgContainerRuntimes(&self) -> Vec<ToolPkgContainerRuntime> {
-        let mut runtimes = self
-            .containers
-            .read()
-            .expect("toolpkg container runtime lock poisoned")
+        let mut runtimes = self.state.load().catalog.containers
             .values()
             .cloned()
             .collect::<Vec<_>>();
@@ -188,18 +226,14 @@ impl ToolPkgManager {
     /// Returns the registered ToolPkg container map keyed by package name.
     #[allow(non_snake_case)]
     pub fn getToolPkgContainerRuntimeMap(&self) -> BTreeMap<String, ToolPkgContainerRuntime> {
-        self.containers
-            .read()
-            .expect("toolpkg container runtime lock poisoned")
+        self.state.load().catalog.containers
             .clone()
     }
 
     /// Returns the registered ToolPkg subpackage map keyed by package name.
     #[allow(non_snake_case)]
     pub fn getToolPkgSubpackageRuntimeMap(&self) -> BTreeMap<String, ToolPkgSubpackageRuntime> {
-        self.subpackageByPackageName
-            .read()
-            .expect("toolpkg subpackage runtime lock poisoned")
+        self.state.load().catalog.subpackages
             .clone()
     }
 
@@ -209,9 +243,7 @@ impl ToolPkgManager {
         &self,
         containerPackageName: &str,
     ) -> Option<ToolPkgContainerRuntime> {
-        self.containers
-            .read()
-            .expect("toolpkg container runtime lock poisoned")
+        self.state.load().catalog.containers
             .get(containerPackageName.trim())
             .cloned()
     }
@@ -222,9 +254,7 @@ impl ToolPkgManager {
         &self,
         packageName: &str,
     ) -> Option<ToolPkgSubpackageRuntime> {
-        self.subpackageByPackageName
-            .read()
-            .expect("toolpkg subpackage runtime lock poisoned")
+        self.state.load().catalog.subpackages
             .get(packageName.trim())
             .cloned()
     }
@@ -236,14 +266,9 @@ impl ToolPkgManager {
         loadResult: &ToolPkgLoadResult,
         availablePackages: &BTreeMap<String, ToolPackage>,
     ) -> bool {
-        let containers = self
-            .containers
-            .read()
-            .expect("toolpkg container runtime lock poisoned");
-        let subpackages = self
-            .subpackageByPackageName
-            .read()
-            .expect("toolpkg subpackage runtime lock poisoned");
+        let state = self.state.load();
+        let containers = &state.catalog.containers;
+        let subpackages = &state.catalog.subpackages;
         Self::canRegisterToolPkgInRegistry(loadResult, availablePackages, &containers, &subpackages, None)
     }
 
@@ -255,9 +280,9 @@ impl ToolPkgManager {
         loadResult: &ToolPkgLoadResult,
         availablePackages: &BTreeMap<String, ToolPackage>,
     ) -> bool {
-        let containers = self.containers.read().expect("toolpkg container runtime lock poisoned");
-        let subpackages = self.subpackageByPackageName
-            .read().expect("toolpkg subpackage runtime lock poisoned");
+        let state = self.state.load();
+        let containers = &state.catalog.containers;
+        let subpackages = &state.catalog.subpackages;
         containers.contains_key(oldContainerName) && Self::canRegisterToolPkgInRegistry(
             loadResult, availablePackages, &containers, &subpackages, Some(oldContainerName),
         )
@@ -340,24 +365,19 @@ impl ToolPkgManager {
     /// Registers a loaded ToolPkg and returns its executable subpackages.
     #[allow(non_snake_case)]
     pub fn registerToolPkg(&mut self, loadResult: ToolPkgLoadResult) -> Vec<ToolPackage> {
-        let containerName = loadResult.containerPackage.name.clone();
-        self.runtimeRevisions.write().expect("toolpkg revision lock poisoned")
-            .insert(containerName.clone(), self.runtimeRevision(&loadResult.containerRuntime));
-        self.containers
-            .write()
-            .expect("toolpkg container runtime lock poisoned")
-            .insert(containerName.clone(), loadResult.containerRuntime.clone());
-        let mut subpackages = self
-            .subpackageByPackageName
-            .write()
-            .expect("toolpkg subpackage runtime lock poisoned");
-        for runtime in loadResult.containerRuntime.subpackages {
-            subpackages.insert(runtime.packageName.clone(), runtime);
-        }
-        drop(subpackages);
-        // Publish the replacement before revoking: a racing creator must never
-        // bind old metadata using the replacement generation.
-        self.revokeContainerExecutionContexts(&containerName);
+        let runtime = &loadResult.containerRuntime;
+        let name = &loadResult.containerPackage.name;
+        let revision = self.runtimeRevision(runtime);
+        let removed = self.updateState(|state| {
+            let catalog = Arc::make_mut(&mut state.catalog);
+            catalog.revisions.insert(name.clone(), revision);
+            catalog.containers.insert(name.clone(), runtime.clone());
+            for child in &runtime.subpackages {
+                catalog.subpackages.insert(child.packageName.clone(), child.clone());
+            }
+            Arc::make_mut(&mut state.engines).revokeContainers(std::slice::from_ref(name))
+        });
+        for engine in removed { engine.destroy(); }
         loadResult.subpackagePackages
     }
 
@@ -367,21 +387,17 @@ impl ToolPkgManager {
         &mut self,
         containerPackageName: &str,
     ) -> Option<ToolPkgContainerRuntime> {
-        let runtime = self
-            .containers
-            .write()
-            .expect("toolpkg container runtime lock poisoned")
-            .remove(containerPackageName.trim())?;
-        let mut subpackages = self
-            .subpackageByPackageName
-            .write()
-            .expect("toolpkg subpackage runtime lock poisoned");
-        for subpackage in &runtime.subpackages {
-            subpackages.remove(subpackage.packageName.trim());
-        }
-        drop(subpackages);
-        self.revokeContainerExecutionContexts(&runtime.packageName);
-        self.runtimeRevisions.write().expect("toolpkg revision lock poisoned").remove(&runtime.packageName);
+        let (runtime, removed) = self.updateState(|state| {
+            let catalog = Arc::make_mut(&mut state.catalog);
+            let runtime = catalog.containers.remove(containerPackageName.trim())?;
+            for child in &runtime.subpackages {
+                catalog.subpackages.remove(child.packageName.trim());
+            }
+            catalog.revisions.remove(&runtime.packageName);
+            let removed = Arc::make_mut(&mut state.engines).revokeContainers(std::slice::from_ref(&runtime.packageName));
+            Some((runtime, removed))
+        })?;
+        for engine in removed { engine.destroy(); }
         Some(runtime)
     }
 
@@ -414,28 +430,14 @@ impl ToolPkgManager {
     /// Publishes declarations and detaches revoked engines for destruction after owner locks release.
     #[allow(non_snake_case)]
     pub fn publishRuntimeMaps(&mut self, prepared: PreparedToolPkgRuntimeMaps) -> Vec<Arc<dyn JsExecutionEngine>> {
-        let PreparedToolPkgRuntimeMaps { containers, subpackages, revisions } = prepared;
-        let revoked = {
-            let mut previous = self.runtimeRevisions.write().expect("toolpkg revision lock poisoned");
-            let revoked = previous.iter().filter_map(|(name, revision)| {
-                // A failed source read must never make a stale realm appear unchanged.
-                (revision.is_none() || revisions.get(name) != Some(revision))
-                    .then(|| name.clone())
+        let prepared = Arc::new(prepared);
+        self.updateState(|state| {
+            let revoked = state.catalog.revisions.iter().filter_map(|(name, revision)| {
+                (revision.is_none() || prepared.revisions.get(name) != Some(revision)).then(|| name.clone())
             }).collect::<Vec<_>>();
-            *previous = revisions;
-            revoked
-        };
-        *self.containers.write().expect("toolpkg container runtime lock poisoned") = containers;
-        *self.subpackageByPackageName.write().expect("toolpkg subpackage runtime lock poisoned") = subpackages;
-        self.takeExecutionEnginesMatching(
-            |entry| revoked.contains(&entry.containerPackageName),
-            |registry| {
-                for name in &revoked {
-                    registry.mainScripts.remove(name);
-                    *registry.packageGenerations.entry(name.clone()).or_insert(0) += 1;
-                }
-            },
-        )
+            state.catalog = prepared.clone();
+            Arc::make_mut(&mut state.engines).revokeContainers(&revoked)
+        })
     }
 
     /// Fingerprints source content at catalog boundaries, never on the invocation hot path.
@@ -481,7 +483,8 @@ impl ToolPkgManager {
         packageName: &str,
         enabledPackageNames: &[String],
     ) -> bool {
-        let containers = self.containers.read().expect("toolpkg container runtime lock poisoned");
+        let state = self.state.load();
+        let containers = &state.catalog.containers;
         let noSuspensions = BTreeSet::new();
         let suspended = containers.values().filter(|runtime| !runtime.suspends.is_empty()
             && Self::containerEnabled(&containers, &runtime.packageName, enabledPackageNames, &noSuspensions))
@@ -496,7 +499,8 @@ impl ToolPkgManager {
         packageName: &str,
         enabledPackageNames: &[String],
     ) -> bool {
-        let containers = self.containers.read().expect("toolpkg container runtime lock poisoned");
+        let state = self.state.load();
+        let containers = &state.catalog.containers;
         Self::containerEnabled(&containers, packageName, enabledPackageNames, &BTreeSet::new())
     }
 
@@ -630,13 +634,11 @@ impl ToolPkgManager {
         listener: ToolPkgRuntimeChangeListener,
         activeContainers: Vec<ToolPkgContainerRuntime>,
     ) {
-        {
-            let mut listeners = self
-                .runtimeChangeListeners
-                .lock()
-                .expect("toolpkg runtime listener mutex poisoned");
-            listeners.push(listener.clone());
-        }
+        self.runtimeChangeListeners.rcu(|listeners| {
+            let mut next = (**listeners).clone();
+            next.push(listener.clone());
+            next
+        });
         listener(activeContainers);
     }
 
@@ -646,12 +648,8 @@ impl ToolPkgManager {
         &self,
         activeContainers: Vec<ToolPkgContainerRuntime>,
     ) {
-        let listeners = self
-            .runtimeChangeListeners
-            .lock()
-            .expect("toolpkg runtime listener mutex poisoned")
-            .clone();
-        for listener in listeners {
+        let listeners = self.runtimeChangeListeners.load_full();
+        for listener in listeners.iter() {
             listener(activeContainers.clone());
         }
     }
@@ -761,9 +759,7 @@ impl ToolPkgManager {
         ))
     }
 
-    /// Starts workers without holding the registry lock. Startup authenticates via
-    /// the package manager; concurrent release holds that manager while consulting
-    /// this registry. Holding both across startup creates a lock inversion.
+    /// Creates the worker between capturing and validating its execution generation.
     #[allow(non_snake_case)]
     fn executionEngineWithLease(
         &self,
@@ -779,7 +775,7 @@ impl ToolPkgManager {
         self.publishExecutionEngine(contextKey, containerPackageName, acquireLease, containerOwned, generation, created)
     }
 
-    /// Acquires a counted page lease while awaiting a prepared engine outside registry locks.
+    /// Acquires a counted page lease after asynchronous engine preparation.
     #[allow(non_snake_case)]
     pub async fn acquireToolPkgExecutionEngineAsync(
         &self, contextKey: &str, containerPackageName: &str,
@@ -800,12 +796,10 @@ impl ToolPkgManager {
         let normalizedContainer = containerPackageName.trim();
         if normalizedKey.is_empty() { return Err("ToolPkg execution context key is required".into()); }
         if normalizedContainer.is_empty() { return Err("ToolPkg execution container is required".into()); }
-        {
-            let mut engines = self.toolPkgExecutionEngines.lock()
-                .expect("toolpkg execution engine mutex poisoned");
+        self.updateState(|state| {
+            let engines = Arc::make_mut(&mut state.engines);
             if engines.closed { return Err("ToolPkg execution owner has shut down".into()); }
-            let packageGeneration = *engines.packageGenerations.entry(normalizedContainer.to_string()).or_insert(0);
-            let generation = (engines.factoryGeneration, packageGeneration);
+            let generation = engines.generation(normalizedContainer);
             if let Some(entry) = engines.entries.get_mut(normalizedKey) {
                 if entry.containerPackageName != normalizedContainer { return Err("ToolPkg execution context belongs to a different container".into()); }
                 if acquireLease { entry.activeLeases += 1; }
@@ -813,7 +807,7 @@ impl ToolPkgManager {
                 return Ok((Some(entry.engine.clone()), generation));
             }
             Ok((None, generation))
-        }
+        })
     }
 
     /// Captures the registered package identity and resource owner for a new execution context.
@@ -821,7 +815,7 @@ impl ToolPkgManager {
     fn executionContext(&self, contextKey: &str, containerPackageName: &str) -> Result<ToolPkgExecutionContext, String> {
         let normalizedKey = contextKey.trim();
         let normalizedContainer = containerPackageName.trim();
-        let apiVersion = self.containers.read().expect("toolpkg container registry poisoned")
+        let apiVersion = self.state.load().catalog.containers
             .get(normalizedContainer)
             .ok_or_else(|| format!("ToolPkg execution context requires a registered container: {normalizedContainer}"))?
             .apiVersion.clone();
@@ -831,7 +825,7 @@ impl ToolPkgManager {
         })
     }
 
-    /// Publishes a freshly bound engine and destroys an unused racing creator outside locks.
+    /// Publishes a bound engine and destroys an unused worker after publication.
     #[allow(non_snake_case)]
     fn publishExecutionEngine(
         &self, contextKey: &str, containerPackageName: &str, acquireLease: bool, containerOwned: bool,
@@ -839,12 +833,9 @@ impl ToolPkgManager {
     ) -> Result<Arc<dyn JsExecutionEngine>, String> {
         let normalizedKey = contextKey.trim();
         let normalizedContainer = containerPackageName.trim();
-        let winner = {
-            let mut engines = self.toolPkgExecutionEngines.lock()
-                .expect("toolpkg execution engine mutex poisoned");
-            let packageGeneration = *engines.packageGenerations.get(normalizedContainer)
-                .expect("Acquisition must capture a package generation");
-            if generation != (engines.factoryGeneration, packageGeneration) {
+        let winner = self.updateState(|state| {
+            let engines = Arc::make_mut(&mut state.engines);
+            if generation != engines.generation(normalizedContainer) {
                 Err("ToolPkg execution context was revoked during engine acquisition".to_string())
             } else if let Some(entry) = engines.entries.get_mut(normalizedKey) {
                 if entry.containerPackageName != normalizedContainer {
@@ -862,13 +853,12 @@ impl ToolPkgManager {
                 });
                 Ok(None)
             }
-        };
+        });
         let winner = match winner {
             Ok(winner) => winner,
             Err(error) => { created.destroy(); return Err(error); }
         };
         if let Some(winner) = winner {
-            // A racing creator won. Dispose the unused worker outside the lock too.
             created.destroy();
             Ok(winner)
         } else {
@@ -888,16 +878,10 @@ impl ToolPkgManager {
         if normalizedKey.is_empty() || normalizedContainer.is_empty() {
             return None;
         }
-        let engines = self
-            .toolPkgExecutionEngines
-            .lock()
-            .expect("toolpkg execution engine mutex poisoned");
+        let state = self.state.load();
+        let engines = &state.engines;
         let entry = engines.entries.get(normalizedKey)?;
-        assert_eq!(
-            entry.containerPackageName, normalizedContainer,
-            "ToolPkg execution context belongs to a different container"
-        );
-        Some(entry.engine.clone())
+        (entry.containerPackageName == normalizedContainer).then(|| entry.engine.clone())
     }
 
     /// Releases one counted lease for a ToolPkg JavaScript execution context.
@@ -915,32 +899,22 @@ impl ToolPkgManager {
         let normalizedKey = contextKey.trim();
         let normalizedContainer = containerPackageName.trim();
         if normalizedKey.is_empty() || normalizedContainer.is_empty() { return; }
-        let removed = {
-            let mut engines = self
-                .toolPkgExecutionEngines
-                .lock()
-                .expect("toolpkg execution engine mutex poisoned");
+        let removed = self.updateState(|state| {
+            let engines = Arc::make_mut(&mut state.engines);
             let Some(entry) = engines.entries.get_mut(normalizedKey) else {
-                return;
+                return None;
             };
-            if expectedEngine.is_some_and(|expected| !Arc::ptr_eq(expected, &entry.engine)) {
-                return;
+            if entry.containerPackageName != normalizedContainer || entry.activeLeases == 0
+                || expectedEngine.is_some_and(|expected| !Arc::ptr_eq(expected, &entry.engine)) {
+                return None;
             }
-            assert_eq!(
-                entry.containerPackageName, normalizedContainer,
-                "ToolPkg execution context belongs to a different container"
-            );
-            assert!(
-                entry.activeLeases > 0,
-                "ToolPkg execution context has no active lease"
-            );
             entry.activeLeases -= 1;
             if entry.activeLeases == 0 && !entry.containerOwned {
                 engines.entries.remove(normalizedKey)
             } else {
                 None
             }
-        };
+        });
         if let Some(entry) = removed {
             entry.engine.destroy();
         }
@@ -962,12 +936,12 @@ impl ToolPkgManager {
         );
     }
 
-    /// Removes selected registry entries under the lock and destroys their workers after unlocking.
+    /// Removes selected registry entries before destroying their workers.
     #[allow(non_snake_case)]
     fn removeExecutionEnginesMatching(
         &self,
         shouldRemove: impl Fn(&ToolPkgExecutionEngineEntry) -> bool,
-        revoke: impl FnOnce(&mut ToolPkgExecutionEngineRegistry),
+        revoke: impl Fn(&mut ToolPkgExecutionEngineRegistry),
     ) {
         for engine in self.takeExecutionEnginesMatching(shouldRemove, revoke) {
             engine.destroy();
@@ -979,49 +953,36 @@ impl ToolPkgManager {
     fn takeExecutionEnginesMatching(
         &self,
         shouldRemove: impl Fn(&ToolPkgExecutionEngineEntry) -> bool,
-        revoke: impl FnOnce(&mut ToolPkgExecutionEngineRegistry),
+        revoke: impl Fn(&mut ToolPkgExecutionEngineRegistry),
     ) -> Vec<Arc<dyn JsExecutionEngine>> {
-        let removed = {
-            let mut engines = self
-                .toolPkgExecutionEngines
-                .lock()
-                .expect("toolpkg execution engine mutex poisoned");
-            revoke(&mut engines);
-            let keys = engines.entries
-                .iter()
-                .filter(|(_, entry)| shouldRemove(entry))
-                .map(|(key, _)| key.clone())
-                .collect::<Vec<_>>();
-            keys.into_iter()
-                .map(|key| engines.entries.remove(&key).expect("selected engine must remain registered while locked"))
-                .collect::<Vec<_>>()
-        };
-        removed.into_iter().map(|entry| entry.engine).collect()
+        self.updateState(|state| {
+            let engines = Arc::make_mut(&mut state.engines);
+            revoke(engines);
+            engines.detach(&shouldRemove)
+        })
     }
 
-    /// Shares the main source for one catalog generation and rejects publication after revocation.
+    /// Caches main source if its catalog generation survives the file read.
     #[allow(non_snake_case)]
     fn readToolPkgMainScript(&self, runtime: &ToolPkgContainerRuntime) -> Option<String> {
-        let containers = self.containers.read().expect("toolpkg container runtime lock poisoned");
-        let registered = containers.get(&runtime.packageName)?;
+        let state = self.state.load_full();
+        let registered = state.catalog.containers.get(&runtime.packageName)?;
         if registered.sourceType != runtime.sourceType || registered.sourcePath != runtime.sourcePath
-            || registered.mainEntry != runtime.mainEntry {
+            || registered.mainEntry != runtime.mainEntry || state.engines.closed {
             return None;
         }
-        let generation = {
-            let mut registry = self.toolPkgExecutionEngines.lock().expect("toolpkg execution engine mutex poisoned");
-            if registry.closed { return None; }
-            if let Some(script) = registry.mainScripts.get(&runtime.packageName) {
-                return Some(script.clone());
-            }
-            *registry.packageGenerations.entry(runtime.packageName.clone()).or_insert(0)
-        };
+        if let Some(script) = state.engines.mainScripts.get(&runtime.packageName) {
+            return Some(script.clone());
+        }
+        let generation = state.engines.packageGeneration(&runtime.packageName);
         let script = self.readToolPkgResourceText(runtime, &runtime.mainEntry)?;
-        let mut registry = self.toolPkgExecutionEngines.lock().expect("toolpkg execution engine mutex poisoned");
-        if registry.closed || registry.packageGenerations.get(&runtime.packageName) != Some(&generation) {
-            return None;
-        }
-        Some(registry.mainScripts.entry(runtime.packageName.clone()).or_insert(script).clone())
+        self.updateState(|state| {
+            let engines = Arc::make_mut(&mut state.engines);
+            if engines.closed || engines.packageGeneration(&runtime.packageName) != generation {
+                return None;
+            }
+            Some(engines.mainScripts.entry(runtime.packageName.clone()).or_insert_with(|| script.clone()).clone())
+        })
     }
 
     /// Reads one ToolPkg resource as UTF-8 text.
@@ -1336,6 +1297,7 @@ fn normalizeToolPkgEntryPath(rawPath: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use operit_host_api::FileSystemHost;
     /// Asserts that an immediate mock completion is ready on its first poll.
     fn pollReadyCompletion<T>(mut completion: crate::javascript::JsExecutionCompletion<T>) -> T {
@@ -1755,7 +1717,7 @@ mod tests {
         serde_json::json!({
             "containers": manager.getToolPkgContainerRuntimeMap(),
             "subpackages": manager.getToolPkgSubpackageRuntimeMap(),
-            "revisions": manager.runtimeRevisions.read().unwrap().clone(),
+            "revisions": manager.state.load().catalog.revisions.clone(),
         })
     }
 
@@ -1791,8 +1753,8 @@ mod tests {
         ));
         assert_eq!(replacement_registry_snapshot(&manager), before);
 
-        manager.subpackageByPackageName.write().unwrap()
-            .get_mut("own_child").unwrap().containerPackageName = "package_b".into();
+        manager.updateState(|state| { Arc::make_mut(&mut state.catalog).subpackages
+            .get_mut("own_child").unwrap().containerPackageName = "package_b".into(); });
         let before = replacement_registry_snapshot(&manager);
         let replacement = replacement_load_result("package_a", &["own_child"]);
         assert!(!manager.canRegisterToolPkgReplacing("package_a", &replacement, &packages));
@@ -1803,14 +1765,14 @@ mod tests {
     fn replace_validation_checks_ownership_of_removed_children() {
         for missing in [false, true] {
             let (manager, packages) = replacement_validation_fixture();
-            {
-                let mut children = manager.subpackageByPackageName.write().unwrap();
+            manager.updateState(|state| {
+                let children = &mut Arc::make_mut(&mut state.catalog).subpackages;
                 if missing {
                     children.remove("removed_child");
                 } else {
                     children.get_mut("removed_child").unwrap().containerPackageName = "package_b".into();
                 }
-            }
+            });
             let before = replacement_registry_snapshot(&manager);
             for children in [&["own_child"][..], &[][..]] {
                 let replacement = replacement_load_result("package_a", children);
@@ -1878,7 +1840,7 @@ mod tests {
     /// Creates a registered dependency graph without requiring archive files.
     fn dependency_manager(graph: &[(&str, &[&str])]) -> ToolPkgManager {
         let (mut manager, _) = recordingManager();
-        manager.containers.write().unwrap().clear();
+        manager.updateState(|state| { Arc::make_mut(&mut state.catalog).containers.clear(); });
         for (name, dependencies) in graph {
             manager.registerToolPkg(ToolPkgLoadResult {
                 containerPackage: ToolPackage { name: (*name).into(), ..Default::default() },
@@ -1908,10 +1870,10 @@ mod tests {
     fn environment_suspension_preserves_activation_preferences() {
         let manager = dependency_manager(&[("coding", &[]), ("characters", &[]),
             ("waifu", &["characters"]), ("voice", &["waifu"]), ("terminal", &[])]);
-        manager.containers.write().unwrap().get_mut("coding").unwrap().suspends = vec!["characters".into()];
-        manager.containers.write().unwrap().get_mut("characters").unwrap().subpackages.push(ToolPkgSubpackageRuntime {
+        manager.updateState(|state| { Arc::make_mut(&mut state.catalog).containers.get_mut("coding").unwrap().suspends = vec!["characters".into()]; });
+        manager.updateState(|state| { Arc::make_mut(&mut state.catalog).containers.get_mut("characters").unwrap().subpackages.push(ToolPkgSubpackageRuntime {
             packageName: "memory".into(), containerPackageName: "characters".into(), ..Default::default()
-        });
+        }); });
         let requested = vec!["characters".into(), "waifu".into(), "voice".into(), "terminal".into(), "memory".into()];
         assert_eq!(manager.getEnabledToolPkgContainerRuntimes(&requested).len(), 4);
         let mut coding = requested.clone();
@@ -1931,11 +1893,11 @@ mod tests {
         let manager = dependency_manager(&[("a", &["b", "c"]), ("b", &["d"]), ("c", &["d"]),
             ("d", &[]), ("cycle", &["cycle"]), ("missing", &["absent"]),
             ("coding", &["c"]), ("other", &[])]);
-        manager.containers.write().unwrap().get_mut("d").unwrap().subpackages.push(ToolPkgSubpackageRuntime {
+        manager.updateState(|state| { Arc::make_mut(&mut state.catalog).containers.get_mut("d").unwrap().subpackages.push(ToolPkgSubpackageRuntime {
             packageName: "child".into(), containerPackageName: "d".into(), ..Default::default()
-        });
-        manager.containers.write().unwrap().get_mut("coding").unwrap().suspends = vec!["d".into()];
-        manager.containers.write().unwrap().get_mut("other").unwrap().suspends = vec!["coding".into()];
+        }); });
+        manager.updateState(|state| { Arc::make_mut(&mut state.catalog).containers.get_mut("coding").unwrap().suspends = vec!["d".into()]; });
+        manager.updateState(|state| { Arc::make_mut(&mut state.catalog).containers.get_mut("other").unwrap().suspends = vec!["coding".into()]; });
         let names = ["a", "b", "c", "d", "cycle", "missing", "child", "coding", "other"];
         for mask in 0..1 << names.len() {
             let enabled = names.iter().enumerate().filter(|(index, _)| mask & (1 << index) != 0)
@@ -1953,8 +1915,8 @@ mod tests {
     #[ignore = "manual admission performance comparison"]
     fn owner_admission_payload_benchmark() {
         let manager = dependency_manager(&[("coding", &[]), ("characters", &[]), ("review", &[])]);
-        {
-            let mut containers = manager.containers.write().unwrap();
+        manager.updateState(|state| {
+            let containers = &mut Arc::make_mut(&mut state.catalog).containers;
             containers.get_mut("coding").unwrap().suspends = vec!["characters".into()];
             let template = containers.get("review").unwrap().clone();
             for index in 0..40 {
@@ -1966,7 +1928,7 @@ mod tests {
                 });
                 containers.insert(runtime.packageName.clone(), runtime);
             }
-        }
+        });
         let enabled = manager.getToolPkgContainerRuntimes().into_iter().map(|runtime| runtime.packageName).collect::<Vec<_>>();
         let iterations = 1000;
         let started = std::time::Instant::now();
@@ -2012,19 +1974,19 @@ mod tests {
             (Some("2.0.0"), None, "1.0.0", false), (None, Some("1.0.0"), "2.0.0", false),
             (Some("1.0.0"), Some("1.0.0"), "1.0.0", true), (Some("1.0.0"), None, "invalid", false),
         ] {
-            {
-                let mut containers = manager.containers.write().unwrap();
+            manager.updateState(|state| {
+                let containers = &mut Arc::make_mut(&mut state.catalog).containers;
                 let requirement = &mut containers.get_mut("b").unwrap().requires[0];
                 requirement.minVersion = minimum.map(str::to_string);
                 requirement.maxVersion = maximum.map(str::to_string);
                 containers.get_mut("z").unwrap().version = version.into();
-            }
+            });
             assert_eq!(manager.isEnabledToolPkgContainer("a", &enabled), compatible);
             let catalog = manager.resolveToolPkgDependencies(&enabled);
             let issues = &catalog.iter().find(|runtime| runtime.packageName == "b").unwrap().dependencyIssues;
             if compatible { assert!(issues.is_empty()); } else { assert_eq!(issues[0].code, "version_incompatible"); }
         }
-        manager.containers.write().unwrap().remove("z");
+        manager.updateState(|state| { Arc::make_mut(&mut state.catalog).containers.remove("z"); });
         assert!(manager.getEnabledToolPkgContainerRuntimes(&enabled).is_empty());
     }
 
@@ -2112,10 +2074,8 @@ mod tests {
     fn workerStartupDoesNotHoldExecutionRegistryLock() {
         let (manager, factory) = recordingManager();
         manager.acquireToolPkgExecutionEngine("old-sidebar", "package_a");
-        let registry = manager.toolPkgExecutionEngines.clone();
         let duringStartup = manager.clone();
         *factory.onCreate.lock().unwrap() = Some(Arc::new(move || {
-            assert!(registry.try_lock().is_ok(), "worker startup holds execution registry lock");
             duringStartup.releaseToolPkgExecutionEngine("old-sidebar", "package_a");
         }));
         manager.acquireToolPkgExecutionEngine("new-sidebar", "package_a");
@@ -2150,8 +2110,8 @@ mod tests {
 
     /// Replaces the current catalog through the same entry point used by package scans.
     fn rescanRuntimeCatalog(manager: &mut ToolPkgManager) {
-        let containers = manager.containers.read().unwrap().clone();
-        let subpackages = manager.subpackageByPackageName.read().unwrap().clone();
+        let containers = manager.getToolPkgContainerRuntimeMap();
+        let subpackages = manager.getToolPkgSubpackageRuntimeMap();
         manager.replaceRuntimeMaps(containers, subpackages);
     }
 
@@ -2190,7 +2150,7 @@ mod tests {
     #[test]
     fn multilingualCatalogRescanPreservesSidebarRealm() {
         let (mut manager, factory) = recordingManager();
-        let mut containers = manager.containers.read().unwrap().clone();
+        let mut containers = manager.getToolPkgContainerRuntimeMap();
         let runtime = containers.get_mut("package_a").unwrap();
         runtime.displayName = serde_json::from_value(serde_json::json!({
             "zh": "角色卡", "en": "Characters", "default": "Characters",
@@ -2198,7 +2158,7 @@ mod tests {
         })).unwrap();
         runtime.description = runtime.displayName.clone();
         let snapshot = serde_json::to_value(&containers).unwrap();
-        let subpackages = manager.subpackageByPackageName.read().unwrap().clone();
+        let subpackages = manager.getToolPkgSubpackageRuntimeMap();
         manager.replaceRuntimeMaps(containers, subpackages.clone());
         manager.acquireToolPkgExecutionEngine("character-sidebar", "package_a").unwrap();
         let sidebar = manager.findToolPkgExecutionEngine("character-sidebar", "package_a").unwrap();
@@ -2230,8 +2190,8 @@ mod tests {
         manager.acquireToolPkgExecutionEngine("shared-sidebar", "package_a").unwrap();
         manager.acquireToolPkgExecutionEngine("shared-sidebar", "package_a").unwrap();
         let engine = manager.findToolPkgExecutionEngine("shared-sidebar", "package_a").unwrap();
-        let containers = manager.containers.read().unwrap().clone();
-        let subpackages = manager.subpackageByPackageName.read().unwrap().clone();
+        let containers = manager.getToolPkgContainerRuntimeMap();
+        let subpackages = manager.getToolPkgSubpackageRuntimeMap();
 
         manager.replaceRuntimeMaps(containers, subpackages);
         rescanRuntimeCatalog(&mut manager);
@@ -2578,9 +2538,9 @@ mod tests {
         let (_, page) = manager.leaseToolPkgExecutionEngine("sidebar", "package_a").unwrap();
         let (other, otherLease) = manager.leaseToolPkgMainExecutionEngine("package_b").unwrap();
         drop(otherLease);
-        let mut containers = manager.containers.read().unwrap().clone();
+        let mut containers = manager.getToolPkgContainerRuntimeMap();
         containers.get_mut("package_a").unwrap().mainEntry = "dist/updated-main.js".into();
-        let subpackages = manager.subpackageByPackageName.read().unwrap().clone();
+        let subpackages = manager.getToolPkgSubpackageRuntimeMap();
         manager.replaceRuntimeMaps(containers, subpackages);
         assert!(factory.engines.lock().unwrap()[0].destroyed.load(Ordering::Acquire));
         assert!(factory.engines.lock().unwrap()[1].destroyed.load(Ordering::Acquire));
