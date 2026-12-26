@@ -539,7 +539,7 @@ class ChatViewModel {
     return _chat.splitMarkdownContent(content: content);
   }
 
-  Stream<String?> watchToastEvent() {
+  Stream<core_proxy.ChatToastEvent?> watchToastEvent() {
     return _chat.toastEventFlow();
   }
 

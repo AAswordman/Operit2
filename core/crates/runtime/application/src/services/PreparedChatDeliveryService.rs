@@ -17,6 +17,7 @@ use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
 use operit_model::ChatMessage::ChatMessage;
 use operit_providers::chat::EnhancedAIService::{EnhancedAIService, SendMessageCallbacks, SendMessageOptions};
 use crate::core::chat::AIMessageManager::AIMessageManager;
+use crate::services::core::MessageProcessingDelegate::ChatToastEvent;
 use serde::{Deserialize, Serialize};
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, Ordering},
@@ -28,18 +29,25 @@ const MAX_PENDING: usize = 60;
 
 /// Forwards provider retry notices while a scheduled reply is being prepared.
 struct PreparedReplyCallbacks {
-    errors: operit_store::PreferencesDataStore::MutableStateFlow<Option<String>>,
+    chatId: String,
+    errors: operit_store::PreferencesDataStore::MutableStateFlow<Option<ChatToastEvent>>,
 }
 
 impl SendMessageCallbacks for PreparedReplyCallbacks {
     /// Delivers the provider's original error to the existing chat notice surface.
     fn onNonFatalError(&self, error: String) {
-        self.errors.set_value(Some(format!("定时回复生成：{error}")));
+        self.errors.set_value(Some(ChatToastEvent {
+            chatId: Some(self.chatId.clone()),
+            message: format!("定时回复生成：{error}"),
+        }));
     }
 
     /// Reports an exhausted request window through the scheduled reply notice surface.
     fn onTokenLimitExceeded(&self) {
-        self.errors.set_value(Some("定时回复生成：上下文已达到压缩阈值".to_string()));
+        self.errors.set_value(Some(ChatToastEvent {
+            chatId: Some(self.chatId.clone()),
+            message: "定时回复生成：上下文已达到压缩阈值".to_string(),
+        }));
     }
 }
 
@@ -574,6 +582,7 @@ async fn context(
         chatId: Some(chatId.into()), workspacePath: history.primaryWorkspacePathForChat(&chat),
         workspaceFolders: history.workspaceFolderPathsForChat(&chat),
         callbacks: Some(Arc::new(PreparedReplyCallbacks {
+            chatId: chatId.into(),
             errors: core.messageProcessingDelegate.toastEventFlow.clone(),
         })),
         ..SendMessageOptions::new()

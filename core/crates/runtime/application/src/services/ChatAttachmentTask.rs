@@ -8,7 +8,7 @@ pub(super) struct ChatAttachmentTask {
     selectedChatId: StateFlow<Option<String>>,
     originChatId: Option<String>,
     chatId: Result<String, String>,
-    toastEventFlow: MutableStateFlow<Option<String>>,
+    toastEventFlow: MutableStateFlow<Option<ChatToastEvent>>,
 }
 
 impl ChatAttachmentTask {
@@ -42,7 +42,7 @@ impl ChatAttachmentTask {
 
     /// Emits an attachment result through the live composer toast flow.
     fn showToast(&self, message: String) {
-        self.toastEventFlow.set_value(Some(message));
+        self.toastEventFlow.set_value(Some(ChatToastEvent { chatId: self.originChatId.clone(), message }));
     }
 
     /// Returns the real chat validated before any asynchronous attachment work started.
