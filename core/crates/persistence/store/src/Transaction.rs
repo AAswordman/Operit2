@@ -1845,6 +1845,24 @@ impl SqlDataset<'_> {
         }).map_err(|e| e.to_string())
     }
 
+    /// Track local chat identities inside the replacement transaction until replay finishes.
+    fn remember_chats(tx: &mut crate::SqliteStore::SqliteTransaction<'_>) -> std::result::Result<(), crate::SqliteStore::SqliteStoreError> {
+        tx.execute("CREATE TEMP TABLE _operit_before_sync AS SELECT id FROM chats", vec![])?;
+        Ok(())
+    }
+
+    /// Absence from a peer snapshot is not a deletion. Reject the entire write on unexplained loss.
+    fn verify_chats(tx: &mut crate::SqliteStore::SqliteTransaction<'_>) -> std::result::Result<(), crate::SqliteStore::SqliteStoreError> {
+        if tx.queryOne("SELECT 1 FROM temp._operit_before_sync old
+            WHERE NOT EXISTS (SELECT 1 FROM chats WHERE id=old.id)
+            AND NOT EXISTS (SELECT 1 FROM sync_sql_versions WHERE kind='delete:chats' AND chatId=old.id)
+            LIMIT 1", vec![])?.is_some() {
+            return Err(sql_error("Refusing a synchronization snapshot that removes local chats without deletion records"));
+        }
+        tx.execute("DROP TABLE temp._operit_before_sync", vec![])?;
+        Ok(())
+    }
+
     /// Verify and freeze the corrected state without materializing its unchanged rows.
     pub(crate) fn repair_chat_partitions(&self, expected: &str, source: &Snapshot, plan: &sql_snapshot::Reuse,
         retire: impl FnOnce(&mut crate::SqliteStore::SqliteTransaction<'_>, &Snapshot)
@@ -1861,6 +1879,8 @@ impl SqlDataset<'_> {
             let delta = source.data.sql.as_ref().ok_or_else(|| sql_error("Missing chat correction rows"))?;
             self.discard_frozen(tx)?;
             changed = raw.hash != plan.root;
+            let protect = changed && source.data.restoration <= current.data.restoration;
+            if protect { Self::remember_chats(tx)?; }
             if changed { sql_state::patch_chat(tx, self.tables, plan, delta).map_err(sql_error)?; }
             let [actual, after] = sql_state::current(tx, &self.owner, self.tables).map_err(sql_error)?;
             if actual.hash != plan.root { return Err(sql_error("Chat correction differs from the exported raw state")); }
@@ -1883,6 +1903,7 @@ impl SqlDataset<'_> {
             sql_state::freeze(tx, self.tables).map_err(sql_error)?;
             compaction::freeze_correction(tx, &sealed, &actual.hash)?;
             retire(tx, &sealed)?;
+            if protect { Self::verify_chats(tx)?; }
             Ok(true)
         }).map_err(|e| e.to_string())?;
         if applied && changed { self.store.notifyInvalidated().map_err(|e| e.to_string())?; }
@@ -2177,6 +2198,8 @@ impl SqlDataset<'_> {
             source.generation = current.generation.checked_add(1).ok_or_else(||sql_error("Snapshot generation overflow"))?;
             source.node = current.node;
             if original.is_none() { source.covered.extend(current.covered); }
+            let protect = changed && self.domain() == "chat" && source.data.restoration <= current.data.restoration;
+            if protect { Self::remember_chats(tx)?; }
             drop(current.data);
             let (names, schema_changed) = match (self.restore_schema, definition.as_ref()) {
                 (Some(restore), Some(definition)) => restore(tx, definition)?,
@@ -2198,6 +2221,7 @@ impl SqlDataset<'_> {
                 compaction::save_initialization(tx, &initialization.operation(self.domain(),false).map_err(sql_error)?, &source.covered,&source.data)?;
             }
             retire(tx, source)?;
+            if protect { Self::verify_chats(tx)?; }
             Ok(true)
         }).map_err(|e| e.to_string())?;
         if repaired && changed {
