@@ -17,6 +17,22 @@ use operit_tools::tools::defaultTool::standard::StandardFileSystemTools::Standar
 use operit_plugin_sdk::javascript::{JsExecutionCompletion, JsToolCallRequest, JsToolCallResult};
 use serde_json::json;
 
+/// Checks the native file handed to the desktop clipboard without replacing user data.
+struct TestClipboard(std::path::PathBuf);
+impl operit_host_api::ClipboardHost for TestClipboard {
+    /// File actions must not write plain text.
+    fn setClipboardText(&self, _: &str) -> operit_host_api::HostOperationFuture<'_, String> {
+        panic!("unexpected text write")
+    }
+
+    /// Confirms the resolved source and move request.
+    fn setClipboardFilePath(&self, path: String, cut: bool) -> operit_host_api::HostOperationFuture<'_, i64> {
+        assert_eq!(std::path::Path::new(&path), self.0.as_path());
+        assert!(cut);
+        Box::pin(std::future::ready(Ok(42)))
+    }
+}
+
 /// Supplies mutable reachability through the production node-routing interface.
 struct RouteState(Mutex<RuntimeCoreNodeRouteState>);
 impl CoreNodeToolRuntime for RouteState {
@@ -108,6 +124,7 @@ async fn workspace_file_actions_worker() {
         std::fs::write(project.join("existing.txt"), "keep me").unwrap();
         let storage = Arc::new(NativeRuntimeStorageHost::new(runtime_root.clone(), workspace_root));
         let context = HostManager {
+            clipboardHost: Some(Arc::new(TestClipboard(project.join("report.txt")))),
             httpHost: Some(Arc::new(NativeHttpHost::new())),
             fileSystemHost: Some(Arc::new(PosixFileSystemHost::new())),
             runtimeStorageHost: Some(storage.clone()),
@@ -240,6 +257,21 @@ async fn workspace_file_actions_worker() {
             "project".to_string()
         };
         let path = |child: &str| format!("{folder_name}/{child}");
+        let revision: i64 = fromCoreValue(CoreLinkSharedClient::call(&proxy,
+            CoreCallRequest::new("clipboard-write", service, "copyWorkspaceFileToClipboard",
+                toCoreValue(json!({"chatId": chat_id, "relativePath": path("report.txt"), "cut": true})).unwrap()))
+            .await.result.unwrap()).unwrap();
+        assert_eq!(revision, 42);
+        for cut in [false, true] {
+            let name = if cut { "move-in.txt" } else { "copy-in.txt" };
+            let source = root.join(name);
+            std::fs::write(&source, "transfer").unwrap();
+            CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("clipboard-paste", service,
+                "pasteWorkspaceFiles", toCoreValue(json!({"chatId": chat_id, "relativePath": folder_name,
+                    "paths": [source], "cut": cut})).unwrap())).await.result.unwrap();
+            assert_eq!(source.exists(), !cut);
+            assert_eq!(std::fs::read_to_string(project.join(name)).unwrap(), "transfer");
+        }
         mutate!("createDirectory", path("created"), None::<String>).unwrap();
         mutate!("createFile", path("created/empty.txt"), None::<String>).unwrap();
         assert!(project.join("created").is_dir());

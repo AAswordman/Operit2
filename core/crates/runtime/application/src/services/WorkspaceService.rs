@@ -566,6 +566,45 @@ impl WorkspaceService {
         self.workspaceStore.getAll().map_err(|error| error.to_string())
     }
 
+    /// Exposes only a local workspace item to the desktop file clipboard.
+    pub async fn copyWorkspaceFileToClipboard(&self, chatId: String, relativePath: String, cut: bool) -> Result<Option<i64>, String> {
+        let relative = VfsPath::normalizeRelativePath(&relativePath)?;
+        validateMutableEntryPath(&relative, self.boundWorkspace(&chatId)?.is_some(), cut)?;
+        let address = self.filePathForChat(&chatId, &relative)?;
+        let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.runtimeStorageHost.clone()).identity()?.nodeId;
+        let Some(path) = VfsPath::localPath(&address, Some(&node)) else { return Ok(None) };
+        let context = self.toolHandler.getContext();
+        let files = context.vfs()?;
+        if files.isVirtualDirectory(path)? { return Ok(None); }
+        let host = context.clipboardHost.as_ref().ok_or("Clipboard host is unavailable")?;
+        host.setClipboardFile(&files.file(path)?, cut).await.map(Some).map_err(|error| error.to_string())
+    }
+
+    /// Imports desktop file selections through the same VFS tools as tree mutations.
+    pub async fn pasteWorkspaceFiles(&self, chatId: String, relativePath: String, paths: Vec<String>, cut: bool) -> Result<(), String> {
+        let relative = VfsPath::normalizeRelativePath(&relativePath)?;
+        let directory = self.filePathForChat(&chatId, &relative)?;
+        let mut transfers = Vec::new();
+        let mut destinations = std::collections::HashSet::new();
+        for path in paths {
+            let source = VfsPath::nativePathToVfs(&path)?;
+            let name = source.rsplit('/').next().filter(|name| !name.is_empty()).ok_or("Missing clipboard file name")?;
+            let destination = joinFilePath(&directory, name)?;
+            let info = self.fileExists(&source).await?;
+            if !info.exists { return Err(format!("File or folder no longer exists: {name}")); }
+            if !destinations.insert(destination.clone()) || self.fileExists(&destination).await?.exists {
+                return Err(format!("A file or folder with this name already exists: {name}"));
+            }
+            transfers.push((source, destination, info.isDirectory));
+        }
+        for (source, destination, recursive) in transfers {
+            self.fileTool(if cut { "move_file" } else { "copy_file" }, &[
+                ("source", &source), ("destination", &destination), ("recursive", &recursive.to_string()),
+            ]).await?;
+        }
+        Ok(())
+    }
+
     /// Deletes, copies or moves an entry within the chat's workspace roots.
     #[allow(non_snake_case)]
     pub async fn mutateWorkspaceFile(

@@ -636,6 +636,18 @@ class RuntimeHostInteractionSubscriber {
     if (payload.operation == 'toast') {
       return _handleToastOperation(payload);
     }
+    if (payload.operation == 'set_clipboard_file') {
+      final params = jsonDecode(payload.paramsJson) as Map<String, dynamic>;
+      final revision = await _channel.invokeMethod<int>(
+        (params['cut'] as bool) ? 'cutClipboardFile' : 'copyClipboardFile',
+        params['path'] as String,
+      );
+      return _response(
+        systemOperation: RuntimeHostInteractionSystemOperationResponse(
+          resultJson: jsonEncode(revision),
+        ),
+      );
+    }
     if (payload.operation == 'set_clipboard_text') {
       return _handleClipboardWriteOperation(payload);
     }
