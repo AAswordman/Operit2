@@ -849,6 +849,7 @@ abstract class FileChooserParams {
 )
 abstract class PermissionRequest {
   late List<String> resources;
+  late String? requestingOrigin;
 
   /// Call this method to grant origin the permission to access the given
   /// resources.

@@ -4401,6 +4401,7 @@ abstract class PigeonApiFileChooserParams(open val pigeonRegistrar: AndroidWebki
  */
 @Suppress("UNCHECKED_CAST")
 abstract class PigeonApiPermissionRequest(open val pigeonRegistrar: AndroidWebkitLibraryPigeonProxyApiRegistrar) {
+  abstract fun requestingOrigin(pigeon_instance: android.webkit.PermissionRequest): String?
   abstract fun resources(pigeon_instance: android.webkit.PermissionRequest): List<String>
 
   /**
@@ -4473,7 +4474,7 @@ abstract class PigeonApiPermissionRequest(open val pigeonRegistrar: AndroidWebki
       val codec = pigeonRegistrar.codec
       val channelName = "dev.flutter.pigeon.webview_flutter_android.PermissionRequest.pigeon_newInstance"
       val channel = BasicMessageChannel<Any?>(binaryMessenger, channelName, codec)
-      channel.send(listOf(pigeon_identifierArg, resourcesArg)) {
+      channel.send(listOf(pigeon_identifierArg, resourcesArg, requestingOrigin(pigeon_instanceArg))) {
         if (it is List<*>) {
           if (it.size > 1) {
             callback(Result.failure(AndroidWebKitError(it[0] as String, it[1] as String, it[2] as String?)))
