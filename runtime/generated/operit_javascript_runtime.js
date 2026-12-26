@@ -91,6 +91,33 @@ class BrowserJavaScriptRuntime {
             throw error;
         }
     }
+    async *executeAsync(command, control) {
+        if (this.disposed)
+            throw new Error("JavaScript runtime has been destroyed");
+        const transport = JavaScriptTransport.create(control);
+        this.host.postCommand(this.id, command, transport.buffer, control);
+        try {
+            for (;;) {
+                const response = await transport.receiveAsync();
+                switch (response.kind) {
+                    case javascriptFrame.hostCall:
+                        await transport.sendAsync(javascriptFrame.hostResult, yield response.value);
+                        break;
+                    case javascriptFrame.result:
+                        return response.value;
+                    case javascriptFrame.error:
+                        throw new JavaScriptGuestError(String(response.value));
+                    default:
+                        throw new Error("Unexpected JavaScript worker response");
+                }
+            }
+        }
+        catch (error) {
+            if (!(error instanceof JavaScriptGuestError))
+                this.dispose();
+            throw error;
+        }
+    }
     dispose() {
         this.disposed = true;
         this.host.dispose(this.id);

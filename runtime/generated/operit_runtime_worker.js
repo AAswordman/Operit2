@@ -1,4 +1,7 @@
 import { MessagePack } from "./operit_messagepack.js";
+import { requireBrowserSharedMemory } from "./browser_system_capabilities.js";
+import { RuntimeStorageCompaction, copyStorageRange } from "./runtime_storage_compaction.js";
+requireBrowserSharedMemory();
 function createRandomUuid() {
     const bytes = new Uint8Array(16);
     globalThis.crypto.getRandomValues(bytes);
@@ -16,9 +19,9 @@ function createRandomUuid() {
 const workerGlobal = globalThis;
 const controlStateIndex = 0;
 const controlLengthIndex = 1;
-const terminalFilesystemBuffer = new SharedArrayBuffer(1024 * 1024 + 8);
-const terminalFilesystemHeader = new Int32Array(terminalFilesystemBuffer, 0, 2);
-const terminalFilesystemPayload = new Uint8Array(terminalFilesystemBuffer, 8);
+const terminalFilesystemBuffer = new SharedArrayBuffer(1024 * 1024 + 12);
+const terminalFilesystemHeader = new Int32Array(terminalFilesystemBuffer, 0, 3);
+const terminalFilesystemPayload = new Uint8Array(terminalFilesystemBuffer, 12);
 const controlReady = 1;
 const controlPayloadReady = 2;
 const runtimeStorageDataFileName = "operit_runtime_storage.data";
@@ -137,6 +140,10 @@ function requestWorkerShutdown() {
         return;
     }
     shutdownRequested = true;
+    Atomics.store(terminalFilesystemHeader, 0, -1);
+    Atomics.notify(terminalFilesystemHeader, 0);
+    Atomics.add(terminalFilesystemHeader, 2, 1);
+    Atomics.notify(terminalFilesystemHeader, 2);
     shutdownPromise = (async () => {
         try {
             await workerReady;
@@ -210,6 +217,8 @@ const workerCoreOperationRegistrations = new Map([
     ["watchSnapshot", { execution: "parallel", invoke: (runtime, message) => runtime.watchSnapshot(requireBytesPayload(message)) }],
     ["watchStream", { execution: "parallel", invoke: (runtime, message) => runtime.watchStream(requireBytesPayload(message), event => {
                 const copiedEvent = Uint8Array.from(event);
+                if (event.length < 9)
+                    throw new Error("Truncated Core watch frame");
                 postWorkerMessage({ type: "coreWatchEvent", id: message.id, event: copiedEvent, clientId: message.clientId }, [copiedEvent.buffer]);
             }) }],
     ["closeWatchStream", { execution: "parallel", invoke: (runtime, message) => runtime.closeWatchStream(requireStringPayload(message)) }],
@@ -253,14 +262,20 @@ function installWorkerHostProxy() {
                 return module;
             }
             if (mainHostModuleRegistry.has(module)) {
+                if (property === "ice") {
+                    if (activeHostClientId === null)
+                        throw new Error("ICE Host has no owning page");
+                    return mainHostModule(property, activeHostClientId);
+                }
                 return mainHostModule(property);
             }
             throw new Error(`worker host module has no execution owner: ${property}`);
         },
     });
 }
-function mainHostModule(module) {
-    const cached = mainHostModules.get(module);
+function mainHostModule(module, owner) {
+    const key = owner === undefined ? module : JSON.stringify([module, owner]);
+    const cached = mainHostModules.get(key);
     if (cached !== undefined) {
         return cached;
     }
@@ -269,10 +284,10 @@ function mainHostModule(module) {
             if (typeof property !== "string") {
                 return undefined;
             }
-            return (...args) => callMainHost(module, property, args);
+            return (...args) => callMainHost(module, property, args, owner);
         },
     });
-    mainHostModules.set(module, proxy);
+    mainHostModules.set(key, proxy);
     return proxy;
 }
 function serviceTerminalFilesystem() {
@@ -301,18 +316,22 @@ function serviceTerminalFilesystem() {
     }
     terminalFilesystemPayload.set(encoded);
     Atomics.store(terminalFilesystemHeader, 1, encoded.length);
-    Atomics.store(terminalFilesystemHeader, 0, 2);
+    Atomics.compareExchange(terminalFilesystemHeader, 0, 3, 2);
     Atomics.notify(terminalFilesystemHeader, 0);
 }
 function waitForMainHost(control) {
-    while (Atomics.load(control, controlStateIndex) === 0 || Atomics.load(control, controlStateIndex) === 3) {
-        Atomics.compareExchange(control, controlStateIndex, 3, 0);
+    while (Atomics.load(control, controlStateIndex) === 0) {
+        const generation = Atomics.load(terminalFilesystemHeader, 2);
+        if (Atomics.load(terminalFilesystemHeader, 0) === -1)
+            throw new Error("Runtime worker owner stopped");
         serviceTerminalFilesystem();
-        Atomics.wait(control, controlStateIndex, 0, 20);
+        if (Atomics.load(control, controlStateIndex) === 0)
+            Atomics.wait(terminalFilesystemHeader, 2, generation);
     }
 }
-function callMainHost(module, method, args) {
-    if (activeHostClientId === null) {
+function callMainHost(module, method, args, owner) {
+    const hostClientId = owner ?? activeHostClientId;
+    if (hostClientId === null) {
         throw new Error("runtime worker host call has no client identity");
     }
     const id = ++nextHostCallId;
@@ -326,7 +345,7 @@ function callMainHost(module, method, args) {
         args,
         filesystem: terminalFilesystemBuffer,
         control: controlBuffer,
-        clientId: activeHostClientId,
+        clientId: hostClientId,
     });
     waitForMainHost(control);
     if (Atomics.load(control, controlStateIndex) !== controlReady) {
@@ -343,7 +362,7 @@ function callMainHost(module, method, args) {
         id,
         payload: payloadBuffer,
         control: controlBuffer,
-        clientId: activeHostClientId,
+        clientId: hostClientId,
     });
     waitForMainHost(control);
     if (Atomics.load(control, controlStateIndex) !== controlPayloadReady) {
@@ -363,6 +382,8 @@ function receiveMainHostPayload(message) {
     const control = new Int32Array(message.control);
     Atomics.store(control, controlStateIndex, controlPayloadReady);
     Atomics.notify(control, controlStateIndex);
+    Atomics.add(terminalFilesystemHeader, 2, 1);
+    Atomics.notify(terminalFilesystemHeader, 2);
 }
 async function initializeRuntimeWorkerStorage() {
     if (runtimeStorage !== null && archiveStaging !== null) {
@@ -453,6 +474,12 @@ function runtimeStorageBridge() {
         readRange(prefix, path, offset, length) {
             return requiredRuntimeStorage().readRange(storageKey(prefix, path), offset, length);
         },
+        fileSize(prefix, path) {
+            return requiredRuntimeStorage().fileSize(storageKey(prefix, path));
+        },
+        move(fromPrefix, from, toPrefix, to) {
+            requiredRuntimeStorage().move(storageKey(fromPrefix, from), storageKey(toPrefix, to));
+        },
         write(prefix, path, content) {
             requiredRuntimeStorage().write(storageKey(prefix, path), content);
         },
@@ -523,35 +550,48 @@ function storageKey(prefix, path) {
 class RuntimeWorkerStorage {
     data;
     index;
+    compaction;
     records;
     sessions = new Map();
-    constructor(data, index, records) {
+    liveBytes;
+    closed = false;
+    constructor(data, index, compaction, records) {
         this.data = data;
         this.index = index;
+        this.compaction = compaction;
         this.records = records;
+        this.liveBytes = Array.from(records.values()).reduce((sum, record) => sum + record.byteLength, 0);
     }
     static async open(root) {
         let data = null;
         let index = null;
+        let compaction = null;
         try {
             data = await openSyncAccessHandle(root, runtimeStorageDataFileName);
             const indexFile = await root.getFileHandle(runtimeStorageIndexFileName, { create: true });
             const indexModifiedAt = (await indexFile.getFile()).lastModified * 1000;
             index = await indexFile.createSyncAccessHandle();
+            compaction = await RuntimeStorageCompaction.open(root, data, index);
             const loaded = readRuntimeStorageIndex(index, data.getSize(), indexModifiedAt);
-            const storage = new RuntimeWorkerStorage(data, index, loaded.records);
+            const storage = new RuntimeWorkerStorage(data, index, compaction, loaded.records);
             if (loaded.migrated) {
                 storage.persistIndex();
             }
+            storage.compactIfNeeded();
             return storage;
         }
         catch (error) {
+            compaction?.close();
             index?.close();
             data?.close();
             throw error;
         }
     }
     close() {
+        if (this.closed)
+            return;
+        this.closed = true;
+        this.compaction.close();
         this.index.close();
         this.data.close();
     }
@@ -577,6 +617,24 @@ class RuntimeWorkerStorage {
         const record = this.records.get(itemKey);
         return record === undefined ? new Uint8Array() : readRecord(this.data, record);
     }
+    fileSize(itemKey) {
+        const record = this.records.get(itemKey);
+        if (!record)
+            throw new Error("runtime OPFS storage file does not exist");
+        return record.byteLength;
+    }
+    move(from, to) {
+        const record = this.records.get(from);
+        if (!record)
+            throw new Error("runtime OPFS storage file does not exist");
+        if (from === to)
+            return;
+        this.liveBytes -= this.records.get(to)?.byteLength ?? 0;
+        this.records.delete(from);
+        this.records.set(to, record);
+        this.persistIndex();
+        this.compactIfNeeded();
+    }
     readRange(itemKey, offset, length) {
         const record = this.records.get(itemKey);
         if (record === undefined) {
@@ -585,29 +643,33 @@ class RuntimeWorkerStorage {
         if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0) {
             throw new Error("runtime OPFS storage range is invalid");
         }
-        if (offset > record.byteLength) {
-            throw new Error("runtime OPFS storage range starts after the file");
+        if (offset >= record.byteLength) {
+            return new Uint8Array();
         }
         const byteLength = Math.min(length, record.byteLength - offset);
         return readRecord(this.data, { offset: record.offset + offset, byteLength });
     }
     write(itemKey, content) {
-        this.writeRecord(itemKey, content, true);
+        const previous = this.records.get(itemKey);
+        if (previous !== undefined && previous.byteLength === content.byteLength && this.matches(previous, content)) {
+            this.setModifiedAt(itemKey, Math.max(Date.now() * 1000, previous.modifiedAt + 1));
+            return;
+        }
+        const offset = this.data.getSize();
+        writeExact(this.data, content, offset);
+        this.data.flush();
+        this.publishRecord(itemKey, offset, content.byteLength);
     }
     append(itemKey, content) {
         const previous = this.records.get(itemKey);
-        const offset = this.data.getSize();
-        if (previous !== undefined) {
-            writeExact(this.data, readRecord(this.data, previous), offset);
+        const end = this.data.getSize();
+        const offset = previous !== undefined && previous.offset + previous.byteLength === end ? previous.offset : end;
+        if (previous !== undefined && offset === end) {
+            copyStorageRange(this.data, this.data, previous.offset, offset, previous.byteLength);
         }
         writeExact(this.data, content, offset + (previous?.byteLength ?? 0));
         this.data.flush();
-        this.records.set(itemKey, {
-            offset,
-            byteLength: (previous?.byteLength ?? 0) + content.byteLength,
-            modifiedAt: Math.max(Date.now() * 1000, (previous?.modifiedAt ?? 0) + 1),
-        });
-        this.persistIndex();
+        this.publishRecord(itemKey, offset, (previous?.byteLength ?? 0) + content.byteLength);
     }
     flush(itemKey) {
         if (!this.records.has(itemKey)) {
@@ -636,7 +698,9 @@ class RuntimeWorkerStorage {
                 }
             }
         }
+        this.liveBytes = Array.from(this.records.values()).reduce((sum, record) => sum + record.byteLength, 0);
         this.persistIndex();
+        this.compactIfNeeded();
     }
     list(prefix, path) {
         const root = storageKey(prefix, path);
@@ -669,32 +733,55 @@ class RuntimeWorkerStorage {
     }
     writeSessionChunk(sessionId, content) {
         const session = this.requiredSession(sessionId);
+        const end = this.data.getSize();
+        if (end !== session.offset + session.byteLength) {
+            copyStorageRange(this.data, this.data, session.offset, end, session.byteLength);
+            session.offset = end;
+        }
         writeExact(this.data, content, session.offset + session.byteLength);
         session.byteLength += content.byteLength;
         this.data.flush();
     }
     commitWriteSession(sessionId) {
         const session = this.requiredSession(sessionId);
-        this.records.set(session.key, {
-            offset: session.offset,
-            byteLength: session.byteLength,
-            modifiedAt: Math.max(Date.now() * 1000, (this.records.get(session.key)?.modifiedAt ?? 0) + 1),
-        });
+        this.data.flush();
         this.sessions.delete(sessionId);
-        this.persistIndex();
+        this.publishRecord(session.key, session.offset, session.byteLength);
     }
     discardWriteSession(sessionId) {
         if (!this.sessions.delete(sessionId)) {
             throw new Error("runtime storage write session does not exist");
         }
+        this.compactIfNeeded();
     }
-    writeRecord(itemKey, content, persist) {
-        const offset = this.data.getSize();
-        writeExact(this.data, content, offset);
-        this.data.flush();
-        this.records.set(itemKey, { offset, byteLength: content.byteLength, modifiedAt: Math.max(Date.now() * 1000, (this.records.get(itemKey)?.modifiedAt ?? 0) + 1) });
-        if (persist) {
-            this.persistIndex();
+    matches(record, content) {
+        for (let offset = 0; offset < content.byteLength; offset += 65536) {
+            const chunk = content.subarray(offset, offset + 65536);
+            const previous = readRecord(this.data, { offset: record.offset + offset, byteLength: chunk.byteLength });
+            if (!previous.every((byte, index) => byte === chunk[index]))
+                return false;
+        }
+        return true;
+    }
+    publishRecord(itemKey, offset, byteLength) {
+        const previous = this.records.get(itemKey);
+        this.liveBytes += byteLength - (previous?.byteLength ?? 0);
+        this.records.set(itemKey, { offset, byteLength, modifiedAt: Math.max(Date.now() * 1000, (previous?.modifiedAt ?? 0) + 1) });
+        this.persistIndex();
+        this.compactIfNeeded();
+    }
+    compactIfNeeded() {
+        if (this.sessions.size !== 0)
+            return;
+        const garbage = this.data.getSize() - this.liveBytes;
+        if (garbage === 0 || (this.liveBytes !== 0 && garbage < Math.max(16 * 1024 * 1024, this.liveBytes)))
+            return;
+        try {
+            this.records = this.compaction.compact(this.records);
+        }
+        catch (error) {
+            this.close();
+            throw error;
         }
     }
     requiredSession(sessionId) {
@@ -933,5 +1020,5 @@ function postWorkerMessage(message, transferables = []) {
     post.call(workerGlobal, message, transferables);
 }
 function errorMessage(error) {
-    return error instanceof Error ? error.message : String(error);
+    return error instanceof Error ? `${String(error)}\n${error.stack ?? ""}`.trim() : String(error);
 }

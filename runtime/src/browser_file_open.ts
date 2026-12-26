@@ -54,8 +54,8 @@ function requestFileWindow(name: string): Promise<Window> {
 
 /** Opens a sandboxed preview with a named download fallback for unsupported formats.
  * Local HTML/SVG must never execute with the application's origin or opener access. */
-export async function openBrowserFile(path: string, bytes: Uint8Array): Promise<void> {
-  if (!path || path.includes("\0") || !(bytes instanceof Uint8Array)) {
+export async function openBrowserFile(path: string, bytes: Blob | Uint8Array): Promise<void> {
+  if (!path || path.includes("\0") || !(bytes instanceof Blob || bytes instanceof Uint8Array)) {
     throw new Error("Invalid browser file-open request");
   }
   if (typeof window === "undefined" || typeof URL.createObjectURL !== "function") {
@@ -66,7 +66,8 @@ export async function openBrowserFile(path: string, bytes: Uint8Array): Promise<
   let url: string | undefined;
   try {
     popup.opener = null;
-    url = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: browserFileMimeType(path) }));
+    const data = bytes instanceof Blob ? bytes : Uint8Array.from(bytes);
+    url = URL.createObjectURL(new Blob([data], { type: browserFileMimeType(path) }));
     const doc = popup.document;
     doc.title = name;
     const download = doc.createElement("a");

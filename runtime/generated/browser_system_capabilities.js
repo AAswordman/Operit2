@@ -1,3 +1,16 @@
+export function requireBrowserSharedMemory() {
+    if (!globalThis.isSecureContext) {
+        throw new Error("Operit2 Web requires HTTPS or localhost. Open https://web.operit.app/ directly.");
+    }
+    if (globalThis.crossOriginIsolated !== true) {
+        throw new Error("Operit2 Web requires cross-origin isolation. Open https://web.operit.app/ directly; " +
+            "the server must send Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp.");
+    }
+    if (typeof globalThis.SharedArrayBuffer !== "function") {
+        throw new Error("This browser does not expose SharedArrayBuffer, required by Operit2 Web's Host and plugin runtime. " +
+            "Open this page in an up-to-date browser with shared memory enabled.");
+    }
+}
 export function readBrowserLocation(timeout, highAccuracy, includeAddress) {
     if (!Number.isFinite(timeout) || timeout <= 0) {
         throw new Error("Location timeout must be positive");

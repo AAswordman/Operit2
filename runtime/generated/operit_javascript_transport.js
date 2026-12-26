@@ -1,16 +1,7 @@
 import { MessagePack } from "./operit_messagepack.js";
 export const javascriptFrame = { hostCall: 1, hostResult: 2, result: 3, error: 4 };
-const headerBytes = 24;
-const frameBytes = 65_536;
-const load = Atomics.load;
-const store = Atomics.store;
-const notify = Atomics.notify;
-const wait = Atomics.wait;
-const add = Atomics.add;
-const Bytes = Uint8Array;
-const encode = MessagePack.encode;
-const decode = MessagePack.decode;
-const now = Date.now;
+const headerBytes = 24, frameBytes = 65_536;
+const { load, store, notify, add } = Atomics;
 export class JavaScriptTransport {
     buffer;
     control;
@@ -21,7 +12,7 @@ export class JavaScriptTransport {
         this.buffer = buffer;
         this.control = control;
         this.header = new Int32Array(buffer, 0, headerBytes / 4);
-        this.bytes = new Bytes(buffer, headerBytes);
+        this.bytes = new Uint8Array(buffer, headerBytes);
     }
     static create(control) {
         return new JavaScriptTransport(new SharedArrayBuffer(headerBytes + frameBytes), control);
@@ -30,22 +21,22 @@ export class JavaScriptTransport {
         add(this.control, 0, 1);
         notify(this.control, 0);
     }
-    until(ready) {
+    *until(ready) {
         for (;;) {
             const version = load(this.control, 0);
             if (load(this.control, 1) !== 0)
                 throw new Error("JavaScript execution was interrupted");
             const deadline = (load(this.control, 2) >>> 0) + (load(this.control, 3) >>> 0) * 0x1_0000_0000;
-            const remaining = deadline === 0 ? Infinity : deadline - now();
+            const remaining = deadline === 0 ? Infinity : deadline - Date.now();
             if (remaining <= 0)
                 throw new Error("JavaScript execution deadline expired");
             if (ready())
                 return;
-            wait(this.control, 0, version, remaining);
+            yield [version, remaining];
         }
     }
-    send(kind, value) {
-        const encoded = encode(value);
+    *sending(kind, value) {
+        const encoded = MessagePack.encode(value);
         for (let offset = 0; offset < encoded.byteLength; offset += frameBytes) {
             const chunk = encoded.subarray(offset, offset + frameBytes);
             this.bytes.set(chunk);
@@ -56,15 +47,15 @@ export class JavaScriptTransport {
             this.seen = sequence;
             store(this.header, 3, sequence);
             this.signal();
-            this.until(() => load(this.header, 4) === sequence);
+            yield* this.until(() => load(this.header, 4) === sequence);
         }
     }
-    receive() {
+    *receiving() {
         const chunks = [];
         let length = 0;
         let kind = 0;
         for (;;) {
-            this.until(() => load(this.header, 3) !== this.seen);
+            yield* this.until(() => load(this.header, 3) !== this.seen);
             const sequence = load(this.header, 3);
             const nextKind = load(this.header, 0);
             const byteLength = load(this.header, 1);
@@ -81,12 +72,32 @@ export class JavaScriptTransport {
             if (final)
                 break;
         }
-        const encoded = new Bytes(length);
+        const encoded = new Uint8Array(length);
         let offset = 0;
         for (const chunk of chunks) {
             encoded.set(chunk, offset);
             offset += chunk.byteLength;
         }
-        return { kind, value: decode(encoded) };
+        return { kind, value: MessagePack.decode(encoded) };
     }
+    blocking(operation) {
+        for (;;) {
+            const next = operation.next();
+            if (next.done === true)
+                return next.value;
+            Atomics.wait(this.control, 0, ...next.value);
+        }
+    }
+    async cooperative(operation) {
+        for (;;) {
+            const next = operation.next();
+            if (next.done === true)
+                return next.value;
+            await Atomics.waitAsync(this.control, 0, ...next.value).value;
+        }
+    }
+    send(kind, value) { this.blocking(this.sending(kind, value)); }
+    receive() { return this.blocking(this.receiving()); }
+    sendAsync(kind, value) { return this.cooperative(this.sending(kind, value)); }
+    receiveAsync() { return this.cooperative(this.receiving()); }
 }

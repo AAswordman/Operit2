@@ -2,6 +2,7 @@ const accessLock = 'operit2.data.access';
 const globals = globalThis;
 let runtimeAccess = null;
 let maintenanceWorker = null;
+let openedWorker = null;
 let nextRequest = 0;
 let nextJob = 0;
 let job = null;
@@ -48,15 +49,22 @@ export function acquireRuntimeAccess() {
     });
     return runtimeAccess;
 }
-function localSnapshot() {
+function localSnapshot(request) {
+    const key = 'operit2.client.runtime.local_storage';
+    const bootstrap = localStorage.getItem(key);
     const values = {};
+    if (bootstrap !== null)
+        values[key] = bootstrap;
+    if (request.operation !== 'export' || typeof request.identityId !== 'string' || !/^identity-[a-z0-9-]+$/.test(request.identityId))
+        return values;
+    const prefix = `operit2.identities.${request.identityId}.secrets.`;
     for (let index = 0; index < localStorage.length; index += 1) {
-        const key = localStorage.key(index);
-        if (key !== null && key.startsWith('operit2.')) {
-            const value = localStorage.getItem(key);
+        const name = localStorage.key(index);
+        if (name !== null && name.startsWith(prefix)) {
+            const value = localStorage.getItem(name);
             if (value === null)
-                throw new Error(`Browser storage changed: ${key}`);
-            values[key] = value;
+                throw new Error(`Browser storage changed: ${name}`);
+            values[name] = value;
         }
     }
     return values;
@@ -100,7 +108,8 @@ function send(request) {
     const id = ++nextRequest;
     if (job !== null)
         job.requestId = id;
-    const response = new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); target.postMessage({ id, request, localStorage: localSnapshot() }); });
+    const localStorage = localSnapshot(request);
+    const response = new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); target.postMessage({ id, request, localStorage }); });
     return response.catch(error => {
         target.terminate();
         if (maintenanceWorker === target)
@@ -108,38 +117,62 @@ function send(request) {
         throw error;
     });
 }
-function publishLocalStorage(values) {
-    for (const key of Object.keys(values))
-        if (!key.startsWith('operit2.') || typeof values[key] !== 'string')
-            throw new Error('Invalid browser record');
-    const previous = Object.keys(localSnapshot());
-    const entries = Object.entries(values);
+function publishLocalStorage(identity, changes) {
+    if (typeof identity !== 'string' || !/^identity-[a-z0-9-]+$/.test(identity) || !Array.isArray(changes)) {
+        throw new Error('Invalid Web identity secret publication');
+    }
+    for (const entry of changes) {
+        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || !/^[a-z0-9_.-]+$/.test(entry[0]) ||
+            (entry[1] !== null && typeof entry[1] !== 'string'))
+            throw new Error('Invalid Web identity secret change');
+    }
     let completed = 0;
-    const total = previous.length + entries.length;
+    const total = changes.length;
     if (job !== null)
         job.progress = { phase: 'publishSettings', completed, total, unit: 'items' };
-    for (const key of previous) {
-        localStorage.removeItem(key);
-        completed += 1;
-    }
-    for (const [key, value] of entries) {
-        localStorage.setItem(key, value);
+    for (const [key, value] of changes) {
+        const name = `operit2.identities.${identity}.secrets.${key}`;
+        if (value === null)
+            localStorage.removeItem(name);
+        else
+            localStorage.setItem(name, value);
         completed += 1;
     }
     if (job !== null)
         job.progress = { phase: 'publishSettings', completed, total, unit: 'items' };
 }
 async function executeWorker(request) {
+    const plugins = request.operation === 'listRescuePlugins' || request.operation === 'setRescuePlugin';
+    if (plugins && (openedWorker === null || openedWorker !== maintenanceWorker)) {
+        throw new Error('Open browser data rescue first');
+    }
+    const target = worker();
     let response = await send(request);
+    if (request.operation === 'open' && response.ok === true && maintenanceWorker === target)
+        openedWorker = target;
     if (response.ok === true && typeof response.value === 'object' && response.value !== null) {
         const result = response.value;
+        if (request.operation === 'diagnosticLogs') {
+            try {
+                const client = localStorage.getItem('operit2.client.log');
+                if (client === null)
+                    result.clientError = 'No persisted browser log';
+                else
+                    result.client = client.slice(-1024 * 1024);
+            }
+            catch (error) {
+                result.clientError = String(error);
+            }
+        }
         if (result.requiresLocalStorageCommit === true) {
-            publishLocalStorage(result.localStorage);
-            response = await send({ operation: 'finishPublication' });
+            if (request.identityId !== undefined && result.identityId !== request.identityId)
+                throw new Error('Web import identity mismatch');
+            publishLocalStorage(result.identityId, result.secretChanges);
+            response = await send({ operation: 'finishPublication', identityId: result.identityId });
         }
     }
-    if (request.operation === 'close' && response.ok === true) {
-        maintenanceWorker?.terminate();
+    if ((request.operation === 'close' || request.operation === 'open' && response.ok !== true) && maintenanceWorker === target) {
+        target.terminate();
         maintenanceWorker = null;
     }
     return response;
@@ -181,7 +214,7 @@ async function execute(encoded) {
             throw new Error('A maintenance job is already active');
         if (request.operation === 'start') {
             const operation = request.request;
-            if (!['export', 'inspect', 'restore', 'resumeRestore', 'configureAutomatic'].includes(operation.operation))
+            if (!['export', 'inspect', 'restore', 'resumeRestore', 'diagnosticLogs', 'configureAutomatic', 'listRescuePlugins', 'setRescuePlugin'].includes(operation.operation))
                 throw new Error('Unsupported background maintenance operation');
             let complete;
             const completion = new Promise(resolve => { complete = resolve; });

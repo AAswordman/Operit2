@@ -1,3 +1,10 @@
+import { copyStorageRange, recoverRuntimeStorageCompaction } from './runtime_storage_compaction.js';
+const bootstrapKey = 'operit2.client.runtime.local_storage';
+const identityPattern = /^identity-[a-z0-9-]+$/;
+const runtimeStoragePrefix = 'operit2.runtime.';
+const indexName = 'operit_runtime_storage.index';
+const dataName = 'operit_runtime_storage.data';
+const preparedName = 'identity-prepared';
 const scope = globalThis;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -8,7 +15,9 @@ const archives = new Map();
 const removedArchives = [];
 let root;
 let maintenance;
-let snapshot;
+let snapshotData = null;
+let snapshotSecrets = null;
+let contract;
 let snapshotName = null;
 let wasm;
 let startupLocal = {};
@@ -16,6 +25,8 @@ let nextArchive = null;
 let preparedId = null;
 let publication = null;
 let journalStarted = false;
+let publicationReady = false;
+let requestIdentity = null;
 let readingStaged = false;
 let queue = Promise.resolve();
 let ready = null;
@@ -57,555 +68,141 @@ function write(handle, offset, bytes) {
     if (handle.write(bytes, { at: offset }) !== bytes.byteLength)
         throw new Error('Incomplete OPFS maintenance write');
 }
-async function copy(source, target, progress) {
-    const output = await target.createSyncAccessHandle();
+async function optionalEntry(open) {
     try {
-        output.truncate(0);
-        for (let offset = 0; offset < source.handle.getSize(); offset += 65536) {
-            const count = Math.min(65536, source.handle.getSize() - offset);
-            const bytes = read(source, offset, count);
-            if (bytes.length !== count)
-                throw new Error('Truncated browser publication source');
-            write(output, offset, bytes);
-            advance(progress, bytes.length);
-        }
-        output.flush();
-    }
-    finally {
-        output.close();
-    }
-}
-async function collect(base, prefix, result) {
-    const segments = prefix.split('/');
-    const identityRoot = segments.length === 3 && segments[0] === 'runtime' && segments[1] === 'identities';
-    for await (const [name, entry] of base.entries()) {
-        if (identityRoot && (name === 'operit_archive_staging.data' || name === 'snapshot_exports'))
-            continue;
-        if (prefix === '' && name === 'data-rescue')
-            continue;
-        const path = prefix === '' ? name : `${prefix}/${name}`;
-        if (entry.kind === 'directory')
-            await collect(entry, path, result);
-        else {
-            result.set(`opfs/${path}`, { file: entry, handle: await entry.createSyncAccessHandle() });
-            reportProgress({ phase: 'scan', completed: result.size, total: null, unit: 'files' });
-        }
-    }
-}
-function requested(request) {
-    return new Promise((resolve, reject) => {
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed'));
-        request.onblocked = () => reject(new Error('IndexedDB operation is blocked by another browser context'));
-    });
-}
-function completed(transaction) {
-    return new Promise((resolve, reject) => { transaction.oncomplete = () => resolve(); transaction.onabort = () => reject(transaction.error); transaction.onerror = () => reject(transaction.error); });
-}
-async function snapshotBytes(path, bytes) {
-    const size = bytes instanceof Blob ? bytes.size : bytes.byteLength;
-    const metadata = path === 'browser/local-storage.json' || path === 'browser/catalog.json' || path.startsWith('browser/records/') || path.endsWith('/operit_runtime_storage.index');
-    if (metadata && size > metadataLimit)
-        throw new Error('Rescue metadata exceeds 16 MiB');
-    const file = await resource(snapshot, path, true);
-    const handle = await file.createSyncAccessHandle();
-    try {
-        handle.truncate(0);
-        const progress = { phase: "snapshotBytes", completed: 0, total: size, unit: "bytes" };
-        reportProgress(progress);
-        for (let offset = 0; offset < size; offset += 65536) {
-            const chunk = bytes instanceof Blob ? new Uint8Array(await bytes.slice(offset, offset + 65536).arrayBuffer()) : bytes.subarray(offset, offset + 65536);
-            write(handle, offset, chunk);
-            advance(progress, chunk.length);
-        }
-        handle.flush();
+        return await open();
     }
     catch (error) {
-        handle.close();
+        if (error instanceof DOMException && error.name === 'NotFoundError')
+            return null;
         throw error;
     }
-    sources.set(path, { file, handle });
-    return path;
 }
-async function encode(value) {
-    if (value === null || typeof value === 'string' || typeof value === 'boolean')
-        return value;
-    if (typeof value === 'number')
-        return Number.isFinite(value) ? value : { type: 'number', value: String(value) };
-    if (typeof value === 'undefined')
-        return { type: 'undefined' };
-    if (typeof value === 'bigint')
-        return { type: 'bigint', value: String(value) };
-    if (value instanceof Date)
-        return { type: 'date', value: value.toISOString() };
-    if (value instanceof Blob || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
-        const path = `browser/binary/${crypto.randomUUID()}`;
-        const bytes = value instanceof Blob ? value : value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-        await snapshotBytes(path, bytes);
-        return { type: 'binary', kind: value instanceof File ? 'File' : value instanceof Blob ? 'Blob' : value instanceof ArrayBuffer ? 'ArrayBuffer' : value.constructor.name,
-            path, mime: value instanceof Blob ? value.type : '', name: value instanceof File ? value.name : '', lastModified: value instanceof File ? value.lastModified : 0 };
+function identityCatalog() {
+    const encoded = startupLocal[bootstrapKey];
+    if (encoded === undefined)
+        return { identities: [], activeIdentityId: null };
+    const config = JSON.parse(encoded);
+    if (!Array.isArray(config?.identities) || typeof config.activeIdentityId !== 'string') {
+        throw new Error('Invalid Web runtime identity catalog');
     }
-    if (Array.isArray(value)) {
-        const items = [];
-        for (const item of value)
-            items.push(await encode(item));
-        return { type: 'array', value: items };
-    }
-    if (value instanceof Map) {
-        const items = [];
-        for (const [key, item] of value)
-            items.push([await encode(key), await encode(item)]);
-        return { type: 'map', value: items };
-    }
-    if (value instanceof Set) {
-        const items = [];
-        for (const item of value)
-            items.push(await encode(item));
-        return { type: 'set', value: items };
-    }
-    if (value instanceof RegExp)
-        return { type: 'regexp', source: value.source, flags: value.flags };
-    if (typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
-        const items = [];
-        for (const [key, item] of Object.entries(value))
-            items.push([key, await encode(item)]);
-        return { type: 'object', value: items };
-    }
-    throw new Error('Unsupported database structured value in data rescue');
-}
-function metadataBytes(source) {
-    const size = source.handle.getSize();
-    if (size > metadataLimit)
-        throw new Error('Rescue metadata exceeds 16 MiB');
-    const bytes = new Uint8Array(size);
-    for (let offset = 0; offset < size; offset += 65536) {
-        const count = Math.min(65536, size - offset);
-        const chunk = read(source, offset, count);
-        if (chunk.length !== count)
-            throw new Error('Truncated rescue metadata');
-        bytes.set(chunk, offset);
-    }
-    return bytes;
-}
-function stagedMetadata(path) {
-    return metadataBytes(requireStaged(path));
-}
-async function stagedBlob(path) {
-    const source = requireStaged(path);
-    source.handle.close();
-    try {
-        return await source.file.getFile();
-    }
-    finally {
-        source.handle = await source.file.createSyncAccessHandle();
-    }
-}
-function stagedTypedBytes(path) {
-    const source = requireStaged(path);
-    const size = source.handle.getSize();
-    const bytes = new Uint8Array(size);
-    const progress = { phase: 'decodeRecord', completed: 0, total: size, unit: 'bytes' };
-    reportProgress(progress);
-    for (let offset = 0; offset < size; offset += 65536) {
-        const count = Math.min(65536, size - offset);
-        const chunk = read(source, offset, count);
-        if (chunk.length !== count)
-            throw new Error('Truncated IndexedDB binary value');
-        bytes.set(chunk, offset);
-        advance(progress, count);
-    }
-    return bytes;
-}
-async function decode(value) {
-    if (value === null || typeof value !== 'object')
-        return value;
-    if (Array.isArray(value))
-        throw new Error('Invalid structured value envelope');
-    switch (value.type) {
-        case 'undefined': return undefined;
-        case 'bigint': return BigInt(value.value);
-        case 'number': return Number(value.value);
-        case 'date': return new Date(value.value);
-        case 'regexp': return new RegExp(value.source, value.flags);
-        case 'array': {
-            const items = [];
-            for (const item of value.value)
-                items.push(await decode(item));
-            return items;
+    const seen = new Set();
+    const identities = config.identities.map(identity => {
+        if (typeof identity?.id !== 'string' || !identityPattern.test(identity.id) ||
+            typeof identity.name !== 'string' || seen.has(identity.id)) {
+            throw new Error('Invalid Web runtime identity catalog entry');
         }
-        case 'set': {
-            const items = new Set();
-            for (const item of value.value)
-                items.add(await decode(item));
-            return items;
-        }
-        case 'map': {
-            const items = new Map();
-            for (const pair of value.value)
-                items.set(await decode(pair[0]), await decode(pair[1]));
-            return items;
-        }
-        case 'object': {
-            const items = [];
-            for (const pair of value.value)
-                items.push([pair[0], await decode(pair[1])]);
-            return Object.fromEntries(items);
-        }
-        case 'binary': {
-            if (value.kind === 'Blob' || value.kind === 'File') {
-                const file = await stagedBlob(value.path);
-                if (value.kind === 'Blob')
-                    return new Blob([file], { type: value.mime });
-                return new File([file], value.name, { type: value.mime, lastModified: value.lastModified });
-            }
-            const bytes = stagedTypedBytes(value.path);
-            switch (value.kind) {
-                case 'ArrayBuffer': return bytes.buffer;
-                case 'Uint8Array': return bytes;
-                case 'Uint8ClampedArray': return new Uint8ClampedArray(bytes.buffer);
-                case 'Int8Array': return new Int8Array(bytes.buffer);
-                case 'Uint16Array': return new Uint16Array(bytes.buffer);
-                case 'Int16Array': return new Int16Array(bytes.buffer);
-                case 'Uint32Array': return new Uint32Array(bytes.buffer);
-                case 'Int32Array': return new Int32Array(bytes.buffer);
-                case 'Float32Array': return new Float32Array(bytes.buffer);
-                case 'Float64Array': return new Float64Array(bytes.buffer);
-                case 'BigInt64Array': return new BigInt64Array(bytes.buffer);
-                case 'BigUint64Array': return new BigUint64Array(bytes.buffer);
-                case 'DataView': return new DataView(bytes.buffer);
-                default: throw new Error('Unsupported imported binary type');
-            }
-        }
-        default: throw new Error('Unknown structured value tag');
-    }
+        seen.add(identity.id);
+        return { id: identity.id, name: identity.name };
+    });
+    if (!seen.has(config.activeIdentityId))
+        throw new Error('Invalid active Web runtime identity');
+    return { identities, activeIdentityId: config.activeIdentityId };
 }
-function validDatabaseKey(value) {
-    try {
-        indexedDB.cmp(value, value);
-        return true;
+function selectedIdentity(id) {
+    if (typeof id !== 'string' || !identityPattern.test(id)) {
+        throw new Error('Select a Web runtime identity. Global data rescue and import are unsupported.');
     }
-    catch (_) {
-        return false;
-    }
+    if (!identityCatalog().identities.some(identity => identity.id === id))
+        throw new Error('Unknown Web runtime identity');
+    return id;
 }
-function validKeyPath(value) {
-    return value === null || typeof value === 'string' || (Array.isArray(value) && value.every(item => typeof item === 'string'));
+async function identityDirectory(id, create) {
+    return optionalEntry(async () => {
+        const runtime = await root.getDirectoryHandle('runtime', { create });
+        const identities = await runtime.getDirectoryHandle('identities', { create });
+        return identities.getDirectoryHandle(id, { create });
+    });
 }
-function keyPathValue(value, keyPath) {
-    if (Array.isArray(keyPath)) {
-        const values = keyPath.map(path => keyPathValue(value, path));
-        return values.some(item => item === undefined) ? undefined : values;
-    }
-    if (keyPath === '')
-        return value;
-    const parts = keyPath.split('.');
-    let current = value;
-    for (const part of parts) {
-        if (current === null || typeof current !== 'object' || !(part in current))
-            return undefined;
-        current = current[part];
-    }
-    return current;
+async function packedStorage(directory) {
+    if (directory === null)
+        return null;
+    const marker = await optionalEntry(() => directory.getFileHandle('operit_runtime_storage.compact.ready'));
+    if (marker !== null && (await marker.getFile()).size !== 0)
+        await recoverRuntimeStorageCompaction(directory);
+    const [indexFile, dataFile] = await Promise.all([
+        optionalEntry(() => directory.getFileHandle(indexName)),
+        optionalEntry(() => directory.getFileHandle(dataName)),
+    ]);
+    if (indexFile === null && dataFile === null)
+        return null;
+    if (indexFile === null || dataFile === null)
+        throw new Error('Incomplete runtime OPFS storage');
+    const [index, data] = await Promise.all([indexFile.getFile(), dataFile.getFile()]);
+    return { indexFile, dataFile, index: await readStorageIndex(index, data.size), dataSize: data.size };
 }
-function assignKeyPathValue(value, keyPath, key) {
-    if (keyPath === '' || value === null || typeof value !== 'object' || Array.isArray(value))
-        throw new Error('Inline IndexedDB key requires an object value');
-    const parts = keyPath.split('.');
-    let current = value;
-    for (const part of parts.slice(0, -1)) {
-        const child = current[part];
-        if (child === undefined) {
-            current[part] = {};
-        }
-        else if (child === null || typeof child !== 'object' || Array.isArray(child)) {
-            throw new Error(`Cannot assign IndexedDB key path: ${keyPath}`);
-        }
-        current = current[part];
-    }
-    const leaf = parts[parts.length - 1];
-    const existing = current[leaf];
-    if (existing !== undefined && validDatabaseKey(existing) && indexedDB.cmp(existing, key) !== 0) {
-        throw new Error(`IndexedDB key-path value does not match record key: ${keyPath}`);
-    }
-    current[leaf] = key;
-}
-function collectBinaryReferences(value, paths) {
-    if (Array.isArray(value)) {
-        for (const item of value)
-            collectBinaryReferences(item, paths);
-        return;
-    }
-    if (value === null || typeof value !== 'object')
-        return;
-    const record = value;
-    if (record.type === 'binary' && typeof record.path === 'string')
-        paths.add(record.path);
-    for (const item of Object.values(record))
-        collectBinaryReferences(item, paths);
-}
-async function validateImport() {
-    if (publication === null)
-        throw new Error('No browser import publication exists');
-    const progress = { phase: 'validateBrowser', completed: 0, total: null, unit: 'items' };
-    reportProgress(progress);
-    const paths = new Set(publication.manifest.files.map(file => file.path));
-    if (!paths.has('browser/local-storage.json') || !paths.has('browser/catalog.json'))
-        throw new Error('Browser archive is missing required storage catalogs');
-    const local = JSON.parse(decoder.decode(stagedMetadata('browser/local-storage.json')));
-    if (local === null || typeof local !== 'object' || Array.isArray(local))
-        throw new Error('Invalid browser local-storage catalog');
-    for (const [key, value] of Object.entries(local))
-        if (!key.startsWith('operit2.') || typeof value !== 'string')
-            throw new Error(`Invalid browser local-storage record: ${key}`);
-    const catalog = JSON.parse(decoder.decode(stagedMetadata('browser/catalog.json')));
-    if (!Array.isArray(catalog))
-        throw new Error('Invalid IndexedDB catalog');
-    const databases = new Set();
-    const records = new Set();
-    const binaryReferences = new Set();
-    for (const item of catalog) {
-        if (item === null || typeof item !== 'object' || typeof item.name !== 'string' || !item.name.startsWith('operit2.') || databases.has(item.name) || !Number.isSafeInteger(item.version) || item.version < 1 || !Array.isArray(item.stores))
-            throw new Error('Invalid IndexedDB database schema');
-        databases.add(item.name);
-        const stores = new Set();
-        for (const store of item.stores) {
-            if (store === null || typeof store !== 'object' || typeof store.name !== 'string' || stores.has(store.name) || !validKeyPath(store.keyPath) || typeof store.autoIncrement !== 'boolean' || !Array.isArray(store.indexes) || !Array.isArray(store.records))
-                throw new Error(`Invalid IndexedDB object store: ${item.name}`);
-            if (store.autoIncrement && (store.keyPath === '' || Array.isArray(store.keyPath)))
-                throw new Error(`Invalid auto-increment key path: ${item.name}/${store.name}`);
-            stores.add(store.name);
-            const indexes = new Set();
-            for (const index of store.indexes) {
-                if (index === null || typeof index !== 'object' || typeof index.name !== 'string' || indexes.has(index.name) || !validKeyPath(index.keyPath) || index.keyPath === null || typeof index.unique !== 'boolean' || typeof index.multiEntry !== 'boolean')
-                    throw new Error(`Invalid IndexedDB index: ${item.name}/${store.name}`);
-                indexes.add(index.name);
-            }
-            for (const path of store.records) {
-                if (typeof path !== 'string' || !path.startsWith('browser/records/') || records.has(path) || !paths.has(path))
-                    throw new Error(`Invalid IndexedDB record reference: ${path}`);
-                records.add(path);
-                const record = JSON.parse(decoder.decode(stagedMetadata(path)));
-                if (!Object.prototype.hasOwnProperty.call(record, 'key') || !Object.prototype.hasOwnProperty.call(record, 'value'))
-                    throw new Error(`Invalid IndexedDB record: ${path}`);
-                const key = await decode(record.key);
-                const value = await decode(record.value);
-                collectBinaryReferences(record.value, binaryReferences);
-                advance(progress, 1);
-                if (!validDatabaseKey(key))
-                    throw new Error(`Invalid IndexedDB key: ${path}`);
-                if (store.keyPath === null) {
-                    continue;
-                }
-                else {
-                    const embedded = keyPathValue(value, store.keyPath);
-                    if (embedded === undefined) {
-                        if (!store.autoIncrement || typeof key !== 'number' || !Number.isFinite(key) || key <= 0)
-                            throw new Error(`Missing IndexedDB key-path value: ${path}`);
-                    }
-                    else if (!validDatabaseKey(embedded)) {
-                        throw new Error(`Invalid IndexedDB key-path value: ${path}`);
-                    }
-                    else if (indexedDB.cmp(key, embedded) !== 0) {
-                        throw new Error(`IndexedDB key mismatch: ${path}`);
-                    }
-                }
-            }
-        }
-    }
-    for (const path of paths)
-        if (path.startsWith('browser/records/') && !records.has(path))
-            throw new Error(`Unreferenced IndexedDB record: ${path}`);
-    for (const path of binaryReferences)
-        if (!paths.has(path))
-            throw new Error(`Missing browser binary payload: ${path}`);
-    for (const path of paths)
-        if (path.startsWith('browser/binary/') && !binaryReferences.has(path))
-            throw new Error(`Unreferenced browser binary payload: ${path}`);
-}
-function preferenceCodec(operation, fields) {
+function codec(operation, fields = {}) {
     const response = JSON.parse(wasm.operitDataRescue(JSON.stringify({ operation, ...fields })));
     if (response.ok !== true)
         throw new Error(response.error);
     return response.value;
 }
-function preferenceStoragePath(key) {
-    if (typeof key !== 'string' || !key.startsWith('operit2.runtime.'))
-        return null;
-    const path = key.slice('operit2.runtime.'.length);
-    return preferenceCodec('preferencesExportPath', { path }) === true ? path : null;
+function runtimePaths(index) {
+    return index.records.filter(([key]) => key.startsWith(`${runtimeStoragePrefix}runtime/`))
+        .map(([key]) => key.slice(runtimeStoragePrefix.length));
 }
-function portablePreferences(path, bytes, identity) {
+function excludedPaths(index) {
+    return new Set(codec('snapshotExclusions', { paths: runtimePaths(index) }));
+}
+function captureSecrets(id) {
+    const secrets = {};
+    for (const key of contract.secretKeys) {
+        const value = startupLocal[`operit2.identities.${id}.secrets.${key}`];
+        if (value !== undefined)
+            secrets[key] = value;
+    }
+    codec('validateSnapshotSecrets', { secrets });
+    return secrets;
+}
+async function createSnapshot(id) {
+    const storage = await packedStorage(await identityDirectory(id, false));
+    if (storage !== null) {
+        const excluded = excludedPaths(storage.index);
+        snapshotData = await storage.dataFile.createSyncAccessHandle();
+        const source = { file: storage.dataFile, handle: snapshotData };
+        for (const [key, extent] of storage.index.records) {
+            if (!key.startsWith(`${runtimeStoragePrefix}runtime/`))
+                continue;
+            const path = key.slice(runtimeStoragePrefix.length);
+            if (!excluded.has(path))
+                sources.set(path, { source, extent });
+        }
+    }
+    const bytes = encoder.encode(JSON.stringify(captureSecrets(id)));
     if (bytes.length > metadataLimit)
-        throw new Error(`Preferences exceed 16 MiB: ${path}`);
-    const encoded = startupLocal[`operit2.identities.${identity}.secrets.operit.preferences.encryption_key.v1`];
-    const key = encoded === undefined ? null : Array.from(atob(encoded), character => character.charCodeAt(0));
-    return Uint8Array.from(preferenceCodec('exportPreferences', { path, bytes: [...bytes], key }));
-}
-async function snapshotPortableRuntime() {
-    for (const [indexPath, indexSource] of [...sources]) {
-        const segments = indexPath.split('/');
-        if (segments.length !== 5 || segments[0] !== 'opfs' || segments[1] !== 'runtime' || segments[2] !== 'identities' || segments[4] !== 'operit_runtime_storage.index')
-            continue;
-        const dataPath = `${segments.slice(0, 4).join('/')}/operit_runtime_storage.data`;
-        const dataSource = sources.get(dataPath);
-        if (dataSource === undefined)
-            throw new Error(`Missing runtime OPFS data: ${dataPath}`);
-        const indexBytes = metadataBytes(indexSource);
-        const parsed = indexBytes.length === 0 ? { records: [] } : JSON.parse(decoder.decode(indexBytes));
-        if (!Array.isArray(parsed.records))
-            throw new Error(`Invalid runtime OPFS index: ${indexPath}`);
-        let total = 0;
-        for (const entry of parsed.records) {
-            if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || entry[1] === null || typeof entry[1] !== 'object')
-                throw new Error(`Invalid runtime OPFS entry: ${indexPath}`);
-            const [key, record] = entry;
-            if (!Number.isSafeInteger(record.offset) || !Number.isSafeInteger(record.byteLength) || record.offset < 0 || record.byteLength < 0 || record.offset + record.byteLength > dataSource.handle.getSize())
-                throw new Error(`Invalid runtime OPFS range: ${key}`);
-            total += record.byteLength;
-            if (!Number.isSafeInteger(total))
-                throw new Error('Runtime OPFS size overflow');
-        }
-        const outputFile = await resource(snapshot, dataPath, true);
-        const output = await outputFile.createSyncAccessHandle();
-        const records = [];
-        const seen = new Set();
-        const progress = { phase: 'snapshotRuntime', completed: 0, total, unit: 'bytes' };
-        reportProgress(progress);
-        let next = 0;
-        try {
-            output.truncate(0);
-            for (const entry of parsed.records) {
-                if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || entry[1] === null || typeof entry[1] !== 'object')
-                    throw new Error(`Invalid runtime OPFS entry: ${indexPath}`);
-                const [key, record] = entry;
-                if (seen.has(key) || !Number.isSafeInteger(record.offset) || !Number.isSafeInteger(record.byteLength) || record.offset < 0 || record.byteLength < 0 || record.offset + record.byteLength > dataSource.handle.getSize())
-                    throw new Error(`Invalid runtime OPFS range: ${key}`);
-                seen.add(key);
-                const start = next;
-                const path = preferenceStoragePath(key);
-                if (path !== null) {
-                    if (record.byteLength > metadataLimit)
-                        throw new Error(`Preferences exceed 16 MiB: ${path}`);
-                    const content = new Uint8Array(record.byteLength);
-                    for (let offset = 0; offset < record.byteLength; offset += 65536) {
-                        const count = Math.min(65536, record.byteLength - offset);
-                        const chunk = read(dataSource, record.offset + offset, count);
-                        if (chunk.length !== count)
-                            throw new Error(`Truncated preferences: ${path}`);
-                        content.set(chunk, offset);
-                    }
-                    if (content.length !== record.byteLength)
-                        throw new Error(`Truncated preferences: ${path}`);
-                    const plaintext = portablePreferences(path, content, segments[3]);
-                    for (let offset = 0; offset < plaintext.length; offset += 65536)
-                        write(output, next + offset, plaintext.subarray(offset, offset + 65536));
-                    next += plaintext.length;
-                    advance(progress, record.byteLength);
-                }
-                else {
-                    for (let offset = 0; offset < record.byteLength; offset += 65536) {
-                        const length = Math.min(65536, record.byteLength - offset);
-                        const bytes = read(dataSource, record.offset + offset, length);
-                        if (bytes.length !== length)
-                            throw new Error(`Truncated runtime OPFS record: ${key}`);
-                        write(output, next, bytes);
-                        next += bytes.length;
-                        advance(progress, bytes.length);
-                    }
-                }
-                records.push([key, { offset: start, byteLength: next - start }]);
-            }
-            output.flush();
-        }
-        catch (error) {
-            output.close();
-            throw error;
-        }
-        dataSource.handle.close();
-        sources.set(dataPath, { file: outputFile, handle: output });
-        indexSource.handle.close();
-        sources.delete(indexPath);
-        await snapshotBytes(indexPath, encoder.encode(JSON.stringify({ records })));
-    }
-}
-async function snapshotDatabases(portable) {
-    const catalog = [];
-    for (const info of await indexedDB.databases()) {
-        if (info.name === undefined || !info.name.startsWith('operit2.'))
-            continue;
-        const database = await requested(indexedDB.open(info.name));
-        const schema = { name: info.name, version: database.version, stores: [] };
-        try {
-            for (const name of database.objectStoreNames) {
-                const transaction = database.transaction(name, 'readonly');
-                const store = transaction.objectStore(name);
-                const definition = { name, keyPath: store.keyPath, autoIncrement: store.autoIncrement, indexes: [], records: [] };
-                for (const indexName of store.indexNames) {
-                    const index = store.index(indexName);
-                    definition.indexes.push({ name: indexName, keyPath: index.keyPath, unique: index.unique, multiEntry: index.multiEntry });
-                }
-                const progress = { phase: 'snapshotDatabase', completed: 0, total: await requested(store.count()), unit: 'items' };
-                reportProgress(progress);
-                let after;
-                for (;;) {
-                    const reading = database.transaction(name, 'readonly');
-                    const done = completed(reading);
-                    const cursor = await requested(reading.objectStore(name).openCursor(after === undefined ? undefined : IDBKeyRange.lowerBound(after, true)));
-                    if (cursor === null) {
-                        await done;
-                        break;
-                    }
-                    const record = { key: cursor.key, value: cursor.value };
-                    await done;
-                    if (portable && name === 'entries') {
-                        const path = preferenceStoragePath(record.key);
-                        if (path !== null) {
-                            const match = /^operit2\.identities\.([^.]+)\.host\.storage$/.exec(database.name);
-                            if (match === null)
-                                throw new Error(`Invalid runtime storage database: ${database.name}`);
-                            if (!(record.value instanceof Uint8Array))
-                                throw new Error(`Invalid preference storage value: ${path}`);
-                            record.value = portablePreferences(path, record.value, match[1]);
-                        }
-                    }
-                    const path = `browser/records/${crypto.randomUUID()}.json`;
-                    await snapshotBytes(path, encoder.encode(JSON.stringify({ key: await encode(record.key), value: await encode(record.value) })));
-                    definition.records.push(path);
-                    advance(progress, 1);
-                    after = record.key;
-                }
-                schema.stores.push(definition);
-            }
-        }
-        finally {
-            database.close();
-        }
-        catalog.push(schema);
-    }
-    await snapshotBytes('browser/catalog.json', encoder.encode(JSON.stringify(catalog)));
-}
-async function createSnapshot(portable) {
-    await releaseSnapshot();
+        throw new Error('Host secret payload exceeds 16 MiB');
     snapshotName = `snapshot-${crypto.randomUUID()}`;
-    snapshot = await maintenance.getDirectoryHandle(snapshotName, { create: true });
-    await collect(root, '', sources);
-    if (portable)
-        await snapshotPortableRuntime();
-    await snapshotBytes('browser/local-storage.json', encoder.encode(JSON.stringify(startupLocal)));
-    await snapshotDatabases(portable);
+    const file = await maintenance.getFileHandle(snapshotName, { create: true });
+    snapshotSecrets = await file.createSyncAccessHandle();
+    write(snapshotSecrets, 0, bytes);
+    sources.set(contract.secretPath, { source: { file, handle: snapshotSecrets }, extent: { offset: 0, byteLength: bytes.length } });
 }
 async function releaseSnapshot() {
-    for (const source of sources.values())
-        source.handle.close();
     sources.clear();
+    snapshotData?.close();
+    snapshotSecrets?.close();
+    snapshotData = null;
+    snapshotSecrets = null;
     if (snapshotName !== null) {
-        await maintenance.removeEntry(snapshotName, { recursive: true });
+        await maintenance.removeEntry(snapshotName);
         snapshotName = null;
     }
 }
+function readPayload(path, offset, length) {
+    if (readingStaged)
+        return read(requireStaged(path), offset, length);
+    const file = sources.get(path);
+    if (file === undefined)
+        throw new Error(`Unknown browser resource: ${path}`);
+    const { extent, source } = file;
+    return read(source, extent.offset + offset, Math.min(length, Math.max(0, extent.byteLength - offset)));
+}
 function result(value = null) { return JSON.stringify(value); }
+function description() {
+    return { layout: contract.layout, commitPending: publication !== null, pendingIdentityId: publication?.identityId ?? null };
+}
 function startup() {
-    const bootstrap = startupLocal['operit2.client.runtime.local_storage'];
+    const bootstrap = startupLocal[bootstrapKey];
     let encoded = null;
     if (bootstrap !== undefined) {
         let binary = '';
@@ -613,10 +210,14 @@ function startup() {
             binary += String.fromCharCode(byte);
         encoded = btoa(binary);
     }
-    return result({ defaultRoots: { runtimeRoot: 'browser-storage/runtime', workspaceRoot: 'browser-storage/workspaces' }, rootsEditable: false, bootstrapBase64: encoded, commitPending: publication !== null, layout: 'operit.browser.v1' });
+    return result({ ...description(), defaultRoots: { runtimeRoot: 'browser-storage/runtime', workspaceRoot: 'browser-storage/workspaces' }, rootsEditable: false, bootstrapBase64: encoded });
 }
-function requireStaged(path) { const file = staged.get(path); if (file === undefined)
-    throw new Error(`Unprepared import resource: ${path}`); return file; }
+function requireStaged(path) {
+    const file = staged.get(path);
+    if (file === undefined)
+        throw new Error(`Unprepared import resource: ${path}`);
+    return file;
+}
 function assignArchive(id, expected) {
     if (nextArchive === null || archives.has(id))
         throw new Error('Archive resource was not prepared');
@@ -631,23 +232,23 @@ function installHost() {
         dataRescue: {
             startup,
             reportProgress: (encoded) => { reportProgress(JSON.parse(encoded)); return result(); },
-            describe: () => result({ layout: 'operit.browser.v1', sourceFiles: sources.size, commitPending: publication !== null }),
+            describe: () => result({ ...description(), ...identityCatalog() }),
             listFiles: () => {
                 if (publication !== null)
                     throw new Error('Complete the interrupted import before exporting');
-                return result([...sources].map(([path, source]) => ({ path, byteLength: source.handle.getSize(), sha256: '' })));
+                return result([...sources].map(([path, source]) => ({ path, byteLength: source.extent.byteLength, sha256: '' })));
             },
-            readFile: (path, offset, length) => { const source = (readingStaged ? staged : sources).get(path); if (source === undefined)
-                throw new Error(`Unknown browser resource: ${path}`); return read(source, offset, length); },
+            readFile: readPayload,
             beginRestore: (id) => { preparedId = id; return result(); },
             writeRestore: (id, path, bytes) => { if (id !== preparedId)
                 throw new Error('Import identifier mismatch'); const source = requireStaged(path); write(source.handle, source.handle.getSize(), bytes); },
             finishRestoreFile: (id, path) => { if (id !== preparedId)
                 throw new Error('Import identifier mismatch'); requireStaged(path).handle.flush(); return result(); },
             commitRestore: (id, manifest) => { if (id !== preparedId)
-                throw new Error('Import identifier mismatch'); publication = { id, sequence: 0, manifest: JSON.parse(manifest), phase: 'prepared' }; return result({ preparedImport: id }); },
-            resumeRestore: () => { if (publication === null)
-                throw new Error('No browser import is pending'); return result({ preparedImport: publication.id }); },
+                throw new Error('Import identifier mismatch'); if (requestIdentity === null)
+                throw new Error('Missing restore identity'); publication = { id, identityId: requestIdentity, manifest: JSON.parse(manifest), baseSize: 0, modifiedAt: Date.now() * 1000 }; return result({ preparedImport: id }); },
+            resumeRestore: () => { if (publication === null || publication.identityId !== requestIdentity)
+                throw new Error('No browser import is pending for the selected identity'); return result({ preparedImport: publication.id }); },
             discardRestore: (id) => { if (id !== preparedId)
                 throw new Error('Import identifier mismatch'); if (journalStarted)
                 throw new Error('A durable browser import journal must be resumed explicitly'); for (const source of staged.values())
@@ -670,72 +271,19 @@ function installHost() {
         },
     };
 }
-async function loadJournal() {
-    if (!await maintenanceEntryExists('commit.json'))
-        return null;
-    const file = await maintenance.getFileHandle('prepared-journal.json');
-    const journal = JSON.parse(await (await file.getFile()).text());
-    if (journal.phase !== 'prepared' || !Array.isArray(journal.manifest.files))
-        throw new Error('Invalid immutable browser rescue journal');
-    let previousPresent = true;
-    for (const phase of ['retained', 'filesPublished', 'databasesPublished']) {
-        const present = await maintenanceEntryExists(`commit-${phase}`);
-        if (present && !previousPresent)
-            throw new Error('Browser publication phase markers are inconsistent');
-        if (present)
-            journal.phase = phase;
-        previousPresent = present;
-    }
-    journalStarted = true;
-    return journal;
-}
-async function maintenanceEntryExists(name) {
-    try {
-        await maintenance.getFileHandle(name);
-        return true;
-    }
-    catch (error) {
-        if (error instanceof DOMException && error.name === 'NotFoundError')
-            return false;
-        throw error;
-    }
-}
-async function markPhase(name) {
-    const handle = await (await maintenance.getFileHandle(name, { create: true })).createSyncAccessHandle();
-    try {
-        handle.flush();
-    }
-    finally {
-        handle.close();
-    }
-}
-async function saveJournal() {
-    if (publication === null)
-        throw new Error('No publication journal exists');
-    if (!journalStarted) {
-        if (publication.phase !== 'prepared')
-            throw new Error('A new publication must start in the prepared phase');
-        for (const phase of ['retained', 'filesPublished', 'databasesPublished']) {
-            const name = `commit-${phase}`;
-            if (await maintenanceEntryExists(name))
-                await maintenance.removeEntry(name);
+function validateManifest(manifest) {
+    const paths = new Set();
+    for (const { path } of manifest.files) {
+        segments(path);
+        if (path !== contract.secretPath && !path.startsWith('runtime/')) {
+            throw new Error('Global or foreign storage archives cannot be imported into a Web identity');
         }
-        const file = await maintenance.getFileHandle('prepared-journal.json', { create: true });
-        const handle = await file.createSyncAccessHandle();
-        try {
-            const bytes = encoder.encode(JSON.stringify(publication));
-            handle.truncate(0);
-            write(handle, 0, bytes);
-            handle.flush();
-        }
-        finally {
-            handle.close();
-        }
-        await markPhase('commit.json');
-        journalStarted = true;
+        if (paths.has(path))
+            throw new Error(`Duplicate runtime snapshot path: ${path}`);
+        paths.add(path);
     }
-    if (publication.phase !== 'prepared')
-        await markPhase(`commit-${publication.phase}`);
+    if (!paths.has(contract.secretPath))
+        throw new Error('Snapshot is missing its Host secret payload');
 }
 async function initialize() {
     await new Promise((resolve, reject) => {
@@ -748,299 +296,448 @@ async function initialize() {
     });
     root = await navigator.storage.getDirectory();
     maintenance = await root.getDirectoryHandle('data-rescue', { create: true });
-    publication = await loadJournal();
     installHost();
     const dynamicImport = new Function('path', 'return import(path)');
     wasm = await dynamicImport('./operit_flutter_bridge_worker.js');
     await wasm.default({ module_or_path: new URL('./operit_flutter_bridge_bg.wasm', import.meta.url) });
+    contract = codec('snapshotContract');
+    publication = await loadJournal();
+}
+async function loadJournal() {
+    if (await optionalEntry(() => maintenance.getFileHandle('commit.json')) === null)
+        return null;
+    const file = await maintenance.getFileHandle('prepared-journal.json');
+    const journal = JSON.parse(await (await file.getFile()).text());
+    if (typeof journal?.identityId !== 'string' || !identityPattern.test(journal.identityId) ||
+        journal.manifest?.layout !== contract.layout) {
+        throw new Error('Interrupted global Web import cannot be resumed as an identity import');
+    }
+    if (!Number.isSafeInteger(journal.baseSize) || journal.baseSize < 0 ||
+        !Number.isSafeInteger(journal.modifiedAt) || journal.modifiedAt < 0) {
+        throw new Error('Invalid Web identity import journal');
+    }
+    validateManifest(journal.manifest);
+    journalStarted = true;
+    return journal;
+}
+async function saveJournal(journal) {
+    const journalFile = await maintenance.getFileHandle('prepared-journal.json', { create: true });
+    await replaceFile(journalFile, encoder.encode(JSON.stringify(journal)));
+    const markerFile = await maintenance.getFileHandle('commit.json', { create: true });
+    journalStarted = true;
+    const marker = await markerFile.createSyncAccessHandle();
+    try {
+        marker.flush();
+    }
+    finally {
+        marker.close();
+    }
 }
 async function prepareImport(manifest) {
-    if (publication !== null)
-        throw new Error('Complete the interrupted import before starting another import');
-    for (const source of staged.values())
-        source.handle.close();
-    staged.clear();
-    preparedId = null;
-    const directory = await maintenance.getDirectoryHandle('prepared', { create: true });
+    validateManifest(manifest);
+    await clearStaging();
+    const directory = await maintenance.getDirectoryHandle(preparedName, { create: true });
     const progress = { phase: 'prepareRestore', completed: 0, total: manifest.files.length, unit: 'files' };
     reportProgress(progress);
-    for (const file of manifest.files) {
-        segments(file.path);
-        if (!file.path.startsWith('opfs/') && !file.path.startsWith('browser/'))
-            throw new Error('Invalid browser namespace');
-        if (file.path.startsWith('opfs/data-rescue/'))
-            throw new Error('Archive addresses maintenance storage');
-        const resourceFile = await resource(directory, file.path, true);
-        const handle = await resourceFile.createSyncAccessHandle();
-        handle.truncate(0);
-        staged.set(file.path, { file: resourceFile, handle });
+    for (const { path } of manifest.files) {
+        const file = await resource(directory, path, true);
+        staged.set(path, { file, handle: await file.createSyncAccessHandle() });
         advance(progress, 1);
     }
 }
-async function discardUncommittedImport() {
-    if (journalStarted)
-        throw new Error('A durable browser import journal must be resumed explicitly');
+async function clearStaging() {
     for (const source of staged.values())
         source.handle.close();
     staged.clear();
     preparedId = null;
-    publication = null;
-    readingStaged = false;
-    try {
-        await maintenance.removeEntry('prepared', { recursive: true });
+    if (await optionalEntry(() => maintenance.getDirectoryHandle(preparedName)) !== null) {
+        await maintenance.removeEntry(preparedName, { recursive: true });
     }
-    catch (error) {
-        if (!(error instanceof DOMException && error.name === 'NotFoundError'))
-            throw error;
-    }
-    for (const name of ['prepared-journal.json', 'commit-retained', 'commit-filesPublished', 'commit-databasesPublished']) {
-        try {
-            await maintenance.removeEntry(name);
-        }
-        catch (error) {
-            if (!(error instanceof DOMException && error.name === 'NotFoundError'))
-                throw error;
-        }
-    }
-    await releaseSnapshot();
 }
-async function openPendingStaging() {
-    if (publication === null)
-        throw new Error('No publication journal exists');
-    const directory = await maintenance.getDirectoryHandle('prepared');
+async function openPendingStaging(journal) {
+    const directory = await maintenance.getDirectoryHandle(preparedName);
     for (const source of staged.values())
         source.handle.close();
     staged.clear();
-    for (const file of publication.manifest.files) {
-        segments(file.path);
-        if ((!file.path.startsWith('opfs/') && !file.path.startsWith('browser/')) || file.path === 'opfs/data-rescue' || file.path.startsWith('opfs/data-rescue/'))
-            throw new Error('Invalid pending resource namespace');
-        const input = await resource(directory, file.path, false);
-        staged.set(file.path, { file: input, handle: await input.createSyncAccessHandle() });
+    for (const { path } of journal.manifest.files) {
+        const file = await resource(directory, path, false);
+        staged.set(path, { file, handle: await file.createSyncAccessHandle() });
     }
     readingStaged = true;
     try {
-        const verified = JSON.parse(wasm.operitDataRescue(JSON.stringify({ operation: 'verifyFiles', manifest: publication.manifest })));
-        if (verified.ok !== true)
-            throw new Error(verified.error);
+        codec('verifyFiles', { manifest: journal.manifest });
     }
     finally {
         readingStaged = false;
     }
 }
-async function publishDatabases() {
-    const catalog = JSON.parse(decoder.decode(stagedMetadata('browser/catalog.json')));
-    const progress = { phase: 'publishDatabase', completed: 0, total: catalog.reduce((sum, item) => sum + item.stores.reduce((count, store) => count + store.records.length, 0), 0), unit: 'items' };
+function readSecrets() {
+    const source = requireStaged(contract.secretPath);
+    const size = source.handle.getSize();
+    if (size > metadataLimit)
+        throw new Error('Host secret payload exceeds 16 MiB');
+    const bytes = new Uint8Array(size);
+    if (source.handle.read(bytes, { at: 0 }) !== size)
+        throw new Error('Truncated Host secret payload');
+    const secrets = JSON.parse(decoder.decode(bytes));
+    codec('validateSnapshotSecrets', { secrets });
+    return secrets;
+}
+function publicationIndex(journal, index) {
+    const paths = new Set(runtimePaths(index));
+    const excluded = excludedPaths(index);
+    const records = new Map();
+    for (const [key, extent] of index.records) {
+        const path = key.slice(runtimeStoragePrefix.length);
+        if (key.startsWith(runtimeStoragePrefix) && paths.has(path) && !excluded.has(path))
+            continue;
+        if (extent.offset + extent.byteLength > journal.baseSize)
+            throw new Error(`Retained OPFS extent overlaps the import: ${key}`);
+        records.set(key, extent);
+    }
+    let end = journal.baseSize;
+    const imported = journal.manifest.files.filter(file => file.path !== contract.secretPath);
+    const forbidden = codec('snapshotExclusions', { paths: imported.map(file => file.path) });
+    if (forbidden.length !== 0)
+        throw new Error('Identity import journal addresses protected runtime paths');
+    for (const { path, byteLength } of imported) {
+        records.set(`${runtimeStoragePrefix}${path}`, { offset: end, byteLength, modifiedAt: journal.modifiedAt });
+        end += byteLength;
+        if (!Number.isSafeInteger(end))
+            throw new Error('Runtime OPFS extent overflow');
+    }
+    for (const key of records.keys()) {
+        if (!key.startsWith(`${runtimeStoragePrefix}runtime/`))
+            continue;
+        for (let slash = key.indexOf('/'); slash !== -1; slash = key.indexOf('/', slash + 1)) {
+            if (records.has(key.slice(0, slash)))
+                throw new Error(`Runtime file conflicts with an ancestor: ${key}`);
+        }
+    }
+    const bytes = encoder.encode(JSON.stringify({ version: 2, records: [...records] }));
+    if (bytes.length > metadataLimit)
+        throw new Error('Updated runtime OPFS index exceeds 16 MiB');
+    return { bytes, end };
+}
+async function replaceFile(file, bytes) {
+    const output = await file.createWritable();
+    try {
+        await output.write(bytes);
+    }
+    catch (error) {
+        await output.abort();
+        throw error;
+    }
+    await output.close();
+}
+async function publish(journal) {
+    const secrets = readSecrets();
+    const existing = await identityDirectory(journal.identityId, false);
+    if (journalStarted && journal.baseSize === 0 && existing !== null) {
+        await existing.getFileHandle(indexName, { create: true });
+        await existing.getFileHandle(dataName, { create: true });
+    }
+    const storage = await packedStorage(existing);
+    if (!journalStarted)
+        journal.baseSize = storage?.dataSize ?? 0;
+    const currentSize = storage?.dataSize ?? 0;
+    const plan = publicationIndex(journal, storage?.index ?? { version: 2, records: [] });
+    if (currentSize < journal.baseSize || currentSize > plan.end)
+        throw new Error('Identity storage changed since import was prepared');
+    if (!journalStarted)
+        await saveJournal(journal);
+    const directory = await identityDirectory(journal.identityId, true);
+    if (directory === null)
+        throw new Error('Cannot open the selected identity storage');
+    const indexFile = await directory.getFileHandle(indexName, { create: true });
+    const output = await (await directory.getFileHandle(dataName, { create: true })).createSyncAccessHandle();
+    const progress = { phase: 'publish', completed: 0, total: plan.end - journal.baseSize, unit: 'bytes' };
     reportProgress(progress);
-    for (const item of catalog) {
-        if (!item.name.startsWith('operit2.') || !Number.isSafeInteger(item.version) || item.version < 1)
-            throw new Error('Invalid database catalog');
-        await requested(indexedDB.deleteDatabase(item.name));
-        const opening = indexedDB.open(item.name, item.version);
-        opening.onupgradeneeded = () => {
-            for (const definition of item.stores) {
-                const store = opening.result.createObjectStore(definition.name, { keyPath: definition.keyPath, autoIncrement: definition.autoIncrement });
-                for (const index of definition.indexes)
-                    store.createIndex(index.name, index.keyPath, { unique: index.unique, multiEntry: index.multiEntry });
+    try {
+        let offset = journal.baseSize;
+        for (const file of journal.manifest.files) {
+            if (file.path === contract.secretPath)
+                continue;
+            const source = requireStaged(file.path);
+            for (let position = 0; position < file.byteLength; position += 65536) {
+                const length = Math.min(65536, file.byteLength - position);
+                copyStorageRange(source.handle, output, position, offset, length);
+                offset += length;
+                advance(progress, length);
             }
-        };
-        const database = await requested(opening);
+        }
+        output.flush();
+    }
+    finally {
+        output.close();
+    }
+    await replaceFile(indexFile, plan.bytes);
+    publicationReady = true;
+    return { requiresLocalStorageCommit: true, identityId: journal.identityId,
+        secretChanges: contract.secretKeys.map(key => [key, secrets[key] ?? null]) };
+}
+const packageRecordPath = /^runtime\/extensions\/(device|space)\/records\/package-[0-9a-f]{64}\.json$/;
+async function readStorageIndex(index, dataSize) {
+    if (index.size === 0)
+        return { version: 2, records: [] };
+    if (index.size > metadataLimit)
+        throw new Error('Runtime OPFS index exceeds 16 MiB');
+    const parsed = JSON.parse(decoder.decode(await index.arrayBuffer()));
+    if (!Array.isArray(parsed?.records) || (parsed.version !== undefined && parsed.version !== 2)) {
+        throw new Error('Invalid runtime OPFS index');
+    }
+    const keys = new Set();
+    const modifiedAt = index.lastModified * 1000;
+    for (const entry of parsed.records) {
+        if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || keys.has(entry[0])) {
+            throw new Error('Invalid runtime OPFS index key');
+        }
+        const [key, extent] = entry;
+        if (!extent || !Number.isSafeInteger(extent.offset) || !Number.isSafeInteger(extent.byteLength) ||
+            extent.offset < 0 || extent.byteLength < 0 || extent.offset + extent.byteLength > dataSize ||
+            (parsed.version === 2 && (!Number.isSafeInteger(extent.modifiedAt) || extent.modifiedAt < 0))) {
+            throw new Error(`Invalid runtime OPFS extent: ${key}`);
+        }
+        if (parsed.version === undefined)
+            extent.modifiedAt = modifiedAt;
+        keys.add(key);
+    }
+    return { version: 2, records: parsed.records };
+}
+function processRescuePlugins(request, records) {
+    const encoded = { operation: request.operation, identityId: request.identityId, id: request.id, enabled: request.enabled, records };
+    const response = JSON.parse(wasm.operitDataRescue(JSON.stringify(encoded)));
+    if (response.ok !== true)
+        throw new Error(response.error);
+    return response.value;
+}
+async function publishPluginRecord(indexFile, dataFile, index, dataSize, entry, bytes) {
+    if (!Number.isSafeInteger(dataSize + bytes.length))
+        throw new Error('Runtime OPFS extent overflow');
+    entry[1] = { ...entry[1], offset: dataSize, byteLength: bytes.length,
+        modifiedAt: Math.max(Date.now() * 1000, entry[1].modifiedAt + 1) };
+    const indexBytes = encoder.encode(JSON.stringify(index));
+    if (indexBytes.length > metadataLimit)
+        throw new Error('Updated runtime OPFS index exceeds 16 MiB');
+    const output = await indexFile.createWritable();
+    try {
+        const data = await dataFile.createSyncAccessHandle();
         try {
-            for (const definition of item.stores) {
-                for (const path of definition.records) {
-                    const record = JSON.parse(decoder.decode(stagedMetadata(path)));
-                    const key = await decode(record.key);
-                    const value = await decode(record.value);
-                    const transaction = database.transaction(definition.name, 'readwrite');
-                    const done = completed(transaction);
-                    const store = transaction.objectStore(definition.name);
-                    if (definition.keyPath === null) {
-                        store.put(value, key);
-                    }
-                    else {
-                        if (keyPathValue(value, definition.keyPath) === undefined) {
-                            if (!definition.autoIncrement || Array.isArray(definition.keyPath))
-                                throw new Error(`Missing IndexedDB key-path value: ${path}`);
-                            assignKeyPathValue(value, definition.keyPath, key);
-                        }
-                        store.put(value);
-                    }
-                    await done;
-                    advance(progress, 1);
-                }
-            }
+            if (data.getSize() !== dataSize)
+                throw new Error('Runtime OPFS data changed during maintenance');
+            write(data, dataSize, bytes);
+            data.flush();
         }
         finally {
-            database.close();
+            data.close();
         }
+        await output.write(indexBytes);
     }
-    const desired = new Set(catalog.map(item => item.name));
-    for (const item of await indexedDB.databases())
-        if (item.name !== undefined && item.name.startsWith('operit2.') && !desired.has(item.name))
-            await requested(indexedDB.deleteDatabase(item.name));
+    catch (error) {
+        await output.abort();
+        throw error;
+    }
+    await output.close();
 }
-async function publish() {
-    if (publication === null)
-        throw new Error('No prepared publication exists');
-    await saveJournal();
-    if (publication.phase === 'prepared') {
-        const retained = await maintenance.getDirectoryHandle(`retained-${publication.id}`, { create: true });
-        const progress = { phase: 'retain', completed: 0, total: [...sources.values()].reduce((sum, source) => sum + source.handle.getSize(), 0), unit: 'bytes' };
-        reportProgress(progress);
-        for (const [path, source] of sources)
-            await copy(source, await resource(retained, path, true), progress);
-        for (const source of sources.values())
-            source.handle.close();
-        sources.clear();
-        publication.phase = 'retained';
-        await saveJournal();
+async function rescuePlugins(request, id) {
+    const storage = await packedStorage(await identityDirectory(id, false));
+    if (storage === null)
+        return processRescuePlugins(request, {}).result;
+    const { index, indexFile, dataFile, dataSize } = storage;
+    const data = await dataFile.getFile();
+    const records = {};
+    const descriptors = new Map();
+    for (const entry of index.records) {
+        const [key, { offset, byteLength }] = entry;
+        if (!key.startsWith(runtimeStoragePrefix))
+            continue;
+        const path = key.slice(runtimeStoragePrefix.length);
+        if (!packageRecordPath.test(path))
+            continue;
+        if (byteLength > metadataLimit)
+            throw new Error(`Oversized plugin record: ${path}`);
+        const bytes = new Uint8Array(await data.slice(offset, offset + byteLength).arrayBuffer());
+        if (bytes.length !== byteLength)
+            throw new Error(`Truncated plugin record: ${path}`);
+        records[path] = Array.from(bytes);
+        descriptors.set(path, entry);
     }
-    if (publication.phase === 'retained') {
-        const desired = new Set(publication.manifest.files.filter(file => file.path.startsWith('opfs/')).map(file => file.path));
-        const progress = { phase: 'publish', completed: 0, total: [...staged].filter(([path]) => path.startsWith('opfs/')).reduce((sum, [, source]) => sum + source.handle.getSize(), 0), unit: 'bytes' };
-        reportProgress(progress);
-        for (const [path, source] of staged)
-            if (path.startsWith('opfs/'))
-                await copy(source, await resource(root, path.slice(5), true), progress);
-        const current = new Map();
-        await collect(root, '', current);
-        for (const [path, source] of current) {
-            source.handle.close();
-            if (!desired.has(path)) {
-                const parts = segments(path.slice(5));
-                let parent = root;
-                for (const part of parts.slice(0, -1))
-                    parent = await parent.getDirectoryHandle(part);
-                await parent.removeEntry(parts[parts.length - 1]);
-            }
+    const { result, update } = processRescuePlugins(request, records);
+    if (update !== null) {
+        const [path, bytes] = update;
+        const entry = descriptors.get(path);
+        if (entry === undefined)
+            throw new Error('Plugin update does not address an existing descriptor');
+        await publishPluginRecord(indexFile, dataFile, index, dataSize, entry, Uint8Array.from(bytes));
+    }
+    return result;
+}
+async function prepareArchive(identityId) {
+    const directory = await maintenance.getDirectoryHandle('archives', { create: true });
+    const name = crypto.randomUUID();
+    const file = await directory.getFileHandle(name, { create: true });
+    nextArchive = { file, handle: await file.createSyncAccessHandle(), name, expected: null, sealed: false, identityId };
+}
+function selectedArchive(archiveId, identityId) {
+    if (typeof archiveId !== 'string')
+        throw new Error('Missing archive identifier');
+    const archive = requireArchive(archiveId);
+    if (archive.identityId !== identityId)
+        throw new Error('Archive belongs to a different Web runtime identity');
+    return archive;
+}
+function inspectArchive(request) {
+    try {
+        return codec('inspect', request);
+    }
+    catch (error) {
+        if (error instanceof Error && error.message === 'This archive uses a different Host storage layout') {
+            throw new Error('Global Web data rescue archives cannot be imported by identity. Select an operit.runtime.v1 snapshot.');
         }
-        publication.phase = 'filesPublished';
-        await saveJournal();
+        throw error;
     }
-    if (publication.phase === 'filesPublished') {
-        await publishDatabases();
-        publication.phase = 'databasesPublished';
-        await saveJournal();
-    }
-    return { requiresLocalStorageCommit: true, localStorage: JSON.parse(decoder.decode(stagedMetadata('browser/local-storage.json'))), retainedData: `OPFS/data-rescue/retained-${publication.id}` };
 }
 async function execute(request, local) {
     startupLocal = local;
     if (ready === null)
         ready = initialize();
     await ready;
-    if (request.operation === 'finishPublication') {
-        if (publication === null || publication.phase !== 'databasesPublished')
-            throw new Error('Publication is not ready to complete');
-        await maintenance.removeEntry('commit.json');
-        journalStarted = false;
-        const id = publication.id;
-        publication = null;
-        for (const source of staged.values())
-            source.handle.close();
+    const operation = request.operation;
+    if (operation === 'open')
+        return codec('open');
+    if (operation === 'configureAutomatic' || operation === 'configure')
+        return codec(operation, request);
+    if (operation === 'close') {
+        for (const id of archives.keys())
+            codec('discardArchive', { archiveId: id });
+        if (!journalStarted)
+            await clearStaging();
+        else
+            for (const source of staged.values())
+                source.handle.close();
         staged.clear();
-        await maintenance.removeEntry('prepared', { recursive: true });
-        await releaseSnapshot();
-        return { ok: true, value: { restored: true, retainedData: `OPFS/data-rescue/retained-${id}` } };
+        return codec('close');
     }
-    if (request.operation === 'export')
-        await createSnapshot(true);
-    if (request.operation === 'export' || request.operation === 'beginUpload') {
-        const directory = await maintenance.getDirectoryHandle('archives', { create: true });
-        const name = crypto.randomUUID();
-        const file = await directory.getFileHandle(name, { create: true });
-        nextArchive = { file, handle: await file.createSyncAccessHandle(), name, expected: null, sealed: false };
+    if (operation === 'describe') {
+        if (request.identityId !== undefined)
+            selectedIdentity(request.identityId);
+        return codec('describe');
     }
-    if (request.operation === 'inspect' || request.operation === 'restore') {
-        const archive = requireArchive(request.archiveId);
+    if (operation === 'resumeRestore') {
+        if (!journalStarted || publication === null)
+            throw new Error('No interrupted identity import');
+        const identityId = selectedIdentity(request.identityId);
+        if (publication.identityId !== identityId)
+            throw new Error('No interrupted import for the selected identity');
+        await openPendingStaging(publication);
+        return publish(publication);
+    }
+    const identityId = selectedIdentity(request.identityId);
+    if (operation === 'diagnosticLogs') {
+        try {
+            const storage = await packedStorage(await identityDirectory(identityId, false));
+            const record = storage?.index.records.find(([key]) => key === `${runtimeStoragePrefix}runtime/logs/operit.log`);
+            if (!record)
+                return { coreError: 'No persisted Core log' };
+            const { offset, byteLength } = record[1];
+            const file = await storage.dataFile.getFile();
+            const skip = Math.max(0, byteLength - 1024 * 1024);
+            const tail = await file.slice(offset + skip, offset + byteLength).text();
+            return { core: (skip ? '[Earlier log entries omitted]\n' : '') + tail };
+        }
+        catch (error) {
+            return { coreError: String(error) };
+        }
+    }
+    if (operation === 'finishPublication') {
+        if (!publicationReady || publication?.identityId !== identityId)
+            throw new Error('Publication is not ready for this identity');
+        await maintenance.removeEntry('commit.json');
+        publicationReady = false;
+        journalStarted = false;
+        publication = null;
+        await clearStaging();
+        return { restored: true };
+    }
+    if (publication !== null && operation !== 'discardArchive') {
+        throw new Error(`Complete the interrupted import for ${publication.identityId} first`);
+    }
+    if (operation === 'listRescuePlugins' || operation === 'setRescuePlugin')
+        return rescuePlugins(request, identityId);
+    if (operation === 'export') {
+        await createSnapshot(identityId);
+        await prepareArchive(identityId);
+        const value = codec('export', request);
+        const archive = selectedArchive(value.archiveId, identityId);
+        archive.handle.close();
+        archive.closed = true;
+        archive.reference = URL.createObjectURL(await archive.file.getFile());
+        value.fileReference = archive.reference;
+        return value;
+    }
+    if (operation === 'beginUpload') {
+        await prepareArchive(identityId);
+        return codec(operation, request);
+    }
+    if (!['uploadChunk', 'sealUpload', 'discardArchive', 'inspect', 'restore'].includes(operation)) {
+        throw new Error('Unknown Web data rescue operation');
+    }
+    const archive = selectedArchive(request.archiveId, identityId);
+    if (operation === 'inspect' || operation === 'restore') {
         if (archive.closed === true) {
             archive.handle = await archive.file.createSyncAccessHandle();
             archive.closed = false;
         }
+        const manifest = inspectArchive({ ...request, operation: 'inspect' });
+        if (operation === 'inspect')
+            return manifest;
+        requestIdentity = identityId;
+        await prepareImport(manifest);
+        codec('restore', request);
+        if (publication === null)
+            throw new Error('Missing prepared identity import');
+        return publish(publication);
     }
-    if (request.operation === 'restore') {
-        const preview = JSON.parse(wasm.operitDataRescue(JSON.stringify({ ...request, operation: 'inspect' })));
-        if (preview.ok !== true)
-            throw new Error(preview.error);
-        await createSnapshot(false);
-        await prepareImport(preview.value);
+    return codec(operation, request);
+}
+async function runRequest(request, local) {
+    try {
+        return await execute(request, local);
     }
-    if (request.operation === 'resumeRestore') {
-        if (publication?.phase === 'prepared')
-            await createSnapshot(false);
-        await openPendingStaging();
-    }
-    const response = JSON.parse(wasm.operitDataRescue(JSON.stringify(request)));
-    if (nextArchive !== null) {
-        nextArchive.handle.close();
-        removedArchives.push(nextArchive.name);
-        nextArchive = null;
-    }
-    if (response.ok === true && request.operation === 'export') {
-        const archive = requireArchive(response.value.archiveId);
-        archive.handle.flush();
-        archive.handle.close();
-        archive.closed = true;
-        archive.reference = URL.createObjectURL(await archive.file.getFile());
-        response.value.fileReference = archive.reference;
-    }
-    if (response.ok === true && (request.operation === 'restore' || request.operation === 'resumeRestore')) {
-        await validateImport();
-        response.value = await publish();
-    }
-    if (request.operation === 'close') {
-        const hasUncommittedStaging = !journalStarted && (publication !== null || staged.size > 0);
-        await releaseSnapshot();
-        for (const [id, archive] of archives) {
-            if (archive.closed !== true)
-                archive.handle.close();
-            if (archive.reference !== undefined)
-                URL.revokeObjectURL(archive.reference);
-            archives.delete(id);
-            removedArchives.push(archive.name);
+    catch (error) {
+        if (request.operation === 'restore' && requestIdentity !== null && !journalStarted) {
+            publication = null;
+            await clearStaging();
         }
-        if (hasUncommittedStaging) {
-            await discardUncommittedImport();
+        throw error;
+    }
+    finally {
+        requestIdentity = null;
+        if (request.operation === 'export')
+            await releaseSnapshot();
+        if (nextArchive !== null) {
+            nextArchive.handle.close();
+            removedArchives.push(nextArchive.name);
+            nextArchive = null;
         }
-        else if (publication === null) {
-            try {
-                await maintenance.removeEntry('prepared', { recursive: true });
-            }
-            catch (error) {
-                if (!(error instanceof DOMException && error.name === 'NotFoundError'))
-                    throw error;
-            }
+        if (removedArchives.length > 0) {
+            const directory = await maintenance.getDirectoryHandle('archives');
+            for (const name of removedArchives.splice(0))
+                await directory.removeEntry(name);
         }
     }
-    if (removedArchives.length > 0) {
-        const directory = await maintenance.getDirectoryHandle('archives');
-        for (const name of removedArchives.splice(0))
-            await directory.removeEntry(name);
-    }
-    return response;
 }
 scope.addEventListener('message', (event) => {
     const message = event.data;
     queue = queue.then(async () => {
         try {
             progressRequest = message.id;
-            lastProgressPhase = "";
-            const value = await execute(message.request, message.localStorage);
-            if (message.request.operation === 'export')
-                await releaseSnapshot();
-            scope.postMessage({ id: message.id, value });
+            lastProgressPhase = '';
+            const value = await runRequest(message.request, message.localStorage);
+            scope.postMessage({ id: message.id, value: { ok: true, value } });
         }
         catch (error) {
-            if (message.request.operation === 'restore' && !journalStarted) {
-                try {
-                    await discardUncommittedImport();
-                }
-                catch (cleanupError) {
-                    error = new Error(`${String(error)}; staging cleanup failed: ${String(cleanupError)}`);
-                }
-            }
-            scope.postMessage({ id: message.id, error: String(error) });
+            scope.postMessage({ id: message.id, value: { ok: false, error: String(error) } });
         }
     });
 });
-export {};

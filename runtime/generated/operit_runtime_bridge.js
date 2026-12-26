@@ -1,8 +1,10 @@
 import { createTerminal9p } from "./terminal_9p.js";
 import { createBrowserJavaScriptHost } from "./operit_javascript_runtime.js";
 import { createBrowserHttpStreamHost } from "./browser_http_stream.js";
+import { createBrowserIceHost } from "./browser_ice.js";
+import { createBrowserIceClient } from "./browser_ice_client.js";
 import { openBrowserFile } from "./browser_file_open.js";
-import { captureBrowserScreen, readBrowserLocation, recognizeBrowserText } from "./browser_system_capabilities.js";
+import { captureBrowserScreen, readBrowserLocation, recognizeBrowserText, requireBrowserSharedMemory } from "./browser_system_capabilities.js";
 function parseBrowserNotificationActivation(activationJson) {
     const activation = JSON.parse(activationJson);
     if (activation.type === "open_application") {
@@ -48,6 +50,7 @@ function createRandomUuid() {
 }
 (function () {
     const runtimeGlobal = globalThis;
+    runtimeGlobal.__operitReportRuntimePanic = reportRuntimePanic;
     const workerHostModules = new WeakSet();
     const mainHostModules = new WeakSet();
     runtimeGlobal.__operitWorkerHostModules = workerHostModules;
@@ -65,15 +68,26 @@ function createRandomUuid() {
         return module;
     }
     let terminalFilesystemBuffer = null;
-    let terminalFilesystemControl = null;
     let notifyTerminalFilesystemWorker = null;
+    function wakeRuntimeWorkerHost() {
+        if (terminalFilesystemBuffer === null)
+            throw new Error("Terminal filesystem owner is unavailable");
+        const header = new Int32Array(terminalFilesystemBuffer, 0, 3);
+        Atomics.add(header, 2, 1);
+        Atomics.notify(header, 2);
+    }
     async function callTerminalFilesystem(method, args) {
         const buffer = terminalFilesystemBuffer;
         if (buffer === null)
             throw new Error("Terminal filesystem owner is unavailable");
-        const header = new Int32Array(buffer, 0, 2), payload = new Uint8Array(buffer, 8);
-        while (Atomics.compareExchange(header, 0, 0, 4) !== 0) {
-            await new Promise(resolve => setTimeout(resolve, 1));
+        const header = new Int32Array(buffer, 0, 3), payload = new Uint8Array(buffer, 12);
+        for (;;) {
+            const state = Atomics.compareExchange(header, 0, 0, 4);
+            if (state === 0)
+                break;
+            if (state === -1)
+                throw new Error("Terminal filesystem owner stopped");
+            await Atomics.waitAsync(header, 0, state).value;
         }
         try {
             const request = MessagePack.encode([method, args]);
@@ -82,14 +96,15 @@ function createRandomUuid() {
             payload.set(request);
             Atomics.store(header, 1, request.length);
             Atomics.store(header, 0, 1);
-            const control = terminalFilesystemControl;
-            if (control !== null) {
-                Atomics.compareExchange(control, 0, 0, 3);
-                Atomics.notify(control, 0);
-            }
+            wakeRuntimeWorkerHost();
             notifyTerminalFilesystemWorker?.();
-            while (Atomics.load(header, 0) !== 2) {
-                await new Promise(resolve => setTimeout(resolve, 1));
+            for (;;) {
+                const state = Atomics.load(header, 0);
+                if (state === 2)
+                    break;
+                if (state === -1)
+                    throw new Error("Terminal filesystem owner stopped");
+                await Atomics.waitAsync(header, 0, state).value;
             }
             const response = MessagePack.decode(payload.slice(0, Atomics.load(header, 1)));
             if (!Array.isArray(response) || response[0] !== 0)
@@ -97,7 +112,9 @@ function createRandomUuid() {
             return response[1];
         }
         finally {
-            Atomics.store(header, 0, 0);
+            Atomics.compareExchange(header, 0, 2, 0);
+            Atomics.compareExchange(header, 0, 4, 0);
+            Atomics.notify(header, 0);
         }
     }
     const textEncoder = new TextEncoder();
@@ -953,7 +970,7 @@ function createRandomUuid() {
     function sqliteKey(path) {
         return key(runtimePrefix, path);
     }
-    function saveSqliteDatabase(connection) {
+    function exportSqliteDatabase(connection) {
         const rows = querySqlite(connection.db, "PRAGMA foreign_keys", []);
         if (rows.length !== 1 || rows[0].values.length !== 1) {
             throw new Error("sqlite foreign_keys query did not return one value");
@@ -964,7 +981,10 @@ function createRandomUuid() {
         }
         const bytes = connection.db.export();
         connection.db.run(`PRAGMA foreign_keys = ${foreignKeys.value}`);
-        storageWrite(runtimePrefix, connection.path, bytes);
+        return bytes;
+    }
+    function saveSqliteDatabase(connection) {
+        storageWrite(runtimePrefix, connection.path, exportSqliteDatabase(connection));
     }
     function sqliteConnection(id) {
         const connection = sqliteConnections.get(id);
@@ -1033,16 +1053,24 @@ function createRandomUuid() {
         }
         return rows;
     }
+    function fileSize(path) {
+        if (!isRuntimeWorker())
+            return storageCache.get(key(filePrefix, path)).byteLength;
+        const storage = runtimeGlobal.__operitRuntimeWorkerStorage;
+        if (!storage)
+            throw new Error("runtime worker OPFS storage is not installed");
+        const address = workerStorageAddress(filePrefix, path);
+        return storage.fileSize(address.prefix, address.path);
+    }
     function fileInfo(path) {
         const isFile = storageHasFile(filePrefix, path);
         const isDirectory = !isFile && fileDirectoryExists(path);
         const exists = isFile || isDirectory;
-        const bytes = isFile ? storageRead(filePrefix, path) : new Uint8Array();
         return {
             path,
             exists,
             fileType: isFile ? "file" : isDirectory ? "directory" : "missing",
-            size: bytes.length,
+            size: isFile ? fileSize(path) : 0,
             permissions: "rw",
             owner: "web",
             group: "web",
@@ -1695,7 +1723,7 @@ function createRandomUuid() {
         });
     }
     async function createWebAsrBundle(paths, state) {
-        requireCrossOriginIsolation("ASR");
+        requireBrowserSharedMemory();
         const urls = {
             recognizerScript: runtimeJavaScriptUrl(paths.recognizerScript, "globalThis.__operitSherpaAsrClasses = { OfflineRecognizer };", state),
             runtimeScript: runtimeBlobUrl(paths.runtimeScript, "text/javascript", state),
@@ -1739,7 +1767,7 @@ function createRandomUuid() {
         };
     }
     async function createWebTtsBundle(paths, state) {
-        requireCrossOriginIsolation("TTS");
+        requireBrowserSharedMemory();
         const urls = {
             ttsScript: runtimeBlobUrl(paths.ttsScript, "text/javascript", state),
             runtimeScript: runtimeBlobUrl(paths.runtimeScript, "text/javascript", state),
@@ -1952,12 +1980,6 @@ self.onmessage = (event) => {
             if (performance.now() >= deadline) {
                 throw new Error("Web TTS worker command timed out");
             }
-        }
-    }
-    function requireCrossOriginIsolation(capability) {
-        if (globalThis.crossOriginIsolated !== true) {
-            throw new Error(`Web local ${capability} requires Cross-Origin-Opener-Policy: same-origin and ` +
-                "Cross-Origin-Embedder-Policy: require-corp");
         }
     }
     function transcribeWebLocalSpeech(requestJson) {
@@ -2177,7 +2199,7 @@ self.onmessage = (event) => {
         worker.postMessage(message);
     }
     function startManagedRuntimeProcess(request) {
-        requireCrossOriginIsolation("managed Node/Python runtime");
+        requireBrowserSharedMemory();
         validateManagedRuntimeRequest(request);
         const runtime = guestRuntimeExecutable(request.program);
         const executablePath = request.executablePath?.trim();
@@ -2415,6 +2437,14 @@ self.onmessage = (event) => {
         }
         session.output.set(bytes, session.outputLength);
         session.outputLength = requiredLength;
+        notifyLinuxVmOutput(session);
+    }
+    function notifyLinuxVmOutput(session) {
+        for (const header of session.outputWaiters) {
+            Atomics.store(header, 0, 1);
+            Atomics.notify(header, 0);
+        }
+        session.outputWaiters.clear();
     }
     function appendLinuxVmCommandOutput(command, byte) {
         if (command.outputLength === linuxVmOutputLimit) {
@@ -2439,8 +2469,16 @@ self.onmessage = (event) => {
                 execution.output.push(byte);
                 if (execution.output.length >= 1048576)
                     execution.output.splice(0, 524288);
+                notifyLinuxVmCommand(execution);
             }
         }
+    }
+    function notifyLinuxVmCommand(execution) {
+        for (const waiter of execution.waiters) {
+            Atomics.store(waiter, 0, 1);
+            Atomics.notify(waiter, 0);
+        }
+        execution.waiters.clear();
     }
     function parseLinuxVmCommandMarker(command, bytes) {
         const marker = textDecoder.decode(Uint8Array.from(bytes));
@@ -2664,6 +2702,7 @@ self.onmessage = (event) => {
         finishLinuxVmProgress(session, null);
         session.state = "failed";
         session.exitCode = 1;
+        notifyLinuxVmOutput(session);
         rejectLinuxVmCommands(session, error);
         const message = error instanceof Error ? error.message : String(error);
         const output = textEncoder.encode(`\r\n[Linux VM failed: ${message}]\r\n`);
@@ -2686,6 +2725,28 @@ self.onmessage = (event) => {
         }
         session.inputQueue = [];
     }
+    function consumeLinuxVmProcessRecord(session, byte) {
+        const prefix = textEncoder.encode(`\x1b]1337;OPERIT_PROCESS_EXIT;${session.id};`);
+        if (session.processRecord.length === 0 && byte !== 27)
+            return false;
+        session.processRecord.push(byte);
+        const index = session.processRecord.length - 1;
+        if (index < prefix.length && byte !== prefix[index] || session.processRecord.length > prefix.length + 16) {
+            appendLinuxVmOutput(session, Uint8Array.from(session.processRecord));
+            session.processRecord = [];
+        }
+        else if (byte === 7 && session.processRecord.length > prefix.length) {
+            const text = textDecoder.decode(Uint8Array.from(session.processRecord.slice(prefix.length, -1)));
+            session.processRecord = [];
+            if (!/^\d+$/.test(text)) {
+                failLinuxVmSession(session, new Error("Invalid guest process exit record"));
+                return true;
+            }
+            session.exitCode = Number(text);
+            notifyLinuxVmOutput(session);
+        }
+        return true;
+    }
     async function startLinuxVm(session) {
         try {
             renderLinuxVmProgress(session, "Preparing runtime");
@@ -2696,7 +2757,20 @@ self.onmessage = (event) => {
             }
             renderLinuxVmProgress(session, "Downloading runtime");
             const emulator = new module.V86({
-                filesystem: { handle9p: createTerminal9p({ call: callTerminalFilesystem }) },
+                filesystem: { handle9p: createTerminal9p({ async call(method, args) {
+                            if (session.launch && args[0] === ".__operit_terminal_launch") {
+                                const quote = (value) => "'" + value.replace(/'/g, "'\\''") + "'";
+                                const script = textEncoder.encode(`cd -- ${quote(session.launch.directory)} || exit
+${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin/sh -c " + quote(session.launch.command)}
+`);
+                                if (method === "stat")
+                                    return { isDirectory: false, size: script.length };
+                                if (method === "read")
+                                    return script.slice(Number(args[1]), Number(args[1]) + Number(args[2]));
+                                throw new Error("Terminal launch file is read-only");
+                            }
+                            return callTerminalFilesystem(method, args);
+                        } }) },
                 wasm_path: v86AssetUrl("v86.wasm"),
                 memory_size: 512 * 1024 * 1024,
                 vga_memory_size: 2 * 1024 * 1024,
@@ -2704,7 +2778,7 @@ self.onmessage = (event) => {
                 vga_bios: { url: v86AssetUrl("vgabios.bin") },
                 bzimage: { url: v86RuntimeAssetUrl("operit-runtime-bzimage.bin") },
                 initrd: { url: v86RuntimeAssetUrl("operit-runtime-initrd.cpio.gz") },
-                cmdline: `console=ttyS0 operit.mode=terminal operit.rows=${session.rows} operit.cols=${session.cols} tsc=reliable mitigations=off random.trust_cpu=on`,
+                cmdline: `console=ttyS0 operit.mode=terminal operit.rows=${session.rows} operit.cols=${session.cols}${session.launch ? ` operit.launch=${session.id}` : ""} tsc=reliable mitigations=off random.trust_cpu=on`,
                 autostart: true,
                 disable_keyboard: true,
                 disable_mouse: true,
@@ -2715,6 +2789,8 @@ self.onmessage = (event) => {
                 if (typeof value === "number" && session.state !== "closed") {
                     const byte = value & 0xff;
                     finishLinuxVmProgress(session, "Starting Linux");
+                    if (session.launch && consumeLinuxVmProcessRecord(session, byte))
+                        return;
                     const activeCommand = session.activeCommand;
                     if (activeCommand === null) {
                         appendLinuxVmOutput(session, Uint8Array.of(byte));
@@ -2724,7 +2800,10 @@ self.onmessage = (event) => {
                     }
                     if (session.state === "starting") {
                         session.startupText = `${session.startupText}${String.fromCharCode(byte)}`.slice(-128);
-                        if (session.startupText.includes("OPERIT_TERMINAL_READY")) {
+                        if (session.launch && session.startupText.endsWith("OPERIT_TERMINAL_READY\x07")) {
+                            failLinuxVmSession(session, new Error("Browser terminal runtime must be updated for process-owned sessions"));
+                        }
+                        else if (session.startupText.endsWith(session.launch ? "OPERIT_PROCESS_READY\x07" : "OPERIT_TERMINAL_READY\x07")) {
                             markLinuxVmReady(session);
                         }
                     }
@@ -2745,7 +2824,8 @@ self.onmessage = (event) => {
             emulator.add_listener("emulator-stopped", () => {
                 if (session.state !== "closed" && session.state !== "failed") {
                     session.state = "closed";
-                    session.exitCode = 0;
+                    session.exitCode ??= 1;
+                    notifyLinuxVmOutput(session);
                     rejectLinuxVmCommands(session, new Error(`Linux VM terminal stopped: ${session.id}`));
                 }
             });
@@ -2757,7 +2837,7 @@ self.onmessage = (event) => {
             failLinuxVmSession(session, error);
         }
     }
-    function startLinuxVmSession(sessionId, rows, cols) {
+    function startLinuxVmSession(sessionId, rows, cols, launch = null) {
         if (linuxVmSessions.has(sessionId)) {
             throw new Error(`Linux VM terminal session already exists: ${sessionId}`);
         }
@@ -2773,6 +2853,7 @@ self.onmessage = (event) => {
             cols,
             output: new Uint8Array(4096),
             outputLength: 0,
+            outputWaiters: new Set(),
             inputQueue: [],
             startupText: "",
             lastDownloadProgress: null,
@@ -2782,6 +2863,8 @@ self.onmessage = (event) => {
             managedExecution: null,
             screen: [],
             workingDir: "/",
+            launch,
+            processRecord: [],
         };
         linuxVmSessions.set(sessionId, session);
         void startLinuxVm(session);
@@ -2828,6 +2911,7 @@ self.onmessage = (event) => {
     function closeLinuxVmPty(sessionId) {
         const session = linuxVmSession(sessionId);
         session.state = "closed";
+        notifyLinuxVmOutput(session);
         rejectLinuxVmCommands(session, new Error(`Linux VM terminal closed: ${sessionId}`));
         linuxVmSessions.delete(sessionId);
         if (session.emulator !== null) {
@@ -2866,6 +2950,8 @@ self.onmessage = (event) => {
     }
     installWebLocalInferenceTestApi();
     runtimeGlobal.__operitHost = {
+        ice: registerMainHostModule(createBrowserIceHost()),
+        iceClient: registerWorkerHostModule(createBrowserIceClient()),
         javaScriptRuntime: registerMainHostModule(createBrowserJavaScriptHost()),
         terminal: registerMainHostModule({
             async startPty(sessionId, rows, cols) {
@@ -2881,8 +2967,29 @@ self.onmessage = (event) => {
                     throw error;
                 }
             },
+            openProcess(sessionId, directory, command) {
+                if (!directory.startsWith("/") || directory.includes("\0") || command?.includes("\0"))
+                    throw new Error("Invalid terminal process launch");
+                startLinuxVmSession(sessionId, 24, 80, { directory, command });
+            },
             readPty(sessionId) {
                 return readLinuxVmPty(sessionId);
+            },
+            armPtyOutput(sessionId, signal) {
+                const session = linuxVmSession(sessionId);
+                const header = new Int32Array(signal);
+                if (header.length !== 1)
+                    throw new Error("Invalid terminal output signal");
+                session.outputWaiters.add(header);
+                if (session.outputLength > 0 || session.exitCode !== null || session.state === "closed" || session.state === "failed") {
+                    notifyLinuxVmOutput(session);
+                }
+            },
+            readPtyEvent(sessionId) {
+                const session = linuxVmSession(sessionId);
+                if (session.outputLength > 0)
+                    return readLinuxVmPty(sessionId);
+                return session.exitCode !== null || session.state === "closed" || session.state === "failed" ? null : new Uint8Array(0);
             },
             writePty(sessionId, data) {
                 return writeLinuxVmPty(sessionId, data);
@@ -2894,9 +3001,21 @@ self.onmessage = (event) => {
                 const session = linuxVmSession(sessionId);
                 if (session.activeCommand !== null || session.pendingCommands.length > 0)
                     throw new Error("Terminal session is busy");
-                const execution = { output: [], result: null, error: null };
+                const execution = { output: [], result: null, error: null, waiters: new Set() };
                 session.managedExecution = execution;
-                void executeLinuxVmCommand(sessionId, command, 0).then(result => { execution.result = result; }, error => { execution.error = String(error); });
+                void executeLinuxVmCommand(sessionId, command, 0).then(result => { execution.result = result; notifyLinuxVmCommand(execution); }, error => { execution.error = String(error); notifyLinuxVmCommand(execution); });
+            },
+            armPtyCommand(sessionId, signal) {
+                const execution = linuxVmSession(sessionId).managedExecution;
+                if (execution === null)
+                    throw new Error("Terminal has no managed command");
+                const header = new Int32Array(signal);
+                if (header.length !== 1)
+                    throw new Error("Invalid terminal command signal");
+                execution.waiters.add(header);
+                if (execution.output.length > 0 || execution.result !== null || execution.error !== null) {
+                    notifyLinuxVmCommand(execution);
+                }
             },
             pollPtyCommand(sessionId) {
                 const session = linuxVmSession(sessionId);
@@ -2908,7 +3027,7 @@ self.onmessage = (event) => {
             },
             sessionState(sessionId) {
                 const session = linuxVmSession(sessionId);
-                return { commandRunning: session.activeCommand !== null || session.pendingCommands.length > 0,
+                return { commandRunning: session.launch ? session.exitCode === null : session.activeCommand !== null || session.pendingCommands.length > 0,
                     workingDir: session.workingDir, content: textDecoder.decode(Uint8Array.from(session.screen)) };
             },
             resizePty(sessionId, rows, cols) {
@@ -2947,6 +3066,12 @@ self.onmessage = (event) => {
             },
             appendBytes(path, content) {
                 storageAppend(runtimePrefix, path, content);
+            },
+            publishFile(source, target) {
+                const storage = runtimeGlobal.__operitRuntimeWorkerStorage;
+                if (!storage)
+                    throw new Error("runtime worker OPFS storage is not installed");
+                storage.move(runtimePrefix, source, runtimePrefix, target);
             },
             flushFile(path) {
                 const storage = runtimeGlobal.__operitRuntimeWorkerStorage;
@@ -3117,6 +3242,10 @@ self.onmessage = (event) => {
             },
         }),
         sqlite: registerWorkerHostModule({
+            close(id) {
+                sqliteConnection(id).db.close();
+                sqliteConnections.delete(id);
+            },
             open(path) {
                 if (!SQLite) {
                     throw new Error("sqlite host is not initialized");
@@ -3248,6 +3377,22 @@ self.onmessage = (event) => {
                 deleteFileDirectory(source, true);
             },
         }),
+        bundledResources: registerWorkerHostModule({
+            read(key) {
+                if (!isRuntimeWorker())
+                    throw new Error("Bundled resources require the Core worker");
+                if (!key || key.split("/").some(part => !part || part === "." || part === "..") || /[\\:\u0000]/.test(key)) {
+                    throw new Error("Invalid bundled resource key");
+                }
+                const request = new XMLHttpRequest();
+                request.open("GET", new URL(`../assets/${key}`, import.meta.url).href, false);
+                request.responseType = "arraybuffer";
+                request.send();
+                if (request.status !== 200)
+                    throw new Error(`Bundled resource read failed: ${key} (${request.status})`);
+                return new Uint8Array(request.response);
+            },
+        }),
         fileSystem: registerWorkerHostModule({
             validatePath() { },
             listFiles(path) {
@@ -3268,6 +3413,9 @@ self.onmessage = (event) => {
             readFileBytes(path) {
                 return storageRead(filePrefix, path);
             },
+            readFileBytesRange(path, offset, length) {
+                return storageReadRange(filePrefix, path, offset, length);
+            },
             writeFile(path, content, append) {
                 const previous = append && storageExists(filePrefix, path)
                     ? textDecoder.decode(storageRead(filePrefix, path))
@@ -3285,18 +3433,16 @@ self.onmessage = (event) => {
                 deleteFileDirectory(path, recursive);
             },
             fileExists(path) {
-                const isFile = storageHasFile(filePrefix, path);
-                const isDirectory = !isFile && fileDirectoryExists(path);
-                return {
-                    exists: isFile || isDirectory,
-                    isDirectory,
-                    size: isFile ? storageRead(filePrefix, path).length : 0,
-                };
+                const info = fileInfo(path);
+                return { exists: info.exists, isDirectory: info.fileType === "directory", size: info.size };
             },
             moveFile(source, destination) {
-                const content = storageRead(filePrefix, source);
-                storageWrite(filePrefix, destination, content);
-                storageDelete(filePrefix, source, false);
+                const storage = runtimeGlobal.__operitRuntimeWorkerStorage;
+                if (!storage)
+                    throw new Error("runtime worker OPFS storage is not installed");
+                const from = workerStorageAddress(filePrefix, source);
+                const to = workerStorageAddress(filePrefix, destination);
+                storage.move(from.prefix, from.path, to.prefix, to.path);
             },
             copyFile(source, destination, recursive) {
                 copyFileSystemEntry(source, destination, recursive);
@@ -3322,7 +3468,16 @@ self.onmessage = (event) => {
                     throw new Error(`File does not exist or is a directory: ${path}`);
                 }
                 const host = runtimeGlobal.__operitHost;
-                host.filePresentation.openFile(path, storageRead(filePrefix, path));
+                const size = fileSize(path);
+                const parts = [];
+                for (let offset = 0; offset < size; offset += 512 * 1024) {
+                    const length = Math.min(512 * 1024, size - offset);
+                    const block = storageReadRange(filePrefix, path, offset, length);
+                    if (block.byteLength !== length)
+                        throw new Error("File changed while opening");
+                    parts.push(new Blob([blobPart(block)]));
+                }
+                host.filePresentation.openFile(path, new Blob(parts));
             },
             shareFile() { },
         }),
@@ -3350,52 +3505,6 @@ self.onmessage = (event) => {
             },
         }),
         http: registerWorkerHostModule({
-            executeHttpRequest(request) {
-                const xhr = new XMLHttpRequest();
-                xhr.open(request.method, request.url, false);
-                xhr.overrideMimeType("text/plain; charset=x-user-defined");
-                for (const pair of request.headers || []) {
-                    const name = Array.isArray(pair) ? pair[0] : pair.key;
-                    const value = Array.isArray(pair) ? pair[1] : pair.value;
-                    xhr.setRequestHeader(name, value);
-                }
-                let body = null;
-                if ((request.fileParts && request.fileParts.length) || (request.formFields && request.formFields.length)) {
-                    const form = new FormData();
-                    for (const pair of request.formFields || []) {
-                        const name = Array.isArray(pair) ? pair[0] : pair.key;
-                        const value = Array.isArray(pair) ? pair[1] : pair.value;
-                        form.append(name, value);
-                    }
-                    for (const part of request.fileParts || []) {
-                        form.append(part.fieldName, new Blob([new Uint8Array(part.content)], { type: part.contentType }), part.fileName);
-                    }
-                    body = form;
-                }
-                else if (request.body && request.body.length) {
-                    body = ownedBytes(request.body);
-                }
-                xhr.send(body);
-                const raw = xhr.responseText || "";
-                const responseBytes = new Uint8Array(raw.length);
-                for (let index = 0; index < raw.length; index += 1) {
-                    responseBytes[index] = raw.charCodeAt(index) & 0xff;
-                }
-                return {
-                    finalUrl: xhr.responseURL || request.url,
-                    statusCode: xhr.status,
-                    statusMessage: xhr.statusText || "",
-                    headers: xhr.getAllResponseHeaders()
-                        .trim()
-                        .split(/\r?\n/)
-                        .filter((line) => line.length > 0)
-                        .map((line) => {
-                        const index = line.indexOf(":");
-                        return [line.slice(0, index).trim(), line.slice(index + 1).trim()];
-                    }),
-                    body: responseBytes,
-                };
-            },
             ...httpStreamHost,
             downloadFile(request) {
                 const bytes = workerDownloads.get(request.url);
@@ -3541,7 +3650,7 @@ self.onmessage = (event) => {
                     availableMemory: "",
                     totalStorage: "",
                     availableStorage: "",
-                    batteryLevel: 0,
+                    batteryLevel: -1,
                     batteryCharging: false,
                     cpuInfo: "",
                     networkType: navigator.onLine ? "online" : "offline",
@@ -3561,6 +3670,18 @@ self.onmessage = (event) => {
             module_or_path: new URL("./operit_flutter_bridge_bg.wasm", import.meta.url),
         });
         return new module.OperitFlutterBridgeWasm();
+    }
+    function reportRuntimePanic(message) {
+        const details = `${message}\n\n${new Error("Rust runtime panic").stack}`;
+        if (isRuntimeWorker()) {
+            runtimeGlobal.postMessage({ type: "runtimeFatalError", source: "Rust panic", message: details });
+        }
+        else if (isModelInstallWorker()) {
+            runtimeGlobal.postMessage({ type: "error", message: details });
+        }
+        else {
+            runtimeGlobal.__operitShowWebError("Rust panic", details);
+        }
     }
     async function bridge() {
         if (!bridgePromise) {
@@ -3938,6 +4059,7 @@ self.onmessage = (event) => {
         let runtimeWorker = null;
         let releaseLeadership = null;
         let closed = false;
+        let runtimeFailure = null;
         let nextRequestId = 0;
         let nextRuntimeRequestId = 0;
         const pendingRequests = new Map();
@@ -3969,6 +4091,7 @@ self.onmessage = (event) => {
             });
             runtimeWorker = worker;
             worker.addEventListener("message", handleRuntimeWorkerMessage);
+            worker.addEventListener("error", handleRuntimeWorkerError);
             worker.postMessage({ type: "configure", clientId });
             coordinator.postMessage({ type: "leaderReady" });
             forwardPendingRequests();
@@ -4008,6 +4131,10 @@ self.onmessage = (event) => {
                 return;
             }
             const message = value;
+            if (message.type === "runtimeFatalError") {
+                handleClientRuntimeMessage(message);
+                return;
+            }
             if (message.type === "clientDisconnect" && typeof message.clientId === "string") {
                 if (runtimeWorker !== null) {
                     disconnectLeaderClient(message.clientId);
@@ -4043,6 +4170,12 @@ self.onmessage = (event) => {
             }
         }
         function forwardLeaderRequest(request) {
+            if (runtimeFailure !== null) {
+                deliverCoordinatorMessage(request.clientId, {
+                    type: "runtimeFatalError", source: "Runtime worker error", message: runtimeFailure.message,
+                });
+                return;
+            }
             const routedRequests = leaderRequestIdsFor(request.clientId);
             if (routedRequests.has(request.clientRequestId)) {
                 return;
@@ -4064,6 +4197,10 @@ self.onmessage = (event) => {
         }
         function handleRuntimeWorkerMessage(event) {
             const message = event.data;
+            if (message.type === "runtimeFatalError") {
+                publishRuntimeFailure(message);
+                return;
+            }
             if (message.type === "hostCall") {
                 forwardLeaderHostCall(message);
                 return;
@@ -4075,6 +4212,14 @@ self.onmessage = (event) => {
             if (message.type === "coreResult" || message.type === "coreError" || message.type === "coreWatchEvent") {
                 forwardLeaderRuntimeReply(message);
             }
+        }
+        function handleRuntimeWorkerError(event) {
+            const details = `${event.message}\n${event.filename}:${event.lineno}:${event.colno}`;
+            publishRuntimeFailure({ type: "runtimeFatalError", source: "Runtime worker error", message: details });
+        }
+        function publishRuntimeFailure(message) {
+            coordinator.postMessage(message);
+            handleClientRuntimeMessage(message);
         }
         function forwardLeaderRuntimeReply(message) {
             if (typeof message.id !== "number") {
@@ -4124,6 +4269,8 @@ self.onmessage = (event) => {
             if (typeof message.id !== "number" || typeof message.clientId !== "string" || !(message.control instanceof SharedArrayBuffer)) {
                 throw new Error("runtime worker host call is invalid");
             }
+            if (message.filesystem instanceof SharedArrayBuffer)
+                terminalFilesystemBuffer = message.filesystem;
             if (leaderClientHasDisconnectedRoute(message.clientId)) {
                 respondToDisconnectedHostCall(message.id, message.control);
                 return;
@@ -4151,12 +4298,18 @@ self.onmessage = (event) => {
             coordinator.postMessage(message);
         }
         function handleClientRuntimeMessage(message) {
+            if (message.type === "runtimeFatalError") {
+                runtimeFailure ??= new Error(String(message.message));
+                rejectRuntimeRequests(runtimeFailure);
+                runtimeGlobal.__operitShowWebError(message.source, String(message.message));
+                return;
+            }
             if (message.type === "coreResult" && typeof message.id === "number" && message.response instanceof Uint8Array) {
                 const pending = pendingRequests.get(message.id);
                 if (pending !== undefined) {
                     pendingRequests.delete(message.id);
                     pendingCommands.delete(message.id);
-                    pending.resolve(Uint8Array.from(message.response));
+                    pending.resolve({ response: message.response });
                 }
                 return;
             }
@@ -4171,7 +4324,7 @@ self.onmessage = (event) => {
                 return;
             }
             if (message.type === "coreWatchEvent" && typeof message.id === "number" && message.event instanceof Uint8Array) {
-                watchCallbacks.get(message.id)?.(Uint8Array.from(message.event));
+                watchCallbacks.get(message.id)?.(message.event);
                 return;
             }
             if (message.type === "hostCall") {
@@ -4183,6 +4336,9 @@ self.onmessage = (event) => {
             }
         }
         function request(operation, payload, onWatchEvent) {
+            if (runtimeFailure !== null) {
+                return Promise.reject(runtimeFailure);
+            }
             if (closed) {
                 return Promise.reject(new Error("runtime page coordinator is closed"));
             }
@@ -4195,7 +4351,7 @@ self.onmessage = (event) => {
                 watchCallbacks.set(id, onWatchEvent);
             }
             forwardPendingRequest(id, { operation, payload });
-            return response.then(value => ({ id, response: value }));
+            return response.then(value => ({ id, ...value }));
         }
         function forgetWatchSubscription(subscriptionId) {
             const requestId = watchSubscriptions.get(subscriptionId);
@@ -4281,6 +4437,7 @@ self.onmessage = (event) => {
             Atomics.store(control, 1, payload.byteLength);
             Atomics.store(control, 0, 1);
             Atomics.notify(control, 0);
+            wakeRuntimeWorkerHost();
         }
         function completeDisconnectedHostPayload(id, payloadBuffer, controlBuffer, payload) {
             if (!(controlBuffer instanceof SharedArrayBuffer)) {
@@ -4295,6 +4452,7 @@ self.onmessage = (event) => {
             const control = new Int32Array(controlBuffer);
             Atomics.store(control, 0, 2);
             Atomics.notify(control, 0);
+            wakeRuntimeWorkerHost();
         }
         function leaderRequestIdsFor(targetClientId) {
             let requests = leaderRequestIds.get(targetClientId);
@@ -4322,6 +4480,12 @@ self.onmessage = (event) => {
         }
         function rejectRuntimeRequests(error) {
             const failure = error instanceof Error ? error : new Error(String(error));
+            if (terminalFilesystemBuffer !== null) {
+                const header = new Int32Array(terminalFilesystemBuffer, 0, 3);
+                Atomics.store(header, 0, -1);
+                Atomics.notify(header, 0);
+                wakeRuntimeWorkerHost();
+            }
             for (const pending of pendingRequests.values()) {
                 pending.reject(failure);
             }
@@ -4341,13 +4505,11 @@ self.onmessage = (event) => {
                 (request.payload instanceof Uint8Array || typeof request.payload === "string");
         }
         function watchSubscriptionId(response) {
-            if (response === undefined) {
-                return null;
-            }
+            if (response === undefined)
+                throw new Error("Missing Core watch acknowledgement");
             const decoded = MessagePack.decode(response);
-            return Array.isArray(decoded) && decoded.length === 2 && decoded[0] === 0 && typeof decoded[1] === "string"
-                ? decoded[1]
-                : null;
+            return typeof decoded === "object" && decoded !== null && "Ok" in decoded && typeof decoded.Ok === "string"
+                ? decoded.Ok : null;
         }
         runtimeGlobal.__operitRuntime = {
             async runtimeStorageDefaults() {
@@ -4407,7 +4569,6 @@ self.onmessage = (event) => {
     async function handleRuntimeWorkerHostCall(message, hostPayloads) {
         if (message.filesystem instanceof SharedArrayBuffer) {
             terminalFilesystemBuffer = message.filesystem;
-            terminalFilesystemControl = new Int32Array(message.control);
         }
         let encoded;
         try {
@@ -4431,6 +4592,7 @@ self.onmessage = (event) => {
         Atomics.store(control, 1, encoded.byteLength);
         Atomics.store(control, 0, 1);
         Atomics.notify(control, 0);
+        wakeRuntimeWorkerHost();
     }
     function handleRuntimeWorkerHostPayload(message, hostPayloads) {
         const encoded = hostPayloads.get(message.id);
@@ -4446,6 +4608,7 @@ self.onmessage = (event) => {
         const control = new Int32Array(message.control);
         Atomics.store(control, 0, 2);
         Atomics.notify(control, 0);
+        wakeRuntimeWorkerHost();
     }
     function runtimeWorkerErrorMessage(error) {
         return error instanceof Error ? error.message : String(error);
