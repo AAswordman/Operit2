@@ -89,11 +89,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--enforce-lockfile", action="store_true")
     parser.add_argument("--skip-proxy-generation", action="store_true")
     parser.add_argument("--skip-signing", action="store_true")
-    parser.add_argument(
-        "--impeller-backend",
-        choices=["vulkan", "opengles"],
-        help="Force an Impeller rendering backend in the packaged APK; default keeps engine autoselection",
-    )
     parser.add_argument("--dist-dir", type=Path, default=DIST_DIR)
     add_app_build_options(parser)
     return parser.parse_args()
@@ -190,18 +185,15 @@ def main() -> int:
         "--target-platform",
         "android-arm64",
         "--android-project-arg=operitRuntime=app",
+        "--android-project-arg=flutter.internal.agpVersion=8.11.1",
+        "--android-skip-build-dependency-validation",
     ]
     command.extend(flutter_build_options(args))
     if args.build_name:
         command.extend(["--build-name", args.build_name])
     if args.build_number:
         command.extend(["--build-number", args.build_number])
-    build_env = None
-    if args.impeller_backend:
-        # Gradle project properties also arrive through ORG_GRADLE_PROJECT_*
-        # environment variables, so the flutter CLI needs no extra flag.
-        build_env = {"ORG_GRADLE_PROJECT_operitImpellerBackend": args.impeller_backend}
-    run(command, cwd=FLUTTER_APP_DIR, env=build_env)
+    run(command, cwd=FLUTTER_APP_DIR)
 
     apk_dir = FLUTTER_APP_DIR / "build" / "app" / "outputs" / "flutter-apk"
     apk_path = apk_dir / "app-arm64-v8a-release.apk"

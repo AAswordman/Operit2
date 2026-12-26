@@ -15,24 +15,12 @@ import org.gradle.api.tasks.TaskAction
 
 plugins {
     id("com.android.application")
-    id("kotlin-android")
+    id("org.jetbrains.kotlin.android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Resolve patched Android embeddings and arm64 engines from our Maven repository.
-repositories {
-    maven { url = uri("https://aaswordman.github.io/flutter-ohos-engine-maven") }
-}
-configurations.configureEach {
-    resolutionStrategy.eachDependency {
-        if (requested.group == "io.flutter" &&
-            (requested.name.startsWith("flutter_embedding_") ||
-                requested.name.startsWith("arm64_v8a_"))) {
-            useVersion("1.0.0-42d3d75a-operit.25.4-31271016c")
-        }
-    }
-}
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 /** Stages ordinary assets and only the runtime ABIs selected for this build. */
 abstract class StageOperitAndroidAssets : DefaultTask() {
@@ -168,10 +156,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
-    }
-
     defaultConfig {
         applicationId = if (operitExternalRuntime) "app.operit.module" else "app.operit"
         manifestPlaceholders["operitAppLabel"] = if (operitExternalRuntime) "Operit2 (Module)" else "Operit2"
@@ -188,11 +172,6 @@ android {
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        // Empty keeps Impeller's automatic backend selection (including its
-        // driver blacklist); set the operitImpellerBackend Gradle property to
-        // "vulkan" or "opengles" to force one.
-        manifestPlaceholders["operitImpellerBackend"] =
-            providers.gradleProperty("operitImpellerBackend").orNull ?: ""
     }
 
     sourceSets.getByName("main").assets.setSrcDirs(emptyList<String>())

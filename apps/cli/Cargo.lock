@@ -4937,6 +4937,7 @@ dependencies = [
  "operit-host-contract",
  "serde",
  "serde_json",
+ "url",
  "uuid",
 ]
 
