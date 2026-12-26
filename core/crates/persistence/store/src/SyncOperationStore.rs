@@ -984,6 +984,11 @@ impl SyncOperationStore {
         if domains.is_empty() || domains.iter().any(|domain| domain == "preferences") {
             self.publishPreferenceOutboxes()?;
         }
+        #[cfg(feature = "full")]
+        if domains.is_empty() || domains.iter().any(|domain| domain == crate::RuntimeFileSyncStore::RUNTIME_FILE_SYNC_DOMAIN) {
+            crate::RuntimeFileSyncStore::RuntimeFileSyncStore::new(self.storageHost.clone(), self.rootPath.clone())
+                .reconcileExternalEdits().map_err(SyncOperationStoreError::Message)?;
+        }
         self.planJournalWithInventory(clock, JournalQuery {
             domains, projection: JournalProjection::Delivery, export_floors: true,
             limit, max_bytes: usize::MAX, retain: None,

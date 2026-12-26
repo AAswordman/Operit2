@@ -298,3 +298,154 @@ fn prepared_carriers_keep_verified_revisions_after_source_changes_and_reopen() {
     // Cached carriers can be prepared repeatedly without consulting the changed live files.
     reopened.prepareBlobReads(&references.iter().collect::<Vec<_>>()).unwrap();
 }
+
+/// Export the delivery page against the receiver's actual durable receipt.
+fn file_delivery(source: &RuntimeFileSyncStore, target: &RuntimeFileSyncStore) -> Vec<SyncOperation> {
+    let receipt = target.syncOperationStore.receipt().unwrap();
+    let plan = source.syncOperationStore.planOperationsSinceWithInventory(
+        &receipt, &[RUNTIME_FILE_SYNC_DOMAIN.into()], 100, None).unwrap();
+    let (page, errors) = crate::SyncOperationStore::readPlannedSyncOperations(plan, 100, usize::MAX,
+        |op| source.prepareTransactionForTransport(op)).unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    page
+}
+
+/// Apply ordinary files through the store after transferring the requested content.
+fn deliver_files(source: &RuntimeFileSyncStore, target: &RuntimeFileSyncStore, page: &[SyncOperation]) {
+    for op in page {
+        let reference = RuntimeFileSyncStore::requiredBlob(op).unwrap().unwrap();
+        target.writeBlob(&reference, &source.readBlob(&reference).unwrap()).unwrap();
+    }
+    let pending = target.syncOperationStore.receiveOperations(page).unwrap();
+    target.prepareSyncedOperations(&pending).unwrap();
+    for result in target.materializeFiles(&pending).unwrap().into_values() { result.unwrap(); }
+    target.syncOperationStore.completeOperations(&pending).unwrap();
+}
+
+/// Every required original advertised to a joining device must have a holder.
+fn check_join(source: &RuntimeFileSyncStore, target: &RuntimeFileSyncStore, stage: &str) {
+    let page = file_delivery(source, target);
+    assert!(!page.is_empty());
+    for op in page {
+        assert!(!crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::owns(&op));
+        let reference = RuntimeFileSyncStore::requiredBlob(&op).unwrap().unwrap();
+        let presence = [source, target].map(|store| store.blobPresence(std::slice::from_ref(&reference)).unwrap().remove(0).unwrap());
+        eprintln!("{stage} op={} hash={} presence={presence:?}", op.opId, reference.contentHash);
+        assert_ne!(presence, [false, false], "{stage}: blob {} is missing from both direct peers", reference.contentHash);
+    }
+}
+
+/// Exercise concurrent writes to the same file followed by collection and a fresh join.
+#[test]
+fn reproduce_missing_blob_concurrent_edits() {
+    let nodes = [Node::new(), Node::new(), Node::new()];
+    let [a,b,c] = nodes.each_ref().map(|node| RuntimeFileSyncStore::new(node.host(), ROOT));
+    a.writeBytes(FILE, b"v1").unwrap();
+    deliver_files(&a, &b, &file_delivery(&a, &b));
+    a.writeBytes(FILE, b"version A").unwrap();
+    b.writeBytes(FILE, b"version B").unwrap();
+    let (left, right) = (file_delivery(&a, &b), file_delivery(&b, &a));
+    assert_eq!((left.len(), right.len()), (1,1));
+    deliver_files(&a, &b, &left);
+    deliver_files(&b, &a, &right);
+    assert_eq!(a.storageHost.readBytes(FILE).unwrap(), b.storageHost.readBytes(FILE).unwrap());
+    for source in [&a, &b] { collect(source); check_join(source, &c, "concurrent"); }
+}
+
+/// Compare the same exported original before and after an unjournaled host overwrite.
+#[test]
+fn reproduce_missing_blob_external_edit() {
+    let nodes = [Node::new(), Node::new()];
+    let [a,c] = nodes.each_ref().map(|node| RuntimeFileSyncStore::new(node.host(), ROOT));
+    a.writeBytes(FILE, b"v1").unwrap();
+    check_join(&a, &c, "before");
+    let host = nodes[0].host();
+    let modified = host.modifiedAt(FILE).unwrap();
+    host.writeBytes(FILE, b"external edit").unwrap();
+    host.setModifiedAt(FILE, modified + 3000).unwrap();
+    check_join(&a, &c, "after");
+    let page = file_delivery(&a, &c);
+    assert_eq!(page.len(), 1);
+    deliver_files(&a, &c, &page);
+    assert_eq!(c.storageHost.readBytes(FILE).unwrap(), b"external edit");
+    host.setModifiedAt(FILE, modified + 6000).unwrap();
+    assert!(file_delivery(&a, &c).is_empty());
+    host.delete(FILE, false).unwrap();
+    let deleted = file_delivery(&a, &c);
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].operation, "delete");
+    assert!(RuntimeFileSyncStore::requiredBlob(&deleted[0]).unwrap().is_none());
+}
+
+/// A page can outlive the live file that backed it when it was exported.
+#[test]
+fn reproduce_other_missing_blob_write_during_delivery() {
+    let nodes = [Node::new(), Node::new()];
+    let [a, b] = nodes.each_ref().map(|n| RuntimeFileSyncStore::new(n.host(), ROOT));
+    a.writeBytes(FILE, b"original").unwrap();
+    let page = file_delivery(&a, &b);
+    assert_eq!(page.len(), 1);
+    let old = RuntimeFileSyncStore::requiredBlob(&page[0]).unwrap().unwrap();
+    a.writeBytes(FILE, b"updated").unwrap();
+    let holders = [&a, &b].map(|s| s.blobPresence(std::slice::from_ref(&old)).unwrap().remove(0).unwrap());
+    let fresh = file_delivery(&a, &b);
+    assert_eq!(fresh.len(), 1);
+    let new = RuntimeFileSyncStore::requiredBlob(&fresh[0]).unwrap().unwrap();
+    assert_eq!(a.readBlob(&new).unwrap(), b"updated");
+    assert_eq!(a.readBlob(&old).unwrap(), b"original");
+    assert_ne!(holders, [false, false], "exported original lost before presence check");
+}
+
+/// A late losing revision can depend on another path after deduplicated collection.
+#[test]
+fn reproduce_other_missing_blob_shared_source() {
+    const OTHER: &str = "runtime/plugin_data/space/com.operit.workflow/other.json";
+    let nodes = [Node::new(), Node::new(), Node::new()];
+    let [a, b, c] = nodes.each_ref().map(|n| RuntimeFileSyncStore::new(n.host(), ROOT));
+    a.writeBytes(FILE, b"old").unwrap();
+    let late = file_delivery(&a, &b);
+    assert_eq!(late.len(), 1);
+    let old = RuntimeFileSyncStore::requiredBlob(&late[0]).unwrap().unwrap();
+    b.writeBytes(OTHER, b"old").unwrap();
+    b.writeBytes(FILE, b"winner").unwrap();
+    deliver_files(&a, &b, &late);
+    assert_eq!(b.storageHost.readBytes(FILE).unwrap(), b"winner");
+    collect(&b);
+    assert!(b.hasBlob(&old).unwrap());
+    assert!(!b.storageHost.exists(&b.blobStoragePath(&old).unwrap()).unwrap());
+    b.writeBytes(OTHER, b"other updated").unwrap();
+    let receipt = b.syncOperationStore.receipt().unwrap();
+    assert!(receipt.containsSequence(&late[0].originDeviceId, late[0].sequence));
+    let page = file_delivery(&b, &c);
+    assert_eq!(page.len(), 2);
+    assert!(!page.iter().any(|op| op.opId == late[0].opId));
+    check_join(&b, &c, "shared source");
+}
+
+/// Upgrade an existing journal without resurrecting a deletion or sealing pending work.
+#[test]
+fn file_winner_upgrade_preserves_receipts_and_pending_files() {
+    let node = Node::new();
+    let host = node.host();
+    let files = RuntimeFileSyncStore::new(host.clone(), ROOT);
+    let store = &files.syncOperationStore;
+    files.delete(FILE).unwrap();
+    let old = legacy(host.as_ref(), "late", 1, b"old");
+    let pending = legacy(host.as_ref(), "pending", 1, b"pending");
+    store.appendOperation(&old).unwrap();
+    store.receiveOperations(std::slice::from_ref(&pending)).unwrap();
+    store.withJournal(|journal| {
+        journal.transaction(|tx| {
+            tx.execute("DELETE FROM journal_meta WHERE key='file_winners'", vec![])?;
+            Ok(())
+        })?;
+        journal.migrate_file_index(host.as_ref())?;
+        journal.migrate_file_index(host.as_ref())?;
+        let applied = journal.operations_with_status(0, Some(RUNTIME_FILE_SYNC_DOMAIN))?;
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].operation, "delete");
+        Ok(())
+    }).unwrap();
+    assert!(store.receipt().unwrap().containsSequence("late", 1));
+    assert_eq!(store.pendingOperations().unwrap(), vec![pending]);
+}

@@ -177,25 +177,70 @@ impl RuntimeFileSyncStore {
         Ok(())
     }
 
+    /// Hash the live file without retaining its contents in memory.
+    fn liveReference(&self, storagePath: &str) -> Result<RuntimeFileSyncReference, String> {
+        let mut digest = Sha256::new();
+        let mut size = 0;
+        loop {
+            let chunk = self.storageHost.readBytesRange(storagePath, size, 1024 * 1024).map_err(|e| e.to_string())?;
+            if chunk.is_empty() { break; }
+            size += chunk.len() as u64;
+            digest.update(chunk);
+        }
+        Ok(RuntimeFileSyncReference { contentHash: format!("{:x}", digest.finalize()), size: i64::try_from(size).map_err(|_| "File is too large")? })
+    }
+
+    /// Publish edits made outside the VFS before selecting delivery candidates.
+    pub(crate) fn reconcileExternalEdits(&self) -> Result<usize, String> {
+        let sources = self.syncOperationStore.withJournal(|journal| journal.tracked_file_sources()).map_err(|e| e.to_string())?;
+        let mut changes = 0;
+        let mut scan = CapturedFiles::default();
+        for source in sources {
+            let path = source.path.as_str();
+            if crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::manages(path)
+                || !FileUtils::isPortableFilePath(path) || requireSpaceFile(path).is_err() { continue; }
+            let Some(exists) = scan.read(path, self.storageHost.exists(path))? else { continue; };
+            let modified = if exists {
+                let Some(time) = scan.read(path, self.storageHost.modifiedAt(path))? else { continue; };
+                if time == source.modified_at { continue; }
+                Some(time)
+            } else { None };
+            if crate::PluginStorage::ownsFile(self.storageHost.clone(), path).map_err(|e| e.to_string())? { continue; }
+            let observed = modified.map(|_| self.liveReference(path)).transpose()?;
+            // A simultaneous application or local write invalidates this observation.
+            let current = self.syncOperationStore.withJournal(|journal| journal.file_sources(&source.reference.contentHash))
+                .map_err(|e| e.to_string())?.into_iter().any(|s| s.path == path && s.modified_at == source.modified_at);
+            if !current { continue; }
+            if let (Some(reference), Some(time)) = (observed, modified) {
+                if scan.read(path, self.storageHost.modifiedAt(path))? != Some(time) { continue; }
+                if reference == source.reference {
+                    self.indexMaterializedFiles(&[(path, Some((&reference, Some(time))))])?;
+                    continue;
+                }
+                self.publishSnapshot(path, reference, time, false)?;
+            } else {
+                if scan.read(path, self.storageHost.exists(path))? != Some(false) { continue; }
+                self.recordDeletion(path)?;
+            }
+            changes += 1;
+        }
+        Ok(changes)
+    }
+
     /// Records observed bytes without rewriting an externally edited workspace file.
     pub(crate) fn recordSnapshot(&self, storagePath: &str, content: Option<&[u8]>, initial: bool) -> Result<RuntimeFileSyncReference, String> {
         self.requireFileOwner(storagePath)?;
         let reference = match content {
             Some(content) => RuntimeFileSyncReference { contentHash: contentHash(content), size: i64::try_from(content.len()).map_err(|_| "File is too large")? },
-            None => {
-                let mut digest = Sha256::new();
-                let mut size = 0;
-                loop {
-                    let chunk = self.storageHost.readBytesRange(storagePath, size, 1024 * 1024).map_err(|e| e.to_string())?;
-                    if chunk.is_empty() { break; }
-                    size += chunk.len() as u64;
-                    digest.update(chunk);
-                }
-                RuntimeFileSyncReference { contentHash: format!("{:x}", digest.finalize()), size: i64::try_from(size).map_err(|_| "File is too large")? }
-            }
+            None => self.liveReference(storagePath)?,
         };
+        self.publishSnapshot(storagePath, reference, self.storageHost.modifiedAt(storagePath).map_err(|e|e.to_string())?, initial)
+    }
+
+    /// Commit the observed timestamp with the matching content reference.
+    fn publishSnapshot(&self, storagePath: &str, reference: RuntimeFileSyncReference, modified: i64, initial: bool) -> Result<RuntimeFileSyncReference, String> {
         let mut deviceId = self.syncOperationStore.localDeviceId().map_err(|error| error.to_string())?;
-        let modifiedAt = Some(self.storageHost.modifiedAt(storagePath).map_err(|e| e.to_string())?);
+        let modifiedAt = Some(modified);
         let mut payload = serde_json::to_value(RuntimeFileSnapshot { reference: reference.clone(), modifiedAt }).map_err(|e| e.to_string())?;
         if initial {
             deviceId.push_str(":initial");
@@ -490,6 +535,13 @@ impl RuntimeFileSyncStore {
 
     /// Sends large immutable originals through the existing verified blob transport.
     pub fn prepareTransactionForTransport(&self, mut operation: SyncOperation) -> Result<SyncOperation,String> {
+        // Ordinary files can change as soon as the page leaves the exporter. Pin the
+        // verified bytes now; managed files transfer only on subscription demand.
+        if Self::isCompleteState(&operation) && !crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::owns(&operation) {
+            if let Some(reference) = Self::requiredBlob(&operation)? {
+                self.blobReadPath(&reference.contentHash)?;
+            }
+        }
         if crate::SyncBlobIo::transaction_reference(&operation)?.is_none() {
             operation.payload.sort_all_objects();
             let (hash, size) = crate::Transaction::serialized_digest(&operation)?;

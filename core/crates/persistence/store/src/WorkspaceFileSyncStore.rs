@@ -428,15 +428,17 @@ impl WorkspaceFileSyncStore {
             let scope = if background { ScanScope::Background(&mut schedule) } else { ScanScope::All };
             *pending = self.prepareScan(scope)?;
         }
-        let Some(scan) = pending.as_mut() else { return Ok(Some(0)); };
-        if !self.discoverBatch(scan)? { return Ok(None); }
-        let scan = pending.take().expect("active scan");
+        if let Some(scan) = pending.as_mut() {
+            if !self.discoverBatch(scan)? { return Ok(None); }
+        }
+        let external = self.files().reconcileExternalEdits()?;
+        let Some(scan) = pending.take() else { return Ok(Some(external)); };
         let _guard = self.lock.scan.lock().map_err(|e| e.to_string())?;
         if self.lock.inventoryVersion.load(Ordering::Acquire) != scan.version
             || self.lock.revision.load(Ordering::Acquire) != scan.revision {
-            return Ok(Some(0));
+            return Ok(Some(external));
         }
-        self.commitScan(scan).map(Some)
+        self.commitScan(scan).map(|changes| Some(changes + external))
     }
 
     /// Publishes received bodies during receipt refresh without traversing local directories.
