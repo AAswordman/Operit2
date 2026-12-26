@@ -194,10 +194,12 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
         return result
     }
 
-    /** Avoids signaling a recycled PID after its exit was already reaped. */
+    /** A polled session was already cleaned; avoid reusing its numeric PID after reaping. */
     private fun closeSession(pid: Int, session: Session) {
         try {
-            if (session.exitCode == null) nativeOperation(JSONObject().put("operation", "close").put("pid", pid))
+            if (session.exitCode == null) {
+                nativeOperation(JSONObject().put("operation", "close").put("pid", pid))
+            }
         } finally {
             (session.streams + listOfNotNull(session.descriptor, session.workspace)).forEach { runCatching { it.close() } }
         }

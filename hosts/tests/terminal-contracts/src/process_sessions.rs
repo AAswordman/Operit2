@@ -45,6 +45,7 @@ except OSError: pass
 else: raise AssertionError('writable mount')
 PY"#;
     let id = host.openTerminalSession(&TerminalSessionRequest {
+        fullAccess: false,
         sessionName: "peer".into(), terminal: "native".into(), terminalType: "bash".into(),
         workingDir: None, workspaceDirectories: vec![], remoteDirectory: Some(Arc::new(Peer)), command: Some(script.into()),
     }).unwrap().sessionId;
@@ -68,6 +69,7 @@ fn host() -> Arc<dyn TerminalHost> {
 /// Starts a real raw session with a complete script supplied as an argument.
 fn open(host: &dyn TerminalHost, kind: &str, script: Option<&str>) -> String {
     host.openTerminalSession(&TerminalSessionRequest {
+        fullAccess: false,
         sessionName: uuid::Uuid::new_v4().to_string(), terminal: "native".into(),
         terminalType: kind.into(), workingDir: Some(std::env::temp_dir().to_string_lossy().into_owned()),
         workspaceDirectories: Vec::new(), remoteDirectory: None, command: script.map(str::to_string),

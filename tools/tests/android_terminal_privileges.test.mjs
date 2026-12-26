@@ -38,13 +38,29 @@ test('chroot enters through the host JNI bootstrap and executes guest code only 
   assert.match(source('apps/flutter/app/android/app/proguard-rules.pro'), /-keep class app\.operit\.AndroidChrootProcess/);
   const native = source('hosts/android/src/terminal_chroot.rs');
   const enter = native.slice(native.indexOf('pub fn enter('));
-  const order = ['libc::chroot(', 'libc::setgroups(', 'libc::setresgid(', 'libc::setresuid(', 'libc::execve('].map(call => enter.indexOf(call));
+  const restricted = enter.slice(enter.indexOf('if libc::prctl('));
+  const order = ['libc::setgroups(', 'libc::setresgid(', 'libc::setresuid(', 'libc::SYS_capset', 'libc::execve('].map(call => restricted.indexOf(call));
+  assert.ok(enter.indexOf('libc::chroot(') < enter.indexOf('if launch.retainRoot {\n            libc::execve('));
   assert.ok(order.every((position, index) => position >= 0 && (index === 0 || position > order[index - 1])));
   assert.match(enter, /libc::SYS_capset/);
+  assert.match(enter, /PATH=\/run\/operit\/bin:.*:\/system\/bin:\/system\/xbin:\/vendor\/bin/);
+  assert.match(enter, /if launch\.retainRoot \{[\s\S]*ANDROID_ROOT/);
   assert.doesNotMatch(enter, /PR_SET_NO_NEW_PRIVS/);
   const launcher = source('hosts/android/src/terminal.rs');
-  assert.match(launcher, /buildAndroidChrootProcess\(rootfs, workingDir, mounts, None, true\)/);
-  assert.match(launcher, /buildAndroidChrootProcess\(&rootfs, directory, &mounts, script, false\)/);
+  assert.match(launcher, /buildAndroidChrootProcess\(rootfs, workingDir, mounts, None, true, fullAccess/);
+  assert.match(launcher, /buildAndroidChrootProcess\(&rootfs, directory, &mounts, script, false, fullAccess/);
+  const prootRoots = launcher.slice(launcher.indexOf('fn androidWorkspaceRoots('), launcher.indexOf('fn androidChrootWorkspaceRoots('));
+  assert.match(prootRoots, /OPERIT_ANDROID_INTERNAL_ROOT.*OPERIT_ANDROID_RUNTIME_ROOT.*OPERIT_ANDROID_WORKSPACE_ROOT/);
+  const chrootRoots = launcher.slice(launcher.indexOf('fn androidChrootWorkspaceRoots('), launcher.indexOf('fn androidMountedWorkingDirectory('));
+  assert.match(chrootRoots, /\["OPERIT_ANDROID_WORKSPACE_ROOT"\]/);
+  const process = launcher.slice(launcher.indexOf('fn buildAndroidChrootProcess('), launcher.indexOf('fn buildAndroidProfileCommand('));
+  const restrictedMounts = process.slice(process.indexOf('for source in &workspaces'), process.indexOf('if fullAccess {'));
+  assert.doesNotMatch(restrictedMounts, /for mount in mounts/);
+  assert.match(process, /if fullAccess \{\s*for mount in mounts/);
+  assert.match(process, /if managedPrompt && !fullAccess && workspaceDirectories\.is_empty\(\)/);
+  assert.match(process, /let target = androidMountedWorkingDirectory\(source, mounts\)/);
+  const chroot = native.slice(native.indexOf('pub fn enter('));
+  assert.doesNotMatch(chroot, /documentBridge|operit-document-fs|PROOT/);
 });
 
 test('Shizuku owns the PTY and transports ordinary pipes with the same process lifecycle', () => {

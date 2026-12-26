@@ -1,6 +1,6 @@
 package app.operit
 
-/** Enters the mounted rootfs and drops to the app identity before executing guest code. */
+/** Enters the mounted rootfs with the identity chosen by the native terminal policy. */
 internal object AndroidChrootProcess {
     /** Loads the host-side identity launcher while Android libraries are still accessible. */
     @JvmStatic fun main(arguments: Array<String>) {
@@ -10,6 +10,6 @@ internal object AndroidChrootProcess {
         enter(arguments[1], arguments[2])
     }
 
-    /** Replaces this bootstrap process with an app-owned guest shell. */
+    /** Replaces this bootstrap process with the authorized guest shell. */
     @JvmStatic private external fun enter(rootfs: String, request: String)
 }

@@ -12,9 +12,13 @@ use windows_sys::Win32::{
     Storage::FileSystem::{CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_INBOUND},
     System::{
         Console::{ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON},
+        JobObjects::{CreateJobObjectW, SetInformationJobObject,
+            JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE},
         Pipes::{CreateNamedPipeW, CreatePipe, PIPE_REJECT_REMOTE_CLIENTS},
         Threading::{CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
             InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST,
             RegisterWaitForSingleObject, UnregisterWaitEx, WT_EXECUTEONLYONCE,
             WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
             INFINITE, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW},
@@ -25,6 +29,7 @@ use windows_sys::Win32::{
 pub(super) struct Process {
     console: Arc<Console>,
     _exitWait: ProcessExitWait,
+    job: Option<OwnedHandle>,
     child: OwnedHandle,
     pub rows: u16,
     pub cols: u16,
@@ -109,10 +114,22 @@ impl Process {
         if status < 0 { return Err(HostError::new(format!("CreatePseudoConsole failed: {status:#x}"))); }
         let console = Arc::new(Console(Mutex::new(Some(console))));
         let mut length = 0;
-        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut length) };
+        // Assign the job during creation so even a host crash cannot leave an
+        // unassigned shell between CreateProcessW and a separate assignment.
+        let jobHandle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if jobHandle.is_null() { return Err(std::io::Error::last_os_error().into()); }
+        let job = unsafe { OwnedHandle::from_raw_handle(jobHandle) };
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        check(unsafe { SetInformationJobObject(jobHandle, JobObjectExtendedLimitInformation,
+            std::ptr::addr_of!(limits).cast(), std::mem::size_of_val(&limits) as u32) })?;
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 2, 0, &mut length) };
         let mut attributes = vec![0usize; length.div_ceil(std::mem::size_of::<usize>())];
-        check(unsafe { InitializeProcThreadAttributeList(attributes.as_mut_ptr().cast(), 1, 0, &mut length) })?;
+        check(unsafe { InitializeProcThreadAttributeList(attributes.as_mut_ptr().cast(), 2, 0, &mut length) })?;
         let mut attributes = Attributes(attributes);
+        check(unsafe { UpdateProcThreadAttribute(attributes.0.as_mut_ptr().cast(), 0,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST as usize, std::ptr::addr_of!(jobHandle).cast(),
+            std::mem::size_of::<HANDLE>(), std::ptr::null_mut(), std::ptr::null()) })?;
         check(unsafe { UpdateProcThreadAttribute(attributes.0.as_mut_ptr().cast(), 0,
             PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize, console.0.lock().expect("ConPTY console state poisoned").unwrap() as *const _,
             std::mem::size_of::<HPCON>(), std::ptr::null_mut(), std::ptr::null()) })?;
@@ -162,7 +179,7 @@ impl Process {
                 return Err(error);
             }
         };
-        Ok((Self { console, child, _exitWait: exitWait, rows, cols }, writer, output))
+        Ok((Self { console, child, job: Some(job), _exitWait: exitWait, rows, cols }, writer, output))
     }
 
     /// Resizes the same pseudoconsole and retains the dimensions used by screen rendering.
@@ -189,6 +206,9 @@ impl Process {
 impl Drop for Process {
     /// Stops the interpreter before closing ConPTY, which wakes its pending overlapped read.
     fn drop(&mut self) {
+        // Terminate the full job first so a child retaining inherited handles
+        // cannot keep the shell or ConPTY alive.
+        drop(self.job.take());
         unsafe {
             TerminateProcess(self.child.as_raw_handle(), 1);
             WaitForSingleObject(self.child.as_raw_handle(), INFINITE);

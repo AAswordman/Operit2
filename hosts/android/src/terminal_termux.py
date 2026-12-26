@@ -108,7 +108,9 @@ def run(data, control, rows, cols, prompt, directory, mode, command, document_br
         os.close(master)
         if status is None:
             try:
-                os.kill(child, signal.SIGKILL)
+                # pty.fork() makes the child a session and process-group leader.
+                # Terminate its foreground/background command tree on relay loss.
+                os.killpg(child, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             os.waitpid(child, 0)

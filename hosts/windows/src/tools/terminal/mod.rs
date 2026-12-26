@@ -1676,6 +1676,7 @@ mod tests {
             options: BTreeMap::from([("executable".into(), executable.display().to_string())]),
         }).unwrap();
         let session = host.openTerminalSession(&operit_host_api::TerminalSessionRequest {
+            fullAccess: false,
             sessionName: "pty-events-final-output".into(),
             workspaceDirectories: Vec::new(), remoteDirectory: None,
             terminal: TERMINAL.into(),

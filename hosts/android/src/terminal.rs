@@ -106,6 +106,7 @@ struct AndroidPtySession {
     screenOutput: Arc<Mutex<VecDeque<u8>>>,
     commandRunning: bool,
     processOwned: bool,
+    fullAccess: bool,
     exitCode: Option<i32>,
 }
 
@@ -132,14 +133,6 @@ impl AndroidPtySession {
     fn shutdown(&mut self) -> HostResult<()> {
         self.output.close();
         self.commandOutput.fail(HostError::new("Terminal session was closed"));
-        // Snapshot and signal before closing the PTY can make the tracer exit.
-        let terminated = match &mut self.process {
-            AndroidPtyProcess::Local(pid, arguments) => {
-                let process = AndroidPtyProcess::Local(std::mem::replace(pid, 0), std::mem::take(arguments));
-                terminateAndroidPtyProcess(&process)
-            }
-            process => terminateAndroidPtyProcess(process),
-        };
         let fd = {
             let mut writer = self.writer.lock().unwrap_or_else(|error| error.into_inner());
             std::mem::replace(&mut *writer, -1)
@@ -148,6 +141,14 @@ impl AndroidPtySession {
             #[cfg(target_os = "android")]
             unsafe { libc::close(fd); }
         }
+        let terminated = if self.exitCode.is_some()
+            && !matches!(&self.process, AndroidPtyProcess::Termux(_))
+        {
+            // Polling an owned Android child already cleared its session and reaped it.
+            Ok(())
+        } else {
+            terminateAndroidPtyProcess(&self.process)
+        };
         if let Some(close) = self.reader.take() { close(); }
         terminated
     }
@@ -188,6 +189,7 @@ impl AndroidTerminalHost {
             workDir,
             rows,
             cols,
+            false,
         )?;
         let sessionId = nextTerminalId();
         let mut state = self.lockState()?;
@@ -269,6 +271,66 @@ impl AndroidTerminalHost {
             .lock()
             .map_err(|_| HostError::new("android terminal state mutex poisoned"))
     }
+
+    fn createOrGetTypedSessionWithAccess(
+        &self,
+        sessionName: &str,
+        terminalType: &str,
+        fullAccess: bool,
+    ) -> HostResult<TerminalSessionInfo> {
+        let normalizedSessionName = nonBlank(sessionName, "session_name")?;
+        let normalizedTerminalType = nonBlank(terminalType, "type")?;
+        let terminal = self.implementation(&normalizedTerminalType)?;
+        let key = sessionKey(&normalizedTerminalType, &normalizedSessionName);
+        let stale = {
+            let mut state = self.lockState()?;
+            if let Some(sessionId) = state.sessionNameToId.get(&key).cloned() {
+                if let Some(session) = state.ptySessions.get(&sessionId) {
+                    if session.fullAccess == fullAccess {
+                        return Ok(TerminalSessionInfo {
+                            sessionId,
+                            sessionName: normalizedSessionName,
+                            platform: PLATFORM.to_string(),
+                            terminal: terminal.to_string(),
+                            terminalType: normalizedTerminalType,
+                            isNewSession: false,
+                        });
+                    }
+                }
+                state.sessionNameToId.remove(&key);
+                state.ptySessions.remove(&sessionId)
+            } else {
+                None
+            }
+        };
+        if let Some(mut stale) = stale {
+            stale.shutdown()?;
+        }
+
+        let workingDir = initialAndroidWorkingDir(terminal, &normalizedTerminalType)?;
+        let session = createAndroidPtySession(
+            self.profile.as_ref(),
+            self.termuxLauncher.as_ref(),
+            normalizedSessionName.clone(),
+            normalizedTerminalType.clone(),
+            workingDir,
+            24,
+            80,
+            fullAccess,
+        )?;
+        let sessionId = nextTerminalId();
+        let mut state = self.lockState()?;
+        state.sessionNameToId.insert(key, sessionId.clone());
+        state.ptySessions.insert(sessionId.clone(), session);
+        Ok(TerminalSessionInfo {
+            sessionId,
+            sessionName: normalizedSessionName,
+            platform: PLATFORM.to_string(),
+            terminal: terminal.to_string(),
+            terminalType: normalizedTerminalType,
+            isNewSession: true,
+        })
+    }
 }
 
 struct PeerBridge(String);
@@ -303,7 +365,8 @@ impl TerminalHost for AndroidTerminalHost {
             None => initialAndroidWorkingDir(&request.terminal, &kind)?,
         };
         let session = createAndroidPtyProcess(self.profile.as_ref(), self.termuxLauncher.as_ref(),
-            name.clone(), kind.clone(), directory, 24, 80, request.command.as_deref(), false)?;
+            name.clone(), kind.clone(), directory, 24, 80, request.command.as_deref(), false, request.fullAccess,
+            &request.workspaceDirectories)?;
         let terminal = session.terminal.clone();
         let id = nextTerminalId();
         self.lockState()?.ptySessions.insert(id.clone(), session);
@@ -412,6 +475,10 @@ impl TerminalHost for AndroidTerminalHost {
         profile: &operit_host_api::TerminalProfile,
     ) -> HostResult<Arc<dyn TerminalHost>> {
         requireAndroidTerminal(&profile.terminal, &profile.terminalType)?;
+        if profile.terminal == CHROOT_TERMINAL {
+            #[cfg(target_os = "android")]
+            crate::terminal_privilege::requireRootArguments()?;
+        }
         if profile.terminal == TERMUX_TERMINAL {
             if self.termuxLauncher.is_none() {
                 return Err(HostError::new("Termux requires an Android app owner"));
@@ -433,6 +500,9 @@ impl TerminalHost for AndroidTerminalHost {
 
     /// Installs document capabilities in the terminal filesystem at the caller's VFS address.
     fn mountWorkingDirectory(&self, vfsPath: &str, path: &str) -> HostResult<String> {
+        if self.profile.as_ref().is_some_and(|profile| profile.terminal == CHROOT_TERMINAL) {
+            return androidChrootWorkspaceDirectory(path);
+        }
         mountAndroidWorkingDirectory(vfsPath, path, &crate::document_filesystem::call)
     }
 
@@ -492,7 +562,15 @@ impl TerminalHost for AndroidTerminalHost {
                     Ok(androidMountedWorkingDirectory(&directory, &mounts))
                 },
             ),
-            "shell" => resolveHostDirectory(workingDir),
+            "shell" => {
+                let directory = resolveHostDirectory(workingDir)?;
+                let transport = crate::terminal_privilege::privileges()?.select()?;
+                let internalRoot = requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?;
+                if androidSystemShellWorkingDirectory(&transport, &directory, &internalRoot) != directory {
+                    return Err(HostError::new("Shizuku cannot access app-private directories"));
+                }
+                Ok(directory)
+            }
             value => Err(HostError::new(format!(
                 "Unsupported Android terminal type: {value}"
             ))),
@@ -627,49 +705,21 @@ impl TerminalHost for AndroidTerminalHost {
         sessionName: &str,
         terminalType: &str,
     ) -> HostResult<TerminalSessionInfo> {
-        let normalizedSessionName = nonBlank(sessionName, "session_name")?;
-        let normalizedTerminalType = nonBlank(terminalType, "type")?;
-        let terminal = self.implementation(&normalizedTerminalType)?;
-        let key = sessionKey(&normalizedTerminalType, &normalizedSessionName);
-        {
-            let mut state = self.lockState()?;
-            if let Some(sessionId) = state.sessionNameToId.get(&key).cloned() {
-                if state.ptySessions.contains_key(&sessionId) {
-                    return Ok(TerminalSessionInfo {
-                        sessionId,
-                        sessionName: normalizedSessionName,
-                        platform: PLATFORM.to_string(),
-                        terminal: terminal.to_string(),
-                        terminalType: normalizedTerminalType,
-                        isNewSession: false,
-                    });
-                }
-                state.sessionNameToId.remove(&key);
-            }
-        }
+        self.createOrGetTypedSessionWithAccess(sessionName, terminalType, false)
+    }
 
-        let workingDir = initialAndroidWorkingDir(terminal, &normalizedTerminalType)?;
-        let session = createAndroidPtySession(
-            self.profile.as_ref(),
-            self.termuxLauncher.as_ref(),
-            normalizedSessionName.clone(),
-            normalizedTerminalType.clone(),
-            workingDir,
-            24,
-            80,
-        )?;
-        let sessionId = nextTerminalId();
-        let mut state = self.lockState()?;
-        state.sessionNameToId.insert(key, sessionId.clone());
-        state.ptySessions.insert(sessionId.clone(), session);
-        Ok(TerminalSessionInfo {
-            sessionId,
-            sessionName: normalizedSessionName,
-            platform: PLATFORM.to_string(),
-            terminal: terminal.to_string(),
-            terminalType: normalizedTerminalType,
-            isNewSession: true,
-        })
+    fn createOrGetTerminalSessionWithAccess(
+        &self,
+        sessionName: &str,
+        terminal: &str,
+        terminalType: &str,
+        fullAccess: bool,
+    ) -> HostResult<TerminalSessionInfo> {
+        let normalizedType = requireAndroidTerminal(terminal, terminalType)?;
+        if self.implementation(&normalizedType)? != terminal {
+            return Err(HostError::new("Android terminal requires a matching launch profile"));
+        }
+        self.createOrGetTypedSessionWithAccess(sessionName, &normalizedType, fullAccess)
     }
 
     fn executeInSession(
@@ -705,16 +755,49 @@ impl TerminalHost for AndroidTerminalHost {
         executorKey: &str,
         timeoutMs: u64,
     ) -> HostResult<HiddenTerminalCommandOutput> {
+        self.executeHiddenCommandWithAccess(command, executorKey, timeoutMs, false)
+    }
+
+    fn executeHiddenCommandWithAccess(
+        &self,
+        command: &str,
+        executorKey: &str,
+        timeoutMs: u64,
+        fullAccess: bool,
+    ) -> HostResult<HiddenTerminalCommandOutput> {
         let normalizedCommand = nonBlank(command, "command")?;
         let normalizedTerminalType = PRIMARY_TERMINAL_TYPE.to_string();
         let normalizedExecutorKey = match executorKey.trim() {
             "" => "default".to_string(),
             value => value.to_string(),
         };
-        let key = sessionKey(&normalizedTerminalType, &normalizedExecutorKey);
-        let sessionId =
-            hiddenAndroidPtySessionId(self, &key, &normalizedExecutorKey, &normalizedTerminalType)?;
-        let output = self.executeInSession(&sessionId, &normalizedCommand, timeoutMs)?;
+        let oneShotKey = format!("{normalizedExecutorKey}:once:{}", nextTerminalId());
+        let key = sessionKey(&normalizedTerminalType, &oneShotKey);
+        let sessionId = hiddenAndroidPtySessionId(
+            self,
+            &key,
+            &oneShotKey,
+            &normalizedTerminalType,
+            fullAccess,
+        )?;
+        let output = self.executeInSession(&sessionId, &normalizedCommand, timeoutMs);
+        let cleanup = self.closePtySession(&sessionId);
+        let output = match (output, cleanup) {
+            (Ok(output), Ok(())) => output,
+            (Err(error), Ok(())) => return Err(error),
+            (Ok(_), Err(cleanup)) => {
+                return Err(HostError::new(format!(
+                    "Terminal command completed but its shell could not be closed: {}",
+                    cleanup.message
+                )))
+            }
+            (Err(error), Err(cleanup)) => {
+                return Err(HostError::new(format!(
+                    "{}; terminal shell cleanup failed: {}",
+                    error.message, cleanup.message
+                )))
+            }
+        };
         Ok(HiddenTerminalCommandOutput {
             command: normalizedCommand,
             output: output.output,
@@ -992,6 +1075,7 @@ fn hiddenAndroidPtySessionId(
     executorKey: &str,
     executorLabel: &str,
     terminalType: &str,
+    fullAccess: bool,
 ) -> HostResult<String> {
     {
         let mut state = host.lockState()?;
@@ -1012,6 +1096,7 @@ fn hiddenAndroidPtySessionId(
         initialAndroidWorkingDir(host.implementation(terminalType)?, terminalType)?,
         24,
         80,
+        fullAccess,
     )?;
     let sessionId = nextTerminalId();
     let mut state = host.lockState()?;
@@ -1030,15 +1115,16 @@ fn createAndroidPtySession(
     workingDir: String,
     rows: u16,
     cols: u16,
+    fullAccess: bool,
 ) -> HostResult<AndroidPtySession> {
-    createAndroidPtyProcess(profile, termuxLauncher, sessionName, terminalType, workingDir, rows, cols, None, true)
+    createAndroidPtyProcess(profile, termuxLauncher, sessionName, terminalType, workingDir, rows, cols, None, true, fullAccess, &[])
 }
 
 /// Starts a PTY process without routing commands through an interactive line editor.
 fn createAndroidPtyProcess(
     profile: Option<&operit_host_api::TerminalProfile>, termuxLauncher: Option<&TermuxLauncher>,
     sessionName: String, terminalType: String, workingDir: String, rows: u16, cols: u16,
-    script: Option<&str>, managedPrompt: bool,
+    script: Option<&str>, managedPrompt: bool, fullAccess: bool, workspaceDirectories: &[String],
 ) -> HostResult<AndroidPtySession> {
     let terminal = match profile {
         Some(profile) => profile.terminal.as_str(),
@@ -1053,11 +1139,11 @@ fn createAndroidPtyProcess(
     } else {
         let command = if managedPrompt {
             match profile {
-                Some(profile) => buildAndroidProfileCommand(profile, &workingDir)?,
+                Some(profile) => buildAndroidProfileCommand(profile, &workingDir, fullAccess, workspaceDirectories)?,
                 None => buildAndroidPtyCommand(&terminalType, &workingDir)?,
             }
         } else {
-            buildAndroidProcessCommand(profile, &terminalType, &workingDir, script)?
+            buildAndroidProcessCommand(profile, &terminalType, &workingDir, script, fullAccess, workspaceDirectories)?
         };
         let (process, reader, writer) = startAndroidPtyProcess(&command, rows, cols)?;
         (process, reader, writer, command.workingDir.unwrap_or(workingDir), command.startupInput)
@@ -1083,6 +1169,7 @@ fn createAndroidPtyProcess(
         screenOutput: screenOutput.clone(),
         commandRunning: !managedPrompt,
         processOwned: !managedPrompt,
+        fullAccess,
         exitCode: None,
     };
     session.reader = Some(scheduleAndroidPtyReader(
@@ -1345,11 +1432,8 @@ fn initialAndroidWorkingDir(terminal: &str, terminalType: &str) -> HostResult<St
     }
     match terminalType {
         "bash" => Ok("/root".to_string()),
-        "shell" => match crate::terminal_privilege::privileges()?.select()? {
-            crate::terminal_privilege::ShellTransport::Shizuku => Ok("/sdcard".into()),
-            _ => requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")
-                .map(|path| path.to_string_lossy().to_string()),
-        },
+        "shell" => requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")
+            .map(|path| path.to_string_lossy().to_string()),
         value => Err(HostError::new(format!(
             "Unsupported terminal type for android host: {value}"
         ))),
@@ -1398,7 +1482,6 @@ struct AndroidPtyCommand {
     envp: Vec<CString>,
     cwd: CString,
     shizuku: bool,
-    workspace: Option<String>,
     rootArguments: Vec<String>,
     dropRootToShell: bool,
     workingDir: Option<String>,
@@ -1420,9 +1503,42 @@ fn androidProfileRootfs(profile: &operit_host_api::TerminalProfile) -> HostResul
     Ok(rootfs)
 }
 
-/// Supplies the host-owned workspaces to both Android Linux launchers.
+/// Reports whether the configured chroot can be launched through the approved Root transport.
+pub(crate) fn androidChrootProfileAvailable(profile: &operit_host_api::TerminalProfile) -> bool {
+    profile.terminal == CHROOT_TERMINAL
+        && profile.terminalType == "bash"
+        && androidProfileRootfs(profile).is_ok()
+        && androidProfileMounts(profile).is_ok()
+        && crate::terminal_privilege::requireRootArguments().is_ok()
+}
+
+/// Validates an absolute managed executable against the selected chroot rootfs.
+pub(crate) fn validateAndroidChrootExecutable(
+    profile: &operit_host_api::TerminalProfile,
+    executable: &str,
+) -> HostResult<()> {
+    if !executable.starts_with('/') {
+        return Ok(());
+    }
+    let rootfs = androidProfileRootfs(profile)?;
+    if rootfs.join(executable.trim_start_matches('/')).is_file() {
+        Ok(())
+    } else {
+        Err(HostError::new(format!(
+            "Android managed runtime executable does not exist in chroot: {executable}"
+        )))
+    }
+}
+
+/// Supplies the host-owned workspaces to the existing Android Linux launchers.
 fn androidWorkspaceRoots() -> HostResult<Vec<std::path::PathBuf>> {
     ["OPERIT_ANDROID_INTERNAL_ROOT", "OPERIT_ANDROID_RUNTIME_ROOT", "OPERIT_ANDROID_WORKSPACE_ROOT"]
+        .into_iter().map(requiredAndroidRuntimePath).collect()
+}
+
+/// Supplies only the configured workspace root to restricted Android chroots.
+fn androidChrootWorkspaceRoots() -> HostResult<Vec<std::path::PathBuf>> {
+    ["OPERIT_ANDROID_WORKSPACE_ROOT"]
         .into_iter().map(requiredAndroidRuntimePath).collect()
 }
 
@@ -1451,16 +1567,20 @@ fn androidProfileMounts(profile: &operit_host_api::TerminalProfile) -> HostResul
     if mounts.is_empty() {
         return Ok(mounts);
     }
-    let mut reserved = androidWorkspaceRoots()?;
+    let mut reserved = if profile.terminal == CHROOT_TERMINAL {
+        androidChrootWorkspaceRoots()?
+    } else {
+        androidWorkspaceRoots()?
+    };
     reserved.extend(["/dev", "/proc", "/sys", "/storage", "/sdcard", "/data/local/tmp"].map(std::path::PathBuf::from));
     if profile.terminal == CHROOT_TERMINAL {
-        reserved.extend(["/system", "/apex", "/linkerconfig", "/data/adb", "/run/operit"].map(std::path::PathBuf::from));
+        reserved.push(androidChrootHome()?);
+        reserved.extend(["/system", "/apex", "/linkerconfig", "/data/adb", "/run/operit", "/android-host"].map(std::path::PathBuf::from));
     }
     for mount in &mounts {
         let source = Path::new(&mount.source);
         let target = Path::new(&mount.target);
-        if !source.is_absolute() || (profile.terminal == PROOT_TERMINAL
-            && (mount.source.contains(':') || mount.target.contains([':', '!']))) {
+        if !source.is_absolute() || (profile.terminal == PROOT_TERMINAL && (mount.source.contains(':') || mount.target.contains([':', '!']))) {
             return Err(HostError::new("Invalid path syntax for Android terminal mount"));
         }
         if reserved.iter().any(|path| target.starts_with(path) || path.starts_with(target)) ||
@@ -1475,8 +1595,14 @@ fn androidProfileMounts(profile: &operit_host_api::TerminalProfile) -> HostResul
 }
 
 /// Enters a session-owned mount namespace before invoking chroot with literal arguments.
-fn buildAndroidChrootCommand(rootfs: &Path, workingDir: &str, mounts: &[TerminalMount]) -> HostResult<AndroidPtyCommand> {
-    buildAndroidChrootProcess(rootfs, workingDir, mounts, None, true)
+fn buildAndroidChrootCommand(
+    rootfs: &Path,
+    workingDir: &str,
+    mounts: &[TerminalMount],
+    fullAccess: bool,
+    workspaceDirectories: &[String],
+) -> HostResult<AndroidPtyCommand> {
+    buildAndroidChrootProcess(rootfs, workingDir, mounts, None, true, fullAccess, workspaceDirectories, &[])
 }
 
 /// Keeps the unprivileged guest home in app-owned storage mounted at the same path.
@@ -1511,12 +1637,53 @@ fn androidChrootSuDirectory(rootArguments: &[String], systemPath: &str) -> HostR
     Ok(directory)
 }
 
+/// Resolves a SAF directory to its Android shared-storage path for native chroot binds.
+fn androidChrootWorkspaceDirectory(path: &str) -> HostResult<String> {
+    if operit_host_api::FileSystemResource::FileSystemResource::parse(path)?.is_none() {
+        return Ok(path.to_string());
+    }
+    let value = crate::document_filesystem::call(serde_json::json!({
+        "operation": "resolveTerminalDirectory", "path": path,
+    })).map_err(|error| HostError::new(format!(
+        "Chroot requires a native workspace directory (no PRoot fallback): {}", error.message,
+    )))?;
+    serde_json::from_value(value).map_err(|error| HostError::new(error.to_string()))
+}
+
+/// Recognizes standard Linux guest roots so they are never mistaken for Android host directories.
+fn androidChrootIsGuestDirectory(directory: &str) -> bool {
+    let path = Path::new(directory);
+    directory == "/" || ["/root", "/home", "/usr", "/bin", "/etc", "/var", "/tmp", "/run", "/opt", "/mnt", "/proc", "/dev", "/sys"]
+        .iter().any(|root| path == Path::new(root) || path.starts_with(root))
+}
+
+/// Keeps guest rootfs paths distinct from full-access Android host paths.
+fn androidChrootGuestDirectory(directory: &str, home: &str, workspaces: &[String], mounts: &[TerminalMount], fullAccess: bool) -> String {
+    if directory == "/android-host" || directory.starts_with("/android-host/") {
+        return directory.to_string();
+    }
+    let path = Path::new(directory);
+    if directory == home {
+        return directory.to_string();
+    }
+    if workspaces.iter().any(|root| path.starts_with(root)) {
+        return androidMountedWorkingDirectory(directory, mounts);
+    }
+    if !fullAccess || mounts.iter().any(|mount| path.starts_with(Path::new(&mount.target))) ||
+        androidChrootIsGuestDirectory(directory) {
+        return directory.to_string();
+    }
+    format!("/android-host{directory}")
+}
+
 /// Passes launch mode and script literally across the root and mount namespace boundary.
-fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[TerminalMount], script: Option<&str>, managedPrompt: bool) -> HostResult<AndroidPtyCommand> {
-    let launch = crate::terminal_chroot::launch(
-        androidChrootHome()?.to_string_lossy().into_owned(), workingDir.into(),
-        if managedPrompt { androidPtyPromptCommand() } else { String::new() }, script.map(str::to_owned),
+fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[TerminalMount], script: Option<&str>, managedPrompt: bool, fullAccess: bool, workspaceDirectories: &[String], guestEnvironment: &[(String, String)]) -> HostResult<AndroidPtyCommand> {
+    let home = androidChrootHome()?;
+    let mut launch = crate::terminal_chroot::launch(
+        home.to_string_lossy().into_owned(), workingDir.into(),
+        if managedPrompt { androidPtyPromptCommand() } else { String::new() }, script.map(str::to_owned), guestEnvironment.to_vec(),
     )?;
+    launch.retainRoot = fullAccess;
     let bootstrap = crate::terminal_privilege::call(serde_json::json!({"operation": "chrootBootstrap"}))?;
     let classpath = bootstrap.get("classpath").and_then(serde_json::Value::as_str)
         .ok_or_else(|| HostError::new("Android chroot bootstrap classpath is missing"))?;
@@ -1525,8 +1692,27 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
     let rootArguments = crate::terminal_privilege::requireRootArguments()?;
     let systemPath = env::var("PATH")
         .map_err(|error| HostError::new(format!("Android terminal PATH is required: {error}")))?;
-    let suDirectory = androidChrootSuDirectory(&rootArguments, &systemPath)?;
     let shell = "/system/bin/sh";
+    let homePath = home.to_string_lossy();
+    let mut workspaces = androidChrootWorkspaceRoots()?
+        .into_iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>();
+    workspaces.extend(workspaceDirectories.iter()
+        .map(|path| androidChrootWorkspaceDirectory(path))
+        .collect::<HostResult<Vec<_>>>()?);
+    // Manual PTYs carry only their explicitly selected cwd, not a tool workspace list.
+    if managedPrompt && !fullAccess && workspaceDirectories.is_empty() {
+        let reverseMounts = mounts.iter().map(|mount| TerminalMount {
+            source: mount.target.clone(), target: mount.source.clone(),
+        }).collect::<Vec<_>>();
+        let source = androidMountedWorkingDirectory(workingDir, &reverseMounts);
+        if source != "/" && source != homePath.as_ref() && Path::new(&source).is_dir()
+            && !workspaces.iter().any(|root| Path::new(&source).starts_with(root)) {
+            workspaces.push(source);
+        }
+    }
+    workspaces.sort_unstable();
+    workspaces.dedup();
+    launch.directory = androidChrootGuestDirectory(&launch.directory, &homePath, &workspaces, mounts, fullAccess);
     let mut arguments = vec![
         "/system/bin/unshare".to_string(), "-m".into(), shell.into(), "-c".into(),
         include_str!("terminal_chroot.sh").into(), "operit-chroot".into(),
@@ -1534,23 +1720,41 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
         serde_json::to_string(&launch).map_err(|error| HostError::new(error.to_string()))?,
         classpath.into(), nativeLibraryDir.into(),
     ];
-    for path in ["/proc", "/dev", "/sys", "/storage", "/sdcard", "/data/local/tmp"] {
+    // Kernel interfaces and a dedicated app-owned home are not Android storage grants.
+    for path in ["/proc", "/dev", "/sys"] {
         arguments.extend([path.into(), path.into(), "rbind".into()]);
     }
-    for path in ["/system", "/apex", "/linkerconfig"] {
-        arguments.extend([path.into(), path.into(), "rbind".into()]);
+    arguments.extend([homePath.to_string(), homePath.to_string(), "bind".into()]);
+    for source in &workspaces {
+        if fullAccess && mounts.iter().any(|mount| Path::new(source).starts_with(&Path::new(&mount.source))) {
+            continue;
+        }
+        if source == "/" || !Path::new(source).is_absolute() || !Path::new(source).is_dir() {
+            return Err(HostError::new(format!(
+                "Chroot workspace mount source is not an accessible directory: {source}",
+            )));
+        }
+        let target = androidMountedWorkingDirectory(source, mounts);
+        arguments.extend([source.clone(), target, "bind".into()]);
     }
-    arguments.extend([suDirectory.to_string_lossy().into_owned(), "/run/operit/bin".into(), "bind".into()]);
-    arguments.extend([nativeLibraryDir.into(), nativeLibraryDir.into(), "bind".into()]);
-    let mut workspaceRoots = androidWorkspaceRoots()?;
-    workspaceRoots.sort_unstable();
-    workspaceRoots.dedup();
-    for path in workspaceRoots {
-        let path = path.to_string_lossy();
-        arguments.extend([path.to_string(), path.to_string(), "bind".into()]);
-    }
-    for mount in mounts {
-        arguments.extend([mount.source.clone(), mount.target.clone(), "bind".into()]);
+    if fullAccess {
+        for mount in mounts {
+            arguments.extend([mount.source.clone(), mount.target.clone(), "bind".into()]);
+        }
+        // Native Android scripts need their linker, property service and framework paths.
+        for path in ["/system", "/apex", "/linkerconfig", "/vendor", "/product", "/system_ext", "/odm",
+            "/storage", "/sdcard", "/data/local/tmp", "/data/adb"] {
+            if Path::new(path).is_dir() {
+                arguments.extend([path.into(), path.into(), "rbind".into()]);
+            }
+        }
+        let suDirectory = androidChrootSuDirectory(&rootArguments, &systemPath)?;
+        arguments.extend([suDirectory.to_string_lossy().into_owned(), "/run/operit/bin".into(), "bind".into()]);
+        // Keep the Linux rootfs intact while exposing Android at a separate path.
+        // Mask its host-side location to prevent a recursive view of the chroot.
+        let rootfsPath = rootfs.to_string_lossy();
+        arguments.extend(["/".into(), "/android-host".into(), "rbind".into()]);
+        arguments.extend(["/".into(), format!("/android-host{rootfsPath}"), "mask".into()]);
     }
     let argv = if rootArguments.is_empty() {
         arguments.iter().map(|argument| cstring(argument)).collect::<HostResult<Vec<_>>>()?
@@ -1574,7 +1778,6 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
         envp,
         cwd: cstring("/")?,
         shizuku: false,
-        workspace: None,
         rootArguments,
         dropRootToShell: false,
         workingDir: None,
@@ -1582,16 +1785,94 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
     })
 }
 
+/// Builds a piped process command for Android managed runtimes using a configured chroot profile.
+pub(crate) fn buildAndroidChrootRuntimeCommand(
+    profile: &operit_host_api::TerminalProfile,
+    executable: &str,
+    arguments: &[String],
+    workingDirectory: Option<&str>,
+    environment: &std::collections::BTreeMap<String, String>,
+) -> HostResult<std::process::Command> {
+    if profile.terminal != CHROOT_TERMINAL || profile.terminalType != "bash" {
+        return Err(HostError::new("Managed runtime requires a chroot Bash profile"));
+    }
+    let rootfs = androidProfileRootfs(profile)?;
+    let mounts = androidProfileMounts(profile)?;
+    let workingDirectory = workingDirectory.unwrap_or("/root");
+    let mut workspaces = Vec::new();
+    let mut addWorkspace = |path: &str| -> HostResult<()> {
+        if androidChrootIsGuestDirectory(path) {
+            return Ok(());
+        }
+        if operit_host_api::FileSystemResource::FileSystemResource::parse(path)?.is_some()
+            || Path::new(path).is_dir()
+        {
+            workspaces.push(path.to_string());
+        }
+        Ok(())
+    };
+    addWorkspace(workingDirectory)?;
+    for path in std::iter::once(executable).chain(arguments.iter().map(String::as_str)) {
+        if Path::new(path).is_absolute() && !androidChrootIsGuestDirectory(path) {
+            let rootfsPath = rootfs.join(path.trim_start_matches('/'));
+            if rootfsPath.exists() {
+                continue;
+            }
+            let parent = Path::new(path).parent().and_then(Path::to_str).unwrap_or(path);
+            addWorkspace(parent)?;
+        }
+    }
+    let mut commandText = String::from("exec ");
+    commandText.push_str(&quoteAndroidShellArgument(executable));
+    for argument in arguments {
+        commandText.push(' ');
+        commandText.push_str(&quoteAndroidShellArgument(argument));
+    }
+    let command = buildAndroidChrootProcess(
+        &rootfs,
+        workingDirectory,
+        &mounts,
+        Some(&commandText),
+        false,
+        false,
+        &workspaces,
+        &environment.iter().map(|(name, value)| (name.clone(), value.clone())).collect::<Vec<_>>(),
+    )?;
+    androidPtyCommandToProcess(command)
+}
+
+/// Converts a prepared Android launcher into a Child process while retaining its exact argv.
+fn androidPtyCommandToProcess(command: AndroidPtyCommand) -> HostResult<std::process::Command> {
+    let executable = command.executable.to_string_lossy().into_owned();
+    let mut process = std::process::Command::new(executable);
+    process.args(command.argv.iter().skip(1).map(|argument| argument.to_string_lossy().into_owned()));
+    process.env_clear();
+    for entry in command.envp {
+        let entry = entry.to_string_lossy();
+        let (name, value) = entry
+            .split_once('=')
+            .ok_or_else(|| HostError::new("Android chroot environment entry is invalid"))?;
+        process.env(name, value);
+    }
+    process.current_dir(command.cwd.to_string_lossy().into_owned());
+    process.stdin(std::process::Stdio::piped());
+    process.stdout(std::process::Stdio::piped());
+    process.stderr(std::process::Stdio::piped());
+    Ok(process)
+}
+
 /// Starts Bash using the profile's exact Linux launcher and custom mounts.
 fn buildAndroidProfileCommand(
     profile: &operit_host_api::TerminalProfile,
     workingDir: &str,
+    fullAccess: bool,
+    workspaceDirectories: &[String],
 ) -> HostResult<AndroidPtyCommand> {
     if profile.terminal == ANDROID_SYSTEM_TERMINAL { return buildAndroidShellPtyCommand(workingDir); }
     let rootfs = androidProfileRootfs(profile)?;
     let mounts = androidProfileMounts(profile)?;
     if profile.terminal == CHROOT_TERMINAL {
-        return buildAndroidChrootCommand(&rootfs, workingDir, &mounts);
+        return buildAndroidChrootCommand(&rootfs, workingDir, &mounts, fullAccess, workspaceDirectories);
     }
     buildAndroidProotPtyCommand(&rootfs, workingDir, &mounts, &["--noprofile", "--norc", "-i"])
 }
@@ -1650,7 +1931,6 @@ fn buildAndroidProotPtyCommand(
                 .ok_or_else(|| HostError::new("Proot process directory is required"))?,
         )?,
         shizuku: false,
-        workspace: None,
         rootArguments: Vec::new(),
         dropRootToShell: false,
         workingDir: None,
@@ -1659,7 +1939,7 @@ fn buildAndroidProotPtyCommand(
 }
 
 /// Builds raw process arguments for every Android launcher without prompt instrumentation.
-fn buildAndroidProcessCommand(profile: Option<&operit_host_api::TerminalProfile>, kind: &str, directory: &str, script: Option<&str>) -> HostResult<AndroidPtyCommand> {
+fn buildAndroidProcessCommand(profile: Option<&operit_host_api::TerminalProfile>, kind: &str, directory: &str, script: Option<&str>, fullAccess: bool, workspaceDirectories: &[String]) -> HostResult<AndroidPtyCommand> {
     if kind == "shell" { return buildAndroidShellProcess(directory, script, false); }
     let rootfs = match profile {
         Some(profile) => androidProfileRootfs(profile)?,
@@ -1667,7 +1947,7 @@ fn buildAndroidProcessCommand(profile: Option<&operit_host_api::TerminalProfile>
     };
     let mounts = match profile { Some(profile) => androidProfileMounts(profile)?, None => Vec::new() };
     if profile.is_some_and(|profile| profile.terminal == CHROOT_TERMINAL) {
-        return buildAndroidChrootProcess(&rootfs, directory, &mounts, script, false);
+        return buildAndroidChrootProcess(&rootfs, directory, &mounts, script, false, fullAccess, workspaceDirectories, &[]);
     }
     let args = match script { Some(script) => vec!["--noprofile", "--norc", "-c", script], None => vec!["--noprofile", "--norc", "-i"] };
     let mut command = buildAndroidProotPtyCommand(&rootfs, directory, &mounts, &args)?;
@@ -1720,6 +2000,34 @@ fn buildAndroidShellProcess(workingDir: &str, script: Option<&str>, managedPromp
     )
 }
 
+/// Maps app-private directories to shared storage for Shizuku system shells.
+fn androidSystemShellWorkingDirectory(
+    transport: &crate::terminal_privilege::ShellTransport,
+    workingDir: &str,
+    internalRoot: &Path,
+) -> String {
+    if *transport == crate::terminal_privilege::ShellTransport::Shizuku
+        && Path::new(workingDir).starts_with(internalRoot)
+    {
+        "/sdcard".to_string()
+    } else {
+        workingDir.to_string()
+    }
+}
+
+/// Builds the selected persistent shell with literal argv and transport-specific paths.
+fn buildAndroidSystemShellCommand(
+    transport: crate::terminal_privilege::ShellTransport,
+    workingDir: &str,
+    runtimeDir: &Path,
+    internalRoot: &Path,
+    tmpDir: &Path,
+    nativeLibraryDir: &Path,
+    systemPath: &str,
+) -> HostResult<AndroidPtyCommand> {
+    buildAndroidSystemShellProcess(None, true, transport, workingDir, runtimeDir, internalRoot, tmpDir, nativeLibraryDir, systemPath)
+}
+
 /// Supplies the full script to sh before startup; no startup text is typed into the terminal.
 fn buildAndroidSystemShellProcess(
     command: Option<&str>, managedPrompt: bool, transport: crate::terminal_privilege::ShellTransport,
@@ -1728,12 +2036,11 @@ fn buildAndroidSystemShellProcess(
 ) -> HostResult<AndroidPtyCommand> {
     use crate::terminal_privilege::ShellTransport;
 
-    let workDir = nonBlank(workingDir, "working_directory")?;
-    let workspace = if transport == ShellTransport::Shizuku && Path::new(&workDir).starts_with(internalRoot) {
-        Some(format!("operit-workspace-{}", uuid::Uuid::new_v4().simple()))
-    } else {
-        None
-    };
+    let workDir = androidSystemShellWorkingDirectory(
+        &transport,
+        &nonBlank(workingDir, "working_directory")?,
+        internalRoot,
+    );
     let ldLibraryPath = format!(
         "{}:{}",
         nativeLibraryDir.to_string_lossy(),
@@ -1763,30 +2070,13 @@ fn buildAndroidSystemShellProcess(
         ]
     };
     let mut startDirectory = workDir.clone();
-    let endpoint = match &workspace {
-        Some(endpoint) => Some(endpoint.clone()),
-        None => crate::runtime_common::documentEndpoint(Some(&workDir))?,
-    };
-    if let Some(endpoint) = endpoint {
-        // Shell can execute APK libraries directly, but cannot traverse private runtime symlinks.
-        let (proot, loader) = if transport == ShellTransport::Shizuku {
-            (nativeLibraryDir.join("liboperit_proot.so"), nativeLibraryDir.join("liboperit_loader.so"))
-        } else {
-            (requiredAndroidRuntimePath("OPERIT_ANDROID_PROOT")?, requiredAndroidRuntimePath("OPERIT_ANDROID_LOADER")?)
-        };
+    if let Some(endpoint) = crate::runtime_common::documentEndpoint(Some(workingDir))? {
+        let proot = requiredAndroidRuntimePath("OPERIT_ANDROID_PROOT")?;
+        let loader = requiredAndroidRuntimePath("OPERIT_ANDROID_LOADER")?;
         environment.extend([format!("PROOT_LOADER={}", loader.to_string_lossy()),
             format!("PROOT_TMP_DIR={}", if transport == ShellTransport::Shizuku { "/data/local/tmp".into() } else { tmpDir.to_string_lossy() })]);
-        // Enter the private cwd through the live document syscalls. PRoot's initial
-        // native chdir can silently fall back to /, where no user command may run.
         let mut args = vec![proot.to_string_lossy().into_owned(), format!("--operit-document-fs={endpoint}"),
-            "-r".into(), "/".into(), "-w".into()];
-        if workspace.is_some() {
-            args.extend(["/".into(), "/system/bin/sh".into(), "-c".into(),
-                r#"cd "$1" || exit 1; shift; exec "$@""#.into(), "operit-workspace".into(), workDir.clone()]);
-        } else {
-            args.push(workDir.clone());
-        }
-        args.push("/system/bin/sh".into());
+            "-r".into(), "/".into(), "-w".into(), workDir.clone(), "/system/bin/sh".into()];
         match command { Some(script) => args.extend(["-c".into(), script.into()]), None => args.push("-i".into()) }
         commandText = format!("exec {}", args.iter().map(|arg| quoteAndroidShellArgument(arg)).collect::<Vec<_>>().join(" "));
         startDirectory = if transport == ShellTransport::Shizuku { "/".into() } else { internalRoot.to_string_lossy().into_owned() };
@@ -1842,7 +2132,6 @@ fn buildAndroidSystemShellProcess(
             cstringPath(&internalRoot)?
         },
         shizuku: transport == ShellTransport::Shizuku,
-        workspace,
         rootArguments: match transport {
             ShellTransport::Root(arguments) => arguments,
             _ => Vec::new(),
@@ -1930,9 +2219,6 @@ fn startAndroidPtyProcess(
         let request = serde_json::json!({
             "operation": "start", "argv": command.argv.iter().map(|s| s.to_string_lossy()).collect::<Vec<_>>(),
             "env": command.envp.iter().map(|s| s.to_string_lossy()).collect::<Vec<_>>(),
-            "workspace": command.workspace.as_ref().map(|endpoint| serde_json::json!({
-                "endpoint": endpoint, "path": command.workingDir,
-            })),
             "cwd": command.cwd.to_string_lossy(), "rows": rows, "cols": cols,
         });
         let response = crate::terminal_privilege::call(request)?;
@@ -1971,177 +2257,6 @@ fn requiredPtyInteger(value: &serde_json::Value, key: &str) -> HostResult<i32> {
         .ok_or_else(|| HostError::new(format!("Invalid Android PTY {key}")))
 }
 
-/// One `/proc/<pid>` record needed to decide what a session close must kill.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ProcRecord {
-    pid: i32,
-    pgrp: i32,
-    tracer_pid: i32,
-}
-
-/// Parses the fields after `comm` in `/proc/<pid>/stat`.
-///
-/// `comm` is parenthesised and may itself contain spaces or parentheses, so the
-/// split must start after the LAST ')'. Field indexes below are relative to the
-/// state character (proc(5) field 3).
-fn parseProcStat(pid: i32, stat: &str) -> Option<ProcRecord> {
-    let close = stat.rfind(')')?;
-    let fields: Vec<&str> = stat.get(close + 1..)?.split_whitespace().collect();
-    // fields[0]=state(3) fields[1]=ppid(4) fields[2]=pgrp(5)
-    let pgrp = fields.get(2)?.parse::<i32>().ok()?;
-    Some(ProcRecord { pid, pgrp, tracer_pid: 0 })
-}
-
-/// Reads `TracerPid:` from `/proc/<pid>/status`; 0 means untraced.
-fn parseTracerPid(status: &str) -> i32 {
-    for line in status.lines() {
-        if let Some(rest) = line.strip_prefix("TracerPid:") {
-            return rest.trim().parse::<i32>().unwrap_or(0);
-        }
-    }
-    0
-}
-
-/// Computes the kill set for a session leader: its own process group plus every
-/// task it traces.
-///
-/// proot is a ptrace tracer. Killing only the tracer detaches its guests, which
-/// are then reparented to PID 1 and keep running (observed: a `bash -c` busy
-/// loop at ~99% CPU for hours after the session reported a successful close).
-/// Guests normally share the tracer's process group, but a guest that calls
-/// setpgid escapes it, so tracees are collected explicitly as well.
-///
-/// Returns (process groups to signal, individual pids to signal). The leader pid
-/// itself is always included so a leader that already left its group is covered.
-fn sessionKillTargets(leader: i32, own_group: i32, records: &[ProcRecord]) -> (Vec<i32>, Vec<i32>) {
-    let mut pids: Vec<i32> = vec![leader];
-    for record in records {
-        if record.pid != leader && record.tracer_pid == leader && !pids.contains(&record.pid) {
-            pids.push(record.pid);
-        }
-    }
-    // Group signalling is an optimisation for descendants that are neither the
-    // leader nor a direct tracee (e.g. a shell's own children). It is only safe
-    // when the group's leader is provably part of this session: proot remaps
-    // group ids inside the guest namespace, so a guest can report the *caller's*
-    // group. Signalling that blindly kills unrelated sessions (observed on
-    // device: the calling shell died with SIGKILL).
-    let mut groups: Vec<i32> = Vec::new();
-    for record in records {
-        if record.pgrp <= 0 || !pids.contains(&record.pid) {
-            continue;
-        }
-        // Never signal the caller's own group: inside a proot guest the reported
-        // group can be the host session's, and killing it terminates the app's
-        // own terminal (observed on device: exit 137).
-        if record.pgrp == own_group {
-            continue;
-        }
-        // The group id must itself belong to the kill set as a process.
-        if pids.contains(&record.pgrp) && !groups.contains(&record.pgrp) {
-            groups.push(record.pgrp);
-        }
-    }
-    (groups, pids)
-}
-
-/// Orders tracees before process groups and the tracer to prevent detached guests.
-fn sessionKillSignals(leader: i32, groups: &[i32], pids: &[i32]) -> Vec<i32> {
-    pids.iter().copied().filter(|pid| *pid != leader)
-        .chain(groups.iter().map(|group| -*group))
-        .chain(std::iter::once(leader)).collect()
-}
-
-/// Signals every target, tolerating only processes that have already exited.
-#[cfg(target_os = "android")]
-unsafe fn signalAndroidSessionTree(leader: i32, rootArguments: &[String])
-    -> HostResult<Option<std::process::Child>> {
-    let records = collectProcRecords();
-    let (groups, pids) = sessionKillTargets(leader, libc::getpgrp(), &records);
-    let targets = sessionKillSignals(leader, &groups, &pids);
-    if let Some((su, arguments)) = rootArguments.split_first() {
-        let mut script = String::from("failed=0;");
-        for target in targets {
-            let path = if target < 0 { format!("/proc/{}", -target) }
-                else { format!("/proc/{target}") };
-            script.push_str(&format!(
-                "/system/bin/kill -KILL -- {target} 2>/dev/null || {{ [ ! -d {path} ] || failed=1; }};"
-            ));
-        }
-        script.push_str("exit $failed");
-        return std::process::Command::new(su).args(arguments).arg("-c").arg(script)
-            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null()).spawn().map(Some).map_err(Into::into);
-    }
-    let mut failure = None;
-    for target in targets {
-        if libc::kill(target, libc::SIGKILL) < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) && failure.is_none() {
-                failure = Some(error);
-            }
-        }
-    }
-    match failure { Some(error) => Err(error.into()), None => Ok(None) }
-}
-
-/// Reaps signalled children through nonblocking polls on the shared Host scheduler.
-#[cfg(target_os = "android")]
-fn reapAndroidSession(leader: i32, mut root: Option<std::process::Child>) -> HostResult<()> {
-    use operit_host_api::HostRuntimeTaskSchedulerHost;
-    operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new()
-        .scheduleHostRuntimeAsyncTask("android-terminal-reap", Box::new(move || Box::pin(async move {
-            let result: HostResult<()> = async {
-                let scheduler = operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new();
-                while let Some(child) = root.as_mut() {
-                    match child.try_wait()? {
-                        Some(status) => {
-                            if !status.success() {
-                                return Err(HostError::new(format!("Root terminal close failed: {status}")));
-                            }
-                            root = None;
-                        }
-                        None => scheduler.waitForHostRuntimeDelay(10).await?,
-                    }
-                }
-                loop {
-                    let mut status = 0;
-                    let result = unsafe { libc::waitpid(leader, &mut status, libc::WNOHANG) };
-                    if result == leader { return Ok(()); }
-                    if result < 0 {
-                        let error = std::io::Error::last_os_error();
-                        match error.raw_os_error() {
-                            Some(libc::ECHILD) => return Ok(()),
-                            Some(libc::EINTR) => continue,
-                            _ => return Err(error.into()),
-                        }
-                    }
-                    scheduler.waitForHostRuntimeDelay(10).await?;
-                }
-            }.await;
-            if let Err(error) = result { androidLogError(&error.message); }
-        })))
-}
-
-/// Snapshots the process table once so the kill set is computed from one view.
-#[cfg(target_os = "android")]
-fn collectProcRecords() -> Vec<ProcRecord> {
-    let mut records = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else { return records };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let Ok(pid) = name.parse::<i32>() else { continue };
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{name}/stat")) else { continue };
-        let Some(mut record) = parseProcStat(pid, &stat) else { continue };
-        if let Ok(status) = std::fs::read_to_string(format!("/proc/{name}/status")) {
-            record.tracer_pid = parseTracerPid(&status);
-        }
-        records.push(record);
-    }
-    records
-}
-
 /// Stops a session through the same security context that created it.
 fn terminateAndroidPtyProcess(process: &AndroidPtyProcess) -> HostResult<()> {
     match process {
@@ -2154,35 +2269,125 @@ fn terminateAndroidPtyProcess(process: &AndroidPtyProcess) -> HostResult<()> {
         AndroidPtyProcess::Local(pid, rootArguments) => {
             #[cfg(target_os = "android")]
             unsafe {
-                let mut status = 0;
-                // A reaped PID can already belong to an unrelated process.
                 let pid = *pid;
-                if pid <= 0 { return Ok(()); }
-                loop {
-                    match libc::waitpid(pid, &mut status, libc::WNOHANG) {
-                        0 => break,
-                        result if result == pid => return Ok(()),
-                        _ => {}
+                let mut status = 0;
+                let leaderExited = match waitAndroidPtyExit(pid) {
+                    Ok(exitCode) => exitCode.is_some(),
+                    Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return Ok(()),
+                    Err(error) => return Err(error.into()),
+                };
+                if let Some((su, arguments)) = rootArguments.split_first() {
+                    let directKill = if leaderExited {
+                        String::new()
+                    } else {
+                        format!("; /system/bin/kill -KILL {pid} 2>/dev/null || true")
+                    };
+                    let command = format!(
+                        "sid={pid}; for pass in 1 2 3; do for stat in /proc/[0-9]*/stat; do line=$(/system/bin/cat \"$stat\" 2>/dev/null) || continue; rest=${{line##*) }}; set -- $rest; [ \"$4\" = \"$sid\" ] || continue; target=${{stat#/proc/}}; target=${{target%/stat}}; /system/bin/kill -KILL \"$target\" 2>/dev/null || true; done; /system/bin/sleep 0.01 2>/dev/null || true; done{directKill}"
+                    );
+                    let result = std::process::Command::new(su).args(arguments)
+                        .arg("-c").arg(command).output()?;
+                    if !result.status.success() {
+                        return Err(HostError::new(format!("Root terminal close failed: {}", String::from_utf8_lossy(&result.stderr).trim())));
                     }
+                } else {
+                    for _ in 0..3 {
+                        for childPid in androidSessionProcessIds(pid)? {
+                            if libc::kill(childPid, libc::SIGKILL) < 0 {
+                                let error = std::io::Error::last_os_error();
+                                if error.raw_os_error() != Some(libc::ESRCH) {
+                                    return Err(error.into());
+                                }
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    if !leaderExited && libc::kill(pid, libc::SIGKILL) < 0 {
+                        let error = std::io::Error::last_os_error();
+                        if error.raw_os_error() != Some(libc::ESRCH) {
+                            return Err(error.into());
+                        }
+                    }
+                }
+                while libc::waitpid(pid, &mut status, 0) < 0 {
                     let error = std::io::Error::last_os_error();
                     match error.raw_os_error() {
                         Some(libc::EINTR) => continue,
-                        Some(libc::ECHILD) => return Ok(()),
+                        Some(libc::ECHILD) => break,
                         _ => return Err(error.into()),
                     }
                 }
-                // Kill the whole session tree first: proot is a ptrace tracer and
-                // its guests survive the tracer's death, get reparented to PID 1
-                // and keep running. Signalling only `pid` used to leave an orphaned
-                // `bash -c` burning a core after the close reported success.
-                let root = signalAndroidSessionTree(pid, rootArguments)?;
-                reapAndroidSession(pid, root)?;
             }
             #[cfg(not(target_os = "android"))]
             let _ = (pid, rootArguments);
         }
     }
     Ok(())
+}
+
+/// Reads a child's exit status without releasing its PID before session cleanup.
+#[cfg(target_os = "android")]
+fn waitAndroidPtyExit(pid: AndroidPid) -> std::io::Result<Option<i32>> {
+    loop {
+        let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result == 0 {
+            let exitedPid = unsafe { info.si_pid() };
+            if exitedPid == 0 {
+                return Ok(None);
+            }
+            let status = unsafe { info.si_status() };
+            return Ok(Some(match info.si_code {
+                libc::CLD_EXITED => status,
+                libc::CLD_KILLED | libc::CLD_DUMPED => 128 + status,
+                _ => -1,
+            }));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EINTR) {
+            return Err(error);
+        }
+    }
+}
+
+/// Finds every process which inherited a terminal PTY's isolated session.
+#[cfg(target_os = "android")]
+fn androidSessionProcessIds(sessionId: AndroidPid) -> HostResult<Vec<AndroidPid>> {
+    let processes = std::fs::read_dir("/proc")?;
+    let mut matches = Vec::new();
+    for entry in processes.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|value| value.parse::<AndroidPid>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some(commandEnd) = stat.rfind(')') else {
+            continue;
+        };
+        let Some(processSession) = stat
+            .get(commandEnd + 1..)
+            .and_then(|fields| fields.split_whitespace().nth(3))
+            .and_then(|field| field.parse::<AndroidPid>().ok())
+        else {
+            continue;
+        };
+        if processSession == sessionId {
+            matches.push(pid);
+        }
+    }
+    Ok(matches)
 }
 
 /// Resizes the remote controlling PTY rather than assuming a local child.
@@ -2256,6 +2461,36 @@ unsafe fn dropRootToShellIdentity() {
     if libc::getuid() != SHELL_UID || libc::getgid() != SHELL_GID {
         fail(b"shell identity verification failed\n");
     }
+}
+
+/// Re-execs a standalone Android Host after applying the terminal's shell identity.
+#[cfg(target_os = "android")]
+pub fn androidExecShellProcess(arguments: &[String]) -> HostResult<()> {
+    let arguments = arguments
+        .iter()
+        .map(|argument| cstring(argument))
+        .collect::<HostResult<Vec<_>>>()?;
+    let executable = arguments
+        .first()
+        .ok_or_else(|| HostError::new("Missing Android shell executable"))?;
+    let mut pointers = arguments
+        .iter()
+        .map(|argument| argument.as_ptr())
+        .collect::<Vec<_>>();
+    pointers.push(std::ptr::null());
+    unsafe {
+        if libc::geteuid() == 0 {
+            dropRootToShellIdentity();
+        }
+        if libc::getuid() != 2000 || libc::getgid() != 2000 {
+            return Err(HostError::new("Android UI server requires shell uid/gid 2000"));
+        }
+        libc::execv(executable.as_ptr(), pointers.as_ptr());
+    }
+    Err(HostError::new(format!(
+        "Android shell exec failed: {}",
+        std::io::Error::last_os_error()
+    )))
 }
 
 #[cfg(target_os = "android")]
@@ -2403,6 +2638,14 @@ fn forkPipeExecve(command: &AndroidPtyCommand) -> HostResult<(AndroidPid, RawFd,
                     stderrPipe[1],
                     b"dup2 failed\n".as_ptr().cast(),
                     b"dup2 failed\n".len(),
+                );
+                libc::_exit(1);
+            }
+            if libc::setsid() < 0 {
+                libc::write(
+                    stderrPipe[1],
+                    b"setsid failed\n".as_ptr().cast(),
+                    b"setsid failed\n".len(),
                 );
                 libc::_exit(1);
             }
@@ -2616,22 +2859,18 @@ fn pollPidExitCode(process: &mut AndroidPtyProcess) -> HostResult<Option<i32>> {
 
     #[cfg(target_os = "android")]
     {
-        let mut status: libc::c_int = 0;
-        let result = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-        if result == 0 {
-            return Ok(None);
+        match waitAndroidPtyExit(pid) {
+            Ok(None) => Ok(None),
+            Ok(Some(exitCode)) => {
+                // Keep the leader unreaped until every process in its session is gone.
+                terminateAndroidPtyProcess(process)?;
+                Ok(Some(exitCode))
+            }
+            Err(error) => {
+                androidLogError(&format!("waitid failed pid={pid}: {error}"));
+                Err(HostError::new("waitid failed for Android PTY"))
+            }
         }
-        if result < 0 {
-            androidLogError(&format!("waitpid failed pid={pid}"));
-            return Err(HostError::new("waitpid failed for Android PTY"));
-        }
-        if libc::WIFEXITED(status) {
-            return Ok(Some(libc::WEXITSTATUS(status)));
-        }
-        if libc::WIFSIGNALED(status) {
-            return Ok(Some(128 + libc::WTERMSIG(status)));
-        }
-        Ok(Some(-1))
     }
 }
 
@@ -2667,7 +2906,6 @@ fn privilegedPtyCommand(request: &serde_json::Value) -> HostResult<AndroidPtyCom
         envp: strings("env")?,
         cwd: cstring(cwd)?,
         shizuku: false,
-        workspace: None,
         rootArguments: Vec::new(),
         dropRootToShell: true,
         workingDir: None,
@@ -2727,6 +2965,29 @@ pub fn androidPrivilegedPtyOperation(request: &str) -> HostResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keeps full-access Android paths separate while preserving selected workspace bindings.
+    #[test]
+    fn chroot_working_directories_respect_host_and_workspace_namespaces() {
+        let home = "/private/chroot-home";
+        let workspaces = vec!["/storage/emulated/0/projects".to_string()];
+        let mounts = [TerminalMount {
+            source: "/storage/emulated/0/projects".into(),
+            target: "/workspace".into(),
+        }];
+        assert_eq!(androidChrootGuestDirectory(
+            "/storage/emulated/0/projects/app", home, &workspaces, &mounts, false,
+        ), "/workspace/app");
+        assert_eq!(androidChrootGuestDirectory(
+            "/storage/emulated/0/projects/app", home, &workspaces, &mounts, true,
+        ), "/workspace/app");
+        assert_eq!(androidChrootGuestDirectory("/data/local/tmp", home, &[], &[], true),
+            "/android-host/data/local/tmp");
+        assert_eq!(androidChrootGuestDirectory("/data/local/tmp", home, &[], &[], false),
+            "/data/local/tmp");
+        assert_eq!(androidChrootGuestDirectory("/root/project", home, &[], &[], true),
+            "/root/project");
+    }
 
     /// Appends child diagnostics to the transport error reported by the PTY reader.
     #[test]
@@ -2865,9 +3126,7 @@ mod tests {
         transport: crate::terminal_privilege::ShellTransport,
         directory: &str,
     ) -> AndroidPtyCommand {
-        buildAndroidSystemShellProcess(
-            None,
-            true,
+        buildAndroidSystemShellCommand(
             transport,
             directory,
             Path::new("/private/runtime"),
@@ -2912,35 +3171,31 @@ mod tests {
         assert!(!command.shizuku);
     }
 
-    /// The VFS path and the actual shell cwd must agree even with Shizuku authorized.
+    /// Shizuku must not inherit private app paths that the ADB shell UID cannot access.
     #[test]
-    fn shizuku_mounts_private_workspace_and_keeps_shared_paths_native() {
-        let host = AndroidTerminalHost::default();
-        use crate::terminal_privilege::ShellTransport;
-        for directory in ["/private/app/workspaces/project", "/private/app/workspaces/my project"] {
-            let resolved = host.resolveWorkingDirectory(
-                ANDROID_SYSTEM_TERMINAL, "shell", "/operitapp/workspaces/project",
-                &|_| Ok(directory.into()),
-            ).unwrap();
-            let command = system_shell(ShellTransport::Shizuku, &resolved);
+    fn shizuku_system_shell_has_accessible_environment_and_default_directory() {
+        for directory in ["/private/app", "/private/app/workspaces/project"] {
+            let command = system_shell(
+                crate::terminal_privilege::ShellTransport::Shizuku,
+                directory,
+            );
             assert!(command.shizuku);
             assert_eq!(command.cwd.to_str().unwrap(), "/");
-            assert_eq!(command.workingDir.as_deref(), Some(directory));
-            let script = command.argv[2].to_str().unwrap().replace('\\', "/");
-            let endpoint = command.workspace.as_ref().unwrap();
-            assert!(script.contains(&format!("exec '/private/lib/liboperit_proot.so' '--operit-document-fs={endpoint}'")));
-            assert!(script.contains(&format!(r#"'-w' '/' '/system/bin/sh' '-c' 'cd "$1" || exit 1; shift; exec "$@"' 'operit-workspace' '{directory}' '/system/bin/sh' '-i'"#)));
-            assert!(script.contains("PROOT_LOADER=/private/lib/liboperit_loader.so"));
-        }
-        for directory in ["/sdcard/custom", "/private/app-other/workspaces/project"] {
-            let command = system_shell(ShellTransport::Shizuku, directory);
-            assert!(command.shizuku);
-            assert_eq!(command.cwd.to_str().unwrap(), "/");
-            assert_eq!(command.workingDir.as_deref(), Some(directory));
-            assert!(command.workspace.is_none());
+            assert_eq!(command.workingDir.as_deref(), Some("/sdcard"));
+            assert!(command.argv[2]
+                .to_str()
+                .unwrap()
+                .contains("cd '/sdcard' || exit;"));
             for value in command.envp {
                 assert!(!value.to_str().unwrap().contains("/private/"));
             }
+        }
+        for directory in ["/sdcard/custom", "/private/app-other/workspaces/project"] {
+            let explicit = system_shell(
+                crate::terminal_privilege::ShellTransport::Shizuku,
+                directory,
+            );
+            assert_eq!(explicit.workingDir.as_deref(), Some(directory));
         }
     }
 
@@ -3090,97 +3345,4 @@ mod tests {
         assert_eq!(broken.kind(), std::io::ErrorKind::BrokenPipe);
         assert_eq!(writePtyBytesWith(|_| panic!("empty input must not write"), b"").unwrap(), 0);
     }
-
-    /// proot guests share the leader's group; the kill set must cover the group.
-    #[test]
-    fn session_kill_targets_cover_the_leader_group() {
-        let records = vec![
-            ProcRecord { pid: 100, pgrp: 100, tracer_pid: 0 },
-            ProcRecord { pid: 101, pgrp: 100, tracer_pid: 100 },
-            ProcRecord { pid: 102, pgrp: 100, tracer_pid: 100 },
-            ProcRecord { pid: 900, pgrp: 900, tracer_pid: 0 },
-        ];
-        let (groups, pids) = sessionKillTargets(100, 9999, &records);
-        // Group 100 is led by the session leader itself, so it is safe.
-        assert_eq!(groups, vec![100]);
-        assert_eq!(pids, vec![100, 101, 102]);
-        // An unrelated session must never be signalled.
-        assert!(!pids.contains(&900));
-        assert!(!groups.contains(&900));
-    }
-
-    /// A tracee that moved into its own group is killed by pid; its group is
-    /// signalled only because the tracee itself leads that group.
-    #[test]
-    fn session_kill_targets_follow_tracees_that_left_the_group() {
-        let records = vec![
-            ProcRecord { pid: 100, pgrp: 100, tracer_pid: 0 },
-            ProcRecord { pid: 777, pgrp: 777, tracer_pid: 100 },
-        ];
-        let (groups, pids) = sessionKillTargets(100, 9999, &records);
-        assert_eq!(groups, vec![100, 777]);
-        assert_eq!(pids, vec![100, 777]);
-    }
-
-    /// proot remaps guest group ids onto the caller's group. A tracee reporting
-    /// a foreign group must be killed by pid only, never by that group.
-    #[test]
-    fn session_kill_targets_never_signal_a_foreign_group() {
-        let records = vec![
-            ProcRecord { pid: 100, pgrp: 100, tracer_pid: 0 },
-            // Guest claims group 4805, which belongs to an unrelated live shell.
-            ProcRecord { pid: 101, pgrp: 4805, tracer_pid: 100 },
-            ProcRecord { pid: 4805, pgrp: 4805, tracer_pid: 0 },
-            ProcRecord { pid: 4806, pgrp: 4805, tracer_pid: 4805 },
-        ];
-        let (groups, pids) = sessionKillTargets(100, 9999, &records);
-        assert_eq!(groups, vec![100]);
-        assert_eq!(pids, vec![100, 101]);
-        assert!(!groups.contains(&4805));
-        assert!(!pids.contains(&4805));
-        assert!(!pids.contains(&4806));
-    }
-
-    /// A leader missing from the snapshot still yields its own pid, never a guess.
-    #[test]
-    fn session_kill_targets_without_leader_record_signal_only_the_leader() {
-        let records = vec![ProcRecord { pid: 500, pgrp: 500, tracer_pid: 42 }];
-        let (groups, pids) = sessionKillTargets(100, 9999, &records);
-        assert!(groups.is_empty());
-        assert_eq!(pids, vec![100]);
-    }
-
-    /// `comm` may contain spaces and parentheses; pgrp must still parse.
-    #[test]
-    fn proc_stat_parses_comm_with_spaces_and_parens() {
-        let stat = "123 (bash (weird) name) S 1 123 123 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0";
-        let record = parseProcStat(123, stat).unwrap();
-        assert_eq!(record.pid, 123);
-        assert_eq!(record.pgrp, 123);
-        assert!(parseProcStat(1, "garbage").is_none());
-    }
-
-    /// TracerPid is read from status; absent or malformed means untraced.
-    #[test]
-    fn tracer_pid_parses_status_and_defaults_to_zero() {
-        let status = "Name:\tbash\nPPid:\t100\nTracerPid:\t100\nUid:\t0";
-        assert_eq!(parseTracerPid(status), 100);
-        assert_eq!(parseTracerPid("PPid:\t1\n"), 0);
-        assert_eq!(parseTracerPid("TracerPid:\tnope\n"), 0);
-    }
-
-    /// The app's own group is protected even if a target has the same group ID.
-    #[test]
-    fn session_kill_targets_never_signal_the_callers_group() {
-        let records = vec![ProcRecord { pid: 100, pgrp: 100, tracer_pid: 0 }];
-        assert_eq!(sessionKillTargets(100, 100, &records), (vec![], vec![100]));
-    }
-
-    /// Tracees receive their signal before group signalling can kill the tracer.
-    #[test]
-    fn session_kill_signals_leave_the_tracer_until_last() {
-        assert_eq!(sessionKillSignals(100, &[100, 777], &[100, 101, 777]),
-            vec![101, 777, -100, -777, 100]);
-    }
-
 }

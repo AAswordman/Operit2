@@ -28,7 +28,7 @@ pub async fn run_terminal_command(
             "operit2 terminal sessions",
             "operit2 terminal open <session-name> <vfs-directory> [profile-id]",
             "operit2 terminal input <session-id> <text|@vfs-file>",
-            "operit2 terminal screen <session-id>",
+            "operit2 terminal screen <session-id> [tail-chars:1..12000]",
             "operit2 terminal close <session-id>",
         ];
         for line in usage {
@@ -117,8 +117,20 @@ pub async fn run_terminal_command(
             let input = read_content_arg(&application.hostManager, input)?;
             json!({"sessionId": id, "written": service.inputTerminalSession(id.clone(), input, None)?})
         }
-        [command, id] if command == "screen" => {
-            json!(service.getTerminalSessionScreen(id.clone(), None)?)
+        [command, id, rest @ ..] if command == "screen" && rest.len() <= 1 => {
+            let limit = rest.first().map(|arg| arg.parse::<usize>()
+                .ok().filter(|n| (1..=12000).contains(n))
+                .ok_or("tail-chars must be an integer from 1 to 12000"))
+                .transpose()?;
+            let mut screen = json!(service.getTerminalSessionScreen(id.clone(), None)?);
+            if let (Some(limit), Some(content)) = (limit, screen["content"].as_str()) {
+                let total = content.chars().count();
+                let tail: String = content.chars().skip(total.saturating_sub(limit)).collect();
+                screen["content"] = json!(tail);
+                screen["truncated"] = json!(total > limit);
+                screen["totalChars"] = json!(total);
+            }
+            screen
         }
         [command, id] if command == "close" => {
             service.closeTerminalPty(id.clone(), None)?;

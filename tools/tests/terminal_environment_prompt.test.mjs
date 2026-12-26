@@ -41,3 +41,23 @@ test('terminal context follows the current Host and selected profiles without ex
   assert.equal(await main.onEnvironmentPrompt(event), null);
   assert.equal(calls, 2);
 });
+
+
+test('Android chroot prompt explains the real mount boundary and Android shell profile', async () => {
+  const context = vm.createContext({ Tools: { System: { terminal: {
+    async info() {
+      return { platform: 'android', terminal: 'profile:chroot', terminalType: 'bash', defaultProfileId: 'chroot',
+        profiles: [{ id: 'chroot', name: 'Android CHroot Linux Bash', terminal: 'chroot', terminalType: 'bash', available: true }] };
+    },
+  } } } });
+  const { main } = loadSuperAdmin(context);
+  const result = await main.onEnvironmentPrompt({ eventPayload: {
+    stage: 'after_compose_system_prompt', promptFunctionType: 'CHAT', systemPrompt: 'Host', useEnglish: true,
+  } });
+  assert.match(result.systemPrompt, /real Linux chroot and never nests PRoot/);
+  assert.match(result.systemPrompt, /\/android-host\//);
+  assert.match(result.systemPrompt, /Android `shell\.sh` scripts.*full-access chroot/);
+  assert.match(result.systemPrompt, /only selected workspace directories/);
+  assert.match(result.systemPrompt, /private chroot home/);
+  assert.match(result.systemPrompt, /android-system/);
+});
