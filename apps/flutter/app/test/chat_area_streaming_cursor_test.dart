@@ -1931,7 +1931,7 @@ void main() {
         addTearDown(autoScroll.dispose);
         var requests = 0;
         var messages = [
-          for (var index = 20; index < 40; index++)
+          for (var index = 20; index < 60; index++)
             _heightTestMessage(index, lines: 8),
         ];
 
@@ -2025,11 +2025,11 @@ void main() {
             ? [
                 for (var index = 0; index < 20; index++)
                   _heightTestMessage(index, lines: 8),
-                ...messages,
+                ...messages.take(20),
               ]
             : [
-                ...messages,
-                for (var index = 40; index < 60; index++)
+                ...messages.skip(20),
+                for (var index = 60; index < 80; index++)
                   _heightTestMessage(index, lines: 8),
               ];
         await render();

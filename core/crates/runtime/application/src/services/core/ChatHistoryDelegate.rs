@@ -35,6 +35,15 @@ use std::sync::{Arc, Mutex};
 
 /// Number of persisted messages loaded per display-window query.
 pub const DISPLAY_WINDOW_QUERY_BATCH_SIZE: usize = 20;
+/// Retain one overlapping page while sliding through history.
+const DISPLAY_WINDOW_CAPACITY: usize = DISPLAY_WINDOW_QUERY_BATCH_SIZE * 2;
+
+/// Keeps the newest rows and reports whether older history was retired.
+fn retainNewestDisplayRows(messages: &mut Vec<ChatMessage>) -> bool {
+    let excess = messages.len().saturating_sub(DISPLAY_WINDOW_CAPACITY);
+    messages.drain(..excess);
+    excess != 0
+}
 #[derive(Clone, Debug, PartialEq)]
 /// Defines whether chat selection follows global persisted state or stays local.
 pub enum ChatSelectionMode {
@@ -383,17 +392,22 @@ impl ChatHistoryDelegate {
         self.mutableChatMessageFlowForChat(chatId).value()
     }
 
+    /// Looks up paging metadata for an already observed chat without loading history.
+    fn openedDisplayWindowState(&self, chatId: &str) -> Option<MutableStateFlow<ChatDisplayWindowState>> {
+        self
+            .displayWindowStateFlowsByChatId
+            .lock()
+            .expect("display-window flow registry mutex must not be poisoned")
+            .get(chatId)
+            .cloned()
+    }
+
     /// Returns the independently addressable display-window flow for one chat id.
     pub fn displayWindowStateFlowForChat(
         &self,
         chatId: String,
     ) -> StateFlow<ChatDisplayWindowState> {
-        if let Some(flow) = self
-            .displayWindowStateFlowsByChatId
-            .lock()
-            .expect("display-window flow registry mutex must not be poisoned")
-            .get(&chatId)
-            .cloned()
+        if let Some(flow) = self.openedDisplayWindowState(&chatId)
         {
             return flow.asStateFlow();
         }
@@ -517,8 +531,29 @@ impl ChatHistoryDelegate {
             messages[index] = message;
             "replace"
         } else {
-            messages.push(message);
-            messages.sort_by_key(|item| item.timestamp);
+            let current = self.currentChatIdFlow.value().as_deref() == Some(chatId);
+            let scoped = self.openedDisplayWindowState(chatId);
+            let state = if current {
+                self.displayWindowStateFlow.value()
+            } else {
+                scoped.as_ref().map(|flow| flow.value()).unwrap_or_default()
+            };
+            // An off-window update must not splice a distant row into a history page.
+            if (state.hasNewerDisplayHistory && messages.last().is_some_and(|m| m.timestamp < message.timestamp))
+                || (state.hasOlderDisplayHistory && messages.first().is_some_and(|m| m.timestamp > message.timestamp))
+            {
+                return;
+            }
+            let index = messages.partition_point(|m| m.timestamp < message.timestamp);
+            messages.insert(index, message);
+            if retainNewestDisplayRows(&mut messages) && !state.hasOlderDisplayHistory {
+                if current {
+                    self.displayWindowStateFlow.update(|state| state.hasOlderDisplayHistory = true);
+                }
+                if let Some(scoped) = scoped {
+                    scoped.update(|state| state.hasOlderDisplayHistory = true);
+                }
+            }
             "insert"
         };
         AppLogger::trace(
@@ -725,10 +760,13 @@ impl ChatHistoryDelegate {
     /// Replaces active chat messages in memory and optionally updates paging flags.
     pub fn setCurrentChatMessagesInMemory(
         &mut self,
-        messages: Vec<ChatMessage>,
-        hasOlderPersistedHistory: Option<bool>,
+        mut messages: Vec<ChatMessage>,
+        mut hasOlderPersistedHistory: Option<bool>,
         hasNewerPersistedHistory: Option<bool>,
     ) {
+        if retainNewestDisplayRows(&mut messages) {
+            hasOlderPersistedHistory = Some(true);
+        }
         if let Some(chatId) = self.currentChatIdFlow.value() {
             let flow = self.mutableChatMessageFlowForChat(chatId.clone());
             let beforeMessages = flow.value();
@@ -1138,6 +1176,7 @@ impl ChatHistoryDelegate {
         }
         let mut messages = olderMessages;
         messages.extend(currentMessages);
+        messages.truncate(DISPLAY_WINDOW_CAPACITY);
         let hasOlder = self
             .chatHistoryManager
             .hasMessagesBefore(chatId.clone(), messages[0].timestamp)
@@ -1184,6 +1223,7 @@ impl ChatHistoryDelegate {
         }
         let mut messages = currentMessages;
         messages.extend(newerMessages);
+        retainNewestDisplayRows(&mut messages);
         let hasOlder = self
             .chatHistoryManager
             .hasMessagesBefore(chatId.clone(), messages[0].timestamp)
@@ -2397,7 +2437,8 @@ impl ChatHistoryDelegate {
         }
         self.publishChatMessage(&targetChatId, message);
         if isVisibleNewMessage {
-            self.emitDisplayWindowState();
+            self.hasOlderDisplayHistory = self.displayWindowStateFlow.value().hasOlderDisplayHistory;
+            self.currentChatWindow.hasOlderDisplayHistory = self.hasOlderDisplayHistory;
         }
     }
 

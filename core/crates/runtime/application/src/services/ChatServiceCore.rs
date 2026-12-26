@@ -2470,7 +2470,7 @@ impl ChatServiceCore {
     /// Returns whether older messages exist beyond the current display window.
     #[allow(non_snake_case)]
     pub fn hasOlderDisplayHistory(&self) -> bool {
-        self.chatHistoryDelegate.hasOlderDisplayHistory
+        self.chatHistoryDelegate.displayWindowStateFlow().value().hasOlderDisplayHistory
     }
 
     /// Returns whether newer messages exist beyond the current display window.
