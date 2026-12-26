@@ -299,8 +299,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
         var restored = false;
         _SnapshotIdentityChoice? identityChoice;
         try {
-          final topology = await widget.clients.server.runtimeRemoteLinkService.deviceSpaceTopology();
-          final currentNodeId = topology.currentDeviceId;
           final manifest = await session.completeRaw();
           if (!mounted) return;
           final confirmed = await _reviewTransfer(
@@ -315,25 +313,29 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
           if (confirmed != true) return;
 
           final sourceNodeId = manifest.sourceNodeId;
-          if (sourceNodeId != null &&
-              sourceNodeId.isNotEmpty &&
-              sourceNodeId != currentNodeId) {
-            identityChoice = await _reviewTransfer<_SnapshotIdentityChoice>(
-              () => _SnapshotDeviceMismatchDialog.show(
-                context: context,
-                sourceNodeId: sourceNodeId,
-                currentNodeId: currentNodeId,
-              ),
-            );
-            if (identityChoice == null || !mounted) return;
+          if (sourceNodeId != null && sourceNodeId.isNotEmpty) {
+            final topology = await widget.clients.server.runtimeRemoteLinkService
+                .deviceSpaceTopology();
+            if (!mounted) return;
+            final currentNodeId = topology.currentDeviceId;
+            if (sourceNodeId != currentNodeId) {
+              identityChoice = await _reviewTransfer<_SnapshotIdentityChoice>(
+                () => _SnapshotDeviceMismatchDialog.show(
+                  context: context,
+                  sourceNodeId: sourceNodeId,
+                  currentNodeId: currentNodeId,
+                ),
+              );
+              if (identityChoice == null || !mounted) return;
+            }
           }
 
-          await session.commitRaw();
-          restored = true;
           if (identityChoice == _SnapshotIdentityChoice.rebind) {
-            // Stage on the restored identity store; applied at next startup.
-            await session.stageRebind(sourceNodeId!);
+            await session.commitRawWithRebind();
+          } else {
+            await session.commitRaw();
           }
+          restored = true;
         } finally {
           try {
             await session.discard();
@@ -1789,4 +1791,3 @@ class _SnapshotDeviceMismatchDialog extends StatelessWidget {
     );
   }
 }
-

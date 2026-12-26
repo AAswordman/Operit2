@@ -58,7 +58,7 @@ pub(crate) fn prepareSnapshotRebind(
     identity.dataStore().edit(|preferences| {
         preferences.set(
             &stringPreferencesKey(SNAPSHOT_REBIND_KEY),
-            serde_json::to_value(SnapshotRebind { sourceNodeId }).unwrap_or(serde_json::Value::Null),
+            serde_json::json!({"sourceNodeId": sourceNodeId}),
         );
     }).map_err(|error| error.to_string())
 }
@@ -89,14 +89,14 @@ mod tests {
         bindings.create("peer-chat", "remote-peer").unwrap();
         let spaceRecord = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/peer.preferences.json");
         storage.writeBytes(&spaceRecord, b"kept membership").unwrap();
-        // Simulate a restored private workspace whose folder path carries the source node.
+        // Simulate a restored external workspace whose folder path carries the source node.
         let workspaceStore = WorkspacePreferenceStore::withStorage(storage.clone());
-        let mut workspace = operit_model::Workspace::Workspace {
+        let workspace = operit_model::Workspace::Workspace {
             id: "rebind-workspace".to_string(),
             name: "Main".to_string(),
             folders: vec![operit_model::Workspace::WorkspaceFolder {
                 name: "Main".to_string(),
-                path: operit_vfs::VfsPath::nodePath(&sourceNodeId, "/operitapp/data/data/local_workspaces/main"),
+                path: operit_vfs::VfsPath::nodePath(&sourceNodeId, "/virtual/local/main"),
             }],
             createdAt: 1,
             updatedAt: 1,
@@ -119,12 +119,15 @@ mod tests {
         let reboundWorkspace = workspaceStore.getById("rebind-workspace").unwrap().unwrap();
         assert_eq!(
             reboundWorkspace.folders[0].path,
-            operit_vfs::VfsPath::nodePath("core-new-local", "/operitapp/data/data/local_workspaces/main")
+            operit_vfs::VfsPath::nodePath("core-new-local", "/virtual/local/main")
         );
         // Re-applying is a no-op once the marker is consumed.
         complete(storage.clone()).unwrap();
         assert_eq!(rebound.binding("restored-chat").unwrap().nodeId, "core-new-local");
 
+        drop(workspaceStore);
+        drop(identity);
+        drop(storage);
         drop(rebound);
         drop(bindings);
         std::fs::remove_dir_all(root).unwrap();

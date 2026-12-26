@@ -30,11 +30,10 @@ class SnapshotImportSession {
     );
   }
 
-  /// Stages a rebind of restored Bindings from the snapshot's source node to the
-  /// current device, applied at next startup.
-  Future<void> stageRebind(String sourceNodeId) {
-    return clients.servicesSnapshotImportManager.stageRestoredSnapshotRebind(
-      sourceNodeId: sourceNodeId,
+  /// Restores the archive and schedules its source bindings for the next startup.
+  Future<void> commitRawWithRebind() {
+    return clients.servicesSnapshotImportManager.restoreAndRebindRawSnapshot(
+      archive: archive,
     );
   }
 
