@@ -564,32 +564,28 @@ class _TopBarTitle extends StatelessWidget {
           content = LayoutBuilder(
             key: const ValueKey<String>('tabs'),
             builder: (context, constraints) {
-              // Phones drop icons and counts; a huge font scale shrinks to fit.
+              // Keep the labels and alert visible in the phone's tighter bar.
               final compact = constraints.maxWidth < 300;
               return Align(
-                alignment: Alignment.centerLeft,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: StoreSegmentedTabs(
-                    segmentWidth: compact ? 54 : 88,
-                    selectedIndex: tab.value.index,
-                    onSelected: (index) => onSelect(PackageTab.values[index]),
-                    labels: <Widget>[
-                      _TabLabel(
-                        icon: Icons.extension_outlined,
-                        label: l10n.extensionsTab,
-                        compact: compact,
-                        count: snapshot?.installed.length,
-                        alert: attention > 0,
-                      ),
-                      _TabLabel(
-                        icon: Icons.storefront_outlined,
-                        label: l10n.market,
-                        compact: compact,
-                      ),
-                    ],
-                  ),
+                alignment: AlignmentDirectional.centerStart,
+                child: StoreSegmentedTabs(
+                  minSegmentWidth: compact ? 54 : 88,
+                  selectedIndex: tab.value.index,
+                  onSelected: (index) => onSelect(PackageTab.values[index]),
+                  labels: <Widget>[
+                    _TabLabel(
+                      icon: Icons.extension_outlined,
+                      label: l10n.extensionsTab,
+                      compact: compact,
+                      count: snapshot?.installed.length,
+                      alert: attention > 0,
+                    ),
+                    _TabLabel(
+                      icon: Icons.storefront_outlined,
+                      label: l10n.market,
+                      compact: compact,
+                    ),
+                  ],
                 ),
               );
             },
@@ -638,22 +634,29 @@ class _TabLabel extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         if (!compact) ...<Widget>[Icon(icon), const SizedBox(width: 5)],
-        Text(label),
+        Flexible(
+          flex: 3,
+          child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
         if (count != null) ...<Widget>[
           const SizedBox(width: 4),
-          TweenAnimationBuilder<double>(
-            key: ValueKey<int>(count),
-            tween: Tween<double>(begin: 1.35, end: 1),
-            duration: motion.emphasized,
-            curve: ExtensionMotion.spring,
-            builder: (context, scale, child) =>
-                Transform.scale(scale: scale, child: child),
-            child: Text(
-              '$count',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: OperitFontWeight.bold,
-                color: colorScheme.onSurfaceVariant,
+          Flexible(
+            child: TweenAnimationBuilder<double>(
+              key: ValueKey<int>(count),
+              tween: Tween<double>(begin: 1.35, end: 1),
+              duration: motion.emphasized,
+              curve: ExtensionMotion.spring,
+              builder: (context, scale, child) =>
+                  Transform.scale(scale: scale, child: child),
+              child: Text(
+                '$count',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: OperitFontWeight.bold,
+                  color: colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ),

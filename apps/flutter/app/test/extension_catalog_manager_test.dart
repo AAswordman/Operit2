@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit_ui/operit_ui.dart' show ThemeTopBarChrome;
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
@@ -1981,6 +1985,122 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  group('package manager title bar', () {
+    setUpAll(() async {
+      final font = FontLoader('HarmonyOS Sans SC');
+      for (final weight in ['Regular', 'Bold']) {
+        font.addFont(
+          rootBundle.load('assets/fonts/HarmonyOS_Sans_SC_$weight.ttf'),
+        );
+      }
+      await font.load();
+    });
+
+    for (final (locale, width, scale, extensions, market) in [
+      (const Locale('en'), 390.0, 1.0, 'Extensions', 'Market'),
+      (const Locale('fr'), 320.0, 2.0, 'Extensions', 'Marché'),
+      (const Locale('ru'), 390.0, 1.5, 'Расширения', 'Каталог'),
+      (const Locale('zh'), 390.0, 2.0, '扩展', '市场'),
+      (const Locale('en'), 850.0, 1.0, 'Extensions', 'Market'),
+    ]) {
+      testWidgets(
+        'extension tabs fit at $width in $locale with text scale $scale',
+        (tester) async {
+          tester.view.physicalSize = Size(width, 844);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          tester.platformDispatcher.localesTestValue = [locale];
+          final bridge = _CatalogBridge()
+            ..diagnostics.add(
+              const core_proxy.ExtensionCatalogDiagnostic(
+                sourcePath: '/runtime/extensions/broken.toolpkg',
+                packageId: 'broken',
+                displayName: 'Broken package',
+                code: 'toolpkg_load_failed',
+                message: 'Invalid manifest',
+                packageKind: 'toolpkg',
+                canDelete: false,
+              ),
+            );
+          await tester.pumpWidget(_manager(bridge, shellTextScale: scale));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          final tabs = find.byType(StoreSegmentedTabs);
+          final installedTab = find.descendant(
+            of: tabs,
+            matching: find.text(extensions),
+          );
+          final marketTab = find.descendant(
+            of: tabs,
+            matching: find.text(market),
+          );
+          expect(installedTab.hitTestable(), findsOneWidget);
+          expect(marketTab.hitTestable(), findsOneWidget);
+          final installedControl = find.semantics.byPredicate(
+            (node) =>
+                node.label.contains(extensions) &&
+                node.flagsCollection.isButton,
+          );
+          final marketControl = find.semantics.byPredicate(
+            (node) =>
+                node.label.contains(market) && node.flagsCollection.isButton,
+          );
+          expect(
+            installedControl.evaluate().single.flagsCollection.isSelected,
+            ui.Tristate.isTrue,
+          );
+          expect(
+            marketControl.evaluate().single.flagsCollection.isSelected,
+            ui.Tristate.isFalse,
+          );
+          if (scale == 1) {
+            for (final label in [installedTab, marketTab]) {
+              expect(
+                tester.renderObject<RenderParagraph>(label).didExceedMaxLines,
+                isFalse,
+              );
+            }
+          }
+          final alert = find.descendant(
+            of: tabs,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Container &&
+                  widget.decoration is BoxDecoration &&
+                  (widget.decoration! as BoxDecoration).shape ==
+                      BoxShape.circle,
+            ),
+          );
+          expect(alert, findsOneWidget);
+          expect(tester.getSize(alert), const Size.square(6));
+          expect(
+            tester.getRect(tabs).contains(tester.getCenter(alert)),
+            isTrue,
+          );
+          expect(
+            find.descendant(of: tabs, matching: find.text('3')),
+            width >= 600 ? findsOneWidget : findsNothing,
+          );
+          await tester.tap(marketTab);
+          await tester.pumpAndSettle();
+          expect(find.byType(MarketPane).hitTestable(), findsOneWidget);
+          expect(
+            marketControl.evaluate().single.flagsCollection.isSelected,
+            ui.Tristate.isTrue,
+          );
+          expect(tester.takeException(), isNull);
+          await tester.tap(installedTab);
+          await tester.pumpAndSettle();
+          expect(
+            installedControl.evaluate().single.flagsCollection.isSelected,
+            ui.Tristate.isTrue,
+          );
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  });
 }
 
 Finder _sectionHeader(String title) => find.byWidgetPredicate(
@@ -1988,7 +2108,11 @@ Finder _sectionHeader(String title) => find.byWidgetPredicate(
 );
 
 /// Renders the shell top bar the screen fills, so tabs are reachable.
-Widget _manager(_CatalogBridge bridge, {Widget? child}) {
+Widget _manager(
+  _CatalogBridge bridge, {
+  Widget? child,
+  double? shellTextScale,
+}) {
   final topBar = TopBarController();
   addTearDown(topBar.dispose);
   return OperitTheme(
@@ -2004,13 +2128,35 @@ Widget _manager(_CatalogBridge bridge, {Widget? child}) {
         child:
             child ??
             PackageManagerScreen(clients: GeneratedCoreProxyClients(bridge)),
-        builder: (context, child) => Scaffold(
-          appBar: AppBar(
-            title: topBar.titleContent?.content(context),
-            actions: topBar.actions?.call(context),
-          ),
-          body: child,
-        ),
+        builder: (context, child) {
+          final title = topBar.titleContent?.content(context);
+          final actions = topBar.actions?.call(context);
+          final colors = Theme.of(context).colorScheme;
+          return Scaffold(
+            appBar: shellTextScale != null
+                ? PreferredSize(
+                    preferredSize: const Size.fromHeight(
+                      ThemeTopBarChrome.toolbarHeight,
+                    ),
+                    // Scale the real chrome independently of the pane contents.
+                    child: MediaQuery(
+                      data: MediaQuery.of(
+                        context,
+                      ).copyWith(textScaler: TextScaler.linear(shellTextScale)),
+                      child: ThemeTopBarChrome(
+                        title: title ?? const SizedBox.shrink(),
+                        navigationIcon: Icons.segment,
+                        onNavigationPressed: () {},
+                        contentColor: colors.surface,
+                        contentForeground: colors.onSurface,
+                        actions: actions ?? const [],
+                      ),
+                    ),
+                  )
+                : AppBar(title: title, actions: actions),
+            body: child,
+          );
+        },
       ),
     ),
   );
