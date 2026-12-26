@@ -170,18 +170,18 @@ public static partial class OperitUiInput {
         if (!p.hosted_window) return ((ValuePattern)pattern).SetValue;
 
         // Bind the exact observed control to a client that never requests foreground focus.
-        var ui = (NativeUI.IUIAutomation2)new NativeUI.CUIAutomation8();
+        var ui = (UIAutomationClient.IUIAutomation2)new UIAutomationClient.CUIAutomation8();
         ui.AutoSetFocus = 0;
         var id = ui.CreatePropertyCondition(AutomationElement.RuntimeIdProperty.Id, element.GetRuntimeId());
-        var target = ui.ElementFromHandle(window).FindFirst(NativeUI.TreeScope.TreeScope_Subtree, id);
+        var target = ui.ElementFromHandle(window).FindFirst(UIAutomationClient.TreeScope.TreeScope_Subtree, id);
         if (target == null) throw new ElementNotAvailableException();
 
         // Accessibility proxies may activate their HWND through ValuePattern even with AutoSetFocus off.
         const int UIA_LegacyIAccessiblePatternId = 10018;
         var accessible = target.GetCurrentPattern(UIA_LegacyIAccessiblePatternId)
-            as NativeUI.IUIAutomationLegacyIAccessiblePattern;
+            as UIAutomationClient.IUIAutomationLegacyIAccessiblePattern;
         if (accessible != null) return accessible.SetValue;
-        var value = target.GetCurrentPattern(ValuePattern.Pattern.Id) as NativeUI.IUIAutomationValuePattern;
+        var value = target.GetCurrentPattern(ValuePattern.Pattern.Id) as UIAutomationClient.IUIAutomationValuePattern;
         if (value == null || value.CurrentIsReadOnly != 0)
             throw new InvalidOperationException("The input field is no longer writable");
         return value.SetValue;
