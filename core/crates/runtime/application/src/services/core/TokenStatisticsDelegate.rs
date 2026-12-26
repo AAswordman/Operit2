@@ -211,12 +211,28 @@ impl TokenStatisticsDelegate {
         breakdown: Option<ContextWindowBreakdown>,
     ) {
         let key = Self::chatKey(chatId.as_ref());
-        self.cumulativeInputTokensByChatKey
-            .insert(key.clone(), inputTokens);
-        self.cumulativeOutputTokensByChatKey
-            .insert(key.clone(), outputTokens);
-        self.handleRequestWindowEstimate(key.clone(), (windowSize, breakdown));
+        self.storeCumulativeCounts(&key, inputTokens, outputTokens);
+        self.handleRequestWindowEstimate(key, (windowSize, breakdown));
+    }
+
+    /// Navigation only restores displays. Publishing a snapshot here would invalidate
+    /// an in-flight estimate even though the conversation did not change.
+    pub(crate) fn restoreChatCounters(&mut self, key: String, inputTokens: i64, outputTokens: i64, persisted: i64) {
+        self.storeCumulativeCounts(&key, inputTokens, outputTokens);
         if self.isActiveKey(&key) {
+            let size = self.windowFlow(key).value().1.map_or(persisted, |snapshot| snapshot.0);
+            self.currentWindowSize = size;
+            self.currentWindowSizeFlow.set_value(size);
+            self.lastCurrentWindowSize = size;
+        }
+    }
+
+    fn storeCumulativeCounts(&mut self, key: &str, inputTokens: i64, outputTokens: i64) {
+        self.cumulativeInputTokensByChatKey
+            .insert(key.to_owned(), inputTokens);
+        self.cumulativeOutputTokensByChatKey
+            .insert(key.to_owned(), outputTokens);
+        if self.isActiveKey(key) {
             self.cumulativeInputTokens = inputTokens;
             self.cumulativeOutputTokens = outputTokens;
             self.cumulativeInputTokensFlow.set_value(inputTokens);
@@ -302,9 +318,12 @@ mod window_cache_sharing_tests {
 
     #[test]
     fn worker_clone_estimates_reach_the_owning_delegate() {
-        let owner = TokenStatisticsDelegate::new();
+        let mut owner = TokenStatisticsDelegate::new();
         let mut worker = owner.clone();
         let a = owner.windowFlow("chat-a".into());
+        let cold = a.value();
+        owner.restoreChatCounters("chat-a".into(), 10, 20, 123);
+        assert_eq!(a.value(), cold, "navigation must preserve a pending estimate");
         let b = owner.windowFlow("chat-b".into());
         let cold = a.value();
         assert_eq!(owner.contextWindowSize("chat-a", 123), 123);

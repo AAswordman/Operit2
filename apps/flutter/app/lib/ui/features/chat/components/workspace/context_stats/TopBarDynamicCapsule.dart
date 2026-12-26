@@ -3,6 +3,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show ThemeComposerModelSelector;
 
 import 'package:operit2/l10n/AppLocalization.dart';
 
@@ -66,81 +67,68 @@ class TopBarDynamicCapsule extends StatelessWidget {
             ),
           ),
         ),
-        child: Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            onTap: onPressed,
-            customBorder: const StadiumBorder(),
-            child: Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                if (presentation.progressFraction case final fraction?)
-                  PositionedDirectional(
-                    start: 12,
-                    end: 12,
-                    bottom: 3,
-                    height: 1,
-                    child: AnimatedFractionallySizedBox(
-                      alignment: AlignmentDirectional.centerStart,
-                      duration: const Duration(milliseconds: 360),
-                      curve: Curves.easeOutCubic,
-                      widthFactor: fraction.clamp(0.0, 1.0),
-                      child: ColoredBox(
-                        color: colors.onSurfaceVariant.withValues(alpha: 0.35),
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            if (presentation.progressFraction case final fraction?)
+              PositionedDirectional(
+                start: 12,
+                end: 12,
+                bottom: 3,
+                height: 1,
+                child: AnimatedFractionallySizedBox(
+                  alignment: AlignmentDirectional.centerStart,
+                  duration: const Duration(milliseconds: 360),
+                  curve: Curves.easeOutCubic,
+                  widthFactor: fraction.clamp(0.0, 1.0),
+                  child: ColoredBox(
+                    color: colors.onSurfaceVariant.withValues(alpha: 0.35),
+                  ),
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 7),
+              child: Row(
+                children: <Widget>[
+                  SizedBox.square(
+                    dimension: 14,
+                    child: Center(
+                      child: _KineticCapsuleIcon(
+                        iconKey: presentation.iconKey,
+                        kind: presentation.iconKind,
+                        accent: accent,
+                        trackColor: colors.onSurface.withValues(alpha: 0.18),
+                        percentage: presentation.contextPercentage,
                       ),
                     ),
                   ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 7),
-                  child: Row(
-                    children: <Widget>[
-                      SizedBox.square(
-                        dimension: 14,
-                        child: Center(
-                          child: _KineticCapsuleIcon(
-                            iconKey: presentation.iconKey,
-                            kind: presentation.iconKind,
-                            accent: accent,
-                            trackColor: colors.onSurface.withValues(
-                              alpha: 0.18,
-                            ),
-                            percentage: presentation.contextPercentage,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Text(
-                          label ?? presentation.label,
-                          maxLines: 1,
-                          textAlign: TextAlign.center,
-                          overflow: TextOverflow.ellipsis,
-                          style: labelStyle,
-                        ),
-                      ),
-                      if (syncing)
-                        Icon(
-                          Icons.sync_rounded,
-                          size: 13,
-                          color: colors.tertiary,
-                        ),
-                      const SizedBox(width: 2),
-                      AnimatedRotation(
-                        turns: isOpen ? 0.5 : 0.0,
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeOutCubic,
-                        child: Icon(
-                          Icons.expand_more_rounded,
-                          size: 14,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      label ?? presentation.label,
+                      maxLines: 1,
+                      textAlign: TextAlign.center,
+                      overflow: TextOverflow.ellipsis,
+                      style: labelStyle,
+                    ),
                   ),
-                ),
-              ],
+                  if (syncing)
+                    Icon(Icons.sync_rounded, size: 13, color: colors.tertiary),
+                  const SizedBox(width: 2),
+                  AnimatedRotation(
+                    turns: isOpen ? 0.5 : 0.0,
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    child: Icon(
+                      Icons.expand_more_rounded,
+                      size: 14,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -154,7 +142,12 @@ class TopBarDynamicCapsule extends StatelessWidget {
       onTap: onPressed,
       onExpand: isOpen ? null : onPressed,
       onCollapse: isOpen ? onPressed : null,
-      child: capsule,
+      child: ThemeComposerModelSelector(
+        identity: capsule,
+        expanded: isOpen,
+        onTap: onPressed,
+        customChrome: true,
+      ),
     );
   }
 

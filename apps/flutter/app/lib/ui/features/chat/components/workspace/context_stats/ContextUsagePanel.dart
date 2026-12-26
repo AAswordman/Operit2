@@ -3,13 +3,15 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, ThemeComposerTactilePress;
 
 import '../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../style/MessageHeaderMetadata.dart';
 import 'TopBarCapsuleModels.dart';
+import '../../../../../common/components/M3LoadingIndicator.dart';
 
 /// Displays context window usage using either Scheme A's segmented capsule bar
 /// or Scheme B's radial telemetry arc, with a manual compaction trigger.
@@ -20,10 +22,13 @@ class ContextUsagePanel extends StatefulWidget {
     required this.loading,
     required this.loadFailed,
     required this.visualMode,
+    required this.compressionMode,
+    required this.compressionModeLoading,
     required this.compacting,
     required this.canCompact,
     required this.compactError,
     required this.onVisualModeChanged,
+    required this.onCompressionModeChanged,
     required this.onCompactPressed,
     required this.onRefreshPressed,
     required this.pollingSummary,
@@ -33,10 +38,13 @@ class ContextUsagePanel extends StatefulWidget {
   final bool loading;
   final bool loadFailed;
   final ContextVisualMode visualMode;
+  final ContextCompressionMode? compressionMode;
+  final bool compressionModeLoading;
   final bool compacting;
   final bool canCompact;
   final String? compactError;
   final ValueChanged<ContextVisualMode> onVisualModeChanged;
+  final ValueChanged<ContextCompressionMode> onCompressionModeChanged;
   final VoidCallback onCompactPressed;
   final VoidCallback onRefreshPressed;
   final bool pollingSummary;
@@ -59,7 +67,7 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _buildHeader(context, theme, colors, l10n),
+        _buildHeader(theme, colors, l10n),
         const SizedBox(height: 5),
         if (widget.loading)
           Padding(
@@ -90,85 +98,132 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
   }
 
   Widget _buildHeader(
-    BuildContext context,
     ThemeData theme,
     ColorScheme colors,
     AppLocalizations l10n,
   ) {
-    return Wrap(
-      alignment: WrapAlignment.spaceBetween,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 4,
-      runSpacing: 4,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Text(
-          context.l10n.uiContextUsagePanelChildren,
-          style: theme.textTheme.labelLarge?.copyWith(
-            fontWeight: OperitFontWeight.bold,
-          ),
-        ),
         Row(
-          mainAxisSize: MainAxisSize.min,
           children: <Widget>[
+            Expanded(
+              child: Text(
+                l10n.uiContextUsagePanelChildren,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontWeight: OperitFontWeight.bold,
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
             _ModeSegmentedPill(
               mode: widget.visualMode,
               onChanged: widget.onVisualModeChanged,
             ),
-            IconButton(
-              tooltip: l10n.refresh,
-              onPressed: widget.pollingSummary ? null : widget.onRefreshPressed,
-              icon: const Icon(Icons.refresh_rounded, size: 14),
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 4,
+          runSpacing: 4,
+          children: <Widget>[
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  l10n.uiContextUsagePanelCompressionMode,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(width: 3),
+                if (widget.compressionModeLoading)
+                  SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: M3LoadingIndicator(
+                      strokeWidth: 1.5,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  )
+                else
+                  _CompressionModePill(
+                    mode: widget.compressionMode,
+                    onChanged: widget.onCompressionModeChanged,
+                  ),
+              ],
             ),
-            const SizedBox(width: 2),
-            MouseRegion(
-              onEnter: (_) => setState(() => _hoveringCompact = true),
-              onExit: (_) => setState(() => _hoveringCompact = false),
-              child: Tooltip(
-                message: widget.canCompact
-                    ? context.l10n.uiContextUsagePanelMessage
-                    : context.l10n.uiContextUsagePanelMessage2,
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    onTap: widget.canCompact && !widget.compacting
-                        ? widget.onCompactPressed
-                        : null,
-                    borderRadius: BorderRadius.circular(999),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: widget.compacting
-                            ? colors.primary
-                            : widget.canCompact
-                            ? colors.onSurface
-                            : colors.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        widget.compacting
-                            ? context.l10n.uiContextUsagePanelChild
-                            : context.l10n.uiContextUsagePanelChild2,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 11,
-                          color: widget.compacting
-                              ? colors.onPrimary
-                              : widget.canCompact
-                              ? colors.surface
-                              : colors.onSurfaceVariant,
-                          fontWeight: OperitFontWeight.bold,
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                IconButton(
+                  tooltip: l10n.refresh,
+                  onPressed: widget.pollingSummary
+                      ? null
+                      : widget.onRefreshPressed,
+                  icon: const Icon(Icons.refresh_rounded, size: 14),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 24,
+                    minHeight: 24,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                MouseRegion(
+                  onEnter: (_) => setState(() => _hoveringCompact = true),
+                  onExit: (_) => setState(() => _hoveringCompact = false),
+                  child: Tooltip(
+                    message: widget.canCompact
+                        ? l10n.uiContextUsagePanelMessage
+                        : l10n.uiContextUsagePanelMessage2,
+                    child: ThemeComposerTactilePress(
+                      enabled: widget.canCompact && !widget.compacting,
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: widget.canCompact && !widget.compacting
+                              ? widget.onCompactPressed
+                              : null,
+                          borderRadius: BorderRadius.circular(999),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: widget.compacting
+                                  ? colors.primary
+                                  : widget.canCompact
+                                  ? colors.onSurface
+                                  : colors.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              widget.compacting
+                                  ? l10n.uiContextUsagePanelChild
+                                  : l10n.uiContextUsagePanelChild2,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                fontSize: 11,
+                                color: widget.compacting
+                                    ? colors.onPrimary
+                                    : widget.canCompact
+                                    ? colors.surface
+                                    : colors.onSurfaceVariant,
+                                fontWeight: OperitFontWeight.bold,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
+              ],
             ),
           ],
         ),
@@ -220,15 +275,18 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
       ],
     ];
     segments.removeWhere((segment) => segment.tokens <= 0);
-    final other = summary.currentWindowSize -
+    final other =
+        summary.currentWindowSize -
         segments.fold<int>(0, (sum, segment) => sum + segment.tokens);
     if (breakdown != null && other > 0) {
-      segments.add(ContextSegmentEntry(
-        id: 'other',
-        label: context.l10n.messageSenderOther,
-        tokens: other,
-        color: colors.onSurfaceVariant,
-      ));
+      segments.add(
+        ContextSegmentEntry(
+          id: 'other',
+          label: context.l10n.messageSenderOther,
+          tokens: other,
+          color: colors.onSurfaceVariant,
+        ),
+      );
     }
     return segments;
   }
@@ -256,12 +314,14 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
     final breakdown = summary.breakdown;
     final segments = breakdown != null
         ? _contextSegments(colors, summary)
-        : [ContextSegmentEntry(
-            id: 'window',
-            label: context.l10n.uiContextUsagePanelLabel4,
-            tokens: used,
-            color: accent,
-          )];
+        : [
+            ContextSegmentEntry(
+              id: 'window',
+              label: context.l10n.uiContextUsagePanelLabel4,
+              tokens: used,
+              color: accent,
+            ),
+          ];
 
     final legendItems =
         <({String id, String label, String value, Color color})>[
@@ -673,6 +733,39 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _CompressionModePill extends StatelessWidget {
+  const _CompressionModePill({required this.mode, required this.onChanged});
+
+  final ContextCompressionMode? mode;
+  final ValueChanged<ContextCompressionMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _ModeOption(
+            label: context.l10n.uiContextUsagePanelCompressionModeMinimal,
+            selected: mode == ContextCompressionMode.minimal,
+            onTap: () => onChanged(ContextCompressionMode.minimal),
+          ),
+          _ModeOption(
+            label: context.l10n.uiContextUsagePanelCompressionModeDynamic,
+            selected: mode == ContextCompressionMode.dynamicMode,
+            onTap: () => onChanged(ContextCompressionMode.dynamicMode),
+          ),
         ],
       ),
     );

@@ -107,6 +107,16 @@ impl FunctionalPrompts {
         SummaryPromptConfig::defaults(use_english).instruction(use_english)
     }
 
+    /// Adds detail-preservation requirements for manually selected dynamic compaction.
+    #[allow(non_snake_case)]
+    pub fn dynamicSummaryPreservationInstruction(use_english: bool) -> &'static str {
+        if use_english {
+            "Dynamic preservation mode: keep a concise but useful working record, not just a broad recap. Preserve the user's current objective, explicit requirements and corrections, decisions, unresolved questions, current progress, and the next useful action. Retain exact paths and names of files already inspected, their relevant findings or content, and the relationships between those findings and the task; keep important identifiers, APIs, commands, settings, and values verbatim when they affect the work. Keep information that lets the next assistant continue from the current state without rereading files or repeating completed work. Remove repetition and irrelevant detail, but do not omit a relevant fact merely to make the summary shorter. Do not invent facts or imply that an uninspected file was read."
+        } else {
+            "动态保留模式：生成简洁但足以继续工作的记录，不要只写宽泛概述。保留用户当前目标、明确要求与更正、已作决定、未解决问题、当前进度和下一步。保留已读取文件的准确路径与名称、与任务有关的发现或内容，以及这些发现和任务之间的关系；对工作有影响的重要标识符、API、命令、设置和值应原样保留。保留能让后续助手从当前状态继续、无需重新读取文件或重复已完成工作的上下文。删除重复和无关细节，但不要只为缩短摘要而删掉相关事实。不要编造事实，也不要声称读取过未检查的文件。"
+        }
+    }
+
     /// Builds system instructions for an AI-generated conversation title.
     #[allow(non_snake_case)]
     pub fn conversationTitleSystemPrompt(use_english: bool) -> &'static str {
