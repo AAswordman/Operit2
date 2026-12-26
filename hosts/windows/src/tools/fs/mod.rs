@@ -394,7 +394,7 @@ impl FileSystemHost for WindowsFileSystemHost {
                 CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
             };
             use windows_sys::Win32::UI::Shell::ShellExecuteW;
-            use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetForegroundWindow, SW_SHOWNORMAL};
             let path = path.to_string();
             // Shell extensions can require STA; do not change a runtime worker's COM apartment.
             operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new().runPlatformTask("windows-file-open", move || {
@@ -413,8 +413,12 @@ impl FileSystemHost for WindowsFileSystemHost {
                 let operation: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
                 let filename: Vec<u16> = std::ffi::OsStr::new(&path)
                     .encode_wide().chain(Some(0)).collect();
+                let title: Vec<u16> = super::storage::app_storage_name().encode_utf16().chain(Some(0)).collect();
                 let result = unsafe {
-                    ShellExecuteW(std::ptr::null_mut(), operation.as_ptr(), filename.as_ptr(),
+                    // Only attach shell dialogs to the active Operit window, never another app.
+                    let window = FindWindowW(windows_sys::w!("FLUTTER_RUNNER_WIN32_WINDOW"), title.as_ptr());
+                    let owner = if window == GetForegroundWindow() { window } else { std::ptr::null_mut() };
+                    ShellExecuteW(owner, operation.as_ptr(), filename.as_ptr(),
                         std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
                 } as isize;
                 if result <= 32 {
