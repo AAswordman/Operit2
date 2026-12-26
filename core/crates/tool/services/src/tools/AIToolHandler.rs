@@ -2780,10 +2780,11 @@ mod tests {
             received = log.localClock().unwrap();
             assert_eq!(target.modifiedAt(ARCHIVE).unwrap(), modified);
             RuntimePackageManager::reloadRegistry(Arc::clone(&manager)).await.unwrap();
-            let mut manager = manager.load_full();
-            assert_eq!(manager.getToolPkgContainerRuntime(ID).unwrap().version, version);
-            assert_eq!(manager.getBundledExternalPackageCandidates().iter()
-                .any(|candidate| candidate.packageName == ID), available, "installed {version}");
+            RuntimePackageManager::edit(&manager, |manager| {
+                assert_eq!(manager.getToolPkgContainerRuntime(ID).unwrap().version, version);
+                assert_eq!(manager.getBundledExternalPackageCandidates().iter()
+                    .any(|candidate| candidate.packageName == ID), available, "installed {version}");
+            }).await;
         }
     }
 

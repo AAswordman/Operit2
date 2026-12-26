@@ -578,13 +578,18 @@ pub fn buildManifestFromRepoFiles(
         });
     }
     if let (Some(config), Some(_)) = (mnnConfig, mnnModel) {
-        for required in ["llm_config.json", "tokenizer.txt", "llm.mnn.weight"] {
+        for required in ["llm_config.json", "llm.mnn.weight"] {
             if findRepoFile(repoFiles, required).is_none() { return Err(format!("MNN repository is missing {required}")); }
+        }
+        if !repoFiles.iter().any(|file| {
+            matches!(file.relativePath.as_str(), "tokenizer.txt" | "tokenizer.mtok")
+        }) {
+            return Err("MNN repository is missing a tokenizer (tokenizer.txt or tokenizer.mtok)".into());
         }
         let files = repoFiles.iter().filter(|file| {
             let name = file.relativePath.to_ascii_lowercase();
             !name.starts_with('.') && !name.starts_with(".git/") &&
-                [".mnn", ".weight", ".json", ".txt", ".bin", ".model"].iter().any(|extension| name.ends_with(extension))
+                [".mnn", ".weight", ".json", ".txt", ".mtok", ".bin", ".model"].iter().any(|extension| name.ends_with(extension))
         }).map(|file| toModelFile(&sourceId, file)).collect();
         return Ok(LocalModelManifest {
             id: sanitizeModelId(&repository.replace('/', "--")), version: revision.to_string(), displayName,
@@ -906,15 +911,23 @@ mod tests {
         assert_eq!(manifest.files[0].relativePath, "model-Q4_K_M.gguf");
     }
 
+    /// Checks that MNN manifests include the weights and the supplied text or binary tokenizer.
     #[test]
     fn requiresCompleteMnnBundleAndIncludesExternalWeights() {
-        let mut files = ["config.json", "llm.mnn", "llm_config.json", "tokenizer.txt"].into_iter()
-            .map(|name| HubRepoFileEntry { relativePath: name.into(), byteSize: 100, sha256: "a".repeat(64) }).collect::<Vec<_>>();
-        assert!(buildManifestFromRepoFiles("owner/chat", "revision", "", "apache-2.0", vec![], vec![], testChatSource(), &files).is_err());
-        files.push(HubRepoFileEntry { relativePath: "llm.mnn.weight".into(), byteSize: 100, sha256: "a".repeat(64) });
-        let manifest = buildManifestFromRepoFiles("owner/chat", "revision", "", "apache-2.0", vec![], vec![], testChatSource(), &files).unwrap();
-        assert_eq!(manifest.engine, LocalEngineKind::Mnn);
-        assert_eq!(manifest.files.len(), 5);
+        let build = |extra: &[&str]| {
+            let files = ["config.json", "llm.mnn", "llm_config.json"].iter().chain(extra)
+                .map(|&name| HubRepoFileEntry { relativePath: name.into(), byteSize: 100, sha256: "a".repeat(64) })
+                .collect::<Vec<_>>();
+            buildManifestFromRepoFiles("owner/chat", "revision", "", "apache-2.0", vec![], vec![], testChatSource(), &files)
+        };
+        assert!(build(&["llm.mnn.weight"]).unwrap_err().contains("tokenizer"));
+        assert!(build(&["tokenizer.txt"]).unwrap_err().contains("llm.mnn.weight"));
+        for tokenizer in ["tokenizer.txt", "tokenizer.mtok"] {
+            let manifest = build(&["llm.mnn.weight", tokenizer]).unwrap();
+            assert_eq!(manifest.engine, LocalEngineKind::Mnn);
+            assert_eq!(manifest.files.len(), 5);
+            assert!(manifest.files.iter().any(|file| file.relativePath == tokenizer));
+        }
     }
 
     fn testChatSource() -> LocalModelSource {

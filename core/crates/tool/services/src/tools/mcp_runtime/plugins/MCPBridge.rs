@@ -2051,11 +2051,8 @@ mod startup_tests {
             BTreeMap::new(),
             None,
         );
-        bridge.state
-            .lock()
-            .unwrap()
-            .active
-            .insert(name.clone(), Arc::new(ActiveServiceHandle::new(active)));
+        let handle = Arc::new(ActiveServiceHandle::new(active));
+        bridge.update(|state| state.active.insert(name.clone(), handle.clone()));
         let client = MCPBridgeClient::new(context, name.clone());
         let response = client
             .callTool("write_file", json!({"path": "test.txt"}))
