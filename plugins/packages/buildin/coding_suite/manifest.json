@@ -1,16 +1,36 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.coding_suite",
-  "version": "0.1.5",
+  "version": "0.1.13",
   "api_version": "2.0.0",
   "main": "dist/main.js",
-  "display_name": { "zh": "编程套装", "en": "Coding Suite", "ru": "Инструменты разработки"},
-  "description": { "zh": "可编辑编程提示词、工作区 AGENTS.md 与后台追加的项目记忆。启用期间暂停角色卡及其依赖插件。", "en": "Editable coding instructions, workspace AGENTS.md and an append-only project timeline. Suspends characters and their dependent plugins while enabled.", "ru": "Инструкции для работы с кодом, файл AGENTS.md рабочей области и журнал проекта. Пока режим включён, персонажи и связанные плагины приостановлены."},
+  "display_name": {
+    "zh": "编程套装",
+    "en": "Coding Suite",
+    "ru": "Инструменты разработки"
+  },
+  "description": {
+    "zh": "可编辑编程提示词、工作区 AGENTS.md，以及由当前助手显式读写的项目记忆。启用期间暂停角色卡及其依赖插件。",
+    "en": "Editable coding instructions, workspace AGENTS.md, and project memory explicitly maintained by the active assistant. Suspends characters and their dependent plugins while enabled.",
+    "ru": "Инструкции для работы с кодом, файл AGENTS.md рабочей области и память проекта, которую явно поддерживает текущий помощник. Пока режим включён, персонажи и связанные плагины приостановлены."
+  },
   "enabled_by_default": true,
   "logo": "package_logo",
-  "suspends": ["com.operit.character_cards"],
-  "subpackages": [],
+  "suspends": [
+    "com.operit.character_cards"
+  ],
+  "subpackages": [
+    {
+      "id": "coding_memory",
+      "entry": "dist/tools.js",
+      "enabled_by_default": true
+    }
+  ],
   "resources": [
-    { "key": "package_logo", "path": "resources/logo.svg", "mime": "image/svg+xml" }
+    {
+      "key": "package_logo",
+      "path": "resources/logo.svg",
+      "mime": "image/svg+xml"
+    }
   ]
 }
