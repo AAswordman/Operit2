@@ -303,7 +303,7 @@ impl TerminalHost for AndroidTerminalHost {
             None => initialAndroidWorkingDir(&request.terminal, &kind)?,
         };
         let session = createAndroidPtyProcess(self.profile.as_ref(), self.termuxLauncher.as_ref(),
-            name.clone(), kind.clone(), directory, 24, 80, request.command.as_deref(), false)?;
+            name.clone(), kind.clone(), directory, 24, 80, request.command.as_deref(), false, &request.workspaceDirectories)?;
         let terminal = session.terminal.clone();
         let id = nextTerminalId();
         self.lockState()?.ptySessions.insert(id.clone(), session);
@@ -443,6 +443,12 @@ impl TerminalHost for AndroidTerminalHost {
     ) -> HostResult<String> {
         let shared = |path: &str| {
             let locator = resolve(path)?;
+            if terminal == CHROOT_TERMINAL {
+                return mountAndroidWorkingDirectory(path, &locator, &|mut request| {
+                    request["operation"] = "mountChrootDirectory".into();
+                    crate::document_filesystem::call(request)
+                });
+            }
             if primary && matches!(terminal, PROOT_TERMINAL | ANDROID_SYSTEM_TERMINAL) {
                 return self.mountWorkingDirectory(path, &locator);
             }
@@ -1031,14 +1037,14 @@ fn createAndroidPtySession(
     rows: u16,
     cols: u16,
 ) -> HostResult<AndroidPtySession> {
-    createAndroidPtyProcess(profile, termuxLauncher, sessionName, terminalType, workingDir, rows, cols, None, true)
+    createAndroidPtyProcess(profile, termuxLauncher, sessionName, terminalType, workingDir, rows, cols, None, true, &[])
 }
 
 /// Starts a PTY process without routing commands through an interactive line editor.
 fn createAndroidPtyProcess(
     profile: Option<&operit_host_api::TerminalProfile>, termuxLauncher: Option<&TermuxLauncher>,
     sessionName: String, terminalType: String, workingDir: String, rows: u16, cols: u16,
-    script: Option<&str>, managedPrompt: bool,
+    script: Option<&str>, managedPrompt: bool, workspaceDirectories: &[String],
 ) -> HostResult<AndroidPtySession> {
     let terminal = match profile {
         Some(profile) => profile.terminal.as_str(),
@@ -1057,7 +1063,7 @@ fn createAndroidPtyProcess(
                 None => buildAndroidPtyCommand(&terminalType, &workingDir)?,
             }
         } else {
-            buildAndroidProcessCommand(profile, &terminalType, &workingDir, script)?
+            buildAndroidProcessCommand(profile, &terminalType, &workingDir, script, workspaceDirectories)?
         };
         let (process, reader, writer) = startAndroidPtyProcess(&command, rows, cols)?;
         (process, reader, writer, command.workingDir.unwrap_or(workingDir), command.startupInput)
@@ -1477,7 +1483,7 @@ fn androidProfileMounts(profile: &operit_host_api::TerminalProfile) -> HostResul
 
 /// Enters a session-owned mount namespace before invoking chroot with literal arguments.
 fn buildAndroidChrootCommand(rootfs: &Path, workingDir: &str, mounts: &[TerminalMount]) -> HostResult<AndroidPtyCommand> {
-    buildAndroidChrootProcess(rootfs, workingDir, mounts, None, true)
+    buildAndroidChrootProcess(rootfs, workingDir, mounts, None, true, &[])
 }
 
 /// Keeps the unprivileged guest home in app-owned storage mounted at the same path.
@@ -1513,11 +1519,16 @@ fn androidChrootSuDirectory(rootArguments: &[String], systemPath: &str) -> HostR
 }
 
 /// Passes launch mode and script literally across the root and mount namespace boundary.
-fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[TerminalMount], script: Option<&str>, managedPrompt: bool) -> HostResult<AndroidPtyCommand> {
+fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[TerminalMount], script: Option<&str>, managedPrompt: bool, workspaceDirectories: &[String]) -> HostResult<AndroidPtyCommand> {
     let launch = crate::terminal_chroot::launch(
         androidChrootHome()?.to_string_lossy().into_owned(), workingDir.into(),
         if managedPrompt { androidPtyPromptCommand() } else { String::new() }, script.map(str::to_owned),
     )?;
+    let mut request = serde_json::to_value(&launch).map_err(|error| HostError::new(error.to_string()))?;
+    request["fuse"] = crate::document_filesystem::call(serde_json::json!({
+        "operation": "chrootMounts", "directory": workingDir, "home": launch.home,
+        "workspaces": workspaceDirectories, "mounts": mounts,
+    }))?;
     let bootstrap = crate::terminal_privilege::call(serde_json::json!({"operation": "chrootBootstrap"}))?;
     let classpath = bootstrap.get("classpath").and_then(serde_json::Value::as_str)
         .ok_or_else(|| HostError::new("Android chroot bootstrap classpath is missing"))?;
@@ -1532,27 +1543,17 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
         "/system/bin/unshare".to_string(), "-m".into(), shell.into(), "-c".into(),
         include_str!("terminal_chroot.sh").into(), "operit-chroot".into(),
         rootfs.to_string_lossy().into_owned(),
-        serde_json::to_string(&launch).map_err(|error| HostError::new(error.to_string()))?,
+        request.to_string(),
         classpath.into(), nativeLibraryDir.into(),
     ];
-    for path in ["/proc", "/dev", "/sys", "/storage", "/sdcard", "/data/local/tmp"] {
+    for path in ["/proc", "/dev", "/sys", "/data/local/tmp"] {
         arguments.extend([path.into(), path.into(), "rbind".into()]);
     }
     for path in ["/system", "/apex", "/linkerconfig"] {
         arguments.extend([path.into(), path.into(), "rbind".into()]);
     }
     arguments.extend([suDirectory.to_string_lossy().into_owned(), "/run/operit/bin".into(), "bind".into()]);
-    arguments.extend([nativeLibraryDir.into(), nativeLibraryDir.into(), "bind".into()]);
-    let mut workspaceRoots = androidWorkspaceRoots()?;
-    workspaceRoots.sort_unstable();
-    workspaceRoots.dedup();
-    for path in workspaceRoots {
-        let path = path.to_string_lossy();
-        arguments.extend([path.to_string(), path.to_string(), "bind".into()]);
-    }
-    for mount in mounts {
-        arguments.extend([mount.source.clone(), mount.target.clone(), "bind".into()]);
-    }
+    arguments.extend([launch.home.clone(), launch.home, "bind".into()]);
     let argv = if rootArguments.is_empty() {
         arguments.iter().map(|argument| cstring(argument)).collect::<HostResult<Vec<_>>>()?
     } else {
@@ -1660,7 +1661,7 @@ fn buildAndroidProotPtyCommand(
 }
 
 /// Builds raw process arguments for every Android launcher without prompt instrumentation.
-fn buildAndroidProcessCommand(profile: Option<&operit_host_api::TerminalProfile>, kind: &str, directory: &str, script: Option<&str>) -> HostResult<AndroidPtyCommand> {
+fn buildAndroidProcessCommand(profile: Option<&operit_host_api::TerminalProfile>, kind: &str, directory: &str, script: Option<&str>, workspaceDirectories: &[String]) -> HostResult<AndroidPtyCommand> {
     if kind == "shell" { return buildAndroidShellProcess(directory, script, false); }
     let rootfs = match profile {
         Some(profile) => androidProfileRootfs(profile)?,
@@ -1668,7 +1669,7 @@ fn buildAndroidProcessCommand(profile: Option<&operit_host_api::TerminalProfile>
     };
     let mounts = match profile { Some(profile) => androidProfileMounts(profile)?, None => Vec::new() };
     if profile.is_some_and(|profile| profile.terminal == CHROOT_TERMINAL) {
-        return buildAndroidChrootProcess(&rootfs, directory, &mounts, script, false);
+        return buildAndroidChrootProcess(&rootfs, directory, &mounts, script, false, workspaceDirectories);
     }
     let args = match script { Some(script) => vec!["--noprofile", "--norc", "-c", script], None => vec!["--noprofile", "--norc", "-i"] };
     let mut command = buildAndroidProotPtyCommand(&rootfs, directory, &mounts, &args)?;

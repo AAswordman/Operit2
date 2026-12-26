@@ -177,16 +177,22 @@ impl VisualFileSystem {
         self.openDirectory(path)?.terminalDirectory(host)
     }
 
-    /// Returns the guest path and the native binding, if the profile requested one.
+    /// Keeps secondary resource mount addresses when the host exposes them verbatim.
     pub fn terminalWorkspace(
         &self, host: &dyn operit_host_contract::TerminalHost, terminal: &str, kind: &str, path: &str, primary: bool,
     ) -> operit_host_contract::HostResult<(String, Option<String>)> {
         let native = std::cell::Cell::new(None);
+        let resource = std::cell::Cell::new(false);
         let guest = host.resolveWorkspaceDirectory(terminal, kind, path, primary, &|directory| {
             let resolved = self.openDirectory(directory).map_err(operit_host_contract::HostError::new)?;
-            native.set(resolved.nativePath().ok());
+            let binding = resolved.nativePath().ok();
+            resource.set(binding.is_none());
+            native.set(binding);
             Ok(resolved.physicalPath)
         })?;
+        if !primary && resource.get() && guest == path {
+            return Ok((guest.clone(), Some(guest)));
+        }
         Ok((guest, native.into_inner()))
     }
 

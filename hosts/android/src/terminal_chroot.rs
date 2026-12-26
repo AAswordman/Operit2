@@ -12,15 +12,6 @@ pub(crate) struct ChrootLaunch {
     pub directory: String,
     pub prompt: String,
     pub script: Option<String>,
-    pub documentBridge: Option<ChrootDocumentBridge>,
-}
-
-#[derive(Deserialize, Serialize)]
-pub(crate) struct ChrootDocumentBridge {
-    proot: String,
-    loader: String,
-    temporary: String,
-    endpoint: String,
 }
 
 impl ChrootLaunch {
@@ -36,16 +27,6 @@ impl ChrootLaunch {
                 return Err(HostError::new(
                     "Chroot home and working directory must be absolute",
                 ));
-            }
-        }
-        if let Some(bridge) = &self.documentBridge {
-            for path in [&bridge.proot, &bridge.loader, &bridge.temporary] {
-                if !path.starts_with('/') || path.contains('\0') {
-                    return Err(HostError::new("Invalid chroot document bridge path"));
-                }
-            }
-            if bridge.endpoint.is_empty() || !bridge.endpoint.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
-                return Err(HostError::new("Invalid chroot document bridge endpoint"));
             }
         }
         Ok(())
@@ -80,15 +61,6 @@ pub(crate) fn launch(
         directory,
         prompt,
         script,
-        documentBridge: crate::document_filesystem::terminalBridgeEndpoint()?.map(|endpoint| {
-            use crate::runtime_common::requiredAndroidRuntimePath;
-            Ok::<_, HostError>(ChrootDocumentBridge {
-                proot: requiredAndroidRuntimePath("OPERIT_ANDROID_PROOT")?.to_string_lossy().into_owned(),
-                loader: requiredAndroidRuntimePath("OPERIT_ANDROID_LOADER")?.to_string_lossy().into_owned(),
-                temporary: requiredAndroidRuntimePath("OPERIT_ANDROID_RUNTIME_TMP")?.to_string_lossy().into_owned(),
-                endpoint,
-            })
-        }).transpose()?,
     };
     launch.validate()?;
     Ok(launch)
@@ -153,13 +125,6 @@ pub fn enter(rootfs: &str, request: &str) -> HostResult<()> {
         Some(script) => arguments.extend(["-c".into(), script]),
         None => arguments.push("-i".into()),
     }
-    let mut bridgeEnvironment = Vec::new();
-    if let Some(bridge) = launch.documentBridge {
-        bridgeEnvironment.extend([format!("PROOT_LOADER={}", bridge.loader), format!("PROOT_TMP_DIR={}", bridge.temporary)]);
-        let mut bridged = vec![bridge.proot, format!("--operit-document-fs={}", bridge.endpoint), "-r".into(), "/".into()];
-        bridged.extend(arguments);
-        arguments = bridged;
-    }
     let arguments = arguments
         .iter()
         .map(|text| encode(text))
@@ -172,7 +137,7 @@ pub fn enter(rootfs: &str, request: &str) -> HostResult<()> {
         "PATH=/run/operit/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into(),
         format!("PROMPT_COMMAND={}", launch.prompt),
     ]
-    .into_iter().chain(pager).chain(bridgeEnvironment)
+    .into_iter().chain(pager)
     .map(|text| encode(&text))
     .collect::<HostResult<Vec<_>>>()?;
     let argv = arguments
@@ -257,7 +222,6 @@ mod tests {
             directory: "/workspace".into(),
             prompt: String::new(),
             script: None,
-            documentBridge: None,
         };
         assert!(launch.validate().is_ok());
         for uid in [0, 2000, 1000, 100_000] {
