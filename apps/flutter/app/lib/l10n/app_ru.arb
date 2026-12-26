@@ -2334,6 +2334,9 @@
     }
   },
   "settingsDataSnapshotRestoreConfirmAction": "Восстановить",
+  "settingsDataRepairOwner": "Исправить привязку снимка",
+  "settingsDataRepairOwnerHint": "Выберите ID исходного устройства. Его сеансы и рабочие области будут перенесены на это устройство, а приложение перезапустится. Для внешних папок нужен локальный доступ.",
+  "settingsDataNoDetachedOwners": "Все указанные устройства входят в текущее пространство.",
   "settingsDataSnapshotDeviceMismatchTitle": "Несовпадение идентификатора устройства снимка",
   "settingsDataSnapshotDeviceMismatchMessage": "У этого снимка нет ID устройства, совпадающего с текущим.\nИсходное устройство снимка: {sourceNodeId}\nТекущее устройство: {currentNodeId}\nПри восстановлении без изменений рабочие пространства исходного устройства могут не открыться. Выберите действие.",
   "@settingsDataSnapshotDeviceMismatchMessage": {

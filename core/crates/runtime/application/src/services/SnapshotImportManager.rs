@@ -346,10 +346,24 @@ impl SnapshotImportManager {
     /// Derives the old owner from the sealed archive, never from a caller-supplied node id.
     #[allow(non_snake_case)]
     pub fn restoreAndRebindRawSnapshot(&self, archive: StagedArchive) -> Result<(), String> {
-        let source = self.inspectRawSnapshot(archive.clone())?.sourceNodeId
-            .filter(|id| !id.trim().is_empty()).ok_or("Snapshot has no source node identity")?;
-        self.restoreRawSnapshot(archive)?;
-        NodeIdentityReplacement::prepareSnapshotRebind(self.storageHost.clone(), source)
+        let source = self.archiveTransferManager.openStagedArchive(&archive)?;
+        AppDatabase::closeDatabase();
+        RawSnapshotBackupManager::new(
+            self.storageHost.clone(), self.storageWriteHost.clone(), self.secretStore.clone(),
+        ).restoreWithIdentity(source, true)
+    }
+
+    /// List unresolved owners after restoring an archive without exporter metadata.
+    pub fn detachedSnapshotOwners(&self) -> Result<Vec<String>, String> {
+        NodeIdentityReplacement::detachedOwners(self.storageHost.clone())
+    }
+
+    /// Recheck the user's choice against current ownership before scheduling the restart.
+    pub fn repairSnapshotOwner(&self, sourceNodeId: String) -> Result<(), String> {
+        if !self.detachedSnapshotOwners()?.contains(&sourceNodeId) {
+            return Err("The selected owner is not a detached snapshot device".into());
+        }
+        NodeIdentityReplacement::prepareSnapshotRebind(self.storageHost.clone(), sourceNodeId)
     }
 
     /// Previews an Operit1 model-configuration snapshot from a sealed archive.

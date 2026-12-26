@@ -280,6 +280,53 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     );
   }
 
+  /// Older snapshots need an explicit choice because several devices can own restored records.
+  Future<void> _repairSnapshotOwner() {
+    final l10n = context.l10n;
+    return _runTransfer(
+      l10n.settingsDataRepairOwner,
+      l10n.settingsDataSnapshotImportError,
+      () async {
+        final manager = widget.clients.servicesSnapshotImportManager;
+        final owners = await manager.detachedSnapshotOwners();
+        if (!mounted) return;
+        if (owners.isEmpty) {
+          _showMessage(l10n.settingsDataNoDetachedOwners);
+          return;
+        }
+        final choice = await _reviewTransfer<String>(
+          () => showDialog<String>(
+            context: context,
+            builder: (context) => SimpleDialog(
+              title: Text(l10n.settingsDataRepairOwner),
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 8,
+                  ),
+                  child: Text(l10n.settingsDataRepairOwnerHint),
+                ),
+                for (final owner in owners)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(context, owner),
+                    child: Text(owner),
+                  ),
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context),
+                  child: Text(l10n.cancel),
+                ),
+              ],
+            ),
+          ),
+        );
+        if (!mounted || choice == null) return;
+        await manager.repairSnapshotOwner(sourceNodeId: choice);
+        await platformCoreProxy.restartApplication();
+      },
+    );
+  }
+
   /// Reviews a portable archive and restarts the application after replacing runtime data.
   Future<void> _importRawSnapshot() {
     final l10n = context.l10n;
@@ -314,7 +361,10 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
 
           final sourceNodeId = manifest.sourceNodeId;
           if (sourceNodeId != null && sourceNodeId.isNotEmpty) {
-            final topology = await widget.clients.server.runtimeRemoteLinkService
+            final topology = await widget
+                .clients
+                .server
+                .runtimeRemoteLinkService
                 .deviceSpaceTopology();
             if (!mounted) return;
             final currentNodeId = topology.currentDeviceId;
@@ -330,6 +380,10 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
             }
           }
 
+          if (identityChoice == _SnapshotIdentityChoice.joinSpace) {
+            widget.onOpenDeviceSpace?.call();
+            return;
+          }
           if (identityChoice == _SnapshotIdentityChoice.rebind) {
             await session.commitRawWithRebind();
           } else {
@@ -349,9 +403,6 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
           } else {
             _showMessage(l10n.settingsDataSnapshotImported);
           }
-        }
-        if (identityChoice == _SnapshotIdentityChoice.joinSpace) {
-          widget.onOpenDeviceSpace?.call();
         }
       },
     );
@@ -805,6 +856,12 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
           icon: Icons.folder_zip_outlined,
           title: l10n.settingsDataImportRawSnapshot,
           onTap: _importRawSnapshot,
+        ),
+        const SizedBox(height: 8),
+        _action(
+          icon: Icons.link_outlined,
+          title: l10n.settingsDataRepairOwner,
+          onTap: _repairSnapshotOwner,
         ),
       ],
     );

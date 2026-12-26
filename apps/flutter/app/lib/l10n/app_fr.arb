@@ -2327,6 +2327,9 @@
     }
   },
   "settingsDataSnapshotRestoreConfirmAction": "Restaurer",
+  "settingsDataRepairOwner": "Réparer les associations de l’instantané",
+  "settingsDataRepairOwnerHint": "Sélectionnez l’identifiant de l’ancien appareil. Ses sessions et espaces de travail seront transférés ici et l’application redémarrera. Les dossiers externes nécessitent un accès local.",
+  "settingsDataNoDetachedOwners": "Tous les appareils référencés appartiennent à cet espace.",
   "settingsDataSnapshotDeviceMismatchTitle": "Incohérence d'identité de l'appareil de l'instantané",
   "settingsDataSnapshotDeviceMismatchMessage": "Cet instantané n'a aucun ID d'appareil correspondant à cet appareil.\nAppareil d'origine : {sourceNodeId}\nAppareil actuel : {currentNodeId}\nUne restauration telle quelle peut empêcher l'ouverture des espaces de travail de l'appareil d'origine. Choisissez comment procéder.",
   "@settingsDataSnapshotDeviceMismatchMessage": {

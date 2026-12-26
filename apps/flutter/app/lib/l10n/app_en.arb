@@ -2390,6 +2390,9 @@
     }
   },
   "settingsDataSnapshotRestoreConfirmAction": "Restore",
+  "settingsDataRepairOwner": "Repair snapshot ownership",
+  "settingsDataRepairOwnerHint": "Select the original device ID. Its sessions and workspaces will move to this device and the app will restart. External folders require local access.",
+  "settingsDataNoDetachedOwners": "All referenced devices belong to this device space.",
   "settingsDataSnapshotDeviceMismatchTitle": "Snapshot device identity mismatch",
   "settingsDataSnapshotDeviceMismatchMessage": "This snapshot has no device ID matching this device.\nSnapshot source device: {sourceNodeId}\nCurrent device: {currentNodeId}\nRestoring as-is may leave the original device's workspaces unable to open. Choose how to proceed.",
   "@settingsDataSnapshotDeviceMismatchMessage": {

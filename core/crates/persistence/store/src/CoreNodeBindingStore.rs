@@ -379,6 +379,11 @@ impl CoreNodeBindingStore {
         Ok(records.get(key).cloned())
     }
 
+    /// Enumerate live owners without exposing retired records or chat identifiers.
+    pub fn bindingOwners(&self) -> Result<std::collections::BTreeSet<String>, String> {
+        Ok(self.materializeBindingRecords()?.into_values().map(|record| record.nodeId).collect())
+    }
+
     /// Materializes every current Binding from the common synchronization log.
     fn materializeBindingRecords(&self) -> Result<BTreeMap<String, CoreNodeBindingRecord>, String> {
         let mut latest = BTreeMap::<String, (SyncOperationOrder, Option<CoreNodeBindingRecord>)>::new();

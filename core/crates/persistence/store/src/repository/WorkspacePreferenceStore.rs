@@ -116,56 +116,30 @@ impl WorkspacePreferenceStore {
         Ok(workspace)
     }
 
-    /// Rebinds workspace folder paths owned by a replaced node to the local node.
-    ///
-    /// Private workspace folders are persisted as `node://path` addresses whose owner
-    /// is the CoreNode that created them. A snapshot restored onto a device whose
-    /// identity changed still carries the exporting node's owner, so every tool call
-    /// that inherits the workspace path fails to resolve that node in the current
-    /// device space. Rewrites only folders owned by `previousNodeId`; other owners and
-    /// all other workspace fields stay untouched.
-    pub fn rebindFolderOwner(
-        &self,
-        previousNodeId: &str,
-        localNodeId: &str,
-    ) -> Result<usize, PreferencesDataStoreError> {
-        if previousNodeId.trim().is_empty() || previousNodeId == localNodeId {
-            return Ok(0);
-        }
-        let mut changed = 0usize;
-        let records = self.dataStore.dataFlow().first()?;
-        let rewrites = records
-            .iterEntries()
-            .filter_map(|(key, json)| {
-                let id = key.strip_prefix("workspace_")?.strip_suffix("_data")?;
-                let mut workspace: Workspace = serde_json::from_value(json.clone()).ok()?;
-                let mut touched = false;
-                for folder in &mut workspace.folders {
-                    if let Some((owner, path)) = operit_vfs::VfsPath::splitNodePath(&folder.path) {
-                        if owner == previousNodeId {
-                            folder.path = operit_vfs::VfsPath::nodePath(localNodeId, path);
-                            touched = true;
-                        }
-                    }
+    /// Rewrite only device-qualified mounts. Managed workspace roots already use local addresses.
+    pub fn rebindFolderOwner(&self, previousNodeId: &str, localNodeId: &str) -> Result<usize, PreferencesDataStoreError> {
+        if previousNodeId == localNodeId { return Ok(0); }
+        let mut changed = Vec::new();
+        for mut workspace in self.getAll()? {
+            let mut touched = false;
+            for folder in &mut workspace.folders {
+                let Some((owner, path)) = operit_vfs::VfsPath::splitNodePath(&folder.path) else { continue };
+                if owner == previousNodeId {
+                    folder.path = operit_vfs::VfsPath::nodePath(localNodeId, path);
+                    touched = true;
                 }
-                touched.then_some((Self::workspaceDataKey(id), workspace))
-            })
-            .collect::<Vec<_>>();
-        if rewrites.is_empty() {
-            return Ok(0);
-        }
-        self.dataStore.try_edit_result(|preferences| {
-            for (key, workspace) in rewrites {
-                preferences.set(
-                    &key,
-                    serde_json::to_value(&workspace)
-                        .map_err(|error| PreferencesDataStoreError::Message(error.to_string()))?,
-                );
-                changed += 1;
             }
-            Ok::<(), PreferencesDataStoreError>(())
-        })?;
-        Ok(changed)
+            if touched {
+                changed.push((Self::workspaceDataKey(&workspace.id), serde_json::to_value(workspace)?));
+            }
+        }
+        let count = changed.len();
+        if count > 0 {
+            self.dataStore.edit(|preferences| {
+                for (key, value) in changed { preferences.set(&key, value); }
+            })?;
+        }
+        Ok(count)
     }
 
     /// Deletes the independently synchronized record for one workspace.

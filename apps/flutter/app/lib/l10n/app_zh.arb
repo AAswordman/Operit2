@@ -2221,6 +2221,9 @@
     }
   },
   "settingsDataSnapshotRestoreConfirmAction": "确认恢复",
+  "settingsDataRepairOwner": "修复快照设备归属",
+  "settingsDataRepairOwnerHint": "选择原设备 ID。该设备的会话和工作区将迁到本机，应用会重启。外部目录仍需在本机授权。",
+  "settingsDataNoDetachedOwners": "没有发现设备空间以外的归属记录。",
   "settingsDataSnapshotDeviceMismatchTitle": "快照设备身份不匹配",
   "settingsDataSnapshotDeviceMismatchMessage": "此快照没有与本设备相符的设备 ID。\n快照来源设备：{sourceNodeId}\n当前设备：{currentNodeId}\n直接恢复后，原设备的工作区可能无法打开。请选择处理方式。",
   "@settingsDataSnapshotDeviceMismatchMessage": {
