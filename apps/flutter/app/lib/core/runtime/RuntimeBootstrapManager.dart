@@ -263,6 +263,9 @@ class RuntimeBootstrapManager extends ChangeNotifier {
         );
       }
       return _config.copyWith(
+        chatBackupDirectories: Map.unmodifiable(
+          {..._config.chatBackupDirectories}..remove(identityId),
+        ),
         identities: identities
             .where((identity) => identity.id != identityId)
             .toList(growable: false),
@@ -356,14 +359,11 @@ class RuntimeBootstrapManager extends ChangeNotifier {
       tag: _logTag,
       verboseLevel: VerboseLevel.level1,
     );
-    final localStorage = LocalRuntimeStorageConfig(
+    final localStorage = _config.copyWith(
       confirmed: true,
       runtimeRoot: normalizedRuntimeRoot,
       workspaceRoot: normalizedWorkspaceRoot,
-      identities: identities,
-      activeIdentityId: activeIdentity.id,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
-      chatBackupDirectory: _config.chatBackupDirectory,
     );
     await LocalRuntimeStorageBridge.apply(localStorage);
     await _apply(localStorage, persist: true);
@@ -388,14 +388,11 @@ class RuntimeBootstrapManager extends ChangeNotifier {
       tag: _logTag,
       verboseLevel: VerboseLevel.level1,
     );
-    final localStorage = LocalRuntimeStorageConfig(
+    final localStorage = _config.copyWith(
       confirmed: true,
       runtimeRoot: runtimeRoot.trim(),
       workspaceRoot: workspaceRoot.trim(),
-      identities: identities,
-      activeIdentityId: activeIdentity.id,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
-      chatBackupDirectory: _config.chatBackupDirectory,
     );
     await _apply(localStorage, persist: true);
     ClientLogger.attachPersistentStorage();
@@ -405,11 +402,20 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     );
   }
 
-  /// Persists a machine-local backup directory without changing runtime or workspace roots.
-  Future<void> saveChatBackupDirectory(String directory) async {
-    await _updateBootstrapConfig(
-      () => _config.copyWith(chatBackupDirectory: directory),
-    );
+  /// Saves a mount for its original owner, even when another bootstrap write is queued.
+  Future<void> saveChatBackupDirectory(String directory) {
+    final owner = activeIdentity.id;
+    return _updateBootstrapConfig(() {
+      _requireIdentity(owner);
+      return _config.copyWith(
+        chatBackupDirectories: Map.unmodifiable({
+          ..._config.chatBackupDirectories,
+          owner: directory,
+        }),
+        clearLegacyChatBackupDirectory:
+            directory == _config.legacyChatBackupDirectory,
+      );
+    });
   }
 
   /// Persists the theme mode needed before Core preferences become available.
