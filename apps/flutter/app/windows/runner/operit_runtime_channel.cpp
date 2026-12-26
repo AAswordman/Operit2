@@ -8,6 +8,7 @@
 #include <gdiplus.h>
 #include <objidl.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <atomic>
 #include <charconv>
@@ -557,28 +558,55 @@ bool ReadWindowsClipboardImages(HWND window,
   return true;
 }
 
-/// Reads the copied file paths from the Windows clipboard.
-bool ReadWindowsClipboardFiles(HWND window,
-                               flutter::EncodableValue* output,
-                               std::string* error) {
-  if (output == nullptr) {
-    if (error != nullptr) {
-      *error = "clipboard output is required";
-    }
+/// Publishes a double-terminated Unicode file list and the Explorer transfer intent.
+bool WriteClipboardFile(HWND window, const std::string& source, bool cut,
+                        int64_t* revision) {
+  const auto path = PathFromUtf8(source).make_preferred();
+  const UINT format = ::RegisterClipboardFormatW(L"Preferred DropEffect");
+  if (!format || !path.is_absolute() || !::OpenClipboard(window)) return false;
+  ClipboardClose close;
+  const size_t bytes = sizeof(DROPFILES) + (path.native().size() + 2) * sizeof(wchar_t);
+  using Block = std::unique_ptr<void, decltype(&::GlobalFree)>;
+  Block files(::GlobalAlloc(GHND, bytes), ::GlobalFree);
+  Block effect(::GlobalAlloc(GHND, sizeof(DWORD)), ::GlobalFree);
+  if (!files || !effect) return false;
+  auto* header = static_cast<DROPFILES*>(::GlobalLock(files.get()));
+  if (!header) return false;
+  header->pFiles = sizeof(DROPFILES);
+  header->fWide = TRUE;
+  std::copy(path.native().begin(), path.native().end(), reinterpret_cast<wchar_t*>(header + 1));
+  ::GlobalUnlock(files.get());
+  auto* action = static_cast<DWORD*>(::GlobalLock(effect.get()));
+  if (!action) return false;
+  *action = cut ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+  ::GlobalUnlock(effect.get());
+  if (!::EmptyClipboard() || !::SetClipboardData(format, effect.get())) return false;
+  effect.release();
+  if (!::SetClipboardData(CF_HDROP, files.get())) {
+    ::EmptyClipboard();
     return false;
   }
-  flutter::EncodableList files;
-  if (!::OpenClipboard(window)) {
-    if (error != nullptr) {
-      *error = "Windows clipboard could not be opened";
-    }
-    return false;
-  }
-  ClipboardClose close_clipboard;
-  if (!::IsClipboardFormatAvailable(CF_HDROP)) {
-    *output = flutter::EncodableValue(std::move(files));
-    return true;
-  }
+  files.release();
+  *revision = ::GetClipboardSequenceNumber();
+  return true;
+}
+
+/// Reads the shell move hint without treating an unspecified operation as a cut.
+bool ClipboardRequestsMove() {
+  const UINT format = ::RegisterClipboardFormatW(L"Preferred DropEffect");
+  if (!format || !::IsClipboardFormatAvailable(format)) return false;
+  const auto data = ::GetClipboardData(format);
+  if (!data || ::GlobalSize(data) < sizeof(DWORD)) return false;
+  const auto* action = static_cast<const DWORD*>(::GlobalLock(data));
+  if (!action) return false;
+  const bool move = *action == DROPEFFECT_MOVE;
+  ::GlobalUnlock(data);
+  return move;
+}
+
+/// Reads the copied file paths while the caller holds the clipboard open.
+bool ReadWindowsClipboardFiles(flutter::EncodableList& files, std::string* error) {
+  if (!::IsClipboardFormatAvailable(CF_HDROP)) return true;
   const HDROP drop = static_cast<HDROP>(::GetClipboardData(CF_HDROP));
   if (drop == nullptr) {
     if (error != nullptr) {
@@ -599,7 +627,6 @@ bool ReadWindowsClipboardFiles(HWND window,
     files.emplace_back(
         flutter::EncodableValue(PathToUtf8(std::filesystem::path(path))));
   }
-  *output = flutter::EncodableValue(std::move(files));
   return true;
 }
 
@@ -1263,14 +1290,52 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
           result->Success(images);
           return;
         }
-        if (method_call.method_name().compare("readClipboardFiles") == 0) {
-          flutter::EncodableValue files;
-          if (!ReadWindowsClipboardFiles(
-                  channel_owner->window, &files, &error)) {
+        if (method_call.method_name() == "copyClipboardFile" ||
+            method_call.method_name() == "cutClipboardFile") {
+          const auto* path = StringArgument(method_call);
+          int64_t revision = 0;
+          if (!path || !WriteClipboardFile(channel_owner->window, *path,
+                  method_call.method_name() == "cutClipboardFile", &revision)) {
+            result->Error("CLIPBOARD_WRITE_ERROR", "Could not publish clipboard file");
+            return;
+          }
+          result->Success(flutter::EncodableValue(revision));
+          return;
+        }
+        if (method_call.method_name() == "clearClipboardCut" ||
+            method_call.method_name() == "readWorkspaceClipboard" ||
+            method_call.method_name() == "readClipboardFiles") {
+          if (!::OpenClipboard(channel_owner->window)) {
+            result->Error("CLIPBOARD_OPEN_ERROR", "Windows clipboard could not be opened");
+            return;
+          }
+          ClipboardClose close;
+          if (method_call.method_name() == "clearClipboardCut") {
+            int64_t revision = 0;
+            if (IntegerMapValue(method_call, "revision", &revision) &&
+                revision == ::GetClipboardSequenceNumber() && ClipboardRequestsMove() &&
+                !::EmptyClipboard()) {
+              result->Error("CLIPBOARD_CLEAR_ERROR", "Could not clear clipboard cut");
+              return;
+            }
+            result->Success();
+            return;
+          }
+          flutter::EncodableList files;
+          if (!ReadWindowsClipboardFiles(files, &error)) {
             result->Error("CLIPBOARD_FILE_READ_ERROR", error);
             return;
           }
-          result->Success(files);
+          using Value = flutter::EncodableValue;
+          if (method_call.method_name() == "readClipboardFiles") {
+            result->Success(Value(std::move(files)));
+          } else {
+            const bool cut = !files.empty() && ClipboardRequestsMove();
+            result->Success(Value(flutter::EncodableMap{
+                {Value("paths"), Value(std::move(files))},
+                {Value("cut"), Value(cut)},
+                {Value("revision"), Value(static_cast<int64_t>(::GetClipboardSequenceNumber()))}}));
+          }
           return;
         }
         if (method_call.method_name() == "readClipboardHtml") {

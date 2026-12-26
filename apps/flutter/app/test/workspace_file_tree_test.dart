@@ -343,6 +343,84 @@ void main() {
     expect(calls, ['copy:README.md:README（副本 2）.md']);
   });
 
+  testWidgets(
+    'desktop clipboard follows keyboard selection and Explorer changes',
+    (tester) async {
+      const channel = MethodChannel('operit/runtime');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var revision = 1;
+      var cut = false;
+      var paths = <String>[];
+      final events = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'readWorkspaceClipboard') {
+          return {'revision': revision, 'paths': paths, 'cut': cut};
+        }
+        expect(call.method, 'clearClipboardCut');
+        expect(call.arguments, {'revision': revision});
+        events.add('clear');
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final clipboard = WorkspaceFileClipboard(
+        publishFile: (path, move) async {
+          events.add('publish:$path:$move');
+          paths = ['/project/$path'];
+          cut = move;
+          return ++revision;
+        },
+        importFiles: (directory, files, move) async {
+          events.add('import:$directory:${files.join(',')}:$move');
+        },
+      );
+      addTearDown(clipboard.dispose);
+      await mount(
+        tester,
+        clipboard: clipboard,
+        mutate: (operation, path, destination) async {
+          events.add('${operation.name}:$path:$destination');
+        },
+      );
+
+      /// Sends a single desktop shortcut to the focused tree.
+      Future<void> shortcut(LogicalKeyboardKey key) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(key);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.text('README.md'));
+      await tester.pumpAndSettle();
+      await shortcut(LogicalKeyboardKey.keyC);
+      await shortcut(LogicalKeyboardKey.keyX);
+      await tester.tap(find.text('src'));
+      await tester.pumpAndSettle();
+      await shortcut(LogicalKeyboardKey.keyV);
+      expect(events, [
+        'publish:README.md:false',
+        'publish:README.md:true',
+        'move:README.md:src/README.md',
+        'clear',
+      ]);
+      await tester.tap(find.text('README.md'));
+      await tester.pumpAndSettle();
+      await shortcut(LogicalKeyboardKey.keyC);
+      revision++;
+      paths = ['/external/a', '/external/b'];
+      cut = true;
+      await tester.tap(find.text('assets'), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('粘贴'));
+      await tester.pumpAndSettle();
+      expect(events.sublist(5), [
+        'import:assets:/external/a,/external/b:true',
+        'clear',
+      ]);
+      expect(clipboard.value, isNull);
+    },
+  );
+
   testWidgets('cut pastes into folder and clears shared clipboard', (
     tester,
   ) async {
