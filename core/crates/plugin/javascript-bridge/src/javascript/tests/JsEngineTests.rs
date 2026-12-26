@@ -326,7 +326,7 @@ pub(super) fn newTestJsEngineState(
         runtime,
         executionHost,
         None,
-        Arc::new(std::sync::OnceLock::new()),
+        Arc::new(arc_swap::ArcSwapOption::empty()),
         operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(),
         Arc::default(),
     )
@@ -752,13 +752,13 @@ impl JsExecutionHost for TestPluginConfigExecutionHost {
     }
 
     /// Rejects unexpected package removal.
-    fn remove_package(&self, _package_name: &str) -> Result<String, String> {
-        panic!("Package removal is not part of the plugin config test")
+    fn remove_package(&self, _package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<String, String>> {
+        Box::pin(async { panic!("Package removal is not part of the plugin config test") })
     }
 
     /// Rejects unexpected package activation.
-    fn use_package(&self, _package_name: &str) -> Result<String, String> {
-        panic!("Package activation is not part of the plugin config test")
+    fn use_package(&self, _package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<String, String>> {
+        Box::pin(async { panic!("Package activation is not part of the plugin config test") })
     }
 
     /// Rejects unexpected package listing.

@@ -329,8 +329,8 @@ mod tests {
         serde_json::to_vec(&json!({"format":"operit.preferences.encryption.key","version":1,"algorithm":"XChaCha20Poly1305","keyId":"snapshot-test-key","key":base64::engine::general_purpose::STANDARD_NO_PAD.encode([9u8;32])})).unwrap()
     }
 
-    #[test]
-    fn snapshot_restores_copied_markers_with_or_without_existing_sync_state() {
+    #[tokio::test]
+    async fn snapshot_restores_copied_markers_with_or_without_existing_sync_state() {
         for includeSync in [false, true] {
             let source = Fixture::new();
             let output = "runtime/data/chat_outputs/chat";
@@ -344,7 +344,7 @@ mod tests {
             assert!(!source.host.exists(&policy).unwrap());
             if includeSync {
                 assert_eq!(WorkspaceFileSyncStore::new(source.host.clone(), RUNTIME_SYNC_DIR_PATH)
-                    .scan().unwrap(), 2);
+                    .inventory().await.scan().unwrap(), 2);
             }
             let destination = Fixture::new();
             destination.manager()
@@ -357,19 +357,19 @@ mod tests {
             let workspace =
                 WorkspaceFileSyncStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH);
             // Archive restore assigns new file times; re-inventory once, then stay idle.
-            assert_eq!(workspace.scan().unwrap(), 2);
+            assert_eq!(workspace.inventory().await.scan().unwrap(), 2);
             let journal = SyncOperationStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH);
             let operations = journal.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
             let versions = journal.shouldApplyOperations(&operations).unwrap();
             for _ in 0..5 {
                 assert_eq!(WorkspaceFileSyncStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH)
-                    .scan().unwrap(), 0);
+                    .inventory().await.scan().unwrap(), 0);
             }
             assert_eq!(journal.operationsSince(&SyncClock::empty(), &[], 100).unwrap(), operations);
             assert_eq!(journal.shouldApplyOperations(&operations).unwrap(), versions);
 
             // Subsequent application writes and another device restore use the same path.
-            workspace.trackPaths(&[&database], || {
+            workspace.inventory().await.trackPaths(&[&database], || {
                 destination.host.writeBytes(&database, b"edited copied file")
                     .map_err(|error| error.to_string())
             }).unwrap();
@@ -381,8 +381,8 @@ mod tests {
             assert_eq!(next.host.readBytes(&marker).unwrap(), markerBytes);
             assert!(!next.host.exists(&policy).unwrap());
             let restoredWorkspace = WorkspaceFileSyncStore::new(next.host.clone(), RUNTIME_SYNC_DIR_PATH);
-            assert_eq!(restoredWorkspace.scan().unwrap(), 2);
-            assert_eq!(restoredWorkspace.scan().unwrap(), 0);
+            assert_eq!(restoredWorkspace.inventory().await.scan().unwrap(), 2);
+            assert_eq!(restoredWorkspace.inventory().await.scan().unwrap(), 0);
         }
     }
 

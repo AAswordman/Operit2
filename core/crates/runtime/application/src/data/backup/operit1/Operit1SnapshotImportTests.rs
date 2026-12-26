@@ -96,9 +96,9 @@ fn first_plugin_start_selects_coding_only_after_onboarding() {
 }
 
 /// Runs a supplied snapshot through the full importer and retains isolated output for plugin diagnostics.
-#[test]
+#[tokio::test]
 #[ignore]
-fn diagnose_external_operit1_snapshot() {
+async fn diagnose_external_operit1_snapshot() {
     let source = std::env::var("OPERIT1_IMPORT_SNAPSHOT").unwrap();
     let root = std::env::temp_dir().join(format!("operit1-diagnostic-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
@@ -112,7 +112,7 @@ fn diagnose_external_operit1_snapshot() {
     let saved = themes.create("Existing target theme".to_string(), initial).unwrap();
     themes.apply(saved.id).unwrap();
     let preview = manager.inspectSnapshotSource(fixture.clone()).expect("snapshot inspection");
-    let imported = manager.importSnapshotSource(fixture, ["model_config", "speech", "preferences", "files", "characters", "chats", "statistics"].map(str::to_string).to_vec()).expect("full snapshot import");
+    let imported = manager.importSnapshotSource(fixture, ["model_config", "speech", "preferences", "files", "characters", "chats", "statistics"].map(str::to_string).to_vec()).await.expect("full snapshot import");
     assert_eq!(preview.modelConfig.chatModelId.as_deref(), Some(imported.modelConfig.as_ref().unwrap().modelId.as_str()));
     themes.watch().first().expect("imported appearance and saved theme selection must be consistent");
     let providers = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).getProviderProfiles().unwrap();
@@ -421,8 +421,8 @@ fn active_prompt_import_matches_kotlin_selection_semantics() {
 }
 
 /// Persists all API credentials, empty draft providers, model indices and fixed character provider bindings.
-#[test]
-fn full_model_import_preserves_all_providers_and_function_bindings() {
+#[tokio::test]
+async fn full_model_import_preserves_all_providers_and_function_bindings() {
     let root = std::env::temp_dir().join(format!("operit1-model-import-{}", Uuid::new_v4()));
     let (manager, _) = snapshotImportManager(&root);
     let mut parsed = ParsedOperit1Snapshot::fromSource(completeSnapshotFixture(21)).unwrap();
@@ -439,7 +439,7 @@ fn full_model_import_preserves_all_providers_and_function_bindings() {
     parsed.archive.datastorePreferences.get_mut(ENTRY_FUNCTIONAL_CONFIGS).unwrap().insert(
         KEY_FUNCTION_CONFIG_MAPPING.to_string(), Operit1PreferenceValue::String(Value::Object(mapping).to_string()),
     );
-    let result = manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).unwrap();
+    let result = manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).await.unwrap();
     assert_eq!(result.importedModelCount, 3);
     assert_eq!(result.modelId, "second");
     let providers = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).getProviderProfiles().unwrap();
@@ -463,8 +463,8 @@ fn full_model_import_preserves_all_providers_and_function_bindings() {
 }
 
 /// Imports repeated source names and a target collision while retaining exact function and card identities.
-#[test]
-fn full_model_import_renames_duplicate_provider_names_without_changing_bindings() {
+#[tokio::test]
+async fn full_model_import_renames_duplicate_provider_names_without_changing_bindings() {
     let root = std::env::temp_dir().join(format!("operit1-duplicate-names-{}", Uuid::new_v4()));
     let (manager, _) = snapshotImportManager(&root);
     let configs = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
@@ -485,7 +485,7 @@ fn full_model_import_renames_duplicate_provider_names_without_changing_bindings(
     cards.insert("character_card_card-1_chat_model_binding_mode".to_string(), Operit1PreferenceValue::String("FIXED_CONFIG".to_string()));
     cards.insert("character_card_card-1_chat_model_config_id".to_string(), Operit1PreferenceValue::String("vision".to_string()));
 
-    let result = manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).unwrap();
+    let result = manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).await.unwrap();
     assert_eq!(result.providerName, "Same name1");
     assert_eq!(result.modelId, "chat-model");
     assert_eq!(result.importedModelCount, 2);
@@ -503,12 +503,12 @@ fn full_model_import_renames_duplicate_provider_names_without_changing_bindings(
     let card = &buildOperit2CharacterCards(&parsed, &SnapshotFileImportPlan::new()).unwrap()[0];
     assert_eq!(card.chatProviderId.as_deref(), Some("vision"));
     assert_eq!(card.chatModelId.as_deref(), Some("vision-model"));
-    assert_eq!(manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).unwrap().providerName, "Same name1");
+    assert_eq!(manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).await.unwrap().providerName, "Same name1");
 }
 
 /// Migrates stale source indices with Kotlin's selection semantics across preview, functions and cards.
-#[test]
-fn model_index_migration_matches_kotlin_for_all_binding_paths() {
+#[tokio::test]
+async fn model_index_migration_matches_kotlin_for_all_binding_paths() {
     let root = std::env::temp_dir().join(format!("operit1-model-indices-{}", Uuid::new_v4()));
     let (manager, _) = snapshotImportManager(&root);
     let mut parsed = ParsedOperit1Snapshot::fromSource(completeSnapshotFixture(21)).unwrap();
@@ -543,7 +543,7 @@ fn model_index_migration_matches_kotlin_for_all_binding_paths() {
         assert_eq!(preview.configs[1].selectedModelId, None);
         assert_eq!(parsed.chatMapping.as_ref().unwrap().modelIndex, requestedIndex, "Inspection must not rewrite source metadata");
 
-        let result = manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).unwrap();
+        let result = manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).await.unwrap();
         assert_eq!(result.modelId, expectedModel);
         assert_eq!(result.importedModelCount, 4);
         let bindings = FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).functionModelBindingFlow().unwrap().first().unwrap();
@@ -568,8 +568,8 @@ fn model_index_migration_matches_kotlin_for_all_binding_paths() {
 }
 
 /// Uses source order for broken function and character bindings without filtering model capabilities.
-#[test]
-fn model_binding_import_uses_first_configured_model_for_missing_and_empty_configs() {
+#[tokio::test]
+async fn model_binding_import_uses_first_configured_model_for_missing_and_empty_configs() {
     let root = std::env::temp_dir().join(format!("operit1-model-rebinding-{}", Uuid::new_v4()));
     let (manager, _) = snapshotImportManager(&root);
     let mut parsed = ParsedOperit1Snapshot::fromSource(completeSnapshotFixture(21)).unwrap();
@@ -597,7 +597,7 @@ fn model_binding_import_uses_first_configured_model_for_missing_and_empty_config
     assert_eq!(preview.configs[1].selectedModelIndex, Some(0));
     assert_eq!(parsed.selectedChatConfig().unwrap().configId, "z-first");
     assert_eq!(parsed.chatMapping.as_ref().unwrap().configId, missing, "Resolution must not rewrite source metadata");
-    let result = manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).unwrap();
+    let result = manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).await.unwrap();
     assert_eq!(result.providerId, "z-first");
     assert_eq!(result.modelId, "first-model");
     assert_eq!(result.importedModelCount, 4);
@@ -632,8 +632,8 @@ fn model_binding_import_uses_first_configured_model_for_missing_and_empty_config
 }
 
 /// Rejects snapshots that have no actual model to bind, including empty draft-only configurations.
-#[test]
-fn model_binding_import_rejects_snapshots_without_any_models() {
+#[tokio::test]
+async fn model_binding_import_rejects_snapshots_without_any_models() {
     let root = std::env::temp_dir().join(format!("operit1-invalid-model-binding-{}", Uuid::new_v4()));
     let (manager, _) = snapshotImportManager(&root);
     let mut parsed = ParsedOperit1Snapshot::fromSource(completeSnapshotFixture(21)).unwrap();
@@ -641,11 +641,11 @@ fn model_binding_import_rejects_snapshots_without_any_models() {
     cards.insert("character_card_card-1_chat_model_binding_mode".to_string(), Operit1PreferenceValue::String("FIXED_CONFIG".to_string()));
     cards.insert("character_card_card-1_chat_model_config_id".to_string(), Operit1PreferenceValue::String("test-model".to_string()));
     parsed.configs[0].modelName = " , , ".to_string();
-    assert!(manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).unwrap_err().starts_with("Operit1 快照中没有配置任何模型"));
+    assert!(manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).await.unwrap_err().starts_with("Operit1 快照中没有配置任何模型"));
     assert!(buildOperit2CharacterCards(&parsed, &SnapshotFileImportPlan::new()).unwrap_err().starts_with("Operit1 快照中没有配置任何模型"));
     parsed.configs.clear();
     assert!(parsed.modelConfigPreview().unwrap().chatModelId.is_none());
-    assert!(manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).unwrap_err().starts_with("Operit1 快照中没有配置任何模型"));
+    assert!(manager.importAllModelConfigsFromParsed(&parsed, &mut Vec::new()).await.unwrap_err().starts_with("Operit1 快照中没有配置任何模型"));
     assert!(buildOperit2CharacterCards(&parsed, &SnapshotFileImportPlan::new()).unwrap_err().starts_with("Operit1 快照中没有配置任何模型"));
 }
 
@@ -794,13 +794,13 @@ fn legacy_root_workspaces_import_as_unbound_chats() {
 }
 
 /// Imports a chat bound to the legacy workspace collection and reads its persisted VFS folder.
-#[test]
-fn workspace_collection_imports_as_a_vfs_folder() {
+#[tokio::test]
+async fn workspace_collection_imports_as_a_vfs_folder() {
     let root = std::env::temp_dir().join(format!("operit1-collection-{}", Uuid::new_v4()));
     let (manager, host) = snapshotImportManager(&root);
     let source = "/data/user/0/com.ai.assistance.operit/files/workspace";
     let fixture = workspaceSnapshotFixture(21, "payload/files/workspace/demo/USER.md", source);
-    let result = manager.importSnapshotSource(fixture, vec!["files".into(), "chats".into()]).unwrap();
+    let result = manager.importSnapshotSource(fixture, vec!["files".into(), "chats".into()]).await.unwrap();
     assert_eq!((result.importedChats, result.importedMessages), (1, 1), "{:?}", result.issues);
     let history = ChatHistoryManager::getInstanceWithStorage(host.clone(), host, RuntimeStorePaths::default()).unwrap();
     let workspace = history.getWorkspaceForChat("source-chat").unwrap().unwrap();
@@ -824,14 +824,14 @@ fn workspace_roots_and_sibling_directories_use_vfs_addresses() {
 }
 
 /// Reads the persisted workspace through the imported chat and verifies the file in the same identity.
-#[test]
-fn external_app_workspace_uses_the_chat_storage_root() {
+#[tokio::test]
+async fn external_app_workspace_uses_the_chat_storage_root() {
     use operit_util::RuntimeStorageLayout::{runtimeStorageOwnership, RuntimeStorageOwnership};
     let root = std::env::temp_dir().join(format!("operit1-workspace-{}", Uuid::new_v4()));
     let (manager, host) = snapshotImportManager(&root);
     let source = "/storage/emulated/0/Android/data/com.ai.assistance.operit/files/workspace/demo";
     let fixture = workspaceSnapshotFixture(21, "payload/external_files/workspace/demo/USER.md", source);
-    let result = manager.importSnapshotSource(fixture, vec!["files".into(), "chats".into()]).unwrap();
+    let result = manager.importSnapshotSource(fixture, vec!["files".into(), "chats".into()]).await.unwrap();
     assert_eq!((result.importedWorkspaces, result.importedWorkspaceFiles, result.importedExternalFiles), (1, 1, 1));
     let history = ChatHistoryManager::getInstanceWithStorage(host.clone(), host, RuntimeStorePaths::default()).unwrap();
     let workspace = history.getWorkspaceForChat("source-chat").unwrap().unwrap();
@@ -1698,8 +1698,8 @@ fn snapshotReplacingEntry(entry: &str, bytes: &[u8]) -> Arc<SnapshotFixture> {
 }
 
 /// Cross a page boundary with duplicate Room timestamps and verify the persisted message sequence.
-#[test]
-fn room_import_streams_duplicate_timestamps_across_pages() {
+#[tokio::test]
+async fn room_import_streams_duplicate_timestamps_across_pages() {
     let root = std::env::temp_dir().join(format!("operit1-pages-{}", Uuid::new_v4()));
     let (manager, host) = snapshotImportManager(&root);
     let fixture = completeSnapshotFixture(21);
@@ -1710,7 +1710,7 @@ fn room_import_streams_duplicate_timestamps_across_pages() {
          SELECT 'm'||i,'source-chat','user','body-'||i,CASE WHEN i=64 THEN 63 ELSE i END,i,'','','' FROM n;"
     );
     let snapshot = snapshotReplacingEntry(ENTRY_DATABASE, &std::fs::read(&fixture.databasePath).unwrap());
-    let result = manager.importSnapshotSource(snapshot, vec!["chats".into()]).unwrap();
+    let result = manager.importSnapshotSource(snapshot, vec!["chats".into()]).await.unwrap();
     assert_eq!(result.importedMessages, 131, "{:?}", result.issues);
     let history = ChatHistoryManager::getInstanceWithStorage(host.clone(), host, manager.paths.clone()).unwrap();
     let rows = history.loadChatMessagesRange("source-chat".into(), "asc".into(), 0, 130).unwrap();
@@ -1720,8 +1720,8 @@ fn room_import_streams_duplicate_timestamps_across_pages() {
 }
 
 /// A broken model protobuf must not prevent preview or importing only historical chats.
-#[test]
-fn damaged_models_do_not_block_selected_chats() {
+#[tokio::test]
+async fn damaged_models_do_not_block_selected_chats() {
     let root = std::env::temp_dir().join(format!("operit1-partial-models-{}", Uuid::new_v4()));
     let (manager, _) = snapshotImportManager(&root);
     let fixture = snapshotReplacingEntry(ENTRY_MODEL_CONFIGS, &[0xff]);
@@ -1729,7 +1729,7 @@ fn damaged_models_do_not_block_selected_chats() {
     assert_eq!(preview.chatCount, 1);
     assert!(preview.modelConfig.configs.is_empty());
     assert!(preview.issues.iter().any(|issue| issue.starts_with(ENTRY_MODEL_CONFIGS)));
-    let result = manager.importSnapshotSource(fixture, vec!["chats".into()]).unwrap();
+    let result = manager.importSnapshotSource(fixture, vec!["chats".into()]).await.unwrap();
     assert_eq!(result.completedSections, vec!["chats"]);
     assert_eq!(result.importedChats, 1);
     assert_eq!(result.importedMessages, 1);
@@ -1739,21 +1739,21 @@ fn damaged_models_do_not_block_selected_chats() {
 }
 
 /// A selected section failure must be reported while later selected sections still persist.
-#[test]
-fn invalid_speech_does_not_block_files_or_chats() {
+#[tokio::test]
+async fn invalid_speech_does_not_block_files_or_chats() {
     let root = std::env::temp_dir().join(format!("operit1-partial-speech-{}", Uuid::new_v4()));
     let (manager, _) = snapshotImportManager(&root);
     let speech = datastoreFixture(&[("tts_service_type", "UNKNOWN_TTS")], &[]);
     let fixture = snapshotReplacingEntry(ENTRY_SPEECH_SERVICES, &speech);
-    let result = manager.importSnapshotSource(fixture, vec!["speech".into(), "files".into(), "chats".into()]).unwrap();
+    let result = manager.importSnapshotSource(fixture, vec!["speech".into(), "files".into(), "chats".into()]).await.unwrap();
     assert!(!result.completedSections.iter().any(|section| section == "speech"));
     assert!(result.completedSections.iter().any(|section| section == "files"));
     assert!(result.completedSections.iter().any(|section| section == "chats"));
     assert!(result.issues.iter().any(|issue| issue.starts_with("speech:")));
     assert_eq!(result.importedChats, 1);
     assert!(result.importedFiles + result.importedExternalFiles + result.importedWorkspaceFiles > 0);
-    assert!(manager.importSnapshotSource(completeSnapshotFixture(21), vec![]).is_err());
-    assert!(manager.importSnapshotSource(completeSnapshotFixture(21), vec!["unknown".into()]).is_err());
+    assert!(manager.importSnapshotSource(completeSnapshotFixture(21), vec![]).await.is_err());
+    assert!(manager.importSnapshotSource(completeSnapshotFixture(21), vec!["unknown".into()]).await.is_err());
 }
 
 #[test]

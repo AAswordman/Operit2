@@ -160,7 +160,7 @@ fn transfer(
                 RuntimeFileSyncStore::new(target.clone(), RUNTIME_SYNC_DIR_PATH)
                     .writeBlob(&reference, &bytes)?;
             }
-            RuntimeFileSyncStore::applySyncedOperation(
+            RuntimeFileSyncStore::applyOrdinaryOperation(
                 target.clone(),
                 RUNTIME_SYNC_DIR_PATH,
                 &op.entityId,
@@ -348,8 +348,8 @@ fn local_mcp_cannot_be_shared_and_creates_no_sync_operations() {
     assert!(operations(&source, &SyncClock::empty()).is_empty());
 }
 
-#[test]
-fn generic_file_tracking_only_publishes_changed_files_and_recursive_tombstones() {
+#[tokio::test]
+async fn generic_file_tracking_only_publishes_changed_files_and_recursive_tombstones() {
     let source = host();
     let store = skill(&source);
     store.moveScope("skill", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
@@ -361,7 +361,7 @@ fn generic_file_tracking_only_publishes_changed_files_and_recursive_tombstones()
                 .writeBytes(path, b"print(2)")
                 .map_err(|e| e.to_string())
         })
-        .unwrap();
+        .await.unwrap();
     let ops = operations(&source, &before);
     assert_eq!(ops.len(), 1);
     assert_eq!(ops[0].entityId, path);
@@ -371,15 +371,15 @@ fn generic_file_tracking_only_publishes_changed_files_and_recursive_tombstones()
         .trackChanges(&[root.into()], || {
             source.delete(root, true).map_err(|e| e.to_string())
         })
-        .unwrap();
+        .await.unwrap();
     let ops = operations(&source, &before_delete);
     assert_eq!(ops.len(), 2);
     assert!(ops.iter().all(|op| op.operation == "delete"));
 }
 
 /// Keeps local file edits independent of an invalid shared recovery entry without bypassing shared validation.
-#[test]
-fn local_log_writes_do_not_recover_unrelated_workspace_operations() {
+#[tokio::test]
+async fn local_log_writes_do_not_recover_unrelated_workspace_operations() {
     let source = host();
     let log = operit_util::RuntimeStorageLayout::OPERIT_LOG_PATH;
     let inventory = format!("{RUNTIME_SYNC_DIR_PATH}/workspace_inventory.json");
@@ -387,22 +387,22 @@ fn local_log_writes_do_not_recover_unrelated_workspace_operations() {
     source.writeBytes(&inventory, &recovery).unwrap();
     let files = RuntimeFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH);
     for path in [log, "runtime/logs/client.log", "runtime/cache/download.part", "runtime/data/chat_outputs-other/file.txt", "workspaces-other/file.txt"] {
-        files.trackChanges(&[path.into()], || source.writeBytes(path, b"local bytes").map_err(|e| e.to_string())).unwrap();
-        files.trackChanges(&[path.into()], || source.appendBytes(path, b" appended").map_err(|e| e.to_string())).unwrap();
+        files.trackChanges(&[path.into()], || source.writeBytes(path, b"local bytes").map_err(|e| e.to_string())).await.unwrap();
+        files.trackChanges(&[path.into()], || source.appendBytes(path, b" appended").map_err(|e| e.to_string())).await.unwrap();
         assert_eq!(source.readBytes(path).unwrap(), b"local bytes appended");
     }
     assert_eq!(source.readBytes(&inventory).unwrap(), recovery);
     assert!(operations(&source, &SyncClock::empty()).is_empty());
 
     for path in ["workspaces", "workspaces/demo/file.txt", "runtime", "runtime/data", "runtime/data/chat_outputs", "runtime/data/chat_outputs/chat/file.txt", "runtime/data/chat_attachments/chat/file.txt"] {
-        let result = files.trackChanges(&[log.into(), path.into()], || Err::<(), _>("mutation must not run".into()));
+        let result = files.trackChanges(&[log.into(), path.into()], || Err::<(), _>("mutation must not run".into())).await;
         assert_eq!(result.unwrap_err(), format!("Workspace path {log}: Not a managed shared path: {log}"), "{path}");
     }
 }
 
 /// Preserves managed snapshots and tombstones when an edit includes a root ancestor and a local log.
-#[test]
-fn managed_file_tracking_captures_ancestor_edits_and_mixed_local_paths() {
+#[tokio::test]
+async fn managed_file_tracking_captures_ancestor_edits_and_mixed_local_paths() {
     for (ancestor, path) in [
         ("workspaces", "workspaces/demo/file.txt"),
         ("runtime", "runtime/data/chat_outputs/chat/file.txt"),
@@ -418,15 +418,15 @@ fn managed_file_tracking_captures_ancestor_edits_and_mixed_local_paths() {
         files.trackChanges(&[ancestor.into(), log.into()], || {
             source.writeBytes(log, b"local log").map_err(|e| e.to_string())?;
             source.writeBytes(path, b"shared file").map_err(|e| e.to_string())
-        }).unwrap();
-        crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH).scan().unwrap();
+        }).await.unwrap();
+        crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH).inventory().await.scan().unwrap();
         let ops = operations(&source, &SyncClock::empty());
         assert_eq!(ops.len(), 1, "{ancestor}");
         assert_eq!(ops[0].entityId, path);
         assert_eq!(ops[0].operation, "upsert");
         let before_delete = clock(&source);
-        files.trackChanges(&[ancestor.into()], || source.delete(path, false).map_err(|e| e.to_string())).unwrap();
-        crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH).scan().unwrap();
+        files.trackChanges(&[ancestor.into()], || source.delete(path, false).map_err(|e| e.to_string())).await.unwrap();
+        crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH).inventory().await.scan().unwrap();
         let ops = operations(&source, &before_delete);
         assert_eq!(ops.len(), 1, "{ancestor}");
         assert_eq!(ops[0].entityId, path);
@@ -623,8 +623,8 @@ fn shared_mcp_definition_and_flags_roundtrip_via_installation_record() {
     );
 }
 
-#[test]
-fn package_config_changes_do_not_republish_archive_or_installation_record() {
+#[tokio::test]
+async fn package_config_changes_do_not_republish_archive_or_installation_record() {
     let source = host();
     let target = host();
     let store = ExtensionStore::new(source.clone());
@@ -647,7 +647,7 @@ fn package_config_changes_do_not_republish_archive_or_installation_record() {
                 .writeBytes(&shared, b"updated config")
                 .map_err(|e| e.to_string())
         })
-        .unwrap();
+        .await.unwrap();
     let ops = operations(&source, &before);
     assert_eq!(ops.len(), 1);
     assert_eq!(ops[0].entityId, shared);
@@ -1092,7 +1092,7 @@ fn shared_builtin_customization_syncs_source_changes_without_deleting_configurat
         ExtensionStore::configPathForScope("demo", "space").unwrap()
     );
     RuntimeFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH)
-        .writeBytes(&config, b"shared configuration")
+        .writeOrdinaryBytes(&config, b"shared configuration")
         .unwrap();
     transfer(&source, &target, &operations(&source, &SyncClock::empty())).unwrap();
     let before_install = clock(&source);

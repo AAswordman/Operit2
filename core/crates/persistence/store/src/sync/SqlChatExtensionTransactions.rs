@@ -204,50 +204,48 @@ impl SqlChatSyncStore {
         }
         let (select, update, params) = extensionStatements(target)?;
         let createdAt = currentTimeMillis()?;
-        let changed = self.store.withPluginExtensionMutation(target, || {
-            self.store.transaction(|transaction| {
-                let row = transaction
-                    .queryOne(select, params.clone())?
-                    .ok_or_else(|| {
-                        SqliteStoreError::Message(format!(
-                            "Plugin extension record does not exist: {target:?}"
-                        ))
-                    })?;
-                let mut extensions = decodePluginExtensions(&row.get::<_, String>(0)?)?;
-                match &value {
-                    Some(value) => {
-                        if extensions.get(owner) == Some(value) {
-                            return Ok(false);
-                        }
-                        extensions.insert(owner.to_string(), value.clone());
+        let changed = self.store.withPluginExtensionMutation(target, |transaction| {
+            let row = transaction
+                .queryOne(select, params.clone())?
+                .ok_or_else(|| {
+                    SqliteStoreError::Message(format!(
+                        "Plugin extension record does not exist: {target:?}"
+                    ))
+                })?;
+            let mut extensions = decodePluginExtensions(&row.get::<_, String>(0)?)?;
+            match &value {
+                Some(value) => {
+                    if extensions.get(owner) == Some(value) {
+                        return Ok(false);
                     }
-                    None => {
-                        if extensions.remove(owner).is_none() {
-                            return Ok(false);
-                        }
+                    extensions.insert(owner.to_string(), value.clone());
+                }
+                None => {
+                    if extensions.remove(owner).is_none() {
+                        return Ok(false);
                     }
                 }
-                let mut updateParams = params;
-                updateParams.push(operit_host_api::SqliteValue::Text(encodePluginExtensions(
-                    &extensions,
-                )?));
-                if transaction.execute(update, updateParams)? != 1 {
-                    return Err(SqliteStoreError::Message(
-                        "Plugin extension update did not affect exactly one record".to_string(),
-                    ));
-                }
-                let payload = match target {
-                    PluginExtensionTarget::Chat { chatId } => ChatSyncPayload {
-                        chatRows: transaction.queryRows("SELECT * FROM chats WHERE id=?1", sqliteParams![chatId])?
-                            .iter().map(mapChatEntity).collect::<Result<_, _>>()?,
-                        ..Default::default()
-                    },
-                    PluginExtensionTarget::Message { chatId, messageTimestamp, .. } =>
-                        payloadInTransaction(transaction, chatId, Some(*messageTimestamp))?,
-                };
-                recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)?;
-                Ok(true)
-            })
+            }
+            let mut updateParams = params;
+            updateParams.push(operit_host_api::SqliteValue::Text(encodePluginExtensions(
+                &extensions,
+            )?));
+            if transaction.execute(update, updateParams)? != 1 {
+                return Err(SqliteStoreError::Message(
+                    "Plugin extension update did not affect exactly one record".to_string(),
+                ));
+            }
+            let payload = match target {
+                PluginExtensionTarget::Chat { chatId } => ChatSyncPayload {
+                    chatRows: transaction.queryRows("SELECT * FROM chats WHERE id=?1", sqliteParams![chatId])?
+                        .iter().map(mapChatEntity).collect::<Result<_, _>>()?,
+                    ..Default::default()
+                },
+                PluginExtensionTarget::Message { chatId, messageTimestamp, .. } =>
+                    payloadInTransaction(transaction, chatId, Some(*messageTimestamp))?,
+            };
+            recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)?;
+            Ok(true)
         })?;
         if changed {
             self.store.notifyInvalidated()?;

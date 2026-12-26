@@ -1223,3 +1223,23 @@ fn cached_token_totals_aggregate_and_clamp_per_chat() {
     assert_eq!(manager.getChatCachedTokenTotals("recent").unwrap(), (1500, 1150));
     assert_eq!(manager.getChatCachedTokenTotals("older").unwrap(), (400, 100));
 }
+
+/// Concurrent cold opens must return the same live selection and history flows.
+#[test]
+fn concurrent_history_opens_share_published_flows() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (paths, _, _) = openTestStore("concurrent-history");
+    let storage = crate::RuntimeStorageHost::defaultRuntimeStorageHost();
+    let sqlite = crate::RuntimeStorageHost::defaultRuntimeSqliteHost();
+    let barrier = std::sync::Barrier::new(2);
+    let open = || {
+        barrier.wait();
+        ChatHistoryManager::getInstanceWithStorage(storage.clone(), sqlite.clone(), paths.clone()).unwrap()
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let other = scope.spawn(open);
+        (open(), other.join().unwrap())
+    });
+    first.currentChatIdFlow.set_value(Some("selected".into()));
+    assert_eq!(second.currentChatIdFlow.value().as_deref(), Some("selected"));
+}

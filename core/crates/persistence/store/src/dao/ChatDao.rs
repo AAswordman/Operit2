@@ -44,13 +44,7 @@ impl ChatDao {
         &self,
     ) -> Result<StateFlow<HashMap<String, i64>>, SqliteStoreError> {
         let sql = "SELECT chatId, COUNT(*) AS messageCount FROM messages GROUP BY chatId".to_string();
-        let stateFlow = StateFlow::new(self.selectMessageCounts(&sql)?);
-        let stateFlowForObserver = stateFlow.clone();
-        self.store.addInvalidationObserver(move |store| {
-            stateFlowForObserver.set_value(ChatDao::new(store.clone()).selectMessageCounts(&sql)?);
-            Ok(())
-        })?;
-        Ok(stateFlow)
+        self.store.observeQuery(move |store| ChatDao::new(store.clone()).selectMessageCounts(&sql))
     }
 
     /// Loads per-conversation message counts directly from persistent storage.
@@ -328,14 +322,7 @@ impl ChatDao {
         sql: String,
         values: Vec<String>,
     ) -> Result<StateFlow<Vec<ChatEntity>>, SqliteStoreError> {
-        let stateFlow = StateFlow::new(self.selectChatsByValues(&sql, &values)?);
-        let stateFlowForObserver = stateFlow.clone();
-        self.store.addInvalidationObserver(move |store| {
-            stateFlowForObserver
-                .set_value(ChatDao::new(store.clone()).selectChatsByValues(&sql, &values)?);
-            Ok(())
-        })?;
-        Ok(stateFlow)
+        self.store.observeQuery(move |store| ChatDao::new(store.clone()).selectChatsByValues(&sql, &values))
     }
 
     fn selectChatsByValues(

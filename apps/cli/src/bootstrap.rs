@@ -387,11 +387,11 @@ pub(crate) fn cli_storage_base_roots() -> (PathBuf, PathBuf) {
 }
 
 /// Installs process-owned gateway logs outside every hosted identity's storage.
-pub(crate) fn configure_gateway_logging(root: PathBuf) -> Result<(), String> {
+pub(crate) async fn configure_gateway_logging(root: PathBuf) -> Result<(), String> {
     let filesystem = operit_vfs::VisualFileSystem::VisualFileSystem::builtinOnly(
         Arc::new(NativeFileSystemHost::new()), root.clone(), root.join("workspace"));
     operit_util::AppLogger::AppLogger::configure_log_files(Arc::new(filesystem),
-        "/operitapp/data/logs/gateway.log".into(), "/operitapp/data/logs/toolpkg.log".into())
+        "/operitapp/data/logs/gateway.log".into(), "/operitapp/data/logs/toolpkg.log".into()).await
 }
 
 /// Resolves one identity by id with the storage roots it owns, for the

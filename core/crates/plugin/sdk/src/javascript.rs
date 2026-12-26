@@ -359,10 +359,10 @@ pub trait JsExecutionHost: Send + Sync {
     fn import_package(&self, package_name: &str) -> JsExecutionFuture<Result<String, String>>;
 
     /// Removes one package from the active package set.
-    fn remove_package(&self, package_name: &str) -> Result<String, String>;
+    fn remove_package(&self, package_name: &str) -> JsExecutionFuture<Result<String, String>>;
 
     /// Activates one imported package for the current execution.
-    fn use_package(&self, package_name: &str) -> Result<String, String>;
+    fn use_package(&self, package_name: &str) -> JsExecutionFuture<Result<String, String>>;
 
     /// Lists all currently imported package names.
     fn list_imported_packages(&self) -> Result<Vec<String>, String>;

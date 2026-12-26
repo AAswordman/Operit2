@@ -11,7 +11,7 @@ use image::{ImageFormat, ImageReader};
 use serde::Serialize;
 use std::collections::{BTreeSet, VecDeque};
 use std::io::Cursor;
-use std::sync::{Mutex, OnceLock};
+use std::cell::RefCell;
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 const MAX_IMAGE_CHUNKS: usize = 4_096;
@@ -57,9 +57,9 @@ pub enum ThemeMediaValidation {
 
 type MediaCacheKey = (String, String, usize, String);
 
-fn media_validation_cache() -> &'static Mutex<VecDeque<(MediaCacheKey, ThemeMediaValidation)>> {
-    static CACHE: OnceLock<Mutex<VecDeque<(MediaCacheKey, ThemeMediaValidation)>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(32)))
+thread_local! {
+    static MEDIA_CACHE: RefCell<VecDeque<(MediaCacheKey, ThemeMediaValidation)>> =
+        const { RefCell::new(VecDeque::new()) };
 }
 
 pub(crate) fn validate_media_files<B: AsRef<[u8]>>(
@@ -90,10 +90,9 @@ pub(crate) fn validate_media_files<B: AsRef<[u8]>>(
             bytes.len(),
             digest.clone(),
         );
-        let cached_receipt = media_validation_cache()
-            .lock()
-            .ok()
-            .and_then(|cache| cache.iter().find(|(k, _)| k == &cache_key).map(|(_, v)| v.clone()));
+        let cached_receipt = MEDIA_CACHE.with_borrow(|cache| {
+            cache.iter().find(|(k, _)| k == &cache_key).map(|(_, v)| v.clone())
+        });
         let receipt = if let Some(cached) = cached_receipt {
             cached
         } else {
@@ -147,13 +146,13 @@ pub(crate) fn validate_media_files<B: AsRef<[u8]>>(
                 }
                 _ => unreachable!(),
             };
-            if let Ok(mut cache) = media_validation_cache().lock() {
+            MEDIA_CACHE.with_borrow_mut(|cache| {
                 cache.retain(|(k, _)| k != &cache_key);
                 if cache.len() >= 32 {
                     cache.pop_front();
                 }
                 cache.push_back((cache_key, computed.clone()));
-            }
+            });
             computed
         };
         match &receipt {

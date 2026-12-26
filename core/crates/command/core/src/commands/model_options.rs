@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use super::util::{parse_bool_arg, parse_i32_arg, read_content_arg};
 
 /// Applies model settings through the same preference owner used by graphical clients.
-pub(super) fn run_model_options_command(
+pub(super) async fn run_model_options_command(
     context: &HostManager,
     args: &[String],
 ) -> Result<Value, String> {
@@ -29,7 +29,7 @@ pub(super) fn run_model_options_command(
         let value = read_content_arg(context, &args[3])?;
         set_provider_field(&mut provider, &args[2], &value)?;
         let provider = manager
-            .updateProviderProfile(provider)
+            .updateProviderProfile(provider).await
             .map_err(|error| error.to_string())?;
         return Ok(super::model::provider_profile_json(&provider));
     }

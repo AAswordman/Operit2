@@ -1,7 +1,10 @@
 //! Process-owned work information shared by every chat runtime and presentation host.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
+use super::ServiceSnapshot::{OrderedPublications, ServiceSnapshot};
 
 use operit_host_api::HostManager::HostManager;
 use operit_model::InputProcessingState::InputProcessingState;
@@ -52,39 +55,44 @@ struct WorkController {
 }
 
 /// Serializes work lifecycle changes and pending human decisions.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct WorkState {
     revision: u64,
     works: BTreeMap<String, WorkActivity>,
-    controllers: BTreeMap<String, WorkController>,
+    controllers: BTreeMap<String, Arc<WorkController>>,
     owners: BTreeMap<String, String>,
     permissions: Vec<RuntimeHostInteractionToolPermissionRequest>,
     permissionScopes: BTreeMap<String, String>,
     permissionOwners: BTreeMap<String, String>,
+    publications: OrderedPublications<WorkPublication>,
+}
+
+/// Captures the wire snapshot and ownership from the same revision.
+#[derive(Clone, PartialEq)]
+struct WorkPublication {
+    encoded: String,
+    owners: BTreeMap<String, String>,
 }
 
 /// Keeps observation alive independently of Flutter engines and activities.
 struct WorkHub {
-    publication: Mutex<()>,
-    state: Mutex<WorkState>,
-    updates: StateFlow<String>,
+    state: ServiceSnapshot<WorkState>,
+    updates: StateFlow<WorkPublication>,
 }
 
 /// Returns the sole process-owned execution presentation registry.
-fn hub() -> &'static WorkHub {
-    static HUB: OnceLock<WorkHub> = OnceLock::new();
-    HUB.get_or_init(|| WorkHub {
-        publication: Mutex::new(()),
-        state: Mutex::new(WorkState::default()),
-        updates: StateFlow::new(
-            serde_json::to_string(&WorkActivitySnapshot {
-                schemaVersion: 1,
-                revision: 0,
-                works: Vec::new(),
-            })
-            .expect("initial work snapshot must serialize"),
-        ),
-    })
+fn hub() -> Arc<WorkHub> {
+    static HUB: ArcSwapOption<WorkHub> = ArcSwapOption::const_empty();
+    if let Some(hub) = HUB.load_full() { return hub; }
+    let hub = Arc::new(WorkHub {
+        state: ServiceSnapshot::empty(),
+        updates: StateFlow::new(WorkPublication {
+            encoded: r#"{"schemaVersion":1,"revision":0,"works":[]}"#.to_string(),
+            owners: BTreeMap::new(),
+        }),
+    });
+    let previous = HUB.compare_and_swap(&None::<Arc<_>>, Some(hub.clone()));
+    previous.as_ref().cloned().unwrap_or(hub)
 }
 
 /// Orders attention requests before running work, then retains actual terminal results.
@@ -132,18 +140,13 @@ fn snapshot(state: &WorkState) -> WorkActivitySnapshot {
 }
 
 /// Commits a change before notifying subscribers, preserving publication order.
-fn change(action: impl FnOnce(&mut WorkState)) {
+fn change(action: impl Fn(&mut WorkState)) {
     let owner = hub();
-    let _publication = owner
-        .publication
-        .lock()
-        .expect("work publication mutex poisoned");
-    let encoded = {
-        let mut state = owner.state.lock().expect("work state mutex poisoned");
-        let previous = snapshot(&state);
-        action(&mut state);
-        if snapshot(&state) == previous {
-            return;
+    let drain = owner.state.update(|state| {
+        let previous = snapshot(state);
+        action(state);
+        if snapshot(state) == previous {
+            return false;
         }
         state.revision = state
             .revision
@@ -161,9 +164,14 @@ fn change(action: impl FnOnce(&mut WorkState)) {
             state.works.remove(&id);
             state.owners.remove(&id);
         }
-        serde_json::to_string(&snapshot(&state)).expect("work snapshot must serialize")
-    };
-    owner.updates.set_value(encoded);
+        let encoded = serde_json::to_string(&snapshot(state)).expect("work snapshot must serialize");
+        state.publications.push(Arc::new(WorkPublication { encoded, owners: state.owners.clone() }))
+    });
+    if drain {
+        while let Some(publication) = owner.state.update(|state| state.publications.pop()) {
+            owner.updates.set_value((*publication).clone());
+        }
+    }
 }
 
 /// Exposes platform-neutral work information through the ordinary generated Core API.
@@ -172,10 +180,9 @@ pub struct WorkActivityService {
 }
 
 /// Projects process work into the requesting runtime without exposing foreign controllers.
-fn runtimeSnapshot(encoded: &str, scope: &str) -> String {
-    let mut snapshot: WorkActivitySnapshot = serde_json::from_str(encoded).expect("Work snapshot must decode");
-    let state = hub().state.lock().expect("Work ownership registry poisoned");
-    snapshot.works.retain(|work| state.owners.get(&work.workId).is_some_and(|owner| owner == scope));
+fn runtimeSnapshot(publication: &WorkPublication, scope: &str) -> String {
+    let mut snapshot: WorkActivitySnapshot = serde_json::from_str(&publication.encoded).expect("Work snapshot must decode");
+    snapshot.works.retain(|work| publication.owners.get(&work.workId).is_some_and(|owner| owner == scope));
     serde_json::to_string(&snapshot).expect("Scoped work snapshot must serialize")
 }
 
@@ -193,13 +200,16 @@ impl WorkActivityService {
 
     /// Returns the latest committed work revision for explicit host synchronization.
     pub fn workSnapshot(&self) -> String {
-        runtimeSnapshot(&hub().updates.value(), &self.scope)
+        let state = hub().state.read();
+        let mut current = snapshot(&state);
+        current.works.retain(|work| state.owners.get(&work.workId) == Some(&self.scope));
+        serde_json::to_string(&current).expect("Scoped work snapshot must serialize")
     }
 
     /// Stops the exact running generation selected by the user.
     pub async fn stopWork(&self, workId: String) -> Result<(), String> {
         let (mut delegate, chatId, turnId) = {
-            let state = hub().state.lock().map_err(|error| error.to_string())?;
+            let state = hub().state.read();
             if state.owners.get(&workId) != Some(&self.scope) {
                 return Err(format!("Unknown work in this runtime: {workId}"));
             }
@@ -238,26 +248,23 @@ pub(crate) fn beginWork(
     let scope = delegate.toolPkgHandler.as_ref()
         .expect("Work publication requires its owning runtime tool handler")
         .getContext().ownerInteractionScope.clone();
+    let controller = Arc::new(WorkController { delegate, chatId: chatId.clone(), turnId });
     change(|state| {
-        state.owners.insert(workId.clone(), scope);
+        state.owners.insert(workId.clone(), scope.clone());
         state.controllers.insert(
             workId.clone(),
-            WorkController {
-                delegate,
-                chatId: chatId.clone(),
-                turnId,
-            },
+            controller.clone(),
         );
         state.insertWork(
             WorkActivity {
                 activation: BTreeMap::from([
                     ("type".to_string(), "open_chat".to_string()),
-                    ("chatId".to_string(), activationChatId),
+                    ("chatId".to_string(), activationChatId.clone()),
                 ]),
-                workId,
-                chatId,
+                workId: workId.clone(),
+                chatId: chatId.clone(),
                 runId: turnId,
-                title,
+                title: title.clone(),
                 status: "running".to_string(),
                 phase: "processing".to_string(),
                 detail: String::new(),
@@ -375,19 +382,19 @@ fn assignPermissions(
 }
 
 /// Updates human-attention information from the actual permission broker.
-pub(crate) fn permissionsChanged(scope: &str, mut requests: Vec<RuntimeHostInteractionToolPermissionRequest>) {
+pub(crate) fn permissionsChanged(scope: &str, requests: Vec<RuntimeHostInteractionToolPermissionRequest>) {
     change(|state| {
         let retained = state.permissions.iter().filter(|request| state.permissionScopes.get(&request.requestId).is_some_and(|owner| owner != scope)).cloned().collect::<Vec<_>>();
         state.permissionScopes.retain(|_, owner| owner != scope);
         for request in &requests { state.permissionScopes.insert(request.requestId.clone(), scope.into()); }
-        requests.extend(retained);
-        assignPermissions(state, requests);
+        let all = requests.iter().cloned().chain(retained).collect();
+        assignPermissions(state, all);
     });
 }
 
 /// Registers a native owner without requiring a Flutter event receiver.
-pub fn subscribeWorkUpdates(subscriber: impl FnMut(String) + Send + 'static) -> usize {
-    hub().updates.subscribe(subscriber)
+pub fn subscribeWorkUpdates(mut subscriber: impl FnMut(String) + Send + 'static) -> usize {
+    hub().updates.subscribe(move |publication| subscriber(publication.encoded))
 }
 
 /// Releases a native subscription when its owning Core process bridge shuts down.
@@ -584,18 +591,18 @@ mod tests {
             },
         );
         {
-            let state = hub().state.lock().unwrap();
+            let state = hub().state.read();
             assert!((state.works[&id].progress.as_ref().unwrap().value - 60.0).abs() < 0.001);
         }
         updateWork(&id, &InputProcessingState::Completed);
-        let endedAt = hub().state.lock().unwrap().works[&id].endedAtMillis;
+        let endedAt = hub().state.read().works[&id].endedAtMillis;
         updateWork(
             &id,
             &InputProcessingState::Receiving {
                 message: "late callback".to_string(),
             },
         );
-        let state = hub().state.lock().unwrap();
+        let state = hub().state.read();
         assert_eq!(state.works[&id].status, "completed");
         assert_eq!(state.works[&id].endedAtMillis, endedAt);
         assert!(!state.works[&id].canStop);
@@ -642,11 +649,11 @@ mod tests {
                 .insert(id.clone(), work(&id, "test-drop-chat", 1));
         });
         drop(WorkRequestGuard::new(id.clone()));
-        assert_eq!(hub().state.lock().unwrap().works[&id].status, "failed");
-        let endedAt = hub().state.lock().unwrap().works[&id].endedAtMillis;
+        assert_eq!(hub().state.read().works[&id].status, "failed");
+        let endedAt = hub().state.read().works[&id].endedAtMillis;
         drop(WorkRequestGuard::new(id.clone()));
         assert_eq!(
-            hub().state.lock().unwrap().works[&id].endedAtMillis,
+            hub().state.read().works[&id].endedAtMillis,
             endedAt
         );
     }

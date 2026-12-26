@@ -6,8 +6,10 @@ use async_trait::async_trait;
 use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
-use tokio::sync::watch;
+use std::sync::Arc;
+
+use crate::snapshot::Snapshot;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::DeepseekProvider::DeepseekResponsesPayloadAdapter;
@@ -117,7 +119,7 @@ pub struct OpenAIProvider {
     gateway_binding: Option<String>,
     responsesProtocol: ResponsesStreamProtocol,
     use_responses_api: bool,
-    state: Arc<Mutex<OpenAIProviderState>>,
+    state: Arc<Snapshot<OpenAIProviderState>>,
 }
 
 /// Selects provider-specific handling for official Responses stream items.
@@ -127,6 +129,7 @@ pub(crate) enum ResponsesStreamProtocol {
     Deepseek,
 }
 
+#[derive(Clone)]
 struct OpenAIProviderState {
     reportedUsage: Option<ProviderUsageSnapshot>,
     previousAttemptUsage: Vec<Option<ProviderUsageSnapshot>>,
@@ -137,13 +140,12 @@ struct OpenAIProviderState {
     outputTokenCount: i64,
     cancelled: bool,
     cancelGeneration: u64,
-    cancelSignal: watch::Sender<u64>,
+    cancelSignal: Arc<Notify>,
     tokenCacheManager: TokenCacheManager,
 }
 
 impl Default for OpenAIProviderState {
     fn default() -> Self {
-        let (cancelSignal, _) = watch::channel(0);
         Self {
             reportedUsage: None,
             previousAttemptUsage: Vec::new(),
@@ -154,7 +156,7 @@ impl Default for OpenAIProviderState {
             outputTokenCount: 0,
             cancelled: false,
             cancelGeneration: 0,
-            cancelSignal,
+            cancelSignal: Arc::new(Notify::new()),
             tokenCacheManager: TokenCacheManager::default(),
         }
     }
@@ -275,7 +277,7 @@ impl OpenAIProvider {
             gateway_binding: None,
             responsesProtocol: ResponsesStreamProtocol::OpenAi,
             use_responses_api: false,
-            state: Arc::new(Mutex::new(OpenAIProviderState::default())),
+            state: Arc::new(Snapshot::new(OpenAIProviderState::default())),
         }
     }
 
@@ -334,7 +336,7 @@ impl OpenAIProvider {
             gateway_binding: None,
             responsesProtocol: ResponsesStreamProtocol::OpenAi,
             use_responses_api: false,
-            state: Arc::new(Mutex::new(OpenAIProviderState::default())),
+            state: Arc::new(Snapshot::new(OpenAIProviderState::default())),
         }
     }
 
@@ -394,35 +396,43 @@ impl OpenAIProvider {
 
     /// Applies reported usage to the live counters shared with cancellation and provider wrappers.
     pub(super) fn apply_token_counts(&self, token_counts: TokenCounts) {
-        if let Ok(mut state) = self.state.lock() {
-            state.tokenCacheManager.update_actual_tokens(
-                token_counts.input.max(0),
-                token_counts.cached_input.max(0),
-            );
-            state.tokenCacheManager.set_output_tokens(token_counts.output.max(0));
+        self.state.update(|state| {
+            state
+                .tokenCacheManager
+                .update_actual_tokens(token_counts.input.max(0), token_counts.cached_input.max(0));
+            state
+                .tokenCacheManager
+                .set_output_tokens(token_counts.output.max(0));
             state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
             state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
             state.outputTokenCount = state.tokenCacheManager.output_token_count();
-        }
+        });
     }
 
     /// Stores a server report separately from live estimates, including explicit zeroes.
     pub(super) fn apply_reported_usage(&self, usage: &Value) {
-        let Some(reported) = super::ProviderUsageNormalizer::openai(usage) else { return; };
-        let mut state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
-        if let Some(total) = reported.totalInputTokens {
-            let cached = reported.cachedInputTokens.unwrap_or(0);
-            state.tokenCacheManager.update_actual_tokens(total, cached);
-            state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
-            state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
-        }
-        if let Some(output) = reported.outputTokens {
-            state.tokenCacheManager.set_output_tokens(output);
-            state.outputTokenCount = output;
-        }
-        if let Some(write) = reported.cacheWriteTokens { state.cacheWriteInputTokenCount = write; }
-        if let Some(reasoning) = reported.reasoningTokens { state.reasoningTokenCount = reasoning; }
-        state.reportedUsage = Some(reported);
+        let Some(reported) = super::ProviderUsageNormalizer::openai(usage) else {
+            return;
+        };
+        self.state.update(|state| {
+            if let Some(total) = reported.totalInputTokens {
+                let cached = reported.cachedInputTokens.unwrap_or(0);
+                state.tokenCacheManager.update_actual_tokens(total, cached);
+                state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
+                state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
+            }
+            if let Some(output) = reported.outputTokens {
+                state.tokenCacheManager.set_output_tokens(output);
+                state.outputTokenCount = output;
+            }
+            if let Some(write) = reported.cacheWriteTokens {
+                state.cacheWriteInputTokenCount = write;
+            }
+            if let Some(reasoning) = reported.reasoningTokens {
+                state.reasoningTokenCount = reasoning;
+            }
+            state.reportedUsage = Some(reported.clone());
+        });
     }
 
     /// Slow Chat Completions requests can still be computing when the usual deadline expires.
@@ -435,16 +445,17 @@ impl OpenAIProvider {
 
     /// Preserves the previous attempt's measurements before the provider retry loop continues.
     fn begin_usage_attempt(&self, retry: bool) {
-        let mut state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
-        if retry {
-            let previous = state.reportedUsage.take();
-            state.previousAttemptUsage.push(previous);
-        }
-        state.reportedUsage = None;
-        state.cacheWriteInputTokenCount = 0;
-        state.reasoningTokenCount = 0;
-        state.tokenCacheManager.set_output_tokens(0);
-        state.outputTokenCount = 0;
+        self.state.update(|state| {
+            if retry {
+                let previous = state.reportedUsage.take();
+                state.previousAttemptUsage.push(previous);
+            }
+            state.reportedUsage = None;
+            state.cacheWriteInputTokenCount = 0;
+            state.reasoningTokenCount = 0;
+            state.tokenCacheManager.set_output_tokens(0);
+            state.outputTokenCount = 0;
+        });
     }
 
     /// Updates live progress only while the server has not reported an output counter.
@@ -453,49 +464,46 @@ impl OpenAIProvider {
         if estimated <= 0 {
             return;
         }
-        if let Ok(mut state) = self.state.lock() {
-            if state.reportedUsage.as_ref().is_some_and(|usage| usage.outputTokens.is_some()) {
+        self.state.update(|state| {
+            if state
+                .reportedUsage
+                .as_ref()
+                .is_some_and(|usage| usage.outputTokens.is_some())
+            {
                 return;
             }
             state.tokenCacheManager.set_output_tokens(estimated);
             state.outputTokenCount = state.tokenCacheManager.output_token_count();
-        }
+        });
     }
 
     fn is_cancelled(&self) -> bool {
-        self.state
-            .lock()
-            .map(|state| state.cancelled)
-            .unwrap_or(false)
+        self.state.load().cancelled
     }
 
     fn begin_request(&self) {
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             state.cancelled = false;
-        }
+        });
     }
 
     fn mark_cancelled(&self) {
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             state.cancelled = true;
             state.cancelGeneration = state.cancelGeneration.wrapping_add(1);
-            let _ = state.cancelSignal.send(state.cancelGeneration);
-        }
+        });
+        self.state.load().cancelSignal.notify_waiters();
     }
 
-    fn cancel_receiver(&self) -> watch::Receiver<u64> {
-        self.state
-            .lock()
-            .expect("OpenAIProvider state mutex poisoned")
-            .cancelSignal
-            .subscribe()
-    }
-
-    async fn waitForCancellation(mut receiver: watch::Receiver<u64>, observedGeneration: u64) {
-        while receiver.changed().await.is_ok() {
-            if *receiver.borrow() != observedGeneration {
-                break;
+    /// Waits for a cancellation generation newer than the request's observation.
+    async fn waitForCancellation(&self, observedGeneration: u64) {
+        let signal = self.state.load().cancelSignal.clone();
+        loop {
+            let cancelled = signal.notified();
+            if self.state.load().cancelGeneration != observedGeneration {
+                return;
             }
+            cancelled.await;
         }
     }
 
@@ -518,14 +526,13 @@ impl OpenAIProvider {
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
-        let receiver = self.cancel_receiver();
-        let observedGeneration = *receiver.borrow();
+        let observedGeneration = self.state.load().cancelGeneration;
         if self.is_cancelled() {
             return Err(AiServiceError::RequestCancelled);
         }
         let result = tokio::select! {
             response = request.send() => response,
-            _ = Self::waitForCancellation(receiver, observedGeneration) => Err(AiServiceError::RequestCancelled),
+            _ = self.waitForCancellation(observedGeneration) => Err(AiServiceError::RequestCancelled),
         };
         match &result {
             Ok(response) => AppLogger::v_with_level(
@@ -572,14 +579,13 @@ impl OpenAIProvider {
         &self,
         response: super::ProviderHttp::Response,
     ) -> Result<String, AiServiceError> {
-        let receiver = self.cancel_receiver();
-        let observedGeneration = *receiver.borrow();
+        let observedGeneration = self.state.load().cancelGeneration;
         if self.is_cancelled() {
             return Err(AiServiceError::RequestCancelled);
         }
         tokio::select! {
             text = response.text() => text,
-            _ = Self::waitForCancellation(receiver, observedGeneration) => Err(AiServiceError::RequestCancelled),
+            _ = self.waitForCancellation(observedGeneration) => Err(AiServiceError::RequestCancelled),
         }
     }
 
@@ -587,27 +593,25 @@ impl OpenAIProvider {
         &self,
         response: super::ProviderHttp::Response,
     ) -> Result<Value, AiServiceError> {
-        let receiver = self.cancel_receiver();
-        let observedGeneration = *receiver.borrow();
+        let observedGeneration = self.state.load().cancelGeneration;
         if self.is_cancelled() {
             return Err(AiServiceError::RequestCancelled);
         }
         tokio::select! {
             json = response.json() => json,
-            _ = Self::waitForCancellation(receiver, observedGeneration) => Err(AiServiceError::RequestCancelled),
+            _ = self.waitForCancellation(observedGeneration) => Err(AiServiceError::RequestCancelled),
         }
     }
 
     async fn delayRetryOrCancel(&self, retryAttempt: i32) -> Result<(), AiServiceError> {
-        let receiver = self.cancel_receiver();
-        let observedGeneration = *receiver.borrow();
+        let observedGeneration = self.state.load().cancelGeneration;
         if self.is_cancelled() {
             return Err(AiServiceError::RequestCancelled);
         }
         let delayMs = super::LlmRetryPolicy::LlmRetryPolicy::nextDelayMs(retryAttempt);
         tokio::select! {
             _ = defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(delayMs as u64) => Ok(()),
-            _ = Self::waitForCancellation(receiver, observedGeneration) => Err(AiServiceError::RequestCancelled),
+            _ = self.waitForCancellation(observedGeneration) => Err(AiServiceError::RequestCancelled),
         }
     }
 
@@ -701,11 +705,21 @@ impl OpenAIProvider {
         StructuredToolCallBridge::compileHistoryForProvider(chat_history, use_tool_call)
     }
 
+    /// Shares the immutable request prefix across short-lived transports.
+    pub(super) fn token_cache(&self) -> TokenCacheManager {
+        self.state.load().tokenCacheManager.clone()
+    }
+
+    /// Continues counting from the owning provider's last request.
+    pub(super) fn set_token_cache(&self, cache: &TokenCacheManager) {
+        self.state.update(|state| state.tokenCacheManager = cache.clone());
+    }
+
     /// Estimates a completed input without mutating reported usage or cache history.
     pub(crate) fn estimate_request(&self, body: &Value) -> i64 {
         let input = RequestTokenInput::from_request(body, self.use_responses_api);
-        let mut state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
-        input.count(&mut state.tokenCacheManager, false)
+        self.state
+            .update(|state| input.count(&mut state.tokenCacheManager, false))
     }
 
     /// Takes ownership of a message's string content field, restoring any other value untouched.
@@ -1021,9 +1035,8 @@ impl OpenAIProvider {
         let mut received_byte_count = 0usize;
         let mut response_stream = response.bytes_stream();
         let mut decoder = SseDecoder::default();
-        let receiver = self.cancel_receiver();
-        let observed_generation = *receiver.borrow();
-        let cancelled = Self::waitForCancellation(receiver, observed_generation);
+        let observed_generation = self.state.load().cancelGeneration;
+        let cancelled = self.waitForCancellation(observed_generation);
         tokio::pin!(cancelled);
 
         let result = async {
@@ -1989,7 +2002,7 @@ impl AIService for OpenAIProvider {
 
     /// Includes reported failed attempts while identifying sends whose usage is unknown.
     fn reported_token_usage(&self) -> Option<ProviderUsageSnapshot> {
-        let state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
+        let state = self.state.load();
         if state.previousAttemptUsage.is_empty() {
             return state.reportedUsage.clone();
         }
@@ -2012,37 +2025,28 @@ impl AIService for OpenAIProvider {
 
     fn input_token_count(&self) -> i64 {
         self.state
-            .lock()
-            .map(|state| state.tokenCacheManager.total_input_token_count())
-            .unwrap_or(0)
+            .load()
+            .tokenCacheManager
+            .total_input_token_count()
     }
 
     fn cached_input_token_count(&self) -> i64 {
         self.state
-            .lock()
-            .map(|state| state.tokenCacheManager.cached_input_token_count())
-            .unwrap_or(0)
+            .load()
+            .tokenCacheManager
+            .cached_input_token_count()
     }
 
     fn output_token_count(&self) -> i64 {
-        self.state
-            .lock()
-            .map(|state| state.tokenCacheManager.output_token_count())
-            .unwrap_or(0)
+        self.state.load().tokenCacheManager.output_token_count()
     }
 
     fn cache_write_input_token_count(&self) -> i64 {
-        self.state
-            .lock()
-            .map(|state| state.cacheWriteInputTokenCount)
-            .unwrap_or(0)
+        self.state.load().cacheWriteInputTokenCount
     }
 
     fn reasoning_token_count(&self) -> i64 {
-        self.state
-            .lock()
-            .map(|state| state.reasoningTokenCount)
-            .unwrap_or(0)
+        self.state.load().reasoningTokenCount
     }
 
     fn provider_model(&self) -> String {
@@ -2054,7 +2058,7 @@ impl AIService for OpenAIProvider {
     }
 
     fn reset_token_counts(&mut self) {
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             state.reportedUsage = None;
             state.previousAttemptUsage.clear();
             state.inputTokenCount = 0;
@@ -2063,7 +2067,7 @@ impl AIService for OpenAIProvider {
             state.reasoningTokenCount = 0;
             state.outputTokenCount = 0;
             state.tokenCacheManager.reset_token_counts();
-        }
+        });
     }
 
     fn cancel_streaming(&mut self) {
@@ -2120,15 +2124,10 @@ impl AIService for OpenAIProvider {
 }
 
 impl OpenAIProvider {
-    /// Runs one prepared request and preserves terminal failures on the shared response stream.
-    pub async fn send_prepared_request(
-        &mut self,
-        request: SendMessageRequest,
-        request_body: Value,
-    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
-        {
-            let input = RequestTokenInput::from_request(&request_body, self.use_responses_api);
-            let mut state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
+    /// Associates subsequent usage with the exact input entering the transport.
+    pub(super) fn begin_request_tokens(&self, body: &Value) {
+        let input = RequestTokenInput::from_request(body, self.use_responses_api);
+        self.state.update(|state| {
             state.inputTokenCount = input.count(&mut state.tokenCacheManager, true);
             state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
             state.reportedUsage = None;
@@ -2137,7 +2136,16 @@ impl OpenAIProvider {
             state.reasoningTokenCount = 0;
             state.tokenCacheManager.set_output_tokens(0);
             state.outputTokenCount = 0;
-        }
+        });
+    }
+
+    /// Runs one prepared request and preserves terminal failures on the shared response stream.
+    pub async fn send_prepared_request(
+        &mut self,
+        request: SendMessageRequest,
+        request_body: Value,
+    ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
+        self.begin_request_tokens(&request_body);
         self.begin_request();
         if request.stream {
             let output = SharedAiResponseStream::new();

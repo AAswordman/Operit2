@@ -2,7 +2,9 @@
 #![allow(non_snake_case)]
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
 
 use operit_host_api::HostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentLocalDateTime;
@@ -38,7 +40,7 @@ impl ExecutionOwner {
 /// Retains every accepted invocation until its runtime is released.
 #[derive(Default)]
 pub struct PackageExecutionManager {
-    executions: Mutex<BTreeMap<String, Arc<PackageExecution>>>,
+    executions: ArcSwap<BTreeMap<String, Arc<PackageExecution>>>,
     completed: Arc<tokio::sync::Notify>,
 }
 
@@ -48,10 +50,10 @@ pub struct PackageExecution {
     toolName: String,
     owner: ExecutionOwner,
     completed: Arc<tokio::sync::Notify>,
-    state: Mutex<ExecutionState>,
+    state: ArcSwap<ExecutionState>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ExecutionState {
     output: Vec<String>,
     delivered: usize,
@@ -69,10 +71,13 @@ impl PackageExecutionManager {
             toolName,
             owner: ExecutionOwner::fromTurn(turn),
             completed: self.completed.clone(),
-            state: Mutex::new(ExecutionState::default()),
+            state: ArcSwap::from_pointee(ExecutionState::default()),
         });
-        self.executions.lock().map_err(|_| "Package executions are poisoned")?
-            .insert(execution.id.clone(), execution.clone());
+        self.executions.rcu(|current| {
+            let mut executions = (**current).clone();
+            executions.insert(execution.id.clone(), execution.clone());
+            executions
+        });
         Ok(execution)
     }
 
@@ -84,7 +89,7 @@ impl PackageExecutionManager {
 
     /// Applies native ownership to explicit lookups and conversation-wide snapshots alike.
     fn selectOwned(&self, owner: &ExecutionOwner, id: Option<&str>) -> Result<Vec<Arc<PackageExecution>>, String> {
-        let executions = self.executions.lock().map_err(|_| "Package executions are poisoned")?;
+        let executions = self.executions.load();
         if let Some(id) = id {
             let execution = executions.get(id).filter(|execution| &execution.owner == owner)
                 .ok_or_else(|| {
@@ -96,7 +101,7 @@ impl PackageExecutionManager {
             return Ok(vec![execution.clone()]);
         }
         Ok(executions.values().filter(|execution| &execution.owner == owner)
-            .filter(|execution| !execution.state.lock().expect("Package execution is poisoned").finalDelivered)
+            .filter(|execution| !execution.state.load().finalDelivered)
             .cloned().collect())
     }
 
@@ -126,9 +131,9 @@ impl PackageExecutionManager {
                         result: ToolResultData::JsonResultData(JsonResultData { value: json!({"status": "idle"}) }), error: None },
                 };
                 let pending = executions.iter().filter(|execution|
-                    !execution.state.lock().expect("Package execution is poisoned").finalDelivered).count();
+                    !execution.state.load().finalDelivered).count();
                 let currentPending = selected.is_some_and(|execution|
-                    !execution.state.lock().expect("Package execution is poisoned").finalDelivered);
+                    !execution.state.load().finalDelivered);
                 if pending > usize::from(currentPending) {
                     setReceiptField(&mut result.result, "pending_execution_count", &json!(pending));
                 }
@@ -163,7 +168,7 @@ mod tests {
         }]));
         let foreground = execution.receipt(false);
         assert_eq!(foreground.result.modelData().toBusinessValue(), json!({"changed":1}));
-        execution.state.lock().unwrap().output.push("progress".into());
+        execution.pushOutput("progress".into());
         for forWait in [false, true] {
             let mut receipt = execution.receipt(forWait);
             setReceiptField(&mut receipt.result, "pending_execution_count", &json!(2));
@@ -193,9 +198,13 @@ mod tests {
     fn execution(manager: &PackageExecutionManager, id: &str, chat: &str) -> Arc<PackageExecution> {
         let execution = Arc::new(PackageExecution {
             id: id.into(), toolName: "fixture:slow".into(), owner: owner(chat),
-            completed: manager.completed.clone(), state: Mutex::new(ExecutionState::default()),
+            completed: manager.completed.clone(), state: ArcSwap::from_pointee(ExecutionState::default()),
         });
-        manager.executions.lock().unwrap().insert(id.into(), execution.clone());
+        manager.executions.rcu(|current| {
+            let mut executions = (**current).clone();
+            executions.insert(id.into(), execution.clone());
+            executions
+        });
         execution
     }
 
@@ -261,9 +270,13 @@ mod tests {
         let foreign = Arc::new(PackageExecution {
             owner: ExecutionOwner { extensionOwner: "other".into(), ..owner("chat-a") },
             id: "foreign_owner".into(), toolName: "fixture:slow".into(), completed: manager.completed.clone(),
-            state: Mutex::new(ExecutionState::default()),
+            state: ArcSwap::from_pointee(ExecutionState::default()),
         });
-        manager.executions.lock().unwrap().insert(foreign.id.clone(), foreign);
+        manager.executions.rcu(|current| {
+            let mut executions = (**current).clone();
+            executions.insert(foreign.id.clone(), foreign.clone());
+            executions
+        });
         let error = manager.selectOwned(&owner("chat-a"), Some("typo")).err().unwrap();
         assert!(error.contains("package_completed, package_pending"), "{error}");
         assert!(error.contains("without execution_id"));
@@ -286,7 +299,7 @@ mod tests {
         let output = payload(manager.wait(&selected, &scheduler, 20_000, true).await.unwrap());
         assert_eq!(output["execution_id"], "done");
         assert_eq!(output["pending_execution_count"], 1);
-        assert!(running.state.lock().unwrap().result.is_none());
+        assert!(running.state.load().result.is_none());
         assert_eq!(manager.selectOwned(&owner("chat"), None).unwrap().len(), 2);
     }
 
@@ -318,7 +331,7 @@ mod tests {
         let manager = PackageExecutionManager::default();
         let execution = execution(&manager, "large", "chat");
         let original = "雪🌍\n\"\\".repeat(20_000);
-        execution.state.lock().unwrap().output.push(original.clone());
+        execution.pushOutput(original.clone());
         execution.finish(result());
         let mut received = String::new();
         loop {
@@ -376,7 +389,7 @@ mod tests {
         use crate::ConversationMarkupManager::ConversationMarkupManager;
         let manager = PackageExecutionManager::default();
         let execution = execution(&manager, "failed-output", "chat");
-        execution.state.lock().unwrap().output.push("progress before failure".into());
+        execution.pushOutput("progress before failure".into());
         execution.finish(Ok(vec![ToolResult { toolName: "fixture:slow".into(), success: false,
             result: stringResultData(""), error: Some("actual failure".into()) }]));
         let foreground = execution.receipt(false);
@@ -436,31 +449,54 @@ impl PackageExecution {
         CURRENT_EXECUTION.try_with(|execution| {
             let execution = execution.clone();
             Arc::new(move |value| {
-                execution.state.lock().expect("Package execution is poisoned").output.push(value);
+                execution.pushOutput(value);
             }) as Arc<dyn Fn(String) + Send + Sync>
         }).ok()
     }
 
+    /// Appends a callback event to the execution's ordered output snapshot.
+    fn pushOutput(&self, value: String) {
+        self.state.rcu(|current| {
+            let mut state = (**current).clone();
+            state.output.push(value.clone());
+            state
+        });
+    }
+
     /// Records actual completion once; foreground wait expiry never enters this path.
     pub fn finish(&self, result: Result<Vec<ToolResult>, String>) {
-        self.state.lock().expect("Package execution is poisoned").result = Some(result);
+        self.state.rcu(|current| {
+            let mut state = (**current).clone();
+            state.result = Some(result.clone());
+            state
+        });
         self.completed.notify_waiters();
     }
 
     /// Reports whether the invocation has finished, regardless of buffered output.
     fn isFinished(&self) -> bool {
-        self.state.lock().expect("Package execution is poisoned").result.is_some()
+        self.state.load().result.is_some()
     }
 
     /// Identifies available output when selecting a receipt at the wait deadline.
     fn hasUnreadOutput(&self) -> bool {
-        let state = self.state.lock().expect("Package execution is poisoned");
+        let state = self.state.load();
         state.delivered < state.output.len()
     }
 
     /// Consumes only newly produced output while retaining the final result for explicit later reads.
     fn receipt(&self, forWait: bool) -> ToolResult {
-        let mut state = self.state.lock().expect("Package execution is poisoned");
+        let mut result = None;
+        self.state.rcu(|current| {
+            let mut state = (**current).clone();
+            result = Some(self.buildReceipt(&mut state, forWait));
+            state
+        });
+        result.expect("Receipt is built by the committed state update")
+    }
+
+    /// Builds a receipt and advances the cursor in the same state update.
+    fn buildReceipt(&self, state: &mut ExecutionState, forWait: bool) -> ToolResult {
         let mut output = Vec::new();
         let mut budget = MAX_OUTPUT_JSON_BYTES;
         while state.delivered < state.output.len() && budget > 256 {

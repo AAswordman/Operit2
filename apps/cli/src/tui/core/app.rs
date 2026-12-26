@@ -7416,7 +7416,7 @@ impl OperitTui {
                 }
             }
             ControlPanelPending::ClearLog => {
-                AppLogger::reset_log_file();
+                AppLogger::reset_log_file().await;
                 self.refresh_control_panel().await;
                 if let Some(panel) = self.control_panel.as_mut() {
                     panel.status = Some("log cleared".to_string());

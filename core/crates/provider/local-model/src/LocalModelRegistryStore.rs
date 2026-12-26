@@ -1,4 +1,6 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use tokio::sync::{Mutex, MutexGuard};
 #[cfg(test)]
 use std::{
     fs,
@@ -15,7 +17,7 @@ use thiserror::Error;
 
 use crate::LocalModelRegistry::LocalModelRegistrySnapshot;
 
-static REGISTRY_UPDATE: Mutex<()> = Mutex::new(());
+static REGISTRY_UPDATE: Mutex<()> = Mutex::const_new(());
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum LocalModelRegistryStoreError {
@@ -94,8 +96,14 @@ impl LocalModelRegistryStore {
         Ok(snapshot)
     }
 
-    /// Writes the installed model and engine registry snapshot.
-    pub fn write(
+    /// Replaces the installed model and engine registry snapshot in the writer queue.
+    pub async fn write(&self, snapshot: &LocalModelRegistrySnapshot) -> Result<(), LocalModelRegistryStoreError> {
+        let transaction = self.beginUpdate().await;
+        transaction.store.writeSnapshot(snapshot)
+    }
+
+    /// Writes the full snapshot while its transaction owns the writer slot.
+    fn writeSnapshot(
         &self,
         snapshot: &LocalModelRegistrySnapshot,
     ) -> Result<(), LocalModelRegistryStoreError> {
@@ -107,16 +115,31 @@ impl LocalModelRegistryStore {
     }
 
     /// Applies and publishes a change against the latest registry snapshot.
-    pub fn update<T>(
+    pub async fn update<T>(
         &self,
         change: impl FnOnce(&mut LocalModelRegistrySnapshot) -> T,
     ) -> Result<T, LocalModelRegistryStoreError> {
-        let _guard = REGISTRY_UPDATE
-            .lock()
-            .map_err(|error| LocalModelRegistryStoreError::Storage(error.to_string()))?;
-        let mut snapshot = self.read()?;
+        self.beginUpdate().await.update(change)
+    }
+
+    /// Queues for exclusive registry updates before asset publication or removal.
+    pub(crate) async fn beginUpdate(&self) -> LocalModelRegistryUpdate<'_> {
+        LocalModelRegistryUpdate { store: self, _guard: REGISTRY_UPDATE.lock().await }
+    }
+}
+
+/// Owns one file publication and registry update without further suspension.
+pub(crate) struct LocalModelRegistryUpdate<'a> {
+    store: &'a LocalModelRegistryStore,
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl LocalModelRegistryUpdate<'_> {
+    /// Applies the change once and publishes the resulting registry snapshot.
+    pub(crate) fn update<T>(self, change: impl FnOnce(&mut LocalModelRegistrySnapshot) -> T) -> Result<T, LocalModelRegistryStoreError> {
+        let mut snapshot = self.store.read()?;
         let result = change(&mut snapshot);
-        self.write(&snapshot)?;
+        self.store.writeSnapshot(&snapshot)?;
         Ok(result)
     }
 }

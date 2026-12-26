@@ -16,10 +16,10 @@ node-state = []
 # Business replication requires a Host SQLite transaction database. Endpoints
 # keep authority in their bounded node-local projection and need no SQL engine.
 sqlite-journal = []
-full = ["dep:arc-swap", "node-state", "sqlite-journal", "dep:operit-model", "dep:regex", "dep:jieba-rs", "dep:turso_parser", "operit-util/full"]
+full = ["node-state", "sqlite-journal", "dep:operit-model", "dep:regex", "dep:jieba-rs", "dep:turso_parser", "operit-util/full"]
 
 [dependencies]
-arc-swap = { version = "1.9.5", optional = true }
+arc-swap = "1.9.5"
 base64.workspace = true
 chacha20poly1305 = "0.10"
 chrono.workspace = true
@@ -37,9 +37,11 @@ serde_json = { workspace = true, features = ["raw_value"] }
 turso_parser = { version = "0.8.3", default-features = false, optional = true }
 sha2.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
 operit-host-native-scheduler = { path = "../../../../hosts/common/operit-host-native-scheduler", default-features = false }
 image.workspace = true
 operit-host-native-storage = { path = "../../../../hosts/common/operit-host-native-storage" }

@@ -1,10 +1,15 @@
+use arc_swap::{ArcSwap, ArcSwapOption};
 use crate::AppLogger::AppLogger;
+use crate::OrderedCallbacks::OrderedCallbacks;
 use crate::stream::HotStream::{
-    mutable_shared_stream, MutableSharedStreamImpl, SharedStream,
+    mutable_shared_stream, JournalEdit, MutableSharedStreamImpl, SharedStream, StreamJournal,
 };
 use crate::stream::Stream::{CollectFuture, Stream};
 use crate::stream::TextStreamRevisionTracker::TextStreamRevisionTracker;
-use std::sync::{Arc, Mutex};
+use im::Vector;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::task::Poll;
 
 const REVISABLE_STREAM_LOG_TAG: &str = "RevisableTextStream";
 
@@ -30,7 +35,114 @@ pub enum ResponseStreamItem {
 #[derive(Clone, Debug)]
 enum ResponseItemStream {
     Chunks,
-    Ordered(MutableSharedStreamImpl<ResponseStreamItem>),
+    Ordered(Arc<OrderedResponse>),
+}
+
+/// Holds persistent chunks and the boundaries still eligible for rollback.
+#[derive(Clone, Default)]
+struct RenderedResponse {
+    prefix: Arc<String>,
+    chunks: Vector<Arc<str>>,
+    bytes: usize,
+    savepoints: BTreeMap<String, (usize, usize)>,
+}
+
+impl RenderedResponse {
+    /// Builds the current display text from immutable chunks.
+    fn content(&self) -> String {
+        let mut content = String::with_capacity(self.prefix.len() + self.bytes);
+        content.push_str(&self.prefix);
+        for chunk in &self.chunks { content.push_str(chunk); }
+        content
+    }
+}
+
+type ProjectResponse = Box<dyn FnMut(()) + Send>;
+
+struct OrderedResponse {
+    journal: StreamJournal<ResponseStreamItem, RenderedResponse>,
+    project: OrderedCallbacks<(), ProjectResponse>,
+}
+
+impl std::fmt::Debug for OrderedResponse {
+    /// Reports the response journal without formatting callbacks.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.journal.fmt(formatter)
+    }
+}
+
+impl OrderedResponse {
+    /// Projects ordered values onto the legacy chunk and revision subscription channels.
+    fn new(chunks: MutableSharedStreamImpl<String>, revisions: MutableSharedStreamImpl<TextStreamEvent>) -> Self {
+        let journal = StreamJournal::new(RenderedResponse::default(), 0);
+        let (_, _, mut tail) = journal.subscribe(false);
+        let project: ProjectResponse = Box::new(move |()| {
+            loop {
+                match tail.try_recv() {
+                    Poll::Ready(Some(ResponseStreamItem::Chunk(chunk))) => chunks.emit_live(chunk),
+                    Poll::Ready(Some(ResponseStreamItem::Revision(event))) => revisions.emit(event),
+                    Poll::Ready(None) => {
+                        chunks.close();
+                        revisions.close();
+                        return;
+                    }
+                    Poll::Pending => return,
+                }
+            }
+        });
+        Self { journal, project: OrderedCallbacks::new(project) }
+    }
+
+    /// Commits a chunk or revision and makes it available to all projections in order.
+    fn emit(&self, item: ResponseStreamItem) {
+        let item = Arc::new(item);
+        let (accepted, missing) = self.journal.update(|current, closed| {
+            if closed { return ((false, false), None); }
+            let mut next = current.clone();
+            let missing = match item.as_ref() {
+                ResponseStreamItem::Chunk(chunk) => {
+                    // Empty chunks remain live events, but do not change the rendered boundary.
+                    if !chunk.is_empty() {
+                        next.bytes += chunk.len();
+                        next.chunks.push_back(Arc::from(chunk.as_str()));
+                    }
+                    false
+                }
+                ResponseStreamItem::Revision(event) => match event.event_type {
+                    TextStreamEventType::Savepoint => {
+                        next.savepoints.insert(event.id.clone(), (next.bytes, next.chunks.len()));
+                        false
+                    }
+                    TextStreamEventType::Rollback => {
+                        if let Some(&(bytes, chunks)) = next.savepoints.get(&event.id) {
+                            next.bytes = bytes;
+                            next.chunks.truncate(chunks);
+                            next.savepoints.retain(|_, (position, _)| *position <= bytes);
+                            false
+                        } else { true }
+                    }
+                },
+            };
+            ((true, missing), Some(JournalEdit { state: Some(Arc::new(next)), events: vec![item.clone()], ..Default::default() }))
+        });
+        if accepted { self.project.submit(()); }
+        if missing {
+            if let ResponseStreamItem::Revision(event) = item.as_ref() {
+                AppLogger::w(REVISABLE_STREAM_LOG_TAG, &format!("shared text stream rollback skipped; savepoint {} is not active", event.id));
+            }
+        }
+    }
+
+    /// Closes the primary journal, then drains accepted values into the legacy observers.
+    fn close(&self) {
+        self.journal.close();
+        self.project.submit(());
+    }
+}
+
+impl Drop for OrderedResponse {
+    /// Closes the legacy projections when their last owning wrapper is dropped.
+    fn drop(&mut self) { self.close(); }
 }
 
 pub trait TextStreamEventCarrier {
@@ -40,7 +152,7 @@ pub trait TextStreamEventCarrier {
 /// Shares a terminal producer failure with a cold stream wrapper.
 #[derive(Clone, Debug, Default)]
 pub struct TerminalFailureState {
-    value: Arc<Mutex<Option<String>>>,
+    value: Arc<ArcSwapOption<String>>,
 }
 
 impl TerminalFailureState {
@@ -51,18 +163,12 @@ impl TerminalFailureState {
 
     /// Records the error that ended the producer.
     pub fn set(&self, error: String) {
-        *self
-            .value
-            .lock()
-            .expect("terminal failure state mutex poisoned") = Some(error);
+        self.value.store(Some(Arc::new(error)));
     }
 
     /// Returns the producer error retained by the wrapper.
     pub fn get(&self) -> Option<String> {
-        self.value
-            .lock()
-            .expect("terminal failure state mutex poisoned")
-            .clone()
+        self.value.load().as_deref().cloned()
     }
 }
 
@@ -249,10 +355,8 @@ pub struct DelegatingRevisableSharedTextStream {
     pub upstream: MutableSharedStreamImpl<String>,
     pub event_channel: MutableSharedStreamImpl<TextStreamEvent>,
     item_stream: ResponseItemStream,
-    terminalFailure: Arc<Mutex<Option<String>>>,
-    initialContent: Arc<Mutex<String>>,
-    renderedSegment: Arc<Mutex<TextStreamRevisionTracker>>,
-    emitOrder: Arc<Mutex<()>>,
+    terminalFailure: TerminalFailureState,
+    initialContent: Arc<ArcSwap<String>>,
 }
 
 impl DelegatingRevisableSharedTextStream {
@@ -269,11 +373,8 @@ impl DelegatingRevisableSharedTextStream {
         upstream: MutableSharedStreamImpl<String>,
         event_channel: MutableSharedStreamImpl<TextStreamEvent>,
     ) -> Self {
-        Self::with_item_stream(
-            upstream,
-            event_channel,
-            ResponseItemStream::Ordered(mutable_shared_stream(usize::MAX)),
-        )
+        let ordered = OrderedResponse::new(upstream.clone(), event_channel.clone());
+        Self::with_item_stream(upstream, event_channel, ResponseItemStream::Ordered(Arc::new(ordered)))
     }
 
     /// Creates a shared stream with one concrete ordered-item strategy.
@@ -286,89 +387,46 @@ impl DelegatingRevisableSharedTextStream {
             upstream,
             event_channel,
             item_stream,
-            terminalFailure: Arc::new(Mutex::new(None)),
-            initialContent: Arc::new(Mutex::new(String::new())),
-            renderedSegment: Arc::new(Mutex::new(TextStreamRevisionTracker::new(""))),
-            emitOrder: Arc::new(Mutex::new(())),
+            terminalFailure: TerminalFailureState::new(),
+            initialContent: Arc::new(ArcSwap::from_pointee(String::new())),
         }
     }
 
     /// Emits one response chunk to both legacy and ordered subscribers.
-    ///
-    /// Holds the emit-order lock so a subscriber attaching concurrently captures the
-    /// chunk in exactly one of the replay snapshot and the live tail.
     pub fn emit_chunk(&self, chunk: String) {
-        let _emitOrder = self
-            .emitOrder
-            .lock()
-            .expect("shared text stream emit order mutex poisoned");
         match &self.item_stream {
-            ResponseItemStream::Ordered(orderedItems) => {
-                self.renderedSegment.lock()
-                    .expect("shared text stream rendered segment mutex poisoned").append(&chunk);
-                orderedItems.emit_live(ResponseStreamItem::Chunk(chunk.clone()));
-                self.upstream.emit_live(chunk);
-            }
+            ResponseItemStream::Ordered(ordered) => ordered.emit(ResponseStreamItem::Chunk(chunk)),
             ResponseItemStream::Chunks => self.upstream.emit(chunk),
         }
     }
 
     /// Emits one response revision to both legacy and ordered subscribers.
     pub fn emit_revision(&self, event: TextStreamEvent) {
-        let _emitOrder = self
-            .emitOrder
-            .lock()
-            .expect("shared text stream emit order mutex poisoned");
-        {
-            let mut renderedSegment = self
-                .renderedSegment
-                .lock()
-                .expect("shared text stream rendered segment mutex poisoned");
-            match event.event_type {
-                TextStreamEventType::Savepoint => renderedSegment.savepoint(&event.id),
-                TextStreamEventType::Rollback => {
-                    if renderedSegment.rollback(&event.id).is_none() {
-                        AppLogger::w(
-                            REVISABLE_STREAM_LOG_TAG,
-                            &format!(
-                                "shared text stream rollback skipped; savepoint {} is not active",
-                                event.id
-                            ),
-                        );
-                    }
-                }
-            }
-        }
-        let ResponseItemStream::Ordered(orderedItems) = &self.item_stream else {
+        let ResponseItemStream::Ordered(ordered) = &self.item_stream else {
             panic!("revisable response stream must preserve item order");
         };
-        orderedItems.emit_live(ResponseStreamItem::Revision(event.clone()));
-        self.event_channel.emit(event);
+        ordered.emit(ResponseStreamItem::Revision(event));
     }
 
-    /// Closes every response channel after the producer has finished.
+    /// Closes every response channel after draining its committed output.
     pub fn close(&self) {
-        self.upstream.close();
-        self.event_channel.close();
-        if let ResponseItemStream::Ordered(orderedItems) = &self.item_stream {
-            orderedItems.close();
+        match &self.item_stream {
+            ResponseItemStream::Ordered(ordered) => ordered.close(),
+            ResponseItemStream::Chunks => {
+                self.upstream.close();
+                self.event_channel.close();
+            }
         }
     }
 
     /// Records the terminal failure that stopped this shared text stream.
     pub fn set_terminal_failure(&self, error: String) {
-        *self
-            .terminalFailure
-            .lock()
-            .expect("shared text stream terminal failure mutex poisoned") = Some(error);
+        self.terminalFailure.set(error);
     }
 
     /// Returns the terminal failure recorded for this shared text stream.
     pub fn terminal_failure(&self) -> Option<String> {
-        self.terminalFailure
-            .lock()
-            .expect("shared text stream terminal failure mutex poisoned")
-            .clone()
+        self.terminalFailure.get()
     }
 
     /// Returns a cloneable text-only stream for lifecycle subscribers.
@@ -378,31 +436,37 @@ impl DelegatingRevisableSharedTextStream {
 
     /// Stores the retained content that precedes newly emitted text chunks.
     pub fn set_initial_content(&self, content: String) {
-        *self
-            .initialContent
-            .lock()
-            .expect("shared text stream initial content mutex poisoned") = content;
+        let prefix = Arc::new(content);
+        match &self.item_stream {
+            ResponseItemStream::Chunks => self.initialContent.store(prefix),
+            ResponseItemStream::Ordered(ordered) => ordered.journal.update(|current, _| {
+                let mut next = current.clone();
+                next.prefix = prefix.clone();
+                ((), Some(JournalEdit { state: Some(Arc::new(next)), ..Default::default() }))
+            }),
+        }
     }
 
     /// Returns the retained content that precedes newly emitted text chunks.
     pub fn initial_content(&self) -> String {
-        self.initialContent
-            .lock()
-            .expect("shared text stream initial content mutex poisoned")
-            .clone()
+        match &self.item_stream {
+            ResponseItemStream::Chunks => (**self.initialContent.load()).clone(),
+            ResponseItemStream::Ordered(ordered) => (*ordered.journal.state().prefix).clone(),
+        }
     }
 
-    /// Returns the currently renderable text represented by the retained prefix and emitted segment.
+    /// Returns the rendered text at one committed revision boundary.
     pub fn current_render_content(&self) -> String {
-        let initialContent = self.initial_content();
-        let segmentContent = match &self.item_stream {
-            ResponseItemStream::Chunks => self.upstream.replay_cache().concat(),
-            ResponseItemStream::Ordered(_) => self.renderedSegment.lock()
-                .expect("shared text stream rendered segment mutex poisoned")
-                .current_content().to_owned(),
-        };
-        format!("{initialContent}{segmentContent}")
+        match &self.item_stream {
+            ResponseItemStream::Chunks => {
+                let mut text = self.initial_content();
+                for chunk in self.upstream.replay_cache() { text.push_str(&chunk); }
+                text
+            }
+            ResponseItemStream::Ordered(ordered) => ordered.journal.state().content(),
+        }
     }
+
 }
 
 impl Stream for DelegatingRevisableSharedTextStream {
@@ -455,13 +519,7 @@ impl RevisableTextStream for DelegatingRevisableSharedTextStream {
         DelegatingRevisableSharedTextStream::terminal_failure(self)
     }
 
-    /// Delivers the current rendered text, then values emitted after subscription.
-    ///
-    /// Captures the snapshot, its active savepoints, and the live subscription under one
-    /// lock so a concurrent emit lands in exactly one of replay and tail. Savepoints
-    /// recorded before subscription are replayed at their content positions, so a late
-    /// subscriber observes the same savepoint and chunk sequence as an early one and can
-    /// still resolve later rollbacks.
+    /// Captures the rendered state and its savepoints at the live subscription boundary.
     fn collect_ordered<'a>(
         &'a mut self,
         collector: &'a mut dyn FnMut(ResponseStreamItem),
@@ -476,33 +534,11 @@ impl RevisableTextStream for DelegatingRevisableSharedTextStream {
             }
             ResponseItemStream::Ordered(items) => items,
         };
-        let (snapshot, renderedLen, mut savepoints, mut tail) = {
-            let _emitOrder = self
-                .emitOrder
-                .lock()
-                .expect("shared text stream emit order mutex poisoned");
-            let (snapshot, renderedLen, savepoints) = {
-                let renderedSegment = self
-                    .renderedSegment
-                    .lock()
-                    .expect("shared text stream rendered segment mutex poisoned");
-                let initialContent = self
-                    .initialContent
-                    .lock()
-                    .expect("shared text stream initial content mutex poisoned");
-                let state = renderedSegment.state();
-                (
-                    format!("{initialContent}{}", state.content),
-                    state.content.len(),
-                    state.savepoints,
-                )
-            };
-            let tail = orderedItems.listen_tail();
-            let mut savepoints: Vec<(String, usize)> = savepoints.into_iter().collect();
-            savepoints.sort_by_key(|(_, position)| *position);
-            (snapshot, renderedLen, savepoints, tail)
-        };
-        let initialLen = snapshot.len() - renderedLen;
+        let (state, _, mut tail) = orderedItems.journal.subscribe(false);
+        let snapshot = state.content();
+        let initialLen = state.prefix.len();
+        let mut savepoints: Vec<_> = state.savepoints.iter().map(|(id, (position, _))| (id.clone(), *position)).collect();
+        savepoints.sort_by_key(|(_, position)| *position);
         Box::pin(async move {
             let mut cursor = 0usize;
             for (id, position) in savepoints.drain(..) {
@@ -629,6 +665,7 @@ pub fn empty_revisable_event_channel() -> MutableSharedStreamImpl<TextStreamEven
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use super::*;
 
     /// Verifies retained render content is shared by every stream clone.
@@ -835,4 +872,43 @@ mod tests {
             ]
         );
     }
+
+    /// A legacy observer can publish revisions and close during a chunk notification.
+    #[tokio::test]
+    async fn legacy_waker_can_reenter_revisions_and_close() {
+        use std::future::Future;
+        use std::task::{Context, Wake, Waker};
+
+        struct Revise(DelegatingRevisableSharedTextStream);
+        impl Wake for Revise {
+            /// Rolls back a nested attempt and closes after the accepted chunk.
+            fn wake(self: Arc<Self>) {
+                self.0.emit_revision(TextStreamEvent { event_type: TextStreamEventType::Savepoint, id: "retry".into() });
+                self.0.emit_chunk("discarded".into());
+                self.0.emit_revision(TextStreamEvent { event_type: TextStreamEventType::Rollback, id: "retry".into() });
+                self.0.emit_chunk("accepted".into());
+                self.0.close();
+            }
+        }
+
+        let mut stream = DelegatingRevisableSharedTextStream::new_ordered(
+            mutable_shared_stream(usize::MAX), mutable_shared_stream(usize::MAX),
+        );
+        let mut chunks = stream.chunk_stream().listen_tail();
+        let mut revisions = stream.event_channel.listen_tail();
+        let waker = Waker::from(Arc::new(Revise(stream.clone())));
+        let mut waiting = Box::pin(chunks.recv());
+        assert!(waiting.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
+        drop(waiting);
+        stream.emit_chunk("prefix ".into());
+        assert_eq!(chunks.recv().await.as_deref(), Some("prefix "));
+        assert_eq!(chunks.recv().await.as_deref(), Some("discarded"));
+        assert_eq!(chunks.recv().await.as_deref(), Some("accepted"));
+        assert_eq!(chunks.recv().await, None);
+        assert_eq!(revisions.recv().await.unwrap().event_type, TextStreamEventType::Savepoint);
+        assert_eq!(revisions.recv().await.unwrap().event_type, TextStreamEventType::Rollback);
+        assert_eq!(revisions.recv().await, None);
+        assert_eq!(collect_revised_text(&mut stream).await.unwrap(), "prefix accepted");
+    }
+
 }

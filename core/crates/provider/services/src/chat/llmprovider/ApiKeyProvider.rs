@@ -15,7 +15,7 @@ pub enum ApiKeyOutcome {
     Transport,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct KeyHealth {
     blocked: bool,
     retry_at: i64,
@@ -24,7 +24,7 @@ struct KeyHealth {
 }
 
 /// Node-local health shared by every model and concurrent request in one runtime namespace.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ApiKeyPoolState {
     health: HashMap<(String, String), KeyHealth>,
 }
@@ -36,7 +36,7 @@ pub fn credential_id(key: &str) -> String {
 
 impl ApiKeyPoolState {
     /// Keeps the current healthy key; selects another eligible key only when it cannot be used.
-    pub fn reserve(&mut self, provider: &mut ProviderProfile, now: i64) -> Result<String, String> {
+    pub fn reserve(&self, provider: &mut ProviderProfile, now: i64) -> Result<String, String> {
         if !provider.useMultipleApiKeys {
             return Ok(provider.apiKey.trim().to_string());
         }

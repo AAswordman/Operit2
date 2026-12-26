@@ -240,7 +240,7 @@ pub fn to_core_reply_value(value: impl serde::Serialize) -> Result<CoreValue, Co
 }
 
 /// Reads one revision-owned immutable snapshot without cloning the underlying state tree.
-pub fn core_state_snapshot<T: Serialize + Clone + PartialEq>(state: &StateFlow<T>) -> Result<CoreValue, CoreLinkError> {
+pub fn core_state_snapshot<T: Serialize + Clone + PartialEq + Sync>(state: &StateFlow<T>) -> Result<CoreValue, CoreLinkError> {
     let (value, attachments) = state.cachedProjection("rslink.snapshot", |value| {
         operit_link::withCoreStreamCaptureSync(|| to_core_reply_value(value))
     });
@@ -471,7 +471,7 @@ pub fn core_state_flow_event_stream<T>(
     attachment_adopter: CoreStreamAttachmentAdopter,
 ) -> Result<CoreEventStream, CoreLinkError>
 where
-    T: Serialize + Clone + PartialEq + Send + 'static,
+    T: Serialize + Clone + PartialEq + Send + Sync + 'static,
 {
     let (sender, receiver) = core_event_stream_channel();
     let request_id = request.requestId;
@@ -502,7 +502,7 @@ pub fn core_route_state_flow_event_stream<T>(
     request: CoreWatchRequest,
 ) -> Result<CoreEventStream, CoreLinkError>
 where
-    T: Serialize + Clone + PartialEq + Send + 'static,
+    T: Serialize + Clone + PartialEq + Send + Sync + 'static,
 {
     core_state_flow_event_stream(state_flow, request, require_empty_core_stream_attachments())
 }
@@ -512,7 +512,7 @@ pub async fn core_state_flow_from_stream<T>(
     stream: CoreEventStream,
 ) -> Result<StateFlow<T>, CoreLinkError>
 where
-    T: DeserializeOwned + Clone + PartialEq + Send + 'static,
+    T: DeserializeOwned + Clone + PartialEq + Send + Sync + 'static,
 {
     core_state_flow_from_stream_with_decoder(stream, Arc::new(from_core_response_value::<T>)).await
 }
@@ -523,7 +523,7 @@ async fn core_state_flow_from_stream_with_decoder<T>(
     decoder: Arc<dyn Fn(CoreValue) -> Result<T, CoreLinkError> + Send + Sync>,
 ) -> Result<StateFlow<T>, CoreLinkError>
 where
-    T: Clone + PartialEq + Send + 'static,
+    T: Clone + PartialEq + Send + Sync + 'static,
 {
     AppLogger::trace("CoreRouteStream", "state_flow.wait_snapshot");
     let first = match stream.recv().await {
@@ -747,7 +747,7 @@ pub async fn core_route_state_flow<T>(
     args: CoreValue,
 ) -> Result<StateFlow<T>, CoreLinkError>
 where
-    T: DeserializeOwned + Clone + PartialEq + Send + 'static,
+    T: DeserializeOwned + Clone + PartialEq + Send + Sync + 'static,
 {
     AppLogger::trace(
         "CoreRouteStream",
@@ -807,7 +807,7 @@ pub async fn core_route_state_flow_with_local_source<T>(
     local_state_flow: StateFlow<T>,
 ) -> Result<StateFlow<T>, CoreLinkError>
 where
-    T: Serialize + DeserializeOwned + Clone + PartialEq + Send + 'static,
+    T: Serialize + DeserializeOwned + Clone + PartialEq + Send + Sync + 'static,
 {
     AppLogger::trace(
         "CoreRouteStream",

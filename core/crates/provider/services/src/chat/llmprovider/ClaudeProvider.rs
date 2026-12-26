@@ -10,7 +10,9 @@ use async_trait::async_trait;
 use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use crate::snapshot::Snapshot;
 
 use super::StreamingResponseLines::SseDecoder;
 use super::StructuredToolCallBridge::StructuredToolCallBridge;
@@ -41,11 +43,11 @@ pub struct ClaudeProvider {
     pub custom_headers: Vec<(String, String)>,
     anthropic_prompt_cache_policy: AnthropicPromptCachePolicy,
     gateway_binding: Option<String>,
-    state: Arc<Mutex<ClaudeProviderState>>,
-    cancel_signal: tokio::sync::watch::Sender<bool>,
+    state: Arc<Snapshot<ClaudeProviderState>>,
+    cancel_signal: Arc<tokio::sync::Notify>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct ClaudeProviderState {
     reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
     inputTokenCount: i64,
@@ -174,8 +176,8 @@ impl ClaudeProvider {
             custom_headers,
             anthropic_prompt_cache_policy: AnthropicPromptCachePolicy::default(),
             gateway_binding: None,
-            state: Arc::new(Mutex::new(ClaudeProviderState::default())),
-            cancel_signal: tokio::sync::watch::channel(false).0,
+            state: Arc::new(Snapshot::new(ClaudeProviderState::default())),
+            cancel_signal: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -195,43 +197,38 @@ impl ClaudeProvider {
     }
 
     fn set_cancelled(&self, cancelled: bool) {
-        self.state
-            .lock()
-            .expect("ClaudeProvider state mutex poisoned")
-            .cancelled = cancelled;
-        self.cancel_signal.send_replace(cancelled);
+        self.state.update(|state| state.cancelled = cancelled);
+        if cancelled {
+            self.cancel_signal.notify_waiters();
+        }
     }
 
     fn is_cancelled(&self) -> bool {
-        self.state
-            .lock()
-            .expect("ClaudeProvider state mutex poisoned")
-            .cancelled
+        self.state.load().cancelled
     }
 
     fn set_token_counts(&self, token_counts: TokenCounts) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("ClaudeProvider state mutex poisoned");
-        state
-            .tokenCacheManager
-            .update_actual_tokens(token_counts.input, token_counts.cached_input);
-        state
-            .tokenCacheManager
-            .set_output_tokens(token_counts.output);
-        state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
-        state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
-        state.outputTokenCount = state.tokenCacheManager.output_token_count();
+        self.state.update(|state| {
+            state
+                .tokenCacheManager
+                .update_actual_tokens(token_counts.input, token_counts.cached_input);
+            state
+                .tokenCacheManager
+                .set_output_tokens(token_counts.output);
+            state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
+            state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
+            state.outputTokenCount = state.tokenCacheManager.output_token_count();
+        });
     }
 
     /// Wakes blocked header and body reads immediately when cancellation is requested.
     async fn waitUntilCancelled(self) {
-        let mut receiver = self.cancel_signal.subscribe();
-        while !*receiver.borrow_and_update() {
-            if receiver.changed().await.is_err() {
-                break;
+        loop {
+            let cancelled = self.cancel_signal.notified();
+            if self.is_cancelled() {
+                return;
             }
+            cancelled.await;
         }
     }
 
@@ -474,20 +471,18 @@ impl ClaudeProvider {
             .get("tools")
             .filter(|value| value.as_array().is_some_and(|array| !array.is_empty()))
             .map(stable_json_value);
-        let mut state = self
-            .state
-            .lock()
-            .expect("ClaudeProvider state mutex poisoned");
-        let count = state.tokenCacheManager.calculate_input_tokens(
-            &history,
-            tools.as_deref(),
-            update_state,
-        );
-        if update_state {
-            state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
-            state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
-        }
-        count
+        self.state.update(|state| {
+            let count = state.tokenCacheManager.calculate_input_tokens(
+                &history,
+                tools.as_deref(),
+                update_state,
+            );
+            if update_state {
+                state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
+                state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
+            }
+            count
+        })
     }
 
     fn build_tool_definitions_for_claude(
@@ -623,10 +618,7 @@ impl ClaudeProvider {
             .any(|field| value.get(*field).is_some())
         });
         if !has_usage {
-            let state = self
-                .state
-                .lock()
-                .expect("ClaudeProvider state mutex poisoned");
+            let state = self.state.load();
             return TokenCounts {
                 input: state.inputTokenCount,
                 cached_input: state.cachedInputTokenCount,
@@ -641,7 +633,7 @@ impl ClaudeProvider {
             }
         });
         let (estimated_input, estimated_output) = {
-            let state = self.state.lock().expect("ClaudeProvider state mutex poisoned");
+            let state = self.state.load();
             (state.inputTokenCount, state.outputTokenCount)
         };
         let cached_input = reported
@@ -665,13 +657,14 @@ impl ClaudeProvider {
         };
         self.set_token_counts(token_counts.clone());
         if usage.is_some() {
-            let mut state = self.state.lock().expect("ClaudeProvider state mutex poisoned");
-            state.reportedUsage = reported;
-            state.cacheWriteInputTokenCount = state
-                .reportedUsage
-                .as_ref()
-                .and_then(|usage| usage.cacheWriteTokens)
-                .unwrap_or(0);
+            self.state.update(|state| {
+                state.reportedUsage = reported.clone();
+                state.cacheWriteInputTokenCount = state
+                    .reportedUsage
+                    .as_ref()
+                    .and_then(|usage| usage.cacheWriteTokens)
+                    .unwrap_or(0);
+            });
         }
         token_counts
     }
@@ -686,33 +679,23 @@ impl AIService for ClaudeProvider {
     }
 
     /// Returns the accumulated server report, with missing fields left unknown.
-    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
-        self.state.lock().expect("ClaudeProvider state mutex poisoned").reportedUsage.clone()
+    fn reported_token_usage(
+        &self,
+    ) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.state.load().reportedUsage.clone()
     }
 
     fn input_token_count(&self) -> i64 {
-        self.state
-            .lock()
-            .expect("ClaudeProvider state mutex poisoned")
-            .inputTokenCount
+        self.state.load().inputTokenCount
     }
     fn cached_input_token_count(&self) -> i64 {
-        self.state
-            .lock()
-            .expect("ClaudeProvider state mutex poisoned")
-            .cachedInputTokenCount
+        self.state.load().cachedInputTokenCount
     }
     fn output_token_count(&self) -> i64 {
-        self.state
-            .lock()
-            .expect("ClaudeProvider state mutex poisoned")
-            .outputTokenCount
+        self.state.load().outputTokenCount
     }
     fn cache_write_input_token_count(&self) -> i64 {
-        self.state
-            .lock()
-            .expect("ClaudeProvider state mutex poisoned")
-            .cacheWriteInputTokenCount
+        self.state.load().cacheWriteInputTokenCount
     }
     fn provider_model(&self) -> String {
         let provider = match self.gateway_binding {
@@ -722,16 +705,14 @@ impl AIService for ClaudeProvider {
         format!("{provider}:{}", self.model_name)
     }
     fn reset_token_counts(&mut self) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("ClaudeProvider state mutex poisoned");
-        state.tokenCacheManager.reset_token_counts();
-        state.reportedUsage = None;
+        self.state.update(|state| {
+            state.tokenCacheManager.reset_token_counts();
+            state.reportedUsage = None;
             state.inputTokenCount = 0;
-        state.cachedInputTokenCount = 0;
-        state.cacheWriteInputTokenCount = 0;
-        state.outputTokenCount = 0;
+            state.cachedInputTokenCount = 0;
+            state.cacheWriteInputTokenCount = 0;
+            state.outputTokenCount = 0;
+        });
     }
     fn cancel_streaming(&mut self) {
         self.set_cancelled(true);

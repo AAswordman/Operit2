@@ -3,7 +3,9 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Weak};
+
+use arc_swap::{ArcSwap, ArcSwapOption};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -80,7 +82,7 @@ struct JsEngineOwner {
     runtimeHost: Arc<dyn HostJavaScriptRuntimeHost>,
     stateHandle: HostJavaScriptRuntimeStateHandle,
     alive: Arc<AtomicBool>,
-    preparedSources: Mutex<Option<Arc<PreparedComposeSources>>>,
+    preparedSources: ArcSwapOption<PreparedComposeSources>,
 }
 
 impl std::ops::Deref for JsEngineWorker {
@@ -241,7 +243,7 @@ struct JsCallContext {
     runtimeKind: Option<String>,
     intermediateCallback: JsIntermediateCallback,
     executionListener: Option<JsExecutionListenerRef>,
-    envOverrides: Arc<Mutex<BTreeMap<String, String>>>,
+    envOverrides: Arc<ArcSwap<BTreeMap<String, String>>>,
     environmentOwner: Option<JsEnvironmentOwner>,
     textResourceSource: JsTextResourceSource,
     ipcTiming: Option<JsIpcTiming>,
@@ -255,7 +257,7 @@ struct JsIpcTiming {
     callId: String,
     kind: &'static str,
     operation: String,
-    stages: Arc<Mutex<Vec<(&'static str, u64)>>>,
+    stages: Arc<ArcSwap<Vec<(&'static str, u64)>>>,
 }
 
 impl JsIpcTiming {
@@ -265,14 +267,18 @@ impl JsIpcTiming {
         let started = scheduler.monotonicTimeMillis()?;
         Ok(Self {
             scheduler, traceId, callId, kind, operation,
-            stages: Arc::new(Mutex::new(vec![("submitted", started)])),
+            stages: Arc::new(ArcSwap::from_pointee(vec![("submitted", started)])),
         })
     }
 
     /// Records one boundary with no log formatting on the measured path.
     fn mark(&self, stage: &'static str) -> HostResult<()> {
         let now = self.scheduler.monotonicTimeMillis()?;
-        self.stages.lock().expect("IPC timing mutex poisoned").push((stage, now));
+        self.stages.rcu(|stages| {
+            let mut next = (**stages).clone();
+            next.push((stage, now));
+            next
+        });
         Ok(())
     }
 
@@ -281,7 +287,7 @@ impl JsIpcTiming {
         if successful && std::env::var_os("OPERIT_PROFILE_COMPOSE_STAGES").is_none() {
             return;
         }
-        let stages = self.stages.lock().expect("IPC timing mutex poisoned");
+        let stages = self.stages.load();
         let phases = stages.windows(2)
             .map(|pair| format!("{}={}", pair[1].0, pair[1].1.saturating_sub(pair[0].1)))
             .collect::<Vec<_>>().join(" ");
@@ -385,14 +391,14 @@ struct JsEngineState {
     runtime: Box<dyn HostJavaScriptRuntime>,
     asyncCallbackSender: mpsc::UnboundedSender<JsAsyncCallback>,
     asyncCallbackReceiver: mpsc::UnboundedReceiver<JsAsyncCallback>,
-    backgroundWake: Arc<OnceLock<JsBackgroundWake>>,
+    backgroundWake: Arc<ArcSwapOption<JsBackgroundWake>>,
     executionHost: Option<Arc<dyn JsExecutionHost>>,
     toolPkgContext: Option<ToolPkgExecutionContext>,
     composeDslTextResources: Option<Arc<PreparedComposeSources>>,
     detachedCallContexts: BTreeMap<String, JsCallContext>,
     pendingScriptExecutions: BTreeMap<String, JsPendingScriptExecution>,
     registeredScriptSources: BTreeMap<String, String>,
-    packageBinding: Arc<OnceLock<JsPackageBinding>>,
+    packageBinding: Arc<ArcSwapOption<JsPackageBinding>>,
 }
 
 impl JsEngineWorker {
@@ -416,7 +422,7 @@ impl JsEngineWorker {
         let stateLifetimeInterrupt = lifetimeInterrupt.clone();
         let hostTasks = Arc::new(JsHostTasks::default());
         let stateHostTasks = hostTasks.clone();
-        let backgroundWake = Arc::new(OnceLock::<JsBackgroundWake>::new());
+        let backgroundWake = Arc::new(ArcSwapOption::<JsBackgroundWake>::empty());
         let backgroundWakeForState = backgroundWake.clone();
         let stateHandle = runtimeHost
             .createHostJavaScriptRuntimeState(
@@ -472,7 +478,7 @@ impl JsEngineWorker {
                 }
                 taskScheduled.store(false, Ordering::Release);
                 if taskRequested.swap(false, Ordering::AcqRel) {
-                    if let Some(wake) = taskWakeSlot.upgrade().and_then(|slot| slot.get().cloned()) {
+                    if let Some(wake) = taskWakeSlot.upgrade().and_then(|slot| slot.load_full()) {
                         wake();
                     }
                 }
@@ -488,10 +494,10 @@ impl JsEngineWorker {
                 );
             }
         });
-        assert!(backgroundWake.set(wake).is_ok());
+        backgroundWake.store(Some(Arc::new(wake)));
         Ok(Self {
             owner: Arc::new(JsEngineOwner { lifetimeInterrupt, hostTasks, runtimeHost, stateHandle, alive,
-                preparedSources: Mutex::new(None) }),
+                preparedSources: ArcSwapOption::empty() }),
             executionHost: workerExecutionHost,
         })
     }
@@ -556,17 +562,18 @@ impl JsEngineWorker {
                         .or_else(|| params.get("moduleSpec").and_then(|module| module.get("screen")).and_then(Value::as_str))
                         .unwrap_or_default();
                     let screen = normalizeModulePath(screen);
-                    let cached = worker.preparedSources.lock().expect("Prepared Compose sources poisoned")
+                    let cached = worker.preparedSources.load_full()
                         .as_ref().filter(|sources| sources.matches(&resources, &script, package, &screen)).cloned();
                     let sources = match cached {
                         Some(sources) => sources,
                         None => prepareComposeSources(resources, script.clone(), package.to_string(), screen).await
                             .map_err(javaScriptExecutionErrorFromHost)?,
                     };
+                    worker.preparedSources.store(Some(sources.clone()));
                     if !worker.alive.load(Ordering::Acquire) {
+                        worker.preparedSources.store(None);
                         return Err(JsExecutionError::worker_unavailable("JavaScript runtime was destroyed during module preparation"));
                     }
-                    *worker.preparedSources.lock().expect("Prepared Compose sources poisoned") = Some(sources.clone());
                     Some(sources)
                 }
                 Some(_) => return Err(JsExecutionError::invalid_request("Module snapshot requires Compose execution")),
@@ -722,7 +729,7 @@ impl JsEngineOwner {
             return;
         }
         self.hostTasks.close();
-        self.preparedSources.lock().expect("Prepared Compose sources poisoned").take();
+        self.preparedSources.store(None);
         if let Err(error) = self.runtimeHost.destroyHostJavaScriptRuntimeState(self.stateHandle) {
             AppLogger::e(TAG, &format!("JavaScript runtime cleanup failed: {error}"));
         }
@@ -956,15 +963,15 @@ impl PreparedJsEngine {
                         let state = state.downcast_mut::<JsEngineState>().ok_or_else(|| {
                             HostError::new("JavaScript runtime state type does not match")
                         })?;
-                        state
-                            .packageBinding
-                            .set(JsPackageBinding {
+                        let previous = state.packageBinding.compare_and_swap(
+                            &None::<Arc<JsPackageBinding>>, Some(Arc::new(JsPackageBinding {
                                 executionHost: boundHost.clone(),
                                 context: context.clone(),
-                            })
-                            .map_err(|_| {
-                                HostError::new("ToolPkg execution context is already bound")
-                            })?;
+                            })),
+                        );
+                        if previous.is_some() {
+                            return Err(HostError::new("ToolPkg execution context is already bound"));
+                        }
                         state.executionHost = Some(boundHost);
                         state.toolPkgContext = Some(context);
                         Ok(Box::new(()) as HostJavaScriptRuntimeStateOutput)
@@ -1216,19 +1223,18 @@ impl JsEngineState {
         runtime: Box<dyn HostJavaScriptRuntime>,
         executionHost: Option<Arc<dyn JsExecutionHost>>,
         toolPkgContext: Option<ToolPkgExecutionContext>,
-        backgroundWake: Arc<OnceLock<JsBackgroundWake>>,
+        backgroundWake: Arc<ArcSwapOption<JsBackgroundWake>>,
         lifetimeInterrupt: HostJavaScriptExecutionInterrupt,
         hostTasks: Arc<JsHostTasks>,
     ) -> Result<Self, String> {
         // JsEngineWorker::new already validates and binds this host before
         // creating the runtime state. Keep that same owner for worker requests
         // and callbacks instead of authenticating the package a second time.
-        let packageBinding = Arc::new(OnceLock::new());
-        if let (Some(host), Some(context)) = (&executionHost, &toolPkgContext) {
-            packageBinding.set(JsPackageBinding {
-                executionHost: host.clone(), context: context.clone(),
-            }).map_err(|_| "ToolPkg execution context is already bound".to_string())?;
-        }
+        let packageBinding = Arc::new(ArcSwapOption::new(
+            executionHost.as_ref().zip(toolPkgContext.as_ref()).map(|(host, context)| {
+                Arc::new(JsPackageBinding { executionHost: host.clone(), context: context.clone() })
+            }),
+        ));
         let (asyncCallbackSender, asyncCallbackReceiver) = mpsc::unbounded_channel();
         let mut state = Self {
             lifetimeInterrupt,
@@ -1393,7 +1399,7 @@ impl JsEngineState {
                 .map(str::to_ascii_lowercase),
             intermediateCallback: onIntermediateResult,
             executionListener,
-            envOverrides: Arc::new(Mutex::new(envOverrides)),
+            envOverrides: Arc::new(ArcSwap::from_pointee(envOverrides)),
             environmentOwner: environmentOwner(self.toolPkgContext.as_ref(), &params, false)?,
             textResourceSource,
             ipcTiming,
@@ -1492,7 +1498,7 @@ impl JsEngineState {
                 .map(str::to_ascii_lowercase),
             intermediateCallback: JsIntermediateCallback::Text(on_intermediate_result),
             executionListener,
-            envOverrides: Arc::new(Mutex::new(envOverrides.clone())),
+            envOverrides: Arc::new(ArcSwap::from_pointee(envOverrides.clone())),
             environmentOwner: environmentOwner(self.toolPkgContext.as_ref(), params, false)?,
             textResourceSource,
             ipcTiming: None,
@@ -1638,7 +1644,7 @@ impl JsEngineState {
                     .map(str::to_ascii_lowercase),
                 intermediateCallback: JsIntermediateCallback::Text(None),
                 executionListener: None,
-                envOverrides: Arc::new(Mutex::new(BTreeMap::new())),
+                envOverrides: Arc::new(ArcSwap::from_pointee(BTreeMap::new())),
                 environmentOwner,
                 textResourceSource: source,
                 ipcTiming: None,
@@ -1849,7 +1855,7 @@ impl JsEngineState {
             }
         }
         if !self.asyncCallbackReceiver.is_empty() {
-            if let Some(wake) = self.backgroundWake.get() { wake(); }
+            if let Some(wake) = self.backgroundWake.load_full() { wake(); }
         }
         Ok(())
     }
@@ -2196,7 +2202,7 @@ impl JsEngineState {
                 if CURRENT_CALL_RESULTS.with(|results| results.borrow().contains_key(&callId)) {
                     CURRENT_DETACHED_RESULTS.with(|calls| calls.borrow_mut().insert(callId));
                 }
-                if let Some(wake) = detachedWake.get() { wake(); }
+                if let Some(wake) = detachedWake.load_full() { wake(); }
                 Ok(Value::Null)
             }),
         ).map_err(|error| error.to_string())?;
@@ -2205,7 +2211,7 @@ impl JsEngineState {
         let backgroundWake = self.backgroundWake.clone();
         let asyncCallbackSink: JsAsyncCallbackSink = Arc::new(move |callback| {
             let _ = asyncCallbackSender.send(callback);
-            if let Some(wake) = backgroundWake.get() { wake(); }
+            if let Some(wake) = backgroundWake.load_full() { wake(); }
         });
         let windowSink = asyncCallbackSink.clone();
         let windowTasks = self.hostTasks.clone();
@@ -2298,7 +2304,7 @@ impl JsEngineState {
                             arguments,
                         )?;
                     let packageTarget = hostJavaScriptStringArgument(packageTarget)?;
-                    let binding = ipcBinding.get().ok_or_else(|| {
+                    let binding = ipcBinding.load_full().ok_or_else(|| {
                         HostError::new("ToolPkg IPC requires a bound package context")
                     })?;
                     let context = &binding.context;
@@ -2326,7 +2332,7 @@ impl JsEngineState {
                         "__operitNativeCallDependency",
                         arguments,
                     )?;
-                    let binding = dependencyBinding.get().ok_or_else(|| {
+                    let binding = dependencyBinding.load_full().ok_or_else(|| {
                         HostError::new("Dependency calls require a bound ToolPkg context")
                     })?;
                     let context = &binding.context;
@@ -2352,7 +2358,7 @@ impl JsEngineState {
         }
         let migratorBinding = self.packageBinding.clone();
         self.registerCoreRoute("__operitNativeImportV1MigratorArchive", asyncCallbackSink.clone(), move |host, [path]| {
-            let binding = migratorBinding.get().filter(|binding| {
+            let binding = migratorBinding.load_full().filter(|binding| {
                 binding.context.container_package_name == "com.operit.chathistory_migrator"
                     && matches!(binding.context.api_version.as_str(), "1.0.0" | "1.0.1")
             }).ok_or_else(|| HostError::new("Chat archive import requires the installed v1 migrator"))?;
@@ -2420,13 +2426,23 @@ impl JsEngineState {
             requireHostObject(&payload)?;
             Ok(Box::new(move || host.save_compose_file(payload)))
         })?;
+        self.registerCoreRoute("__operitNativeRemovePackage", asyncCallbackSink.clone(), |host, [package]| {
+            let package = hostJavaScriptStringArgument(package)?;
+            Ok(Box::new(move || Box::pin(async move {
+                host.remove_package(package.trim()).await.map(Value::String)
+            })))
+        })?;
+        self.registerCoreRoute("__operitNativeUsePackage", asyncCallbackSink.clone(), |host, [package]| {
+            let package = hostJavaScriptStringArgument(package)?;
+            Ok(Box::new(move || Box::pin(async move {
+                host.use_package(package.trim()).await.map(Value::String)
+            })))
+        })?;
         let asyncNames = [
             "__operitNativeReadToolPkgResource",
             "__operitNativeCallToolPkgWasm",
             "__operitNativeImageProcessing",
             "__operitNativeIsPackageImported",
-            "__operitNativeRemovePackage",
-            "__operitNativeUsePackage",
             "__operitNativeListImportedPackages",
             "__operitNativeResolveToolName",
         ];
@@ -3312,9 +3328,7 @@ fn executeHostOperation(name: &str, arguments: Vec<impl Into<operit_host_api::Ho
                     HostError::new("Environment request requires an active owning call")
                 })?;
             let overrides = context
-                .envOverrides
-                .lock()
-                .expect("JavaScript call environment mutex poisoned");
+                .envOverrides.load();
             if let Some(value) = overrides.get(key.trim()) {
                 return Ok(Value::String(value.clone()));
             }
@@ -3361,23 +3375,13 @@ fn executeHostOperation(name: &str, arguments: Vec<impl Into<operit_host_api::Ho
             .map(Value::String)
             .map_err(HostError::new)
         }
-        "__operitNativeIsPackageImported"
-        | "__operitNativeRemovePackage"
-        | "__operitNativeUsePackage" => {
+        "__operitNativeIsPackageImported" => {
             let [package] = exactHostJavaScriptJsonArguments(name, arguments)?;
             let package = hostJavaScriptStringArgument(package)?;
-            let host = currentExecutionHost().map_err(HostError::new)?;
-            match name {
-                "__operitNativeIsPackageImported" => {
-                    host.is_package_imported(package.trim()).map(Value::Bool)
-                }
-                "__operitNativeRemovePackage" => {
-                    host.remove_package(package.trim()).map(Value::String)
-                }
-                "__operitNativeUsePackage" => host.use_package(package.trim()).map(Value::String),
-                _ => unreachable!(),
-            }
-            .map_err(HostError::new)
+            currentExecutionHost()
+                .and_then(|host| host.is_package_imported(package.trim()))
+                .map(Value::Bool)
+                .map_err(HostError::new)
         }
         "__operitNativeListImportedPackages" => {
             let [] = exactHostJavaScriptJsonArguments(name, arguments)?;
@@ -3744,11 +3748,11 @@ fn setHostEnvironmentValue(callId: &str, key: &str, value: &str) -> HostResult<(
         .write_environment_variable(context.environmentOwner.as_ref().ok_or_else(||
             HostError::new("Environment access requires an owning package installation"))?, key, value)
         .map_err(HostError::new)?;
-    context
-        .envOverrides
-        .lock()
-        .expect("JavaScript call environment mutex poisoned")
-        .insert(key.to_string(), value.to_string());
+    context.envOverrides.rcu(|overrides| {
+        let mut next = (**overrides).clone();
+        next.insert(key.to_string(), value.to_string());
+        next
+    });
     Ok(())
 }
 

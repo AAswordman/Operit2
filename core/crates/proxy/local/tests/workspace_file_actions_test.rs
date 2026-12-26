@@ -186,7 +186,7 @@ async fn workspace_file_actions_worker() {
         // Workspace management must persist discovery before removing an entire directory.
         let removed_file = "workspaces/unbound-sync/nested/report.txt";
         storage.writeBytes(removed_file, b"delete with workspace").unwrap();
-        target_sync.scan().unwrap();
+        target_sync.inventory().await.scan().unwrap();
         let removed_count: i32 = fromCoreValue(CoreLinkSharedClient::call(&proxy,
             CoreCallRequest::new("delete-unbound", service, "deleteUnboundWorkspaces",
                 toCoreValue(json!({"workspaceNames": ["unbound-sync"]})).unwrap()))
@@ -196,19 +196,19 @@ async fn workspace_file_actions_worker() {
         let dirty: Vec<String> = serde_json::from_slice(&storage.readBytes(
             &format!("{sync_root}/workspace_dirty.json")).unwrap()).unwrap();
         assert!(dirty.iter().any(|scope| scope == "workspaces/unbound-sync"));
-        target_sync.scan().unwrap();
+        target_sync.inventory().await.scan().unwrap();
         let tombstones = operit_store::SyncOperationStore::SyncOperationStore::new(storage.clone(), sync_root)
             .operationsSince(&operit_store::SyncOperationStore::SyncClock::empty(),
                 &[operit_store::RuntimeFileSyncStore::RUNTIME_FILE_SYNC_DOMAIN.into()], 1000).unwrap();
         assert!(tombstones.iter().any(|operation| operation.entityId == removed_file && operation.operation == "delete"));
         let attachment = format!("runtime/data/chat_attachments/{chat_id}/received.txt");
         source_storage.writeBytes(&attachment, b"synced attachment").unwrap();
-        source_sync.scan().unwrap();
+        source_sync.inventory().await.scan().unwrap();
         let operations = operit_store::SyncOperationStore::SyncOperationStore::new(source_storage.clone(), sync_root)
             .operationsSince(&operit_store::SyncOperationStore::SyncClock::empty(),
                 &[operit_store::RuntimeFileSyncStore::RUNTIME_FILE_SYNC_DOMAIN.into()], 100).unwrap();
         for operation in operations {
-            target_sync.applyOperation(&operation, false).unwrap();
+            target_sync.inventory().await.applyOperation(&operation, false).unwrap();
         }
         let estimate: operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary = fromCoreValue(
             CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("estimate-download", service,
@@ -230,7 +230,7 @@ async fn workspace_file_actions_worker() {
             operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore::new(storage.clone(), sync_root)
                 .writeBlob(&reference, &bytes).unwrap();
         }
-        target_sync.scan().unwrap();
+        target_sync.inventory().await.scan().unwrap();
         assert_eq!(storage.readBytes(&attachment).unwrap(), b"synced attachment");
 
         // Unbound chat output files use the same operations and cannot escape their base.

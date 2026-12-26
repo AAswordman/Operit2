@@ -31,7 +31,10 @@ use operit_util::ChainLogger::{self, MESSAGE_STORE_CHAIN};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use arc_swap::ArcSwap;
+use std::sync::Arc;
+
+use crate::services::core::snapshotEntry;
 
 /// Number of persisted messages loaded per display-window query.
 pub const DISPLAY_WINDOW_QUERY_BATCH_SIZE: usize = 20;
@@ -197,11 +200,11 @@ impl Drop for SummaryPreviewGuard {
 pub struct ChatHistoryDelegate {
     pub chatHistoryManager: ChatHistoryManager,
     pub selectionMode: ChatSelectionMode,
-    pub chatMessageFlowsByChatId: Arc<Mutex<HashMap<String, MutableStateFlow<Vec<ChatMessage>>>>>,
+    pub chatMessageFlowsByChatId: Arc<ArcSwap<HashMap<String, MutableStateFlow<Vec<ChatMessage>>>>>,
     pub currentChatWindow: CurrentChatWindowController,
     pub displayWindowStateFlow: MutableStateFlow<ChatDisplayWindowState>,
     pub displayWindowStateFlowsByChatId:
-        Arc<Mutex<HashMap<String, MutableStateFlow<ChatDisplayWindowState>>>>,
+        Arc<ArcSwap<HashMap<String, MutableStateFlow<ChatDisplayWindowState>>>>,
     pub hasOlderDisplayHistory: bool,
     pub hasNewerDisplayHistory: bool,
     pub isLoadingDisplayWindow: bool,
@@ -253,9 +256,9 @@ impl ChatHistoryDelegate {
                 .map(ChatHistoryListItem::fromChatHistory)
                 .collect::<Vec<_>>()
         });
-        let chatMessageFlowsByChatId = Arc::new(Mutex::new(HashMap::new()));
+        let chatMessageFlowsByChatId = Arc::new(ArcSwap::from_pointee(HashMap::new()));
         let displayWindowStateFlow = mutableStateFlow(ChatDisplayWindowState::default());
-        let displayWindowStateFlowsByChatId = Arc::new(Mutex::new(HashMap::new()));
+        let displayWindowStateFlowsByChatId = Arc::new(ArcSwap::from_pointee(HashMap::new()));
         let currentChatIdFlow = mutableStateFlow(None);
         let mut delegate = Self {
             chatHistoryManager,
@@ -326,8 +329,7 @@ impl ChatHistoryDelegate {
     fn mutableChatMessageFlowForChat(&self, chatId: String) -> MutableStateFlow<Vec<ChatMessage>> {
         if let Some(flow) = self
             .chatMessageFlowsByChatId
-            .lock()
-            .expect("chat message flow registry mutex must not be poisoned")
+            .load()
             .get(&chatId)
             .cloned()
         {
@@ -344,11 +346,7 @@ impl ChatHistoryDelegate {
             ),
         );
         let flow = mutableStateFlow(messages);
-        let mut flows = self
-            .chatMessageFlowsByChatId
-            .lock()
-            .expect("chat message flow registry mutex must not be poisoned");
-        let flow = flows.entry(chatId).or_insert_with(|| flow).clone();
+        let flow = snapshotEntry(&self.chatMessageFlowsByChatId, chatId, || flow);
         flow
     }
 
@@ -396,8 +394,7 @@ impl ChatHistoryDelegate {
     fn openedDisplayWindowState(&self, chatId: &str) -> Option<MutableStateFlow<ChatDisplayWindowState>> {
         self
             .displayWindowStateFlowsByChatId
-            .lock()
-            .expect("display-window flow registry mutex must not be poisoned")
+            .load()
             .get(chatId)
             .cloned()
     }
@@ -434,11 +431,7 @@ impl ChatHistoryDelegate {
             hasNewerDisplayHistory: hasNewer,
             isLoadingDisplayWindow: false,
         });
-        let mut flows = self
-            .displayWindowStateFlowsByChatId
-            .lock()
-            .expect("display-window flow registry mutex must not be poisoned");
-        let flow = flows.entry(chatId).or_insert_with(|| flow).clone();
+        let flow = snapshotEntry(&self.displayWindowStateFlowsByChatId, chatId, || flow);
         flow.asStateFlow()
     }
 
@@ -482,8 +475,7 @@ impl ChatHistoryDelegate {
         if let Some(chatId) = self.currentChatIdFlow.value() {
             if let Some(flow) = self
                 .displayWindowStateFlowsByChatId
-                .lock()
-                .expect("display-window flow registry mutex must not be poisoned")
+                .load()
                 .get(&chatId)
                 .cloned()
             {
@@ -495,8 +487,7 @@ impl ChatHistoryDelegate {
     /// Reads one already opened chat-flow snapshot without materializing a new flow.
     fn openedChatMessageFlowSnapshot(&self, chatId: &str) -> Option<Vec<ChatMessage>> {
         self.chatMessageFlowsByChatId
-            .lock()
-            .expect("chat message flow registry mutex must not be poisoned")
+            .load()
             .get(chatId)
             .cloned()
             .map(|flow| flow.value())
@@ -507,8 +498,7 @@ impl ChatHistoryDelegate {
         let messageSummary = chat_message_trace_summary(&message);
         let flow = self
             .chatMessageFlowsByChatId
-            .lock()
-            .expect("chat message flow registry mutex must not be poisoned")
+            .load()
             .get(chatId)
             .cloned();
         let Some(flow) = flow else {
@@ -593,8 +583,7 @@ impl ChatHistoryDelegate {
     {
         let flow = self
             .chatMessageFlowsByChatId
-            .lock()
-            .expect("chat message flow registry mutex must not be poisoned")
+            .load()
             .get(chatId)
             .cloned();
         let Some(flow) = flow else {
@@ -624,8 +613,7 @@ impl ChatHistoryDelegate {
     {
         let flow = self
             .chatMessageFlowsByChatId
-            .lock()
-            .expect("chat message flow registry mutex must not be poisoned")
+            .load()
             .get(chatId)
             .cloned();
         let Some(flow) = flow else {
@@ -652,8 +640,7 @@ impl ChatHistoryDelegate {
     pub fn clearChatFlow(&self, chatId: &str) {
         let flow = self
             .chatMessageFlowsByChatId
-            .lock()
-            .expect("chat message flow registry mutex must not be poisoned")
+            .load()
             .get(chatId)
             .cloned();
         if let Some(flow) = flow {
@@ -1355,13 +1342,11 @@ impl ChatHistoryDelegate {
     /// Replaces cached message windows after a full restore, including unchanged chat IDs.
     pub(crate) fn reloadRestoredChats(&mut self) -> Result<(), String> {
         let current = self.currentChatIdFlow.value();
-        let opened = self.chatMessageFlowsByChatId.lock()
-            .map_err(|_| "Chat message flow registry is unavailable")?
-            .clone();
+        let opened = self.chatMessageFlowsByChatId.load_full();
         self.chatConfigurationsFlow.set_value(HashMap::new());
-        for (id, flow) in opened {
-            if current.as_ref() != Some(&id) {
-                flow.set_value(self.collectNewestDisplayPages(id, None)?);
+        for (id, flow) in opened.iter() {
+            if current.as_ref() != Some(id) {
+                flow.set_value(self.collectNewestDisplayPages(id.clone(), None)?);
             }
         }
         if let Some(id) = current {
@@ -1384,8 +1369,7 @@ impl ChatHistoryDelegate {
         }
         let flow = self
             .chatMessageFlowsByChatId
-            .lock()
-            .expect("chat message flow registry mutex must not be poisoned")
+            .load()
             .get(&chatId)
             .cloned();
         let Some(flow) = flow else {

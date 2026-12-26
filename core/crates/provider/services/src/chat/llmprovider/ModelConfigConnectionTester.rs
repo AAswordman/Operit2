@@ -1,6 +1,8 @@
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -361,21 +363,18 @@ impl ModelConfigConnectionTester {
         service: &mut Box<dyn AIService>,
         mut request: SendMessageRequest,
     ) -> Result<Vec<operit_model::MessagePart::MessagePart>, String> {
-        let stream_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let stream_error = Arc::new(ArcSwapOption::empty());
         let error_sink = stream_error.clone();
         request.on_non_fatal_error = Some(Arc::new(move |error| {
-            let mut guard = error_sink.lock().unwrap();
-            if guard.is_none() {
-                *guard = Some(error);
-            }
+            error_sink.compare_and_swap(&None::<Arc<String>>, Some(Arc::new(error)));
         }));
         let stream = service
             .send_message(request)
             .await
             .map_err(|error| error.to_string())?;
         let response = Self::verifyTestResponse(stream).await?;
-        if let Some(error) = stream_error.lock().unwrap().take() {
-            return Err(error);
+        if let Some(error) = stream_error.swap(None) {
+            return Err(error.as_ref().clone());
         }
         Ok(response)
     }

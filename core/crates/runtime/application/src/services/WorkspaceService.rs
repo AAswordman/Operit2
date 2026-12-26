@@ -333,27 +333,35 @@ impl WorkspaceService {
     /// Opens this chat's local file sync, automatically activating small downloads.
     /// The returned summary requests confirmation only when activation is still needed.
     #[allow(non_snake_case)]
-    pub fn prepareChatFileDownload(&self, chatId: String) -> Result<operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary, String> {
-        self.workspaceSyncStore().prepareDownload(&self.chatSyncRoots(&chatId)?)
+    pub fn prepareChatFileDownload(&self, chatId: String) -> impl std::future::Future<Output = Result<operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary, String>> + 'static {
+        let service = self.clone();
+        async move {
+            let inventory = service.workspaceSyncStore().inventory().await;
+            inventory.prepareDownload(&service.chatSyncRoots(&chatId)?)
+        }
     }
 
     /// Consent is local to this device and shared by chats using the same roots.
     #[allow(non_snake_case)]
-    pub fn enableChatFileSync(&self, chatId: String) -> Result<(), String> {
-        self.workspaceSyncStore().subscribe(&self.chatSyncRoots(&chatId)?)
+    pub fn enableChatFileSync(&self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let service = self.clone();
+        async move {
+            let inventory = service.workspaceSyncStore().inventory().await;
+            inventory.subscribe(&service.chatSyncRoots(&chatId)?)
+        }
     }
 
     /// Used by Core handoff after metadata exchange, before committing the Binding.
     #[allow(non_snake_case)]
-    pub(crate) fn prepareChatFileSync(&self, chatId: String) -> Result<usize, String> {
+    pub(crate) async fn prepareChatFileSync(&self, chatId: String) -> Result<usize, String> {
         let roots = self.chatSyncRoots(&chatId)?;
         let store = self.workspaceSyncStore();
-        store.subscribe(&roots)?;
+        store.inventory().await.subscribe(&roots)?;
         store.pendingFileCount(&roots)
     }
 
-    pub(crate) fn chatFileSyncBoundary(&self, chatId: String) -> Result<serde_json::Value, String> {
-        serde_json::to_value(self.workspaceSyncStore().fileReceipt(&self.chatSyncRoots(&chatId)?)?)
+    pub(crate) async fn chatFileSyncBoundary(&self, chatId: String) -> Result<serde_json::Value, String> {
+        serde_json::to_value(self.workspaceSyncStore().inventory().await.fileReceipt(&self.chatSyncRoots(&chatId)?)?)
             .map_err(|e|e.to_string())
     }
 
@@ -798,29 +806,33 @@ impl WorkspaceService {
 
     /// Deletes workspace folders that are not bound to any chat.
     #[allow(non_snake_case)]
-    pub fn deleteUnboundWorkspaces(&self, workspaceNames: Vec<String>) -> Result<i32, String> {
-        let summary = self.workspaceManagementSummary()?;
-        let unboundNames = summary
-            .unboundWorkspaces
-            .into_iter()
-            .map(|workspace| workspace.name)
-            .collect::<std::collections::HashSet<_>>();
-        let storage = self.runtimeStorageHost.clone();
-        let mut deletedCount = 0i32;
-        for workspaceName in workspaceNames {
-            validateWorkspaceName(&workspaceName)?;
-            if !unboundNames.contains(&workspaceName) {
-                return Err(format!(
-                    "workspace is not an unbound runtime workspace: {workspaceName}"
-                ));
+    pub fn deleteUnboundWorkspaces(&self, workspaceNames: Vec<String>) -> impl std::future::Future<Output = Result<i32, String>> + 'static {
+        let service = self.clone();
+        async move {
+            let inventory = service.workspaceSyncStore().inventory().await;
+            let summary = service.workspaceManagementSummary()?;
+            let unboundNames = summary
+                .unboundWorkspaces
+                .into_iter()
+                .map(|workspace| workspace.name)
+                .collect::<std::collections::HashSet<_>>();
+            let storage = service.runtimeStorageHost.clone();
+            let mut deletedCount = 0i32;
+            for workspaceName in workspaceNames {
+                validateWorkspaceName(&workspaceName)?;
+                if !unboundNames.contains(&workspaceName) {
+                    return Err(format!(
+                        "workspace is not an unbound runtime workspace: {workspaceName}"
+                    ));
+                }
+                let path = format!("{WORKSPACE_DIR_PATH}/{workspaceName}");
+                inventory.trackPaths(&[path.as_str()], || {
+                    storage.delete(&path, true).map_err(|error| error.to_string())
+                })?;
+                deletedCount += 1;
             }
-            let path = format!("{WORKSPACE_DIR_PATH}/{workspaceName}");
-            self.workspaceSyncStore().trackPaths(&[path.as_str()], || {
-                storage.delete(&path, true).map_err(|error| error.to_string())
-            })?;
-            deletedCount += 1;
+            Ok(deletedCount)
         }
-        Ok(deletedCount)
     }
 
     /// Returns the named workspace bound to a chat.

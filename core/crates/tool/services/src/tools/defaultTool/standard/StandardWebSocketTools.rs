@@ -3,7 +3,8 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use arc_swap::ArcSwap;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::ToolArguments::{decodeArguments, RequestArguments};
@@ -42,11 +43,11 @@ pub(crate) struct WebSocketSession(Arc<AsyncMutex<BTreeMap<String, Socket>>>);
 struct Socket {
     host: Arc<dyn WebSocketHost>,
     id: String,
-    state: Arc<Mutex<SocketState>>,
+    state: Arc<ArcSwap<SocketState>>,
 }
 
 /// Retains ordered events and a terminal result without dropping received messages silently.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct SocketState {
     events: VecDeque<NetWebSocketEvent>,
     bytes: usize,
@@ -84,7 +85,7 @@ impl SocketState {
 impl Drop for Socket {
     /// Releases the Host connection when its engine or explicit handle is disposed.
     fn drop(&mut self) {
-        let closed = self.state.lock().expect("WebSocket state poisoned").closed;
+        let closed = self.state.load().closed;
         if !closed {
             if let Err(error) = self.host.closeWebSocket(&self.id) {
                 operit_util::AppLogger::AppLogger::e("WebSocket", &error.to_string());
@@ -155,7 +156,7 @@ impl WebSocketSession {
                 let host = context.webSocketHost.clone()
                     .ok_or("WebSocketHost is not registered")?;
                 let id = uuid::Uuid::new_v4().to_string();
-                let state = Arc::new(Mutex::new(SocketState::default()));
+                let state = Arc::new(ArcSwap::from_pointee(SocketState::default()));
                 let opened = state.clone();
                 let messages = state.clone();
                 let closed = state.clone();
@@ -170,18 +171,21 @@ impl WebSocketSession {
                         ignoreSsl: false,
                     },
                     Arc::new(move || {
-                        opened
-                            .lock()
-                            .expect("WebSocket state poisoned")
-                            .push(NetWebSocketEvent::Opened);
+                        opened.rcu(|current| {
+                            let mut state = (**current).clone();
+                            state.push(NetWebSocketEvent::Opened);
+                            state
+                        });
                     }),
                     Arc::new(move |bytes| {
                         let event = messageEvent(bytes, binary);
-                        let mustClose = {
-                            let mut state = messages.lock().expect("WebSocket state poisoned");
-                            state.push(event);
-                            state.terminal
-                        };
+                        let mut mustClose = false;
+                        messages.rcu(|current| {
+                            let mut state = (**current).clone();
+                            state.push(event.clone());
+                            mustClose = state.terminal;
+                            state
+                        });
                         if mustClose {
                             if let Some(host) = messageHost.upgrade() {
                                 if let Err(error) = host.closeWebSocket(&messageId) {
@@ -198,9 +202,12 @@ impl WebSocketSession {
                             Ok(()) => NetWebSocketEvent::Closed,
                             Err(message) => NetWebSocketEvent::Error { message },
                         };
-                        let mut state = closed.lock().expect("WebSocket state poisoned");
-                        state.closed = true;
-                        state.push(event);
+                        closed.rcu(|current| {
+                            let mut state = (**current).clone();
+                            state.closed = true;
+                            state.push(event.clone());
+                            state
+                        });
                     }),
                 )
                 .map_err(|error| error.to_string())?;
@@ -218,9 +225,12 @@ impl WebSocketSession {
                 let socket = sockets
                     .get(&handle)
                     .ok_or("Unknown WebSocket handle for this engine")?;
-                let mut state = socket.state.lock().map_err(|error| error.to_string())?;
-                let events = state.events.drain(..).collect();
-                state.bytes = 0;
+                let previous = socket.state.rcu(|current| SocketState {
+                    terminal: current.terminal,
+                    closed: current.closed,
+                    ..SocketState::default()
+                });
+                let events = previous.events.iter().cloned().collect();
                 Ok(WebSocketResultData::Read { events })
             }
             NetWebSocketRequest::Send { handle, text }
@@ -237,8 +247,7 @@ impl WebSocketSession {
                     .ok_or("Unknown WebSocket handle for this engine")?;
                 if socket
                     .state
-                    .lock()
-                    .map_err(|error| error.to_string())?
+                    .load()
                     .terminal
                 {
                     return Err("WebSocket is closed".into());
@@ -255,19 +264,18 @@ impl WebSocketSession {
                     .ok_or("Unknown WebSocket handle for this engine")?;
                 let closed = socket
                     .state
-                    .lock()
-                    .map_err(|error| error.to_string())?
+                    .load()
                     .closed;
                 if !closed {
                     socket
                         .host
                         .closeWebSocket(&socket.id)
                         .map_err(|error| error.to_string())?;
-                    socket
-                        .state
-                        .lock()
-                        .map_err(|error| error.to_string())?
-                        .closed = true;
+                    socket.state.rcu(|current| {
+                        let mut state = (**current).clone();
+                        state.closed = true;
+                        state
+                    });
                 }
                 sockets.remove(&handle);
                 Ok(WebSocketResultData::Close)

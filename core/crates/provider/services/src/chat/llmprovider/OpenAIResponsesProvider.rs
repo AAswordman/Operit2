@@ -8,7 +8,9 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use crate::snapshot::Snapshot;
 
 use super::OpenAIProvider::OpenAIProvider;
 use super::StructuredToolCallBridge::StructuredToolCallBridge;
@@ -44,10 +46,10 @@ pub struct OpenAIResponsesProvider {
     pub customHeaders: Vec<(String, String)>,
     runtimeContext: ProviderRuntimeContext,
     gatewayBinding: Option<String>,
-    state: Arc<Mutex<OpenAIResponsesProviderState>>,
+    state: Arc<Snapshot<OpenAIResponsesProviderState>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct OpenAIResponsesProviderState {
     reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
     inputTokenCount: i64,
@@ -107,7 +109,7 @@ impl OpenAIResponsesProvider {
             customHeaders,
             runtimeContext,
             gatewayBinding: None,
-            state: Arc::new(Mutex::new(OpenAIResponsesProviderState::default())),
+            state: Arc::new(Snapshot::new(OpenAIResponsesProviderState::default())),
         }
     }
 
@@ -118,27 +120,27 @@ impl OpenAIResponsesProvider {
     }
 
     fn apply_usage_counts(&self, usage: &UsageCounts) {
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             state.inputTokenCount = usage.totalInputTokens.max(0);
             state.cachedInputTokenCount = usage.cachedInputTokens.max(0).min(state.inputTokenCount);
             state.outputTokenCount = usage.outputTokens.max(0);
-        }
+        });
     }
 
     fn apply_extended_usage_counts(&self, extended: &ExtendedTokenCounts) {
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             if extended.cache_write_input > 0 {
                 state.cacheWriteInputTokenCount = extended.cache_write_input;
             }
             if extended.reasoning > 0 {
                 state.reasoningTokenCount = extended.reasoning;
             }
-        }
+        });
     }
 
     /// Reads the active transport's live counters until its final usage is committed locally.
     fn currentTokenCounts(&self) -> TokenCounts {
-        let state = self.state.lock().expect("OpenAIResponsesProvider state mutex poisoned");
+        let state = self.state.load();
         match state.activeParent.as_ref() {
             Some(parent) => TokenCounts {
                 input: parent.input_token_count(),
@@ -154,7 +156,7 @@ impl OpenAIResponsesProvider {
     }
 
     fn currentExtendedCounts(&self) -> ExtendedTokenCounts {
-        let state = self.state.lock().expect("OpenAIResponsesProvider state mutex poisoned");
+        let state = self.state.load();
         match state.activeParent.as_ref() {
             Some(parent) => ExtendedTokenCounts {
                 cache_write_input: parent.cache_write_input_token_count(),
@@ -168,44 +170,40 @@ impl OpenAIResponsesProvider {
     }
 
     fn setActiveParent(&self, parent: OpenAIProvider) -> u64 {
-        let mut state = self
-            .state
-            .lock()
-            .expect("OpenAIResponsesProvider state mutex poisoned");
-        state.activeParentGeneration = state.activeParentGeneration.wrapping_add(1);
-        state.activeParent = Some(parent);
-        state.activeParentGeneration
+        self.state.update(|state| {
+            state.activeParentGeneration = state.activeParentGeneration.wrapping_add(1);
+            state.activeParent = Some(parent.clone());
+            state.activeParentGeneration
+        })
     }
 
     fn isCancelled(&self) -> bool {
-        self.state
-            .lock()
-            .expect("OpenAIResponsesProvider state mutex poisoned")
-            .cancelled
+        self.state.load().cancelled
     }
 
     /// Commits only this transport's usage; a paused request cannot overwrite a newer request.
     fn finishActiveParent(&self, generation: u64, usage: &UsageCounts) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("OpenAIResponsesProvider state mutex poisoned");
-        if state.activeParentGeneration == generation {
-            state.reportedUsage = state.activeParent.as_ref().and_then(AIService::reported_token_usage);
-            state.inputTokenCount = usage.totalInputTokens;
-            state.cachedInputTokenCount = usage.cachedInputTokens;
-            state.outputTokenCount = usage.outputTokens;
-            if let Some((cw, r)) = state.activeParent.as_ref().map(|parent| {
-                (
-                    parent.cache_write_input_token_count(),
-                    parent.reasoning_token_count(),
-                )
-            }) {
-                state.cacheWriteInputTokenCount = cw;
-                state.reasoningTokenCount = r;
+        self.state.update(|state| {
+            if state.activeParentGeneration == generation {
+                state.reportedUsage = state
+                    .activeParent
+                    .as_ref()
+                    .and_then(AIService::reported_token_usage);
+                state.inputTokenCount = usage.totalInputTokens;
+                state.cachedInputTokenCount = usage.cachedInputTokens;
+                state.outputTokenCount = usage.outputTokens;
+                if let Some((cw, r)) = state.activeParent.as_ref().map(|parent| {
+                    (
+                        parent.cache_write_input_token_count(),
+                        parent.reasoning_token_count(),
+                    )
+                }) {
+                    state.cacheWriteInputTokenCount = cw;
+                    state.reasoningTokenCount = r;
+                }
+                state.activeParent = None;
             }
-            state.activeParent = None;
-        }
+        });
     }
 
     /// Creates the transport that owns both request token counting and live response usage.
@@ -959,8 +957,10 @@ impl AIService for OpenAIResponsesProvider {
     }
 
     /// Reads the active transport's report and retains it after transport settlement.
-    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
-        let state = self.state.lock().expect("OpenAIResponsesProvider state mutex poisoned");
+    fn reported_token_usage(
+        &self,
+    ) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        let state = self.state.load();
         match &state.activeParent {
             Some(parent) => parent.reported_token_usage(),
             None => state.reportedUsage.clone(),
@@ -996,7 +996,7 @@ impl AIService for OpenAIResponsesProvider {
     }
 
     fn reset_token_counts(&mut self) {
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             state.activeParentGeneration = state.activeParentGeneration.wrapping_add(1);
             state.activeParent = None;
             state.reportedUsage = None;
@@ -1005,16 +1005,14 @@ impl AIService for OpenAIResponsesProvider {
             state.cacheWriteInputTokenCount = 0;
             state.reasoningTokenCount = 0;
             state.outputTokenCount = 0;
-        }
+        });
     }
 
     fn cancel_streaming(&mut self) {
-        let activeParent = if let Ok(mut state) = self.state.lock() {
+        let activeParent = self.state.update(|state| {
             state.cancelled = true;
             state.activeParent.clone()
-        } else {
-            None
-        };
+        });
         if let Some(mut parent) = activeParent {
             parent.cancel_streaming();
         }
@@ -1041,9 +1039,9 @@ impl AIService for OpenAIResponsesProvider {
         &mut self,
         request: SendMessageRequest,
     ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             state.cancelled = false;
-        }
+        });
         self.reset_token_counts();
         self.apply_codex_access().await?;
         let mut request = request;
@@ -1118,8 +1116,8 @@ impl AIService for OpenAIResponsesProvider {
             self.apply_usage_counts(&usage);
         }
         if let Some(usageValue) = jsonResponse.get("usage") {
-            self.state.lock().expect("OpenAIResponsesProvider state mutex poisoned").reportedUsage =
-                super::ProviderUsageNormalizer::openai(usageValue);
+            let reported = super::ProviderUsageNormalizer::openai(usageValue);
+            self.state.update(|state| state.reportedUsage = reported.clone());
             self.apply_extended_usage_counts(&parse_extended_usage_counts(usageValue));
         }
 

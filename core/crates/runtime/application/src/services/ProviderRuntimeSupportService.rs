@@ -1,5 +1,7 @@
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use serde_json::Value;
 
@@ -29,8 +31,8 @@ use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 /// Creates runtime-backed services required by provider crates.
 pub struct ProviderRuntimeSupportService;
 
-static CURRENT_PROVIDER_RUNTIME_CONTEXT: OnceLock<Mutex<Option<ProviderRuntimeContext>>> =
-    OnceLock::new();
+static CURRENT_PROVIDER_RUNTIME_CONTEXT: ArcSwapOption<ProviderRuntimeContext> =
+    ArcSwapOption::const_empty();
 
 impl ProviderRuntimeSupportService {
     /// Creates provider runtime support bound to one tool handler and its Core auth service.
@@ -44,10 +46,7 @@ impl ProviderRuntimeSupportService {
             tool_pkg_provider_auth,
             storage_host,
         }));
-        *CURRENT_PROVIDER_RUNTIME_CONTEXT
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .expect("provider runtime context mutex poisoned") = Some(context.clone());
+        CURRENT_PROVIDER_RUNTIME_CONTEXT.store(Some(Arc::new(context.clone())));
         context
     }
 
@@ -55,8 +54,9 @@ impl ProviderRuntimeSupportService {
     /// preferences proxy, which otherwise has no application receiver to carry the context.
     pub fn currentContext() -> Option<ProviderRuntimeContext> {
         CURRENT_PROVIDER_RUNTIME_CONTEXT
-            .get()
-            .and_then(|context| context.lock().ok().and_then(|context| context.clone()))
+            .load_full()
+            .as_deref()
+            .cloned()
     }
 }
 
@@ -837,15 +837,13 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
 
     fn hasToolPkgAiProvider(&self, providerId: &str) -> bool {
         let packageManager = self.tool_handler.getOrCreatePackageManager();
-        packageManager.lock().ok().is_some_and(|manager| {
-            ToolPkgAiProviderRegistry::activeEntry(&manager, providerId).is_some()
-        })
+        ToolPkgAiProviderRegistry::activeEntry(&packageManager.load(), providerId).is_some()
     }
 
     /// Returns the active ToolPkg provider handler bound to its published package runtime.
     fn toolPkgAiProvider(&self, providerId: &str) -> Option<ProviderToolPkgAiProviderRegistration> {
         let packageManager = self.tool_handler.getOrCreatePackageManager();
-        let manager = packageManager.lock().ok()?;
+        let manager = packageManager.load();
         ToolPkgAiProviderRegistry::activeEntry(&manager, providerId)
             .map(|entry| entry.handlerRegistration())
     }
@@ -866,10 +864,7 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send>>
     {
         let package_manager = self.tool_handler.getOrCreatePackageManager();
-        let manager = package_manager
-            .lock()
-            .expect("package manager mutex poisoned")
-            .clone();
+        let manager = package_manager.load_full();
         manager.runToolPkgMainHook(
             containerPackageName,
             functionName,

@@ -165,7 +165,7 @@ impl StandardFileSystemTools {
 
     /// File tools honor registered storage ownership; no extension-specific synchronization.
     #[allow(non_snake_case)]
-    fn synchronizeMappedChanges<T>(
+    async fn synchronizeMappedChanges<T>(
         &self,
         paths: &[&str],
         change: impl FnOnce() -> Result<T, String>,
@@ -184,30 +184,30 @@ impl StandardFileSystemTools {
             }
         }
         RuntimeFileSyncStore::new(self.runtimeStorageHost.clone(), RUNTIME_SYNC_DIR_PATH)
-            .trackChanges(&storagePaths, change)
+            .trackChanges(&storagePaths, change).await
     }
 
     /// Writes text and publishes changed Space files, including appended bytes.
     #[allow(non_snake_case)]
-    fn writeMappedText(
+    async fn writeMappedText(
         &self,
         vfs: &VisualFileSystem,
         path: &str,
         content: &str,
         append: bool,
     ) -> Result<(), String> {
-        self.synchronizeMappedChanges(&[path], || vfs.writeFile(path, content, append))
+        self.synchronizeMappedChanges(&[path], || vfs.writeFile(path, content, append)).await
     }
 
     /// Writes binary data using the same generic file synchronization path.
     #[allow(non_snake_case)]
-    fn writeMappedBytes(
+    async fn writeMappedBytes(
         &self,
         vfs: &VisualFileSystem,
         path: &str,
         content: &[u8],
     ) -> Result<(), String> {
-        self.synchronizeMappedChanges(&[path], || vfs.writeFileBytes(path, content))
+        self.synchronizeMappedChanges(&[path], || vfs.writeFileBytes(path, content)).await
     }
 
     #[allow(non_snake_case)]
@@ -809,7 +809,7 @@ impl StandardFileSystemTools {
         let vfs = self.vfs();
         let originalContent = vfs.readFile(&path).unwrap_or_default();
 
-        match self.writeMappedText(&vfs, &path, &content, append) {
+        match self.writeMappedText(&vfs, &path, &content, append).await {
             Ok(()) => {
                 let operation = if append { "append" } else { "write" };
                 let details = if append {
@@ -854,7 +854,7 @@ impl StandardFileSystemTools {
                 return toolError(tool, fileOperationDataToString(&message), message);
             }
         };
-        match self.writeMappedBytes(&vfs, &path, &decoded) {
+        match self.writeMappedBytes(&vfs, &path, &decoded).await {
             Ok(()) => successData(
                 tool,
                 fileOperationResult(
@@ -879,7 +879,7 @@ impl StandardFileSystemTools {
         let recursive = parameterBool(tool, "recursive");
         let vfs = self.vfs();
 
-        match self.synchronizeMappedChanges(&[&path], || vfs.deleteFile(&path, recursive)) {
+        match self.synchronizeMappedChanges(&[&path], || vfs.deleteFile(&path, recursive)).await {
             Ok(()) => successData(
                 tool,
                 fileOperationResult(
@@ -950,7 +950,7 @@ impl StandardFileSystemTools {
 
         match self.synchronizeMappedChanges(&[&sourcePath, &destPath], || {
             vfs.moveFile(&sourcePath, &destPath)
-        }) {
+        }).await {
             Ok(()) => successData(
                 tool,
                 fileOperationResult(
@@ -988,7 +988,7 @@ impl StandardFileSystemTools {
 
         match self.synchronizeMappedChanges(&[&destPath], || {
             vfs.copyFile(&sourcePath, &destPath, recursive)
-        }) {
+        }).await {
             Ok(()) => {
                 if let Err(verificationError) =
                     Self::verifyCopyOutcome(&vfs, &sourcePath, &destPath, recursive)
@@ -1337,7 +1337,7 @@ impl StandardFileSystemTools {
         }
         let bytes = response.body;
 
-        match self.writeMappedBytes(&vfs, &destPath, bytes.as_ref()) {
+        match self.writeMappedBytes(&vfs, &destPath, bytes.as_ref()).await {
             Ok(()) => successData(
                 tool,
                 fileOperationResult(
@@ -1403,7 +1403,7 @@ impl StandardFileSystemTools {
             Err(error) => return toolError(tool, String::new(), error),
         }
         let diffContent = fileTextDiff("", &newContent, None);
-        match self.writeMappedText(&vfs, &path, &newContent, false) {
+        match self.writeMappedText(&vfs, &path, &newContent, false).await {
             Ok(()) => successData(
                 tool,
                 ToolResultData::FileApplyResultData(FileApplyResultData {
@@ -1469,7 +1469,7 @@ impl StandardFileSystemTools {
                 Ok(result) => result,
                 Err(error) => return toolError(tool, String::new(), error),
             };
-        match self.writeMappedText(&vfs, &path, &mergedContent, false) {
+        match self.writeMappedText(&vfs, &path, &mergedContent, false).await {
             Ok(()) => successData(
                 tool,
                 ToolResultData::FileApplyResultData(FileApplyResultData {

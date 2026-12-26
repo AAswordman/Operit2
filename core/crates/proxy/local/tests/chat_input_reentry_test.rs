@@ -34,7 +34,7 @@ async fn pending_widget_submit_releases_holder_and_preserves_registry_failure() 
     let application = OperitApplication::newWithContext(hosts.clone());
     ToolPkgChatInputHookBridge::register(ToolPkgBridgeRuntime::new(application.aiToolHandler(), hosts));
     let packages = application.packageManager();
-    let readiness = packages.lock().unwrap().packageRegistryReadiness();
+    let readiness = packages.load_full().packageRegistryReadiness();
     assert!(readiness.claim_initial_load().unwrap());
     let proxy = LocalCoreProxy::new(application);
     let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap();

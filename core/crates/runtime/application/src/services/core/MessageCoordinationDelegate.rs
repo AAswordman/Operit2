@@ -1056,16 +1056,15 @@ impl MessageCoordinationDelegate {
                         &format!("chat.summary.started chatId={workerChatId}"),
                         operit_util::AppLogger::VERBOSE_LEVEL_2,
                     );
-                    let errorDelegate = std::sync::Mutex::new(worker.messageProcessingDelegate.clone_for_core());
+                    let errorDelegate = worker.messageProcessingDelegate.clone_for_core();
                     let errorChatId = workerChatId.clone();
                     let errorTaskId = workerTaskId.clone();
                     let onNonFatalError = Arc::new(move |error: String| {
-                        let delegate = errorDelegate.lock().expect("summary error mutex poisoned");
-                        let ownsTask = delegate.summaryTaskForChat(&errorChatId)
+                        let ownsTask = errorDelegate.summaryTaskForChat(&errorChatId)
                             .is_some_and(|task| Arc::ptr_eq(&task.taskId, &errorTaskId));
                         if ownsTask {
                             AppLogger::w("MessageCoordinationDelegate", &format!("Summary retry: {error}"));
-                            delegate.toastEventFlow.set_value(Some("chat.summary.retry".into()));
+                            errorDelegate.toastEventFlow.set_value(Some("chat.summary.retry".into()));
                         }
                     });
                     let outcome = Abortable::new(

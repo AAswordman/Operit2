@@ -3,7 +3,8 @@ use operit_runtime::core::chat::ChatRuntimeHolder::ChatRuntimeHolder;
 use operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use arc_swap::ArcSwap;
 use tokio::sync::Mutex as AsyncMutex;
 
 /// Owns the Space-side runtime object registry and embedded stream pool.
@@ -15,26 +16,25 @@ pub struct SpaceRuntime {
 
 /// Stores sources referenced by embedded stream descriptors returned over Link.
 struct SpaceStreamPool {
-    sources: Mutex<BTreeMap<String, Arc<CoreStreamSource>>>,
+    sources: ArcSwap<BTreeMap<String, Arc<CoreStreamSource>>>,
 }
 
 impl SpaceStreamPool {
     /// Creates an empty Space-owned stream pool.
     fn new() -> Self {
         Self {
-            sources: Mutex::new(BTreeMap::new()),
+            sources: ArcSwap::from_pointee(BTreeMap::new()),
         }
     }
 
     /// Adopts one captured embedded stream source.
     fn adopt(&self, attachment: CoreStreamAttachment) {
-        let mut sources = self
-            .sources
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !sources.contains_key(&attachment.streamId) {
-            sources.insert(attachment.streamId, attachment.source);
-        }
+        self.sources.rcu(|current| {
+            if current.contains_key(&attachment.streamId) { return current.clone(); }
+            let mut next = (**current).clone();
+            next.insert(attachment.streamId.clone(), attachment.source.clone());
+            Arc::new(next)
+        });
     }
 }
 
@@ -180,8 +180,7 @@ impl SpaceRuntime {
         let source = self
             .streamPool
             .sources
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .load()
             .get(&streamId)
             .cloned()
             .ok_or_else(|| CoreLinkError::watchNotFound(&request.registryKey()))?;

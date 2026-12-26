@@ -214,12 +214,12 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
             let workspace = core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap();
             assert_eq!(workspace.folders.len(), 2);
             assert!(core.missingInternalWorkspaceFolders(inherited_chat_id.clone()).unwrap().is_empty());
-            assert!(core.createAndBindWorkspace(inherited_chat_id.clone(), "双目录项目".into()).is_err());
-            assert!(core.createAndMountWorkspaceFolder(inherited_chat_id.clone(), false).is_err());
+            assert!(core.createAndBindWorkspace(inherited_chat_id.clone(), "双目录项目".into()).await.is_err());
+            assert!(core.createAndMountWorkspaceFolder(inherited_chat_id.clone(), false).await.is_err());
             let local_folder = workspace.folders[1].clone();
             core.unmountChatWorkspaceFolder(inherited_chat_id.clone(), local_folder.name, local_folder.path).unwrap();
             assert_eq!(core.missingInternalWorkspaceFolders(inherited_chat_id.clone()).unwrap(), vec![false]);
-            core.createAndMountWorkspaceFolder(inherited_chat_id.clone(), false).unwrap();
+            core.createAndMountWorkspaceFolder(inherited_chat_id.clone(), false).await.unwrap();
             assert_eq!(std::fs::read(local.join("uncommitted.txt")).unwrap(), b"keep local edits");
             let restored = core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap();
             assert_eq!(restored.id, workspace.id);
@@ -231,7 +231,7 @@ async fn flutter_workspace_binding_is_idempotent_and_errors_remain_recoverable()
             assert!(core.unmountWorkspaceFolder(workspace.id.clone(), extra.name.clone(), workspace.folders[1].path.clone()).is_err());
             let detached = core.unmountWorkspaceFolder(workspace.id.clone(), extra.name.clone(), extra.path.clone()).unwrap();
             assert_eq!(detached.folders, workspace.folders);
-            core.deleteWorkspace(workspace.id).unwrap();
+            core.deleteWorkspace(workspace.id).await.unwrap();
             assert!(!shared.exists());
             assert!(!local.exists());
             assert_eq!(core.chatHistoryDelegate.chatHistoryManager.getWorkspaceForChat(&inherited_chat_id).unwrap().unwrap().id, original_workspace.id);

@@ -391,13 +391,13 @@ impl Operit1SnapshotImportManager {
 
     #[allow(non_snake_case)]
     /// Imports a full Operit1 snapshot from a range-readable source into runtime storage.
-    pub(crate) fn importSnapshotSource(
+    pub(crate) async fn importSnapshotSource(
         &self,
         source: Arc<dyn ArchiveSource>,
         sections: Vec<String>,
     ) -> Result<Operit1SnapshotImportResult, String> {
         AppLogger::i("Operit1SnapshotImport", "full snapshot import started");
-        let result = self.importSnapshotSourceInner(source, sections);
+        let result = self.importSnapshotSourceInner(source, sections).await;
         match &result {
             Ok(imported) => AppLogger::i(
                 "Operit1SnapshotImport",
@@ -422,7 +422,7 @@ impl Operit1SnapshotImportManager {
     }
 
     /// Runs the full Operit1 snapshot migration after its start has been logged.
-    fn importSnapshotSourceInner(
+    async fn importSnapshotSourceInner(
         &self,
         source: Arc<dyn ArchiveSource>,
         sections: Vec<String>,
@@ -439,9 +439,9 @@ impl Operit1SnapshotImportManager {
             publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::stage(
                 section, ["迁移模型配置", "迁移语音配置", "迁移偏好设置", "迁移资源文件", "迁移角色和记忆", "迁移聊天记录", "迁移用量统计"][index], "正在导入所选部分，异常内容将跳过并记录。", index as f32 / SECTIONS.len() as f32,
             ));
-            let outcome = (|| -> Result<(), String> {
+            let outcome: Result<(), String> = async {
                 match *section {
-                    "model_config" => result.modelConfig = Some(self.importAllModelConfigsFromParsed(&parsed, &mut result.issues)?),
+                    "model_config" => result.modelConfig = Some(self.importAllModelConfigsFromParsed(&parsed, &mut result.issues).await?),
                     "speech" => self.importSpeechPreferences(&parsed)?,
                     "preferences" => (result.importedDatastoreFiles, result.importedDatastoreKeys) =
                         self.importDataStorePreferences(&parsed, &plan, &mut result.issues)?,
@@ -471,7 +471,7 @@ impl Operit1SnapshotImportManager {
                     _ => unreachable!(),
                 }
                 Ok(())
-            })();
+            }.await;
             match outcome {
                 Ok(()) => result.completedSections.push(section.to_string()),
                 Err(error) => result.issues.push(format!("{section}: {error}（本部分可能已有内容写入，请核对结果）")),
@@ -503,16 +503,16 @@ impl Operit1SnapshotImportManager {
 
     #[allow(non_snake_case)]
     /// Imports one selected model configuration from a range-readable Operit1 source.
-    pub(crate) fn importModelConfigSnapshotSource(
+    pub(crate) async fn importModelConfigSnapshotSource(
         &self,
         source: Arc<dyn ArchiveSource>,
         configId: String,
         modelId: String,
     ) -> Result<Operit1ModelConfigImportResult, String> {
-        let result = (|| {
+        let result = async {
             let parsed = ParsedOperit1Snapshot::fromSource(source)?;
-            self.importModelConfigFromParsed(&parsed, configId, modelId)
-        })();
+            self.importModelConfigFromParsed(&parsed, configId, modelId).await
+        }.await;
         if let Err(error) = &result {
             AppLogger::e(
                 "Operit1SnapshotImport",
@@ -523,7 +523,7 @@ impl Operit1SnapshotImportManager {
     }
 
     #[allow(non_snake_case)]
-    fn importModelConfigFromParsed(
+    async fn importModelConfigFromParsed(
         &self,
         parsed: &ParsedOperit1Snapshot,
         configId: String,
@@ -547,7 +547,7 @@ impl Operit1SnapshotImportManager {
 
         let modelConfigManager = ModelConfigManager::withStorage(self.storageHost.clone());
         modelConfigManager
-            .replaceDefaultProviderProfile(provider.clone())
+            .replaceDefaultProviderProfile(provider.clone()).await
             .map_err(|error| error.to_string())?;
 
         let functionalConfigManager =

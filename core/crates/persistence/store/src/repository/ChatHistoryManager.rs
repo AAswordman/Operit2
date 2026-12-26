@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
+
+use arc_swap::ArcSwapOption;
 
 use crate::CoreNodeBindingStore::CoreNodeBindingStore;
 use crate::PreferencesDataStore::{
@@ -293,6 +295,7 @@ pub struct ChatHistoryManager {
 
 /// Identifies one shared chat-history manager by its runtime storage host, so runtimes
 /// bound to distinct identity roots never share one manager.
+#[derive(Clone)]
 struct ChatHistoryManagerRegistryKey {
     storageHost: Weak<dyn RuntimeStorageHost>,
 }
@@ -313,9 +316,8 @@ impl std::hash::Hash for ChatHistoryManagerRegistryKey {
     }
 }
 
-static INSTANCES: std::sync::OnceLock<
-    Mutex<HashMap<ChatHistoryManagerRegistryKey, ChatHistoryManager>>,
-> = std::sync::OnceLock::new();
+static INSTANCES: ArcSwapOption<HashMap<ChatHistoryManagerRegistryKey, ChatHistoryManager>> =
+    ArcSwapOption::const_empty();
 
 /// Preference keys used by chat history state.
 pub struct PreferencesKeys;
@@ -360,16 +362,22 @@ impl ChatHistoryManager {
         let key = ChatHistoryManagerRegistryKey {
             storageHost: Arc::downgrade(&storageHost),
         };
-        let mut instances = INSTANCES
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .expect("ChatHistoryManager.INSTANCES mutex must not be poisoned");
-        if let Some(manager) = instances.get(&key) {
+        if let Some(manager) = INSTANCES.load().as_ref().and_then(|instances| instances.get(&key)) {
             return Ok(manager.clone());
         }
+        // Schema imports have transactional completion markers. Build outside the
+        // CAS so publication retries never rerun I/O or register another observer.
         let manager = Self::createWithStorage(storageHost, sqliteHost, paths)?;
-        instances.insert(key, manager.clone());
-        Ok(manager)
+        let previous = INSTANCES.rcu(|current| {
+            if current.as_ref().is_some_and(|instances| instances.contains_key(&key)) {
+                return current.clone();
+            }
+            let mut instances = current.as_deref().cloned().unwrap_or_default();
+            instances.insert(key.clone(), manager.clone());
+            Some(Arc::new(instances))
+        });
+        // Dropping an unpublished candidate detaches its flows from the database.
+        Ok(previous.as_ref().and_then(|instances| instances.get(&key)).cloned().unwrap_or(manager))
     }
 
     /// Opens database handles and the persisted current-chat selection flow.

@@ -203,11 +203,16 @@ fn compact_local<'a>(
     Ok(())
 }
 
+/// Checks whether the file still needs SQL replay before publishing a cold snapshot.
+pub(crate) fn hasLegacyOwner(store: &PreferencesDataStore) -> Result<bool, Error> {
+    Ok(journal(store)?.withJournal(|j| j.has_legacy_preference_owner(&store.storagePath))?)
+}
+
 /// Complete a file/SQL handoff before reading its replay state or accepting another edit.
 pub(crate) fn recover(store: &PreferencesDataStore, values: &mut Preferences) -> Result<(), Error> {
     let Some(commit) = values.commit.clone() else {
         if values.view.is_none() && (!store.schemaIsCurrent(values)?
-            || journal(store)?.withJournal(|j| j.has_legacy_preference_owner(&store.storagePath))?) {
+            || hasLegacyOwner(store)?) {
             if let Some(owner) = state(store)? { values.setReplayContext(&owner.current.data); }
         }
         return Ok(());
@@ -459,6 +464,7 @@ pub(crate) fn declare_format(store: &PreferencesDataStore, key: &str, mut value:
     current.data = data(store,&values)?;
     current.generation += 1;
     save(store,&mut values,current,vec![],vec![],true)?;
+    drop(_lock);
     store.notifyChanged();
     Ok(())
 }
@@ -841,6 +847,7 @@ where
             compact_local(tx, &store.storagePath, values.view.as_ref().expect("replayed view").owner.format,
                 &owner.current.node, uncovered.iter().copied())))?;
     }
+    drop(_lock);
     store.notifyChanged();
     Ok(aliases)
 }

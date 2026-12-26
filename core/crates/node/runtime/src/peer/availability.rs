@@ -1,7 +1,7 @@
 //! Connection discovery is separate from liveness, which belongs to authenticated channels.
 use super::*;
 use futures_util::{future::LocalBoxFuture, stream::FuturesUnordered, StreamExt};
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 const DISCOVERY_INTERVAL_MS: u64 = 3_000;
 /// One shared active query recovers missed announcements without scanning for healthy peers.
@@ -16,8 +16,8 @@ const PROTOCOL_RETRY_BASE_MS: u64 = 30_000;
 const PROTOCOL_RETRY_MAX_MS: u64 = 300_000;
 
 pub(super) struct AvailabilityWorker {
-    stop: oneshot::Sender<()>,
-    done: oneshot::Receiver<()>,
+    stop: watch::Sender<()>,
+    done: watch::Receiver<()>,
 }
 
 impl HostRuntimePeerService {
@@ -31,15 +31,18 @@ impl HostRuntimePeerService {
     /// Reuses a known protocol rejection until its bounded retry window elapses.
     pub(super) fn requirePeerProtocolAllowed(&self, node: &str) -> Result<(), CoreLinkError> {
         let now = self.protocolNowMillis();
-        let expired = {
-            let mut failures = self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner());
-            match failures.get_mut(node) {
-                Some(entry) if entry.retryAt > now => return Err(entry.failure.clone()),
-                Some(entry) if entry.retryAt != 0 => { entry.retryAt = 0; true },
-                _ => false,
+        let previous = self.state.protocolFailures.rcu(|current| {
+            if !current.get(node).is_some_and(|e| e.retryAt != 0 && e.retryAt <= now) {
+                return current.clone();
             }
-        };
-        if expired { self.changed(); }
+            let mut next = (**current).clone();
+            if let Some(entry) = next.get_mut(node) { entry.retryAt = 0; }
+            Arc::new(next)
+        });
+        if let Some(entry) = previous.get(node) {
+            if entry.retryAt > now { return Err(entry.failure.clone()); }
+            if entry.retryAt != 0 { self.changed(); }
+        }
         Ok(())
     }
 
@@ -47,32 +50,40 @@ impl HostRuntimePeerService {
     pub(super) fn recordPeerProtocolFailure(&self, node: &str, failure: &CoreLinkError) {
         if !crate::PeerProtocol::PeerProtocol::rejectsConnection(failure) { return; }
         let now = self.protocolNowMillis();
-        let mut failures = self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner());
-        if self.hasLiveChannel(node) { return; }
-        let consecutive = failures.get(node)
-            .map(|entry| entry.consecutive.saturating_add(1)).unwrap_or(1);
-        let retryDelay = PROTOCOL_RETRY_BASE_MS
-            .saturating_mul(1_u64 << consecutive.saturating_sub(1).min(5))
-            .min(PROTOCOL_RETRY_MAX_MS);
-        failures.insert(node.to_owned(), super::ProtocolFailure {
-            failure: failure.clone(),
-            retryAt: now.saturating_add(retryDelay),
-            consecutive,
+        let mut recorded = false;
+        self.state.protocolFailures.rcu(|current| {
+            recorded = !self.hasLiveChannel(node);
+            if !recorded { return current.clone(); }
+            let mut failures = (**current).clone();
+            let consecutive = failures.get(node)
+                .map(|entry| entry.consecutive.saturating_add(1)).unwrap_or(1);
+            let retryDelay = PROTOCOL_RETRY_BASE_MS
+                .saturating_mul(1_u64 << consecutive.saturating_sub(1).min(5))
+                .min(PROTOCOL_RETRY_MAX_MS);
+            failures.insert(node.to_owned(), super::ProtocolFailure {
+                failure: failure.clone(),
+                retryAt: now.saturating_add(retryDelay),
+                consecutive,
+            });
+            Arc::new(failures)
         });
-        drop(failures);
-        self.changed();
+        if recorded { self.changed(); }
     }
 
     /// Allows a new negotiation after an explicit retry or a successful incoming handshake.
     pub(super) fn clearPeerProtocolFailure(&self, node: &str) {
-        let removed = self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner()).remove(node);
-        if removed.is_some() { self.changed(); }
+        let previous = self.state.protocolFailures.rcu(|current| {
+            let mut next = (**current).clone();
+            next.remove(node);
+            Arc::new(next)
+        });
+        if previous.contains_key(node) { self.changed(); }
     }
 
     /// Exposes only rejections whose retry window is still pending.
     pub(super) fn activePeerProtocolFailures(&self) -> BTreeMap<String, CoreLinkError> {
         let now = self.protocolNowMillis();
-        self.state.protocolFailures.lock().unwrap_or_else(|p| p.into_inner()).iter()
+        self.state.protocolFailures.load().iter()
             .filter(|(_, entry)| entry.retryAt > now)
             .map(|(node, entry)| (node.clone(), entry.failure.clone()))
             .collect()
@@ -90,15 +101,14 @@ impl HostRuntimePeerService {
 
     /// Starts bounded, independent connection attempts; established channels monitor themselves.
     pub(super) fn startAvailabilityWorker(&self) -> Result<(), CoreLinkError> {
-        let mut worker = self.state.availability.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if worker.is_some() { return Ok(()); }
+        if self.state.availability.load().is_some() { return Ok(()); }
         let scheduler = self.state.host.hostRuntimeTaskSchedulerHost.clone()
             .ok_or_else(|| error("Host scheduler is not installed"))?;
         let tasks = scheduler.clone();
         let reconnect = self.state.reconnect.clone();
         let state = Arc::downgrade(&self.state);
-        let (stop, mut stopped) = oneshot::channel();
-        let (done, finished) = oneshot::channel();
+        let (stop, mut stopped) = watch::channel(());
+        let (done, finished) = watch::channel(());
         scheduler.scheduleHostRuntimeAsyncTask("peer-availability", Box::new(move || Box::pin(async move {
             // The subscription shares the Host browser with manual scans and lives only as long as this worker.
             let mut discovery = state.upgrade().and_then(|state| HostRuntimePeerService { state }.subscribeDiscovery());
@@ -113,7 +123,7 @@ impl HostRuntimePeerService {
             loop {
                 tokio::select! {
                     biased;
-                    _ = &mut stopped => break,
+                    _ = stopped.changed() => break,
                     _ = reconnect.notified() => {
                         // A live carrier disappeared. Recheck cached routes and refresh discovery together.
                         nextDiscoveryRefresh = 0;
@@ -235,16 +245,16 @@ impl HostRuntimePeerService {
             drop(pending);
             let _ = done.send(());
         }))).map_err(|e| error(e.to_string()))?;
-        *worker = Some(AvailabilityWorker { stop, done: finished });
+        self.state.availability.store(Some(Arc::new(AvailabilityWorker { stop, done: finished })));
         Ok(())
     }
 
     /// Cancels connection establishment and waits without retaining the worker state lock.
     pub(super) async fn stopAvailabilityWorker(&self) {
-        let worker = self.state.availability.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
-        if let Some(AvailabilityWorker { stop, done }) = worker {
-            let _ = stop.send(());
-            let _ = done.await;
+        if let Some(worker) = self.state.availability.swap(None) {
+            let mut done = worker.done.clone();
+            let _ = worker.stop.send(());
+            let _ = done.changed().await;
         }
     }
 }

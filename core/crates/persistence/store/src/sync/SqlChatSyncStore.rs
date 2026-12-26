@@ -746,11 +746,11 @@ impl SqlChatSyncStore {
 
     /// Marks local SQL operations before the Space join as unexportable.
     #[allow(non_snake_case)]
-    pub fn markLocalOperationsUnexportable(&self) -> Result<(), SqlChatSyncStoreError> {
+    pub async fn markLocalOperationsUnexportable(&self) -> Result<(), SqlChatSyncStoreError> {
         let origin = self.store.transaction(|tx| localOrigin(tx, &self.originDeviceId))?;
         let sequence = self.localClock()?.sequenceFor(&origin);
         self.syncOperationStore
-            .setExportFloor(&origin, sequence)?;
+            .setExportFloor(&origin, sequence).await?;
         Ok(())
     }
 

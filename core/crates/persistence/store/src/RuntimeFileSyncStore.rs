@@ -139,14 +139,33 @@ impl RuntimeFileSyncStore {
         }
     }
 
-    /// Writes a complete Space file snapshot and records its synchronization operation.
-    pub fn writeBytes(&self, storagePath: &str, content: &[u8]) -> Result<(), String> {
+    /// Write managed content after admission, or record an ordinary file directly.
+    pub async fn writeBytes(&self, storagePath: &str, content: &[u8]) -> Result<(), String> {
+        if crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::manages(storagePath) {
+            self.requireFileOwner(storagePath)?;
+            return crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(self.storageHost.clone(), self.syncRootPath.clone())
+                .inventory().await.trackPaths(&[storagePath], || self.storageHost.writeBytes(storagePath, content).map_err(|e| e.to_string()));
+        }
+        self.writeOrdinaryBytes(storagePath, content)
+    }
+
+    /// Publish an explicit change from an ordinary file owner.
+    pub fn writeOrdinaryBytes(&self, storagePath: &str, content: &[u8]) -> Result<(), String> {
         self.writeSnapshot(storagePath, content, false)
     }
 
-    /// Seeds an unseen file below explicit edits and deletion tombstones in conflict order.
-    pub fn initializeBytes(&self, storagePath: &str, content: &[u8]) -> Result<(), String> {
+    /// Seed an ordinary file below user edits and deletion tombstones.
+    pub fn initializeOrdinaryBytes(&self, storagePath: &str, content: &[u8]) -> Result<(), String> {
         self.writeSnapshot(storagePath, content, true)
+    }
+
+    /// Seed only files with no prior synchronized version.
+    pub async fn initializeBytes(&self, storagePath: &str, content: &[u8]) -> Result<(), String> {
+        if crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::manages(storagePath) {
+            if self.hasSnapshot(storagePath)? { return Ok(()); }
+            return self.writeBytes(storagePath, content).await;
+        }
+        self.initializeOrdinaryBytes(storagePath, content)
     }
 
     /// Reports whether this file has synchronized state, even when it has been deleted.
@@ -169,8 +188,7 @@ impl RuntimeFileSyncStore {
         if initial && self.hasSnapshot(storagePath)? { return Ok(()); }
         self.requireFileOwner(storagePath)?;
         if crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::manages(storagePath) {
-            return crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(self.storageHost.clone(), self.syncRootPath.clone())
-                .trackPaths(&[storagePath], || self.storageHost.writeBytes(storagePath, content).map_err(|e| e.to_string()));
+            return Err("Managed file requires workspace admission".into());
         }
         self.storageHost.writeBytes(storagePath, content).map_err(|error| error.to_string())?;
         if FileUtils::isPortableFilePath(storagePath) { self.recordSnapshot(storagePath, Some(content), initial)?; }
@@ -258,8 +276,7 @@ impl RuntimeFileSyncStore {
     }
 
     /// Republishes current bytes and tombstones before retiring the captured file history.
-    pub fn resetTransactions(&self) -> Result<usize, String> {
-        let managed = crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(self.storageHost.clone(), self.syncRootPath.clone());
+    pub(crate) fn resetTransactions(&self, managed: &crate::WorkspaceFileSyncStore::WorkspaceInventory) -> Result<usize, String> {
         managed.track(|| {
             let originals = self.syncOperationStore.withJournal(|journal|journal.headers(None)).map_err(|e|e.to_string())?
                 .into_iter().filter(|record|record.domain == RUNTIME_FILE_SYNC_DOMAIN).collect::<Vec<_>>();
@@ -286,9 +303,9 @@ impl RuntimeFileSyncStore {
     }
 
     /// Appends bytes to a Space file and records the resulting complete snapshot.
-    pub fn appendBytes(&self, storagePath: &str, content: &[u8]) -> Result<(), String> {
+    pub async fn appendBytes(&self, storagePath: &str, content: &[u8]) -> Result<(), String> {
         self.requireFileOwner(storagePath)?;
-        self.trackChanges(&[storagePath.into()], || self.storageHost.appendBytes(storagePath, content).map_err(|e| e.to_string()))
+        self.trackChanges(&[storagePath.into()], || self.storageHost.appendBytes(storagePath, content).map_err(|e| e.to_string())).await
     }
 
     /// Lists synchronized paths without reading their contents.
@@ -298,20 +315,31 @@ impl RuntimeFileSyncStore {
     }
 
     /// Deletes a Space file and records a synchronized tombstone.
-    pub fn delete(&self, storagePath: &str) -> Result<(), String> {
-        self.requireFileOwner(storagePath)?;
-        let remove = || -> Result<(), String> {
-            if self.storageHost.exists(storagePath).map_err(|e|e.to_string())? {
-                self.storageHost.delete(storagePath, false).map_err(|e|e.to_string())?;
-            }
-            Ok(())
-        };
+    pub async fn delete(&self, storagePath: &str) -> Result<(), String> {
         if crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::manages(storagePath) {
+            self.requireFileOwner(storagePath)?;
             return crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(self.storageHost.clone(), self.syncRootPath.clone())
-                .trackPaths(&[storagePath], remove);
+                .inventory().await.trackPaths(&[storagePath], || self.removeFile(storagePath));
         }
-        remove()?;
+        self.deleteOrdinary(storagePath)
+    }
+
+    /// Remove ordinary file content before publishing its tombstone.
+    pub fn deleteOrdinary(&self, storagePath: &str) -> Result<(), String> {
+        self.requireFileOwner(storagePath)?;
+        if crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::manages(storagePath) {
+            return Err("Managed file requires workspace admission".into());
+        }
+        self.removeFile(storagePath)?;
         self.recordDeletion(storagePath)
+    }
+
+    /// Preserve idempotent deletion for both managed and ordinary files.
+    fn removeFile(&self, storagePath: &str) -> Result<(), String> {
+        if self.storageHost.exists(storagePath).map_err(|e| e.to_string())? {
+            self.storageHost.delete(storagePath, false).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// Records an observed deletion without deleting a possibly recreated local file.
@@ -334,31 +362,42 @@ impl RuntimeFileSyncStore {
 
     /// Tracks VFS mutations using declared storage ownership, without knowledge of file consumers.
     /// Capturing before the operation preserves tombstones for recursive deletion and moves.
-    pub fn trackChanges<T>(&self, paths: &[String], change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-        let tracked = || {
-            let before = self.captureFiles(paths)?;
-            let result = change();
-            let mut after = self.captureFiles(paths)?;
-            let changed = after.files.iter().filter(|(path, stamp)| before.files.get(*path) != Some(*stamp))
-                .map(|(path, _)| path.clone()).collect::<Vec<_>>();
-            for path in changed {
-                let Some(bytes) = after.read(&path, self.storageHost.readBytes(&path))? else { continue; };
-                self.recordSnapshot(&path, Some(&bytes), false)?;
-            }
-            for path in before.files.keys() {
-                if after.files.contains_key(path) || after.excludes(path) { continue; }
-                if after.read(path, self.storageHost.exists(path))? == Some(false) {
-                    self.recordDeletion(path)?;
-                }
-            }
-            result
-        };
+    pub async fn trackChanges<T>(&self, paths: &[String], change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let tracked = || self.captureChanges(paths, change);
         let managed = paths.iter().filter(|path| crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::affectedBy(path)).collect::<Vec<_>>();
         if !managed.is_empty() {
-            crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(self.storageHost.clone(), self.syncRootPath.clone()).trackPaths(&managed, tracked)
+            crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(self.storageHost.clone(), self.syncRootPath.clone()).inventory().await.trackPaths(&managed, tracked)
         } else {
             tracked()
         }
+    }
+
+    /// Capture changes to dedicated ordinary storage roots such as installed skills.
+    pub fn trackOrdinaryChanges<T>(&self, paths: &[String], change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        if paths.iter().any(|path| crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::affectedBy(path)) {
+            return Err("Managed file requires workspace admission".into());
+        }
+        self.captureChanges(paths, change)
+    }
+
+    /// Compare ordinary files around a single mutation, including mixed path sets.
+    fn captureChanges<T>(&self, paths: &[String], change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let before = self.captureFiles(paths)?;
+        let result = change();
+        let mut after = self.captureFiles(paths)?;
+        let changed = after.files.iter().filter(|(path, stamp)| before.files.get(*path) != Some(*stamp))
+            .map(|(path, _)| path.clone()).collect::<Vec<_>>();
+        for path in changed {
+            let Some(bytes) = after.read(&path, self.storageHost.readBytes(&path))? else { continue; };
+            self.recordSnapshot(&path, Some(&bytes), false)?;
+        }
+        for path in before.files.keys() {
+            if after.files.contains_key(path) || after.excludes(path) { continue; }
+            if after.read(path, self.storageHost.exists(path))? == Some(false) {
+                self.recordDeletion(path)?;
+            }
+        }
+        result
     }
 
     /// Captures metadata for registered files under the requested VFS paths.
@@ -404,7 +443,27 @@ impl RuntimeFileSyncStore {
     }
 
     /// Applies one validated runtime file operation without recording another local mutation.
-    pub fn applySyncedOperation(
+    pub async fn applySyncedOperation(
+        storageHost: Arc<dyn RuntimeStorageHost>,
+        syncRootPath: impl Into<String>,
+        storagePath: &str,
+        operation: &str,
+        payload: serde_json::Value,
+    ) -> Result<(), String> {
+        if !crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::manages(storagePath) {
+            return Self::applyOrdinaryOperation(storageHost, syncRootPath, storagePath, operation, payload);
+        }
+        requireSpaceFile(storagePath)?;
+        if !FileUtils::isPortableFilePath(storagePath) { return Ok(()); }
+        if crate::PluginStorage::ownsFile(storageHost.clone(),storagePath).map_err(|e|e.to_string())? {
+            return Err("Registered database files require record-level storage operations".into());
+        }
+        crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(storageHost, syncRootPath)
+            .inventory().await.apply(storagePath, operation, payload)
+    }
+
+    /// Apply a non-workspace record after the owner registry has routed managed files.
+    pub fn applyOrdinaryOperation(
         storageHost: Arc<dyn RuntimeStorageHost>,
         syncRootPath: impl Into<String>,
         storagePath: &str,
@@ -416,10 +475,8 @@ impl RuntimeFileSyncStore {
         if crate::PluginStorage::ownsFile(storageHost.clone(),storagePath).map_err(|e|e.to_string())? {
             return Err("Registered database files require record-level storage operations".into());
         }
-        let syncRootPath = syncRootPath.into();
         if crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::manages(storagePath) {
-            return crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(storageHost, syncRootPath)
-                .apply(storagePath, operation, payload);
+            return Err("Managed file requires a workspace inventory".into());
         }
         let store = Self::new(storageHost.clone(), syncRootPath);
         let reference = store.materializeFile(storagePath, operation, payload)?;
@@ -952,8 +1009,8 @@ mod tests {
         let files = RuntimeFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH);
         let first = RUNTIME_WEBSESSION_BROWSER_HISTORY_PATH;
         let second = operit_util::RuntimeStorageLayout::RUNTIME_WEBSESSION_BROWSER_BOOKMARKS_PATH;
-        files.writeBytes(first, b"first").unwrap();
-        files.writeBytes(second, b"second").unwrap();
+        files.writeOrdinaryBytes(first, b"first").unwrap();
+        files.writeOrdinaryBytes(second, b"second").unwrap();
         let source_journal = SyncOperationStore::new(source, RUNTIME_SYNC_DIR_PATH);
         let operations = source_journal.operationsSince(&SyncClock::empty(), &[], 16).unwrap();
         let receiver = RuntimeFileSyncStore::new(target.clone(), RUNTIME_SYNC_DIR_PATH);
@@ -982,18 +1039,18 @@ mod tests {
         assert!(target_journal.shouldApplyOperations(&operations).unwrap().iter().all(|apply| !apply));
     }
 
-    #[test]
-    fn reset_file_transactions_recaptures_current_bytes_and_deletions() {
+    #[tokio::test]
+    async fn reset_file_transactions_recaptures_current_bytes_and_deletions() {
         let (_directory, host) = storage();
         let files = RuntimeFileSyncStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH);
         let deleted = operit_util::RuntimeStorageLayout::RUNTIME_WEBSESSION_BROWSER_BOOKMARKS_PATH;
-        files.writeBytes(RUNTIME_WEBSESSION_BROWSER_HISTORY_PATH,b"old").unwrap();
-        files.writeBytes(deleted,b"deleted").unwrap();
-        files.delete(deleted).unwrap();
+        files.writeOrdinaryBytes(RUNTIME_WEBSESSION_BROWSER_HISTORY_PATH,b"old").unwrap();
+        files.writeOrdinaryBytes(deleted,b"deleted").unwrap();
+        files.deleteOrdinary(deleted).unwrap();
         host.writeBytes(RUNTIME_WEBSESSION_BROWSER_HISTORY_PATH,b"current external content").unwrap();
         let journal = SyncOperationStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH);
         let before = journal.operationsSince(&SyncClock::empty(),&[],usize::MAX).unwrap();
-        assert_eq!(files.resetTransactions().unwrap(),2);
+        assert_eq!(crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(files.storageHost.clone(), files.syncRootPath.clone()).inventory().await.resetTransactions().unwrap(),2);
         let after = journal.operationsSince(&SyncClock::empty(),&[],usize::MAX).unwrap();
         assert_eq!(after.len(),2);
         assert!(before.iter().all(|old|after.iter().all(|new|old.opId != new.opId)));
@@ -1006,14 +1063,14 @@ mod tests {
     }
 
     /// Verifies upsert and delete operations reproduce the same registered file on another host.
-    #[test]
-    fn synchronizes_registered_file_snapshots_and_tombstones() {
+    #[tokio::test]
+    async fn synchronizes_registered_file_snapshots_and_tombstones() {
         let (_source_directory, source) = storage();
         let (_target_directory, target) = storage();
         let path = RUNTIME_WEBSESSION_BROWSER_HISTORY_PATH;
         let sourceStore = RuntimeFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH);
         sourceStore
-            .writeBytes(path, b"[{\"url\":\"https://operit.app\"}]")
+            .writeOrdinaryBytes(path, b"[{\"url\":\"https://operit.app\"}]")
             .unwrap();
 
         let operationStore = SyncOperationStore::new(source, RUNTIME_SYNC_DIR_PATH);
@@ -1038,14 +1095,14 @@ mod tests {
             &operations[0].entityId,
             &operations[0].operation,
             operations[0].payload.clone(),
-        )
+        ).await
         .unwrap();
         assert_eq!(
             target.readBytes(path).unwrap(),
             b"[{\"url\":\"https://operit.app\"}]"
         );
 
-        sourceStore.delete(path).unwrap();
+        sourceStore.deleteOrdinary(path).unwrap();
         let deleteOperation = operationStore
             .operationsSince(
                 &SyncClock::empty(),
@@ -1062,7 +1119,7 @@ mod tests {
             &deleteOperation.entityId,
             &deleteOperation.operation,
             deleteOperation.payload,
-        )
+        ).await
         .unwrap();
         assert!(!target.exists(path).unwrap());
     }
@@ -1072,7 +1129,7 @@ mod tests {
     fn rejects_node_local_files() {
         let (_directory, host) = storage();
         let store = RuntimeFileSyncStore::new(host, RUNTIME_SYNC_DIR_PATH);
-        assert!(store.writeBytes(RUNTIME_CLIENT_LOG_PATH, b"log").is_err());
+        assert!(store.writeOrdinaryBytes(RUNTIME_CLIENT_LOG_PATH, b"log").is_err());
     }
     /// Blob transport preserves ordinary and initialization identities under corrupt or forged delivery.
     #[test]

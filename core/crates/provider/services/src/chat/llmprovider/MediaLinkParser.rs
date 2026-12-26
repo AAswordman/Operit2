@@ -1,5 +1,3 @@
-use std::sync::OnceLock;
-
 use operit_util::ImagePoolManager::ImagePoolManager;
 use operit_util::MediaPoolManager::MediaPoolManager;
 use regex::Regex;
@@ -191,41 +189,34 @@ struct ParsedLinkTag<'a> {
     file_name: Option<String>,
 }
 
-/// Returns the compiled regex used to find link start tags.
-fn link_start_tag_regex() -> &'static Regex {
-    static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r#"(?is)<link\b[^>]*>"#).expect("media-link start tag regex must compile")
-    })
+thread_local! {
+    /// Compiles the pattern used to find link start tags.
+    static LINK_START_TAG_REGEX: Regex = Regex::new(r#"(?is)<link\b[^>]*>"#).expect("media-link start tag regex must compile");
 }
 
-/// Returns the compiled regex used to find link close tags.
-fn link_close_tag_regex() -> &'static Regex {
-    static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r#"(?is)</link\s*>"#).expect("media-link close tag regex must compile")
-    })
+thread_local! {
+    /// Compiles the pattern used to find link close tags.
+    static LINK_CLOSE_TAG_REGEX: Regex = Regex::new(r#"(?is)</link\s*>"#).expect("media-link close tag regex must compile");
 }
 
-/// Returns the compiled regex used to read link tag attributes.
-fn link_attr_regex() -> &'static Regex {
-    static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        Regex::new(r#"(?i)\b([A-Za-z_:-]+)\s*=\s*\\*["']?([^"'\\\s>]+)\\*["']?"#)
-            .expect("media-link attribute regex must compile")
-    })
+thread_local! {
+    /// Compiles the pattern used to read link tag attributes.
+    static LINK_ATTR_REGEX: Regex = Regex::new(r#"(?i)\b([A-Za-z_:-]+)\s*=\s*\\*["']?([^"'\\\s>]+)\\*["']?"#)
+            .expect("media-link attribute regex must compile");
 }
 
 /// Parses complete link tags and their relevant attributes.
 fn parsed_link_tags(message: &str) -> Vec<ParsedLinkTag<'_>> {
     let mut tags = Vec::new();
     let mut cursor = 0;
-    while let Some(open_tag) = link_start_tag_regex().find_at(message, cursor) {
+    while let Some(open_tag) = LINK_START_TAG_REGEX.with(|regex| regex.find_at(message, cursor)) {
         let open_text = open_tag.as_str();
         let raw_end = if is_self_closing_link_start(open_text) {
             open_tag.end()
         } else {
-            let Some(close_tag) = link_close_tag_regex().find_at(message, open_tag.end()) else {
+            let Some(close_tag) =
+                LINK_CLOSE_TAG_REGEX.with(|regex| regex.find_at(message, open_tag.end()))
+            else {
                 cursor = open_tag.end();
                 continue;
             };
@@ -259,29 +250,31 @@ fn is_self_closing_link_start(tag_text: &str) -> bool {
 
 /// Parses the type and id attributes from one link tag.
 fn parse_link_tag(tag_text: &str) -> Option<(String, String, Option<String>)> {
-    let mut link_type = None;
-    let mut id = None;
-    let mut file_name = None;
-    for capture in link_attr_regex().captures_iter(tag_text) {
-        let name = capture.get(1)?.as_str().to_ascii_lowercase();
-        let value = capture
-            .get(2)?
-            .as_str()
-            .trim_end_matches('/')
-            .trim_end_matches('\\')
-            .to_string();
-        match name.as_str() {
-            "type" => link_type = Some(value.to_ascii_lowercase()),
-            "id" => id = Some(value),
-            "filename" => file_name = Some(unescape_xml_attribute(&value)),
-            _ => {}
+    LINK_ATTR_REGEX.with(|regex| {
+        let mut link_type = None;
+        let mut id = None;
+        let mut file_name = None;
+        for capture in regex.captures_iter(tag_text) {
+            let name = capture.get(1)?.as_str().to_ascii_lowercase();
+            let value = capture
+                .get(2)?
+                .as_str()
+                .trim_end_matches('/')
+                .trim_end_matches('\\')
+                .to_string();
+            match name.as_str() {
+                "type" => link_type = Some(value.to_ascii_lowercase()),
+                "id" => id = Some(value),
+                "filename" => file_name = Some(unescape_xml_attribute(&value)),
+                _ => {}
+            }
         }
-    }
-    Some((
-        link_type?,
-        id?,
-        file_name.filter(|value| !value.trim().is_empty()),
-    ))
+        Some((
+            link_type?,
+            id?,
+            file_name.filter(|value| !value.trim().is_empty()),
+        ))
+    })
 }
 
 /// Decodes XML entities used inside media-link and attachment attributes.

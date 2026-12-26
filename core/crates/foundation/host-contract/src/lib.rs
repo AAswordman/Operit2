@@ -2634,7 +2634,7 @@ pub trait RuntimeSqliteHost: Send + Sync {
     fn openSqliteDatabase(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>>;
 }
 
-pub trait HostRuntimeEventRegistration: Send {}
+pub trait HostRuntimeEventRegistration: Send + Sync {}
 
 pub trait HostRuntimeEventHost: Send + Sync {
     fn startHostRuntimeEventStream(

@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use arc_swap::{ArcSwap, ArcSwapOption};
 
 use uuid::Uuid;
 
@@ -60,7 +62,17 @@ pub enum ToolRegistrationVisibility {
 pub(crate) struct CoreRouteWatch {
     stream: tokio::sync::Mutex<CoreEventStream>,
     closed: tokio::sync::Notify,
-    value: Mutex<Option<operit_link::CoreValue>>,
+    value: ArcSwapOption<operit_link::CoreValue>,
+}
+
+/// Removes one stream handle and returns the entry owned by the committed snapshot.
+fn removeRouteEntry<T>(registry: &ArcSwap<BTreeMap<String, Arc<T>>>, id: &str) -> Option<Arc<T>> {
+    let previous = registry.rcu(|current| {
+        let mut entries = (**current).clone();
+        entries.remove(id);
+        entries
+    });
+    previous.get(id).cloned()
 }
 
 /// Owns a cancellable input stream without holding the registry lock across network waits.
@@ -92,7 +104,7 @@ const MAX_JS_HTTP_STREAM_CHUNKS: i32 = 65_536;
 
 #[derive(Clone)]
 pub struct AIToolHandler {
-    inner: Arc<Mutex<AIToolHandlerState>>,
+    inner: Arc<ArcSwap<AIToolHandlerState>>,
     /// Contains only the immutable package identity bound by the JavaScript engine.
     pub(crate) authenticatedExtensionOwner: Option<String>,
     packageScopes: PackageScopes,
@@ -100,9 +112,9 @@ pub struct AIToolHandler {
     pub(crate) storageSession: operit_store::PluginStorage::PluginStorageSession,
     pub(crate) deviceTransportScope: Arc<crate::tools::DeviceTools::DeviceTransportScope>,
     pub(crate) chatObservations: Arc<tokio::sync::Mutex<BTreeMap<String, ChatObservation>>>,
-    pub(crate) coreRoutePushes: Arc<Mutex<BTreeMap<String, Arc<CoreRoutePush>>>>,
-    pub(crate) coreRouteWatches: Arc<Mutex<BTreeMap<String, Arc<CoreRouteWatch>>>>,
-    httpResponseStreams: Arc<Mutex<BTreeMap<String, Arc<Mutex<JsHttpStreamState>>>>>,
+    pub(crate) coreRoutePushes: Arc<ArcSwap<BTreeMap<String, Arc<CoreRoutePush>>>>,
+    pub(crate) coreRouteWatches: Arc<ArcSwap<BTreeMap<String, Arc<CoreRouteWatch>>>>,
+    httpResponseStreams: Arc<ArcSwap<BTreeMap<String, Arc<JsHttpStreamControl>>>>,
     pub(crate) invocationSnapshot: crate::ToolExecutionManager::ToolInvocationSnapshot,
 }
 
@@ -119,29 +131,62 @@ impl Drop for ToolInvocationLifecycle {
     }
 }
 
+#[derive(Clone)]
 pub struct AIToolHandlerState {
     packageExecutions: Arc<crate::PackageExecution::PackageExecutionManager>,
     toolExecutors: BTreeMap<String, Arc<RegisteredToolExecutor>>,
     toolVisibility: BTreeMap<String, ToolRegistrationVisibility>,
-    defaultToolsRegistration: Arc<std::sync::OnceLock<()>>,
+    defaultToolsRegistration: Arc<bool>,
     context: HostManager,
     runtimeDependencies: ToolRuntimeDependencies,
     hooks: Vec<Arc<dyn AIToolHook>>,
     toolPermissionSystem: ToolPermissionSystem,
-    packageManager: Option<Arc<Mutex<RuntimePackageManager>>>,
+    packageManager: Option<Arc<ArcSwap<RuntimePackageManager>>>,
 }
 
-/// Owns one provider-only HTTP response stream until its terminal Host callback.
-struct JsHttpStreamState {
+/// Carries synchronous Host callbacks to the task that owns the HTTP response.
+enum JsHttpStreamEvent {
+    Head(HttpResponseHead),
+    Chunk(Vec<u8>),
+    Closed(Result<(), String>),
+    Overflow,
+}
+
+/// Owns cancellation and Host cleanup independently of the response task.
+struct JsHttpStreamControl {
     httpHost: Arc<dyn HttpHost>,
-    responseHead: Option<HttpResponseHead>,
-    body: Vec<u8>,
-    pendingUtf8: Vec<u8>,
-    chunkIndex: i32,
-    receivedBytes: i64,
-    terminal: bool,
-    completion: Option<tokio::sync::oneshot::Sender<Result<Value, String>>>,
-    onIntermediateResult: Arc<dyn Fn(Value) + Send + Sync>,
+    cancellation: tokio::sync::Notify,
+}
+
+/// Keeps a stream ID reserved for the lifetime of its response future.
+struct JsHttpStreamLease {
+    streams: Arc<ArcSwap<BTreeMap<String, Arc<JsHttpStreamControl>>>>,
+    control: Arc<JsHttpStreamControl>,
+    id: String,
+}
+
+impl JsHttpStreamLease {
+    /// Deregisters only this generation of the stream ID.
+    fn release(&self) -> bool {
+        let previous = self.streams.rcu(|current| {
+            if !current.get(&self.id).is_some_and(|entry| Arc::ptr_eq(entry, &self.control)) {
+                return current.clone();
+            }
+            let mut streams = (**current).clone();
+            streams.remove(&self.id);
+            Arc::new(streams)
+        });
+        previous.get(&self.id).is_some_and(|entry| Arc::ptr_eq(entry, &self.control))
+    }
+}
+
+impl Drop for JsHttpStreamLease {
+    /// Closes the active Host stream if its response task is abandoned.
+    fn drop(&mut self) {
+        if self.release() {
+            let _ = self.control.httpHost.closeHttpByteStream(&self.id);
+        }
+    }
 }
 
 impl AIToolHandler {
@@ -225,7 +270,7 @@ impl AIToolHandler {
     pub fn new(context: HostManager, runtimeDependencies: ToolRuntimeDependencies) -> Self {
         let toolPermissionSystem = ToolPermissionSystem::withStorage(context.runtimeStorageHost.clone().expect("Tool permissions require runtime storage"));
         Self {
-            inner: Arc::new(Mutex::new(AIToolHandlerState {
+            inner: Arc::new(ArcSwap::from_pointee(AIToolHandlerState {
                 packageExecutions: Default::default(),
                 toolExecutors: BTreeMap::new(),
                 toolVisibility: BTreeMap::new(),
@@ -241,67 +286,68 @@ impl AIToolHandler {
             invocationSnapshot: crate::ToolExecutionManager::ToolInvocationSnapshot::default(),
             deviceTransportScope: Default::default(),
             chatObservations: Default::default(),
-            httpResponseStreams: Arc::new(Mutex::new(BTreeMap::new())),
+            httpResponseStreams: Default::default(),
             coreRoutePushes: Default::default(),
-            coreRouteWatches: Arc::new(Mutex::new(BTreeMap::new())),
+            coreRouteWatches: Default::default(),
             webSocketSession: Default::default(),
             storageSession: operit_store::PluginStorage::PluginStorageSession::default(),
         }
     }
 
+    /// Applies a pure handler-state edit to the latest committed snapshot.
+    fn editState<T>(&self, mut edit: impl FnMut(&mut AIToolHandlerState) -> T) -> T {
+        let mut result = None;
+        self.inner.rcu(|current| {
+            let mut state = (**current).clone();
+            result = Some(edit(&mut state));
+            state
+        });
+        result.expect("The committed handler edit produces a result")
+    }
+
     /// Removes one registered tool and its visibility metadata.
     #[allow(non_snake_case)]
     pub fn unregisterTool(&mut self, toolName: String) {
-        let mut guard = self.inner.lock().expect("AIToolHandler mutex poisoned");
-        guard.toolExecutors.remove(&toolName);
-        guard.toolVisibility.remove(&toolName);
+        self.editState(|state| {
+            state.toolExecutors.remove(&toolName);
+            state.toolVisibility.remove(&toolName);
+        });
     }
 
     /// Removes all tools registered for an MCP server namespace.
     #[allow(non_snake_case)]
     pub fn unregisterMcpServerTools(&mut self, serverName: &str) -> usize {
-        let mut guard = self.inner.lock().expect("AIToolHandler mutex poisoned");
-        let toolNames = guard
-            .toolExecutors
-            .keys()
-            .filter(|toolName| {
+        self.editState(|state| {
+            let isServerTool = |toolName: &String| {
                 matches!(toolName.split_once(':'), Some((name, _)) if name == serverName)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let count = toolNames.len();
-        for toolName in toolNames {
-            guard.toolExecutors.remove(&toolName);
-            guard.toolVisibility.remove(&toolName);
-        }
-        count
+            };
+            let before = state.toolExecutors.len();
+            state.toolExecutors.retain(|name, _| !isServerTool(name));
+            state.toolVisibility.retain(|name, _| !isServerTool(name));
+            before - state.toolExecutors.len()
+        })
     }
 
     /// Removes the package registration created for an MCP server.
     #[allow(non_snake_case)]
-    pub fn unregisterMcpServerPackage(&mut self, serverName: &str) -> bool {
+    pub async fn unregisterMcpServerPackage(&mut self, serverName: &str) -> bool {
         let packageManager = {
             self.inner
-                .lock()
-                .expect("AIToolHandler mutex poisoned")
+                .load()
                 .packageManager
                 .clone()
         };
         let Some(packageManager) = packageManager else {
             return false;
         };
-        let mut guard = packageManager
-            .lock()
-            .expect("package manager mutex poisoned");
-        guard.unregisterMCPServerPackage(serverName)
+        RuntimePackageManager::edit(&packageManager, |owner| owner.unregisterMCPServerPackage(serverName)).await
     }
 
     /// Returns the permission system used before operations that require an approval.
     #[allow(non_snake_case)]
     pub fn getToolPermissionSystem(&self) -> ToolPermissionSystem {
         self.inner
-            .lock()
-            .expect("AIToolHandler mutex poisoned")
+            .load()
             .toolPermissionSystem
             .clone()
     }
@@ -317,34 +363,23 @@ impl AIToolHandler {
     /// Adds a tool lifecycle hook when a hook with the same id is not already registered.
     #[allow(non_snake_case)]
     pub fn addToolHook(&mut self, hook: Arc<dyn AIToolHook>) {
-        let mut guard = self.inner.lock().expect("AIToolHandler mutex poisoned");
-        if !guard
-            .hooks
-            .iter()
-            .any(|existing| existing.id() == hook.id())
-        {
-            guard.hooks.push(hook);
-        }
+        self.editState(|state| {
+            if !state.hooks.iter().any(|existing| existing.id() == hook.id()) {
+                state.hooks.push(hook.clone());
+            }
+        });
     }
 
     /// Removes a tool lifecycle hook by hook id.
     #[allow(non_snake_case)]
     pub fn removeToolHook(&mut self, hookId: &str) {
-        self.inner
-            .lock()
-            .expect("AIToolHandler mutex poisoned")
-            .hooks
-            .retain(|hook| hook.id() != hookId);
+        self.editState(|state| state.hooks.retain(|hook| hook.id() != hookId));
     }
 
     /// Removes every registered tool lifecycle hook.
     #[allow(non_snake_case)]
     pub fn clearToolHooks(&mut self) {
-        self.inner
-            .lock()
-            .expect("AIToolHandler mutex poisoned")
-            .hooks
-            .clear();
+        self.editState(|state| state.hooks.clear());
     }
 
     /// Delivers notifications outside already active lifecycle hooks.
@@ -354,8 +389,7 @@ impl AIToolHandler {
     {
         let hooks = self
             .inner
-            .lock()
-            .expect("AIToolHandler mutex poisoned")
+            .load()
             .hooks
             .clone();
         let context = ToolExecutionManager::currentToolInvocationContext()
@@ -379,8 +413,7 @@ impl AIToolHandler {
     async fn checkToolInterception(&self, tool: &AITool) -> Result<AIToolHookDecision, String> {
         let hooks = self
             .inner
-            .lock()
-            .expect("AIToolHandler mutex poisoned")
+            .load()
             .hooks
             .clone();
         for hook in hooks {
@@ -444,8 +477,7 @@ impl AIToolHandler {
     #[allow(non_snake_case)]
     pub fn getAllToolNames(&self) -> Vec<String> {
         self.inner
-            .lock()
-            .expect("AIToolHandler mutex poisoned")
+            .load()
             .toolExecutors
             .keys()
             .cloned()
@@ -456,8 +488,7 @@ impl AIToolHandler {
     #[allow(non_snake_case)]
     pub fn getHostEnvironmentDescriptor(&self) -> HostEnvironmentDescriptor {
         self.inner
-            .lock()
-            .expect("AIToolHandler mutex poisoned")
+            .load()
             .context
             .hostEnvironment
             .clone()
@@ -465,7 +496,7 @@ impl AIToolHandler {
 
     /// Shares the system capability without cloning the complete host environment.
     pub(crate) fn systemOperationHost(&self) -> Option<Arc<dyn operit_host_api::SystemOperationHost>> {
-        self.inner.lock().expect("AIToolHandler mutex poisoned").context.systemOperationHost.clone()
+        self.inner.load().context.systemOperationHost.clone()
     }
 
     /// Returns the host manager associated with this handler.
@@ -482,7 +513,7 @@ impl AIToolHandler {
             .as_deref()
             .ok_or("tls_profile is only available to a package that declares network.tls_profiles")?;
         let manager = self.getOrCreatePackageManager();
-        let registry = manager.lock().map_err(|_| "Package registry is unavailable".to_string())?;
+        let registry = manager.load_full();
         let declared = registry
             .getEnabledToolPkgContainerRuntimes()
             .into_iter()
@@ -499,8 +530,7 @@ impl AIToolHandler {
 
     pub fn getContext(&self) -> HostManager {
         self.inner
-            .lock()
-            .expect("AIToolHandler mutex poisoned")
+            .load()
             .context
             .clone()
     }
@@ -511,19 +541,14 @@ impl AIToolHandler {
         &self,
         executor: operit_host_api::HostManager::CoreCommandExecutor,
     ) {
-        self.inner
-            .lock()
-            .expect("AIToolHandler mutex poisoned")
-            .context
-            .coreCommandExecutor = Some(executor);
+        self.editState(|state| state.context.coreCommandExecutor = Some(executor.clone()));
     }
 
     /// Returns the dependency set associated with this handler.
     #[allow(non_snake_case)]
     pub fn runtimeDependencies(&self) -> ToolRuntimeDependencies {
         self.inner
-            .lock()
-            .expect("AIToolHandler mutex poisoned")
+            .load()
             .runtimeDependencies
             .clone()
     }
@@ -536,29 +561,24 @@ impl AIToolHandler {
 
     /// Returns the shared package manager, creating it with this handler context.
     #[allow(non_snake_case)]
-    pub fn getOrCreatePackageManager(&self) -> Arc<Mutex<RuntimePackageManager>> {
+    pub fn getOrCreatePackageManager(&self) -> Arc<ArcSwap<RuntimePackageManager>> {
         {
-            let guard = self.inner.lock().expect("AIToolHandler mutex poisoned");
+            let guard = self.inner.load();
             if let Some(packageManager) = &guard.packageManager {
                 return packageManager.clone();
             }
         }
-        let packageManager = Arc::new(Mutex::new(RuntimePackageManager::new(
+        let packageManager = Arc::new(ArcSwap::from_pointee(RuntimePackageManager::new(
             RuntimeStorePaths::default(),
             self.clone(),
         )));
-        let mut guard = self.inner.lock().expect("AIToolHandler mutex poisoned");
-        if let Some(existingPackageManager) = &guard.packageManager {
-            return existingPackageManager.clone();
-        }
-        guard.packageManager = Some(packageManager.clone());
-        packageManager
+        self.editState(|state| state.packageManager.get_or_insert_with(|| packageManager.clone()).clone())
     }
 
     /// Returns tool names that should be visible to normal callers.
     #[allow(non_snake_case)]
     pub fn getPublicToolNames(&self) -> Vec<String> {
-        let guard = self.inner.lock().expect("AIToolHandler mutex poisoned");
+        let guard = self.inner.load();
         guard
             .toolVisibility
             .iter()
@@ -570,7 +590,7 @@ impl AIToolHandler {
     /// Returns tool names reserved for internal runtime calls.
     #[allow(non_snake_case)]
     pub fn getInternalToolNames(&self) -> Vec<String> {
-        let guard = self.inner.lock().expect("AIToolHandler mutex poisoned");
+        let guard = self.inner.load();
         guard
             .toolVisibility
             .iter()
@@ -600,20 +620,24 @@ impl AIToolHandler {
         visibility: ToolRegistrationVisibility,
     ) {
         let toolName = name.as_str().to_string();
-        let mut guard = self.inner.lock().expect("AIToolHandler mutex poisoned");
-        assert!(
-            !guard.toolExecutors.contains_key(&toolName),
-            "Built-in tool is registered more than once: {toolName}"
-        );
-        guard.toolExecutors.insert(toolName.clone(), Arc::new(executor.into()));
-        guard.toolVisibility.insert(toolName, visibility);
+        let executor = Arc::new(executor.into());
+        self.editState(|state| {
+            assert!(
+                !state.toolExecutors.contains_key(&toolName),
+                "Built-in tool is registered more than once: {toolName}"
+            );
+            state.toolExecutors.insert(toolName.clone(), executor.clone());
+            state.toolVisibility.insert(toolName.clone(), visibility);
+        });
     }
 
     /// Replaces the registration without changing executors already owned by invocations.
     fn publishToolExecutor(&mut self, name: String, executor: RegisteredToolExecutor, visibility: ToolRegistrationVisibility) {
-        let mut state = self.inner.lock().expect("AIToolHandler mutex poisoned");
-        state.toolExecutors.insert(name.clone(), executor.into());
-        state.toolVisibility.insert(name, visibility);
+        let executor = Arc::new(executor);
+        self.editState(|state| {
+            state.toolExecutors.insert(name.clone(), executor.clone());
+            state.toolVisibility.insert(name.clone(), visibility);
+        });
     }
 
     /// Registers a tool executor with explicit public or internal visibility.
@@ -669,8 +693,7 @@ impl AIToolHandler {
         }
         let (package, method) = name.split_once(':')?;
         self.getOrCreatePackageManager()
-            .lock()
-            .ok()?
+            .load_full()
             .selectPackageTool(package, method)
             .ok()?
             .display
@@ -725,8 +748,7 @@ impl AIToolHandler {
     #[allow(non_snake_case)]
     pub fn getToolVisibility(&self, toolName: &str) -> Option<ToolRegistrationVisibility> {
         self.inner
-            .lock()
-            .expect("AIToolHandler mutex poisoned")
+            .load()
             .toolVisibility
             .get(toolName)
             .copied()
@@ -735,24 +757,39 @@ impl AIToolHandler {
     /// Registers built-in public and internal tools once for this handler.
     #[allow(non_snake_case)]
     pub fn registerDefaultTools(&mut self) {
-        let registration = self.inner.lock().expect("AIToolHandler mutex poisoned")
-            .defaultToolsRegistration.clone();
-        registration.get_or_init(|| {
-            let context = self.getContext();
-            registerAllTools(self, &context);
+        let snapshot = self.inner.load_full();
+        if *snapshot.defaultToolsRegistration { return; }
+        let generation = snapshot.defaultToolsRegistration.clone();
+        let mut staged = self.clone();
+        staged.inner = Arc::new(ArcSwap::from_pointee(AIToolHandlerState {
+            toolExecutors: BTreeMap::new(),
+            toolVisibility: BTreeMap::new(),
+            packageManager: Some(self.getOrCreatePackageManager()),
+            ..(*snapshot).clone()
+        }));
+        registerAllTools(&mut staged, &snapshot.context);
+        let staged = staged.inner.load_full();
+        self.editState(|state| {
+            if !Arc::ptr_eq(&state.defaultToolsRegistration, &generation) { return; }
+            for (name, executor) in &staged.toolExecutors {
+                assert!(!state.toolExecutors.contains_key(name), "Built-in tool is registered more than once: {name}");
+                state.toolExecutors.insert(name.clone(), executor.clone());
+            }
+            state.toolVisibility.extend(staged.toolVisibility.clone());
+            state.defaultToolsRegistration = Arc::new(true);
         });
     }
 
     /// Returns whether a tool executor is already registered.
     #[allow(non_snake_case)]
     pub fn hasToolExecutor(&self, toolName: &str) -> bool {
-        let guard = self.inner.lock().expect("AIToolHandler mutex poisoned");
+        let guard = self.inner.load();
         guard.toolExecutors.contains_key(toolName)
     }
 
     /// Retains this registration's identity without serializing concurrent invocations.
     fn getToolExecutor(&self, toolName: &str) -> Option<Arc<RegisteredToolExecutor>> {
-        self.inner.lock().expect("AIToolHandler mutex poisoned")
+        self.inner.load()
             .toolExecutors.get(toolName).cloned()
     }
 
@@ -774,12 +811,11 @@ impl AIToolHandler {
 
         let Some((packageName, _)) = toolName.split_once(':') else { return Ok(false); };
         let packageManager = self.getOrCreatePackageManager();
-        let selectedPackage = {
-            let mut guard = packageManager.lock().expect("package manager mutex poisoned");
+        let selectedPackage = RuntimePackageManager::edit(&packageManager, |guard| {
             let _ = guard.usePackage(packageName.trim());
             guard.getEffectivePackageTools(packageName.trim())
                 .filter(|package| !guard.isToolPkgContainer(&package.name))
-        };
+        }).await;
         if let Some(selectedPackage) = selectedPackage {
             self.registerPackageTools(packageManager, selectedPackage);
         }
@@ -791,7 +827,7 @@ impl AIToolHandler {
     #[allow(non_snake_case)]
     pub(crate) fn registerPackageTools(
         &mut self,
-        packageManager: Arc<Mutex<RuntimePackageManager>>,
+        packageManager: Arc<ArcSwap<RuntimePackageManager>>,
         toolPackage: ToolPackage,
     ) {
         let isMcpPackage = toolPackage.category == "MCP"
@@ -1048,7 +1084,7 @@ impl AIToolHandler {
 
     /// Shares the runtime-owned execution registry across turns and handler clones.
     pub(crate) fn packageExecutions(&self) -> Arc<crate::PackageExecution::PackageExecutionManager> {
-        self.inner.lock().expect("AIToolHandler mutex poisoned").packageExecutions.clone()
+        self.inner.load().packageExecutions.clone()
     }
 
     /// Transfers package ownership to the Host scheduler before starting a bounded foreground wait.
@@ -1104,8 +1140,8 @@ impl AIToolHandler {
             }
         };
         let request = &resolved;
-        let legacyTool = std::sync::OnceLock::new();
-        let tool = || legacyTool.get_or_init(|| request.toLegacyTool());
+        let legacyTool = request.toLegacyTool();
+        let tool = || &legacyTool;
         let isAiInvocation = matches!(policy, ToolExecutionPolicy::Ai);
         let logExecution = if isAiInvocation {
             ChainLogger::info
@@ -1227,10 +1263,11 @@ impl AIToolHandler {
 
     /// Clears registered tools and runtime-only handler state.
     pub fn reset(&mut self) {
-        let mut guard = self.inner.lock().expect("AIToolHandler mutex poisoned");
-        guard.toolExecutors.clear();
-        guard.toolVisibility.clear();
-        guard.defaultToolsRegistration = Default::default();
+        self.editState(|guard| {
+            guard.toolExecutors.clear();
+            guard.toolVisibility.clear();
+            guard.defaultToolsRegistration = Default::default();
+        });
     }
 }
 
@@ -1344,12 +1381,7 @@ fn jsHttpResponseValue(head: &HttpResponseHead, body: Vec<u8>) -> Result<Value, 
     }))
 }
 
-fn finishJsHttpStream(state: &mut JsHttpStreamState, result: Result<Value, String>) {
-    state.terminal = true;
-    if let Some(sender) = state.completion.take() {
-        let _ = sender.send(result);
-    }
-}
+
 
 impl JsExecutionHost for AIToolHandler {
     /// Delegates the v1 migrator request to this runtime's chat import service.
@@ -1393,7 +1425,7 @@ impl JsExecutionHost for AIToolHandler {
             return Err("ToolPkg extension execution context is incomplete".to_string());
         }
         let manager = self.getOrCreatePackageManager();
-        let registry = manager.lock().expect("package manager mutex poisoned");
+        let registry = manager.load_full();
         registry.packageRegistryReadiness().require_ready()?;
         registry
             .getToolPkgContainerRuntime(&context.container_package_name)
@@ -1423,7 +1455,7 @@ impl JsExecutionHost for AIToolHandler {
         host.deviceTransportScope = Default::default();
         host.chatObservations = Default::default();
         host.coreRoutePushes = Default::default();
-        host.coreRouteWatches = Arc::new(Mutex::new(BTreeMap::new()));
+        host.coreRouteWatches = Default::default();
         Ok(Arc::new(host))
     }
 
@@ -1466,16 +1498,14 @@ impl JsExecutionHost for AIToolHandler {
 
         let packageManager = self.getOrCreatePackageManager();
         let packageNames = packageManager
-            .lock()
-            .map_err(|_| "package manager mutex poisoned".to_string())?
+            .load_full()
             .getAvailablePackages()
             .keys()
             .cloned()
             .collect::<Vec<_>>();
         for packageName in packageNames {
             let package = packageManager
-                .lock()
-                .map_err(|_| "package manager mutex poisoned".to_string())?
+                .load_full()
                 .getEffectivePackageTools(&packageName);
             let Some(package) = package else {
                 continue;
@@ -1582,176 +1612,102 @@ impl JsExecutionHost for AIToolHandler {
             Ok(value) => value,
             Err(error) => return Box::pin(async move { Err(error) }),
         };
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        let state = Arc::new(Mutex::new(JsHttpStreamState {
+        let control = Arc::new(JsHttpStreamControl {
             httpHost: http_host.clone(),
-            responseHead: None,
-            body: Vec::new(),
-            pendingUtf8: Vec::new(),
-            chunkIndex: 0,
-            receivedBytes: 0,
-            terminal: false,
-            completion: Some(sender),
-            onIntermediateResult: on_intermediate_result,
-        }));
-        {
-            let mut streams = match self.httpResponseStreams.lock() {
-                Ok(streams) => streams,
-                Err(_) => {
-                    return Box::pin(async {
-                        Err("JS HTTP stream registry mutex poisoned".to_string())
-                    });
-                }
-            };
-            if streams.contains_key(&stream_id) {
-                return Box::pin(async { Err("HTTP response stream id is already active".to_string()) });
-            }
-            streams.insert(stream_id.clone(), state.clone());
+            cancellation: tokio::sync::Notify::new(),
+        });
+        let previous = self.httpResponseStreams.rcu(|current| {
+            if current.contains_key(&stream_id) { return current.clone(); }
+            let mut streams = (**current).clone();
+            streams.insert(stream_id.clone(), control.clone());
+            Arc::new(streams)
+        });
+        if previous.contains_key(&stream_id) {
+            return Box::pin(async { Err("HTTP response stream id is already active".to_string()) });
         }
-        let head_state = state.clone();
-        let chunk_state = state.clone();
-        let close_state = state.clone();
-        let head_streams = self.httpResponseStreams.clone();
-        let chunk_streams = self.httpResponseStreams.clone();
-        let close_streams = self.httpResponseStreams.clone();
-        let head_stream_id = stream_id.clone();
-        let chunk_stream_id = stream_id.clone();
-        let close_stream_id = stream_id.clone();
-        let head_host = http_host.clone();
-        let chunk_host = http_host.clone();
-        let stream_for_open = stream_id.clone();
+        let lease = JsHttpStreamLease { streams: self.httpResponseStreams.clone(), control, id: stream_id };
+        let (events, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+        let headEvents = events.clone();
+        let chunkEvents = events.clone();
+        let byteCount = AtomicUsize::new(0);
         let response_callback: HttpStreamResponseCallback = Arc::new(move |head| {
-            let mut state = head_state.lock().expect("JS HTTP stream mutex poisoned");
-            if state.terminal {
-                return;
-            }
-            if state.responseHead.is_some() {
-                finishJsHttpStream(&mut state, Err("HTTP Host sent duplicate response headers".into()));
-                drop(state);
-                head_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&head_stream_id);
-                let _ = head_host.closeHttpByteStream(&head_stream_id);
-                return;
-            }
-            state.responseHead = Some(head.clone());
-            (state.onIntermediateResult)(jsHttpResponseHeadEvent(&head));
+            let _ = headEvents.send(JsHttpStreamEvent::Head(head));
         });
         let chunk_callback: HttpStreamChunkCallback = Arc::new(move |bytes| {
-            let mut state = chunk_state.lock().expect("JS HTTP stream mutex poisoned");
-            if state.terminal {
-                return;
-            }
-            if state.responseHead.is_none() {
-                finishJsHttpStream(&mut state, Err("HTTP Host sent bytes before response headers".into()));
-                drop(state);
-                chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
-                let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
-                return;
-            }
-            if state.body.len().saturating_add(bytes.len()) > MAX_JS_HTTP_RESPONSE_BYTES {
-                finishJsHttpStream(
-                    &mut state,
-                    Err("HTTP response exceeds the provider stream size limit".into()),
-                );
-                drop(state);
-                chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
-                let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
-                return;
-            }
-            state.body.extend_from_slice(&bytes);
-            state.receivedBytes = state
-                .receivedBytes
-                .saturating_add(i64::try_from(bytes.len()).unwrap_or(i64::MAX));
-            match decodeJsHttpChunk(&mut state.pendingUtf8, &bytes) {
-                Ok(Some(chunk)) if !chunk.is_empty() => {
-                    if state.chunkIndex >= MAX_JS_HTTP_STREAM_CHUNKS {
-                        finishJsHttpStream(
-                            &mut state,
-                            Err("HTTP response exceeds the provider stream event limit".into()),
-                        );
-                        drop(state);
-                        chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
-                        let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
-                        return;
-                    }
-                    let head = state.responseHead.as_ref().expect("response head is present");
-                    let event = jsHttpChunkEvent(head, chunk, state.chunkIndex, state.receivedBytes);
-                    state.chunkIndex = state.chunkIndex.saturating_add(1);
-                    (state.onIntermediateResult)(event);
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    finishJsHttpStream(&mut state, Err(error));
-                    drop(state);
-                    chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
-                    let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
-                }
+            let reservation = byteCount.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count <= MAX_JS_HTTP_RESPONSE_BYTES).then(|| {
+                    count.saturating_add(bytes.len()).min(MAX_JS_HTTP_RESPONSE_BYTES + 1)
+                })
+            });
+            if let Ok(count) = reservation {
+                let event = if bytes.len() > MAX_JS_HTTP_RESPONSE_BYTES - count {
+                    JsHttpStreamEvent::Overflow
+                } else {
+                    JsHttpStreamEvent::Chunk(bytes)
+                };
+                let _ = chunkEvents.send(event);
             }
         });
         let closed_callback: HttpStreamClosedCallback = Arc::new(move |result| {
-            let mut state = close_state.lock().expect("JS HTTP stream mutex poisoned");
-            if !state.terminal {
-                match result {
-                    Err(error) => finishJsHttpStream(&mut state, Err(error)),
-                    Ok(()) if state.responseHead.is_none() => {
-                        finishJsHttpStream(&mut state, Err("HTTP Host closed without response headers".into()));
+            let _ = events.send(JsHttpStreamEvent::Closed(result));
+        });
+        if let Err(error) = http_host.openHttpResponseStream(
+            lease.id.clone(), request, response_callback, chunk_callback, closed_callback,
+        ) {
+            lease.release();
+            return Box::pin(async move { Err(error.to_string()) });
+        }
+        Box::pin(async move {
+            let mut responseHead = None;
+            let mut body = Vec::new();
+            let mut pendingUtf8 = Vec::new();
+            let mut chunkIndex = 0;
+            loop {
+                let event = tokio::select! {
+                    biased;
+                    _ = lease.control.cancellation.notified() => return Err("HTTP response stream was cancelled".into()),
+                    event = incoming.recv() => event.ok_or("HTTP stream event channel disconnected")?,
+                };
+                match event {
+                    JsHttpStreamEvent::Head(head) => {
+                        if responseHead.is_some() {
+                            return Err("HTTP Host sent duplicate response headers".into());
+                        }
+                        on_intermediate_result(jsHttpResponseHeadEvent(&head));
+                        responseHead = Some(head);
                     }
-                    Ok(()) if !state.pendingUtf8.is_empty() => {
-                        finishJsHttpStream(&mut state, Err("HTTP response ended in an incomplete UTF-8 sequence".into()));
+                    JsHttpStreamEvent::Chunk(bytes) => {
+                        let head = responseHead.as_ref().ok_or("HTTP Host sent bytes before response headers")?;
+                        body.extend_from_slice(&bytes);
+                        if let Some(chunk) = decodeJsHttpChunk(&mut pendingUtf8, &bytes)? {
+                            if chunk.is_empty() { continue; }
+                            if chunkIndex >= MAX_JS_HTTP_STREAM_CHUNKS {
+                                return Err("HTTP response exceeds the provider stream event limit".into());
+                            }
+                            on_intermediate_result(jsHttpChunkEvent(head, chunk, chunkIndex, body.len() as i64));
+                            chunkIndex += 1;
+                        }
                     }
-                    Ok(()) => {
-                        let head = state.responseHead.clone().expect("response head is present");
-                        let body = std::mem::take(&mut state.body);
-                        finishJsHttpStream(&mut state, jsHttpResponseValue(&head, body));
+                    JsHttpStreamEvent::Overflow => return Err("HTTP response exceeds the provider stream size limit".into()),
+                    JsHttpStreamEvent::Closed(result) => {
+                        lease.release();
+                        result?;
+                        let head = responseHead.ok_or("HTTP Host closed without response headers")?;
+                        if !pendingUtf8.is_empty() {
+                            return Err("HTTP response ended in an incomplete UTF-8 sequence".into());
+                        }
+                        return jsHttpResponseValue(&head, body);
                     }
                 }
             }
-            drop(state);
-            close_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&close_stream_id);
-        });
-        let opened = http_host.openHttpResponseStream(
-            stream_for_open,
-            request,
-            response_callback,
-            chunk_callback,
-            closed_callback,
-        );
-        if let Err(error) = opened {
-            let mut state = state.lock().expect("JS HTTP stream mutex poisoned");
-            finishJsHttpStream(&mut state, Err(error.to_string()));
-            drop(state);
-            self.httpResponseStreams
-                .lock()
-                .expect("JS HTTP stream registry mutex poisoned")
-                .remove(&stream_id);
-        }
-        Box::pin(async move {
-            receiver
-                .await
-                .map_err(|_| "HTTP stream completion channel disconnected".to_string())?
         })
     }
 
     /// Closes only the provider-owned HTTP stream identified by the JS call.
     fn close_http_request_stream(&self, stream_id: &str) -> Result<(), String> {
-        let state = self
-            .httpResponseStreams
-            .lock()
-            .map_err(|_| "JS HTTP stream registry mutex poisoned".to_string())?
-            .remove(stream_id);
-        let Some(state) = state else {
-            return Ok(());
-        };
-        let http_host = {
-            let mut state = state
-                .lock()
-                .map_err(|_| "JS HTTP stream mutex poisoned".to_string())?;
-            let http_host = state.httpHost.clone();
-            finishJsHttpStream(&mut state, Err("HTTP response stream was cancelled".to_string()));
-            http_host
-        };
-        http_host
-            .closeHttpByteStream(stream_id)
-            .map_err(|error| error.to_string())
+        let Some(control) = removeRouteEntry(&self.httpResponseStreams, stream_id) else { return Ok(()); };
+        control.cancellation.notify_one();
+        control.httpHost.closeHttpByteStream(stream_id).map_err(|error| error.to_string())
     }
 
     /// Returns the current host language.
@@ -1881,8 +1837,7 @@ impl JsExecutionHost for AIToolHandler {
     ) -> Result<Option<String>, String> {
         Ok(self
             .getOrCreatePackageManager()
-            .lock()
-            .expect("package manager mutex poisoned")
+            .load_full()
             .readToolPkgTextResource(target, path, true))
     }
 
@@ -1896,7 +1851,7 @@ impl JsExecutionHost for AIToolHandler {
 
     /// Loads a module once; compilation and instance lifetime belong to the JavaScript realm.
     fn load_toolpkg_wasm(&self, target: &str, module_id: &str) -> Result<operit_plugin_sdk::javascript::JsToolPkgWasmModule, String> {
-        self.getOrCreatePackageManager().lock().expect("package manager mutex poisoned")
+        self.getOrCreatePackageManager().load_full()
             .loadToolPkgWasmModule(target, module_id)
     }
 
@@ -1906,8 +1861,7 @@ impl JsExecutionHost for AIToolHandler {
         request: JsToolPkgWasmRequest,
     ) -> Result<JsToolPkgWasmResult, String> {
         self.getOrCreatePackageManager()
-            .lock()
-            .expect("package manager mutex poisoned")
+            .load_full()
             .callToolPkgWasm(request, true)
     }
 
@@ -1955,7 +1909,7 @@ impl JsExecutionHost for AIToolHandler {
             }
             {
                 let manager = handler.getOrCreatePackageManager();
-                let registry = manager.lock().map_err(|_| "Package registry is unavailable")?;
+                let registry = manager.load_full();
                 let plugin = registry.getEnabledToolPkgContainerRuntimes().into_iter()
                     .find(|plugin| &plugin.packageName == owner).ok_or("Floating window owner is disabled or removed")?;
                 if operation == "open" || (operation == "set" && request.get("visible") == Some(&serde_json::Value::Bool(true))) {
@@ -1979,7 +1933,7 @@ impl JsExecutionHost for AIToolHandler {
             .ok_or("Tool permissions require an authenticated plugin engine")?;
         {
             let manager = self.getOrCreatePackageManager();
-            let registry = manager.lock().map_err(|_| "Package registry is unavailable")?;
+            let registry = manager.load_full();
             if !registry.getEnabledToolPkgContainerRuntimes().iter()
                 .any(|plugin| &plugin.packageName == owner && !plugin.toolPermissionHooks.is_empty()) {
                 return Err("Tool permissions require an enabled permission presenter".into());
@@ -2005,45 +1959,43 @@ impl JsExecutionHost for AIToolHandler {
     fn is_package_imported(&self, package_name: &str) -> Result<bool, String> {
         Ok(self
             .getOrCreatePackageManager()
-            .lock()
-            .expect("package manager mutex poisoned")
+            .load_full()
             .isPackageEnabled(package_name))
     }
 
     /// Imports one package.
     fn import_package(&self, package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<String, String>> {
-        let enabled = self
-            .getOrCreatePackageManager()
-            .lock()
-            .expect("package manager mutex poisoned")
-            .enablePackage(package_name);
-        Box::pin(async move { Ok(enabled.await) })
+        let manager = self.getOrCreatePackageManager();
+        let package_name = package_name.to_owned();
+        Box::pin(async move {
+            let enabled = RuntimePackageManager::edit(&manager, |owner| owner.enablePackage(&package_name)).await;
+            Ok(enabled.await)
+        })
     }
 
     /// Removes one package.
-    fn remove_package(&self, package_name: &str) -> Result<String, String> {
-        Ok(self
-            .getOrCreatePackageManager()
-            .lock()
-            .expect("package manager mutex poisoned")
-            .disablePackage(package_name))
+    fn remove_package(&self, package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<String, String>> {
+        let manager = self.getOrCreatePackageManager();
+        let package_name = package_name.to_owned();
+        Box::pin(async move {
+            Ok(RuntimePackageManager::edit(&manager, |owner| owner.disablePackage(&package_name)).await)
+        })
     }
 
     /// Activates one package.
-    fn use_package(&self, package_name: &str) -> Result<String, String> {
-        Ok(self
-            .getOrCreatePackageManager()
-            .lock()
-            .expect("package manager mutex poisoned")
-            .usePackage(package_name))
+    fn use_package(&self, package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<String, String>> {
+        let manager = self.getOrCreatePackageManager();
+        let package_name = package_name.to_owned();
+        Box::pin(async move {
+            Ok(RuntimePackageManager::edit(&manager, |owner| owner.usePackage(&package_name)).await)
+        })
     }
 
     /// Lists imported packages.
     fn list_imported_packages(&self) -> Result<Vec<String>, String> {
         Ok(self
             .getOrCreatePackageManager()
-            .lock()
-            .expect("package manager mutex poisoned")
+            .load_full()
             .getEnabledPackageNames())
     }
 
@@ -2114,9 +2066,14 @@ impl JsExecutionHost for AIToolHandler {
             let request = CoreWatchRequest::new(operit_link::nextCoreRouteRequestId("plugin-watch"), descriptor.target, descriptor.propertyName, openArgs);
             let stream = runtime.watch(request).await.map_err(|error| error.message)?;
             let id = Uuid::new_v4().to_string();
-            watches.lock().map_err(|_| "Core route watch registry is poisoned")?.insert(id.clone(), Arc::new(CoreRouteWatch {
-                stream: tokio::sync::Mutex::new(stream), closed: tokio::sync::Notify::new(), value: Mutex::new(None),
-            }));
+            let entry = Arc::new(CoreRouteWatch {
+                stream: tokio::sync::Mutex::new(stream), closed: tokio::sync::Notify::new(), value: ArcSwapOption::empty(),
+            });
+            watches.rcu(|current| {
+                let mut entries = (**current).clone();
+                entries.insert(id.clone(), entry.clone());
+                entries
+            });
             Ok(serde_json::json!({ "subscriptionId": id }))
         })
     }
@@ -2133,9 +2090,14 @@ impl JsExecutionHost for AIToolHandler {
             let request = operit_link::CorePushRequest::new(operit_link::nextCoreRouteRequestId("plugin-push"), operit_link::CORE_INTERNAL_TARGET, "pushToolPkgRoute").withArgs(args);
             let session = runtime.openPush(request).await.map_err(|error| error.message)?;
             let id = Uuid::new_v4().to_string();
-            pushes.lock().map_err(|_| "Core Push registry is poisoned")?.insert(id.clone(), Arc::new(CoreRoutePush {
+            let entry = Arc::new(CoreRoutePush {
                 session: tokio::sync::Mutex::new(Some(session)), closed: tokio::sync::Notify::new(),
-            }));
+            });
+            pushes.rcu(|current| {
+                let mut entries = (**current).clone();
+                entries.insert(id.clone(), entry.clone());
+                entries
+            });
             Ok(serde_json::json!({ "subscriptionId": id }))
         })
     }
@@ -2145,7 +2107,7 @@ impl JsExecutionHost for AIToolHandler {
         -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let pushes = self.coreRoutePushes.clone();
         Box::pin(async move {
-            let push = pushes.lock().map_err(|_| "Core Push registry is poisoned")?.get(&id).cloned().ok_or("Plugin Push session is not active")?;
+            let push = pushes.load().get(&id).cloned().ok_or("Plugin Push session is not active")?;
             let mut guard = push.session.try_lock().map_err(|_| "Plugin Push already has a pending send")?;
             let value = operit_link::toCoreValue(value).map_err(|error| error.to_string())?;
             let session = guard.as_mut().ok_or("Plugin Push session is closed")?;
@@ -2162,7 +2124,7 @@ impl JsExecutionHost for AIToolHandler {
         -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let pushes = self.coreRoutePushes.clone();
         Box::pin(async move {
-            let push = pushes.lock().map_err(|_| "Core Push registry is poisoned")?.remove(&id).ok_or("Plugin Push session is not active")?;
+            let push = removeRouteEntry(&pushes, &id).ok_or("Plugin Push session is not active")?;
             if abort { push.closed.notify_one(); }
             let session = push.session.lock().await.take();
             if !abort { session.ok_or("Plugin Push session is closed")?.close().await.map_err(|error| error.message)?; }
@@ -2175,9 +2137,7 @@ impl JsExecutionHost for AIToolHandler {
         -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let watches = self.coreRouteWatches.clone();
         Box::pin(async move {
-            let watch = watches.lock()
-                .map_err(|_| "Core route watch registry is poisoned".to_string())?
-                .get(&subscription_id).cloned()
+            let watch = watches.load().get(&subscription_id).cloned()
                 .ok_or_else(|| "Core route watch subscription is not active".to_string())?;
             let mut stream = watch.stream.try_lock()
                 .map_err(|_| "Core route watch already has a pending read".to_string())?;
@@ -2188,18 +2148,18 @@ impl JsExecutionHost for AIToolHandler {
             };
             match event {
                 Some(event) => {
-                    let mut previous = watch.value.lock().map_err(|_| "Core route watch value is poisoned")?;
+                    let previous = watch.value.swap(None);
                     let value = if event.kind == operit_link::CoreEventKind::Delta {
-                        previous.take().ok_or("Core stream received a delta before its initial value")?.intoIncrementalDelta(&event.value)?
+                        Arc::into_inner(previous.ok_or("Core stream received a delta before its initial value")?)
+                            .expect("Only the owning stream task accesses watch values").intoIncrementalDelta(&event.value)?
                     } else { event.value };
-                    *previous = Some(value.clone());
+                    watch.value.store(Some(Arc::new(value.clone())));
                     let value: Value = operit_link::fromCoreValue(value).map_err(|error| error.to_string())?;
                     if let Some(error) = value.get("error").and_then(Value::as_str) { return Err(error.into()); }
                     Ok(value)
                 },
                 None => {
-                    watches.lock().map_err(|_| "Core route watch registry is poisoned".to_string())?
-                        .remove(&subscription_id);
+                    removeRouteEntry(&watches, &subscription_id);
                     Ok(Value::Null)
                 }
             }
@@ -2208,9 +2168,7 @@ impl JsExecutionHost for AIToolHandler {
 
     /// Cancels a pending watch read and releases its route stream.
     fn close_core_route_watch(&self, subscription_id: String) -> Result<(), String> {
-        let watch = self.coreRouteWatches.lock()
-            .map_err(|_| "Core route watch registry is poisoned".to_string())?
-            .remove(&subscription_id);
+        let watch = removeRouteEntry(&self.coreRouteWatches, &subscription_id);
         if let Some(watch) = watch { watch.closed.notify_one(); }
         Ok(())
     }
@@ -2290,6 +2248,7 @@ impl ToolExecutor for FnToolExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use operit_host_api::BundledAssetSource::BundledAssetSource;
     use crate::runtime_support::*;
     use crate::ToolExecutionManager::{PreparedToolInvocation, ToolRuntimeContext};
@@ -2552,10 +2511,10 @@ mod tests {
             let permissions = ToolPermissionSystem::withStorage(storage.clone());
             permissions.saveAiPermissionMode(AiPermissionMode::ReadOnly).unwrap();
             let handler = AIToolHandler {
-                inner: Arc::new(Mutex::new(AIToolHandlerState {
+                inner: Arc::new(ArcSwap::from_pointee(AIToolHandlerState {
                     packageExecutions: Default::default(),
                     toolExecutors: BTreeMap::new(),
-                    toolVisibility: BTreeMap::new(), defaultToolsRegistration: Arc::new(std::sync::OnceLock::from(())),
+                    toolVisibility: BTreeMap::new(), defaultToolsRegistration: Arc::new(true),
                     context: HostManager { runtimeStorageHost: Some(storage.clone()), runtimeSqliteHost: Some(storage),
                         fileSystemHost: Some(Arc::new(operit_host_native_filesystem::PosixFileSystemHost::new())),
                         hostRuntimeTaskSchedulerHost: Some(operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()),
@@ -2605,7 +2564,7 @@ mod tests {
     struct CountingPackageProvider {
         inner: operit_js_bridge::javascript::JsExecutionProvider::HostJsExecutionProvider,
         registrations: AtomicUsize,
-        scanningOwner: Mutex<Option<std::sync::Weak<Mutex<crate::tools::packTool::RuntimePackageManager::RuntimePackageManager>>>>,
+        scanningOwner: Mutex<Option<std::sync::Weak<ArcSwap<RuntimePackageManager>>>>,
     }
 
     impl operit_plugin_sdk::javascript::JsExecutionProvider for CountingPackageProvider {
@@ -2614,7 +2573,8 @@ mod tests {
             -> Result<Arc<dyn operit_plugin_sdk::javascript::JsExecutionEngine>, String> {
             self.registrations.fetch_add(1, Ordering::SeqCst);
             if let Some(owner) = self.scanningOwner.lock().unwrap().as_ref().and_then(|owner| owner.upgrade()) {
-                assert!(owner.try_lock().is_ok(), "registration must not retain the package manager lock");
+                assert!(futures_util::FutureExt::now_or_never(RuntimePackageManager::edit(&owner, |_| ())).is_some(),
+                    "registration must not retain package writer admission");
             }
             self.inner.create_execution_engine(host)
         }
@@ -2673,7 +2633,7 @@ mod tests {
             scanningOwner: Mutex::new(None),
         });
         let fixture = PipelineFixture::with_package_provider(Some(assets), provider.clone());
-        fixture.handler.inner.lock().unwrap().context.systemOperationHost = Some(Arc::new(LanguageHost));
+        fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.unwrap());
@@ -2682,43 +2642,43 @@ mod tests {
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         *provider.scanningOwner.lock().unwrap() = None;
         {
-            let manager = packages.lock().unwrap();
+            let manager = packages.load_full();
             assert!(manager.isPackageEnabled("scan.probe"), "issues={:?}", manager.getToolPkgLoadIssues());
         }
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         assert_eq!(provider.registrations.load(Ordering::SeqCst), 1, "unchanged scans must reuse registrations");
-        packages.lock().unwrap().disablePackage("scan.probe");
+        RuntimePackageManager::edit(&packages, |owner| owner.disablePackage("scan.probe")).await;
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         {
-            let manager = packages.lock().unwrap();
+            let manager = packages.load_full();
             assert!(!manager.isPackageEnabled("scan.probe"));
             assert!(manager.getToolPkgContainerRuntime("scan.probe").unwrap().publicApis.is_empty());
         }
         assert_eq!(provider.registrations.load(Ordering::SeqCst), 1);
 
-        *packages.lock().unwrap() = RuntimePackageManager::new(RuntimeStorePaths::default(), fixture.handler.clone());
+        packages.store(Arc::new(RuntimePackageManager::new(RuntimeStorePaths::default(), fixture.handler.clone())));
         let session = showPluginLoading();
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         {
-            let cold = packages.lock().unwrap();
+            let cold = packages.load_full();
             assert!(!cold.isPackageEnabled("scan.probe"));
             assert!(cold.getToolPkgContainerRuntime("scan.probe").is_some(), "disabled packages remain manageable");
         }
         assert!(observePluginLoadingProgress().value().plugins.is_empty(), "disabled packages must not report loading success");
         completePluginLoadingSession(session);
         assert_eq!(provider.registrations.load(Ordering::SeqCst), 1, "disabled cold starts must never create an engine");
-        let enabled = packages.lock().unwrap().enablePackage("scan.probe");
+        let enabled = RuntimePackageManager::edit(&packages, |owner| owner.enablePackage("scan.probe")).await;
         assert!(enabled.await.starts_with("Successfully enabled"));
-        assert_eq!(packages.lock().unwrap().getToolPkgContainerRuntime("scan.probe").unwrap().publicApis.len(), 1);
+        assert_eq!(packages.load_full().getToolPkgContainerRuntime("scan.probe").unwrap().publicApis.len(), 1);
         assert_eq!(provider.registrations.load(Ordering::SeqCst), 2);
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         assert_eq!(provider.registrations.load(Ordering::SeqCst), 2);
-        packages.lock().unwrap().disablePackage("scan.probe");
+        RuntimePackageManager::edit(&packages, |owner| owner.disablePackage("scan.probe")).await;
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
-        let enabled = packages.lock().unwrap().enablePackage("scan.probe");
+        let enabled = RuntimePackageManager::edit(&packages, |owner| owner.enablePackage("scan.probe")).await;
         enabled.await;
         assert_eq!(provider.registrations.load(Ordering::SeqCst), 3);
-        packages.lock().unwrap().disablePackage("scan.probe");
+        RuntimePackageManager::edit(&packages, |owner| owner.disablePackage("scan.probe")).await;
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
 
         let mut external = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -2733,23 +2693,23 @@ mod tests {
         vfs.makeDirectory("/operitapp/data/cache/scan", true).unwrap();
         let source = "/operitapp/data/cache/scan/external.toolpkg";
         vfs.writeFileBytes(source, &external.finish().unwrap().into_inner()).unwrap();
-        let imported = packages.lock().unwrap().addPackageFileFromExternalStorageResult(source);
+        let imported = RuntimePackageManager::edit(&packages, |owner| owner.addPackageFileFromExternalStorageResult(source)).await;
         imported.await.unwrap();
         let afterImport = provider.registrations.load(Ordering::SeqCst);
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
-        assert!(!packages.lock().unwrap().isPackageEnabled("scan.external"), "external defaults never override installation activation");
+        assert!(!packages.load_full().isPackageEnabled("scan.external"), "external defaults never override installation activation");
         assert_eq!(provider.registrations.load(Ordering::SeqCst), afterImport);
-        let enabled = packages.lock().unwrap().enablePackage("scan.external");
+        let enabled = RuntimePackageManager::edit(&packages, |owner| owner.enablePackage("scan.external")).await;
         assert!(enabled.await.starts_with("Successfully enabled"));
         assert_eq!(provider.registrations.load(Ordering::SeqCst), afterImport + 1);
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
         assert_eq!(provider.registrations.load(Ordering::SeqCst), afterImport + 1);
-        packages.lock().unwrap().disablePackage("scan.external");
+        RuntimePackageManager::edit(&packages, |owner| owner.disablePackage("scan.external")).await;
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
-        packages.lock().unwrap().executionEngineShutdown()();
-        *packages.lock().unwrap() = RuntimePackageManager::new(RuntimeStorePaths::default(), fixture.handler.clone());
+        packages.load_full().executionEngineShutdown()();
+        packages.store(Arc::new(RuntimePackageManager::new(RuntimeStorePaths::default(), fixture.handler.clone())));
         RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
-        let restarted = packages.lock().unwrap();
+        let restarted = packages.load_full();
         assert!(restarted.getToolPkgContainerRuntime("scan.external").is_some());
         assert!(!restarted.isPackageEnabled("scan.external"));
         assert_eq!(provider.registrations.load(Ordering::SeqCst), afterImport + 1);
@@ -2782,7 +2742,7 @@ mod tests {
             source: BundledAssetSource::Embedded(Box::leak(archive("2.0.0", "bundled copy").into_boxed_slice())),
         }].into_boxed_slice());
         let fixture = PipelineFixture::with_package_assets(Some(assets));
-        fixture.handler.inner.lock().unwrap().context.systemOperationHost = Some(Arc::new(LanguageHost));
+        fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
         let context = fixture.handler.getContext();
         let target = context.runtimeStorageHost.unwrap();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(target.clone());
@@ -2812,7 +2772,7 @@ mod tests {
                 }
                 if target_log.shouldApplyOperation(operation).unwrap() {
                     RuntimeFileSyncStore::applySyncedOperation(target.clone(), SYNC,
-                        &operation.entityId, &operation.operation, operation.payload.clone()).unwrap();
+                        &operation.entityId, &operation.operation, operation.payload.clone()).await.unwrap();
                     target_log.recordAppliedOperation(operation).unwrap();
                 }
                 target_log.appendOperation(operation).unwrap();
@@ -2820,7 +2780,7 @@ mod tests {
             received = log.localClock().unwrap();
             assert_eq!(target.modifiedAt(ARCHIVE).unwrap(), modified);
             RuntimePackageManager::reloadRegistry(Arc::clone(&manager)).await.unwrap();
-            let mut manager = manager.lock().unwrap();
+            let mut manager = manager.load_full();
             assert_eq!(manager.getToolPkgContainerRuntime(ID).unwrap().version, version);
             assert_eq!(manager.getBundledExternalPackageCandidates().iter()
                 .any(|candidate| candidate.packageName == ID), available, "installed {version}");
@@ -2830,12 +2790,11 @@ mod tests {
     impl Drop for PipelineFixture {
         /// Breaks the package-manager ownership cycle before releasing the fixture handler.
         fn drop(&mut self) {
-            let (manager, executors, hooks) = {
-                let mut state = self.handler.inner.lock().unwrap();
+            let (manager, executors, hooks) = self.handler.editState(|state| {
                 (state.packageManager.take(), std::mem::take(&mut state.toolExecutors), std::mem::take(&mut state.hooks))
-            };
+            });
             drop((executors, hooks));
-            if let Some(manager) = manager { manager.lock().unwrap().executionEngineShutdown()(); }
+            if let Some(manager) = manager { manager.load_full().executionEngineShutdown()(); }
         }
     }
 
@@ -2913,8 +2872,8 @@ mod tests {
     }
 
     /// Publishes the canonical package catalog before a fixture reads registration state.
-    async fn load_registry(manager: &Arc<Mutex<RuntimePackageManager>>) {
-        assert!(manager.lock().unwrap().claimInitialPackageRegistryLoad().unwrap());
+    async fn load_registry(manager: &Arc<ArcSwap<RuntimePackageManager>>) {
+        assert!(RuntimePackageManager::edit(manager, |owner| owner.claimInitialPackageRegistryLoad()).await.unwrap());
         RuntimePackageManager::reloadRegistry(Arc::clone(manager)).await.unwrap();
     }
 
@@ -3185,18 +3144,17 @@ mod tests {
         mcp.registerServerFromEndpoint(id.clone(), "mcp://registration-test".into(), String::new());
         let bridge = MCPBridge::getInstance(&context);
         bridge.cacheTools(id.clone(), vec![serde_json::json!({"name":"list_apks","description":"List APKs"})]);
-        let package = {
-            let mut guard = manager.lock().unwrap();
+        let package = RuntimePackageManager::edit(&manager, |guard| {
             guard.setAvailablePackage("disabled_script".into(), operit_plugin_sdk::package::ToolPackage::default());
             assert!(guard.getEffectivePackageTools("disabled_script").is_none());
             assert!(!guard.isPackageEnabled(&id));
             assert!(guard.usePackage(&id).contains("list_apks"));
             guard.getEffectivePackageTools(&id).expect("enabled MCP must expose executable tools")
-        };
+        }).await;
         fixture.handler.registerPackageTools(manager.clone(), package);
         assert!(fixture.handler.hasToolExecutor(&format!("{id}:list_apks")));
         local.setServerEnabled(&id, false).unwrap();
-        assert!(manager.lock().unwrap().getEffectivePackageTools(&id).is_none());
+        assert!(manager.load_full().getEffectivePackageTools(&id).is_none());
         assert!(RuntimePackageManager::prepareMcpPackage(&manager, &id).await.unwrap_err().starts_with("MCP server is disabled:"));
         mcp.unregisterServer(&id);
         bridge.unregisterMcpService(&id);
@@ -3279,8 +3237,8 @@ mod tests {
             });
             crate::tools::ToolRegistration::registerPackageActivationTool(&mut fixture.handler);
             let manager = fixture.handler.getOrCreatePackageManager();
-            let enabled = manager.lock().unwrap().getEnabledPackageNames();
-            assert!(!manager.lock().unwrap().isPackageActivated("clock_probe"));
+            let enabled = manager.load_full().getEnabledPackageNames();
+            assert!(!manager.load_full().isPackageActivated("clock_probe"));
             let result = fixture.handler.executeToolInvocation(
                 &ToolCall { name: "use_package".into(), parameters: BTreeMap::from_iter([
                     ("package_name".into(), serde_json::json!("clock_probe")),
@@ -3289,8 +3247,8 @@ mod tests {
             ).await.unwrap();
             assert!(result[0].success, "{:?}", result[0].error);
             assert_eq!(approvals.load(Ordering::SeqCst), 0);
-            assert!(manager.lock().unwrap().isPackageActivated("clock_probe"));
-            assert_eq!(manager.lock().unwrap().getEnabledPackageNames(), enabled);
+            assert!(manager.load_full().isPackageActivated("clock_probe"));
+            assert_eq!(manager.load_full().getEnabledPackageNames(), enabled);
             assert!(fixture.handler.hasToolExecutor("clock_probe:get_current_date"));
             assert_eq!(fixture.handler.toolDisplayDeclaration("clock_probe:get_current_date").unwrap().label["fr"], "Horloge");
             assert_eq!(fixture.handler.getToolVisibility("clock_probe:get_current_date"), Some(ToolRegistrationVisibility::PUBLIC));
@@ -3364,7 +3322,7 @@ mod tests {
         ));
         let mut fixture = PipelineFixture::with_package_assets(Some(assets));
         fixture.handler.authenticatedExtensionOwner = None;
-        fixture.handler.inner.lock().unwrap().context.systemOperationHost = Some(Arc::new(LanguageHost));
+        fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
 
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
@@ -3375,9 +3333,9 @@ mod tests {
         assert!(manager.getToolPkgLoadIssues().is_empty(), "{:?}", manager.getToolPkgLoadIssues());
         // Window requests authenticate the bound engine even when JavaScript
         // supplies a forged package name; foreign/unregistered UI routes fail.
-        fixture.handler.inner.lock().unwrap().context.floatingWindowHost = Some(Arc::new(
+        fixture.handler.editState(|state| state.context.floatingWindowHost = Some(Arc::new(
             |request: serde_json::Value| async move { Ok(request) },
-        ));
+        )));
         assert!(fixture.handler.floating_window_command(serde_json::json!({"operation":"list"})).await
             .unwrap_err().contains("authenticated"));
         let bound = fixture.handler.for_toolpkg_execution_context(
@@ -3455,14 +3413,14 @@ mod tests {
         setDefaultRuntimeStorageHost(context.runtimeStorageHost.clone().unwrap());
         setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.clone().unwrap());
         let shared = fixture.handler.getOrCreatePackageManager();
-        assert!(shared.lock().unwrap().claimInitialPackageRegistryLoad().unwrap());
-        let readiness = shared.lock().unwrap().packageRegistryReadiness();
+        assert!(RuntimePackageManager::edit(&shared, |owner| owner.claimInitialPackageRegistryLoad()).await.unwrap());
+        let readiness = shared.load_full().packageRegistryReadiness();
         let waiter = tokio::spawn(async move { readiness.wait_until_ready().await });
         tokio::task::yield_now().await;
         assert!(!waiter.is_finished());
         RuntimePackageManager::reloadRegistry(Arc::clone(&shared)).await.unwrap();
         assert_eq!(waiter.await.unwrap(), Ok(()));
-        let manager = shared.lock().unwrap();
+        let manager = shared.load_full();
         assert!(manager.getAvailablePackages().contains_key("healthy_plugin"));
         assert!(!manager.getAvailablePackages().contains_key("broken_theme"));
         let issues = manager.getToolPkgLoadIssues();
@@ -3765,7 +3723,7 @@ mod tests {
             let mut sibling = fixture.handler.execute_tool_call(probeRequest(json!({})));
             assert!(futures_util::poll!(&mut sibling).is_pending());
             drop(pending);
-            assert!(fixture.handler.inner.lock().unwrap().toolExecutors.contains_key("pipeline_probe"));
+            assert!(fixture.handler.inner.load().toolExecutors.contains_key("pipeline_probe"));
             assert!(futures_util::poll!(&mut sibling).is_pending());
             drop(sibling);
             assert!(hooks.take().is_empty());
@@ -3781,7 +3739,7 @@ mod tests {
             validate: Arc::new(|_| ToolValidationResult { valid: true, errorMessage: String::new() }),
             invoke: Arc::new(|_, _| Box::pin(std::future::pending())), effect: ToolEffect::WRITE,
         }));
-        let old = fixture.handler.inner.lock().unwrap().toolExecutors.get("pipeline_probe").unwrap().clone();
+        let old = fixture.handler.inner.load().toolExecutors.get("pipeline_probe").unwrap().clone();
         let mut pending = fixture.handler.execute_tool_call(probeRequest(json!({})));
         assert!(futures_util::poll!(&mut pending).is_pending());
         fixture.handler.registerAsyncTool("pipeline_probe".into(), Box::new(AsyncFnToolExecutor {
@@ -3908,7 +3866,7 @@ mod tests {
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
         let mut fixture = PipelineFixture::with_package_assets(Some(&[]));
-        fixture.handler.inner.lock().unwrap().context.httpHost = Some(Arc::new(TransferTestHttp));
+        fixture.handler.editState(|state| state.context.httpHost = Some(Arc::new(TransferTestHttp)));
         fixture.handler.reset();
         let catalogs = std::thread::scope(|scope| {
             (0..8).map(|_| {
@@ -4075,7 +4033,7 @@ mod tests {
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
         let mut fixture = PipelineFixture::new();
-        fixture.handler.inner.lock().unwrap().context.systemOperationHost = Some(Arc::new(LanguageHost));
+        fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
         let barrier = Arc::new(tokio::sync::Barrier::new(40));
         fixture.handler.registerAsyncTool("pipeline_probe".into(), Box::new(AsyncFnToolExecutor {
             validate: Arc::new(|_| ToolValidationResult { valid: true, errorMessage: String::new() }),
@@ -4139,7 +4097,7 @@ mod tests {
         ));
         let mut fixture = PipelineFixture::with_package_assets(Some(assets));
         fixture.handler.authenticatedExtensionOwner = None;
-        fixture.handler.inner.lock().unwrap().context.systemOperationHost = Some(Arc::new(LanguageHost));
+        fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.unwrap());
@@ -4147,7 +4105,7 @@ mod tests {
         let packages = fixture.handler.getOrCreatePackageManager();
         load_registry(&packages).await;
         {
-            let registry = packages.lock().unwrap();
+            let registry = packages.load_full();
             assert!(registry.isPackageEnabled("parallel_probe"), "{:?}", registry.getToolPkgLoadIssues());
         }
         fixture.handler.registerAsyncTool("parallel_probe:run".into(), Box::new(
@@ -4479,7 +4437,7 @@ mod tests {
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
         let mut fixture = PipelineFixture::with_package_assets(Some(ASSETS));
-        fixture.handler.inner.lock().unwrap().context.systemOperationHost = Some(Arc::new(LanguageHost));
+        fixture.handler.editState(|state| state.context.systemOperationHost = Some(Arc::new(LanguageHost)));
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
         operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.unwrap());
@@ -4487,7 +4445,7 @@ mod tests {
         let packages = fixture.handler.getOrCreatePackageManager();
         load_registry(&packages).await;
         {
-            let registry = packages.lock().unwrap();
+            let registry = packages.load_full();
             assert!(registry.isPackageEnabled("execution_probe"));
         }
         fixture.handler.registerAsyncTool("execution_probe:run".into(), Box::new(

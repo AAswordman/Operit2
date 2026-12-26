@@ -1,5 +1,6 @@
+use crate::plugins::PluginSnapshot::PluginSnapshot;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc};
 
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgAppLifecycleHookRegistration;
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
@@ -11,12 +12,11 @@ use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 
 /// One app lifecycle state per assembled application runtime, keyed by its tool handler.
 struct AppLifecycleState {
-    hooks: Mutex<Vec<ToolPkgAppLifecycleHookRegistration>>,
-    replayEvents: Mutex<Vec<AppLifecycleReplayEvent>>,
+    hooks: PluginSnapshot<Vec<ToolPkgAppLifecycleHookRegistration>>,
+    replayEvents: PluginSnapshot<Vec<AppLifecycleReplayEvent>>,
 }
 
-static APP_LIFECYCLE_STATES: OnceLock<Mutex<HashMap<usize, Arc<AppLifecycleState>>>> =
-    OnceLock::new();
+static APP_LIFECYCLE_STATES: PluginSnapshot<HashMap<usize, Arc<AppLifecycleState>>> = PluginSnapshot::empty();
 
 #[derive(Clone, Debug)]
 struct AppLifecycleReplayEvent {
@@ -27,15 +27,14 @@ struct AppLifecycleReplayEvent {
 /// Returns the state registered for this tool handler's runtime, creating it when absent.
 #[allow(non_snake_case)]
 fn stateForHandler(handler: &AIToolHandler) -> Arc<AppLifecycleState> {
-    let states = APP_LIFECYCLE_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let states = &APP_LIFECYCLE_STATES;
     let key = handler.registryKey();
-    let mut states = states.lock().expect("toolpkg app lifecycle states mutex poisoned");
-    states.entry(key).or_insert_with(|| {
+    states.get_or_insert_with(key, || {
         Arc::new(AppLifecycleState {
-            hooks: Mutex::new(Vec::new()),
-            replayEvents: Mutex::new(Vec::new()),
+            hooks: PluginSnapshot::new(Vec::new()),
+            replayEvents: PluginSnapshot::new(Vec::new()),
         })
-    }).clone()
+    })
 }
 
 pub struct ToolPkgAppLifecycleHookBridge;
@@ -61,10 +60,7 @@ impl ToolPkgAppLifecycleHookBridge {
     ) {
         let state = Self::stateFor(runtime);
         let previousHooks = state
-            .hooks
-            .lock()
-            .expect("toolpkg app lifecycle hook mutex poisoned")
-            .clone();
+            .hooks.load().as_ref().clone();
         let nextHooks = activeContainers
             .iter()
             .flat_map(|container| {
@@ -80,10 +76,8 @@ impl ToolPkgAppLifecycleHookBridge {
                     })
             })
             .collect::<Vec<_>>();
-        *state
-            .hooks
-            .lock()
-            .expect("toolpkg app lifecycle hook mutex poisoned") = nextHooks.clone();
+        state
+            .hooks.replace(nextHooks.clone());
 
         let hooksToReplay = nextHooks
             .into_iter()
@@ -97,10 +91,7 @@ impl ToolPkgAppLifecycleHookBridge {
             return;
         }
         let replayEvents = state
-            .replayEvents
-            .lock()
-            .expect("toolpkg app lifecycle replay mutex poisoned")
-            .clone();
+            .replayEvents.load().as_ref().clone();
         for replayEvent in replayEvents {
             for hook in hooksToReplay
                 .iter()
@@ -124,10 +115,7 @@ impl ToolPkgAppLifecycleHookBridge {
             return;
         }
         let activeHooks = state
-            .hooks
-            .lock()
-            .expect("toolpkg app lifecycle hook mutex poisoned")
-            .clone();
+            .hooks.load().as_ref().clone();
         let matchingHooks = activeHooks
             .into_iter()
             .filter(|hook| hook.event == eventName)
@@ -148,11 +136,7 @@ fn rememberReplayableEvent(
     eventName: &str,
     eventPayload: Value,
 ) -> bool {
-    let mut events = state
-        .replayEvents
-        .lock()
-        .expect("toolpkg app lifecycle replay mutex poisoned");
-    updateReplayEvents(&mut events, eventName, eventPayload)
+    state.replayEvents.update(|events| updateReplayEvents(events, eventName, eventPayload.clone()))
 }
 
 /// Replays creation followed by the current UI state, never an obsolete foreground.

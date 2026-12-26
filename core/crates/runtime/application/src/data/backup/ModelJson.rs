@@ -370,6 +370,7 @@ pub(crate) fn inspectModel(reader: impl Read) -> Result<String, String> {
 /// Atomically inserts a provider with exactly one model and returns the new provider ID.
 pub(crate) fn importModel(
     manager: &ModelConfigManager,
+    transaction: &mut crate::services::ToolPkgProviderAuthService::ProviderProfileEdit,
     reader: impl Read,
 ) -> Result<String, String> {
     let (source, model) = readArchive(reader)?;
@@ -381,7 +382,7 @@ pub(crate) fn importModel(
         source.endpoint,
     );
     provider.models.push(model);
-    manager.importProviderProfiles(vec![provider])?;
+    manager.importProviderProfilesIn(transaction, vec![provider])?;
     Ok(id)
 }
 
@@ -474,13 +475,14 @@ mod tests {
     }
 
     /// Checks that imports are independent and carry model settings without provider credentials.
-    #[test]
-    fn model_json_round_trip_is_independent() {
+    #[tokio::test]
+    async fn model_json_round_trip_is_independent() {
         let root = std::env::temp_dir().join(format!("operit-model-json-{}", uuid::Uuid::new_v4()));
-        let manager = ModelConfigManager::withStorage(Arc::new(NativeRuntimeStorageHost::new(
+        let storage: Arc<dyn operit_host_api::RuntimeStorageHost> = Arc::new(NativeRuntimeStorageHost::new(
             root.join("runtime"),
             root.join("workspaces"),
-        )));
+        ));
+        let manager = ModelConfigManager::withStorage(storage.clone());
         let endpoint = "https://example.test/v1/chat/completions";
         let mut provider = ProviderProfile::new(
             "original".into(),
@@ -512,15 +514,16 @@ mod tests {
             .push(ModelProfile::new("other-model".into()));
         let initial = serde_json::to_string(&[provider]).unwrap();
         manager
-            .importAllProvidersFromBackupContent(&initial)
+            .importAllProvidersFromBackupContent(&initial).await
             .unwrap();
 
         let mut archive = Vec::new();
         exportModel(&manager, "original", "example-chat", &mut archive).unwrap();
         assert_eq!(inspectModel(archive.as_slice()).unwrap(), "example-chat");
         assert!(!std::str::from_utf8(&archive).unwrap().contains("private-"));
-        let first = importModel(&manager, archive.as_slice()).unwrap();
-        let second = importModel(&manager, archive.as_slice()).unwrap();
+        let mut transaction = crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService::beginProfileEdit(&storage).await;
+        let first = importModel(&manager, &mut transaction, archive.as_slice()).unwrap();
+        let second = importModel(&manager, &mut transaction, archive.as_slice()).unwrap();
         assert_ne!(first, "original");
         assert_ne!(first, second);
         let imported = manager.getProviderProfile(&first).unwrap();

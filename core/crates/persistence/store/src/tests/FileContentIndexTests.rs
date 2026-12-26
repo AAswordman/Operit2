@@ -64,15 +64,15 @@ fn legacy(host: &dyn RuntimeStorageHost, origin: &str, sequence: i64, bytes: &[u
         payload: serde_json::to_value(reference).unwrap(), createdAt: sequence, schemaVersion: 1 }
 }
 
-#[test]
-fn repeated_file_updates_only_index_live_bytes_and_keep_the_wire_protocol() {
+#[tokio::test]
+async fn repeated_file_updates_only_index_live_bytes_and_keep_the_wire_protocol() {
     let node = Node::new();
     let host = node.host();
     let files = RuntimeFileSyncStore::new(host.clone(), ROOT);
     let mut latest = Vec::new();
     for run in 0..100 {
         latest = format!("{{\"version\":2,\"run\":{run},\"output\":\"{}\"}}", "x".repeat(100_000)).into_bytes();
-        files.writeBytes(FILE, &latest).unwrap();
+        files.writeOrdinaryBytes(FILE, &latest).unwrap();
     }
     assert!(host.list(&format!("{ROOT}/blobs")).unwrap().is_empty());
     let operations = files.syncOperationStore.operationsSince(&SyncClock::empty(), &[RUNTIME_FILE_SYNC_DOMAIN.into()], 100).unwrap();
@@ -96,7 +96,7 @@ fn repeated_file_updates_only_index_live_bytes_and_keep_the_wire_protocol() {
     let destination = RuntimeFileSyncStore::new(peer_host.clone(), ROOT);
     destination.syncOperationStore.receiveOperations(&operations).unwrap();
     destination.writeBlob(&reference, &transferred).unwrap();
-    RuntimeFileSyncStore::applySyncedOperation(peer_host.clone(), ROOT, FILE, "upsert", operations[0].payload.clone()).unwrap();
+    RuntimeFileSyncStore::applySyncedOperation(peer_host.clone(), ROOT, FILE, "upsert", operations[0].payload.clone()).await.unwrap();
     collect(&destination);
     assert!(peer_host.exists(&destination.blobStoragePath(&reference).unwrap()).unwrap(), "pending reception must retain its blob");
     destination.syncOperationStore.completeOperations(&operations).unwrap();
@@ -152,7 +152,7 @@ fn pending_deferred_and_transaction_references_protect_legacy_content() {
     let inventory = format!("{ROOT}/workspace_inventory.json");
     host.writeBytes(&inventory, &serde_json::to_vec(&serde_json::json!({"deferred":{"workspaces/test/file":reference}})).unwrap()).unwrap();
     files.syncOperationStore.completeOperations(std::slice::from_ref(&old)).unwrap();
-    files.writeBytes(FILE, b"new live state").unwrap();
+    files.writeOrdinaryBytes(FILE, b"new live state").unwrap();
     collect(&files);
     assert!(host.exists(&files.blobStoragePath(&reference).unwrap()).unwrap());
     host.delete(&inventory, false).unwrap();
@@ -174,7 +174,7 @@ fn externally_changed_files_never_serve_the_previous_hash() {
     let node = Node::new();
     let host = node.host();
     let files = RuntimeFileSyncStore::new(host.clone(), ROOT);
-    files.writeBytes(FILE, b"before").unwrap();
+    files.writeOrdinaryBytes(FILE, b"before").unwrap();
     let reference = RuntimeFileSyncReference { contentHash: contentHash(b"before"), size: 6 };
     let modified_at = host.modifiedAt(FILE).unwrap();
     host.setModifiedAt(FILE, modified_at + 1000).unwrap();
@@ -183,7 +183,7 @@ fn externally_changed_files_never_serve_the_previous_hash() {
     host.writeBytes(FILE, b"external edit").unwrap();
     host.setModifiedAt(FILE, modified_at + 2000).unwrap();
     assert_eq!(files.readBlobChunk(&reference.contentHash, 3, 3).unwrap(), b"ore", "an active transfer retains its original bytes");
-    files.writeBytes(FILE, b"external edit").unwrap();
+    files.writeOrdinaryBytes(FILE, b"external edit").unwrap();
     collect(&files);
     assert!(!files.hasBlob(&reference).unwrap(), "unreferenced expired carriers are collected");
     let reference = RuntimeFileSyncReference { contentHash: contentHash(b"external edit"), size: 13 };
@@ -191,7 +191,7 @@ fn externally_changed_files_never_serve_the_previous_hash() {
     host.setModifiedAt(FILE, modified_at + 3000).unwrap();
     assert!(!files.hasBlob(&reference).unwrap(), "changed bytes cannot serve the old hash");
     assert!(files.readBlob(&reference).is_err());
-    files.delete(FILE).unwrap();
+    files.deleteOrdinary(FILE).unwrap();
     assert!(!files.hasBlob(&reference).unwrap());
 }
 
@@ -207,7 +207,7 @@ fn upgrade_preserves_legacy_blobs_when_live_files_cannot_replace_them() {
         let files = RuntimeFileSyncStore::new(host.clone(), ROOT);
         collect(&files);
         assert_eq!(files.readBlob(&reference).unwrap(), b"original");
-        files.writeBytes(FILE, b"new state").unwrap();
+        files.writeOrdinaryBytes(FILE, b"new state").unwrap();
         collect(&files);
         assert!(!host.exists(&files.blobStoragePath(&reference).unwrap()).unwrap());
     }
@@ -285,7 +285,7 @@ fn prepared_carriers_keep_verified_revisions_after_source_changes_and_reopen() {
     let mut references = Vec::new();
     for (suffix, bytes) in [("first", vec![1; 32]), ("second", vec![2; 192 * 1024])] {
         let path = format!("{FILE}.{suffix}");
-        files.writeBytes(&path, &bytes).unwrap();
+        files.writeOrdinaryBytes(&path, &bytes).unwrap();
         references.push(RuntimeFileSyncReference { contentHash: contentHash(&bytes), size: bytes.len() as i64 });
     }
     let pending = files.syncOperationStore.pendingOperationIds().unwrap();
@@ -340,10 +340,10 @@ fn check_join(source: &RuntimeFileSyncStore, target: &RuntimeFileSyncStore, stag
 fn reproduce_missing_blob_concurrent_edits() {
     let nodes = [Node::new(), Node::new(), Node::new()];
     let [a,b,c] = nodes.each_ref().map(|node| RuntimeFileSyncStore::new(node.host(), ROOT));
-    a.writeBytes(FILE, b"v1").unwrap();
+    a.writeOrdinaryBytes(FILE, b"v1").unwrap();
     deliver_files(&a, &b, &file_delivery(&a, &b));
-    a.writeBytes(FILE, b"version A").unwrap();
-    b.writeBytes(FILE, b"version B").unwrap();
+    a.writeOrdinaryBytes(FILE, b"version A").unwrap();
+    b.writeOrdinaryBytes(FILE, b"version B").unwrap();
     let (left, right) = (file_delivery(&a, &b), file_delivery(&b, &a));
     assert_eq!((left.len(), right.len()), (1,1));
     deliver_files(&a, &b, &left);
@@ -357,7 +357,7 @@ fn reproduce_missing_blob_concurrent_edits() {
 fn reproduce_missing_blob_external_edit() {
     let nodes = [Node::new(), Node::new()];
     let [a,c] = nodes.each_ref().map(|node| RuntimeFileSyncStore::new(node.host(), ROOT));
-    a.writeBytes(FILE, b"v1").unwrap();
+    a.writeOrdinaryBytes(FILE, b"v1").unwrap();
     check_join(&a, &c, "before");
     let host = nodes[0].host();
     let modified = host.modifiedAt(FILE).unwrap();
@@ -382,11 +382,11 @@ fn reproduce_missing_blob_external_edit() {
 fn reproduce_other_missing_blob_write_during_delivery() {
     let nodes = [Node::new(), Node::new()];
     let [a, b] = nodes.each_ref().map(|n| RuntimeFileSyncStore::new(n.host(), ROOT));
-    a.writeBytes(FILE, b"original").unwrap();
+    a.writeOrdinaryBytes(FILE, b"original").unwrap();
     let page = file_delivery(&a, &b);
     assert_eq!(page.len(), 1);
     let old = RuntimeFileSyncStore::requiredBlob(&page[0]).unwrap().unwrap();
-    a.writeBytes(FILE, b"updated").unwrap();
+    a.writeOrdinaryBytes(FILE, b"updated").unwrap();
     let holders = [&a, &b].map(|s| s.blobPresence(std::slice::from_ref(&old)).unwrap().remove(0).unwrap());
     let fresh = file_delivery(&a, &b);
     assert_eq!(fresh.len(), 1);
@@ -402,18 +402,18 @@ fn reproduce_other_missing_blob_shared_source() {
     const OTHER: &str = "runtime/plugin_data/space/com.operit.workflow/other.json";
     let nodes = [Node::new(), Node::new(), Node::new()];
     let [a, b, c] = nodes.each_ref().map(|n| RuntimeFileSyncStore::new(n.host(), ROOT));
-    a.writeBytes(FILE, b"old").unwrap();
+    a.writeOrdinaryBytes(FILE, b"old").unwrap();
     let late = file_delivery(&a, &b);
     assert_eq!(late.len(), 1);
     let old = RuntimeFileSyncStore::requiredBlob(&late[0]).unwrap().unwrap();
-    b.writeBytes(OTHER, b"old").unwrap();
-    b.writeBytes(FILE, b"winner").unwrap();
+    b.writeOrdinaryBytes(OTHER, b"old").unwrap();
+    b.writeOrdinaryBytes(FILE, b"winner").unwrap();
     deliver_files(&a, &b, &late);
     assert_eq!(b.storageHost.readBytes(FILE).unwrap(), b"winner");
     collect(&b);
     assert!(b.hasBlob(&old).unwrap());
     assert!(!b.storageHost.exists(&b.blobStoragePath(&old).unwrap()).unwrap());
-    b.writeBytes(OTHER, b"other updated").unwrap();
+    b.writeOrdinaryBytes(OTHER, b"other updated").unwrap();
     let receipt = b.syncOperationStore.receipt().unwrap();
     assert!(receipt.containsSequence(&late[0].originDeviceId, late[0].sequence));
     let page = file_delivery(&b, &c);
@@ -429,7 +429,7 @@ fn file_winner_upgrade_preserves_receipts_and_pending_files() {
     let host = node.host();
     let files = RuntimeFileSyncStore::new(host.clone(), ROOT);
     let store = &files.syncOperationStore;
-    files.delete(FILE).unwrap();
+    files.deleteOrdinary(FILE).unwrap();
     let old = legacy(host.as_ref(), "late", 1, b"old");
     let pending = legacy(host.as_ref(), "pending", 1, b"pending");
     store.appendOperation(&old).unwrap();

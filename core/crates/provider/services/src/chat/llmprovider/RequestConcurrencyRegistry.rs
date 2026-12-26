@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 #[derive(Debug)]
@@ -29,14 +31,10 @@ impl RequestSemaphore {
     }
 }
 
-struct Entry {
-    maxConcurrentRequests: i32,
-    semaphore: Arc<RequestSemaphore>,
-}
-
 pub struct RequestConcurrencyRegistry;
 
-static SEMAPHORES: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
+static SEMAPHORES: ArcSwapOption<HashMap<String, Arc<RequestSemaphore>>> =
+    ArcSwapOption::const_empty();
 
 impl RequestConcurrencyRegistry {
     /// Shares a request budget for the same configured model and limit.
@@ -45,28 +43,27 @@ impl RequestConcurrencyRegistry {
             maxConcurrentRequests > 0,
             "maxConcurrentRequests must be > 0"
         );
-        let map = SEMAPHORES.get_or_init(|| Mutex::new(HashMap::new()));
-        let mut guard = map
-            .lock()
-            .expect("RequestConcurrencyRegistry mutex poisoned");
-        let shouldCreate = guard
-            .get(key)
-            .map(|existing| existing.maxConcurrentRequests != maxConcurrentRequests)
-            .unwrap_or(true);
-        if shouldCreate {
-            guard.insert(
-                key.to_string(),
-                Entry {
-                    maxConcurrentRequests,
-                    semaphore: Arc::new(RequestSemaphore::new(maxConcurrentRequests)),
-                },
-            );
+        let matching = |map: &HashMap<String, Arc<RequestSemaphore>>| {
+            map.get(key)
+                .filter(|limiter| limiter.maxConcurrentRequests() == maxConcurrentRequests)
+                .cloned()
+        };
+        if let Some(existing) = SEMAPHORES.load().as_deref().and_then(matching) {
+            return existing;
         }
-        guard
-            .get(key)
-            .expect("semaphore must exist")
-            .semaphore
-            .clone()
+        let candidate = Arc::new(RequestSemaphore::new(maxConcurrentRequests));
+        let mut selected = candidate.clone();
+        SEMAPHORES.rcu(|current| {
+            if let Some(existing) = current.as_deref().and_then(matching) {
+                selected = existing;
+                return current.clone();
+            }
+            selected = candidate.clone();
+            let mut updated = current.as_deref().cloned().unwrap_or_default();
+            updated.insert(key.to_owned(), candidate.clone());
+            Some(Arc::new(updated))
+        });
+        selected
     }
 }
 

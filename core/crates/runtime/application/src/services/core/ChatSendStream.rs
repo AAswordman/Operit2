@@ -1,6 +1,6 @@
 //! Bounded, latest-state semantic observation of one owner-authenticated native send.
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::sync::Arc;
 
 use operit_model::ChatTurnOptions::ChatOutputObserver;
@@ -8,7 +8,11 @@ use operit_model::MessagePart::MessagePart;
 use operit_plugin_sdk::js_sdk::chat::{ChatMessagePart, ChatSendEvent};
 use operit_plugin_sdk::js_sdk::results::MessageSendResultData;
 use operit_plugin_sdk::js_sdk::{JsAsyncIterable, JsAsyncIterator, JsFuture, JsHostError};
-use tokio::sync::{watch, Mutex};
+use arc_swap::ArcSwap;
+use futures_util::task::AtomicWaker;
+use tokio::sync::Mutex;
+
+use crate::services::core::updateSnapshot;
 
 /// Caps all retained semantic snapshots for this send; an overflow rejects observation explicitly.
 const MAX_CHAT_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
@@ -17,7 +21,7 @@ const MAX_CHAT_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Clone, Debug, Default)]
 struct ObservationState {
     revision: u64,
-    snapshots: BTreeMap<i64, (ChatSendEvent, usize)>,
+    snapshots: BTreeMap<i64, (Arc<ChatSendEvent>, usize)>,
     terminal: Option<Result<MessageSendResultData, String>>,
     error: Option<String>,
     closed: bool,
@@ -27,67 +31,76 @@ struct ObservationState {
 #[derive(Debug)]
 pub(crate) struct ChatSendObservation {
     chatId: String,
-    detached: AtomicBool,
-    state: watch::Sender<ObservationState>,
+    state: ArcSwap<ObservationState>,
+    cursorWaker: AtomicWaker,
 }
 
 impl ChatSendObservation {
     /// Creates one bounded latest-state mailbox and its single-consumer iterator.
     pub fn create(chatId: String) -> (Arc<Self>, JsAsyncIterable<ChatSendEvent>) {
-        let (state, receiver) = watch::channel(ObservationState::default());
-        let observation = Arc::new(Self { chatId, detached: AtomicBool::new(false), state });
+        let observation = Arc::new(Self { chatId, state: ArcSwap::default(), cursorWaker: AtomicWaker::new() });
         let iterator = Arc::new(ChatSendIterator {
             observation: observation.clone(),
-            cursor: Arc::new(Mutex::new(ObservationCursor { receiver, seenRevision: 0, finished: false })),
+            cursor: Arc::new(Mutex::new(ObservationCursor { seenRevision: 0, finished: false })),
         });
         (observation, iterator)
     }
 
     /// Publishes the real terminal result only after native finalization and lease release.
     pub fn finish(&self, result: Result<MessageSendResultData, String>) {
-        self.state.send_modify(|state| { state.terminal = Some(result); });
+        updateSnapshot(&self.state, |state| { state.terminal = Some(result.clone()); });
+        self.cursorWaker.wake();
     }
 
     /// Disposes only observation, releases retained snapshots, and wakes a pending pull.
     fn detach(&self) {
-        self.detached.store(true, Ordering::Release);
-        self.state.send_modify(|state| { state.closed = true; state.snapshots.clear(); });
+        updateSnapshot(&self.state, |state| { state.closed = true; state.snapshots.clear(); });
+        self.cursorWaker.wake();
     }
 }
 
 impl ChatOutputObserver for ChatSendObservation {
     /// Publishes an atomic replacement, including rollback removals, from the existing native parser.
     fn snapshot(&self, messageTimestamp: i64, parts: &[MessagePart]) {
-        if self.detached.load(Ordering::Acquire) { return; }
+        if self.state.load().closed { return; }
         let size = parts.iter().fold(256usize, |size, part| {
             size.saturating_add(serde_json::to_vec(part).expect("message part serializes").len())
         });
         // Bound memory before copying user-controlled model output into the observation mailbox.
         if size > MAX_CHAT_SNAPSHOT_BYTES { self.failed("Chat semantic observation exceeded its 8 MiB snapshot limit".to_string()); return; }
         let parts = parts.iter().map(ChatMessagePart::from).collect::<Vec<_>>();
-        self.state.send_modify(|state| {
+        updateSnapshot(&self.state, |state| {
             if state.closed || state.error.is_some() { return; }
             let total = state.snapshots.iter().filter(|(timestamp, _)| **timestamp != messageTimestamp)
                 .fold(size, |bytes, (_, (_, retained))| bytes.saturating_add(*retained));
             if total > MAX_CHAT_SNAPSHOT_BYTES { state.error = Some("Chat semantic observation exceeded its 8 MiB snapshot limit".to_string()); return; }
             state.revision += 1;
-            state.snapshots.insert(messageTimestamp, (ChatSendEvent::Part {
-                chatId: self.chatId.clone(), messageTimestamp, revision: state.revision, parts,
-            }, size));
+            state.snapshots.insert(messageTimestamp, (Arc::new(ChatSendEvent::Part {
+                chatId: self.chatId.clone(), messageTimestamp, revision: state.revision, parts: parts.clone(),
+            }), size));
         });
+        self.cursorWaker.wake();
     }
 
     /// Preserves an observation failure without cancelling or changing the accepted native execution.
     fn failed(&self, error: String) {
-        self.state.send_modify(|state| { state.error = Some(error); });
+        updateSnapshot(&self.state, |state| { state.error = Some(error.clone()); });
+        self.cursorWaker.wake();
     }
 }
 
 /// Serializes pulls and remembers the exact delivered semantic revision and terminal boundary.
 struct ObservationCursor {
-    receiver: watch::Receiver<ObservationState>,
     seenRevision: u64,
     finished: bool,
+}
+
+/// Releases a pending pull's waker before the next pull acquires the cursor.
+struct ObservationWakeRegistration<'a>(&'a AtomicWaker);
+
+impl Drop for ObservationWakeRegistration<'_> {
+    /// Removes a waker retained by either a completed or a cancelled pull.
+    fn drop(&mut self) { self.0.take(); }
 }
 
 /// Exposes one pull-based view whose disposal has no model-cancellation authority.
@@ -100,27 +113,34 @@ impl JsAsyncIterator<ChatSendEvent> for ChatSendIterator {
     /// Delivers pending authoritative snapshots before the finalized receipt, then ends exactly once.
     fn next(&self) -> JsFuture<Option<ChatSendEvent>> {
         let cursor = self.cursor.clone();
+        let observation = self.observation.clone();
         Box::pin(async move {
             let mut cursor = cursor.lock().await;
-            loop {
-                if cursor.finished { return Ok(None); }
-                let state = cursor.receiver.borrow_and_update().clone();
-                if state.closed { cursor.finished = true; return Ok(None); }
-                if let Some(error) = state.error { cursor.finished = true; return Err(JsHostError::new(error)); }
-                let pending = state.snapshots.values().filter_map(|(event, _)| match event {
-                    ChatSendEvent::Part { revision, .. } if *revision > cursor.seenRevision => Some((*revision, event)),
+            let _registration = ObservationWakeRegistration(&observation.cursorWaker);
+            std::future::poll_fn(|cx| {
+                if cursor.finished { return Poll::Ready(Ok(None)); }
+                observation.cursorWaker.register(cx.waker());
+                let state = observation.state.load();
+                if state.closed { cursor.finished = true; return Poll::Ready(Ok(None)); }
+                if let Some(error) = &state.error {
+                    cursor.finished = true;
+                    return Poll::Ready(Err(JsHostError::new(error.clone())));
+                }
+                let pending = state.snapshots.values().filter_map(|(event, _)| match event.as_ref() {
+                    ChatSendEvent::Part { revision, .. } if *revision > cursor.seenRevision => Some((*revision, event.as_ref())),
                     _ => None,
                 }).min_by_key(|(revision, _)| *revision);
-                if let Some((revision, event)) = pending {
+                let result = if let Some((revision, event)) = pending {
                     cursor.seenRevision = revision;
-                    return Ok(Some(event.clone()));
-                }
-                if let Some(result) = state.terminal {
+                    Ok(Some(event.clone()))
+                } else if let Some(result) = &state.terminal {
                     cursor.finished = true;
-                    return result.map(|result| Some(ChatSendEvent::Completed { result })).map_err(JsHostError::new);
-                }
-                cursor.receiver.changed().await.map_err(|error| JsHostError::new(format!("Chat observation closed without a terminal receipt: {error}")))?;
-            }
+                    result.clone().map(|result| Some(ChatSendEvent::Completed { result })).map_err(JsHostError::new)
+                } else {
+                    return Poll::Pending;
+                };
+                Poll::Ready(result)
+            }).await
         })
     }
 
@@ -196,7 +216,7 @@ mod tests {
         observation.snapshot(10, &[MessagePart::markdown("part".to_string(), 0, "x".repeat(MAX_CHAT_SNAPSHOT_BYTES))]);
         observation.finish(Ok(receipt()));
         assert!(stream.next().await.unwrap_err().message.ends_with("8 MiB snapshot limit"));
-        assert!(observation.state.borrow().snapshots.is_empty());
-        assert!(observation.state.borrow().terminal.is_some());
+        assert!(observation.state.load().snapshots.is_empty());
+        assert!(observation.state.load().terminal.is_some());
     }
 }

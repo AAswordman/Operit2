@@ -1,7 +1,7 @@
+use crate::snapshot::Snapshot;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::sync::Mutex;
 
 use crate::chat::enhance::AttachmentPaths::use_relative_attachment_paths;
 use crate::chat::enhance::PromptHookPayload::{
@@ -87,14 +87,15 @@ pub struct EnhancedAIService {
     pub input_processing_state: MutableStateFlow<InputProcessingState>,
     pub request_window_estimate_flow: MutableStateFlow<Option<(i64, Option<ContextWindowBreakdown>)>>,
     pub provider_runtime_context: ProviderRuntimeContext,
-    pub shared_state: Arc<Mutex<EnhancedAISharedState>>,
+    shared_state: Arc<Snapshot<EnhancedAISharedState>>,
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct EnhancedAISharedState {
+struct EnhancedAISharedState {
     /// Actual model response rounds in the current main send.
     pub responseRound: i32,
-    pub turn_token_usage: TurnTokenUsage,
+    turn_token_usage: TurnTokenUsage,
+    current_request: Option<Arc<RequestTokenUsage>>,
     pub request_window_estimate: Option<i64>,
     pub request_window_breakdown: Option<ContextWindowBreakdown>,
     pub active_execution_contexts: BTreeMap<i32, MessageExecutionContext>,
@@ -143,15 +144,15 @@ impl EnhancedAISharedState {
     }
 
     /// Atomically invalidates running executions and sends not yet registered.
-    fn invalidateExecutionContexts(&mut self) {
+    fn invalidateExecutionContexts(&mut self) -> Vec<MessageCancellationToken> {
         self.execution_generation = self
             .execution_generation
             .checked_add(1)
             .expect("execution generation must not overflow");
-        for context in self.active_execution_contexts.values_mut() {
+        self.active_execution_contexts.values_mut().map(|context| {
             context.isConversationActive = false;
-            context.executionCancellation.cancel();
-        }
+            context.executionCancellation.clone()
+        }).collect()
     }
 
     /// Publishes the selected model before the background response task starts.
@@ -159,6 +160,7 @@ impl EnhancedAISharedState {
         self.setRequestModel(config, providerModel);
         self.last_reply_content = None;
         self.turn_token_usage = TurnTokenUsage::default();
+        self.current_request = None;
         self.last_turn_context_window = None;
     }
 
@@ -252,10 +254,10 @@ impl MessageCancellationToken {
 /// consumer and commits each entry before starting the continuation that reads it.
 #[derive(Clone, Debug, Default)]
 pub struct ChatGuidanceInbox {
-    state: Arc<Mutex<ChatGuidanceInboxState>>,
+    state: Arc<Snapshot<ChatGuidanceInboxState>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct ChatGuidanceInboxState {
     pending: VecDeque<String>,
     accepting: bool,
@@ -278,22 +280,18 @@ impl ChatGuidanceInbox {
         if message.is_empty() {
             return Err("Guidance message cannot be empty".to_string());
         }
-        let mut state = self.state.lock().expect("chat guidance inbox mutex poisoned");
-        if !state.accepting {
-            return Err("The current chat turn is no longer accepting guidance".to_string());
-        }
-        state.pending.push_back(message);
-        Ok(())
+        self.state.update(|state| {
+            if !state.accepting {
+                return Err("The current chat turn is no longer accepting guidance".to_string());
+            }
+            state.pending.push_back(message.clone());
+            Ok(())
+        })
     }
 
     /// Reports whether a model-round boundary should suspend for guidance.
     pub fn hasPending(&self) -> bool {
-        !self
-            .state
-            .lock()
-            .expect("chat guidance inbox mutex poisoned")
-            .pending
-            .is_empty()
+        !self.state.load().pending.is_empty()
     }
 
     /// Drains a completed segment, or atomically closes an idle turn.
@@ -302,37 +300,31 @@ impl ChatGuidanceInbox {
     /// enqueue calls are rejected. A nonempty return leaves the inbox open so
     /// guidance can also be accepted between physical response segments.
     pub fn drainOrClose(&self) -> Vec<String> {
-        let mut state = self.state.lock().expect("chat guidance inbox mutex poisoned");
-        if state.pending.is_empty() {
-            state.accepting = false;
-            return Vec::new();
-        }
-        state.pending.drain(..).collect()
+        self.state.update(|state| {
+            if state.pending.is_empty() {
+                state.accepting = false;
+                return Vec::new();
+            }
+            state.pending.drain(..).collect()
+        })
     }
 
     /// Drains entries that arrived while a guidance batch was being committed.
     pub fn drainPending(&self) -> Vec<String> {
-        self.state
-            .lock()
-            .expect("chat guidance inbox mutex poisoned")
-            .pending
-            .drain(..)
-            .collect()
+        self.state.update(|state| state.pending.drain(..).collect())
     }
 
     /// Rejects later entries and discards guidance not yet committed by the turn.
     pub fn closeAndClear(&self) {
-        let mut state = self.state.lock().expect("chat guidance inbox mutex poisoned");
-        state.accepting = false;
-        state.pending.clear();
+        self.state.update(|state| {
+            state.accepting = false;
+            state.pending.clear();
+        });
     }
 
     /// Reports whether this inbox can still be inherited by a continuation.
     pub fn isAccepting(&self) -> bool {
-        self.state
-            .lock()
-            .expect("chat guidance inbox mutex poisoned")
-            .accepting
+        self.state.load().accepting
     }
 }
 
@@ -688,9 +680,7 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
             }
             let package_manager = self.tool_handler.getOrCreatePackageManager();
             let (enabled_packages, mcp_servers) = {
-                let package_manager_guard = package_manager
-                    .lock()
-                    .expect("package manager mutex poisoned");
+                let package_manager_guard = package_manager.load_full();
                 let enabled_packages = package_manager_guard
                     .getEnabledPackageNames()
                     .into_iter()
@@ -780,14 +770,23 @@ impl EnhancedAIService {
             input_processing_state: mutableStateFlow(InputProcessingState::Idle),
             request_window_estimate_flow: mutableStateFlow(None),
             provider_runtime_context,
-            shared_state: Arc::new(Mutex::new(EnhancedAISharedState::default())),
+            shared_state: Arc::new(Snapshot::new(EnhancedAISharedState::default())),
         }
     }
 
-    fn shared_state(&self) -> std::sync::MutexGuard<'_, EnhancedAISharedState> {
-        self.shared_state
-            .lock()
-            .expect("EnhancedAIService shared_state mutex poisoned")
+    /// Reads the current immutable chat state.
+    fn shared_state(&self) -> Arc<EnhancedAISharedState> {
+        self.shared_state.load()
+    }
+
+    /// Returns the number of model response rounds in the current send.
+    pub fn responseRound(&self) -> i32 {
+        self.shared_state().responseRound
+    }
+
+    /// Resets the shared response round count for a new send.
+    pub fn resetResponseRound(&self) {
+        self.shared_state.update(|shared| shared.responseRound = 0);
     }
 
     pub fn getProviderAndModelForFunction(&self, providerModel: &str) -> (String, String) {
@@ -823,11 +822,10 @@ impl EnhancedAIService {
         windowSize: i64,
         breakdown: Option<ContextWindowBreakdown>,
     ) {
-        {
-            let mut shared = self.shared_state();
+        self.shared_state.update(|shared| {
             shared.request_window_estimate = Some(windowSize);
             shared.request_window_breakdown = breakdown;
-        }
+        });
         self.request_window_estimate_flow.set_value(Some((windowSize, breakdown)));
     }
 
@@ -1205,16 +1203,16 @@ impl EnhancedAIService {
         history: &[PromptTurn], tools: &[ToolPrompt], enableThinking: bool,
     ) {
         if let Some(chatId) = chatId {
-            self.shared_state().conversation_contexts.record(
-                chatId.to_string(), runtime.chatConfiguration.profile.id.clone(),
-                Self::conversationContext(runtime, history.to_vec(), tools.to_vec(), enableThinking),
-            );
+            let conversation = Self::conversationContext(runtime, history.to_vec(), tools.to_vec(), enableThinking);
+            self.shared_state.update(|shared| shared.conversation_contexts.record(
+                chatId.to_string(), runtime.chatConfiguration.profile.id.clone(), conversation.clone(),
+            ));
         }
     }
 
     /// Associates completed provider context with the exact persisted application history.
     pub fn commitConversationContext(&self, chatId: &str, participantId: &str, source: Vec<PromptTurn>) {
-        self.shared_state().conversation_contexts.commit(chatId, participantId, source);
+        self.shared_state.update(|shared| shared.conversation_contexts.commit(chatId, participantId, source.clone()));
     }
 
     /// Generates a concise title using the model bound to title generation.
@@ -1423,15 +1421,15 @@ impl EnhancedAIService {
     }
 
     pub fn registerExecutionContext(&mut self, context: MessageExecutionContext) {
-        self.shared_state()
-            .active_execution_contexts
-            .insert(context.executionId, context);
+        self.shared_state.update(|shared| {
+            shared.active_execution_contexts.insert(context.executionId, context.clone());
+        });
     }
 
     pub fn unregisterExecutionContext(&mut self, context: &MessageExecutionContext) {
-        self.shared_state()
-            .active_execution_contexts
-            .remove(&context.executionId);
+        self.shared_state.update(|shared| {
+            shared.active_execution_contexts.remove(&context.executionId);
+        });
     }
 
     pub fn invalidateExecutionContext(
@@ -1449,22 +1447,33 @@ impl EnhancedAIService {
         );
         context.isConversationActive = false;
         context.executionCancellation.cancel();
-        if let Some(active) = self
-            .shared_state()
-            .active_execution_contexts
-            .get_mut(&context.executionId)
-        {
-            active.isConversationActive = false;
-        }
+        self.shared_state.update(|shared| {
+            if let Some(active) = shared.active_execution_contexts.get_mut(&context.executionId) {
+                active.isConversationActive = false;
+            }
+        });
     }
 
+    /// Invalidates every active execution and signals its waiting tasks.
     pub fn invalidateAllExecutionContexts(&mut self, reason: String) {
-        AppLogger::v_with_level(TAG, &format!("准备失效全部执行上下文: reason={}", reason), operit_util::AppLogger::VERBOSE_LEVEL_2);
-        self.shared_state().invalidateExecutionContexts();
+        self.cancelExecutionContexts(&reason);
     }
 
+    /// Captures accounting from the same revision that invalidates execution registration.
+    fn cancelExecutionContexts(&self, reason: &str) -> (TurnTokenUsage, Option<Arc<RequestTokenUsage>>) {
+        AppLogger::v_with_level(TAG, &format!("准备失效全部执行上下文: reason={reason}"), operit_util::AppLogger::VERBOSE_LEVEL_2);
+        let (signals, usage, request) = self.shared_state.update(|shared| {
+            (shared.invalidateExecutionContexts(), shared.turn_token_usage.clone(), shared.current_request.clone())
+        });
+        for signal in signals {
+            signal.cancel();
+        }
+        (usage, request)
+    }
+
+    /// Checks whether the execution still belongs to the active revision.
     fn isExecutionContextActiveInSharedState(
-        shared_state: &Arc<Mutex<EnhancedAISharedState>>,
+        shared_state: &Arc<Snapshot<EnhancedAISharedState>>,
         context: &MessageExecutionContext,
     ) -> bool {
         context.isConversationActive
@@ -1472,13 +1481,10 @@ impl EnhancedAIService {
                 .cancellationToken
                 .as_ref()
                 .is_some_and(MessageCancellationToken::isCancelled)
-            && shared_state
-                .lock()
-                .expect("EnhancedAIService shared_state mutex poisoned")
+            && shared_state.load()
                 .active_execution_contexts
                 .get(&context.executionId)
-                .map(|active| active.isConversationActive)
-                .expect("execution context must be registered")
+                .is_some_and(|active| active.isConversationActive)
     }
 
     pub fn isExecutionContextActive(&self, context: &MessageExecutionContext) -> bool {
@@ -1623,7 +1629,7 @@ impl EnhancedAIService {
     /// Takes the route intent produced by the completed tool batch.
     #[allow(non_snake_case)]
     pub fn takePendingRouteChange(&self) -> Option<RouteChangeIntent> {
-        self.shared_state().pendingRouteChange.take()
+        self.shared_state.update(|shared| shared.pendingRouteChange.take())
     }
 
     /// Requests the runtime-owned route controller to complete one route change.
@@ -1698,12 +1704,11 @@ impl EnhancedAIService {
         // register or launch a task from a generation that has already been cancelled.
         let executionGeneration = self.shared_state().execution_generation;
         let providerModel = operit_host_api::tracked_lock!("aiService", runtime.aiService).provider_model();
-        let execContext = {
-            let mut shared = self.shared_state();
+        let execContext = self.shared_state.update(|shared| {
             let context = shared.createExecutionContext(executionGeneration, &options)?;
-            shared.beginTurn(&runtime.modelConfig, providerModel);
-            context
-        };
+            shared.beginTurn(&runtime.modelConfig, providerModel.clone());
+            Ok::<_, AiServiceError>(context)
+        })?;
         let schedulingContext = execContext.clone();
         operit_util::AppLogger::AppLogger::v_with_level(
             "CoreSend",
@@ -1745,7 +1750,9 @@ impl EnhancedAIService {
                                 ),
                             ) => result,
                         };
-                        service.shared_state().active_execution_contexts.remove(&executionId);
+                        service.shared_state.update(|shared| {
+                            shared.active_execution_contexts.remove(&executionId);
+                        });
                         if let Err(error) = result {
                             let cancelled = matches!(error, AiServiceError::RequestCancelled)
                                 || cancellationToken
@@ -1803,9 +1810,9 @@ impl EnhancedAIService {
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
 
-        self.shared_state().pendingRouteChange = None;
+        self.shared_state.update(|shared| shared.pendingRouteChange = None);
         if !options.isSubTask {
-            self.shared_state().responseRound = 0;
+            self.resetResponseRound();
             self.setInputProcessingState(InputProcessingState::Processing {
                 message: "enhanced_processing_message".to_string(),
             });
@@ -2010,7 +2017,7 @@ impl EnhancedAIService {
         execContext.preparedRequest = Some(window);
         self.startAssistantResponseRound(&mut execContext);
         if !options.isSubTask {
-            self.shared_state().responseRound = execContext.roundManager.roundIndex;
+            self.shared_state.update(|shared| shared.responseRound = execContext.roundManager.roundIndex);
         }
 
         let mut totalChars = 0usize;
@@ -2216,11 +2223,10 @@ impl EnhancedAIService {
 
         self.unregisterExecutionContext(&execContext);
 
-        {
-            let mut shared = self.shared_state();
+        self.shared_state.update(|shared| {
             shared.last_reply_content = Some(execContext.roundManager.getDisplayContent());
             shared.last_turn_context_window = completedContextWindow.map(|(windowSize, _)| windowSize);
-        }
+        });
         responseStream.close();
         AppLogger::v_with_level(
             TAG,
@@ -2308,7 +2314,7 @@ impl EnhancedAIService {
         }
         self.startAssistantResponseRound(context);
         if !options.isSubTask {
-            self.shared_state().responseRound = context.roundManager.roundIndex;
+            self.shared_state.update(|shared| shared.responseRound = context.roundManager.roundIndex);
         }
         AppLogger::v_with_level(
             TAG,
@@ -2385,11 +2391,10 @@ impl EnhancedAIService {
                     ),
                 );
                 // Compaction retains this request window while request accounting stays on the turn.
-                {
-                    let mut shared = self.shared_state();
+                self.shared_state.update(|shared| {
                     shared.last_turn_context_window = Some(currentTokens);
                     shared.last_reply_content = Some(context.roundManager.getDisplayContent());
-                }
+                });
                 if let Some(callback) = options.onTokenLimitExceeded {
                     callback();
                 }
@@ -2420,7 +2425,8 @@ impl EnhancedAIService {
             if !self.isExecutionContextActive(context) {
                 return Ok(false);
             }
-            self.shared_state().setRequestModel(&runtime.modelConfig, service.provider_model());
+            let providerModel = service.provider_model();
+            self.shared_state.update(|shared| shared.setRequestModel(&runtime.modelConfig, providerModel.clone()));
             service.reset_token_counts();
             (turnUsage, tokenRequest) = self.beginRequestTokenUsage(
                 context,
@@ -2737,7 +2743,7 @@ impl EnhancedAIService {
             toolBatch.map_err(AiServiceError::RequestFailed)?;
         let routeChangeTargetNodeId = routeChangeIntent.as_ref().map(|intent| intent.targetNodeId.clone());
         if let Some(routeChangeIntent) = routeChangeIntent {
-            self.shared_state().pendingRouteChange = Some(routeChangeIntent);
+            self.shared_state.update(|shared| shared.pendingRouteChange = Some(routeChangeIntent.clone()));
         }
         AppLogger::v_with_level(
             TAG,
@@ -2775,20 +2781,20 @@ impl EnhancedAIService {
     }
 
     fn finalizeAssistantResponse(&mut self, content: &str) {
-        self.shared_state().last_reply_content = Some(content.to_string());
+        self.shared_state.update(|shared| shared.last_reply_content = Some(content.to_string()));
     }
 
     /// Cancels the producer and settles its request before releasing turn accounting.
     pub async fn cancelConversation(&mut self) -> Result<(), AiServiceError> {
-        let turnUsage = self.turnTokenUsage();
-        self.invalidateAllExecutionContexts("cancelConversation".to_string());
+        let (turnUsage, request) = self.cancelExecutionContexts("cancelConversation");
         self.multi_service_manager.cancelAllStreaming().await;
-        turnUsage
-            .finishCurrentRequest(self.provider_runtime_context.support()).await;
+        if let Some(request) = request {
+            turnUsage.finishRequest(&request, self.provider_runtime_context.support()).await;
+        }
         self.input_processing_state
             .set_value(InputProcessingState::Idle);
         AppLogger::v_with_level(TAG, "Conversation canceled", operit_util::AppLogger::VERBOSE_LEVEL_2);
-        self.shared_state().last_turn_context_window = None;
+        self.shared_state.update(|shared| shared.last_turn_context_window = None);
         AppLogger::v_with_level(TAG, "Conversation cancellation complete", operit_util::AppLogger::VERBOSE_LEVEL_2);
         Ok(())
     }
@@ -2844,16 +2850,19 @@ impl EnhancedAIService {
         &self, context: &MessageExecutionContext, service: SharedAIServiceHandle,
         functionType: FunctionType, source: UsageRequestSource, chatId: Option<String>,
     ) -> Result<(TurnTokenUsage, Arc<RequestTokenUsage>), AiServiceError> {
-        let shared = self.shared_state();
-        if !context.isConversationActive
-            || context.cancellationToken.as_ref().is_some_and(MessageCancellationToken::isCancelled)
-            || !shared.active_execution_contexts.get(&context.executionId)
-                .is_some_and(|active| active.isConversationActive)
-        {
-            return Err(AiServiceError::RequestCancelled);
-        }
-        let usage = shared.turn_token_usage.clone();
-        let request = usage.beginRequest(service, functionType, source, chatId);
+        let request = RequestTokenUsage::new(service, functionType, source, chatId);
+        let usage = self.shared_state.update(|shared| {
+            if !context.isConversationActive
+                || context.cancellationToken.as_ref().is_some_and(MessageCancellationToken::isCancelled)
+                || !shared.active_execution_contexts.get(&context.executionId)
+                    .is_some_and(|active| active.isConversationActive)
+            {
+                return Err(AiServiceError::RequestCancelled);
+            }
+            shared.current_request = Some(request.clone());
+            Ok(shared.turn_token_usage.clone())
+        })?;
+        usage.resetRequestTokens();
         Ok((usage, request))
     }
 
@@ -3257,6 +3266,8 @@ fn resolve_workspace_path_mappings(
 
 #[cfg(test)]
 mod provider_error_callback_tests {
+    use std::sync::Mutex;
+
     use super::*;
 
     /// Records retry errors and token-window events through the real callback contract.
@@ -3706,7 +3717,8 @@ mod cancellation_tests {
         AiServiceError, EnhancedAIService, EnhancedAISharedState, MessageCancellationToken,
         SendMessageOptions,
     };
-    use std::sync::{Arc, Mutex};
+    use crate::snapshot::Snapshot;
+    use std::sync::Arc;
 
     /// Cancellation drops a pending send and its provider lock before the canceller needs it.
     #[tokio::test]
@@ -3729,7 +3741,7 @@ mod cancellation_tests {
             }));
             assert!(futures_util::poll!(&mut send).is_pending());
             assert!(provider.try_lock().is_err());
-            if cancelSend { token.cancel(); } else { state.invalidateExecutionContexts(); }
+            if cancelSend { token.cancel(); } else { for signal in state.invalidateExecutionContexts() { signal.cancel(); } }
             assert!(matches!(futures_util::poll!(&mut send), std::task::Poll::Ready(None)));
             assert!(provider.try_lock().is_ok());
             assert!(futures_util::poll!(Box::pin(semaphore.acquire())).is_ready());
@@ -3785,7 +3797,7 @@ mod cancellation_tests {
                 laterTool.store(true, std::sync::atomic::Ordering::SeqCst);
             }));
             assert!(futures_util::poll!(&mut batch).is_pending());
-            if cancelSend { token.cancel(); } else { state.invalidateExecutionContexts(); }
+            if cancelSend { token.cancel(); } else { for signal in state.invalidateExecutionContexts() { signal.cancel(); } }
             assert!(matches!(futures_util::poll!(&mut batch), std::task::Poll::Ready(None)));
             assert!(sender.is_closed(), "the cancelled invocation must be dropped immediately");
             assert!(!laterTool.load(std::sync::atomic::Ordering::SeqCst));
@@ -3798,20 +3810,17 @@ mod cancellation_tests {
         let mut state = EnhancedAISharedState::default();
         let context = state.createExecutionContext(0, &SendMessageOptions::new()).unwrap();
         assert_eq!(context.awaitExecution(async { 42 }).await, Some(42));
-        state.invalidateExecutionContexts();
+        for signal in state.invalidateExecutionContexts() { signal.cancel(); }
         let mut cancelled = Box::pin(context.awaitExecution(async { panic!("cancelled batch started") }));
         assert!(matches!(futures_util::poll!(&mut cancelled), std::task::Poll::Ready(None)));
     }
 
     #[test]
     fn queued_response_context_is_invalidated_before_worker_starts() {
-        let state = Arc::new(Mutex::new(EnhancedAISharedState::default()));
-        let context = state
-            .lock()
-            .unwrap()
-            .createExecutionContext(0, &SendMessageOptions::new())
+        let state = Arc::new(Snapshot::new(EnhancedAISharedState::default()));
+        let context = state.update(|shared| shared.createExecutionContext(0, &SendMessageOptions::new()))
             .unwrap();
-        state.lock().unwrap().invalidateExecutionContexts();
+        for signal in state.update(EnhancedAISharedState::invalidateExecutionContexts) { signal.cancel(); }
 
         // This is the worker's entry guard, before it publishes Processing or runs hooks.
         assert!(!EnhancedAIService::isExecutionContextActiveInSharedState(
@@ -3823,7 +3832,7 @@ mod cancellation_tests {
     fn cancelled_generation_cannot_register_a_late_response_task() {
         let mut state = EnhancedAISharedState::default();
         let generation = state.execution_generation;
-        state.invalidateExecutionContexts();
+        for signal in state.invalidateExecutionContexts() { signal.cancel(); }
 
         let result = state.createExecutionContext(generation, &SendMessageOptions::new());
         assert!(matches!(result, Err(AiServiceError::RequestCancelled)));
@@ -3837,11 +3846,11 @@ mod cancellation_tests {
         let oldContext = state
             .createExecutionContext(state.execution_generation, &SendMessageOptions::new())
             .unwrap();
-        state.invalidateExecutionContexts();
+        for signal in state.invalidateExecutionContexts() { signal.cancel(); }
         let newContext = state
             .createExecutionContext(state.execution_generation, &SendMessageOptions::new())
             .unwrap();
-        let state = Arc::new(Mutex::new(state));
+        let state = Arc::new(Snapshot::new(state));
 
         assert_ne!(oldContext.executionId, newContext.executionId);
         assert!(!EnhancedAIService::isExecutionContextActiveInSharedState(
@@ -3852,11 +3861,7 @@ mod cancellation_tests {
             &state,
             &newContext
         ));
-        state
-            .lock()
-            .unwrap()
-            .active_execution_contexts
-            .remove(&oldContext.executionId);
+        state.update(|shared| shared.active_execution_contexts.remove(&oldContext.executionId));
         assert!(EnhancedAIService::isExecutionContextActiveInSharedState(
             &state,
             &newContext
@@ -3872,7 +3877,7 @@ mod cancellation_tests {
             ..SendMessageOptions::new()
         };
         token.cancel();
-        state.invalidateExecutionContexts();
+        for signal in state.invalidateExecutionContexts() { signal.cancel(); }
 
         // Cancellation can win before sendMessageWithRuntime captures its generation.
         let result = state.createExecutionContext(state.execution_generation, &options);
@@ -3891,13 +3896,13 @@ mod cancellation_tests {
         let context = state
             .createExecutionContext(state.execution_generation, &options)
             .unwrap();
-        let state = Arc::new(Mutex::new(state));
+        let state = Arc::new(Snapshot::new(state));
         token.cancel();
 
         // Even before cancelConversation invalidates shared contexts or obtains
         // the provider mutex, stream callbacks and tool rounds must stop.
         assert!(
-            state.lock().unwrap().active_execution_contexts[&context.executionId]
+            state.load().active_execution_contexts[&context.executionId]
                 .isConversationActive
         );
         assert!(!EnhancedAIService::isExecutionContextActiveInSharedState(

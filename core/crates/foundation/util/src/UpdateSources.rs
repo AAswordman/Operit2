@@ -3,13 +3,14 @@ use crate::GithubReleaseUtil::{
     ensureDownloadActive, updateHttpRequest, validateDownloadedUpdatePackage,
     validateUpdatePackageSource,
 };
-use crate::UpdateHttp::{requestOptional, UpdateHttpEvent};
+use crate::UpdateHttp::{requestResource, UpdateHttpEvent};
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use operit_host_api::{
     HostManager::HostManager, HostRuntimeTaskSchedulerHost, HttpDownloadControl, HttpHost,
     HttpResponseHead,
 };
-use std::sync::{Arc, Mutex};
+use std::ops::ControlFlow;
+use std::sync::Arc;
 
 // Originally imported from Operit 1. Availability is measured per artifact.
 const MIRRORS: &[&str] = &[
@@ -43,7 +44,6 @@ const MIRRORS: &[&str] = &[
 const SAMPLE_BYTES: usize = 512 * 1024;
 const ROOTFS_SAMPLE_BYTES: usize = 64 * 1024;
 const UPDATE_PROBE_TIMEOUT_MS: u64 = 10_000;
-const SAMPLE_COMPLETE: &str = "UPDATE_SOURCE_SAMPLE_COMPLETE";
 
 /// Lists explicit choices from the same catalog used by automatic selection.
 pub fn downloadSources() -> Vec<String> {
@@ -168,15 +168,11 @@ async fn probe(
     validate: impl Fn(&[u8]) -> Result<(), String> + Send + 'static,
 ) -> Result<Option<u64>, String> {
     let started = clock.monotonicTimeMillis().map_err(|e| e.to_string())?;
-    let sample = Arc::new(Mutex::new((Vec::new(), SAMPLE_BYTES)));
-    let sink = sample.clone();
     let mut request = asset.get(url);
     if let AssetRequest::Full(_) = asset {
         request.readTimeoutSeconds = UPDATE_PROBE_TIMEOUT_MS / 1000;
     }
-    let result = requestOptional(http, request, control, move |event| {
-        let mut sample = sink.lock().map_err(|e| e.to_string())?;
-        let (prefix, target) = &mut *sample;
+    let (present, (prefix, target)) = requestResource(http, request, control, true, (Vec::new(), SAMPLE_BYTES), move |(prefix, target), event| {
         match event {
             UpdateHttpEvent::Head(head) => {
                 *target = asset.length(&head)?.min(SAMPLE_BYTES as u64) as usize;
@@ -184,28 +180,24 @@ async fn probe(
             UpdateHttpEvent::Bytes(bytes) => {
                 prefix.extend_from_slice(&bytes[..bytes.len().min(*target - prefix.len())]);
                 if prefix.len() == *target {
-                    return Err(SAMPLE_COMPLETE.into());
+                    return Ok(ControlFlow::Break(()));
                 }
             }
         }
-        Ok(())
+        Ok(ControlFlow::Continue(()))
     })
-    .await;
-    match result {
-        Ok(false) => return Ok(None),
-        Err(error) if error != SAMPLE_COMPLETE => return Err(error),
-        _ => {}
+    .await?;
+    if !present {
+        return Ok(None);
     }
-    let sample = sample.lock().map_err(|e| e.to_string())?;
-    let (prefix, target) = &*sample;
-    if prefix.len() != *target {
+    if prefix.len() != target {
         return Err(format!(
             "Incomplete download source sample: expected {} bytes, received {}",
             target,
             prefix.len()
         ));
     }
-    validate(prefix)?;
+    validate(&prefix)?;
     let elapsed = clock
         .monotonicTimeMillis()
         .map_err(|e| e.to_string())?

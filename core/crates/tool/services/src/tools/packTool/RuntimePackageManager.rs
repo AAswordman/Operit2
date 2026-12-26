@@ -31,7 +31,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 
 use crate::runtime_support::{RuntimePluginAsset, ToolRuntimeSupport};
 use crate::tools::condition::ConditionEvaluator::{ConditionEvaluator, ConditionValue};
@@ -417,6 +419,13 @@ impl PackageScopes {
     }
 }
 
+/// Tracks disposal of an execution context across synchronous engine release.
+#[derive(Clone)]
+enum ComposeDslContextState {
+    Open(ToolPkgComposeDslSession),
+    Releasing(usize),
+}
+
 #[derive(Clone)]
 /// Manages JavaScript packages, ToolPkg containers, MCP packages, and package UI resources.
 pub struct RuntimePackageManager {
@@ -427,14 +436,14 @@ pub struct RuntimePackageManager {
     bundledExternalPackageScanCache: Arc<BTreeMap<String, ExternalPackageScanCacheEntry>>,
     toolPkgLoadIssues: Arc<Vec<ToolPkgLoadIssue>>,
     manualToolPkgLoadIssues: Arc<Vec<ToolPkgLoadIssue>>,
-    toolPkgCacheLock: Arc<Mutex<()>>,
+    toolPkgArchiveCache: Arc<resource_reader::ToolPkgArchiveCache>,
     toolPkgTextResourceCache: Arc<ToolPkgTextResourceCache>,
     packageRegistryReadiness: PackageRegistryReadiness,
     registryScanSerial: Arc<tokio::sync::Mutex<()>>,
-    registryScanGeneration: u64,
+    registryWriter: Arc<tokio::sync::Mutex<()>>,
     pub(crate) scopeState: PackageScopes,
     toolPkgExecutionEngineFactory: Arc<dyn ToolPkgExecutionEngineFactory>,
-    composeDslSessions: Arc<Mutex<BTreeMap<(String, String), ToolPkgComposeDslSession>>>,
+    composeDslSessions: Arc<arc_swap::ArcSwap<BTreeMap<(String, String), ComposeDslContextState>>>,
     dataStore: CoreNodeStateStore,
     storePaths: RuntimeStorePaths,
     filesystem: Arc<VisualFileSystem>,
@@ -445,6 +454,17 @@ pub struct RuntimePackageManager {
 }
 
 impl RuntimePackageManager {
+    /// Queues writers asynchronously and publishes each completed edit exactly once.
+    /// Readers keep using the previous registry while an edit is in progress.
+    pub async fn edit<T>(manager: &arc_swap::ArcSwap<Self>, change: impl FnOnce(&mut Self) -> T) -> T {
+        let writer = manager.load().registryWriter.clone();
+        let _permit = writer.lock().await;
+        let mut next = (**manager.load()).clone();
+        let result = change(&mut next);
+        manager.store(Arc::new(next));
+        result
+    }
+
     /// Exposes the runtime storage host this package manager was built with.
     pub fn storageHost(&self) -> std::sync::Arc<dyn RuntimeStorageHost> {
         self.storageHost.clone()
@@ -489,14 +509,14 @@ impl RuntimePackageManager {
             bundledExternalPackageScanCache: Arc::new(BTreeMap::new()),
             toolPkgLoadIssues: Arc::new(Vec::new()),
             manualToolPkgLoadIssues: Arc::new(Vec::new()),
-            toolPkgCacheLock: Arc::new(Mutex::new(())),
+            toolPkgArchiveCache: Default::default(),
             toolPkgTextResourceCache: Arc::new(ToolPkgTextResourceCache::default()),
             packageRegistryReadiness: PackageRegistryReadiness::new(),
             registryScanSerial: Arc::new(tokio::sync::Mutex::new(())),
-            registryScanGeneration: 0,
+            registryWriter: Arc::new(tokio::sync::Mutex::new(())),
             scopeState: PackageScopes::default(),
             toolPkgExecutionEngineFactory,
-            composeDslSessions: Arc::new(Mutex::new(BTreeMap::new())),
+            composeDslSessions: Default::default(),
             dataStore: CoreNodeStateStore::newWithStorage(
                 storageHost.clone(),
                 "runtime/extensions/device/manager.preferences.json",
@@ -540,13 +560,13 @@ impl RuntimePackageManager {
 
     /// Waits outside the manager lock and clones only a completed canonical registration snapshot.
     #[allow(non_snake_case)]
-    pub async fn readySnapshot(manager: Arc<Mutex<Self>>) -> Result<Self, String> {
+    pub async fn readySnapshot(manager: Arc<arc_swap::ArcSwap<Self>>) -> Result<Self, String> {
         Self::withReady(manager, |manager| Ok(manager.clone())).await
     }
 
     /// Captures only request-owned state after readiness without holding the owner across await.
     pub(crate) async fn withReady<T>(
-        manager: Arc<Mutex<Self>>,
+        manager: Arc<arc_swap::ArcSwap<Self>>,
         capture: impl FnOnce(&Self) -> Result<T, String>,
     ) -> Result<T, String> {
         Self::withReadyObserved(manager, capture, |_| Ok(())).await
@@ -555,19 +575,19 @@ impl RuntimePackageManager {
     /// Observes readiness and lock boundaries without holding the registry across an await.
     #[allow(non_snake_case)]
     pub(crate) async fn withReadyObserved<T>(
-        manager: Arc<Mutex<Self>>,
+        manager: Arc<arc_swap::ArcSwap<Self>>,
         capture: impl FnOnce(&Self) -> Result<T, String>,
         mut observe: impl FnMut(&'static str) -> Result<(), String>,
     ) -> Result<T, String> {
         let readiness = {
-            let manager = manager.lock().map_err(|error| error.to_string())?;
+            let manager = manager.load_full();
             observe("registryProbeLockMs")?;
             manager.packageRegistryReadiness()
         };
         observe("registryProbeMs")?;
         readiness.wait_until_ready().await?;
         observe("registryReadyMs")?;
-        let manager = manager.lock().map_err(|error| error.to_string())?;
+        let manager = manager.load_full();
         observe("registryOwnerLockMs")?;
         manager.packageRegistryReadiness.require_ready()?;
         let captured = capture(&manager)?;
@@ -686,7 +706,7 @@ impl RuntimePackageManager {
             let (runtime, declaration) = prepared?;
             let contextKey = format!("toolpkg_main:{}", runtime.packageName);
             let (engine, _lease) = manager.leaseToolPkgMainExecutionEngine(&runtime.packageName)?;
-            let script = reader.mainScript(&runtime)?;
+            let script = reader.mainScript(&runtime).await?;
             if !manager
                 .findToolPkgExecutionEngine(&contextKey, &runtime.packageName)
                 .is_some_and(|current| Arc::ptr_eq(&current, &engine))
@@ -828,15 +848,28 @@ impl RuntimePackageManager {
     /// Releases one explicitly owned ToolPkg execution engine.
     pub fn releaseToolPkgExecutionEngine(&self, contextKey: &str, containerPackageName: &str) {
         let key = (contextKey.to_string(), containerPackageName.to_string());
-        let mut sessions = self
-            .composeDslSessions
-            .lock()
-            .expect("Compose session registry mutex poisoned");
-        if let Some(session) = sessions.remove(&key) {
+        let previous = self.composeDslSessions.rcu(|current| {
+            let mut sessions = (**current).clone();
+            let count = match sessions.get(&key) {
+                Some(ComposeDslContextState::Releasing(count)) => count + 1,
+                _ => 1,
+            };
+            sessions.insert(key.clone(), ComposeDslContextState::Releasing(count));
+            sessions
+        });
+        if let Some(ComposeDslContextState::Open(session)) = previous.get(&key) {
             session.close();
         }
         self.toolPkgManager()
             .releaseToolPkgExecutionEngine(contextKey, containerPackageName);
+        self.composeDslSessions.rcu(|current| {
+            let mut sessions = (**current).clone();
+            match sessions.get_mut(&key) {
+                Some(ComposeDslContextState::Releasing(count)) if *count > 1 => *count -= 1,
+                _ => { sessions.remove(&key); }
+            }
+            sessions
+        });
     }
 
     #[allow(non_snake_case)]
@@ -893,26 +926,24 @@ impl RuntimePackageManager {
                     Err("Compose execution context has been released or replaced".to_string())
                 }
             };
-            {
-                let sessions = sessions
-                    .lock()
-                    .expect("Compose session registry mutex poisoned");
-                require_owner()?;
-                if let Some(session) = sessions.get(&key) {
-                    if !session.isClosed() {
-                        return Ok(session.id());
-                    }
-                }
-            }
-            let resources = resources.await?;
-            let mut sessions = sessions
-                .lock()
-                .expect("Compose session registry mutex poisoned");
-            // Recheck ownership after I/O while serialized with context release.
+            let find = |current: &BTreeMap<_, _>| match current.get(&key) {
+                Some(ComposeDslContextState::Open(session)) if !session.isClosed() => Ok(Some(session.id())),
+                Some(ComposeDslContextState::Releasing(_)) => Err("Compose execution context has been released or replaced".to_string()),
+                _ => Ok(None),
+            };
             require_owner()?;
-            openComposeDslSessionForContext(&mut sessions, key, || {
-                Ok(ToolPkgComposeDslSession::new(engine, resources))
-            })
+            if let Some(id) = find(&sessions.load())? { return Ok(id); }
+            let resources = resources.await?;
+            let candidate = ToolPkgComposeDslSession::new(engine.clone(), resources);
+            let mut result = Ok(None);
+            sessions.rcu(|current| {
+                result = require_owner().and_then(|_| find(current));
+                if !matches!(result, Ok(None)) { return current.clone(); }
+                let mut sessions = (**current).clone();
+                sessions.insert(key.clone(), ComposeDslContextState::Open(candidate.clone()));
+                Arc::new(sessions)
+            });
+            Ok(result?.unwrap_or_else(|| candidate.id()))
         }
     }
 
@@ -1004,7 +1035,7 @@ impl RuntimePackageManager {
             storePaths: self.storePaths.clone(),
             filesystem: self.filesystem.clone(),
             runtimeSupport: self.toolHandler.runtimeSupport(),
-            toolPkgCacheLock: self.toolPkgCacheLock.clone(),
+            toolPkgArchiveCache: self.toolPkgArchiveCache.clone(),
             toolPkgTextResourceCache: self.toolPkgTextResourceCache.clone(),
         }
     }
@@ -1033,7 +1064,7 @@ impl RuntimePackageManager {
             let runtime = runtime.ok_or_else(|| {
                 format!("ToolPkg container package is not registered: {packageName}")
             })?;
-            reader.toolPkgTextResources(&runtime)
+            reader.toolPkgTextResources(&runtime).await
         }
     }
 
@@ -1424,7 +1455,7 @@ impl RuntimePackageManager {
             };
             if let Err(error) = Self::reloadRegistry(Arc::clone(&manager)).await { return error; }
             if let Some(container) = container {
-                if let Err(error) = manager.lock().expect("package manager mutex poisoned").validateEnabledToolPkg(&container) { return error; }
+                if let Err(error) = Self::edit(&manager, |owner| owner.validateEnabledToolPkg(&container)).await { return error; }
             }
             message
         }
@@ -2059,7 +2090,7 @@ impl RuntimePackageManager {
         async move {
             readiness.wait_until_ready().await?;
             let pending = {
-                let manager = manager.lock().map_err(|error| error.to_string())?;
+                let manager = manager.load_full();
                 let resolved = manager
                     .getToolPkgCoreCommandCatalog(false)?
                     .resolve(&commandName, &[])?
@@ -2791,7 +2822,7 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Scans package sources while preserving execution engines leased by active owners.
-    pub fn loadAvailablePackages(&mut self) {
+    pub fn loadAvailablePackages(&self) {
         self.packageRegistryReadiness.begin_scan();
         let manager = self.toolHandler.getOrCreatePackageManager();
         self.context.hostRuntimeTaskSchedulerHost.as_ref()
@@ -2837,36 +2868,19 @@ impl RuntimePackageManager {
     }
 
     /// Scans in the caller's background task while reads retain access to the published registry.
-    pub async fn reloadRegistry(manager: Arc<Mutex<Self>>) -> Result<(), String> {
-        let serial = manager.lock().map_err(|e| e.to_string())?.registryScanSerial.clone();
+    pub async fn reloadRegistry(manager: Arc<arc_swap::ArcSwap<Self>>) -> Result<(), String> {
+        let serial = manager.load().registryScanSerial.clone();
         let _loading = serial.lock().await;
-        let (scanner, readiness, generation) = {
-            let mut owner = manager.lock().map_err(|e| e.to_string())?;
-            owner.registryScanGeneration += 1;
-            let readiness = owner.packageRegistryReadiness();
-            readiness.begin_scan();
-            (owner.registryScanner(), readiness, owner.registryScanGeneration)
-        };
-        let prepared = scanner.scan().await;
-        let prepared = match prepared {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                if manager.lock().map_err(|e| e.to_string())?.registryScanGeneration == generation {
-                    readiness.fail(error.clone());
-                }
-                return Err(error);
-            }
-        };
-        let retired = {
-            let mut owner = manager.lock().map_err(|e| e.to_string())?;
-            if owner.registryScanGeneration != generation {
-                return Err("Package registry scan was superseded by a newer publication".into());
-            }
-            let retired = owner.publishPackageRegistry(prepared);
-            owner.notifyToolPkgRuntimeChangeListeners();
-            readiness.complete_scan();
-            retired
-        };
+        let current = manager.load_full();
+        let readiness = current.packageRegistryReadiness();
+        readiness.begin_scan();
+        let prepared = current.registryScanner().scan().await.map_err(|error| {
+            readiness.fail(error.clone());
+            error
+        })?;
+        let retired = Self::edit(&manager, |owner| owner.publishPackageRegistry(prepared)).await;
+        manager.load_full().notifyToolPkgRuntimeChangeListeners();
+        readiness.complete_scan();
         drop(_loading);
         for engine in retired { engine.destroy(); }
         operit_store::ExtensionStore::notifyCatalogChanged();
@@ -3455,7 +3469,7 @@ impl RuntimePackageManager {
 
     /// Imports a package file from external storage into package storage.
     #[allow(non_snake_case)]
-    pub fn addPackageFileFromExternalStorage(&mut self, filePath: &str) -> impl Future<Output = String> + 'static {
+    pub fn addPackageFileFromExternalStorage(&self, filePath: &str) -> impl Future<Output = String> + 'static {
         let result = self.addPackageFileFromExternalStorageResult(filePath);
         async move { match result.await {
             Ok(result) => formatExternalPackageImportResult(&result),
@@ -3466,7 +3480,7 @@ impl RuntimePackageManager {
     /// Imports a package file from external storage and returns structured metadata.
     #[allow(non_snake_case)]
     pub fn addPackageFileFromExternalStorageResult(
-        &mut self,
+        &self,
         filePath: &str,
     ) -> impl Future<Output = Result<ExternalPackageImportResult, String>> + 'static {
         let manager = self.toolHandler.getOrCreatePackageManager();
@@ -3474,10 +3488,10 @@ impl RuntimePackageManager {
         let filePath = filePath.to_owned();
         async move {
             let _transaction = serial.lock().await;
-            let preparation = manager.lock().map_err(|error| error.to_string())?
+            let preparation = manager.load_full()
                 .prepareToolPkgImport(&filePath, None);
             let prepared = preparation.await;
-            let mut owner = manager.lock().map_err(|error| error.to_string())?;
+            Self::edit(&manager, |owner| {
             let result = prepared.and_then(|prepared| owner.addPackageFileFromExternalStorageResultInternal(
                 &filePath, PackageFileImportSource::Local, prepared.as_ref(),
             ));
@@ -3486,6 +3500,7 @@ impl RuntimePackageManager {
                 Err(error) => owner.recordManualToolPkgLoadIssue(&filePath, None, "import_failed", error, "package"),
             }
             result
+            }).await
         }
     }
 
@@ -3868,7 +3883,7 @@ impl RuntimePackageManager {
     ) -> Result<(), String> {
         if target.scope == ToolPkgConfigScope::Space {
             RuntimeFileSyncStore::new(self.storageHost.clone(), RUNTIME_SYNC_DIR_PATH)
-                .writeBytes(&self.storePaths.runtime_storage_key(&target.archive)?, bytes)
+                .writeOrdinaryBytes(&self.storePaths.runtime_storage_key(&target.archive)?, bytes)
         } else {
             self.filesystem.writeFileBytes(&vfsPathString(&target.archive), bytes)
         }
@@ -3955,7 +3970,7 @@ impl RuntimePackageManager {
         let storage = self.storageHost.clone();
         let restored = if target.scope == ToolPkgConfigScope::Space {
             RuntimeFileSyncStore::new(storage.clone(), RUNTIME_SYNC_DIR_PATH)
-                .writeBytes(descriptorKey, descriptor)
+                .writeOrdinaryBytes(descriptorKey, descriptor)
         } else {
             storage.writeBytes(descriptorKey, descriptor).map_err(|error| error.to_string())
         };
@@ -4256,7 +4271,7 @@ impl RuntimePackageManager {
 
     /// Imports a downloaded market artifact after checking its declared SHA-256.
     #[allow(non_snake_case)]
-    pub fn addMarketArtifactFile(&mut self, filePath: String, expectedSha256: String) -> impl Future<Output = String> + 'static {
+    pub fn addMarketArtifactFile(&self, filePath: String, expectedSha256: String) -> impl Future<Output = String> + 'static {
         self.importMarketArtifact(filePath, expectedSha256, false)
     }
 
@@ -4266,11 +4281,10 @@ impl RuntimePackageManager {
         let serial = Arc::clone(&self.registryScanSerial);
         async move {
             let _transaction = serial.lock().await;
-            let preparation = manager.lock().expect("package manager mutex poisoned")
+            let preparation = manager.load_full()
                 .prepareToolPkgImport(&filePath, Some(&expectedSha256));
             let prepared = preparation.await;
-            let mut owner = manager.lock().expect("package manager mutex poisoned");
-            match prepared {
+            Self::edit(&manager, |owner| match prepared {
                 Ok(prepared) if requireMarket => match prepared {
                     Some(prepared) if prepared.loaded.containerRuntime.sourceType == ToolPkgSourceType::MARKET => {
                         owner.addMarketToolPkgFileFromExternalStorageInternal(&filePath, &expectedSha256, &prepared)
@@ -4279,7 +4293,7 @@ impl RuntimePackageManager {
                 },
                 Ok(prepared) => owner.addMarketArtifactFileInternal(filePath, expectedSha256, prepared.as_ref()),
                 Err(error) => owner.recordAndReturnPackageError(&filePath, "market_import_failed", &error, "market_artifact"),
-            }
+            }).await
         }
     }
 
@@ -4583,7 +4597,7 @@ impl RuntimePackageManager {
         runtime: ToolPkgContainerRuntime,
     ) -> impl Future<Output = Result<String, String>> + 'static {
         let reader = self.resourceReader();
-        async move { reader.mainScript(&runtime) }
+        async move { reader.mainScript(&runtime).await }
     }
 
     /// Reads a resource for synchronous SDK host operations.
@@ -4870,11 +4884,11 @@ impl RuntimePackageManager {
 
     /// Performs MCP discovery before synchronous package metadata/activation, without holding its lock.
     pub async fn prepareMcpPackage(
-        manager: &Arc<Mutex<Self>>,
+        manager: &Arc<arc_swap::ArcSwap<Self>>,
         packageName: &str,
     ) -> Result<(), String> {
         let context = {
-            let guard = manager.lock().expect("package manager mutex poisoned");
+            let guard = manager.load_full();
             if !guard.isRegisteredMCPServer(packageName) {
                 return Ok(());
             }

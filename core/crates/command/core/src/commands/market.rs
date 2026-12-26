@@ -1,7 +1,7 @@
 use std::env;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::commands::util::read_content_arg;
 use crate::output::CoreCommandOutput;
@@ -76,15 +76,13 @@ impl MarketCommand {
 }
 
 struct PackageManagerCommand {
-    manager: Arc<Mutex<RuntimePackageManager>>,
+    manager: Arc<arc_swap::ArcSwap<RuntimePackageManager>>,
 }
 
 impl PackageManagerCommand {
     /// Imports an external package file and returns structured metadata.
     async fn add_from_external(&self, path: &str) -> Result<ExternalPackageImportResult, String> {
-        let import = self.manager
-            .lock()
-            .expect("package manager mutex poisoned")
+        let import = self.manager.load_full()
             .addPackageFileFromExternalStorageResult(path);
         import.await
     }
@@ -897,11 +895,7 @@ async fn install_entry(
             let repository =
                 operit_tools::tools::a2a::A2ARepository::A2ARepository::new(core.context.clone())?;
             let ids = repository.import_market(config, &entry.id, &version.id)?;
-            core.tool_handler
-                .getOrCreatePackageManager()
-                .lock()
-                .map_err(|e| e.to_string())?
-                .reloadA2APackages();
+            RuntimePackageManager::edit(&core.tool_handler.getOrCreatePackageManager(), |owner| owner.reloadA2APackages()).await;
             output.push_stdout_line(format!("Installed A2A: {}", ids.join(", ")));
             output.setJsonStdout(
                 json!({"type":"a2a", "ids":ids, "entryId":entry.id, "versionId":version.id}),

@@ -1,4 +1,8 @@
-use std::sync::{Arc, Mutex, OnceLock};
+use crate::plugins::PluginSnapshot::PluginSnapshot;
+use arc_swap::{ArcSwap, ArcSwapOption};
+use futures_util::future::BoxFuture;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::HostRuntimeTaskSchedulerHost;
@@ -8,7 +12,7 @@ use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_CHAT
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgFunctionHookRuntime;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use serde::Deserialize;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 
 use super::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 
@@ -18,7 +22,7 @@ pub use operit_model::ChatMessagePresentation::{
 use std::collections::HashMap;
 
 /// Owner-keyed runtimes so a second runtime in one process presents only its own hooks.
-static RUNTIMES: OnceLock<Mutex<HashMap<usize, ToolPkgBridgeRuntime>>> = OnceLock::new();
+static RUNTIMES: PluginSnapshot<HashMap<usize, ToolPkgBridgeRuntime>> = PluginSnapshot::empty();
 
 /// Connects generic response presentation hooks to the application's chat pipeline.
 pub struct ToolPkgChatResponseHookBridge;
@@ -42,16 +46,71 @@ struct Snapshot {
     finished: bool,
 }
 
+#[derive(Default)]
+struct SnapshotPublisher {
+    latest: Arc<ArcSwapOption<Snapshot>>,
+    wakeups: Vec<(Arc<AtomicBool>, mpsc::UnboundedSender<()>)>,
+}
+
+impl SnapshotPublisher {
+    /// Subscribes a worker before the session starts publishing.
+    fn subscribe(&mut self) -> SnapshotReceiver {
+        let (sender, wakeups) = mpsc::unbounded_channel();
+        let pending = Arc::new(AtomicBool::new(false));
+        self.wakeups.push((pending.clone(), sender));
+        SnapshotReceiver {
+            latest: self.latest.clone(),
+            wakeups,
+            pending,
+            seen: None,
+        }
+    }
+
+    /// Replaces the latest snapshot and wakes workers that have no pending wakeup.
+    fn publish(&self, snapshot: Snapshot) {
+        self.latest.store(Some(Arc::new(snapshot)));
+        for (pending, wakeup) in &self.wakeups {
+            if !pending.swap(true, Ordering::AcqRel) {
+                let _ = wakeup.send(());
+            }
+        }
+    }
+}
+
+struct SnapshotReceiver {
+    latest: Arc<ArcSwapOption<Snapshot>>,
+    wakeups: mpsc::UnboundedReceiver<()>,
+    pending: Arc<AtomicBool>,
+    seen: Option<Arc<Snapshot>>,
+}
+
+impl SnapshotReceiver {
+    /// Reads each new snapshot at most once and drains the final wakeup on close.
+    async fn next(&mut self) -> Option<Arc<Snapshot>> {
+        while self.wakeups.recv().await.is_some() {
+            // Claim the wakeup before reading so a later publish can enqueue another.
+            self.pending.swap(false, Ordering::AcqRel);
+            let latest = self.latest.load_full()?;
+            if self.seen.as_ref().is_some_and(|seen| Arc::ptr_eq(seen, &latest)) {
+                continue;
+            }
+            self.seen = Some(latest.clone());
+            return Some(latest);
+        }
+        None
+    }
+}
+
 /// Keeps response observation independent from the native typing delivery queue.
 pub struct ResponsePresentationSession {
-    snapshots: watch::Sender<Snapshot>,
+    snapshots: SnapshotPublisher,
     completion: Option<oneshot::Receiver<Result<(), String>>>,
 }
 
 impl ResponsePresentationSession {
     /// Publishes a complete semantic snapshot while allowing the worker to coalesce observations.
     pub fn snapshot(&self, parts: &[MessagePart]) {
-        self.snapshots.send_replace(Snapshot {
+        self.snapshots.publish(Snapshot {
             parts: parts.to_vec(),
             finished: false,
         });
@@ -59,7 +118,7 @@ impl ResponsePresentationSession {
 
     /// Drains the final presentation before the native turn commits its metrics and receipt.
     pub async fn finish(self, parts: Vec<MessagePart>) -> Result<(), String> {
-        self.snapshots.send_replace(Snapshot {
+        self.snapshots.publish(Snapshot {
             parts,
             finished: true,
         });
@@ -77,9 +136,6 @@ impl ToolPkgChatResponseHookBridge {
     pub fn register(runtime: ToolPkgBridgeRuntime) {
         let key = runtime.tool_handler().registryKey();
         RUNTIMES
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .expect("chat response runtime mutex poisoned")
             .insert(key, runtime);
     }
 
@@ -87,14 +143,11 @@ impl ToolPkgChatResponseHookBridge {
     pub async fn start(
         handler: &operit_tools::tools::AIToolHandler::AIToolHandler,
         chat_id: String,
-        message: Arc<Mutex<ChatMessage>>,
+        message: Arc<ArcSwap<ChatMessage>>,
         is_active: Arc<dyn Fn() -> bool + Send + Sync>,
-        publish: Arc<dyn Fn(ChatMessage) -> Result<(), String> + Send + Sync>,
+        publish: Arc<dyn Fn(ChatMessage) -> BoxFuture<'static, Result<(), String>> + Send + Sync>,
     ) -> Result<Option<ResponsePresentationSession>, String> {
-        let runtime = RUNTIMES
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .expect("chat response runtime mutex poisoned")
+        let runtime = RUNTIMES.load()
             .get(&handler.registryKey())
             .cloned()
             .ok_or("Chat response hook runtime is not registered")?;
@@ -102,14 +155,8 @@ impl ToolPkgChatResponseHookBridge {
             runtime.tool_handler().getOrCreatePackageManager(),
         )
         .await?;
-        let initial = message
-            .lock()
-            .expect("presentation message mutex poisoned")
-            .clone();
-        let (snapshots, receiver) = watch::channel(Snapshot {
-            parts: Vec::new(),
-            finished: false,
-        });
+        let initial = message.load_full();
+        let mut snapshots = SnapshotPublisher::default();
         let mut selected = None;
         let mut observing = false;
         for container in manager.getEnabledToolPkgContainerRuntimes() {
@@ -137,7 +184,7 @@ impl ToolPkgChatResponseHookBridge {
                             hook,
                             chat_id.clone(),
                             initial.clone(),
-                            receiver.clone(),
+                            snapshots.subscribe(),
                             is_active.clone(),
                         )?;
                         observing = true;
@@ -168,14 +215,13 @@ impl ToolPkgChatResponseHookBridge {
             bubbles: Vec::new(),
             pending: true,
         };
-        message
-            .lock()
-            .expect("presentation message mutex poisoned")
-            .pluginExtensions
-            .insert(
-                PRESENTATION_EXTENSION.into(),
-                serde_json::to_value(&presentation).map_err(|error| error.to_string())?,
-            );
+        let extension = serde_json::to_value(&presentation).map_err(|error| error.to_string())?;
+        message.rcu(|current| {
+            let mut next = (**current).clone();
+            next.pluginExtensions.insert(PRESENTATION_EXTENSION.into(), extension.clone());
+            next
+        });
+        let receiver = snapshots.subscribe();
         let (complete, completion) = oneshot::channel();
         defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeAsyncTask(
@@ -212,8 +258,8 @@ fn observe(
     owner: String,
     hook: ToolPkgFunctionHookRuntime,
     chat_id: String,
-    initial: ChatMessage,
-    mut snapshots: watch::Receiver<Snapshot>,
+    initial: Arc<ChatMessage>,
+    mut snapshots: SnapshotReceiver,
     is_active: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<(), String> {
     use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
@@ -229,8 +275,7 @@ fn observe(
                             &[("package", owner.clone()), ("error", error)],
                         )
                     };
-                    while snapshots.changed().await.is_ok() {
-                        let snapshot = snapshots.borrow_and_update().clone();
+                    while let Some(snapshot) = snapshots.next().await {
                         // A committed final snapshot remains valid after the native turn retires.
                         if !snapshot.finished && !is_active() {
                             break;
@@ -305,23 +350,19 @@ async fn deliver(
     owner: String,
     hook: ToolPkgFunctionHookRuntime,
     chat_id: String,
-    message: Arc<Mutex<ChatMessage>>,
-    mut snapshots: watch::Receiver<Snapshot>,
+    message: Arc<ArcSwap<ChatMessage>>,
+    mut snapshots: SnapshotReceiver,
     is_active: Arc<dyn Fn() -> bool + Send + Sync>,
-    publish: Arc<dyn Fn(ChatMessage) -> Result<(), String> + Send + Sync>,
+    publish: Arc<dyn Fn(ChatMessage) -> BoxFuture<'static, Result<(), String>> + Send + Sync>,
     mut presentation: Presentation,
 ) -> Result<(), String> {
-    let initial = message
-        .lock()
-        .expect("presentation message mutex poisoned")
-        .clone();
+    let initial = message.load_full();
     let result = async {
-        while snapshots.changed().await.is_ok() {
+        while let Some(snapshot) = snapshots.next().await {
             if !is_active() {
                 return Ok(());
             }
-            let snapshot = snapshots.borrow_and_update().clone();
-            let parts = snapshot.parts;
+            let parts = &snapshot.parts;
             let raw = invoke(
                 &manager,
                 &owner,
@@ -333,7 +374,7 @@ async fn deliver(
                 },
                 &chat_id,
                 &initial,
-                &parts,
+                parts,
             )
             .await?;
             let delta: Delta = serde_json::from_str(
@@ -358,11 +399,11 @@ async fn deliver(
                     return Ok(());
                 }
                 presentation.bubbles.push(bubble.parts);
-                publish_presentation(&message, &presentation, &parts, &publish)?;
+                publish_presentation(&message, &presentation, parts, &publish).await?;
             }
             if snapshot.finished {
                 presentation.pending = false;
-                publish_presentation(&message, &presentation, &parts, &publish)?;
+                publish_presentation(&message, &presentation, parts, &publish).await?;
                 return Ok(());
             }
         }
@@ -382,47 +423,46 @@ fn validate_bubble(bubble: &Bubble, count: usize) -> Result<(), String> {
 }
 
 /// Publishes display progress while retaining the original semantic model response.
-fn publish_presentation(
-    message: &Mutex<ChatMessage>,
+async fn publish_presentation(
+    message: &ArcSwap<ChatMessage>,
     presentation: &Presentation,
     parts: &[MessagePart],
-    publish: &Arc<dyn Fn(ChatMessage) -> Result<(), String> + Send + Sync>,
+    publish: &Arc<dyn Fn(ChatMessage) -> BoxFuture<'static, Result<(), String>> + Send + Sync>,
 ) -> Result<(), String> {
-    let snapshot = {
-        let mut message = message.lock().expect("presentation message mutex poisoned");
-        message.parts = parts.to_vec();
-        message.pluginExtensions.insert(
-            PRESENTATION_EXTENSION.into(),
-            serde_json::to_value(presentation).map_err(|error| error.to_string())?,
-        );
-        let mut snapshot = message.clone();
-        if !presentation.pending {
-            snapshot.contentStream = None;
-        }
-        snapshot
-    };
-    publish(snapshot)
+    let extension = serde_json::to_value(presentation).map_err(|error| error.to_string())?;
+    let mut committed = None;
+    message.rcu(|current| {
+        let mut next = (**current).clone();
+        next.parts = parts.to_vec();
+        next.pluginExtensions.insert(PRESENTATION_EXTENSION.into(), extension.clone());
+        let next = Arc::new(next);
+        committed = Some(next.clone());
+        next
+    });
+    let mut snapshot = committed.expect("presentation update always evaluates its edit").as_ref().clone();
+    if !presentation.pending {
+        snapshot.contentStream = None;
+    }
+    publish(snapshot).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     /// A slow observer sees the final state even after the sender has retired.
     #[tokio::test]
     async fn observer_does_not_delay_completion_or_lose_the_tail() {
-        let (snapshots, mut observer) = watch::channel(Snapshot {
-            parts: vec![],
-            finished: false,
-        });
+        let mut snapshots = SnapshotPublisher::default();
+        let mut observer = snapshots.subscribe();
         let session = ResponsePresentationSession {
             snapshots,
             completion: None,
         };
         let first = vec![MessagePart::markdown("text".into(), 0, "first".into())];
         session.snapshot(&first);
-        observer.changed().await.unwrap();
-        assert_eq!(observer.borrow_and_update().parts, first);
+        assert_eq!(observer.next().await.unwrap().parts, first);
         session.snapshot(&first);
         let last = vec![MessagePart::markdown(
             "text".into(),
@@ -430,10 +470,10 @@ mod tests {
             "first and last".into(),
         )];
         session.finish(last.clone()).await.unwrap();
-        observer.changed().await.unwrap();
-        assert!(observer.borrow().finished);
-        assert_eq!(observer.borrow().parts, last);
-        assert!(observer.changed().await.is_err());
+        let final_snapshot = observer.next().await.unwrap();
+        assert!(final_snapshot.finished);
+        assert_eq!(final_snapshot.parts, last);
+        assert!(observer.next().await.is_none());
     }
 
     /// Keeps literal XML-looking model prose intact in presentation snapshots.
@@ -450,14 +490,14 @@ mod tests {
     }
 
     /// Saves display bubbles without rewriting the original semantic assistant history.
-    #[test]
-    fn display_progress_preserves_canonical_response_parts() {
+    #[tokio::test]
+    async fn display_progress_preserves_canonical_response_parts() {
         let original = vec![MessagePart::markdown(
             "canonical".into(),
             0,
             "first。second。".into(),
         )];
-        let message = Mutex::new(ChatMessage::new("ai".into()));
+        let message = ArcSwap::from_pointee(ChatMessage::new("ai".into()));
         let presentation = Presentation {
             bubbles: vec![vec![MessagePart::markdown(
                 "sentence".into(),
@@ -466,15 +506,15 @@ mod tests {
             )]],
             pending: true,
         };
-        let delivered = Arc::new(Mutex::new(None));
+        let delivered = Arc::new(ArcSwapOption::empty());
         let destination = delivered.clone();
-        let publish: Arc<dyn Fn(ChatMessage) -> Result<(), String> + Send + Sync> =
+        let publish: Arc<dyn Fn(ChatMessage) -> BoxFuture<'static, Result<(), String>> + Send + Sync> =
             Arc::new(move |message| {
-                *destination.lock().unwrap() = Some(message);
-                Ok(())
+                destination.store(Some(Arc::new(message)));
+                Box::pin(async { Ok(()) })
             });
-        publish_presentation(&message, &presentation, &original, &publish).unwrap();
-        let delivered = delivered.lock().unwrap().take().unwrap();
+        publish_presentation(&message, &presentation, &original, &publish).await.unwrap();
+        let delivered = delivered.load_full().unwrap();
         assert_eq!(delivered.parts, original);
         assert_eq!(
             delivered.pluginExtensions[PRESENTATION_EXTENSION]["bubbles"][0][0]["content"],
@@ -487,13 +527,13 @@ mod tests {
     }
 
     /// Reports native persistence failures to the response worker instead of reporting delivery success.
-    #[test]
-    fn display_progress_propagates_persistence_errors() {
-        let message = Mutex::new(ChatMessage::new("ai".into()));
-        let publish: Arc<dyn Fn(ChatMessage) -> Result<(), String> + Send + Sync> =
-            Arc::new(|_| Err("native commit failed".into()));
+    #[tokio::test]
+    async fn display_progress_propagates_persistence_errors() {
+        let message = ArcSwap::from_pointee(ChatMessage::new("ai".into()));
+        let publish: Arc<dyn Fn(ChatMessage) -> BoxFuture<'static, Result<(), String>> + Send + Sync> =
+            Arc::new(|_| Box::pin(async { Err("native commit failed".into()) }));
         assert_eq!(
-            publish_presentation(&message, &Presentation::default(), &[], &publish),
+            publish_presentation(&message, &Presentation::default(), &[], &publish).await,
             Err("native commit failed".into())
         );
     }

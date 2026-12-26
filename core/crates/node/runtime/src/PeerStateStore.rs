@@ -495,6 +495,19 @@ impl PeerStateStore {
         Ok(removed)
     }
 
+    /// Update a typed peer record inside its existing durable preference transaction.
+    pub(crate) fn updateRecord<T: DeserializeOwned + Serialize + Default>(
+        &self, path: &str, id: &str, mutate: impl FnOnce(&mut T),
+    ) -> Result<(), String> {
+        let key = stringPreferencesKey(id);
+        self.store(path).try_edit_result(|preferences| {
+            let mut record = preferences.get(&key).cloned().map(serde_json::from_value).transpose()?.unwrap_or_default();
+            mutate(&mut record);
+            preferences.set(&key, serde_json::to_value(record)?);
+            Ok::<_, PreferencesDataStoreError>(())
+        }).map_err(|error| error.to_string())
+    }
+
     /// 在原 Preferences 文件中提交一个事务/凭证；不创建平行的存储目录。
     pub(crate) fn putRecord<T: Serialize>(
         &self,

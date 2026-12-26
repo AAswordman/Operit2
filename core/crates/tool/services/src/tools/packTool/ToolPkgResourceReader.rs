@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
 
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use operit_plugin_sdk::toolpkg::ToolPkgParser::{
@@ -13,7 +15,7 @@ use super::text_resource_cache::{read_text_resources, ToolPkgTextResourceCache};
 use super::{bundledPluginAssetByName, vfsPathString, javaStringHashCodeHex};
 use crate::runtime_support::ToolRuntimeSupport;
 
-use super::{TOOLPKG_CACHE_SIGNATURE_FILE, PACKAGE_MANAGER_LOG_TAG};
+use super::PACKAGE_MANAGER_LOG_TAG;
 
 /// Captures resource capabilities without retaining or copying the package manager.
 #[derive(Clone)]
@@ -22,14 +24,58 @@ pub(super) struct ToolPkgResourceReader {
     pub(super) storePaths: RuntimeStorePaths,
     pub(super) filesystem: Arc<VisualFileSystem>,
     pub(super) runtimeSupport: Arc<dyn ToolRuntimeSupport>,
-    pub(super) toolPkgCacheLock: Arc<Mutex<()>>,
+    pub(super) toolPkgArchiveCache: Arc<ToolPkgArchiveCache>,
     pub(super) toolPkgTextResourceCache: Arc<ToolPkgTextResourceCache>,
+}
+
+type PackageRevisions = Arc<ArcSwap<BTreeMap<String, Arc<ExtractedRevision>>>>;
+
+/// Publishes only fully extracted revision directories and detaches invalidated packages.
+#[derive(Default)]
+pub(super) struct ToolPkgArchiveCache(ArcSwap<BTreeMap<String, PackageRevisions>>);
+
+struct ExtractedRevision {
+    filesystem: Arc<VisualFileSystem>,
+    root: PathBuf,
+}
+
+impl Drop for ExtractedRevision {
+    /// Removes a directory once its cache entry and all in-flight readers release it.
+    fn drop(&mut self) {
+        if let Err(error) = self.filesystem.deleteFile(&vfsPathString(&self.root), true) {
+            AppLogger::e(PACKAGE_MANAGER_LOG_TAG, &error);
+        }
+    }
+}
+
+impl ToolPkgArchiveCache {
+    /// Captures the current package generation before any extraction begins.
+    fn revisions(&self, package: &str) -> PackageRevisions {
+        if let Some(revisions) = self.0.load().get(package) { return revisions.clone(); }
+        let revisions = PackageRevisions::default();
+        let previous = self.0.rcu(|current| {
+            if current.contains_key(package) { return current.clone(); }
+            let mut packages = (**current).clone();
+            packages.insert(package.to_owned(), revisions.clone());
+            Arc::new(packages)
+        });
+        previous.get(package).cloned().unwrap_or(revisions)
+    }
+
+    /// Prevents in-flight extraction from publishing into the next package generation.
+    fn invalidate(&self, package: &str) {
+        self.0.rcu(|current| {
+            let mut packages = (**current).clone();
+            packages.remove(package);
+            packages
+        });
+    }
 }
 
 /// Reads only requested entries from the existing extracted revision cache.
 struct RegistrationResources {
     filesystem: Arc<VisualFileSystem>,
-    root: PathBuf,
+    revision: Arc<ExtractedRevision>,
     index: operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgEntryIndex,
     package: String,
 }
@@ -39,7 +85,7 @@ impl operit_plugin_sdk::javascript::ToolPkgTextResourceHost for RegistrationReso
     fn read_toolpkg_text_resource(&self, package: &str, path: &str) -> Result<Option<String>, String> {
         if package != self.package { return Err("Registration resource owner mismatch".into()); }
         let Some(entry) = self.index.resolveEntryName(path) else { return Ok(None); };
-        let bytes = self.filesystem.readFileBytes(&vfsPathString(&self.root.join(entry)))?;
+        let bytes = self.filesystem.readFileBytes(&vfsPathString(&self.revision.root.join(entry)))?;
         operit_plugin_sdk::toolpkg::ToolPkgProtection::decodeUtf8(&bytes).map(Some)
     }
 }
@@ -53,12 +99,11 @@ impl ToolPkgResourceReader {
         let index = ToolPkgArchiveParser::buildZipEntryIndex(&mut archive);
         let signature = self.buildToolPkgCacheSignatureForRuntime(runtime)
             .ok_or("Registration source is unavailable")?;
-        let _guard = self.toolPkgCacheLock.lock().map_err(|error| error.to_string())?;
-        let root = self.ensureToolPkgCacheDirLocked(
+        let revision = self.ensureArchiveRevision(
             &runtime.packageName, &signature, &runtime.mainEntry,
             |destination| ToolPkgArchiveParser::extractZipEntriesFromAssetBytes(bytes, self.filesystem.as_ref(), &vfsPathString(destination)),
         ).ok_or("Cannot prepare package resource cache")?;
-        Ok(Arc::new(RegistrationResources { filesystem: self.filesystem.clone(), root, index, package: runtime.packageName.clone() }))
+        Ok(Arc::new(RegistrationResources { filesystem: self.filesystem.clone(), revision, index, package: runtime.packageName.clone() }))
     }
     /// Returns the virtual cache root for package resources.
     #[allow(non_snake_case)]
@@ -91,99 +136,44 @@ impl ToolPkgResourceReader {
         format!("{safeName}-{hash}")
     }
 
-    /// Returns the cache directory for one package.
-    #[allow(non_snake_case)]
-    fn toolPkgCacheDir(&self, packageName: &str) -> PathBuf {
-        self.toolPkgCacheRootDir()
-            .join(Self::toolPkgCacheDirName(packageName))
-    }
-
-    /// Invalidates text snapshots and removes extracted resources.
+    /// Invalidates text snapshots and retires the package's extracted revisions.
     #[allow(non_snake_case)]
     pub(super) fn deleteToolPkgCacheDir(&self, packageName: &str) -> Result<(), String> {
+        self.toolPkgArchiveCache.invalidate(packageName);
         self.toolPkgTextResourceCache.invalidate(packageName);
-        let _guard = self
-            .toolPkgCacheLock
-            .lock()
-            .map_err(|error| error.to_string())?;
-        self.deleteToolPkgCacheDirLocked(packageName)
-    }
-
-    /// Removes extracted resources while the cache lock is held.
-    #[allow(non_snake_case)]
-    fn deleteToolPkgCacheDirLocked(&self, packageName: &str) -> Result<(), String> {
-        let path = vfsPathString(&self.storePaths.toolpkg_cache_dir()
-            .join(Self::toolPkgCacheDirName(packageName)));
+        let legacy = self.storePaths.toolpkg_cache_dir().join(Self::toolPkgCacheDirName(packageName));
+        let path = vfsPathString(&legacy);
         if self.filesystem.fileExists(&path)?.exists {
             self.filesystem.deleteFile(&path, true)?;
         }
         Ok(())
     }
 
-    /// Validates or extracts a package revision under the shared cache lock.
+    /// Extracts into a private directory and publishes only the winning complete revision.
     #[allow(non_snake_case)]
-    fn ensureToolPkgCacheDirLocked<FExtractArchive>(
+    fn ensureArchiveRevision(
         &self,
         packageName: &str,
         signature: &str,
         mainEntry: &str,
-        extractArchive: FExtractArchive,
-    ) -> Option<PathBuf>
-    where
-        FExtractArchive: Fn(&Path) -> bool,
-    {
-        let cacheDir = self.toolPkgCacheDir(packageName);
-        let signatureFile = cacheDir.join(TOOLPKG_CACHE_SIGNATURE_FILE);
-        let cacheDirExists = self
-            .filesystem
-            .fileExists(&vfsPathString(&cacheDir))
-            .map(|info| info.exists && info.isDirectory)
-            .unwrap_or(false);
-        let signatureFileExists = self
-            .filesystem
-            .fileExists(&vfsPathString(&signatureFile))
-            .map(|info| info.exists && !info.isDirectory)
-            .unwrap_or(false);
-        let signatureMatches = if signatureFileExists {
-            self.filesystem
-                .readFile(&vfsPathString(&signatureFile))
-                .map(|text| text == signature)
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        let mainScriptFile = cacheDir.join(mainEntry);
-        let mainScriptExists = mainEntry.is_empty() || self
-            .filesystem
-            .fileExists(&vfsPathString(&mainScriptFile))
-            .map(|info| info.exists && !info.isDirectory)
-            .unwrap_or(false);
-
-        if cacheDirExists && signatureFileExists && signatureMatches && mainScriptExists {
-            return Some(cacheDir);
-        }
-
-        self.deleteToolPkgCacheDirLocked(packageName).ok()?;
-        if self
-            .filesystem
-            .makeDirectory(&vfsPathString(&cacheDir), true)
-            .is_err()
-        {
-            return None;
-        }
-        if !extractArchive(&cacheDir) {
-            let _ = self.deleteToolPkgCacheDirLocked(packageName);
-            return None;
-        }
-        if self
-            .filesystem
-            .writeFile(&vfsPathString(&signatureFile), signature, false)
-            .is_err()
-        {
-            let _ = self.deleteToolPkgCacheDirLocked(packageName);
-            return None;
-        }
-        Some(cacheDir)
+        extractArchive: impl FnOnce(&Path) -> bool,
+    ) -> Option<Arc<ExtractedRevision>> {
+        let revisions = self.toolPkgArchiveCache.revisions(packageName);
+        if let Some(revision) = revisions.load().get(signature) { return Some(revision.clone()); }
+        let root = self.toolPkgCacheRootDir().join(format!("{}-{}",
+            Self::toolPkgCacheDirName(packageName), uuid::Uuid::new_v4().simple()));
+        self.filesystem.makeDirectory(&vfsPathString(&root), true).ok()?;
+        let revision = Arc::new(ExtractedRevision { filesystem: self.filesystem.clone(), root });
+        if !extractArchive(&revision.root) { return None; }
+        if !mainEntry.is_empty() && !self.filesystem.fileExists(&vfsPathString(&revision.root.join(mainEntry)))
+            .is_ok_and(|info| info.exists && !info.isDirectory) { return None; }
+        let previous = revisions.rcu(|current| {
+            if current.contains_key(signature) { return current.clone(); }
+            let mut entries = (**current).clone();
+            entries.insert(signature.to_string(), revision.clone());
+            Arc::new(entries)
+        });
+        Some(previous.get(signature).cloned().unwrap_or(revision))
     }
 
     /// Validates mutable sources and reuses build-time fingerprints for immutable assets.
@@ -296,17 +286,13 @@ impl ToolPkgResourceReader {
     /// Ensures the captured package revision has an extracted cache.
     #[allow(non_snake_case)]
     pub(super) fn ensureToolPkgCache(&self, runtime: &ToolPkgContainerRuntime) -> Option<PathBuf> {
-        let _guard = self
-            .toolPkgCacheLock
-            .lock()
-            .expect("toolpkg cache mutex poisoned");
-        self.ensureToolPkgCacheLocked(runtime)
+        self.ensureExtractedRevision(runtime).map(|revision| revision.root.clone())
     }
 
-    /// Validates the cache while its files are protected from invalidation.
-    fn ensureToolPkgCacheLocked(&self, runtime: &ToolPkgContainerRuntime) -> Option<PathBuf> {
+    /// Resolves an extracted snapshot and keeps its directory alive for the caller.
+    fn ensureExtractedRevision(&self, runtime: &ToolPkgContainerRuntime) -> Option<Arc<ExtractedRevision>> {
         let signature = self.buildToolPkgCacheSignatureForRuntime(runtime)?;
-        self.ensureToolPkgCacheDirLocked(
+        self.ensureArchiveRevision(
             &runtime.packageName,
             &signature,
             &runtime.mainEntry,
@@ -316,7 +302,7 @@ impl ToolPkgResourceReader {
 
     /// Shares immutable text resources across sessions of the same package revision.
     #[allow(non_snake_case)]
-    pub fn toolPkgTextResources(
+    pub async fn toolPkgTextResources(
         &self,
         runtime: &ToolPkgContainerRuntime,
     ) -> Result<Arc<BTreeMap<String, String>>, String> {
@@ -326,48 +312,30 @@ impl ToolPkgResourceReader {
             .ok_or_else(|| format!("ToolPkg package source is unavailable: {packageName}"))?;
         let (resources, _) =
             self.toolPkgTextResourceCache
-                .get_or_load(&packageName, &signature, || {
-                    let _guard = self
-                        .toolPkgCacheLock
-                        .lock()
-                        .expect("toolpkg cache mutex poisoned");
-                    // Validate/extract once for this batch. Reading each cached file must
-                    // not rehash the archive or recheck its on-disk signature.
+                .get_or_load(packageName, &signature, async || {
                     let directorySource = runtime.sourceType != ToolPkgSourceType::ASSET
-                        && self
-                            .filesystem
-                            .fileExists(&runtime.sourcePath)
-                            .map_err(|error| error.to_string())?
-                            .isDirectory;
-                    let cacheDir = if directorySource {
-                        // Reload directory sources from their actual files; changing a
-                        // child need not change the source directory's cached signature.
-                        PathBuf::from(&runtime.sourcePath)
-                    } else {
-                        self.ensureToolPkgCacheDirLocked(
-                            &packageName,
-                            &signature,
-                            &runtime.mainEntry,
-                            |destination| self.extractToolPkgArchive(&runtime, destination),
-                        )
-                        .ok_or_else(|| {
-                            format!("ToolPkg package cache is unavailable: {packageName}")
-                        })?
-                    };
-                    read_text_resources(self.filesystem.as_ref(), &cacheDir)
-                })?;
+                        && self.filesystem.fileExists(&runtime.sourcePath)?.isDirectory;
+                    if directorySource {
+                        return read_text_resources(self.filesystem.as_ref(), Path::new(&runtime.sourcePath));
+                    }
+                    let revision = self.ensureArchiveRevision(
+                        packageName, &signature, &runtime.mainEntry,
+                        |destination| self.extractToolPkgArchive(runtime, destination),
+                    ).ok_or_else(|| format!("ToolPkg package cache is unavailable: {packageName}"))?;
+                    read_text_resources(self.filesystem.as_ref(), &revision.root)
+                }).await?;
         Ok(resources)
     }
 
     /// Loads only the declared main entry through the revision-scoped text cache.
     #[allow(non_snake_case)]
-    pub(super) fn mainScript(&self, runtime: &ToolPkgContainerRuntime) -> Result<String, String> {
-        self.textResource(runtime, &runtime.mainEntry)
+    pub(super) async fn mainScript(&self, runtime: &ToolPkgContainerRuntime) -> Result<String, String> {
+        self.textResource(runtime, &runtime.mainEntry).await
     }
 
     /// Caches one requested text resource from the shared extracted revision.
     #[allow(non_snake_case)]
-    fn textResource(
+    async fn textResource(
         &self,
         runtime: &ToolPkgContainerRuntime,
         resourcePath: &str,
@@ -386,27 +354,24 @@ impl ToolPkgResourceReader {
             &runtime.packageName,
             &signature,
             &path.to_ascii_lowercase(),
-            || {
-                let _guard = self
-                    .toolPkgCacheLock
-                    .lock()
-                    .map_err(|error| error.to_string())?;
-                self.readSourceText(runtime, &path)
-            },
-        )?;
+            async || { self.readSourceText(runtime, &signature, &path) },
+        ).await?;
         Ok(text)
     }
 
     /// Reads runtime text through the same extracted revision cache used by registration.
     #[allow(non_snake_case)]
-    fn readSourceText(&self, runtime: &ToolPkgContainerRuntime, path: &str) -> Result<String, String> {
-        let directory = if runtime.sourceType != ToolPkgSourceType::ASSET
+    fn readSourceText(&self, runtime: &ToolPkgContainerRuntime, signature: &str, path: &str) -> Result<String, String> {
+        let bytes = if runtime.sourceType != ToolPkgSourceType::ASSET
             && self.filesystem.fileExists(&runtime.sourcePath)?.isDirectory {
-            PathBuf::from(&runtime.sourcePath)
+            self.filesystem.readFileBytes(&vfsPathString(&Path::new(&runtime.sourcePath).join(path)))?
         } else {
-            self.ensureToolPkgCacheLocked(runtime).ok_or("ToolPkg resource cache is unavailable")?
+            let revision = self.ensureArchiveRevision(
+                &runtime.packageName, signature, &runtime.mainEntry,
+                |destination| self.extractToolPkgArchive(runtime, destination),
+            ).ok_or("ToolPkg resource cache is unavailable")?;
+            self.filesystem.readFileBytes(&vfsPathString(&revision.root.join(path)))?
         };
-        let bytes = self.filesystem.readFileBytes(&vfsPathString(&directory.join(path)))?;
         operit_plugin_sdk::toolpkg::ToolPkgProtection::decodeUtf8(&bytes)
     }
 
@@ -417,22 +382,9 @@ impl ToolPkgResourceReader {
         runtime: &ToolPkgContainerRuntime,
         normalizedResourcePath: &str,
     ) -> Option<PathBuf> {
-        let _guard = self
-            .toolPkgCacheLock
-            .lock()
-            .expect("toolpkg cache mutex poisoned");
-        self.resolveToolPkgResourceFileLocked(runtime, normalizedResourcePath)
-    }
-
-    /// Resolves the captured resource while the shared cache lock is held.
-    fn resolveToolPkgResourceFileLocked(
-        &self,
-        runtime: &ToolPkgContainerRuntime,
-        normalizedResourcePath: &str,
-    ) -> Option<PathBuf> {
+        let revision = self.ensureExtractedRevision(runtime)?;
         let normalizedPath = ToolPkgArchiveParser::normalizeResourcePath(normalizedResourcePath)?;
-        let cacheDir = self.ensureToolPkgCacheLocked(runtime)?;
-        let resourceFile = cacheDir.join(normalizedPath);
+        let resourceFile = revision.root.join(normalizedPath);
         if !self
             .filesystem
             .fileExists(&vfsPathString(&resourceFile))
@@ -451,12 +403,9 @@ impl ToolPkgResourceReader {
         runtime: &ToolPkgContainerRuntime,
         normalizedResourcePath: &str,
     ) -> Option<Vec<u8>> {
-        let _guard = self
-            .toolPkgCacheLock
-            .lock()
-            .expect("toolpkg cache mutex poisoned");
-        let resourceFile =
-            self.resolveToolPkgResourceFileLocked(runtime, normalizedResourcePath)?;
+        let revision = self.ensureExtractedRevision(runtime)?;
+        let normalizedPath = ToolPkgArchiveParser::normalizeResourcePath(normalizedResourcePath)?;
+        let resourceFile = revision.root.join(normalizedPath);
         if !self
             .filesystem
             .fileExists(&vfsPathString(&resourceFile))

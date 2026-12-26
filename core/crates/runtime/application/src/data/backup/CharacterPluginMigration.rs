@@ -346,7 +346,7 @@ impl CharacterPluginWriter {
                 self.storage.clone(),
                 RUNTIME_SYNC_DIR_PATH,
             )
-            .writeBytes(&target, &bytes)?;
+            .writeOrdinaryBytes(&target, &bytes)?;
         }
         for page in rows.chunks(999) {
             let mut mutations = Vec::new();

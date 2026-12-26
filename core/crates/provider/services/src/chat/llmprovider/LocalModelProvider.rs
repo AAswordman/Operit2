@@ -1,3 +1,5 @@
+use arc_swap::ArcSwapOption;
+use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
 use super::AIService::{
     SharedAiResponseStream, AIService, AiServiceError, SendMessageRequest,
 };
@@ -9,8 +11,8 @@ use operit_model::ModelConfigData::LocalModelRuntimeSettings;
 use operit_model::AiResponseStream::AiResponseStream;
 use operit_model::AiResponseStream::AiResponseEvent;
 use serde_json::Value;
-use operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+
 #[cfg(test)]
 use super::AIService::response_stream_from_events;
 
@@ -27,7 +29,7 @@ pub struct LocalChatAIProvider {
     enable_tool_call: bool,
     inputTokens: i64,
     outputTokens: i64,
-    reportedUsage: Arc<OnceLock<ProviderUsageSnapshot>>,
+    reportedUsage: Arc<ArcSwapOption<ProviderUsageSnapshot>>,
 }
 impl LocalChatAIProvider {
     /// Configures native model tools or the explicitly selected XML compatibility protocol.
@@ -77,15 +79,29 @@ impl LocalChatAIProvider {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for LocalChatAIProvider {
     /// Returns the inference runtime's measured token counts.
-    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
-        self.reportedUsage.get().cloned()
+    fn reported_token_usage(
+        &self,
+    ) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.reportedUsage.load().as_deref().cloned()
     }
 
     fn input_token_count(&self) -> i64 {
-        self.inputTokens + self.reportedUsage.get().and_then(|u| u.totalInputTokens).unwrap_or(0)
+        self.inputTokens
+            + self
+                .reportedUsage
+                .load()
+                .as_deref()
+                .and_then(|u| u.totalInputTokens)
+                .unwrap_or(0)
     }
     fn output_token_count(&self) -> i64 {
-        self.outputTokens + self.reportedUsage.get().and_then(|u| u.outputTokens).unwrap_or(0)
+        self.outputTokens
+            + self
+                .reportedUsage
+                .load()
+                .as_deref()
+                .and_then(|u| u.outputTokens)
+                .unwrap_or(0)
     }
     fn provider_model(&self) -> String {
         format!("LOCAL_MODEL:{}", self.model)
@@ -117,7 +133,7 @@ impl AIService for LocalChatAIProvider {
         let binding = self.settings.inferenceBindingKey.clone();
         let model = self.model.clone();
         let native = self.enable_tool_call;
-        let usage = Arc::new(OnceLock::new());
+        let usage = Arc::new(ArcSwapOption::empty());
         let reported = usage.clone();
         operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeAsyncTask("local-llm-response", Box::new(move || Box::pin(async move {
@@ -163,19 +179,22 @@ fn finish_local_response(
     stream: &SharedAiResponseStream,
     response: &Value,
     native: bool,
-    usage: &OnceLock<ProviderUsageSnapshot>,
+    usage: &ArcSwapOption<ProviderUsageSnapshot>,
 ) -> Result<(), AiServiceError> {
     let input = response["metadata"]["inputTokens"].as_i64().filter(|n| *n >= 0);
     let output = response["metadata"]["outputTokens"].as_i64().filter(|n| *n >= 0);
     if input.is_some() || output.is_some() {
-        let _ = usage.set(ProviderUsageSnapshot {
-            uncachedInputTokens: input,
-            totalInputTokens: input,
-            cachedInputTokens: Some(0),
-            outputTokens: output,
-            reasoningIncludedInOutput: true,
-            ..Default::default()
-        });
+        usage.compare_and_swap(
+            &None::<Arc<ProviderUsageSnapshot>>,
+            Some(Arc::new(ProviderUsageSnapshot {
+                uncachedInputTokens: input,
+                totalInputTokens: input,
+                cachedInputTokens: Some(0),
+                outputTokens: output,
+                reasoningIncludedInOutput: true,
+                ..Default::default()
+            })),
+        );
     }
     let parts = stream.current_parts();
     for mut event in decode_local_response(response, native)? {
@@ -247,7 +266,7 @@ mod tests {
     #[test]
     fn local_stream_preserves_deltas_and_usage() {
         let stream = SharedAiResponseStream::new();
-        let usage = OnceLock::new();
+        let usage = ArcSwapOption::empty();
         stream.emit(AiResponseEvent::thinking("why"));
         stream.emit(AiResponseEvent::text("你"));
         assert_eq!(stream.current_parts().last().unwrap().content, "你");
@@ -256,8 +275,14 @@ mod tests {
             "metadata":{"inputTokens":4,"outputTokens":3}
         }), true, &usage).unwrap();
         let parts = stream.current_parts();
-        assert_eq!(parts.iter().map(|part| part.content.as_str()).collect::<String>(), "why你好");
-        assert_eq!(usage.get().unwrap().outputTokens, Some(3));
+        assert_eq!(
+            parts
+                .iter()
+                .map(|part| part.content.as_str())
+                .collect::<String>(),
+            "why你好"
+        );
+        assert_eq!(usage.load_full().unwrap().outputTokens, Some(3));
     }
 
     /// Keeps declarations, argument types, identities and result roles in native model requests.

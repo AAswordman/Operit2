@@ -204,7 +204,7 @@ async fn super_admin_sdk_keeps_chat_directory_across_javascript_scheduling() {
         };
         ui_resource_tests::configure_package_hosts(&mut hosts);
         let app = OperitApplication::newWithContext(hosts);
-        app.packageManager().lock().unwrap().loadAvailablePackages();
+        app.packageManager().load_full().loadAvailablePackages();
         let mut handler = app.aiToolHandler();
         handler.registerDefaultTools();
         let output = operit_store::ChatOutputStore::ChatOutputStore::new(storage.clone())

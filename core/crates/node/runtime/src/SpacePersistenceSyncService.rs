@@ -24,7 +24,8 @@ use crate::SpaceSyncProgress::{SpaceSyncObservation, SpaceSyncProgress, SyncProg
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Weak};
+use arc_swap::{ArcSwap, ArcSwapOption};
 
 use crate::CoreNodeRouter::{CoreNodeLocalRuntime, CoreNodeRouter};
 
@@ -112,8 +113,16 @@ fn peerFullSyncBackoffMs(consecutiveFailures: u32) -> i64 {
     )
 }
 
-static SPACE_SYNC_SERVICES: OnceLock<Mutex<BTreeMap<String, Weak<SpacePersistenceSyncState>>>> =
-    OnceLock::new();
+static SPACE_SYNC_SERVICES: ArcSwapOption<BTreeMap<String, Weak<SpacePersistenceSyncState>>> =
+    ArcSwapOption::const_empty();
+
+/// Dropping one run cancels both receivers and detaches only its own subscription.
+#[derive(Default)]
+struct SyncRun {
+    subscription: ArcSwapOption<SyncMutationSubscription>,
+    peers: ArcSwapOption<tokio::sync::oneshot::Sender<()>>,
+    scanner: ArcSwapOption<tokio::sync::oneshot::Sender<()>>,
+}
 
 #[derive(Default)]
 struct SyncFailureContext {
@@ -173,14 +182,10 @@ struct SpacePersistenceSyncState {
     nodeRouter: CoreNodeRouter,
     spaceStore: CoreSpaceStore,
     synchronizationScheduled: AtomicBool,
-    active: AtomicBool,
-    mutationSubscription: Mutex<Option<SyncMutationSubscription>>,
-    peerChangesStop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    synchronizationRequested: AtomicBool,
-    synchronizationReasons: Mutex<BTreeSet<&'static str>>,
-    workspaceScanStop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    active: ArcSwapOption<SyncRun>,
+    synchronizationReasons: ArcSwap<BTreeSet<&'static str>>,
     workspaceScan: tokio::sync::Mutex<Weak<WorkspaceScanFlight>>,
-    peerGates: Mutex<BTreeMap<String, PeerSyncGate>>,
+    peerGates: ArcSwap<BTreeMap<String, PeerSyncGate>>,
     progress: SyncProgressTracker,
 }
 
@@ -195,30 +200,46 @@ impl SpacePersistenceSyncService {
     pub fn new(
         localRuntime: Arc<CoreNodeLocalRuntime>,
         nodeRouter: CoreNodeRouter,
-            spaceStore: CoreSpaceStore,
+        spaceStore: CoreSpaceStore,
     ) -> Self {
-        let mut services = persistenceServices().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let nodeId = nodeRouter.localNodeId();
-        if let Some(state) = services.get(&nodeId).and_then(Weak::upgrade)
-            .filter(|state| state.localRuntime.sharesApplicationWith(&localRuntime)) {
-            return Self { state };
-        }
-        services.retain(|_, state| state.strong_count() > 0);
         let state = Arc::new(SpacePersistenceSyncState {
             localRuntime, nodeRouter, spaceStore,
             synchronizationScheduled: AtomicBool::new(false),
-            active: AtomicBool::new(false),
-            mutationSubscription: Mutex::new(None),
-            peerChangesStop: Mutex::new(None),
-            synchronizationRequested: AtomicBool::new(false),
-            synchronizationReasons: Mutex::new(BTreeSet::new()),
-            workspaceScanStop: Mutex::new(None),
+            active: Default::default(),
+            synchronizationReasons: Default::default(),
             workspaceScan: tokio::sync::Mutex::new(Weak::new()),
-            peerGates: Mutex::new(BTreeMap::new()),
+            peerGates: Default::default(),
             progress: SyncProgressTracker::default(),
         });
-        services.insert(nodeId, Arc::downgrade(&state));
-        Self { state }
+        loop {
+            let current = SPACE_SYNC_SERVICES.load_full();
+            if let Some(existing) = current.as_ref().and_then(|map| map.get(&nodeId)).and_then(Weak::upgrade)
+                .filter(|existing| existing.localRuntime.sharesApplicationWith(&state.localRuntime)) {
+                return Self { state: existing };
+            }
+            let mut next = current.as_deref().cloned().unwrap_or_default();
+            next.retain(|_, entry| entry.strong_count() != 0);
+            next.insert(nodeId.clone(), Arc::downgrade(&state));
+            let previous = SPACE_SYNC_SERVICES.compare_and_swap(&current, Some(Arc::new(next)));
+            let installed = match (&*previous, &current) {
+                (None, None) => true,
+                (Some(old), Some(expected)) => Arc::ptr_eq(old, expected),
+                _ => false,
+            };
+            if installed { return Self { state }; }
+        }
+    }
+
+    /// Retries only pure updates and returns the value from the committed peer gate.
+    fn updateGate<T>(&self, peer: &str, edit: impl Fn(&mut PeerSyncGate) -> T) -> T {
+        let gates = &self.state.peerGates;
+        loop {
+            let current = gates.load_full();
+            let mut next = (*current).clone();
+            let result = edit(next.entry(peer.to_owned()).or_default());
+            if Arc::ptr_eq(&current, &gates.compare_and_swap(&current, Arc::new(next))) { return result; }
+        }
     }
 
     /// Returns the shared local progress without rebuilding topology projections.
@@ -251,16 +272,19 @@ impl SpacePersistenceSyncService {
                 currentTimeMillis() - startedAt
             ),
         );
-        if self.state.active.swap(true, Ordering::AcqRel) {
+        let run = Arc::new(SyncRun::default());
+        if self.state.active.compare_and_swap(&None::<Arc<SyncRun>>, Some(run.clone())).is_some() {
             return Ok(());
         }
         let registrationStartedAt = currentTimeMillis();
 
         let weakState = Arc::downgrade(&self.state);
+        let owner = Arc::downgrade(&run);
         let subscription = subscribeSyncMutations(move || {
             let Some(state) = weakState.upgrade() else {
                 return;
             };
+            if !state.active.load().as_ref().is_some_and(|active| Arc::as_ptr(active) == owner.as_ptr()) { return; }
             let service = SpacePersistenceSyncService { state };
             if let Err(error) = service.scheduleSynchronization("sync_mutation") {
                 operit_util::AppLogger::AppLogger::e(
@@ -269,16 +293,11 @@ impl SpacePersistenceSyncService {
                 );
             }
         });
-        *self
-            .state
-            .mutationSubscription
-            .lock()
-            .map_err(|error| format!("Space sync subscription lock poisoned: {error}"))? =
-            Some(subscription);
+        run.subscription.store(Some(Arc::new(subscription)));
 
         for (context, result) in [
-            ("workspace scanner", self.startWorkspaceScanner()),
-            ("peer change watcher", self.startPeerChangeWatcher()),
+            ("workspace scanner", self.startWorkspaceScanner(&run)),
+            ("peer change watcher", self.startPeerChangeWatcher(&run)),
         ] {
             if let Err(error) = result {
                 operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService", &format!("{context}: {error}"));
@@ -294,7 +313,7 @@ impl SpacePersistenceSyncService {
         let synchronizationStartedAt = currentTimeMillis();
 
         if let Err(error) = self.scheduleSynchronization("service_start") {
-            let _ = self.stop();
+            self.state.active.compare_and_swap(&Some(run), None);
             return Err(error);
         }
         operit_util::AppLogger::AppLogger::v(
@@ -309,26 +328,15 @@ impl SpacePersistenceSyncService {
 
     /// Stops this CoreNode's persistence synchronizer and detaches its mutation listener.
     pub fn stop(&self) -> Result<(), String> {
-        self.state.active.store(false, Ordering::Release);
-        if let Some(stop) = self.state.workspaceScanStop.lock().map_err(|e| e.to_string())?.take() {
-            let _ = stop.send(());
-        }
-        if let Some(stop) = self.state.peerChangesStop.lock()
-            .map_err(|error| format!("peer change subscription lock poisoned: {error}"))?.take() {
-            let _ = stop.send(());
-        }
-        self.state
-            .mutationSubscription
-            .lock()
-            .map_err(|error| format!("Space sync subscription lock poisoned: {error}"))?
-            .take();
+        self.state.active.store(None);
         self.state.progress.clear();
         Ok(())
     }
 
     /// Observe shell/editor changes even while peers are offline. Uses the Host scheduler
     /// so desktop, mobile and Web share one lifecycle and stop mechanism.
-    fn startWorkspaceScanner(&self) -> Result<(), String> {
+    fn startWorkspaceScanner(&self, run: &Arc<SyncRun>) -> Result<(), String> {
+        let owner = Arc::downgrade(run);
         let weakState = Arc::downgrade(&self.state);
         let (sender, mut stopped) = tokio::sync::oneshot::channel();
         defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeBlockingAsyncTask(
@@ -344,7 +352,7 @@ impl SpacePersistenceSyncService {
                         }
                     }
                     let Some(state) = weakState.upgrade() else { break; };
-                    if !state.active.load(Ordering::Acquire) { break; }
+                    if !state.active.load().as_ref().is_some_and(|active| Arc::as_ptr(active) == owner.as_ptr()) { break; }
                     let service = SpacePersistenceSyncService { state };
                     let changes = match service.scanWorkspace(WorkspaceDiscovery::Due).await {
                         Ok(changes) => changes,
@@ -380,7 +388,7 @@ impl SpacePersistenceSyncService {
                 }
             })),
         ).map_err(|e| e.to_string())?;
-        *self.state.workspaceScanStop.lock().map_err(|e| e.to_string())? = Some(sender);
+        run.scanner.store(Some(Arc::new(sender)));
         Ok(())
     }
 
@@ -406,23 +414,26 @@ impl SpacePersistenceSyncService {
 
     /// Move the cursor between finite Host file jobs. No executor poll waits for file IO.
     async fn runWorkspaceScan(&self, scope: WorkspaceDiscovery) -> Result<usize, String> {
-        let mut store = self.workspaceFiles();
+        let store = self.workspaceFiles();
         let mut pending = None;
         loop {
             let (sender, receiver) = tokio::sync::oneshot::channel();
+            let reservation = store.reserveInventory().await;
             defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeTask(
                 "core-node-workspace-file-batch",
                 Box::new(move || {
-                    let result = crate::fault_isolation::run("workspace file batch", || match scope {
-                        WorkspaceDiscovery::Due => store.scanDueBatch(&mut pending),
-                        WorkspaceDiscovery::Full => store.scanBatch(&mut pending),
+                    let result = crate::fault_isolation::run("workspace file batch", || {
+                        let mut store = reservation.begin();
+                        match scope {
+                            WorkspaceDiscovery::Due => store.scanDueBatch(&mut pending),
+                            WorkspaceDiscovery::Full => store.scanBatch(&mut pending),
+                        }
                     });
-                    let _ = sender.send((store, pending, result));
+                    let _ = sender.send((pending, result));
                 }),
             ).map_err(|error| error.to_string())?;
-            let (nextStore, nextPending, result) = receiver.await.map_err(|error| error.to_string())?;
+            let (nextPending, result) = receiver.await.map_err(|error| error.to_string())?;
             if let Some(changes) = result? { return Ok(changes); }
-            store = nextStore;
             pending = nextPending;
             tokio::task::yield_now().await;
         }
@@ -434,9 +445,8 @@ impl SpacePersistenceSyncService {
     }
 
     /// 只消费 runtime 的连接变化；不订阅发现端点，不读取或修改配对记录。
-    fn startPeerChangeWatcher(&self) -> Result<(), String> {
-        let mut stop = self.state.peerChangesStop.lock()
-            .map_err(|error| format!("peer change subscription lock poisoned: {error}"))?;
+    fn startPeerChangeWatcher(&self, run: &Arc<SyncRun>) -> Result<(), String> {
+        let owner = Arc::downgrade(run);
         let mut changes = self.state.nodeRouter.nodeServices()?.peers().subscribePeerChanges();
         let weakState = Arc::downgrade(&self.state);
         let (sender, mut stopped) = tokio::sync::oneshot::channel();
@@ -453,7 +463,7 @@ impl SpacePersistenceSyncService {
                         }
                     }
                     let Some(state) = weakState.upgrade() else { break; };
-                    if !state.active.load(Ordering::Acquire) { break; }
+                    if !state.active.load().as_ref().is_some_and(|active| Arc::as_ptr(active) == owner.as_ptr()) { break; }
                     if let Err(error) = (SpacePersistenceSyncService { state }).scheduleSynchronization("peer_connection_changed") {
                         operit_util::AppLogger::AppLogger::w(
                             "SpacePersistenceSyncService", &format!("Peer change sync scheduling failed: {error}"));
@@ -461,7 +471,7 @@ impl SpacePersistenceSyncService {
                 }
             })),
         ).map_err(|error| error.to_string())?;
-        *stop = Some(sender);
+        run.peers.store(Some(Arc::new(sender)));
         Ok(())
     }
 
@@ -604,8 +614,7 @@ impl SpacePersistenceSyncService {
     ) -> Result<(), String> {
         if limit == 0 { return Err("sync limit must be greater than 0".into()); }
         if targetNodeId == self.state.nodeRouter.localNodeId() { return Ok(()); }
-        let execution = self.state.peerGates.lock().map_err(|error| error.to_string())?
-            .entry(targetNodeId.clone()).or_default().execution.clone();
+        let execution = self.updateGate(&targetNodeId, |gate| gate.execution.clone());
         let requestedAt = currentTimeMillis();
         let Some(mut turn) = execution.enter(reason).await else { return Ok(()); };
         let trigger = reason.label();
@@ -637,7 +646,7 @@ impl SpacePersistenceSyncService {
         match &result {
             Ok(allowed) => {
                 self.recordPeerPassCompleted(&targetNodeId, *allowed).await?;
-                let pending = self.state.peerGates.lock().map_err(|error| error.to_string())?
+                let pending = self.state.peerGates.load()
                     .get(&targetNodeId).is_some_and(|gate| gate.pendingWork);
                 operit_util::AppLogger::AppLogger::i("SpacePersistenceSyncService", &format!(
                     "sync_pass.done target={targetNodeId} trigger={trigger} businessReplication={allowed} pending={pending} elapsedMs={}",
@@ -650,7 +659,7 @@ impl SpacePersistenceSyncService {
             }
             Err(error) => {
                 self.recordPeerFailure(&targetNodeId, networkFailure, error).await;
-                let retryAt = self.state.peerGates.lock().map_err(|error| error.to_string())?
+                let retryAt = self.state.peerGates.load()
                     .get(&targetNodeId).filter(|gate| gate.consecutiveFailures > 0).map(|gate| gate.nextFullSyncAllowedAt);
                 operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService", &format!(
                     "sync_pass.failed target={targetNodeId} trigger={trigger} retryAt={retryAt:?} elapsedMs={} error={error}",
@@ -711,12 +720,11 @@ impl SpacePersistenceSyncService {
         if storageReplicationAllowed && self.state.nodeRouter.localNodeId().as_str() > targetNodeId {
             let status = self.requestCoordinator(targetNodeId, limit, force).await?;
             if let Some(progress) = status.progress { self.state.progress.mirror(targetNodeId,&progress); }
-            let mut gates = self.state.peerGates.lock().map_err(|e|e.to_string())?;
-            let gate = gates.entry(targetNodeId.to_owned()).or_default();
-            gate.lastLocalStateSummary = status.remote;
-            gate.lastRemoteClockSummary = status.local;
-            gate.pendingWork = status.pending;
-            drop(gates);
+            self.updateGate(targetNodeId, |gate| {
+                gate.lastLocalStateSummary = status.remote.clone();
+                gate.lastRemoteClockSummary = status.local.clone();
+                gate.pendingWork = status.pending;
+            });
             return self.storageReplicationAllowed(targetNodeId);
         }
         // Authority updates must still reach non-storage members (including
@@ -822,7 +830,7 @@ impl SpacePersistenceSyncService {
         localStateSummary: &str,
         cycleDecisions: &mut BTreeMap<String, bool>,
     ) -> Result<bool, String> {
-        if self.state.peerGates.lock().map_err(|error| error.to_string())?
+        if self.state.peerGates.load()
             .get(peer).is_some_and(|gate| !gate.backoffElapsed(currentTimeMillis())) {
             cycleDecisions.insert(peer.to_owned(), false);
             return Ok(false);
@@ -853,18 +861,7 @@ impl SpacePersistenceSyncService {
         if let Some(decision) = cycleDecisions.get(targetNodeId) {
             return *decision;
         }
-        let gate = self
-            .state
-            .peerGates
-            .lock()
-            .map_err(|error| format!("peer sync gate lock poisoned: {error}"))
-            .and_then(|gates| {
-                gates
-                    .get(targetNodeId)
-                    .cloned()
-                    .ok_or_else(|| "peer sync gate absent".to_string())
-            })
-            .unwrap_or_default();
+        let gate = self.state.peerGates.load().get(targetNodeId).cloned().unwrap_or_default();
         let mut reasons = Vec::new();
         let decision = if !gate.backoffElapsed(currentTimeMillis()) {
             false
@@ -928,12 +925,12 @@ impl SpacePersistenceSyncService {
 
     /// Resets retry state without promoting an unverified or pre-pass change probe.
     async fn recordPeerPassCompleted(&self, targetNodeId: &str, businessReplication: bool) -> Result<(), String> {
-        let mut gates = self.state.peerGates.lock().map_err(|error| error.to_string())?;
-        let gate = gates.entry(targetNodeId.to_string()).or_default();
-        if !businessReplication { gate.lastLocalStateSummary = None; gate.lastRemoteClockSummary = None; }
-        gate.consecutiveFailures = 0;
-        gate.nextFullSyncAllowedAt = 0;
-        gate.correctionError = None;
+        self.updateGate(targetNodeId, |gate| {
+            if !businessReplication { gate.lastLocalStateSummary = None; gate.lastRemoteClockSummary = None; }
+            gate.consecutiveFailures = 0;
+            gate.nextFullSyncAllowedAt = 0;
+            gate.correctionError = None;
+        });
         Ok(())
     }
 
@@ -943,7 +940,7 @@ impl SpacePersistenceSyncService {
         if self.state.nodeRouter.localNodeId() >= target { return Err(CoreLinkError::internal("Synchronization request targets the wrong coordinator")); }
         let result = Box::pin(self.synchronizeReachablePeerForReason(target.clone(), limit,
             if force { Trigger::PeerHandoff } else { Trigger::Peer })).await;
-        let gates = self.state.peerGates.lock().map_err(|e|CoreLinkError::internal(e.to_string()))?;
+        let gates = self.state.peerGates.load();
         let gate = gates.get(&target).ok_or_else(||CoreLinkError::internal("Synchronization gate missing"))?;
         if let Err(error) = result { return Err(CoreLinkError::new(if gate.consecutiveFailures > 0 { "PEER_SYNC_NETWORK_FAILED" } else { "PEER_SYNC_CORRECTION_FAILED" }, error)); }
         if gate.consecutiveFailures > 0 { return Err(CoreLinkError::new("PEER_SYNC_NETWORK_FAILED", "Peer synchronization is waiting for connection")); }
@@ -954,35 +951,29 @@ impl SpacePersistenceSyncService {
 
     /// Records one failed full pass and arms the exponential retry backoff.
     fn recordPeerPassFailed(&self, targetNodeId: &str) {
-        if let Ok(mut gates) = self.state.peerGates.lock() {
-            let gate = gates.entry(targetNodeId.to_string()).or_default();
+        let now = currentTimeMillis();
+        self.updateGate(targetNodeId, |gate| {
             gate.consecutiveFailures = gate.consecutiveFailures.saturating_add(1);
-            gate.nextFullSyncAllowedAt =
-                currentTimeMillis() + peerFullSyncBackoffMs(gate.consecutiveFailures);
-        }
+            gate.nextFullSyncAllowedAt = now + peerFullSyncBackoffMs(gate.consecutiveFailures);
+        });
     }
 
     /// Only transport faults back off; correction failures remain eligible immediately.
     async fn recordPeerFailure(&self, target: &str, network: bool, error: &str) {
         if network { self.recordPeerPassFailed(target); return; }
-        if let Ok(mut gates) = self.state.peerGates.lock() {
-            let gate = gates.entry(target.to_owned()).or_default();
+        self.updateGate(target, |gate| {
             gate.correctionError = Some(error.to_owned());
             gate.pendingWork = true;
             gate.consecutiveFailures = 0;
             gate.nextFullSyncAllowedAt = 0;
-        }
+        });
     }
 
     /// Test support: clears one peer's failure backoff so the retry path can
     /// be exercised without waiting out the real delay.
     #[cfg(test)]
     pub(crate) fn testExpirePeerSyncBackoff(&self, targetNodeId: &str) {
-        if let Ok(mut gates) = self.state.peerGates.lock() {
-            if let Some(gate) = gates.get_mut(targetNodeId) {
-                gate.nextFullSyncAllowedAt = 0;
-            }
-        }
+        self.updateGate(targetNodeId, |gate| gate.nextFullSyncAllowedAt = 0);
     }
 
     /// Keeps partially materialized work eligible without delaying healthy data behind it.
@@ -998,12 +989,7 @@ impl SpacePersistenceSyncService {
             pendingOperationIds(report), if side == "local" || side == "remote" { pending } else { 0 },
             errors.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect());
         if pending > 0 || errors.is_some_and(|errors| !errors.is_empty()) {
-            if let Ok(mut gates) = self.state.peerGates.lock() {
-                gates
-                    .entry(targetNodeId.to_owned())
-                    .or_default()
-                    .pendingWork = true;
-            }
+            self.updateGate(targetNodeId, |gate| gate.pendingWork = true);
             operit_util::AppLogger::AppLogger::w(
                 "SpacePersistenceSyncService",
                 &format!(
@@ -1237,13 +1223,13 @@ impl SpacePersistenceSyncService {
                 seen.clear();
                 continue;
             }
-            let mut gates = self.state.peerGates.lock().map_err(|e|e.to_string())?;
-            let gate = gates.entry(targetNodeId.to_owned()).or_default();
-            // Deferred bodies belong to the receiving node. Only work this pair can
-            // advance keeps its gate open; other holders are checked by their own pass.
-            gate.pendingWork = pendingBodies;
-            gate.lastLocalStateSummary = Some(clockStateSummary(&local)?);
-            gate.lastRemoteClockSummary = Some(clockStateSummary(&remote)?);
+            let localSummary = clockStateSummary(&local)?;
+            let remoteSummary = clockStateSummary(&remote)?;
+            self.updateGate(targetNodeId, |gate| {
+                gate.pendingWork = pendingBodies;
+                gate.lastLocalStateSummary = Some(localSummary.clone());
+                gate.lastRemoteClockSummary = Some(remoteSummary.clone());
+            });
             *covered = Some(ticket);
             return Ok(true);
         }
@@ -1252,9 +1238,8 @@ impl SpacePersistenceSyncService {
     /// Schedule another pass without advancing verified summaries or handoff tickets.
     fn deferSynchronization(&self, targetNodeId: &str) -> Result<bool, String> {
         if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
-        self.state.peerGates.lock().map_err(|e| e.to_string())?
-            .entry(targetNodeId.to_owned()).or_default().pendingWork = true;
-        if self.state.active.load(Ordering::Acquire) { self.scheduleSynchronization("pending_work")?; }
+        self.updateGate(targetNodeId, |gate| gate.pendingWork = true);
+        if self.state.active.load().is_some() { self.scheduleSynchronization("pending_work")?; }
         Ok(true)
     }
 
@@ -1624,8 +1609,12 @@ impl SpacePersistenceSyncService {
 
     /// Coalesces join, storage and connectivity changes into the existing worker.
     pub(crate) fn scheduleSynchronization(&self, reason: &'static str) -> Result<(), String> {
-        self.state.synchronizationReasons.lock().unwrap_or_else(|error| error.into_inner()).insert(reason);
-        self.state.synchronizationRequested.store(true, Ordering::Release);
+        let Some(run) = self.state.active.load_full() else { return Ok(()); };
+        self.state.synchronizationReasons.rcu(|current| {
+            let mut next = (**current).clone();
+            next.insert(reason);
+            next
+        });
         if self
             .state
             .synchronizationScheduled
@@ -1639,16 +1628,14 @@ impl SpacePersistenceSyncService {
             "core-node-space-persistence-sync",
             Box::new(move || {
                 Box::pin(async move {
-                    if !service.state.active.load(Ordering::Acquire) {
+                    if service.state.active.load().is_none() {
                         service
                             .state
                             .synchronizationScheduled
                             .store(false, Ordering::Release);
                         return;
                     }
-                    service.state.synchronizationRequested.store(false, Ordering::Release);
-                    let reasons = std::mem::take(&mut *service.state.synchronizationReasons.lock()
-                        .unwrap_or_else(|error| error.into_inner()));
+                    let reasons = service.state.synchronizationReasons.swap(Arc::default());
                     // Discovery runs on its own timer. Network changes and journal notifications
                     // exchange committed operations without repeating a filesystem walk.
                     let scanWorkspace = if reasons.contains("space_joined") {
@@ -1656,7 +1643,7 @@ impl SpacePersistenceSyncService {
                     } else if reasons.contains("service_start") {
                         Some(WorkspaceDiscovery::Due)
                     } else { None };
-                    let reasons = reasons.into_iter().collect::<Vec<_>>().join(",");
+                    let reasons = reasons.iter().copied().collect::<Vec<_>>().join(",");
                     let synchronizedRevision = syncMutationRevision();
                     let syncStartedAt = currentTimeMillis();
                     let localNodeId = service.state.nodeRouter.localNodeId();
@@ -1698,8 +1685,8 @@ impl SpacePersistenceSyncService {
                         .state
                         .synchronizationScheduled
                         .store(false, Ordering::Release);
-                    if service.state.active.load(Ordering::Acquire)
-                        && (service.state.synchronizationRequested.load(Ordering::Acquire)
+                    if service.state.active.load().is_some()
+                        && (!service.state.synchronizationReasons.load().is_empty()
                             || syncMutationRevision() != synchronizedRevision)
                     {
                         if let Err(error) = service.scheduleSynchronization("changes_during_pass") {
@@ -1716,7 +1703,7 @@ impl SpacePersistenceSyncService {
             self.state
                 .synchronizationScheduled
                 .store(false, Ordering::Release);
-            self.state.active.store(false, Ordering::Release);
+            self.state.active.compare_and_swap(&Some(run), None);
             return Err(error.to_string());
         }
         Ok(())
@@ -1747,10 +1734,6 @@ struct SyncOperationBatch<'a, T = Value> {
     operations: &'a [T],
 }
 
-/// Weak registration shares one worker across facades without extending its lifetime.
-fn persistenceServices() -> &'static Mutex<BTreeMap<String, Weak<SpacePersistenceSyncState>>> {
-    SPACE_SYNC_SERVICES.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
 
 /// Request exact inventory coverage only for an active handoff.
 fn exportClock(clock: &Value, progress: bool, handoff: bool) -> Value {
