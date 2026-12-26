@@ -1932,8 +1932,9 @@ impl ChatHistoryManager {
     /// Reads a validated tool page without loading inactive revisions or private part data.
     pub fn loadChatTranscriptRange(
         &self, chatId: &str, descending: bool, offset: i32, limit: i32,
+        filter: crate::dao::MessageDao::TranscriptFilter,
     ) -> ChatHistoryManagerResult<Vec<crate::dao::MessageDao::MessageTranscriptRow>> {
-        Ok(self.messageDao.transcriptRange(chatId, descending, offset, limit)?)
+        Ok(self.messageDao.transcriptRange(chatId, descending, offset, limit, filter)?)
     }
 
     /// Loads hydrated messages inside an inclusive zero-based index range.

@@ -3,7 +3,7 @@ import type { Memory, MemoryChatMessage, MemoryExtractionResult, MemorySettings 
 import { assertNumber, assertObject, assertString, assertStrings, requireName } from "../validation";
 import { MEMORY_SEARCH_THRESHOLD } from "../memory-search";
 import { extractionTemplate } from "./prompt-template";
-import { readMessages, requireMessageOwner } from "./chat";
+import { readMessages, readChatMetadata, requireMessageOwner } from "./chat";
 
 interface Entity { title: string; content: string; tags: string[]; folder_path: string; alias_for?: string | null }
 interface Update { title: string; content: string; reason: string; credibility?: number | null; importance?: number | null }
@@ -287,7 +287,9 @@ export async function extractMessages(ownerKey: string, messages: MemoryChatMess
 
 /** Updates only a genuine persisted chat-owned resource from its actual chronological messages. */
 export async function updateChatMemory(ownerKey: string, chatId: string, repository: CharacterRepository): Promise<MemoryExtractionResult> {
-  const messages = await readMessages(chatId), assistant = [...messages].reverse().find(
+  const chat = await readChatMetadata(chatId);
+  const messages = await readMessages(chat);
+  const assistant = [...messages].reverse().find(
     /** Selects the last real finalized assistant reply for the manual update. */
     message => (message.sender === "ai" || message.sender === "assistant") && message.content.trim() !== "",
   );

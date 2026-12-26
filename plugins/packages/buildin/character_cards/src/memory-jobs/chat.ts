@@ -23,6 +23,16 @@ export async function requireChat(chatId: string): Promise<MemoryChat> {
   return result.chat;
 }
 
+/** Looks up the transcript metadata by ID without counting every chat in the space. */
+export async function readChatMetadata(chatId: string): Promise<MemoryChat> {
+  requireId(chatId, "chat id");
+  const { chats } = await Tools.Chat.listChats({ chat_ids: [chatId], limit: 1 });
+  const [chat] = chats;
+  if (chats.length !== 1 || chat.id !== chatId) throw new Error("Chat lookup does not identify exactly one host record: " + chatId);
+  assertChat(chat);
+  return chat;
+}
+
 /** Resolves participants solely from the real persisted plugin chat selection. */
 export async function chatParticipants(chatId: string, repository: CharacterRepository): Promise<Card[]> {
   const binding = await repository.chatBindings.findChatBinding(chatId);
@@ -53,7 +63,6 @@ export async function primaryOwner(card: Card, repository: CharacterRepository):
 
 /** Requires the selected participants to own or explicitly permit writes to this resource. */
 export async function requireChatOwner(chatId: string, ownerKey: string, repository: CharacterRepository): Promise<void> {
-  await repository.readMemoryJobState(ownerKey);
   const cards = await chatParticipants(chatId, repository);
   for (const card of cards) {
     if (await primaryOwner(card, repository) === ownerKey) return;
@@ -84,7 +93,6 @@ export async function currentMessageMemoryAccess(chatId: string, message: Memory
 
 /** Uses explicit chat authorization for legacy replies without author metadata. */
 export async function requireMessageOwner(chatId: string, message: MemoryChatMessage, ownerKey: string, repository: CharacterRepository): Promise<CurrentMessageMemoryAccess> {
-  await repository.readMemoryJobState(ownerKey);
   const access = await currentMessageMemoryAccess(chatId, message, repository);
   if (access.authorMissing) {
     await requireChatOwner(chatId, ownerKey, repository);
@@ -96,7 +104,6 @@ export async function requireMessageOwner(chatId: string, message: MemoryChatMes
 
 /** Keeps legacy history usable through the selected chat's current memory permissions. */
 export async function requireMessagesOwner(chatId: string, messages: MemoryChatMessage[], ownerKey: string, repository: CharacterRepository): Promise<void> {
-  await repository.readMemoryJobState(ownerKey);
   let hasUnattributedReply = false;
   for (const message of messages) {
     if (message.sender !== "ai" && message.sender !== "assistant") continue;
@@ -145,20 +152,28 @@ export async function pruneMissingMemoryChats(
     if ((await repository.chatBindings.deleteChatBinding(chatId)).deleted) removedChatIds.push(chatId);
   }
   const space = await repository.readMemoryJobState(ownerKey);
-  const candidateChats = [...new Set(space.candidates.map(candidate => candidate.chatId))];
-  const messagesByChat = new Map<string, MemoryChatMessage[] | null>();
+  const sources = new Map<string, Set<number>>();
+  for (const candidate of space.candidates) {
+    const timestamps = sources.get(candidate.chatId) ?? new Set<number>();
+    timestamps.add(candidate.triggerMessageTimestamp);
+    sources.set(candidate.chatId, timestamps);
+  }
+  const candidateChats = [...sources.keys()];
+  const revisions = new Map<string, Map<number, number>>();
   for (let offset = 0; offset < candidateChats.length; offset += 200) {
-    const ids = candidateChats.slice(offset, offset + 200), result = await Tools.Chat.listChats({ chat_ids: ids, limit: 200 });
-    const found = new Set(result.chats.map(chat => String(chat.id)));
-    for (const chatId of ids) messagesByChat.set(chatId, found.has(chatId) ? await readMessages(chatId) : null);
+    const ids = candidateChats.slice(offset, offset + 200);
+    const { chats } = await Tools.Chat.listChats({ chat_ids: ids, limit: 200 });
+    for (const chat of chats) {
+      assertChat(chat);
+      const timestamps = sources.get(chat.id);
+      if (!timestamps || revisions.has(chat.id)) throw new Error("Unexpected chat in candidate lookup");
+      const messages = await readMessages(chat, { timestamps: [...timestamps] });
+      revisions.set(chat.id, new Map(messages.map(message => [message.timestamp, message.variantIndex])));
+    }
   }
   const removedCandidateIds: string[] = [];
   const survivors = space.candidates.filter(candidate => {
-    const messages = messagesByChat.get(candidate.chatId) ?? null;
-    const orphaned = messages === null || !messages.some(
-      /** Matches the exact claimed source revision before keeping the queued extraction. */
-      message => message.timestamp === candidate.triggerMessageTimestamp && message.variantIndex === candidate.triggerVariantIndex,
-    );
+    const orphaned = revisions.get(candidate.chatId)?.get(candidate.triggerMessageTimestamp) !== candidate.triggerVariantIndex;
     if (orphaned) removedCandidateIds.push(candidate.id);
     return !orphaned;
   });
@@ -166,27 +181,39 @@ export async function pruneMissingMemoryChats(
   return { removedChatIds, removedCandidateIds };
 }
 
-/** Reads genuine chronological source messages; no rich ChatMessage fields are synthesized. */
-export async function readMessages(chatId: string): Promise<MemoryChatMessage[]> {
-  const chat = await requireChat(chatId);
-  if (chat.messageCount > 2147483647) throw new Error("Chat message count exceeds the host's supported index range");
-  const end = chat.messageCount === 0 ? 0 : chat.messageCount - 1;
-  const result = await Tools.Chat.getMessagesRange(chatId, { order: "asc", start: 0, end });
-  if (result.order !== "asc" || result.start !== 0 || result.end !== end || result.limit !== end + 1) throw new Error("Chat message result does not match the requested source range");
+type MessageSelection = { timestamps: number[] } | { through: number; limit: number };
+
+/** Reads selected revisions and verifies the chat stayed unchanged across related reads. */
+export async function readMessages(chat: MemoryChat, selection?: MessageSelection): Promise<MemoryChatMessage[]> {
+  const chatId = chat.id;
+  const keys = selection && "timestamps" in selection ? new Set(selection.timestamps) : undefined;
+  const context = selection && "through" in selection ? selection : undefined;
+  const order = context ? "desc" : "asc";
+  const limit = keys?.size ?? context?.limit ?? Math.max(1, chat.messageCount);
+  if (limit === 0) return [];
+  if (limit > 2147483647) throw new Error("Chat message count exceeds the host's supported index range");
+  const end = limit - 1;
+  const result = await Tools.Chat.getMessagesRange(chatId, {
+    order, start: 0, end,
+    ...(keys && { timestamps: [...keys] }),
+    ...(context && { through_timestamp: context.through }),
+  });
+  if (result.order !== order || result.start !== 0 || result.end !== end || result.limit !== limit) throw new Error("Chat message result does not match the requested source range");
   if (result.chatId !== chatId || !Array.isArray(result.messages)) throw new Error("Chat message result has a different identity or missing records");
-  if (result.messages.length > chat.messageCount) throw new Error("Chat history changed while reading the planned source range");
+  if (result.messages.length > limit || result.messages.length > chat.messageCount) throw new Error("Chat history changed while reading the planned source range");
   const messages: MemoryChatMessage[] = [], timestamps = new Set<number>();
   for (const message of result.messages) {
     assertMemoryChatMessage(message);
-    if (timestamps.has(message.timestamp)) throw new Error("Chat range returned duplicate selected message revisions"); timestamps.add(message.timestamp);
+    if ((keys && !keys.has(message.timestamp)) || (context && message.timestamp > context.through)) {
+      throw new Error("Chat range returned a message outside the requested timestamps");
+    }
+    if (timestamps.has(message.timestamp)) throw new Error("Chat range returned duplicate selected message revisions");
+    timestamps.add(message.timestamp);
     messages.push({ sender: message.sender, content: message.content, timestamp: message.timestamp, variantIndex: message.variantIndex, variantCount: message.variantCount, provider: message.provider, modelName: message.modelName });
   }
-  const current = await requireChat(chatId);
+  const current = await readChatMetadata(chatId);
   if (current.messageCount !== chat.messageCount || current.updatedAt !== chat.updatedAt) throw new Error("Chat history changed while reading the planned source range");
-  return messages.sort(
-    /** Orders genuine message timestamps with stable source ordering. */
-    (left, right) => left.timestamp - right.timestamp,
-  );
+  return context ? messages.reverse() : messages;
 }
 
 /** Ports bounded windows with carried user context, retaining each source reply exactly once. */
