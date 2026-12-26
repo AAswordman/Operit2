@@ -33,6 +33,7 @@ use operit_util::TokenCacheManager::TokenCacheManager;
 pub struct ClaudeProvider {
     pub api_endpoint: String,
     pub key_getter: KeyGetter,
+    http_options: operit_model::ModelConfigData::ProviderHttpOptions,
 
     pub model_name: String,
     pub provider_type: String,
@@ -165,6 +166,7 @@ impl ClaudeProvider {
     ) -> Self {
         Self {
             api_endpoint,
+            http_options: Default::default(),
             key_getter,
             model_name,
             provider_type,
@@ -237,7 +239,7 @@ impl ClaudeProvider {
         &self,
         request: super::ProviderHttp::RequestBuilder,
     ) -> Result<super::ProviderHttp::Response, AiServiceError> {
-        let request = request.key_getter(self.key_getter.clone(), KeyAuthentication::Header("x-api-key".into()))
+        let request = request.http_options(&self.http_options).key_getter(self.key_getter.clone(), KeyAuthentication::Header("x-api-key".into()))
             .gateway_binding(self.gateway_binding.clone());
         if self.is_cancelled() {
             return Err(AiServiceError::RequestCancelled);
@@ -678,6 +680,11 @@ impl ClaudeProvider {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for ClaudeProvider {
+    /// Applies the profile settings to the transport used for model requests.
+    fn set_http_options(&mut self, options: operit_model::ModelConfigData::ProviderHttpOptions) {
+        self.http_options = options;
+    }
+
     /// Returns the accumulated server report, with missing fields left unknown.
     fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
         self.state.lock().expect("ClaudeProvider state mutex poisoned").reportedUsage.clone()

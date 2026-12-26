@@ -369,6 +369,16 @@ macro_rules! delegate_provider_method {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for OpenCodeProvider {
+    /// Applies the profile settings to the transport used for model requests.
+    fn set_http_options(&mut self, options: operit_model::ModelConfigData::ProviderHttpOptions) {
+        match &mut self.delegate {
+            OpenCodeDelegate::Chat(p) => p.inner.set_http_options(options),
+            OpenCodeDelegate::Responses(p) => p.inner.set_http_options(options),
+            OpenCodeDelegate::Claude(p) => p.inner.set_http_options(options),
+            OpenCodeDelegate::Gemini(p) => p.inner.set_http_options(options),
+        }
+    }
+
     /// Reads the server usage from the selected wire protocol.
     fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
         match &self.delegate {

@@ -104,6 +104,7 @@ impl RequestTokenInput {
 pub struct OpenAIProvider {
     pub api_endpoint: String,
     pub key_getter: KeyGetter,
+    http_options: operit_model::ModelConfigData::ProviderHttpOptions,
 
     pub model_name: String,
     pub provider_type: String,
@@ -261,6 +262,7 @@ impl OpenAIProvider {
     ) -> Self {
         Self {
             api_endpoint,
+            http_options: Default::default(),
             key_getter,
             model_name,
             provider_type,
@@ -319,6 +321,7 @@ impl OpenAIProvider {
     ) -> Self {
         Self {
             api_endpoint,
+            http_options: Default::default(),
             key_getter,
             model_name,
             provider_type,
@@ -501,7 +504,8 @@ impl OpenAIProvider {
         &self,
         request: super::ProviderHttp::RequestBuilder,
     ) -> Result<super::ProviderHttp::Response, AiServiceError> {
-        let request = request.key_getter(self.key_getter.clone(), self.key_authentication())
+        let request = request.http_options(&self.http_options)
+            .key_getter(self.key_getter.clone(), self.key_authentication())
             .gateway_binding(self.gateway_binding.clone());
         let provider_model = self.provider_model();
         let endpoint = self.diagnosticEndpoint()?;
@@ -1978,6 +1982,11 @@ impl OpenAIProvider {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for OpenAIProvider {
+    /// Applies the profile settings to the transport used for model requests.
+    fn set_http_options(&mut self, options: operit_model::ModelConfigData::ProviderHttpOptions) {
+        self.http_options = options;
+    }
+
     /// Includes reported failed attempts while identifying sends whose usage is unknown.
     fn reported_token_usage(&self) -> Option<ProviderUsageSnapshot> {
         let state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
@@ -2078,6 +2087,7 @@ impl AIService for OpenAIProvider {
     async fn test_connection(&self) -> Result<String, AiServiceError> {
         let response = super::ProviderHttp::post(&self.api_endpoint)
             .gateway_binding(self.gateway_binding.clone())
+            .http_options(&self.http_options)
             .key_getter(self.key_getter.clone(), self.key_authentication())
             .headers(self.headers()?)
             .json(&json!({

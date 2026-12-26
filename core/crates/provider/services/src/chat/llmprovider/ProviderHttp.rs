@@ -6,6 +6,7 @@ use std::task::{Context, Poll};
 use futures_util::{Stream, StreamExt};
 use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use http::StatusCode;
+use operit_model::ModelConfigData::ProviderHttpOptions;
 use operit_host_api::HostManager::{defaultHostRuntimeTaskSchedulerHost, defaultHttpHost};
 use operit_host_api::{HostRuntimeTaskSchedulerHost, HttpHost, HttpRequestData, HttpResponseHead};
 use serde::{de::DeserializeOwned, Serialize};
@@ -194,6 +195,7 @@ pub(super) fn get(url: impl AsRef<str>) -> RequestBuilder {
 pub(super) struct RequestBuilder {
     request: HttpRequestData,
     headers: HeaderMap,
+    gzip: bool,
     error: Option<AiServiceError>,
     credentials: Option<(KeyGetter, KeyAuthentication)>,
     gateway_binding: Option<String>,
@@ -202,7 +204,9 @@ pub(super) struct RequestBuilder {
 impl RequestBuilder {
     /// Applies one shared model transport policy to every provider request.
     fn new(method: &str, url: &str) -> Self {
+        let defaults = ProviderHttpOptions::default();
         Self {
+            gzip: defaults.gzipRequestBody,
             request: HttpRequestData {
                 tlsProfile: None,
                 url: url.to_string(),
@@ -211,8 +215,8 @@ impl RequestBuilder {
                 body: Vec::new(),
                 formFields: Vec::new(),
                 fileParts: Vec::new(),
-                connectTimeoutSeconds: 60,
-                readTimeoutSeconds: 1000,
+                connectTimeoutSeconds: defaults.connectTimeoutSeconds.into(),
+                readTimeoutSeconds: defaults.readTimeoutSeconds.into(),
                 followRedirects: true,
                 ignoreSsl: false,
                 proxyHost: String::new(),
@@ -223,6 +227,28 @@ impl RequestBuilder {
             credentials: None,
             gateway_binding: None,
         }
+    }
+
+    /// Selects the transport settings for one model request.
+    pub(super) fn http_options(mut self, options: &ProviderHttpOptions) -> Self {
+        self.request.connectTimeoutSeconds = options.connectTimeoutSeconds.into();
+        self.request.readTimeoutSeconds = options.readTimeoutSeconds.into();
+        self.gzip = options.gzipRequestBody;
+        self
+    }
+
+    /// Encodes the final JSON bytes once, before any credential attempts.
+    fn encode_body(&mut self) -> Result<(), AiServiceError> {
+        use std::io::Write;
+        if self.gzip && !self.request.body.is_empty() {
+            let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            self.request.body = encoder.write_all(&self.request.body)
+                .and_then(|()| encoder.finish())
+                .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
+            self.headers.remove(http::header::CONTENT_LENGTH);
+            self.headers.insert(http::header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        }
+        Ok(())
     }
 
     /// Selects the device Binding that owns this local gateway.
@@ -302,6 +328,7 @@ impl RequestBuilder {
         if let Some(error) = self.error {
             return Err(error);
         }
+        self.encode_body()?;
         self.request.headers = self
             .headers
             .iter()

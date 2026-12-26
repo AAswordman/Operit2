@@ -545,7 +545,8 @@ impl MultiServiceManager {
             provider_type_id: providerTypeId,
             tool_pkg_provider_registered: toolPkgProviderRegistered,
         })?;
-        let rawService = Self::instantiateServiceLocked(&inner.runtime_context, spec)?;
+        let mut rawService = Self::instantiateServiceLocked(&inner.runtime_context, spec)?;
+        rawService.set_http_options(config.httpOptions);
 
         if requestLimitPerMinute == 0 && maxConcurrentRequests == 0 {
             return Ok(rawService);

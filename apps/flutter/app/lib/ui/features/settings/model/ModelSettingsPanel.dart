@@ -201,6 +201,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
           currentKeyIndex: 0,
           keyRotationMode: 'STICKY_FAILOVER',
           customHeaders: result.customHeaders,
+          httpOptions: result.httpOptions,
           requestLimitPerMinute: result.requestLimitPerMinute,
           maxConcurrentRequests: result.maxConcurrentRequests,
           priceRate: result.priceRate,
@@ -472,6 +473,7 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
           currentKeyIndex: provider.currentKeyIndex,
           keyRotationMode: provider.keyRotationMode,
           customHeaders: saveResult.customHeaders,
+          httpOptions: saveResult.httpOptions,
           requestLimitPerMinute: saveResult.requestLimitPerMinute,
           maxConcurrentRequests: saveResult.maxConcurrentRequests,
           priceRate: saveResult.priceRate,
@@ -782,6 +784,72 @@ core_proxy.ApiProviderType _apiProviderTypeForId(String id) =>
     ? core_proxy.ApiProviderType.other
     : core_proxy.ApiProviderType.fromJson(id);
 
+class _RequestCompressionSelector extends StatelessWidget {
+  const _RequestCompressionSelector({required this.gzip, required this.onChanged});
+
+  final bool gzip;
+  final ValueChanged<bool> onChanged;
+
+  /// Matches the label column and choice chips of the provider rate editor.
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = theme.colorScheme.onSurfaceVariant;
+    final l10n = context.l10n;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 84,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Text(
+              l10n.settingsModelRequestCompression,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: color,
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 5,
+                runSpacing: 5,
+                children: [
+                  ProviderChoiceChip(
+                    label: l10n.settingsModelUncompressed,
+                    selected: !gzip,
+                    onTap: () => onChanged(false),
+                  ),
+                  ProviderChoiceChip(
+                    label: 'gzip',
+                    selected: gzip,
+                    onTap: () => onChanged(true),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              Text(
+                l10n.settingsModelGzipHint,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 11.2,
+                  height: 1.38,
+                  color: color.withValues(alpha: 0.82),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _PromptCacheSelector extends StatelessWidget {
   const _PromptCacheSelector({required this.value, required this.onChanged});
 
@@ -835,6 +903,7 @@ class _ProviderEditSaveResult extends _ProviderEditResult {
     required this.useMultipleApiKeys,
     required this.apiKeyPool,
     required this.customHeaders,
+    required this.httpOptions,
     required this.requestLimitPerMinute,
     required this.maxConcurrentRequests,
     required this.priceRate,
@@ -853,6 +922,7 @@ class _ProviderEditSaveResult extends _ProviderEditResult {
   final bool useMultipleApiKeys;
   final List<core_proxy.ApiKeyInfo> apiKeyPool;
   final String customHeaders;
+  final core_proxy.ProviderHttpOptions httpOptions;
   final int requestLimitPerMinute;
   final int maxConcurrentRequests;
   final double? priceRate;
@@ -917,6 +987,9 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   late final TextEditingController _endpointController;
   late final TextEditingController _apiKeyController;
   late final TextEditingController _customHeadersController;
+  late final TextEditingController _connectTimeout;
+  late final TextEditingController _readTimeout;
+  late bool _gzipRequestBody;
   late final TextEditingController _requestLimitController;
   late final TextEditingController _maxConcurrentController;
   late final TextEditingController _priceRateController;
@@ -967,6 +1040,14 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     _nameController = TextEditingController(text: provider?.name ?? '');
     _endpointController = TextEditingController(text: provider?.endpoint ?? '');
     _apiKeyController = TextEditingController(text: provider?.apiKey ?? '');
+    final http = provider?.httpOptions;
+    _gzipRequestBody = http?.gzipRequestBody ?? false;
+    _connectTimeout = TextEditingController(
+      text: (http?.connectTimeoutSeconds ?? 60).toString(),
+    );
+    _readTimeout = TextEditingController(
+      text: (http?.readTimeoutSeconds ?? 1000).toString(),
+    );
     _customHeadersController = TextEditingController(
       text: provider?.customHeaders ?? '{}',
     );
@@ -1043,6 +1124,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     _endpointController.dispose();
     _apiKeyController.dispose();
     _customHeadersController.dispose();
+    _connectTimeout.dispose();
+    _readTimeout.dispose();
     _requestLimitController.dispose();
     _maxConcurrentController.dispose();
     _priceRateController.dispose();
@@ -1337,6 +1420,11 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
         snapshot = await widget.clients.servicesProviderQuotaService
             .refreshProviderQuota(providerId: saved.id, targetNodeId: null);
       } else {
+        if (_validateTimeout(_connectTimeout.text) != null ||
+            _validateTimeout(_readTimeout.text) != null) {
+          _validateProviderForm();
+          return;
+        }
         final draft = _buildDraftProfile(
           id: saved?.id ?? '',
           models: saved?.models ?? const <core_proxy.ModelProfile>[],
@@ -1646,6 +1734,21 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     );
   }
 
+  /// Validates positive seconds within the Core unsigned integer range.
+  String? _validateTimeout(String? text) {
+    final seconds = int.tryParse(text ?? '', radix: 10);
+    return seconds != null && seconds > 0 && seconds <= 0xffffffff
+        ? null
+        : context.l10n.settingsModelProviderInvalidNumber;
+  }
+
+  /// Collects the same settings for credential tests and saved profiles.
+  core_proxy.ProviderHttpOptions get _httpOptions => core_proxy.ProviderHttpOptions(
+    gzipRequestBody: _gzipRequestBody,
+    connectTimeoutSeconds: int.parse(_connectTimeout.text, radix: 10),
+    readTimeoutSeconds: int.parse(_readTimeout.text, radix: 10),
+  );
+
   core_proxy.ProviderProfile _buildDraftProfile({
     required String id,
     required List<core_proxy.ModelProfile> models,
@@ -1684,6 +1787,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       currentKeyIndex: 0,
       keyRotationMode: keyRotationMode,
       customHeaders: _customHeadersController.text,
+      httpOptions: _httpOptions,
       requestLimitPerMinute: reqLimit,
       maxConcurrentRequests: maxConc,
       priceRate: parseProviderPriceRate(_priceRateController.text),
@@ -1769,6 +1873,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             ? _keyPool
             : const <core_proxy.ApiKeyInfo>[],
         customHeaders: _customHeadersController.text,
+        httpOptions: _httpOptions,
         requestLimitPerMinute: int.parse(
           _requestLimitController.text,
           radix: 10,
@@ -2562,6 +2667,37 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                       ),
                                     ),
                                     const SizedBox(height: 12),
+                                    if (!_isLocalProvider && selectedCatalog.pluginPackageName == null) ...[
+                                      _RequestCompressionSelector(
+                                        gzip: _gzipRequestBody,
+                                        onChanged: (value) => setState(
+                                          () => _gzipRequestBody = value,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: _DialogTextField(
+                                              controller: _connectTimeout,
+                                              label: l10n.settingsModelConnectTimeout,
+                                              numberOnly: true,
+                                              validator: _validateTimeout,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: _DialogTextField(
+                                              controller: _readTimeout,
+                                              label: l10n.settingsModelReadTimeout,
+                                              numberOnly: true,
+                                              validator: _validateTimeout,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 12),
+                                    ],
                                     ProviderCustomHeadersEditor(
                                       controller: _customHeadersController,
                                     ),
@@ -4489,6 +4625,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
           currentKeyIndex: 0,
           keyRotationMode: 'STICKY_FAILOVER',
           customHeaders: result.customHeaders,
+          httpOptions: result.httpOptions,
           requestLimitPerMinute: result.requestLimitPerMinute,
           maxConcurrentRequests: result.maxConcurrentRequests,
           priceRate: result.priceRate,

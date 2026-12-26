@@ -36,6 +36,7 @@ use operit_util::ChatMarkupRegex::{attr_value, tag_ranges, ChatMarkupRegex};
 pub struct GeminiProvider {
     pub api_endpoint: String,
     pub key_getter: KeyGetter,
+    http_options: operit_model::ModelConfigData::ProviderHttpOptions,
 
     pub model_name: String,
     pub provider_type: String,
@@ -98,6 +99,7 @@ impl GeminiProvider {
     ) -> Self {
         Self {
             api_endpoint,
+            http_options: Default::default(),
             key_getter,
             model_name,
             provider_type,
@@ -166,7 +168,8 @@ impl GeminiProvider {
         &self,
         request: super::ProviderHttp::RequestBuilder,
     ) -> Result<super::ProviderHttp::Response, AiServiceError> {
-        let request = request.key_getter(self.key_getter.clone(), self.key_authentication());
+        let request = request.http_options(&self.http_options)
+            .key_getter(self.key_getter.clone(), self.key_authentication());
         if self.is_cancelled() {
             return Err(AiServiceError::RequestCancelled);
         }
@@ -728,6 +731,11 @@ impl GeminiProvider {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for GeminiProvider {
+    /// Applies the profile settings to the transport used for model requests.
+    fn set_http_options(&mut self, options: operit_model::ModelConfigData::ProviderHttpOptions) {
+        self.http_options = options;
+    }
+
     /// Returns cumulative server metadata independently of locally estimated counters.
     fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
         self.state.lock().expect("GeminiProvider state mutex poisoned").reportedUsage.clone()

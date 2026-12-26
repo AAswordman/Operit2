@@ -870,6 +870,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
           currentKeyIndex: provider.currentKeyIndex,
           keyRotationMode: provider.keyRotationMode,
           customHeaders: provider.customHeaders,
+          httpOptions: provider.httpOptions,
           requestLimitPerMinute: provider.requestLimitPerMinute,
           maxConcurrentRequests: provider.maxConcurrentRequests,
           priceRate: provider.priceRate,

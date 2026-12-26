@@ -238,6 +238,9 @@ pub fn retry_message(error_text: &str, retry_number: i32) -> String {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait AIService: Send + Sync {
+    /// Configures built-in HTTP providers; local and plugin services own their transport.
+    fn set_http_options(&mut self, _options: operit_model::ModelConfigData::ProviderHttpOptions) {}
+
     /// Returns only provider-reported usage for this request, independently of live estimates.
     fn reported_token_usage(&self) -> Option<ProviderUsageSnapshot> {
         None

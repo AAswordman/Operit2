@@ -1609,6 +1609,11 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         currentKeyIndex: 0,
         keyRotationMode: 'ROUND_ROBIN',
         customHeaders: '{}',
+        httpOptions: const core.ProviderHttpOptions(
+          gzipRequestBody: false,
+          connectTimeoutSeconds: 60,
+          readTimeoutSeconds: 1000,
+        ),
         requestLimitPerMinute: 0,
         maxConcurrentRequests: 1,
 
@@ -1630,6 +1635,11 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
     currentKeyIndex: 0,
     keyRotationMode: provider.keyRotationMode,
     customHeaders: '{}',
+    httpOptions: const core.ProviderHttpOptions(
+      gzipRequestBody: false,
+      connectTimeoutSeconds: 60,
+      readTimeoutSeconds: 1000,
+    ),
     requestLimitPerMinute: 0,
     maxConcurrentRequests: 1,
 

@@ -185,6 +185,7 @@ impl DeepseekResponsesPayloadAdapter {
 pub struct DeepseekProvider {
     pub api_endpoint: String,
     pub key_getter: KeyGetter,
+    http_options: operit_model::ModelConfigData::ProviderHttpOptions,
 
     pub model_name: String,
     pub provider_type: String,
@@ -229,6 +230,7 @@ impl DeepseekProvider {
     ) -> Self {
         Self {
             api_endpoint,
+            http_options: Default::default(),
             key_getter,
             model_name,
             provider_type,
@@ -404,7 +406,7 @@ impl DeepseekProvider {
 
     /// Reuses the same rich-content and transport behavior as Kotlin's OpenAI parent.
     fn open_ai_parent(&self, use_responses_api: bool) -> OpenAIProvider {
-        OpenAIProvider::new_with_capabilities(
+        let mut parent = OpenAIProvider::new_with_capabilities(
             self.api_endpoint.clone(),
             self.key_getter.clone(),
             self.model_name.clone(),
@@ -421,7 +423,9 @@ impl DeepseekProvider {
             ResponsesStreamProtocol::Deepseek
         } else {
             ResponsesStreamProtocol::OpenAi
-        })
+        });
+        parent.set_http_options(self.http_options.clone());
+        parent
     }
 
     /// Keeps Responses continuation data separate from the XML tool transcript.
@@ -668,6 +672,11 @@ mod responses_tests;
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for DeepseekProvider {
+    /// Applies the profile settings to the transport used for model requests.
+    fn set_http_options(&mut self, options: operit_model::ModelConfigData::ProviderHttpOptions) {
+        self.http_options = options;
+    }
+
     /// Reads the current transport's server report and retains it after settlement.
     fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
         let state = self.state.lock().expect("DeepseekProvider state mutex poisoned");
@@ -764,6 +773,7 @@ impl AIService for DeepseekProvider {
         }
 
         let response = super::ProviderHttp::post(&self.api_endpoint)
+            .http_options(&self.http_options)
             .key_getter(self.key_getter.clone(), KeyAuthentication::Bearer)
             .headers(self.headers()?)
             .json(&request_body)
@@ -805,6 +815,7 @@ impl AIService for DeepseekProvider {
             })
         };
         let response = super::ProviderHttp::post(&self.api_endpoint)
+            .http_options(&self.http_options)
             .key_getter(self.key_getter.clone(), KeyAuthentication::Bearer)
             .headers(self.headers()?)
             .json(&request_body)
