@@ -150,6 +150,24 @@ fn writeImportedMessageRows(
     replacePartRows(transaction, parts)
 }
 
+/// Replace the local revision set in the same transaction as the incoming records.
+fn replaceImportedChat(transaction: &mut SqliteTransaction<'_>, chat: &ChatEntity) -> Result<(), SqliteStoreError> {
+    upsertChat(transaction, chat)?;
+    for table in ["message_parts", "message_variants", "messages"] {
+        transaction.execute(&format!("DELETE FROM {table} WHERE chatId = ?1"), sqliteParams![chat.id])?;
+    }
+    Ok(())
+}
+
+/// Mirror the replacement once, before replaying the first imported batch.
+fn recordImportedReset(payload: &mut ChatSyncPayload, id: &str) {
+    for table in [DELETE_MESSAGES_FOR_CHAT, DELETE_VARIANTS_FOR_CHAT] {
+        payload.deletions.push(ChatSyncDeletion {
+            tableName: table.into(), chatId: id.into(), messageTimestamp: None, variantIndex: None,
+        });
+    }
+}
+
 impl SqlChatSyncStore {
     /// Reads the complete map from one exact persisted row without accepting missing records.
     pub fn readPluginExtensions(
@@ -282,20 +300,30 @@ impl SqlChatSyncStore {
         Ok(())
     }
 
-    /// Creates a chat and journals its bounded batches inside one SQLite transaction.
+    /// Commit all batches atomically. Only the first replacement operation clears old revisions.
     pub(crate) fn commitImportedChatMessageBatches(
         &self,
         chat: &ChatEntity,
+        replace: bool,
         write: impl FnOnce(
             &mut dyn FnMut(ChatSyncPayload) -> Result<(), SqliteStoreError>,
         ) -> Result<(), SqliteStoreError>,
     ) -> Result<(), SqlChatSyncStoreError> {
-        let params = chatInsertParams(chat)?;
+        crate::PluginExtensions::validatePluginExtensions(&chat.pluginExtensions)?;
         let createdAt = currentTimeMillis()?;
         self.store.transaction(|transaction| {
-            requireLiveChatId(transaction, &chat.id)?;
-            transaction.execute(chatInsertSql(), params)?;
+            if replace {
+                replaceImportedChat(transaction, chat)?;
+            } else {
+                requireLiveChatId(transaction, &chat.id)?;
+                transaction.execute(chatInsertSql(), chatInsertParams(chat)?)?;
+            }
+            let mut reset = replace;
             write(&mut |mut payload| {
+                if reset {
+                    recordImportedReset(&mut payload, &chat.id);
+                    reset = false;
+                }
                 validateImportedMessageRows(chat, &payload.messageRows, &payload.variantRows)
                     .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
                 writeImportedMessageRows(
@@ -327,33 +355,10 @@ impl SqlChatSyncStore {
         validateImportedMessageRows(&chat, &messages, &variants)?;
         let createdAt = currentTimeMillis()?;
         self.store.transaction(|transaction| {
-            upsertChat(transaction, &chat)?;
-            transaction.execute(
-                "DELETE FROM message_parts WHERE chatId = ?1",
-                sqliteParams![chat.id],
-            )?;
-            transaction.execute(
-                "DELETE FROM message_variants WHERE chatId = ?1",
-                sqliteParams![chat.id],
-            )?;
-            transaction.execute(
-                "DELETE FROM messages WHERE chatId = ?1",
-                sqliteParams![chat.id],
-            )?;
+            replaceImportedChat(transaction, &chat)?;
             writeImportedMessageRows(transaction, &messages, &variants, &parts)?;
             let mut payload = payloadInTransaction(transaction, &chat.id, None)?;
-            payload.deletions.push(ChatSyncDeletion {
-                tableName: DELETE_MESSAGES_FOR_CHAT.to_string(),
-                chatId: chat.id.clone(),
-                messageTimestamp: None,
-                variantIndex: None,
-            });
-            payload.deletions.push(ChatSyncDeletion {
-                tableName: DELETE_VARIANTS_FOR_CHAT.to_string(),
-                chatId: chat.id.clone(),
-                messageTimestamp: None,
-                variantIndex: None,
-            });
+            recordImportedReset(&mut payload, &chat.id);
             recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)
         })?;
         self.store.notifyInvalidated()?;

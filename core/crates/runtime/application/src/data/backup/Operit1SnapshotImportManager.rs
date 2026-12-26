@@ -713,27 +713,34 @@ impl Operit1SnapshotImportManager {
             };
             let manager = ChatHistoryManager::getInstanceWithStorage(self.storageHost.clone(), self.sqliteHost.clone(), self.paths.clone())
                 .map_err(|error| error.to_string())?;
+            let mut archive = readOperit1ChatMetadata(sourceSchema, connection, fileImportPlan, issues)?;
+            let cards = resolveOperit1ArchiveBindings(&mut archive, self.sqliteHost.clone(), self.storageHost.clone())?;
+            for workspace in archive.workspaces {
+                manager.upsertWorkspace(workspace).map_err(|error| error.to_string())?;
+            }
             let mut chatCount = 0;
             let mut messageCount = 0;
-            visitOperit1Chats(sourceSchema, connection, fileImportPlan, &mut onMessageParsed, issues, &mut |mut archive, issues| {
-                AppLogger::trace_detail("Operit1SnapshotImport", &format!("writing conversation messages={}", archive.chats[0].messages.len()));
-                let id = archive.chats[0].id.clone();
-                if let Err(error) = resolveOperit1ArchiveBindings(&mut archive, self.sqliteHost.clone(), self.storageHost.clone()) {
-                    issues.push(format!("chats/character_bindings: {error}"));
+            for (index, chat) in archive.chats.into_iter().enumerate() {
+                let mut written = 0;
+                let result = manager.importArchivedChatStream(&chat, |write| {
+                    streamOperit1Messages(connection, sourceSchema, &chat.id, |mut message| {
+                        adoptOperit1Authors(&mut message, &cards)?;
+                        write(message)?;
+                        written += 1;
+                        onMessageParsed(index + 1);
+                        Ok(())
+                    })
+                });
+                if let Err(error) = result {
+                    issues.push(format!("chats/{}: {error}", chat.id));
+                    continue;
                 }
-                let result = manager.importChatArchiveWithSkipped(archive, |_, _, messages| {
-                    chatCount += 1;
-                    messageCount += messages as i32;
-                }, |id, error| {
-                    issues.push(format!("chats/{id}: {error}（可能已部分写入，请核对）"));
-                }).map_err(|error| error.to_string())?;
-                if result.skipped == 0 {
-                    if let Err(error) = publishOperit1ArchiveBindings(std::slice::from_ref(&id), self.sqliteHost.clone(), self.storageHost.clone()) {
-                        issues.push(format!("chats/{id}/bindings: {error}"));
-                    }
+                chatCount += 1;
+                messageCount += written;
+                if let Err(error) = publishOperit1ArchiveBindings(std::slice::from_ref(&chat.id), self.sqliteHost.clone(), self.storageHost.clone()) {
+                    issues.push(format!("chats/{}/bindings: {error}", chat.id));
                 }
-                Ok(())
-            })?;
+            }
             Ok((chatCount, messageCount))
         })
     }

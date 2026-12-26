@@ -398,38 +398,39 @@ impl SnapshotImportManager {
         let source = self.archiveTransferManager.openStagedArchive(&archive)?;
         let importer = self.operit1Importer();
         let (resultSender, resultReceiver) = tokio::sync::oneshot::channel();
-        // Keep the synchronous migration on the host-owned scheduler. The
-        // importer performs blocking storage/SQLite work, and the scheduler
-        // is the runtime's supported boundary for that work; do not create a
-        // task/thread directly here.
+        // Run SQLite on the host storage worker. Keep the sender outside the panic boundary.
         defaultHostRuntimeTaskSchedulerHost()
-            .scheduleHostRuntimeAsyncTask(
+            .scheduleHostRuntimeBlockingAsyncTask(
                 "operit1-snapshot-import",
                 Box::new(move || {
                     Box::pin(async move {
-                        publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress {
-                            stage: "parse".to_string(),
-                            title: "解析快照".to_string(),
-                            detail: "正在读取 Operit1 快照内容。".to_string(),
-                            progress: 0.04,
-                            active: true,
-                        });
-                        let _ = resultSender.send(importer.importSnapshotSource(
-                            source,
-                            sections.unwrap_or_else(|| {
-                                [
-                                    "model_config",
-                                    "speech",
-                                    "preferences",
-                                    "files",
-                                    "characters",
-                                    "chats",
-                                    "statistics",
-                                ]
-                                .map(str::to_string)
-                                .to_vec()
-                            }),
-                        ));
+                        let outcome = operit_link::isolation::future("Operit1 snapshot import", async {
+                            publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress {
+                                stage: "parse".to_string(),
+                                title: "解析快照".to_string(),
+                                detail: "正在读取 Operit1 快照内容。".to_string(),
+                                progress: 0.04,
+                                active: true,
+                            });
+                            Ok(importer.importSnapshotSource(
+                                source,
+                                sections.unwrap_or_else(|| {
+                                    [
+                                        "model_config",
+                                        "speech",
+                                        "preferences",
+                                        "files",
+                                        "characters",
+                                        "chats",
+                                        "statistics",
+                                    ]
+                                    .map(str::to_string)
+                                    .to_vec()
+                                }),
+                            ))
+                        }).await;
+                        let result = outcome.unwrap_or_else(|error| Err(error.to_string()));
+                        let _ = resultSender.send(result);
                     })
                 }),
             )

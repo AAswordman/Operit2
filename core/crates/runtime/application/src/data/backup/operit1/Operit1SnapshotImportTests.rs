@@ -760,7 +760,8 @@ fn importChatsWithWorkspacePaths(
         &mut connection,
         &SnapshotFileImportPlan::new(),
         &mut |_| parsed += 1, &mut Vec::new())?;
-    assert_eq!(parsed, paths.len());
+    assert_eq!(parsed, archive.chats.len());
+    assert!(archive.chats.iter().all(|chat| chat.messages.len() == 1));
     Ok(archive)
 }
 
@@ -1502,7 +1503,7 @@ fn memory_settings_xml_retains_declared_preferences() {
 #[test]
 fn memory_settings_xml_encoding_error_identifies_the_entry() {
     let entry = "payload/shared_prefs/memory_search_settings_default.xml";
-    let fixture = snapshotWithDamagedEntry(entry, b"<map>\xff</map>");
+    let fixture = snapshotReplacingEntry(entry, b"<map>\xff</map>");
     let parsed = ParsedOperit1Snapshot::fromSource(fixture).unwrap();
     let profiles = buildOperit1MemorySpaces(&parsed).unwrap();
     let error = readOperit1MemorySettings(&parsed, &profiles["default"]).unwrap_err();
@@ -1680,8 +1681,8 @@ fn operit1_message_authors_are_adopted_without_scanning_existing_core_history() 
     }
 }
 
-/// Replaces one ZIP entry with a damaged payload while preserving all independent sections.
-fn snapshotWithDamagedEntry(entry: &str, bytes: &[u8]) -> Arc<SnapshotFixture> {
+/// Replaces one ZIP entry while preserving all independent sections.
+fn snapshotReplacingEntry(entry: &str, bytes: &[u8]) -> Arc<SnapshotFixture> {
     let fixture = completeSnapshotFixture(21);
     let mut original = zip::ZipArchive::new(Cursor::new(&fixture.bytes)).unwrap();
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -1696,12 +1697,34 @@ fn snapshotWithDamagedEntry(entry: &str, bytes: &[u8]) -> Arc<SnapshotFixture> {
     Arc::new(SnapshotFixture { bytes: writer.finish().unwrap().into_inner(), databasePath })
 }
 
+/// Cross a page boundary with duplicate Room timestamps and verify the persisted message sequence.
+#[test]
+fn room_import_streams_duplicate_timestamps_across_pages() {
+    let root = std::env::temp_dir().join(format!("operit1-pages-{}", Uuid::new_v4()));
+    let (manager, host) = snapshotImportManager(&root);
+    let fixture = completeSnapshotFixture(21);
+    TestSqliteConnection::open(&fixture.databasePath).executeBatch(
+        "DELETE FROM messages;
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<130)
+         INSERT INTO messages(messageId,chatId,sender,content,timestamp,orderIndex,roleName,provider,modelName)
+         SELECT 'm'||i,'source-chat','user','body-'||i,CASE WHEN i=64 THEN 63 ELSE i END,i,'','','' FROM n;"
+    );
+    let snapshot = snapshotReplacingEntry(ENTRY_DATABASE, &std::fs::read(&fixture.databasePath).unwrap());
+    let result = manager.importSnapshotSource(snapshot, vec!["chats".into()]).unwrap();
+    assert_eq!(result.importedMessages, 131, "{:?}", result.issues);
+    let history = ChatHistoryManager::getInstanceWithStorage(host.clone(), host, manager.paths.clone()).unwrap();
+    let rows = history.loadChatMessagesRange("source-chat".into(), "asc".into(), 0, 130).unwrap();
+    assert_eq!(rows.len(), 131);
+    assert_eq!(rows.iter().map(|row| row.timestamp).collect::<HashSet<_>>().len(), 131);
+    assert!(rows.iter().any(|row| row.timestamp == 64 && row.displayText() == "body-64"));
+}
+
 /// A broken model protobuf must not prevent preview or importing only historical chats.
 #[test]
 fn damaged_models_do_not_block_selected_chats() {
     let root = std::env::temp_dir().join(format!("operit1-partial-models-{}", Uuid::new_v4()));
     let (manager, _) = snapshotImportManager(&root);
-    let fixture = snapshotWithDamagedEntry(ENTRY_MODEL_CONFIGS, &[0xff]);
+    let fixture = snapshotReplacingEntry(ENTRY_MODEL_CONFIGS, &[0xff]);
     let preview = manager.inspectSnapshotSource(fixture.clone()).unwrap();
     assert_eq!(preview.chatCount, 1);
     assert!(preview.modelConfig.configs.is_empty());
@@ -1721,7 +1744,7 @@ fn invalid_speech_does_not_block_files_or_chats() {
     let root = std::env::temp_dir().join(format!("operit1-partial-speech-{}", Uuid::new_v4()));
     let (manager, _) = snapshotImportManager(&root);
     let speech = datastoreFixture(&[("tts_service_type", "UNKNOWN_TTS")], &[]);
-    let fixture = snapshotWithDamagedEntry(ENTRY_SPEECH_SERVICES, &speech);
+    let fixture = snapshotReplacingEntry(ENTRY_SPEECH_SERVICES, &speech);
     let result = manager.importSnapshotSource(fixture, vec!["speech".into(), "files".into(), "chats".into()]).unwrap();
     assert!(!result.completedSections.iter().any(|section| section == "speech"));
     assert!(result.completedSections.iter().any(|section| section == "files"));

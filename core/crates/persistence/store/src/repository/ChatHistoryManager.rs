@@ -798,7 +798,36 @@ impl ChatHistoryManager {
         read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
     ) -> Result<String, String> {
         let chat = ChatEntity::create(title);
-        self.syncStore.commitImportedChatMessageBatches(&chat, |writeBatch| {
+        self.writeMessageStream(&chat, false, read)?;
+        Ok(chat.id)
+    }
+
+    /// Restore Room order and original chat metadata while streaming messages from a separate database.
+    pub fn importArchivedChatStream(
+        &self,
+        metadata: &OperitArchivedChat,
+        read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if !metadata.messages.is_empty() {
+            return Err("Streamed import requires metadata without message bodies".into());
+        }
+        let chat = ChatEntity::fromChatHistory(&metadata.toChatHistory()?);
+        let exists = self.chatExists(chat.id.clone()).map_err(|error| error.to_string())?;
+        self.writeMessageStream(&chat, true, read)?;
+        if !exists {
+            self.createBinding(&chat.id).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Flush full batches without retaining previous messages or rereading the completed chat.
+    fn writeMessageStream(
+        &self,
+        chat: &ChatEntity,
+        restore: bool,
+        read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.syncStore.commitImportedChatMessageBatches(chat, restore, |writeBatch| {
             let mut batch = ChatSyncPayload::default();
             let mut messageCount = 0_i64;
             let mut previousTimestamp = None;
@@ -809,7 +838,7 @@ impl ChatHistoryManager {
                 }
                 let result = (|| {
                     let timestamp = message.baseMessage.timestamp;
-                    if previousTimestamp.is_some_and(|previous| timestamp <= previous) {
+                    if !restore && previousTimestamp.is_some_and(|previous| timestamp <= previous) {
                         return Err(SqliteStoreError::Message(format!(
                             "Imported message timestamps must be strictly increasing: {timestamp}"
                         )));
@@ -840,10 +869,11 @@ impl ChatHistoryManager {
             if messageCount == 0 || !batch.messageRows.is_empty() {
                 writeBatch(batch)?;
             }
-            self.createBinding(&chat.id)
-                .map_err(|error| SqliteStoreError::Message(error.to_string()))
-        }).map_err(|error| error.to_string())?;
-        Ok(chat.id)
+            if !restore {
+                self.createBinding(&chat.id).map_err(|error| SqliteStoreError::Message(error.to_string()))?;
+            }
+            Ok(())
+        }).map_err(|error| error.to_string())
     }
 
     #[allow(non_snake_case)]
