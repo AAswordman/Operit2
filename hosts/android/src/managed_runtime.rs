@@ -1,25 +1,71 @@
-use std::process::Stdio;
+use std::sync::Arc;
 
 use operit_host_api::{
-    HostError, HostResult, ManagedRuntimeHost, ManagedRuntimeProcess, ManagedRuntimeProgram,
-    RuntimeCommandOutput, RuntimeProcessRequest,
+    HostResult, ManagedRuntimeHost, ManagedRuntimeProcess, ManagedRuntimeProgram,
+    RuntimeCommandOutput, RuntimeProcessRequest, RuntimeStorageHost, TerminalProfile,
+    TerminalProfileSettings,
 };
 
 use crate::runtime_common::{
-    buildAndroidProotCommand, requiredAndroidRuntimePath, validateRootfsExecutable, PROOT_NO_SECCOMP,
+    buildAndroidProotCommand, requiredAndroidRuntimePath, PROOT_NO_SECCOMP,
 };
 
 #[path = "../../common/managed_runtime_process.rs"]
 mod managed_runtime_process;
 use managed_runtime_process::NativeManagedRuntimeProcess;
 
-#[derive(Clone, Default)]
-pub struct AndroidManagedRuntimeHost;
+#[derive(Clone)]
+pub struct AndroidManagedRuntimeHost {
+    runtimeStorage: Arc<dyn RuntimeStorageHost>,
+}
 
 impl AndroidManagedRuntimeHost {
-    /// Creates an Android managed runtime host.
-    pub fn new() -> Self {
-        Self
+    /// Creates an Android managed runtime host using the device's terminal profile registry.
+    pub fn new(runtimeStorage: Arc<dyn RuntimeStorageHost>) -> Self {
+        Self { runtimeStorage }
+    }
+
+    /// Returns the preferred configured chroot, if one is valid and Root can launch it.
+    fn configuredChrootProfile(&self) -> HostResult<Option<TerminalProfile>> {
+        let path = operit_host_api::RuntimeStorageLayout::TERMINAL_PROFILES_PATH;
+        if !self.runtimeStorage.exists(path)? {
+            return Ok(None);
+        }
+        let settings = TerminalProfileSettings::fromBytes(&self.runtimeStorage.readBytes(path)?)?;
+        settings.validate()?;
+        let profile = settings
+            .profiles
+            .iter()
+            .filter(|profile| profile.terminal == "chroot" && profile.terminalType == "bash")
+            .min_by_key(|profile| profile.id != settings.defaultProfileId)
+            .cloned();
+        Ok(profile.filter(crate::terminal::androidChrootProfileAvailable))
+    }
+
+    /// Builds a managed command with chroot preferred and PRoot as the availability fallback.
+    fn buildRuntimeCommand(
+        &self,
+        executable: &str,
+        request: &RuntimeProcessRequest,
+    ) -> HostResult<std::process::Command> {
+        if let Some(profile) = self.configuredChrootProfile()? {
+            crate::terminal::validateAndroidChrootExecutable(&profile, executable)?;
+            return crate::terminal::buildAndroidChrootRuntimeCommand(
+                &profile,
+                executable,
+                &request.args,
+                request.cwd.as_deref(),
+                &request.env,
+            );
+        }
+        let mut command = buildAndroidProotCommand(executable, request.cwd.as_deref())?;
+        command.args(&request.args);
+        command.envs(&request.env);
+        command.env_remove(PROOT_NO_SECCOMP);
+        command.stdin(std::process::Stdio::piped());
+        command.stdout(std::process::Stdio::piped());
+        command.stderr(std::process::Stdio::piped());
+        Ok(command)
     }
 }
 
@@ -48,39 +94,34 @@ impl ManagedRuntimeHost for AndroidManagedRuntimeHost {
                 ManagedRuntimeProgram::Command(name) => name,
             },
         };
-        validateRootfsExecutable(&executable)?;
+        if let Some(profile) = self.configuredChrootProfile()? {
+            crate::terminal::validateAndroidChrootExecutable(&profile, &executable)?;
+        } else {
+            crate::runtime_common::validateRootfsExecutable(&executable)?;
+        }
         Ok(executable)
     }
 
-    /// Starts a persistent Android proot managed runtime process with piped stdio.
+    /// Starts a persistent managed runtime process in chroot when available, otherwise PRoot.
     fn startRuntimeProcess(
         &self,
         request: RuntimeProcessRequest,
     ) -> HostResult<Box<dyn ManagedRuntimeProcess>> {
         let executable = self
             .resolveRuntimeExecutable(request.program.clone(), request.executablePath.as_deref())?;
-        let mut command = buildAndroidProotCommand(&executable, request.cwd.as_deref())?;
-        command.args(request.args);
-        command.envs(request.env);
-        command.env_remove(PROOT_NO_SECCOMP);
-        command.stdin(Stdio::piped());
-        command.stdout(Stdio::piped());
-        command.stderr(Stdio::piped());
+        let mut command = self.buildRuntimeCommand(&executable, &request)?;
 
         NativeManagedRuntimeProcess::start(command.spawn()?)
     }
 
-    /// Runs a one-shot Android proot managed runtime command and captures output.
+    /// Runs a one-shot managed runtime command in chroot when available, otherwise PRoot.
     fn runRuntimeCommand(
         &self,
         request: RuntimeProcessRequest,
     ) -> HostResult<RuntimeCommandOutput> {
         let executable = self
             .resolveRuntimeExecutable(request.program.clone(), request.executablePath.as_deref())?;
-        let mut command = buildAndroidProotCommand(&executable, request.cwd.as_deref())?;
-        command.args(request.args);
-        command.envs(request.env);
-        command.env_remove(PROOT_NO_SECCOMP);
+        let command = self.buildRuntimeCommand(&executable, &request)?;
         NativeManagedRuntimeProcess::run(command)
     }
 }
