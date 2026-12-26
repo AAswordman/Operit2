@@ -7,6 +7,8 @@ import 'package:operit2/l10n/AppLocalization.dart';
 const XTypeGroup rawSnapshotFileTypeGroup = XTypeGroup(
   label: 'Operit snapshot',
   extensions: <String>['opsnapshot', 'zip'],
+  // Android providers may report the custom extension as generic binary data.
+  mimeTypes: <String>['application/zip', 'application/octet-stream'],
 );
 
 /// Reviews the same snapshot metadata in Settings and offline identity maintenance.

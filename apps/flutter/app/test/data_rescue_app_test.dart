@@ -715,7 +715,12 @@ class _BackupPicker extends FileSelectorPlatform {
     required void Function(int completed, int? total) onProgress,
     List<XTypeGroup>? acceptedTypeGroups,
   }) async {
-    expect(acceptedTypeGroups!.single.extensions, ['opsnapshot', 'zip']);
+    final group = acceptedTypeGroups!.single;
+    expect(group.extensions, ['opsnapshot', 'zip']);
+    expect(
+      group.mimeTypes,
+      unorderedEquals(['application/zip', 'application/octet-stream']),
+    );
     onProgress(65536, null);
     return file;
   }
@@ -725,7 +730,7 @@ class _BackupPicker extends FileSelectorPlatform {
 class _PickedBackup extends XFile {
   /// Creates a sized source without disk storage.
   _PickedBackup({this.failLength = false, this.size = 2500000})
-    : super('/selected/backup.zip');
+    : super('/selected/backup.opsnapshot');
   final int size;
   final bool failLength;
   final ranges = <int>[];
