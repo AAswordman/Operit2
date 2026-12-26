@@ -381,8 +381,10 @@ class _AnimatedSidebarRowsState extends State<_AnimatedSidebarRows> {
   }
 
   Widget _buildAnimatedRow(_SidebarRow row, Animation<double> animation) {
-    final curved = CurveTween(curve: ChatActivityDisclosure.curve).animate(
-      animation,
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: ChatActivityDisclosure.curve,
+      reverseCurve: ChatActivityDisclosure.reverseCurve,
     );
     return ChatActivityDisclosure.buildTransition(
       KeyedSubtree(key: ValueKey<String>(row.id), child: row.build()),

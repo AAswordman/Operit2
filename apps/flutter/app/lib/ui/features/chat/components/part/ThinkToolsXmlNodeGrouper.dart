@@ -19,7 +19,7 @@ import 'ToolDisplayComponents.dart';
 
 const Duration _groupFadeDuration = Duration(milliseconds: 800);
 const Duration _contentFadeDuration = Duration(milliseconds: 200);
-const Duration _arrowRotationDuration = Duration(milliseconds: 300);
+const Duration _arrowRotationDuration = _contentFadeDuration;
 const Duration _instantDuration = Duration.zero;
 
 class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {

@@ -10,7 +10,8 @@ import '../../../../../core/application/AppVisibilityService.dart';
 import '../../../../../core/logging/ClientLogger.dart';
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
-import '../../../../../data/preferences/UserPreferencesManager.dart' show UserPreferencesManager;
+import '../../../../../data/preferences/UserPreferencesManager.dart'
+    show UserPreferencesManager;
 import '../ChatCompactionMessage.dart';
 import '../style/input/agent/AgentInputMenuPopup.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -86,6 +87,7 @@ class _ChatContextStatsTopBarButtonState
   int _compressionModeReadGeneration = 0;
   ContextCompressionMode? _compressionMode;
   bool _compressionModeLoading = false;
+  bool _compressionModeSaving = false;
 
   ContextVisualMode _contextVisualMode = ContextVisualMode.segmented;
   NodeLabelDisplayMode _nodeDisplayMode = NodeLabelDisplayMode.auto;
@@ -376,26 +378,30 @@ class _ChatContextStatsTopBarButtonState
   }
 
   Future<void> _changeCompressionMode(ContextCompressionMode mode) async {
-    if (_compressionModeLoading) return;
+    if (_compressionModeLoading || _compressionModeSaving) return;
     final enabled = mode == ContextCompressionMode.dynamicMode;
     if (_compressionMode == mode) return;
+    final previousMode = _compressionMode;
     setState(() {
-      _compressionModeLoading = true;
+      _compressionMode = mode;
+      _compressionModeSaving = true;
       _compactError = null;
     });
     try {
       await const UserPreferencesManager().saveDynamicCompression(enabled);
       if (!mounted) return;
-      setState(() {
-        _compressionMode = mode;
-        _compressionModeLoading = false;
-      });
+      setState(() => _compressionModeSaving = false);
     } catch (error, stack) {
-      ClientLogger.e('Failed to save compression mode',
-          tag: 'ChatContextStats', error: error, stackTrace: stack);
+      ClientLogger.e(
+        'Failed to save compression mode',
+        tag: 'ChatContextStats',
+        error: error,
+        stackTrace: stack,
+      );
       if (mounted) {
         setState(() {
-          _compressionModeLoading = false;
+          _compressionMode = previousMode;
+          _compressionModeSaving = false;
           _compactError = context.l10n.chatShareSaveFailed;
         });
       }
@@ -585,6 +591,7 @@ class _ChatContextStatsTopBarButtonState
       _isOpen = false;
       _compressionMode = null;
       _compressionModeLoading = false;
+      _compressionModeSaving = false;
       _clearObservations();
     });
   }
@@ -594,6 +601,7 @@ class _ChatContextStatsTopBarButtonState
     if (entry == null || _closingMenu) return;
     _closingMenu = true;
     _compressionModeReadGeneration++;
+    setState(() => _isOpen = false);
     entry.markNeedsBuild();
     await _menuTransitionKey.currentState?.dismiss();
     if (mounted && identical(_menuEntry, entry)) _closeMenu();
@@ -601,6 +609,7 @@ class _ChatContextStatsTopBarButtonState
 
   /// Attaches the menu independently of the anchor's covered semantics subtree.
   void _toggleMenu() {
+    if (_closingMenu) return;
     if (_isOpen) {
       unawaited(_dismissMenu());
       return;
@@ -694,14 +703,14 @@ class _ChatContextStatsTopBarButtonState
                                 loadFailed: _loadFailed,
                                 visualMode: _contextVisualMode,
                                 compressionMode: _compressionMode,
-                                compressionModeLoading:
-                                    _compressionModeLoading,
+                                compressionModeLoading: _compressionModeLoading,
                                 compacting: _compacting,
                                 canCompact: canCompact,
                                 compactError: _compactError,
                                 onVisualModeChanged: (mode) =>
                                     setState(() => _contextVisualMode = mode),
-                                onCompressionModeChanged: _changeCompressionMode,
+                                onCompressionModeChanged:
+                                    _changeCompressionMode,
                                 onCompactPressed: _triggerCompaction,
                                 onRefreshPressed: _loadAllData,
                                 pollingSummary: _refreshingSummary,

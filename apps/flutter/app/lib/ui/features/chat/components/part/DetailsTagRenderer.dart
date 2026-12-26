@@ -56,7 +56,7 @@ class _DetailsTagRendererState extends State<DetailsTagRenderer> {
             },
           ),
           AnimatedSwitcher(
-            duration: const Duration(milliseconds: 220),
+            duration: const Duration(milliseconds: 200),
             switchInCurve: Curves.easeOutCubic,
             switchOutCurve: Curves.easeInCubic,
             transitionBuilder: (child, animation) {
