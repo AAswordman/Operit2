@@ -2189,11 +2189,9 @@ impl ChatServiceCore {
             crate::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::dispatchBeforeHistoryTruncate(&toolHandler, &chatId, messageTimestamp).await?;
             processing.cancelMessageForDestructiveMutation(chatId.clone()).await?;
             if let Some((workspaceChatId, workspacePath)) = workspace {
-                if matches!(WorkspaceBackupManager::getInstance(context)
-                    .restoreWorkspaceForMessage(workspacePath, messageTimestamp, Some(workspaceChatId)),
-                    WorkspaceRewindOutcome::Unavailable) {
-                    return Err("Workspace history snapshot is unavailable".to_string());
-                }
+                // An unavailable file snapshot must not block undo or edit-and-resend.
+                WorkspaceBackupManager::getInstance(context)
+                    .restoreWorkspaceForMessage(workspacePath, messageTimestamp, Some(workspaceChatId));
             }
             history.truncateChatHistoryForChat(chatId, Some(messageTimestamp))?;
             Ok(target)

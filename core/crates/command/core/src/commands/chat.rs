@@ -233,7 +233,7 @@ async fn rollback_chat(
             "Rolled back {chatId} to message {messageTimestamp}"
         ));
     } else {
-        output.push_stdout_line("Rollback not applied: message must exist and be a user message, and its workspace snapshot must still be available (only the latest editing turn is kept; use Git for older changes)");
+        output.push_stdout_line("Rollback not applied: message must exist and be a user message");
     }
     output.setJsonStdout(json!({
         "chatId": chatId,

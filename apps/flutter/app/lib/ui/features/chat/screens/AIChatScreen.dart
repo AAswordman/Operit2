@@ -2932,65 +2932,34 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
   }
 
-  /// Previews the exact persisted message and reports failures before requesting confirmation.
+  /// Previews file changes and runs the requested rewind for the same message.
   Future<void> _showWorkspaceChangeConfirm({
     required WorkspaceChangeConfirmMode mode,
     required String chatId,
     required int messageTimestamp,
     required Future<void> Function() onConfirm,
   }) async {
-    final List<WorkspaceFileChange>? changes;
     try {
-      changes = await _viewModel.previewWorkspaceChangesForMessage(
+      final changes = await _viewModel.previewWorkspaceChangesForMessage(
         chatId,
         messageTimestamp,
       );
+      if (!mounted) return;
+      await WorkspaceChangeConfirmDialog.confirmIfAvailable(
+        context: context,
+        mode: mode,
+        changes: changes,
+        onConfirm: onConfirm,
+      );
     } catch (error, stackTrace) {
       ClientLogger.e(
-        'Failed to preview workspace changes',
+        'Failed to rewind chat history',
         tag: 'AIChatScreen',
         error: error,
         stackTrace: stackTrace,
       );
       if (mounted) _showLocalToast(error.toString());
-      return;
     }
-    if (!mounted) {
-      return;
-    }
-    final workspaceChanges = changes;
-    if (workspaceChanges == null) {
-      await showDialog<void>(
-        context: context,
-        builder: (context) {
-          return AlertDialog(
-            title: Text(
-              mode == WorkspaceChangeConfirmMode.rollback
-                  ? context.l10n.chatCannotRollback
-                  : context.l10n.chatCannotEditAndResend,
-            ),
-            content: Text(context.l10n.chatWorkspaceSnapshotOverwritten),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: Text(context.l10n.settingsRuntimePairingRevokedConfirm),
-              ),
-            ],
-          );
-        },
-      );
-      return;
-    }
-    await showDialog<void>(
-      context: context,
-      builder: (context) {
-        return WorkspaceChangeConfirmDialog(
-          mode: mode,
-          changes: workspaceChanges,
-          onConfirm: onConfirm,
-        );
-      },
-    );
   }
 
   /// Regenerates one AI message identified by its timestamp.

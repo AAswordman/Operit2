@@ -4871,9 +4871,6 @@
       }
     }
   },
-  "chatCannotRollback": "Cannot roll back",
-  "chatCannotEditAndResend": "Cannot edit and resend",
-  "chatWorkspaceSnapshotOverwritten": "Only the latest workspace changes can be restored. This message’s snapshot was overwritten by later changes; use Git to manage the files.",
   "chatRegenerateBusy": "This conversation is busy. Wait for it to finish before regenerating.",
   "chatInsertSummaryError": "Failed to insert summary: {error}",
   "@chatInsertSummaryError": {

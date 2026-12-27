@@ -26,6 +26,9 @@ fn summary_memory_edits_are_persisted() {
             host.hostJavaScriptRuntimeHost = Some(Arc::new(operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new()));
             host.hostRuntimeTaskSchedulerHost = Some(Arc::new(operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
             let app = OperitApplication::newWithContext(host);
+            operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::reloadRegistry(
+                app.toolHandler.getOrCreatePackageManager(),
+            ).await.unwrap();
             let database = AppDatabase::getDatabaseWithStorage(storage, RuntimeStorePaths::default()).unwrap();
             database.chatDao().insertChat(ChatEntity::new("chat".into(), "Summary editing".into(), 1)).unwrap();
             let mut holder = app.chatRuntimeHolder.lock().await;
@@ -101,6 +104,22 @@ fn summary_memory_edits_are_persisted() {
             assert!(core.previewWorkspaceChangesForMessage("chat".into(), 999).await.is_err());
             assert_eq!(core.chatHistoryDelegate.chatHistoryManager.loadChatMessageVariant("chat", 200, 0)
                 .unwrap().displayText(), "Input 200");
+
+            // A newer file snapshot must not prevent undoing the earlier message.
+            let workspace = root.join("workspaces/project");
+            let backup = workspace.join(".operit/backups/chat");
+            std::fs::create_dir_all(&backup).unwrap();
+            std::fs::write(workspace.join("keep.txt"), "latest").unwrap();
+            std::fs::write(backup.join("state.json"), r#"{"turnTimestamp":259,"workspacePath":"/operitapp/workspaces/project","files":{"keep.txt":{"before":null,"after":"new"}}}"#).unwrap();
+            core.bindChatToWorkspace("chat".into(), "/operitapp/workspaces/project".into()).unwrap();
+            assert_eq!(core.previewWorkspaceChangesForMessage("chat".into(), 200).await.unwrap(), None);
+            let rollback = core.rollbackToMessage("chat".into(), 200);
+            drop(holder);
+            assert_eq!(rollback.await.unwrap().as_deref(), Some("Input 200"));
+            assert!(database.messageDao().getMessageByTimestamp("chat", 123).unwrap().is_some());
+            assert!(database.messageDao().getMessageByTimestamp("chat", 200).unwrap().is_none());
+            assert!(database.messageDao().getMessageByTimestamp("chat", 259).unwrap().is_none());
+            assert_eq!(std::fs::read_to_string(workspace.join("keep.txt")).unwrap(), "latest");
         });
     }).unwrap().join().unwrap();
 }
