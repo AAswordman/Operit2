@@ -92,6 +92,7 @@ class _DrawerContentState extends State<DrawerContent> {
   static const int _previewLimit = 4;
   static const int _previewStep = 10;
   static final Set<String> _rememberedCollapsedWorkspaces = <String>{};
+  late _DrawerHistoryIndex _historyIndex = _DrawerHistoryIndex(widget.histories);
   final ScrollController _historyScrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   final Set<String> _collapsedWorkspaces = Set<String>.of(
@@ -177,20 +178,29 @@ class _DrawerContentState extends State<DrawerContent> {
               : _rememberedCollapsedWorkspaces,
         );
     }
-    if (_workspaceMembershipFingerprint(oldWidget.histories) !=
-        _workspaceMembershipFingerprint(widget.histories)) {
-      unawaited(_loadWorkspaces());
+    if (!identical(oldWidget.histories, widget.histories)) {
+      _historyIndex = _DrawerHistoryIndex(widget.histories);
+      if (_workspaceMembershipChanged(oldWidget.histories)) {
+        unawaited(_loadWorkspaces());
+      }
     }
   }
 
-  String _workspaceMembershipFingerprint(
-    List<core_proxy.ChatHistoryListItem> histories,
-  ) => histories
-      .map(
-        (history) =>
-            '${history.id}:${history.workspaceId ?? ''}:${history.workspaceName ?? ''}',
-      )
-      .join('|');
+  /// Checks the immutable snapshots without allocating two full history strings.
+  bool _workspaceMembershipChanged(List<core_proxy.ChatHistoryListItem> before) {
+    final after = widget.histories;
+    if (before.length != after.length) return true;
+    for (var i = 0; i < after.length; i++) {
+      final a = before[i];
+      final b = after[i];
+      if (a.id != b.id ||
+          a.workspaceId != b.workspaceId ||
+          a.workspaceName != b.workspaceName) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   Future<void> _loadWorkspaces() async {
     final generation = ++_workspaceLoadGeneration;
@@ -392,7 +402,8 @@ class _DrawerContentState extends State<DrawerContent> {
   );
 
   /// Provides the group destination even before the first unbound chat exists.
-  _WorkspaceSection _unboundSection() => _WorkspaceSection(
+  _WorkspaceSection _unboundSection({ChatHistoryTree? tree}) => _WorkspaceSection(
+    tree: tree,
     key: 'workspace:unbound',
     label: context.l10n.uiDrawerContentWorkspaceLabel,
     canCreate: true,
@@ -765,61 +776,43 @@ class _DrawerContentState extends State<DrawerContent> {
           .contains(query) ||
       _workspaceLabel(history).toLowerCase().contains(query);
 
-  /// Projects persisted workspaces first, then places canonical chats inside them.
-  List<_WorkspaceSection> _workspaceSections({bool filter = true}) {
+  /// Projects workspaces in display order, filtering branches only during search.
+  List<_WorkspaceSection> _workspaceSections() {
     final query = _searchController.text.trim().toLowerCase();
-    final historiesByWorkspace =
-        <String?, List<core_proxy.ChatHistoryListItem>>{};
-    for (final history in widget.histories) {
-      final workspaceId = history.workspaceId?.trim();
-      historiesByWorkspace
-          .putIfAbsent(
-            workspaceId == null || workspaceId.isEmpty ? null : workspaceId,
-            () => <core_proxy.ChatHistoryListItem>[],
-          )
-          .add(history);
+    final historiesByWorkspace = _historyIndex.byWorkspace;
+
+    /// Keeps each match's ancestors and preserves the original row order.
+    ChatHistoryTree? visibleTree(ChatHistoryTree? tree) {
+      if (query.isEmpty || tree == null) return tree;
+      final ids = tree.matching((history) => _matchesHistory(history, query));
+      if (ids.isEmpty) return null;
+      if (ids.length == tree.histories.length) return tree;
+      return ChatHistoryTree([
+        for (final history in tree.histories)
+          if (ids.contains(history.id)) history,
+      ]);
     }
 
-    // Retain matching descendants' ancestors before splitting chats into groups.
-    final matchingIds = <String>{};
-    for (final histories in historiesByWorkspace.values) {
-      matchingIds.addAll(
-        ChatHistoryTree(
-          histories,
-        ).matching((history) => !filter || _matchesHistory(history, query)),
-      );
-    }
     final sections = <_WorkspaceSection>[];
-    final unbound =
-        historiesByWorkspace[null] ?? const <core_proxy.ChatHistoryListItem>[];
-    if (unbound.any((history) => matchingIds.contains(history.id))) {
-      final section = _unboundSection();
-      section.histories.addAll(
-        unbound.where((history) => matchingIds.contains(history.id)),
-      );
-      sections.add(section);
-    }
+    final unbound = visibleTree(historiesByWorkspace[null]);
+    if (unbound != null) sections.add(_unboundSection(tree: unbound));
 
     final knownWorkspaceIds = <String>{};
     for (final workspace in _workspaces) {
       final workspaceId = workspace.id.trim();
       if (workspaceId.isEmpty) continue;
       knownWorkspaceIds.add(workspaceId);
-      final histories =
-          historiesByWorkspace[workspaceId] ??
-          const <core_proxy.ChatHistoryListItem>[];
+      final tree = historiesByWorkspace[workspaceId];
       final workspaceMatches =
-          !filter ||
           query.isEmpty ||
           workspace.name.toLowerCase().contains(query) ||
           workspace.folders.any(
             (folder) => folder.path.toLowerCase().contains(query),
           );
-      final visibleHistories = workspaceMatches
-          ? histories
-          : histories.where((history) => matchingIds.contains(history.id));
-      if (!workspaceMatches && visibleHistories.isEmpty) continue;
+      final visible = workspaceMatches ? tree : visibleTree(tree);
+      if (!workspaceMatches && visible == null) continue;
       final section = _WorkspaceSection(
+        tree: visible,
         key: 'workspace:$workspaceId',
         label: workspace.name,
         workspace: workspace,
@@ -829,7 +822,6 @@ class _DrawerContentState extends State<DrawerContent> {
             : workspace.folders.first.path,
         canCreate: true,
       );
-      section.histories.addAll(visibleHistories);
       sections.add(section);
     }
 
@@ -838,18 +830,16 @@ class _DrawerContentState extends State<DrawerContent> {
       if (workspaceId == null || knownWorkspaceIds.contains(workspaceId)) {
         continue;
       }
-      final visibleHistories = entry.value.where(
-        (history) => matchingIds.contains(history.id),
-      );
-      if (visibleHistories.isEmpty) continue;
-      final first = entry.value.first;
+      final visible = visibleTree(entry.value);
+      if (visible == null) continue;
+      final first = entry.value.histories.first;
       final section = _WorkspaceSection(
+        tree: visible,
         key: _workspaceKey(first),
         label: _workspaceLabel(first),
         workspaceId: workspaceId,
         canCreate: false,
       );
-      section.histories.addAll(visibleHistories);
       sections.add(section);
     }
     return [
@@ -1408,6 +1398,7 @@ class _WorkspaceSection {
     required this.label,
     this.workspaceId,
     this.workspace,
+    this.tree,
     this.subtitle,
     required this.canCreate,
   });
@@ -1417,8 +1408,7 @@ class _WorkspaceSection {
   final core_proxy.Workspace? workspace;
   final String? subtitle;
   final bool canCreate;
-  final List<core_proxy.ChatHistoryListItem> histories =
-      <core_proxy.ChatHistoryListItem>[];
+  final ChatHistoryTree? tree;
 }
 
 enum _WorkspaceQuickAction {

@@ -7,13 +7,13 @@ class _NativeWorkspaceGroup {
     required this.key,
     required this.workspaceId,
     required this.name,
-    required this.histories,
+    required this.roots,
   });
 
   final String key;
   final String? workspaceId;
   final String? name;
-  final List<core_proxy.ChatHistoryListItem> histories;
+  final List<core_proxy.ChatHistoryListItem> roots;
 
   String get label =>
       name ?? AppLocalizationContext.current.uiDrawerContentMatchesHistory;
@@ -30,22 +30,11 @@ enum _GroupQuickAction {
 }
 
 extension _NativeWorkspaceGroups on _DrawerContentState {
+  /// Groups only roots. Their descendants stay in the workspace's shared tree.
   List<_NativeWorkspaceGroup> _nativeGroups(_WorkspaceSection section) {
     final groups = <String?, List<core_proxy.ChatHistoryListItem>>{};
-    final tree = ChatHistoryTree(section.histories);
-    // A child follows its parent's group while it belongs to this workspace.
-    void addBranch(
-      core_proxy.ChatHistoryListItem chat,
-      List<core_proxy.ChatHistoryListItem> branch,
-    ) {
-      branch.add(chat);
-      for (final child in tree.children[chat.id]!) {
-        addBranch(child, branch);
-      }
-    }
-
-    for (final root in tree.roots) {
-      addBranch(root, groups.putIfAbsent(_normalizedGroupName(root), () => []));
+    for (final root in section.tree!.roots) {
+      groups.putIfAbsent(_normalizedGroupName(root), () => []).add(root);
     }
     final result = [
       for (final entry in groups.entries)
@@ -55,7 +44,7 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
               : '${section.key}::group:${entry.key}',
           workspaceId: section.workspaceId,
           name: entry.key,
-          histories: entry.value,
+          roots: entry.value,
         ),
     ];
     return [
