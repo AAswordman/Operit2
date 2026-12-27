@@ -3435,6 +3435,11 @@
     }
   },
   "workspaceFileSaving": "This file is being saved. Please try again when saving finishes.",
+  "onboardingBackupHelp": "Operit backs up chats daily and keeps the latest 10 copies.",
+  "onboardingBackupLocation": "Save outside the app",
+  "onboardingBackupLocationHelp": "Choose a folder that stays on your device after you uninstall Operit. On iPhone or iPad, use iCloud Drive or another external file provider.",
+  "onboardingBackupContents": "What gets backed up",
+  "onboardingBackupContentsHelp": "Backups include chats, message variants, favorites and usage statistics. They exclude model settings, attachment files, workspaces and separate plugin data.",
   "chatBackupChooseTitle": "Choose your backup directory",
   "chatBackupTitle": "Daily chat backup",
   "chatBackupDescription": "Daily backups keep the latest 10 copies of chats, message variants, favorites and usage statistics. Model settings, attachment files, workspaces and separate plugin data are excluded.",

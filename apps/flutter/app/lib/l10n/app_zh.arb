@@ -3259,6 +3259,11 @@
     }
   },
   "workspaceFileSaving": "文件正在保存，请保存完成后重试。",
+  "onboardingBackupHelp": "每天自动备份聊天数据，保留最近 10 份。",
+  "onboardingBackupLocation": "保存在应用外",
+  "onboardingBackupLocationHelp": "卸载 Operit 后，备份仍会保留。iPhone 和 iPad 请选 iCloud Drive 等外部位置。",
+  "onboardingBackupContents": "备份范围",
+  "onboardingBackupContentsHelp": "包含聊天记录、消息版本、收藏和用量统计。不含模型配置、附件原文件、工作区或独立插件数据。",
   "chatBackupChooseTitle": "选择你的备份目录",
   "chatBackupTitle": "每日聊天备份",
   "chatBackupDescription": "每天自动备份聊天记录、消息版本、收藏和用量统计等数据库内容，保留最近 10 份。不包含模型配置、附件原文件、工作区或独立插件数据。",

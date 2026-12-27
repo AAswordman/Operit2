@@ -3365,6 +3365,11 @@
     }
   },
   "workspaceFileSaving": "Ce fichier est en cours d'enregistrement. Veuillez réessayer une fois l'enregistrement terminé.",
+  "onboardingBackupHelp": "Operit sauvegarde vos discussions chaque jour et conserve les 10 dernières copies.",
+  "onboardingBackupLocation": "En dehors de l’application",
+  "onboardingBackupLocationHelp": "Choisissez un dossier qui restera accessible après la désinstallation. Sur iPhone ou iPad, utilisez iCloud Drive ou un autre service de fichiers externe.",
+  "onboardingBackupContents": "Contenu des sauvegardes",
+  "onboardingBackupContentsHelp": "Les discussions, variantes de messages, favoris et statistiques sont inclus. Les paramètres des modèles, pièces jointes, espaces de travail et données propres aux plugins sont exclus.",
   "chatBackupChooseTitle": "Choisissez votre dossier de sauvegarde",
   "chatBackupTitle": "Sauvegarde quotidienne du chat",
   "chatBackupDescription": "Les 10 dernières sauvegardes quotidiennes conservent les discussions, variantes de messages, favoris et statistiques. Les paramètres des modèles, pièces jointes, espaces de travail et données externes des plugins sont exclus.",

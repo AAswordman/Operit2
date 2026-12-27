@@ -1144,16 +1144,8 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
                                     errorText: _setupError,
                                   );
                                 case _AiSetupPage.backup:
-                                  return Center(
-                                    child: SingleChildScrollView(
-                                      padding: const EdgeInsets.all(16),
-                                      child: ChatBackupDirectoryPanel(
-                                        onDeferred: _advancePage,
-                                        onSelected: () {
-                                          if (mounted) setState(() {});
-                                        },
-                                      ),
-                                    ),
+                                  return _AiSetupBackupPage(
+                                    onDeferred: _advancePage,
                                   );
                                 case _AiSetupPage.mode:
                                   return _AiSetupModePage(
@@ -2137,6 +2129,85 @@ class OnboardingAgreementPage extends StatelessWidget {
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AiSetupBackupPage extends StatelessWidget {
+  /// Keeps the optional backup step in the same layout as the other setup pages.
+  const _AiSetupBackupPage({required this.onDeferred});
+
+  final VoidCallback onDeferred;
+
+  /// Separates the directory action from storage and coverage guidance.
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    return Align(
+      alignment: Alignment.topCenter,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(8),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _SetupSectionHeader(
+                icon: Icons.history_rounded,
+                eyebrow: l10n.chatBackupTitle,
+                title: l10n.chatBackupChooseTitle,
+                description: l10n.onboardingBackupHelp,
+              ),
+              const SizedBox(height: 22),
+              ChatBackupDirectoryPanel.onboarding(onDeferred: onDeferred),
+              for (final (icon, title, description) in [
+                (
+                  Icons.folder_outlined,
+                  l10n.onboardingBackupLocation,
+                  l10n.onboardingBackupLocationHelp,
+                ),
+                (
+                  Icons.chat_bubble_outline_rounded,
+                  l10n.onboardingBackupContents,
+                  l10n.onboardingBackupContentsHelp,
+                ),
+              ])
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(2, 20, 2, 0),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(icon, size: 20, color: theme.colorScheme.primary),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: OperitFontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              description,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                                height: 1.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
           ),
         ),
       ),
