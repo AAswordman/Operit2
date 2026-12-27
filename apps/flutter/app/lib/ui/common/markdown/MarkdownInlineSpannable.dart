@@ -172,8 +172,7 @@ InlineSpan _inlineSpan(
       ],
     );
   }
-  final scope = linkUrl == null ? null : MarkdownFileScope.maybeOf(context);
-  final file = linkUrl == null || scope == null
+  final file = linkUrl == null || MarkdownFileScope.maybeOf(context) == null
       ? null
       : markdownFileLinkPath(linkUrl);
   return TextSpan(
@@ -183,20 +182,25 @@ InlineSpan _inlineSpan(
         ? null
         : gestures.recognizerFor(
             linkUrl,
-            (url) => openMarkdownFileLink(
-              url,
-              scope?.clients,
-              onLinkClick: onLinkClick,
-              onOpenFile: MarkdownLinkScope.maybeOf(context)?.onOpenFile,
-              basePath: scope?.basePath,
-              nodeId: scope?.nodeId,
-            ),
+            (url) {
+              // Cached spans can outlive the transition from live to saved parts.
+              final scope = MarkdownFileScope.maybeOf(context);
+              openMarkdownFileLink(
+                url,
+                scope?.clients,
+                onLinkClick: onLinkClick,
+                onOpenFile: MarkdownLinkScope.maybeOf(context)?.onOpenFile,
+                basePath: scope?.basePath,
+                nodeId: scope?.nodeId,
+                liveChatId: scope?.liveChatId,
+              );
+            },
             onSecondaryTapUp: file == null
                 ? null
                 : (details) => showMarkdownFileMenu(
                     context,
                     details.globalPosition,
-                    scope!,
+                    MarkdownFileScope.maybeOf(context)!,
                     file,
                   ),
           ),

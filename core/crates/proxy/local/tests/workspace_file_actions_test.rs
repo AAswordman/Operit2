@@ -412,7 +412,23 @@ async fn workspace_file_actions_worker() {
         assert!(there.remote);
         assert_eq!(there.size, 14);
         assert!(requests.lock().unwrap()[before..].iter().all(|request| request.tool_name == "file_info"));
-        let apk = format!("{remote_address}/release.apk");
+        // A link from a shared chat directory must reach the external mount on the writing device.
+        let link = format!("../../..{mount_path}/release.apk");
+        let directory = "/operitapp/workspaces/project";
+        macro_rules! resolve_link {
+            ($path:expr, $source:expr, $live:expr) => {{
+                let result = Box::pin(CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("link", service,
+                    "resolveFileAddress", toCoreValue(json!({"path": $path, "directory": directory,
+                        "sourceNode": $source, "liveChatId": $live})).unwrap()))).await.result.unwrap();
+                fromCoreValue::<String>(result).unwrap()
+            }};
+        }
+        let apk = resolve_link!(&link, "core-remote", None::<String>);
+        assert_eq!(apk, format!("{remote_address}/release.apk"));
+        assert_eq!(resolve_link!("report.txt", "core-remote", None::<String>), local);
+        assert_eq!(resolve_link!(&address, "core-chat", None::<String>), address);
+        assert_eq!(resolve_link!(&link, None::<String>, &chat_id),
+            operit_vfs::VfsPath::nodePath("core-chat", &format!("{mount_path}/release.apk")));
         let sample = vec![0x5au8; 2 * 524288 + 17];
         std::fs::write(remote_project.join("release.apk"), &sample).unwrap();
         use operit_runtime::services::WorkspaceService::WorkspaceDownloadProgress;

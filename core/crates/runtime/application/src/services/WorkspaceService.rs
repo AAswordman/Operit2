@@ -291,9 +291,29 @@ impl WorkspaceService {
         }
     }
 
-    /// Address arithmetic belongs to the file interface, including message-relative links.
-    pub fn resolveFileAddress(&self, path: String, directory: Option<String>) -> Result<String, String> {
-        VfsPath::resolveAddress(directory.as_deref(), &path)
+    /// Resolves a message link on its writing device using the same ownership rules as file reads.
+    pub fn resolveFileAddress(&self, path: String, directory: Option<String>, sourceNode: Option<String>,
+        liveChatId: Option<String>) -> Result<String, String> {
+        let address = VfsPath::resolveAddress(directory.as_deref(), &path)?;
+        if VfsPath::splitNodePath(&address).is_some() {
+            return Ok(address);
+        }
+        let source = match (sourceNode, liveChatId) {
+            (Some(node), _) => node,
+            (None, Some(chat)) => operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(
+                self.runtimeStorageHost.clone(),
+            )?.binding(&chat)?.nodeId,
+            (None, None) => return Ok(address),
+        };
+        let handler = &self.toolHandler;
+        let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
+            .ok_or("File system is unavailable")?;
+        let target = Self::fileTarget(address, Some(source), true);
+        let (owner, path) = tools.workspaceFileTarget(&target)?;
+        Ok(match owner {
+            Some(node) => VfsPath::nodePath(&node, &path),
+            None => path,
+        })
     }
 
     /// Opens a file through the shared routing chain on a host task.
