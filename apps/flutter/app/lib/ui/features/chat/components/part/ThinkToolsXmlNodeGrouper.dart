@@ -217,10 +217,11 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   int _bodyOrigin = 0;
   int _previousToolCount = 0;
   bool _bodyTouched = false;
-  bool _scrollScheduled = false;
   ScrollDirection _bodyScrollDirection = ScrollDirection.idle;
   final Set<int> _activeBodyScrollPointers = <int>{};
-  final ScrollController _bodyScrollController = ChainedScrollController();
+  late final _bodyScrollController = ChainedScrollController(
+    shouldAlignBottom: _shouldFollowLatest,
+  );
   final ValueNotifier<int> _elapsedSeconds = ValueNotifier<int>(0);
   Timer? _tickerTimer;
 
@@ -232,55 +233,44 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     super.dispose();
   }
 
-  void _scheduleFollowLatest() {
-    if (_scrollScheduled ||
-        !_expanded ||
-        !_foreground ||
-        !_followLatest ||
-        _activeBodyScrollPointers.isNotEmpty) {
-      return;
-    }
-    _scrollScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _scrollScheduled = false;
-      if (!mounted ||
-          !_expanded ||
-          !_foreground ||
-          !_followLatest ||
-          _activeBodyScrollPointers.isNotEmpty ||
-          !_bodyScrollController.hasClients ||
-          _bodyScrollController.position.isScrollingNotifier.value) {
-        return;
-      }
-      final position = _bodyScrollController.position;
-      if (position.pixels != position.maxScrollExtent) {
-        _bodyScrollController.jumpTo(position.maxScrollExtent);
-      }
-    });
-    WidgetsBinding.instance.ensureVisualUpdate();
-  }
+  /// Only the untouched foreground group follows the latest activity during layout.
+  bool _shouldFollowLatest() =>
+      _expanded &&
+      _foreground &&
+      _followLatest &&
+      _activeBodyScrollPointers.isEmpty;
 
-  /// Holds off queued jumps while touch or trackpad gestures take ownership.
+  /// Pauses alignment as soon as touch or trackpad input takes ownership.
   void _handleBodyPointerStart(PointerEvent event) {
     _bodyTouched = true;
     _activeBodyScrollPointers.add(event.pointer);
   }
 
+  /// Catches up on output received during a stationary press without interrupting a drag.
   void _handleBodyPointerEnd(PointerEvent event) {
     _activeBodyScrollPointers.remove(event.pointer);
-    _scheduleFollowLatest();
+    if (!_shouldFollowLatest()) return;
+    // The scrollable finishes handling this pointer after the raw listener.
+    scheduleMicrotask(() {
+      if (!mounted ||
+          !_shouldFollowLatest() ||
+          !_bodyScrollController.hasClients) {
+        return;
+      }
+      final position = _bodyScrollController.position;
+      if (!position.isScrollingNotifier.value && position.extentAfter > 0) {
+        position.jumpTo(position.maxScrollExtent);
+      }
+    });
   }
 
-  /// Follows body size changes and user scrolling in this group's viewport.
-  bool _handleBodyScrollNotification(Notification notification) {
+  /// Tracks user scrolling in this group's viewport only.
+  bool _handleBodyScrollNotification(ScrollNotification notification) {
     // Shrink-wrapped viewports can leave nested notifications at depth zero,
     // so also verify which scrollable actually sent the notification.
-    final source = switch (notification) {
-      ScrollNotification(depth: 0, :final context) => context,
-      ScrollMetricsNotification(depth: 0, :final context) => context,
-      _ => null,
-    };
-    if (source == null ||
+    final source = notification.context;
+    if (notification.depth != 0 ||
+        source == null ||
         !_bodyScrollController.hasClients ||
         Scrollable.maybeOf(source)?.position !=
             _bodyScrollController.position) {
@@ -304,9 +294,6 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       } else if (delta > 0 && notification.metrics.extentAfter <= 1) {
         _followLatest = true;
       }
-    } else if (notification is ScrollEndNotification ||
-        notification is ScrollMetricsNotification) {
-      _scheduleFollowLatest();
     }
     return false;
   }
@@ -509,7 +496,6 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     if (widget.forceExpandGroups) {
       _expanded = true;
     }
-    _scheduleFollowLatest();
     final latest = !minimal && isExecutionActive && !_expanded
         ? slice.reversed
               .where(
@@ -633,7 +619,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                       constraints: const BoxConstraints(
                         maxHeight: _maxBodyHeight,
                       ),
-                      child: NotificationListener<Notification>(
+                      child: NotificationListener<ScrollNotification>(
                         onNotification: _handleBodyScrollNotification,
                         child: Listener(
                           onPointerDown: _handleBodyPointerStart,

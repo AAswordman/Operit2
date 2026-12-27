@@ -1,4 +1,4 @@
-use super::AIService::InputEstimate;
+use super::AIService::{InputEstimate, ProviderNotice};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -271,7 +271,7 @@ impl ToolPkgJsAiProviderService {
             self.applyUsage(&decoded);
             if let Some(error) = extractNonFatalError(&decoded) {
                 if let Some(callback) = &request.on_non_fatal_error {
-                    callback(error);
+                    callback(ProviderNotice::Warning(error));
                 }
             }
             for chunk in extractMessageChunks(&decoded) {
@@ -312,7 +312,7 @@ impl ToolPkgJsAiProviderService {
         self.applyUsage(&decoded);
         if let Some(error) = extractNonFatalError(&decoded) {
             if let Some(callback) = &request.on_non_fatal_error {
-                callback(error);
+                callback(ProviderNotice::Warning(error));
             }
         }
         if !has_intermediate_text_chunk {

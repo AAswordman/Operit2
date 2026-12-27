@@ -295,6 +295,7 @@ class _StreamingStructuredMessageRendererState
         }
         _layoutDirty = false;
         setState(() {});
+        const MarkdownSnapshotLayoutNotification().dispatch(context);
         return;
       case 'messageEvent':
         final event = core_proxy.AiResponseEvent.fromJson(

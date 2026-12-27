@@ -46,7 +46,7 @@ use operit_model::MessagePart::{MessagePart, MessagePartKind};
 use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_model::PromptFunctionType::PromptFunctionType;
 use operit_model::PromptTurn::PromptTurn;
-use operit_providers::chat::llmprovider::AIService::SharedAiResponseStream;
+use operit_providers::chat::llmprovider::AIService::{ProviderNotice, SharedAiResponseStream};
 use operit_providers::chat::EnhancedAIService::{
     ChatGuidanceInbox, EnhancedAIService, MessageCancellationToken, SendMessageCallbacks,
 };
@@ -798,6 +798,7 @@ pub struct MessageProcessingDelegate {
 /// Bridges enhanced AI callbacks back into processing delegate state flows.
 struct MessageProcessingCallbacks {
     environment: Option<Arc<ChatEnvironment::Submission>>,
+    inputProcessingState: MutableStateFlow<InputProcessingState>,
     nonFatalErrorEventFlow: MutableStateFlow<Option<String>>,
     tokenLimitExceeded: Arc<AtomicBool>,
 }
@@ -811,10 +812,14 @@ impl SendMessageCallbacks for MessageProcessingCallbacks {
         }
     }
 
-    /// Publishes non-fatal model/provider errors to observers.
+    /// Routes retries through the current turn's state subscription and keeps plugin warnings separate.
     #[allow(non_snake_case)]
-    fn onNonFatalError(&self, error: String) {
-        self.nonFatalErrorEventFlow.set_value(Some(error));
+    fn onNonFatalError(&self, notice: ProviderNotice) {
+        match notice {
+            ProviderNotice::Retry { attempt, message } => self.inputProcessingState
+                .set_value(InputProcessingState::Retrying { attempt, message }),
+            ProviderNotice::Warning(message) => self.nonFatalErrorEventFlow.set_value(Some(message)),
+        }
     }
 
     /// Defers compaction until the completed stream has persisted its final tool results.
@@ -1511,7 +1516,6 @@ impl MessageProcessingDelegate {
     pub fn finishChatExecution(&mut self, chatId: String, terminalState: InputProcessingState) {
         if let InputProcessingState::Error { message } = &terminalState {
             self.failTurnReceipt(&chatId, message.clone());
-            self.showToast(message.clone());
         }
         debug_assert!(matches!(
             &terminalState,
@@ -2179,14 +2183,14 @@ impl MessageProcessingDelegate {
             .setInputProcessingState(InputProcessingState::Processing {
                 message: "message_processing".to_string(),
             });
+        let inputProcessingState = request.enhancedAiService.inputProcessingState();
         {
             let activeChatId = chatId.clone();
             let activeTurnId = turnId;
             let mut stateDelegate = self.clone_for_core();
-            let stateFlow = request.enhancedAiService.inputProcessingState();
             let roundSource = request.enhancedAiService.clone();
             roundSource.resetResponseRound();
-            stateFlow.subscribe(move |state| {
+            inputProcessingState.subscribe(move |state| {
                 let round = roundSource.responseRound();
                 stateDelegate.setInputProcessingStateForChatIfCurrent(
                     activeChatId.clone(),
@@ -2246,6 +2250,7 @@ impl MessageProcessingDelegate {
             disableWarning: request.turnOptions.disableWarning,
             callbacks: Some(Arc::new(MessageProcessingCallbacks {
                 environment: environment.clone(),
+                inputProcessingState,
                 nonFatalErrorEventFlow: self.nonFatalErrorEventFlow.clone(),
                 tokenLimitExceeded: tokenLimitExceeded.clone(),
             })),
@@ -3796,12 +3801,32 @@ mod tests {
         ));
     }
 
+    /// Makes the latest attempt observable without sending it into the global notice stream.
+    #[test]
+    fn chat_retry_updates_the_turn_instead_of_toasting() {
+        let callbacks = MessageProcessingCallbacks {
+            environment: None,
+            inputProcessingState: mutableStateFlow(InputProcessingState::Connecting { message: String::new() }),
+            nonFatalErrorEventFlow: mutableStateFlow(None),
+            tokenLimitExceeded: Arc::new(AtomicBool::new(false)),
+        };
+        let observer = callbacks.inputProcessingState.asStateFlow();
+        for attempt in 1..=2 {
+            callbacks.onNonFatalError(super::ProviderNotice::Retry { attempt, message: "HTTP 503".into() });
+            assert_eq!(observer.value(), InputProcessingState::Retrying { attempt, message: "HTTP 503".into() });
+            assert_eq!(callbacks.nonFatalErrorEventFlow.value(), None);
+        }
+        callbacks.onNonFatalError(super::ProviderNotice::Warning("warning".into()));
+        assert_eq!(callbacks.nonFatalErrorEventFlow.value().as_deref(), Some("warning"));
+    }
+
     /// Marks compaction on the shared callback gate without publishing a nonfatal error.
     #[test]
     fn summary_callback_marks_the_stream_for_compaction() {
         let tokenLimitExceeded = Arc::new(AtomicBool::new(false));
         let callbacks = MessageProcessingCallbacks {
             environment: None,
+            inputProcessingState: mutableStateFlow(InputProcessingState::Idle),
             nonFatalErrorEventFlow: mutableStateFlow(None),
             tokenLimitExceeded: tokenLimitExceeded.clone(),
         };

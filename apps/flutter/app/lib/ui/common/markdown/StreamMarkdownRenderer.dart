@@ -30,6 +30,11 @@ part 'CanvasMarkdownNodeRenderer.dart';
 typedef MarkdownContentSplitter =
     Future<List<core_proxy.MarkdownStreamEvent>> Function(String content);
 
+/// Marks a layout that restores previously generated content from the stream.
+class MarkdownSnapshotLayoutNotification extends Notification {
+  const MarkdownSnapshotLayoutNotification();
+}
+
 /// Reports whether a Markdown surface is preparing its first content layout.
 class MarkdownLayoutNotification extends Notification {
   /// Identifies one surface so containing rows can track nested preparation.
@@ -369,6 +374,7 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
           _synchronizeRenderNodes(isStreaming: !_streamDone);
           _rendererState.nodeAnimationStates.updateAll((_, _) => true);
         });
+        const MarkdownSnapshotLayoutNotification().dispatch(context);
         return false;
       case 'reset':
         _streamDone = false;

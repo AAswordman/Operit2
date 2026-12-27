@@ -216,6 +216,34 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('a live group opens on its last row before the fade begins', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _renderGroup(
+        List.filled(10, _tool),
+        body: const [
+          SizedBox(height: 800),
+          SizedBox(height: 180),
+          SizedBox(height: 320),
+          SizedBox(height: 28, child: Text('last tool')),
+        ],
+      ),
+    );
+    await tester.tap(find.textContaining('Executing'));
+    await tester.pump();
+    final viewport = find.byType(Scrollable);
+    for (var frame = 0; frame < 3; frame++) {
+      expect(find.text('last tool'), findsOneWidget);
+      expect(
+        tester.getBottomLeft(find.text('last tool')).dy,
+        closeTo(tester.getBottomLeft(viewport).dy, 0.01),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('reopening a long live group mounts only the latest activity', (
     tester,
   ) async {

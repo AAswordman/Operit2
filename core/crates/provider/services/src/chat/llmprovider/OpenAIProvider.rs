@@ -2287,7 +2287,7 @@ impl OpenAIProvider {
         headers: HeaderMap,
         request_body: Value,
         enable_retry: bool,
-        on_non_fatal_error: Option<Arc<dyn Fn(String) + Send + Sync>>,
+        on_non_fatal_error: Option<super::AIService::ProviderNoticeCallback>,
     ) -> Result<Vec<AiResponseEvent>, AiServiceError> {
         let request_body_bytes = serde_json::to_vec(&request_body)
             .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;

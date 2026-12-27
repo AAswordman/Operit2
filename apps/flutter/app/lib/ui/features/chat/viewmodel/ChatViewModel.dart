@@ -239,6 +239,7 @@ class ChatViewModel {
     );
   }
 
+  /// Sends the captured input and clears only attachments taken from the composer.
   Future<void> sendUserMessage(
     String text, {
     ChatUiMessage? replyToMessage,
@@ -252,7 +253,36 @@ class ChatViewModel {
     // A queued send carries its own captured attachments; Core consumed those
     // records from the composer when the draft entered the queue.
     final attachments = attachmentsOverride ?? await _chat.attachments();
-    await _chat.sendUserMessage(
+    await _sendTurn(
+      text,
+      chatIdOverride: chatIdOverride,
+      attachments: attachments,
+      replyToMessage: replyToMessage,
+      automatic: false,
+    );
+    debugPrint('Chat send accepted chatId=${chatIdOverride ?? 'current'}');
+    if (attachmentsOverride == null && attachments.isNotEmpty) {
+      await _chat.clearAttachments();
+    }
+  }
+
+  /// Starts a hidden user turn without reading or changing the current draft.
+  Future<void> continueReply(String chatId, String text) => _sendTurn(
+    text,
+    chatIdOverride: chatId,
+    attachments: const [],
+    automatic: true,
+  );
+
+  /// Leaves submit hooks to Core for turns that did not pass through the composer.
+  Future<void> _sendTurn(
+    String text, {
+    required String? chatIdOverride,
+    required List<AttachmentInfo> attachments,
+    required bool automatic,
+    ChatUiMessage? replyToMessage,
+  }) {
+    return _chat.sendUserMessage(
       promptFunctionType: core_proxy.PromptFunctionType.chat,
       participantId: null,
       chatIdOverride: chatIdOverride,
@@ -262,19 +292,15 @@ class ChatViewModel {
       chatModelIdOverride: null,
       attachments: attachments,
       replyToMessage: replyToMessage,
-      turnOptions: const core_proxy.ChatTurnOptions(
+      turnOptions: core_proxy.ChatTurnOptions(
         persistTurn: true,
         notifyReply: null,
-        hideUserMessage: false,
+        hideUserMessage: automatic,
         disableWarning: false,
         continuation: null,
-        chatInputSubmitRequestedHandled: true,
+        chatInputSubmitRequestedHandled: !automatic,
       ),
     );
-    debugPrint('Chat send accepted chatId=${chatIdOverride ?? 'current'}');
-    if (attachmentsOverride == null && attachments.isNotEmpty) {
-      await _chat.clearAttachments();
-    }
   }
 
   Future<void> dispatchChatInputChanged({

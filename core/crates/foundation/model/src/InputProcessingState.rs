@@ -9,6 +9,10 @@ pub enum InputProcessingState {
     Connecting {
         message: String,
     },
+    Retrying {
+        attempt: i32,
+        message: String,
+    },
     Receiving {
         message: String,
     },

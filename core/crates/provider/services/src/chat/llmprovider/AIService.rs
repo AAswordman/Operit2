@@ -47,6 +47,17 @@ pub fn output_limit_parameter(protocol: &ApiProviderType, tokens: u64) -> ModelP
     limit
 }
 
+/// Keeps transport retries distinct from provider warnings until they reach the UI.
+#[derive(Debug, Error)]
+pub enum ProviderNotice {
+    #[error("{message}，正在进行第 {attempt} 次重试...")]
+    Retry { message: String, attempt: i32 },
+    #[error("{0}")]
+    Warning(String),
+}
+
+pub type ProviderNoticeCallback = Arc<dyn Fn(ProviderNotice) + Send + Sync>;
+
 /// Complete request payload passed to an AI provider service.
 #[derive(Default)]
 pub struct SendMessageRequest {
@@ -58,7 +69,7 @@ pub struct SendMessageRequest {
     pub available_tools: Vec<ToolPrompt>,
     pub preserve_think_in_history: bool,
     pub enable_retry: bool,
-    pub on_non_fatal_error: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    pub on_non_fatal_error: Option<ProviderNoticeCallback>,
     pub on_tool_invocation: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
@@ -298,9 +309,9 @@ pub fn retry_error_text(error: &AiServiceError) -> String {
     }
 }
 
-/// Formats a retry progress message for the given retry attempt number.
-pub fn retry_message(error_text: &str, retry_number: i32) -> String {
-    format!("{error_text}，正在进行第 {retry_number} 次重试...")
+/// Captures the provider failure and its one-based attempt without formatting UI text.
+pub fn retry_message(error_text: &str, retry_number: i32) -> ProviderNotice {
+    ProviderNotice::Retry { message: error_text.into(), attempt: retry_number }
 }
 
 /// Common async interface implemented by every model provider.

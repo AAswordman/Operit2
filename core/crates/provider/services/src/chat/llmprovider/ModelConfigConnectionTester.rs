@@ -337,7 +337,7 @@ impl ModelConfigConnectionTester {
         let stream_error = Arc::new(ArcSwapOption::empty());
         let error_sink = stream_error.clone();
         request.on_non_fatal_error = Some(Arc::new(move |error| {
-            error_sink.compare_and_swap(&None::<Arc<String>>, Some(Arc::new(error)));
+            error_sink.compare_and_swap(&None::<Arc<String>>, Some(Arc::new(error.to_string())));
         }));
         let stream = service
             .send_message(request)

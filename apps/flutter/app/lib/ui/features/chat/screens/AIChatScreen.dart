@@ -2451,6 +2451,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         message: chatFlowErrorMessage!,
       );
     } else {
+      _errorMessage = null;
       _loading = state.isLoading;
       _inputProcessingState = state.inputProcessingState;
     }

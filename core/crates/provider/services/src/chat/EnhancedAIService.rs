@@ -28,7 +28,8 @@ use crate::chat::enhance::ConversationService::{
 use crate::chat::enhance::MultiServiceManager::{MultiServiceManager, SharedAIServiceHandle};
 use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
 use crate::chat::llmprovider::AIService::{
-    ensure_response_completed, AiServiceError, InputEstimate, SendMessageRequest, SharedAiResponseStream, TokenCounts,
+    ensure_response_completed, AiServiceError, InputEstimate, ProviderNotice, ProviderNoticeCallback,
+    SendMessageRequest, SharedAiResponseStream, TokenCounts,
 };
 use crate::chat::llmprovider::ThinkingDialect::RequestThinking;
 use crate::runtime_support::{
@@ -181,8 +182,8 @@ pub trait SendMessageCallbacks: Send + Sync {
         Ok(None)
     }
 
-    /// Reports a provider error while its request is being retried.
-    fn onNonFatalError(&self, error: String);
+    /// Reports transport retry attempts and provider warnings separately.
+    fn onNonFatalError(&self, notice: ProviderNotice);
 
     /// Reports that the current request window requires compaction.
     fn onTokenLimitExceeded(&self);
@@ -192,16 +193,16 @@ pub trait SendMessageCallbacks: Send + Sync {
 fn provider_error_callback(
     callback: Option<fn(String)>,
     callbacks: Option<Arc<dyn SendMessageCallbacks + Send + Sync>>,
-) -> Option<Arc<dyn Fn(String) + Send + Sync>> {
+) -> Option<ProviderNoticeCallback> {
     if callback.is_none() && callbacks.is_none() {
         return None;
     }
-    Some(Arc::new(move |error: String| {
+    Some(Arc::new(move |notice| {
         if let Some(callback) = callback {
-            callback(error.clone());
+            callback(notice.to_string());
         }
         if let Some(callbacks) = callbacks.as_ref() {
-            callbacks.onNonFatalError(error);
+            callbacks.onNonFatalError(notice);
         }
     }))
 }
@@ -1987,6 +1988,14 @@ impl EnhancedAIService {
         Ok(self.isExecutionContextActive(context).then_some((window, request)))
     }
 
+    /// Marks the first output of each attempt, including a restored streaming request.
+    fn startsAttemptOutput(event: &AiResponseEvent, waiting: &mut bool) -> bool {
+        if matches!(event, AiResponseEvent::Restore(_)) {
+            *waiting = true;
+        }
+        event.has_model_output() && std::mem::take(waiting)
+    }
+
     async fn executeSendMessageWithRuntime(
         &mut self,
         options: SendMessageOptions,
@@ -2072,13 +2081,12 @@ impl EnhancedAIService {
                 {
                     return;
                 }
-                if isFirstChunk && event.has_model_output() {
+                if Self::startsAttemptOutput(&event, &mut isFirstChunk) {
                     if !options.isSubTask {
                         self.setInputProcessingState(InputProcessingState::Receiving {
                             message: "enhanced_receiving_response".into(),
                         });
                     }
-                    isFirstChunk = false;
                     runtimeSupport.logMessageTiming(
                         "enhanced.sendMessage.firstResponseChunk",
                         requestStartTime.clone(),
@@ -2498,18 +2506,7 @@ impl EnhancedAIService {
             return Ok(false);
         }
 
-        if !options.isSubTask {
-            self.setInputProcessingState(InputProcessingState::Receiving {
-                message: "enhanced_receiving_tool_result".to_string(),
-            });
-        }
-
-        if !self.isExecutionContextActive(context) {
-            tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
-            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
-            return Ok(false);
-        }
-
+        let mut isFirstChunk = true;
         let activeExecutionState = self.shared_state.clone();
         let mut chunkCount = 0usize;
         let mut totalChars = 0usize;
@@ -2520,6 +2517,11 @@ impl EnhancedAIService {
                     || collectionError.is_some()
                 {
                     return;
+                }
+                if !options.isSubTask && Self::startsAttemptOutput(&event, &mut isFirstChunk) {
+                    self.setInputProcessingState(InputProcessingState::Receiving {
+                        message: "enhanced_receiving_tool_result".into(),
+                    });
                 }
                 if event.has_model_output() {
                     tokenRequest.markFirstOutput();
@@ -3325,7 +3327,7 @@ mod provider_error_callback_tests {
         }
 
         /// Rejects unrelated error delivery in this prompt-only fixture.
-        fn onNonFatalError(&self, _: String) { panic!("unexpected provider error"); }
+        fn onNonFatalError(&self, _: ProviderNotice) { panic!("unexpected provider error"); }
 
         /// Rejects unrelated compaction in this prompt-only fixture.
         fn onTokenLimitExceeded(&self) { panic!("unexpected compaction"); }
@@ -3418,8 +3420,8 @@ mod provider_error_callback_tests {
 
     impl SendMessageCallbacks for CallbackEvents {
         /// Retains the complete provider error without altering its text.
-        fn onNonFatalError(&self, error: String) {
-            self.errors.lock().unwrap().push(error);
+        fn onNonFatalError(&self, notice: ProviderNotice) {
+            self.errors.lock().unwrap().push(notice.to_string());
         }
 
         /// Records compaction requests independently from retry failures.
@@ -3433,7 +3435,7 @@ mod provider_error_callback_tests {
     fn retry_error_reaches_chat_callbacks_without_legacy_function() {
         let events = Arc::new(CallbackEvents::default());
         let callback = provider_error_callback(None, Some(events.clone())).unwrap();
-        callback("HTTP 503: no_healthy_account，正在进行第 1 次重试...".to_string());
+        callback(ProviderNotice::Retry { message: "HTTP 503: no_healthy_account".into(), attempt: 1 });
         assert_eq!(
             *events.errors.lock().unwrap(),
             ["HTTP 503: no_healthy_account，正在进行第 1 次重试..."]
@@ -3453,7 +3455,7 @@ mod provider_error_callback_tests {
 
         let events = Arc::new(CallbackEvents::default());
         let callback = provider_error_callback(Some(recordLegacyError), Some(events.clone())).unwrap();
-        callback("HTTP 400: context length exceeded".to_string());
+        callback(ProviderNotice::Warning("HTTP 400: context length exceeded".into()));
         assert_eq!(*LEGACY_ERRORS.lock().unwrap(), ["HTTP 400: context length exceeded"]);
         assert_eq!(*events.errors.lock().unwrap(), ["HTTP 400: context length exceeded"]);
     }

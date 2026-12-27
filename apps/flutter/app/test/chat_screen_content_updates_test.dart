@@ -5,12 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_ui/operit_ui.dart' show ThemeComposerActionButton;
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
+import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/chat/components/ChatArea.dart';
 import 'package:operit2/ui/features/chat/components/ChatMultiSelectBar.dart';
+import 'package:operit2/ui/features/chat/components/ChatReplyStatus.dart';
 import 'package:operit2/ui/features/chat/components/ChatScreenContent.dart';
 import 'package:operit2/ui/features/chat/components/NewChatIntro.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatInputSection.dart';
@@ -126,6 +128,80 @@ void main() {
     });
   }
 
+  testWidgets('chat retry follows the turn and continues without the draft', (
+    tester,
+  ) async {
+    final dispatcher = tester.binding.platformDispatcher;
+    dispatcher.localesTestValue = const [Locale('zh')];
+    addTearDown(dispatcher.clearLocalesTestValue);
+    final fixture = _ContentFixture(chatId: 'chat-a');
+    addTearDown(fixture.dispose);
+    fixture.messages.value = [_message(1)];
+    fixture.controller.text = '未发送的草稿';
+    const error = 'HTTP 503: unavailable';
+    fixture.inputState.value = InputProcessingState.retrying(
+      attempt: 2,
+      message: error,
+    );
+    await tester.pumpWidget(fixture.screen('agent', loading: true));
+    await tester.pump();
+    final reason = find.text('API 服务暂时不可用');
+    expect(reason, findsOneWidget);
+    expect(find.text('第 2 次重试中'), findsOneWidget);
+    expect(find.text('继续'), findsNothing);
+    expect(fixture.toast.value, isNull);
+    fixture.inputState.value = InputProcessingState.receiving(message: '');
+    await tester.pump();
+    expect(find.byType(ChatReplyStatus), findsNothing);
+
+    fixture.inputState.value = InputProcessingState.error(message: error);
+    await tester.pumpWidget(fixture.screen('agent'));
+    await tester.pump();
+    expect(find.textContaining('HTTP 503'), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(ChatReplyStatus),
+        matching: find.byType(Icon),
+      ),
+      findsNothing,
+    );
+    expect(
+      tester.getCenter(reason).dy,
+      closeTo(tester.getCenter(find.text('继续')).dy, 1),
+    );
+    final height = tester.getSize(find.byType(ChatReplyStatus)).height;
+    await tester.tap(reason);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(Dialog),
+        matching: find.textContaining(error),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.getSize(find.byType(ChatReplyStatus)).height, height);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byIcon(Icons.close),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining(error), findsNothing);
+    await tester.tap(find.text('继续'));
+    await tester.pump();
+    final args = fixture.bridge.submissions.single.args as Map;
+    expect(args['chatIdOverride'], 'chat-a');
+    expect(args['messageText'], '继续');
+    expect(args['attachments'], isEmpty);
+    expect(args['replyToMessage'], isNull);
+    expect(args['turnOptions']['hideUserMessage'], isTrue);
+    expect(args['turnOptions']['persistTurn'], isTrue);
+    expect(fixture.controller.text, '未发送的草稿');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('selection actions observe messages arriving independently', (
     tester,
   ) async {
@@ -154,6 +230,10 @@ void main() {
 }
 
 class _ContentFixture {
+  /// Pins the fixture to a routed conversation when exercising reply actions.
+  _ContentFixture({this.chatId});
+
+  final String? chatId;
   final messages = ValueNotifier<List<ChatMessage>>([]);
   final inputState = ValueNotifier(InputProcessingState.idle());
   final controller = TextEditingController();
@@ -162,7 +242,8 @@ class _ContentFixture {
   final autoScroll = ValueNotifier(false);
   final toast = ValueNotifier<String?>(null);
   final voice = createIdleVoiceInputSession();
-  final viewModel = ChatViewModel(bridge: _PendingMetadataBridge());
+  final bridge = _PendingMetadataBridge();
+  late final viewModel = ChatViewModel(bridge: bridge);
 
   /// Uses the real layout and both composer styles while metadata is pending.
   Widget screen(String style, {bool loading = false, bool selecting = false}) =>
@@ -184,7 +265,7 @@ class _ContentFixture {
             scrollController: scroll,
             inputProcessingStateListenable: inputState,
             viewModel: viewModel,
-            currentChatId: null,
+            currentChatId: chatId,
             chatIdentity: null,
             backgroundUri: null,
             onIdentityTap: null,
@@ -289,9 +370,32 @@ ChatMessage _message(int timestamp) => ChatMessage(
 class _PendingMetadataBridge extends OperitRuntimeBridge {
   final pending = Completer<Uint8List>();
 
-  /// Leaves asynchronous metadata unresolved while testing refresh ownership.
+  final submissions = <CoreCallRequest>[];
+
+  /// Resolves timed model reads and captures sends while other metadata is pending.
   @override
-  Future<Uint8List> callBytes(CoreCallRequest request) => pending.future;
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'sendUserMessage') {
+      submissions.add(request);
+      return encodeCoreLink({'Ok': null});
+    }
+    if (request.methodName == 'getModelBindingForFunction' ||
+        request.methodName == 'chatModelBinding') {
+      return encodeCoreLink({
+        'Ok': {
+          'providerId': 'provider',
+          'modelId': 'model',
+          'followsChat': false,
+        },
+      });
+    }
+    if (request.methodName == 'getProviderProfiles' ||
+        request.methodName == 'getAllModelSummaries' ||
+        request.methodName == 'getToolPkgPublicApiOwners') {
+      return encodeCoreLink({'Ok': <Object?>[]});
+    }
+    return pending.future;
+  }
 
   /// Rejects writes outside the refresh test's metadata boundary.
   @override

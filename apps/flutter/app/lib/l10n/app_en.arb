@@ -331,6 +331,14 @@
   "messageSenderOther": "Other",
   "hiddenUserMessage": "Hidden user message",
   "autoTriggeredUserMessage": "AUTO",
+  "chatReplyRetrying": "Retrying · Attempt {attempt}",
+  "@chatReplyRetrying": {
+    "placeholders": {
+      "attempt": {"type": "int"}
+    }
+  },
+  "chatReplyInterrupted": "Response interrupted",
+  "chatContinueReply": "Continue",
   "workspaceSetupTitle": "Set up workspace",
   "workspaceSetupSubtitle": "Provide a dedicated file environment for your AI projects",
   "workspaceCreateTitle": "Create workspace",
