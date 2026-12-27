@@ -54,6 +54,7 @@
   }
   return JSON.stringify({
     ready: document.readyState === "complete" && !!document.body,
+    loadComplete: document.readyState === "complete",
     hasDocument: !!document.body,
     captcha: !!document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="challenges.cloudflare.com"], .g-recaptcha, .h-captcha, .cf-turnstile, #challenge-form, #challenge-running'),
     result: { url: location.href, title: clean(document.title), content, metadata, links, imageLinks }
