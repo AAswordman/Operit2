@@ -198,8 +198,9 @@ export namespace Files {
    * Write base64 encoded content to a binary file
    * @param path - VFS file path
    * @param base64Content - Base64 encoded content to write
+   * @param append - Whether to append to the file; stream large exports as repeated appended chunks
    */
-  function writeBinary(path: string, base64Content: string): Promise<FileOperationData>;
+  function writeBinary(path: string, base64Content: string, append?: boolean): Promise<FileOperationData>;
   /**
    * Zip files/directories
    * @param source - Source VFS path

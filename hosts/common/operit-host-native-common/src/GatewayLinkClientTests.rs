@@ -170,6 +170,33 @@ async fn failed_rpc_reconnects_for_new_calls_without_replaying_calls() {
     }).await;
 }
 
+/// One oversized payload fails only its own request; the carrier stays healthy for later calls
+/// instead of poisoning the connection and leaving concurrent plugin actions in a zombie state.
+#[tokio::test]
+async fn oversized_payload_fails_one_request_without_poisoning_the_connection() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (client, state) = client();
+        // Exceeds MAX_LINK_FRAME_BYTES without allocating the whole buffer: a huge String payload.
+        let oversized = "x".repeat(super::MAX_LINK_FRAME_BYTES + 16);
+        let error = CoreLinkSharedClient::call(
+            &client, CoreCallRequest::new("huge", "echo", "echo", CoreValue::String(oversized)),
+        ).await.result.unwrap_err();
+        assert_eq!(error.code, "GATEWAY_PAYLOAD_TOO_LARGE");
+        // The same carrier continues serving normal traffic without reconnecting.
+        for (id, payload) in [
+            ("after-1", CoreValue::Bool(true)),
+            ("after-2", CoreValue::Bool(false)),
+        ] {
+            let reply = CoreLinkSharedClient::call(
+                &client, CoreCallRequest::new(id, "echo", "echo", payload.clone()),
+            ).await;
+            assert_eq!(reply.requestId, CoreRequestId::new(id), "correlation is preserved");
+            assert_eq!(reply.result.unwrap(), payload, "echo must round-trip");
+        }
+        assert_eq!(state.connections.load(Ordering::Relaxed), 1, "the carrier must not reconnect");
+    }).await;
+}
+
 /// An idle frontend keeps one carrier, and dropping its last clone closes that carrier.
 #[tokio::test]
 async fn idle_frontend_connection_follows_the_last_client_clone() {
