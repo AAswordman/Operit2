@@ -289,11 +289,20 @@ async fn collectCoreResponseStream(
         _ = sender.closed() => return,
         _ = async {
             let (snapshot, mut tail) = stream.presentation();
+            // Bracket the projected history so observers can display it in one frame.
+            let boundary = |kind: &str| {
+                let mut event = MarkdownStreamEvent::reset(streamKey.clone(), None);
+                event.eventType = kind.into();
+                sendCoreTextEvent(&sender, &request.requestId, request.target.clone(), &request.propertyName,
+                    CoreEventKind::Changed, operit_link::toCoreValue(event).expect("snapshot boundary serializes"));
+            };
+            boundary("messageSnapshotStart");
             for (index, event) in snapshot.into_iter().enumerate() {
                 if index % 16 == 15 { tokio::task::yield_now().await; }
                 if sender.is_closed() { return; }
                 collect(event);
             }
+            boundary("messageSnapshotEnd");
             while let Some(event) = tail.recv().await { collect(event); }
         } => {},
     }
@@ -3475,7 +3484,7 @@ mod tests {
         while let Some(event) = receiver.recv().await {
             if let Some(AiResponseEvent::Part(part)) = semantic_event(&event) { declared.insert(part.partId); }
             let event: operit_util::MarkdownRenderStream::MarkdownStreamEvent = operit_link::fromCoreValue(event.value).unwrap();
-            if !matches!(event.eventType.as_str(), "messageEvent" | "completed" | "error") {
+            if event.chatId != "failed-retry" {
                 assert!(declared.contains(&event.chatId), "Markdown arrived before its semantic part: {}", event.chatId);
                 if event.eventType == "reset" { resets += 1; }
             }

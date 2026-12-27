@@ -104,6 +104,100 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('restores an active reply and animates only subsequent output', (
+    tester,
+  ) async {
+    final source = StreamController<MarkdownStreamEvent>();
+    addTearDown(source.close);
+    await tester.pumpWidget(
+      _messagePartApp(
+        const [],
+        contentStream: source.stream,
+        nodeGrouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+      ),
+    );
+    const text = 'Already visible';
+    final call = _activityPart(MessagePartKind.toolCall);
+    source
+      ..add(_markdownEvent('messageSnapshotStart'))
+      ..add(_semanticEvent('part', call.toJson()));
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(find.byType(AnimatedOpacity), findsNothing);
+    source.add(
+      _semanticEvent('text_delta', {
+        'partId': 'answer',
+        'kind': 'markdown',
+        'text': text,
+      }),
+    );
+    for (final event in await splitMarkdownEventFixture(text)) {
+      if (event.eventType == 'completed' ||
+          event.eventType == 'markdownBlockEnd') {
+        continue;
+      }
+      source.add(
+        MarkdownStreamEvent.fromJson({...event.toJson(), 'chatId': 'answer'}),
+      );
+    }
+    source.add(_markdownEvent('messageSnapshotEnd'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    final groups = find.byType(AnimatedOpacity);
+    final groupFade = find.descendant(
+      of: groups,
+      matching: find.byType(FadeTransition),
+    );
+    expect(tester.widget<FadeTransition>(groupFade).opacity.value, 1);
+    final reveal = find.byType(MarkdownTextReveal);
+    expect(
+      tester.widget<MarkdownTextReveal>(reveal).animation.value,
+      text.length,
+    );
+    expect(find.byType(StreamingCursor), findsOneWidget);
+
+    const suffix = ' and more';
+    source
+      ..add(
+        _semanticEvent('text_delta', {
+          'partId': 'answer',
+          'kind': 'markdown',
+          'text': suffix,
+        }),
+      )
+      ..add(
+        const MarkdownStreamEvent(
+          chatId: 'answer',
+          eventType: 'markdownBlockChunk',
+          blockId: 1,
+          value: suffix,
+        ),
+      );
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    final animation = tester.widget<MarkdownTextReveal>(reveal).animation;
+    expect(animation.value, text.length);
+    await tester.pump(markdownStreamRenderInterval);
+    expect(animation.value, text.length + suffix.length);
+
+    source.add(
+      _semanticEvent('part', {
+        ...call.toJson(),
+        'partId': 'new-call',
+        'toolCallId': 'call-2',
+        'sequence': 2,
+      }),
+    );
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(tester.widgetList<AnimatedOpacity>(groups).map((w) => w.opacity), [
+      1,
+      0,
+    ]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('replays producer timing after execution ends offscreen', (
     tester,
   ) async {

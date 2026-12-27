@@ -362,6 +362,14 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
   bool _applyMarkdownEvent(Object event) {
     final eventType = _rendererState.applyEvent(event);
     switch (eventType) {
+      case 'messageSnapshotEnd':
+        _renderTimer?.cancel();
+        _renderTimer = null;
+        setState(() {
+          _synchronizeRenderNodes(isStreaming: !_streamDone);
+          _rendererState.nodeAnimationStates.updateAll((_, _) => true);
+        });
+        return false;
       case 'reset':
         _streamDone = false;
         break;
@@ -511,6 +519,7 @@ class MarkdownNodeColumn extends StatefulWidget {
     this.onLinkClick,
     this.nodeRenderer,
     this.animateNewNodes = false,
+    this.initiallyVisibleKeys = const {},
   });
 
   final List<MarkdownNodeStable> nodes;
@@ -532,6 +541,7 @@ class MarkdownNodeColumn extends StatefulWidget {
   final void Function(String url)? onLinkClick;
   final Widget Function(int index)? nodeRenderer;
   final bool animateNewNodes;
+  final Set<String> initiallyVisibleKeys;
 
   /// Preserves node and group identities across streamed revisions.
   @override
@@ -583,22 +593,24 @@ class _MarkdownNodeColumnState extends State<MarkdownNodeColumn> {
   @override
   Widget build(BuildContext context) {
     final visibility = widget.nodeAnimationStates ?? _nodeVisibility;
-    final retained = {
-      for (var index = 0; index < widget.nodes.length; index++)
-        _nodeKeyForIndex(widget.rendererId, index),
-    };
-    visibility.removeWhere((key, _) => !retained.contains(key));
-    _scheduledVisibility.removeWhere((key) => !retained.contains(key));
+    final retained = <String>{};
     final added = <String>[];
-    for (final key in retained) {
+    for (var index = 0; index < widget.nodes.length; index++) {
+      final key = _nodeKeyForIndex(widget.rendererId, index);
+      retained.add(key);
       visibility.putIfAbsent(
         key,
-        () => widget.nodeAnimationStates != null || !widget.animateNewNodes,
+        () =>
+            widget.nodeAnimationStates != null ||
+            !widget.animateNewNodes ||
+            widget.initiallyVisibleKeys.contains(widget.nodes[index].stableKey),
       );
       if (visibility[key] == false && _scheduledVisibility.add(key)) {
         added.add(key);
       }
     }
+    visibility.removeWhere((key, _) => !retained.contains(key));
+    _scheduledVisibility.removeWhere((key) => !retained.contains(key));
     if (added.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -673,6 +685,7 @@ class _MarkdownNodeColumnState extends State<MarkdownNodeColumn> {
         key: ValueKey<String>(_nodeKeyForIndex(widget.rendererId, index)),
         nodeKey: _nodeKeyForIndex(widget.rendererId, index),
         node: node,
+        animateInitialText: !isVisibleAt(index),
         nestedMarkdownEventStream: widget.xmlMarkdownEventStreams[index],
         textColor: widget.textColor,
         backgroundColor: widget.backgroundColor,

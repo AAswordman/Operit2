@@ -48,6 +48,11 @@ class StreamMarkdownRendererState {
       return '';
     }
     switch (event.eventType) {
+      case 'messageSnapshotEnd':
+        for (final stream in eventBuilder._xmlMarkdownControllers.values) {
+          stream.markSnapshotEnd(event);
+        }
+        break;
       case 'reset':
         reset();
         break;
@@ -853,6 +858,12 @@ class ReplayMarkdownEventStream {
   List<Object> get history {
     _flushRuns();
     return _history;
+  }
+
+  /// Marks the buffered prefix before mounting a part, including already closed parts.
+  void markSnapshotEnd(core_proxy.MarkdownStreamEvent boundary) {
+    _flushRuns();
+    if (_history.isNotEmpty) _history.add(boundary);
   }
 
   /// Compacts replay only. Live listeners still receive every original event.

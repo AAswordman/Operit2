@@ -5799,6 +5799,9 @@ mod tests {
             ))
             .expect("real live embedded ChatMessage stream must reopen through CoreNodeRouter");
         // Late observers receive the semantic snapshot before live deltas.
+        let start = receiveEvent(&mut openedStream).await;
+        let start: MarkdownStreamEvent = operit_link::fromCoreValue(start.value).unwrap();
+        assert_eq!(start.eventType, "messageSnapshotStart");
         let replay = receiveEvent(&mut openedStream).await;
         assert_eq!(replay.kind, CoreEventKind::Changed);
         let replayEvent: MarkdownStreamEvent = operit_link::fromCoreValue(replay.value).unwrap();
@@ -5806,8 +5809,15 @@ mod tests {
         assert_eq!(replayEvent.eventType, "messageEvent");
         let replay: AiResponseEvent = serde_json::from_str(replayEvent.value.as_deref().unwrap()).unwrap();
         assert!(matches!(replay, AiResponseEvent::Part(part) if part.partId == "part-0" && part.content == "already streaming before joining"));
-        // Emit only after replay arrived, so this verifies a live subscription,
-        // not just buffered chunks collected after an already-completed turn.
+        let mut sawMarkdown = false;
+        loop {
+            let event = receiveEvent(&mut openedStream).await;
+            let event: MarkdownStreamEvent = operit_link::fromCoreValue(event.value).unwrap();
+            if event.eventType == "messageSnapshotEnd" { break; }
+            sawMarkdown |= event.eventType == "markdownInlineChunk";
+        }
+        assert!(sawMarkdown, "the snapshot must include the projected text");
+        // The snapshot must finish even when the producer is idle.
         liveStream.emit(AiResponseEvent::Text { kind: operit_model::MessagePart::MessagePartKind::Markdown,
             text: "hello after live open".to_string() });
         liveStream.close();
