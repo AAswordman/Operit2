@@ -11,12 +11,14 @@ import '../../../../../core/bridge/OperitRuntimeBridge.dart'
     show ChatWatchInterrupted;
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
+import '../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../common/markdown/MarkdownNodeGrouper.dart';
 import '../../../../common/markdown/MarkdownInlineSpannable.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../../common/markdown/StreamMarkdownRendererState.dart';
 import '../../../../common/markdown/MarkdownSelectionArea.dart';
 import 'CustomXmlRenderer.dart';
+import 'ThinkToolsXmlNodeGrouper.dart';
 import 'ToolDisplayComponents.dart';
 
 typedef _PartView = ({
@@ -46,6 +48,50 @@ _PackageReceipt _readPackageReceipt(String content) {
   return ordinary;
 }
 
+/// Applies the shared display preference to both chat styles without replacing the live stream.
+Widget buildAssistantMessageContent({
+  required core_proxy.ChatMessage message,
+  required String rendererId,
+  required Color textColor,
+  required Color backgroundColor,
+  required bool showThinkingProcess,
+  required StreamMarkdownRendererState streamState,
+  required MarkdownContentSplitter? splitMarkdownContent,
+  required TextStyle markdownTypography,
+  void Function(String url)? onLinkClick,
+  bool initialThinkingExpanded = false,
+  bool allowExpandedThinkingFullHeight = false,
+  bool forceExpandGroups = false,
+}) => ValueListenableBuilder<ToolDisplayMode>(
+  valueListenable: UserPreferencesManager.toolDisplayMode,
+  builder: (context, mode, _) {
+    return StreamingStructuredMessageRenderer(
+      parts: message.parts,
+      contentStream: message.contentStream,
+      isComplete: message.completedAt > 0,
+      textColor: textColor,
+      backgroundColor: backgroundColor,
+      nodeGrouper: ThinkToolsXmlNodeGrouper(
+        showThinkingProcess: showThinkingProcess,
+        forceExpandGroups: forceExpandGroups,
+        mode: mode,
+        replyDuration: message.completedAt > 0
+            ? Duration(milliseconds: message.outputDurationMs)
+            : null,
+      ),
+      autoExpandFileDiffs: mode != ToolDisplayMode.detailed,
+      streamState: streamState,
+      onLinkClick: onLinkClick,
+      rendererId: rendererId,
+      showThinkingProcess: showThinkingProcess,
+      initialThinkingExpanded: initialThinkingExpanded,
+      allowExpandedThinkingFullHeight: allowExpandedThinkingFullHeight,
+      splitMarkdownContent: splitMarkdownContent,
+      markdownTypography: markdownTypography,
+    );
+  },
+);
+
 /// Renders live and completed assistant parts through one Markdown surface.
 class StreamingStructuredMessageRenderer extends StatefulWidget {
   const StreamingStructuredMessageRenderer({
@@ -61,6 +107,7 @@ class StreamingStructuredMessageRenderer extends StatefulWidget {
     required this.streamState,
     this.rendererId,
     this.onLinkClick,
+    this.autoExpandFileDiffs = true,
     this.initialThinkingExpanded = false,
     this.allowExpandedThinkingFullHeight = false,
     this.splitMarkdownContent,
@@ -78,6 +125,7 @@ class StreamingStructuredMessageRenderer extends StatefulWidget {
   final StreamMarkdownRendererState streamState;
   final String? rendererId;
   final void Function(String url)? onLinkClick;
+  final bool autoExpandFileDiffs;
   final bool initialThinkingExpanded;
   final bool allowExpandedThinkingFullHeight;
   final MarkdownContentSplitter? splitMarkdownContent;
@@ -147,6 +195,7 @@ class _StreamingStructuredMessageRendererState
     if (oldWidget.textColor != widget.textColor ||
         oldWidget.backgroundColor != widget.backgroundColor ||
         oldWidget.showThinkingProcess != widget.showThinkingProcess ||
+        oldWidget.autoExpandFileDiffs != widget.autoExpandFileDiffs ||
         oldWidget.initialThinkingExpanded != widget.initialThinkingExpanded ||
         oldWidget.allowExpandedThinkingFullHeight !=
             widget.allowExpandedThinkingFullHeight ||
@@ -516,12 +565,14 @@ class _StreamingStructuredMessageRendererState
               );
         return ToolCallRow(
           key: key,
+          autoExpandFileDiffs: widget.autoExpandFileDiffs,
           presentation: presentation,
           isStreaming: view.streaming,
         );
       case core_proxy.MessagePartKind.toolResult:
         return ToolCallRow(
           key: key,
+          autoExpandFileDiffs: widget.autoExpandFileDiffs,
           presentation: ToolPresentation.fromResult(
             part.toolName!,
             part.content,

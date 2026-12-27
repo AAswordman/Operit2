@@ -22,8 +22,6 @@ import '../../../../../common/markdown/StreamMarkdownRendererState.dart';
 import '../../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../../theme/OperitTheme.dart';
 import '../../part/StructuredMessagePartRenderer.dart';
-import '../../part/ThinkToolsXmlNodeGrouper.dart';
-import '../../part/ToolCallResultMergeRender.dart';
 import '../../../viewmodel/ChatViewModel.dart';
 import '../MessageHeaderMetadata.dart';
 import 'BubbleSurface.dart';
@@ -156,10 +154,6 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
         fontFamilyFallback: messageFontFamilyFallback,
       ),
     );
-    final nodeGrouper = ThinkToolsXmlNodeGrouper(
-      showThinkingProcess: showThinkingProcess,
-      forceExpandGroups: widget.expandThinkToolsGroups,
-    );
     final effectiveBubbleImageStyle = widget.bubbleImageStyle;
     final bubbleShape = widget.bubbleRoundedCornersEnabled
         ? const BorderRadius.all(Radius.circular(16))
@@ -182,14 +176,11 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
         ),
         child: KeyedSubtree(
           key: ValueKey<String>(renderIdentity),
-          child: StreamingStructuredMessageRenderer(
-            parts: widget.message.parts,
-            contentStream: widget.message.contentStream,
-            isComplete: widget.message.completedAt > 0,
+          child: buildAssistantMessageContent(
+            message: widget.message,
             textColor: textColor,
             backgroundColor: backgroundColor,
-            nodeGrouper: nodeGrouper,
-            mergeRender: const ToolCallResultMergeRender(),
+            forceExpandGroups: widget.expandThinkToolsGroups,
             streamState: _rendererState,
             onLinkClick: widget.enableDialogs ? widget.onLinkClick : null,
             rendererId: 'bubble-ai-$renderIdentity',
