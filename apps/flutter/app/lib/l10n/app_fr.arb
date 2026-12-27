@@ -5066,6 +5066,15 @@
   "uiDataRescueAppLabel3": "Gérer les fichiers de l'application",
   "rescueImportPending": "Terminez l’importation interrompue pour continuer.",
   "uiDataRescueAppChild": "Terminer l'importation interrompue",
+  "uiDataRescueAppAbortLabel": "Abandonner l'import, restaurer les anciennes données",
+  "uiDataRescueAppAbortTitle": "Abandonner cet import ?",
+  "uiDataRescueAppAbortContent": "Les données importées seront mises de côté et chaque répertoire reviendra à son état exact d'avant l'import, y compris les secrets système. L'import interrompu est archivé pour diagnostic. Le démarrage normal sera ensuite débloqué.",
+  "uiDataRescueAppAbortConfirm": "Abandonner et restaurer",
+  "uiDataRescueAppAbort": "Abandon de l'import et restauration des données d'origine...",
+  "uiDataRescueAppAbort2": "Import abandonné. Données d'avant l'import restaurées. Fermez la session de maintenance puis redémarrez l'application.\n{result}",
+  "@uiDataRescueAppAbort2": {
+    "placeholders": { "result": { "type": "String" } }
+  },
   "uiDataRescueAppSemanticsLabel": "Progression de l'étape actuelle",
   "uiDataRescueAppSemanticsLabel2": "Volume traité et total de l'étape actuelle",
   "uiDataRescueAppChild2": "Rouvrir la session de maintenance",

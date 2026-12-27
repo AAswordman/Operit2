@@ -7144,6 +7144,15 @@
   "uiDataRescueAppLabel3": "Manage app files",
   "rescueImportPending": "Finish the interrupted import to continue.",
   "uiDataRescueAppChild": "Finish interrupted import",
+  "uiDataRescueAppAbortLabel": "Abandon import, restore old data",
+  "uiDataRescueAppAbortTitle": "Abandon this import?",
+  "uiDataRescueAppAbortContent": "The imported data will be set aside and every directory returns to its exact pre-import state, including system secrets. The interrupted import is archived for diagnostics. Normal startup unblocks afterwards.",
+  "uiDataRescueAppAbortConfirm": "Abandon and restore",
+  "uiDataRescueAppAbort": "Abandoning import and restoring pre-import data...",
+  "uiDataRescueAppAbort2": "Import abandoned. Pre-import data restored. Close the maintenance session and restart the app.\n{result}",
+  "@uiDataRescueAppAbort2": {
+    "placeholders": { "result": { "type": "String" } }
+  },
   "uiDataRescueAppSemanticsLabel": "Current stage progress",
   "uiDataRescueAppSemanticsLabel2": "Completed and total for current stage",
   "uiDataRescueAppChild2": "Reopen maintenance session",

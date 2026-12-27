@@ -284,6 +284,46 @@ void main() {
     expect(find.textContaining('中断的导入已完成'), findsOneWidget);
   });
 
+
+  /// Abandoning a pending import requires confirmation and restores pre-import data.
+  testWidgets('pending import can be abandoned after explicit confirmation', (
+    tester,
+  ) async {
+    final host = _MaintenanceHost(pending: true);
+    await tester.pumpWidget(DataRescueApp(request: host.request));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('放弃导入并恢复旧数据'));
+    await tester.tap(find.text('放弃导入并恢复旧数据'));
+    await tester.pumpAndSettle();
+    // Cancel first: no operation may run without confirmation.
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(host.operations, ['open', 'configureAutomatic']);
+    await tester.tap(find.text('放弃导入并恢复旧数据'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('放弃并恢复'));
+    await tester.pumpAndSettle();
+    expect(host.operations, ['open', 'configureAutomatic', 'abortRestore']);
+    expect(find.textContaining('已放弃导入'), findsOneWidget);
+    // The abandon button disappears once no import is pending.
+    expect(find.text('放弃导入并恢复旧数据'), findsNothing);
+  });
+
+  /// A failed resume keeps the abandon escape hatch available.
+  testWidgets('failed resume leaves the abandon option available', (
+    tester,
+  ) async {
+    final host = _MaintenanceHost(pending: true);
+    host.failResume = true;
+    await tester.pumpWidget(DataRescueApp(request: host.request));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('完成中断的导入'));
+    await tester.tap(find.text('完成中断的导入'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('备份完整性检查失败'), findsOneWidget);
+    expect(find.text('放弃导入并恢复旧数据'), findsOneWidget);
+  });
+
   testWidgets(
     'shows location errors and retries Host preparation without requesting paths',
     (tester) async {
@@ -739,6 +779,8 @@ class _MaintenanceHost {
         expect(request['identityId'], 'identity-b');
         if (failResume) throw StateError('备份完整性检查失败');
         return <String, Object?>{'restored': true};
+      case 'abortRestore':
+        return <String, Object?>{'aborted': true};
       default:
         throw StateError(
           'Unexpected operation in standalone maintenance UI: $operation',

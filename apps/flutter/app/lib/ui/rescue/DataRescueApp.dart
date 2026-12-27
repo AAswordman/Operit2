@@ -749,6 +749,35 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
     });
   }
 
+  /// Abandons the interrupted import after explicit confirmation and restores pre-import data.
+  Future<void> _abort() async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(AppLocalizationContext.current.uiDataRescueAppAbortTitle),
+        content: Text(AppLocalizationContext.current.uiDataRescueAppAbortContent),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(AppLocalizationContext.current.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(AppLocalizationContext.current.uiDataRescueAppAbortConfirm),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true || !mounted) return;
+    await _run(AppLocalizationContext.current.uiDataRescueAppAbort, () async {
+      final result = await _task({'operation': 'abortRestore'});
+      _startup = {...?_startup, 'commitPending': false};
+      _status = AppLocalizationContext.current.uiDataRescueAppAbort2(
+        (jsonEncode(result)).toString(),
+      );
+    });
+  }
+
   /// Releases a staged archive owned by this interface before replacing its selection.
   Future<void> _discardArchive() async {
     final id = _archiveId;
@@ -1010,6 +1039,12 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
             onPressed: _busy ? null : _resume,
             icon: const Icon(Icons.restore_rounded),
             label: Text(l.uiDataRescueAppChild),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _abort,
+            icon: const Icon(Icons.settings_backup_restore),
+            label: Text(l.uiDataRescueAppAbortLabel),
           ),
         ],
       ],
