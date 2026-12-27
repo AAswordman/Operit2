@@ -206,17 +206,9 @@ impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
             .as_millis() as u64)
     }
 
-    /// Admits synchronous work without blocking task submission or cooperative execution.
+    /// Admits synchronous work to bounded OS blocking capacity, never to a LocalSet worker.
     fn scheduleHostRuntimeTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
-        schedule(
-            ExecutionClass::Blocking,
-            name,
-            Box::new(move || {
-                Box::pin(async move {
-                    task();
-                })
-            }),
-        )
+        runtimeTaskQueue(ExecutionClass::Blocking)?.sendSync(name, task)
     }
 
     /// Admits an affine asynchronous factory to the common cooperative queue.
@@ -261,25 +253,14 @@ impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
         runtimeTaskQueue(class)?.schedulePooled(name, opening, task)
     }
 
-    /// Suspends a deadline through the central timer before executing its synchronous callback.
+    /// Suspends a deadline on the central timer and runs its callback on synchronous blocking capacity.
     fn scheduleDelayedHostRuntimeTask(
         &self,
         name: &str,
         delayMs: u64,
         task: HostRuntimeTask,
     ) -> HostResult<()> {
-        let factory = Box::new(
-            move || -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
-                Box::pin(async move {
-                    task();
-                })
-            },
-        );
-        runtimeTaskQueue(ExecutionClass::Blocking)?.sendDelayed(
-            name,
-            delayMs,
-            crate::task_poll_monitor::monitorTask(name, factory)?,
-        )
+        runtimeTaskQueue(ExecutionClass::Blocking)?.sendDelayedSync(name, delayMs, task)
     }
 
     /// Registers one delay on the shared Host event driver without reserving a worker thread.

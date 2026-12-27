@@ -69,12 +69,9 @@ impl HostRuntimeTaskSchedulerHost for LocalHostRuntimeTaskSchedulerHost {
         crate::NativeHostRuntimeTaskSchedulerHost.monotonicTimeMillis()
     }
 
-    /// Executes synchronous device work on bounded blocking capacity.
+    /// Executes synchronous device work on bounded OS blocking capacity, never on the device async LocalSet.
     fn scheduleHostRuntimeTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
-        self.scheduleHostRuntimeBlockingAsyncTask(
-            name,
-            Box::new(move || Box::pin(async move { task() })),
-        )
+        self.blocking.sendSync(name, task)
     }
 
     /// Creates an affine future on the device's asynchronous worker.
@@ -123,25 +120,14 @@ impl HostRuntimeTaskSchedulerHost for LocalHostRuntimeTaskSchedulerHost {
         queue.schedulePooled(name, opening, task)
     }
 
-    /// Waits without occupying a thread and runs the synchronous callback on blocking capacity.
+    /// Waits on the timer driver without occupying a thread, then runs the callback on OS blocking capacity.
     fn scheduleDelayedHostRuntimeTask(
         &self,
         name: &str,
         delayMs: u64,
         task: HostRuntimeTask,
     ) -> HostResult<()> {
-        let factory = Box::new(
-            move || -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
-                Box::pin(async move {
-                    task();
-                })
-            },
-        );
-        self.blocking.sendDelayed(
-            name,
-            delayMs,
-            crate::task_poll_monitor::monitorTask(name, factory)?,
-        )
+        self.blocking.sendDelayedSync(name, delayMs, task)
     }
 
     /// Waits on the timer driver owned by the current Host worker.

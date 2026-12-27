@@ -1,12 +1,13 @@
 //! One bounded Host executor with shared drivers and demand-driven affine workers.
 
-use operit_host_api::{HostError, HostResult, HostRuntimeAsyncTask, HostRuntimePooledTask};
+use operit_host_api::{HostError, HostResult, HostRuntimeAsyncTask, HostRuntimePooledTask, HostRuntimeTask};
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Condvar, Mutex, Weak},
     task::{Context, Poll, Wake, Waker},
+    time::Duration,
 };
 use tokio::sync::{watch, Notify};
 
@@ -141,6 +142,7 @@ struct Executor {
     blockingStackSize: usize,
     idleMs: u64,
     classLimit: Option<usize>,
+    syncPool: SyncPool,
 }
 
 impl RuntimeTaskQueue {
@@ -172,6 +174,16 @@ impl RuntimeTaskQueue {
             .build()
             .map_err(|error| HostError::new(error.to_string()))?;
         let (stop, stopping) = watch::channel(());
+        let syncLimit = classLimit
+            .unwrap_or_else(|| ExecutionClass::Blocking.limit())
+            .min(maxWorkers);
+        let syncPool = SyncPool::new(
+            syncLimit,
+            blockingStackSize,
+            idleMs,
+            runtime.handle().clone(),
+            stopping.clone(),
+        );
         let shared = Arc::new(Executor {
             state: Mutex::new(ExecutorState::default()),
             changed: Notify::new(),
@@ -182,6 +194,7 @@ impl RuntimeTaskQueue {
             blockingStackSize,
             idleMs,
             classLimit,
+            syncPool,
         });
         let driver = shared.clone();
         std::thread::Builder::new()
@@ -349,6 +362,34 @@ impl RuntimeTaskQueue {
         }
         drop(state);
         shared.changed.notify_one();
+        Ok(())
+    }
+
+    /// Admits a synchronous closure to bounded OS blocking threads without occupying a LocalSet worker.
+    pub(crate) fn sendSync(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
+        let monitored = crate::task_poll_monitor::monitorSync(name, task)?;
+        self.owner.shared.syncPool.enqueue(name, monitored)
+    }
+
+    /// Suspends on the shared timer driver, then runs the synchronous closure on OS blocking capacity.
+    pub(crate) fn sendDelayedSync(
+        &self,
+        name: &str,
+        delayMs: u64,
+        task: HostRuntimeTask,
+    ) -> HostResult<()> {
+        let monitored = crate::task_poll_monitor::monitorSync(name, task)?;
+        let pool = self.owner.shared.syncPool.clone();
+        let nameOwned = name.to_string();
+        self.owner.shared.runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(delayMs)).await;
+            if let Err(error) = pool.enqueue(&nameOwned, monitored) {
+                operit_host_api::logHostError(
+                    "HostRuntimePool",
+                    &format!("delayed synchronous task dropped: {}", error.message),
+                );
+            }
+        });
         Ok(())
     }
 
@@ -681,6 +722,207 @@ impl Executor {
             }
         }
         drop(lease);
+    }
+}
+
+struct SyncTask {
+    name: String,
+    work: HostRuntimeTask,
+}
+
+struct SyncPoolInner {
+    queue: VecDeque<SyncTask>,
+    workers: usize,
+    idle: usize,
+}
+
+struct SyncPoolShared {
+    inner: Mutex<SyncPoolInner>,
+    wake: Condvar,
+    limit: usize,
+    stackSize: usize,
+    idleMs: u64,
+    runtime: tokio::runtime::Handle,
+    stopping: watch::Receiver<()>,
+}
+
+/// Runs synchronous closures on dedicated bounded OS threads that never host a LocalSet.
+#[derive(Clone)]
+struct SyncPool {
+    shared: Arc<SyncPoolShared>,
+}
+
+impl SyncPool {
+    fn new(
+        limit: usize,
+        stackSize: usize,
+        idleMs: u64,
+        runtime: tokio::runtime::Handle,
+        stopping: watch::Receiver<()>,
+    ) -> Self {
+        Self {
+            shared: Arc::new(SyncPoolShared {
+                inner: Mutex::new(SyncPoolInner {
+                    queue: VecDeque::new(),
+                    workers: 0,
+                    idle: 0,
+                }),
+                wake: Condvar::new(),
+                limit: limit.max(1),
+                stackSize,
+                idleMs,
+                runtime,
+                stopping,
+            }),
+        }
+    }
+
+    /// Enqueues one synchronous closure and grows idle OS capacity without exceeding its bound.
+    fn enqueue(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
+        let mut state = self.shared.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if self.shared.stopping.has_changed().is_err() {
+            return Err(HostError::new(format!("Host blocking executor is stopping: {name}")));
+        }
+        if state.queue.len() >= TASK_CAPACITY {
+            return Err(HostError::new(format!("Host blocking queue capacity exhausted: {name}")));
+        }
+        state.queue.push_back(SyncTask {
+            name: name.to_string(),
+            work: task,
+        });
+        self.shared.wake.notify_one();
+
+        // Maintain workers = min(limit, running + queued) so backlog is drained promptly without exceeding the cap.
+        let mut spawnFailure: Option<String> = None;
+        loop {
+            let busy = state.workers.saturating_sub(state.idle);
+            let target = (state.queue.len() + busy).min(self.shared.limit);
+            if state.workers >= target {
+                break;
+            }
+            state.workers += 1;
+            let shared = self.shared.clone();
+            let stack = if cfg!(feature = "esp32-compat") {
+                2 * 1024 * 1024
+            } else {
+                shared.stackSize
+            };
+            match std::thread::Builder::new()
+                .name("operit-b-sync".into())
+                .stack_size(stack)
+                .spawn(move || shared.runWorkerLoop())
+            {
+                Ok(thread) => drop(thread),
+                Err(error) => {
+                    state.workers -= 1;
+                    spawnFailure = Some(error.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(error) = spawnFailure {
+            if state.workers == 0 {
+                // No live worker exists to consume the closure: report honest rejection and retract it.
+                let retracted = state.queue.len() == 1;
+                if retracted {
+                    state.queue.pop_back();
+                }
+                return Err(HostError::new(format!(
+                    "Host blocking worker spawn failed for {name}: {error}"
+                )));
+            }
+            // Existing workers still drain the queued closure; keep admission semantics truthful.
+            self.shared.wake.notify_all();
+            operit_host_api::logHostError(
+                "HostRuntimePool",
+                &format!("Host blocking worker creation limited to {} threads: {error}", state.workers),
+            );
+        }
+        Ok(())
+    }
+}
+
+impl SyncPoolShared {
+    fn runWorkerLoop(self: Arc<Self>) {
+        let stack = self.stackSize;
+        let execute = || {
+            super::runtime_task_scheduler::setManagedWorkerStack(stack >= 16 * 1024 * 1024);
+            // Provide Tokio Handle context for closures that spawn futures, without a LocalSet.
+            let _enter = self.runtime.enter();
+            loop {
+                let next = {
+                    let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+                    loop {
+                        if let Some(task) = state.queue.pop_front() {
+                            break Some(task);
+                        }
+                        if self.stopping.has_changed().is_err() {
+                            break None;
+                        }
+                        state.idle += 1;
+                        let (guard, timeout) = self
+                            .wake
+                            .wait_timeout(state, Duration::from_millis(self.idleMs.max(1)))
+                            .unwrap_or_else(|error| error.into_inner());
+                        state = guard;
+                        state.idle = state.idle.saturating_sub(1);
+                        if timeout.timed_out() && state.queue.is_empty() {
+                            break None;
+                        }
+                    }
+                };
+                let Some(task) = next else { break };
+                let SyncTask { name, work } = task;
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+                    operit_host_api::logHostError(
+                        "HostRuntimePool",
+                        &format!("Host synchronous task panicked: {name}"),
+                    );
+                }
+            }
+        };
+        #[cfg(feature = "esp32-compat")]
+        if let Err(error) = crate::withStackBudget(stack, execute) {
+            operit_host_api::logHostError(
+                "HostRuntimePool",
+                &format!("Host blocking worker stack allocation failed: {error}"),
+            );
+        }
+        #[cfg(not(feature = "esp32-compat"))]
+        execute();
+
+        let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        state.workers = state.workers.saturating_sub(1);
+        let needsReplacement = state.workers == 0
+            && !state.queue.is_empty()
+            && !self.stopping.has_changed().is_err();
+        drop(state);
+        if needsReplacement {
+            // A worker exited via panic or early exit while work remains queued.
+            self.spawnReplacement();
+        }
+    }
+
+    fn spawnReplacement(self: &Arc<Self>) {
+        let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if state.queue.is_empty() || state.workers >= self.limit || self.stopping.has_changed().is_err() {
+            return;
+        }
+        state.workers += 1;
+        let shared = self.clone();
+        let stack = if cfg!(feature = "esp32-compat") {
+            2 * 1024 * 1024
+        } else {
+            shared.stackSize
+        };
+        if std::thread::Builder::new()
+            .name("operit-b-sync".into())
+            .stack_size(stack)
+            .spawn(move || shared.runWorkerLoop())
+            .is_err()
+        {
+            state.workers -= 1;
+        }
     }
 }
 
@@ -1185,5 +1427,120 @@ mod tests {
                 .iter()
                 .all(|worker| worker.thread.is_none())
         });
+    }
+
+    /// Synchronous park_timeout closures submitted through the public Blocking API never freeze
+    /// sibling futures suspended on the LocalSet timers, nor delayed sync callbacks.
+    #[test]
+    fn synchronous_tasks_never_freeze_sibling_localset_timers() {
+        use operit_host_api::HostRuntimeTaskSchedulerHost;
+        let host = crate::NativeHostRuntimeTaskSchedulerHost::new();
+
+        // First suspend an async task inside Blocking LocalSet so a worker has a parked timer.
+        let (suspendedAt, suspendedRx) = mpsc::channel();
+        let (wokeAt, wokeRx) = mpsc::channel();
+        host.scheduleHostRuntimeBlockingAsyncTask(
+            "suspended-timer-probe",
+            Box::new(move || {
+                Box::pin(async move {
+                    let _ = suspendedAt.send(std::thread::current().id());
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    let _ = wokeAt.send(std::time::Instant::now());
+                })
+            }),
+        )
+        .unwrap();
+        let suspendedThread = suspendedRx.recv_timeout(Duration::from_secs(3)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+
+        // Now submit a synchronous park_timeout closure of 1.2s through scheduleHostRuntimeTask.
+        let (parkEntered, parkEnteredRx) = mpsc::channel();
+        let (parkExitAt, parkExitRx) = mpsc::channel();
+        host.scheduleHostRuntimeTask(
+            "long-sync-park-probe",
+            Box::new(move || {
+                let _ = parkEntered.send(std::thread::current().id());
+                std::thread::park_timeout(Duration::from_millis(1200));
+                let _ = parkExitAt.send(std::time::Instant::now());
+            }),
+        )
+        .unwrap();
+        let parkThread = parkEnteredRx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_ne!(
+            parkThread, suspendedThread,
+            "synchronous closure must not run on a LocalSet worker"
+        );
+
+        let woke = wokeRx.recv_timeout(Duration::from_millis(600)).expect(
+            "suspended LocalSet timer must fire while synchronous closure is still parked"
+        );
+        let parkExit = parkExitRx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(
+            woke < parkExit,
+            "timer completion must precede end of 1.2s synchronous park"
+        );
+
+        // Delayed synchronous callbacks also run off LocalSet and fire on schedule.
+        let (delayedThread, delayedRx) = mpsc::channel();
+        host.scheduleDelayedHostRuntimeTask(
+            "delayed-sync-park",
+            20,
+            Box::new(move || {
+                std::thread::park_timeout(Duration::from_millis(300));
+                let _ = delayedThread.send(std::thread::current().id());
+            }),
+        )
+        .unwrap();
+        assert!(delayedRx.recv_timeout(Duration::from_secs(2)).is_ok());
+    }
+
+    /// Synchronous pool capacity stays bounded under saturation, survives panics, and retires when idle.
+    #[test]
+    fn sync_pool_bounds_threads_survives_panics_and_retires_idle_workers() {
+        let queue = executor(8, 40, Some(3));
+        let sync = queue.forClass(ExecutionClass::Blocking);
+        let (entered, enteredRx) = mpsc::channel();
+        let mut releases = Vec::new();
+        for i in 0..3 {
+            let (release, wait) = mpsc::channel::<()>();
+            releases.push(release);
+            let entered = entered.clone();
+            sync.sendSync("hold-sync", Box::new(move || {
+                entered.send(i).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+            }))
+            .unwrap();
+        }
+        for _ in 0..3 {
+            enteredRx.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+
+        // Excess synchronous work queues without exceeding 3 OS blocking threads.
+        let (extraDone, extraRx) = mpsc::channel();
+        for i in 0..10 {
+            let extraDone = extraDone.clone();
+            sync.sendSync("queued-sync", Box::new(move || {
+                extraDone.send(i).unwrap();
+            }))
+            .unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            sync.owner.shared.syncPool.shared.inner.lock().unwrap().workers,
+            3,
+        );
+        assert!(extraRx.try_recv().is_err());
+
+        // Panic does not kill capacity or poison bookkeeping.
+        sync.sendSync("panic-sync", Box::new(|| panic!("expected sync panic"))).unwrap();
+        for release in releases {
+            release.send(()).unwrap();
+        }
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..10 {
+            seen.insert(extraRx.recv_timeout(Duration::from_secs(3)).unwrap());
+        }
+        assert_eq!(seen.len(), 10);
+        until(|| sync.owner.shared.syncPool.shared.inner.lock().unwrap().workers == 0);
     }
 }

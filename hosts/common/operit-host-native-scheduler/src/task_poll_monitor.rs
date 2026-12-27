@@ -265,6 +265,15 @@ pub(crate) fn monitorFuture<F: Future<Output = ()> + ?Sized>(
     }))
 }
 
+/// Runs one synchronous closure with the same poll and slow-return diagnostics on blocking capacity.
+pub(crate) fn monitorSync(name: &str, task: operit_host_api::HostRuntimeTask) -> HostResult<operit_host_api::HostRuntimeTask> {
+    let progress = register(name)?;
+    Ok(Box::new(move || {
+        let _guard = progress.enter();
+        task();
+    }))
+}
+
 /// Shares registration without constructing affine futures on the submitting thread.
 #[track_caller]
 fn register(name: &str) -> HostResult<Arc<TaskProgress>> {
