@@ -5304,18 +5304,11 @@
   "chatCompactionTimeout": "The summary model did not respond within 120 seconds. Check the service or switch summary models and retry.",
   "chatCompactionCancelled": "Compaction cancelled. Your chat is intact.",
   "chatCompactionRetry": "The summary request failed. Retrying automatically. No need to start compaction again.",
-  "chatCompactionFailed": "Compaction failed. Check the model under Function model assignment → Summary. If it fails again, export diagnostics and include the time of the error.",
+  "chatCompactionFailed": "Compaction failed · {reason}\nCheck the model under Function model assignment → Summary.",
+  "@chatCompactionFailed": {"placeholders": {"reason": {"type": "String"}}},
+  "chatCompactionNoContent": "No usable summary was generated.",
   "@chatCompactionEmpty": {"placeholders": {"model": {"type": "String"}}},
   "uiChatContextStatsTopBarButtonTriggerCompaction": "There are no new messages to summarize.",
-  "uiChatContextStatsTopBarButtonTriggerCompaction2": "Compaction failed: {error}",
-  "@uiChatContextStatsTopBarButtonTriggerCompaction2": {
-    "description": "UI copy in ui/features/chat/components/workspace/ChatContextStatsTopBarButton.dart",
-    "placeholders": {
-      "error": {
-        "type": "String"
-      }
-    }
-  },
   "uiChatContextStatsTopBarButtonSwitchExecutionDevice": "Switch failed: {error}",
   "@uiChatContextStatsTopBarButtonSwitchExecutionDevice": {
     "description": "UI copy in ui/features/chat/components/workspace/ChatContextStatsTopBarButton.dart",

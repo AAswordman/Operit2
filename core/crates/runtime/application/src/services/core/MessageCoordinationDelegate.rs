@@ -985,7 +985,7 @@ impl MessageCoordinationDelegate {
         processing.showToast(if error.starts_with("chat.summary.") || error.starts_with("chat.context.limit:") {
             error.to_owned()
         } else {
-            "chat.summary.failed".into()
+            format!("chat.summary.failed:{error}")
         });
     }
 
@@ -996,10 +996,11 @@ impl MessageCoordinationDelegate {
         match error {
             AiServiceError::ContextLimit(_) => error.to_string(),
             AiServiceError::EmptySummary(model) => format!("chat.summary.empty:{model}"),
-            AiServiceError::ConnectionFailed(_) => "chat.summary.connection".into(),
+            AiServiceError::ConnectionFailed(reason) => format!("chat.summary.connection:{reason}"),
+            AiServiceError::RequestFailed(reason) => format!("chat.summary.failed:{reason}"),
             AiServiceError::FirstOutputTimeout => "chat.summary.timeout".into(),
             AiServiceError::RequestCancelled => "chat.summary.cancelled".into(),
-            _ => "chat.summary.failed".into(),
+            _ => format!("chat.summary.failed:{error}"),
         }
     }
 
@@ -1186,7 +1187,7 @@ impl MessageCoordinationDelegate {
             )
                 .await
                 .map_err(Self::summaryErrorMessage)?
-                .ok_or_else(|| "chat.summary.failed".to_string())?;
+                .ok_or_else(|| "chat.summary.noContent".to_string())?;
         if self.chatHistoryDelegate.addSummaryMessage(
             summary,
             beforeTimestamp,
@@ -1307,7 +1308,7 @@ impl MessageCoordinationDelegate {
         )
         .await
         .map_err(MessageCoordinationDelegate::summaryErrorMessage)
-        .and_then(|summary| summary.ok_or_else(|| "No valid conversation summary was generated".to_string()))
+        .and_then(|summary| summary.ok_or_else(|| "chat.summary.noContent".to_string()))
         {
             Ok(summaryMessage) => summaryMessage,
             Err(error) => {
@@ -1348,14 +1349,7 @@ impl MessageCoordinationDelegate {
             self.messageProcessingDelegate
                 .setInputProcessingStateForChat(chatId, InputProcessingState::Idle);
         }
-        AppLogger::e("ChatSummary", &format!("Summary insertion failed: {reason}"));
-        self.messageProcessingDelegate.showToast(
-            if reason.starts_with("chat.summary.") || reason.starts_with("chat.context.limit:") {
-                reason
-            } else {
-                "chat.summary.failed".into()
-            },
-        );
+        Self::reportSummaryFailure(&mut self.messageProcessingDelegate, &reason);
         false
     }
 
@@ -1588,6 +1582,21 @@ mod summary_lifecycle_tests;
 mod automatic_summary_tests {
     use super::*;
 
+    /// Keeps the provider response and network cause in the events returned to the UI.
+    #[test]
+    fn summary_failures_keep_provider_details() {
+        use operit_providers::chat::llmprovider::AIService::AiServiceError;
+        let response = r#"request failed: 429 Too Many Requests: {"error":{"code":"rate_limit_exceeded","message":"Retry in 30s"}}"#;
+        assert_eq!(
+            MessageCoordinationDelegate::summaryErrorMessage(AiServiceError::RequestFailed(response.into())),
+            format!("chat.summary.failed:{response}"),
+        );
+        assert_eq!(
+            MessageCoordinationDelegate::summaryErrorMessage(AiServiceError::ConnectionFailed("DNS lookup failed".into())),
+            "chat.summary.connection:DNS lookup failed",
+        );
+    }
+
     /// Leaves chat state unchanged when optional summary work fails.
     #[test]
     fn summary_failures_preserve_chat_state() {
@@ -1627,7 +1636,7 @@ mod automatic_summary_tests {
                 // The completed-reply boundary returns unit; mandatory continuation errors remain Results.
                 coordinator.checkSummaryAfterReply(&mut service, "chat".into(), "model:chat".into()).await;
                 assert_eq!(coordinator.messageProcessingDelegate.toastEventFlow.value().as_deref(),
-                    Some("chat.summary.failed"));
+                    Some("chat.summary.failed:summary provider unavailable"));
                 let states = coordinator.messageProcessingDelegate.executionStateByChatIdFlow().value();
                 let state = &states["chat"];
                 assert!(!state.isProcessing());

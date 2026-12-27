@@ -69,25 +69,20 @@ class _ToolPkgDetails extends _KindDetails {
   final core_proxy.ToolPkgContainerDetails? details;
   final List<core_proxy.ToolPkgContainerRuntime> runtimes;
 
-  /// Excludes routes that are exposed only through a workspace surface.
+  /// Lists each screen the plugin explicitly exposes for direct navigation once.
   List<core_proxy.ToolPkgUiRouteRuntime> get standaloneRoutes {
-    final workspaceRoutes = <String>{};
-    final standaloneRouteIds = <String>{};
-    for (final entry in runtime.navigationEntries) {
-      switch (entry.surface) {
-        case 'workspace' || 'workspace_file' || 'workspace_home':
-          workspaceRoutes.add(entry.routeId);
-        case 'toolbox' || 'main_sidebar_plugins' || 'app_bar':
-          if (entry.action == null) standaloneRouteIds.add(entry.routeId);
-      }
-    }
-    return runtime.uiRoutes
-        .where(
-          (route) =>
-              !workspaceRoutes.contains(route.routeId) ||
-              standaloneRouteIds.contains(route.routeId),
-        )
-        .toList();
+    const surfaces = {'toolbox', 'main_sidebar_plugins', 'app_bar'};
+    final routeIds = <String>{
+      for (final entry in runtime.navigationEntries)
+        if (entry.action == null && surfaces.contains(entry.surface))
+          entry.routeId,
+    };
+    return [
+      for (final route in runtime.uiRoutes)
+        if (routeIds.contains(route.routeId) &&
+            route.runtime.toLowerCase() == 'compose_dsl')
+          route,
+    ];
   }
 }
 

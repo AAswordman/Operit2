@@ -1115,9 +1115,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         stackTrace: stackTrace,
       );
       if (mounted) {
-        _showLocalToast(
-          chatCompactionMessage(context.l10n, error) ?? context.l10n.chatCompactionFailed,
-        );
+        _showLocalToast(chatCompactionFailure(context.l10n, error));
       }
     }
   }
@@ -2989,9 +2987,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       ) {
         debugPrint('Failed to insert summary: $error\n$stackTrace');
         if (mounted) {
-          _showLocalToast(
-            chatCompactionMessage(context.l10n, error) ?? context.l10n.chatCompactionFailed,
-          );
+          _showLocalToast(chatCompactionFailure(context.l10n, error));
         }
         return false;
       }),

@@ -629,18 +629,22 @@ void main() {
       const title = core_proxy.LocalizedText(values: {'en': 'Test UI'});
       final entries = [
         (id: 'conversation', surface: 'workspace'),
+        (id: 'attachment', surface: 'chat_attachments'),
+        (id: 'action', surface: 'toolbox'),
+        (id: 'unsupported', surface: 'toolbox'),
         if (hasStandaloneRoute) (id: 'settings', surface: 'toolbox'),
       ];
+      final routeIds = ['internal', for (final entry in entries) entry.id];
       final bridge = _CatalogBridge()
         ..enabled = true
         ..runtime = _toolpkgRuntime(
           uiRoutes: [
-            for (final entry in entries)
+            for (final id in routeIds)
               core_proxy.ToolPkgUiRouteRuntime(
-                id: entry.id,
-                routeId: 'toolpkg:toolpkg:ui:${entry.id}',
-                runtime: 'compose_dsl',
-                screen: '${entry.id}.ui.js',
+                id: id,
+                routeId: 'toolpkg:toolpkg:ui:$id',
+                runtime: id == 'unsupported' ? 'unknown' : 'compose_dsl',
+                screen: '$id.ui.js',
                 screenExport: null,
                 title: title,
                 keepAlive: false,
@@ -655,7 +659,12 @@ void main() {
                 params: null,
                 title: title,
                 icon: null,
-                action: null,
+                action: entry.id == 'action'
+                    ? const core_proxy.ToolPkgNavigationActionHookRuntime(
+                        function: 'onTap',
+                        functionSource: null,
+                      )
+                    : null,
                 order: 0,
               ),
           ],
@@ -688,7 +697,7 @@ void main() {
       ..enabled = true
       ..runtime = _toolpkgRuntime(
         uiRoutes: [
-          for (final id in ['first', 'second', 'conversation'])
+          for (final id in ['first', 'second', 'conversation', 'internal'])
             core_proxy.ToolPkgUiRouteRuntime(
               id: id,
               routeId: 'toolpkg:toolpkg:ui:$id',
@@ -700,16 +709,22 @@ void main() {
             ),
         ],
         navigationEntries: [
-          core_proxy.ToolPkgNavigationEntryRuntime(
-            id: 'conversation',
-            routeId: 'toolpkg:toolpkg:ui:conversation',
-            surface: 'workspace',
-            params: null,
-            title: const core_proxy.LocalizedText(values: {'zh': '会话'}),
-            icon: null,
-            action: null,
-            order: 0,
-          ),
+          for (final entry in [
+            (id: 'first', surface: 'main_sidebar_plugins'),
+            (id: 'first', surface: 'toolbox'),
+            (id: 'second', surface: 'app_bar'),
+            (id: 'conversation', surface: 'chat_sidebar_tabs'),
+          ])
+            core_proxy.ToolPkgNavigationEntryRuntime(
+              id: '${entry.surface}_${entry.id}',
+              routeId: 'toolpkg:toolpkg:ui:${entry.id}',
+              surface: entry.surface,
+              params: null,
+              title: core_proxy.LocalizedText(values: {'zh': '界面 ${entry.id}'}),
+              icon: null,
+              action: null,
+              order: 0,
+            ),
         ],
       );
     await tester.pumpWidget(
@@ -729,6 +744,7 @@ void main() {
     expect(find.text('界面 first'), findsOneWidget);
     expect(find.text('界面 second'), findsOneWidget);
     expect(find.text('界面 conversation'), findsNothing);
+    expect(find.text('界面 internal'), findsNothing);
     expect(bridge.requestedUiModules, isEmpty);
     await tester.tap(find.text('界面 second'));
     await tester.pump();
