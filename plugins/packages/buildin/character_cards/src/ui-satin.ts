@@ -1,9 +1,7 @@
 import type { ComposeCanvasCommand, ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
-import { nativeUi } from "./ui-controls";
-import { text } from "./lang.js";
 
 /** Paints the SatinScrubCapsule track while retaining native slider input and step rounding. */
-export function memorySlider(ctx: ComposeDslContext, key: string, label: string, icon: string, value: string,
+export function satinSlider(ctx: ComposeDslContext, key: string, label: string, icon: string, value: string,
     change: (value: string) => void, options: {
       min: number; max: number; decimals?: number; enabled: boolean; precise?: boolean;
       finish?: (value: number) => void;
@@ -60,9 +58,9 @@ export function memorySlider(ctx: ComposeDslContext, key: string, label: string,
   ]);
 }
 
-/** Mirrors SettingsSatinControls.dart inside the memory plugin's Compose renderer. */
-export function memoryUi(ctx: ComposeDslContext, enabled: boolean) {
-  const base = nativeUi(ctx, enabled), colors = ctx.MaterialTheme.colorScheme;
+/** Mirrors SettingsSatinControls.dart across the character and memory views. */
+export function satinControls(ctx: ComposeDslContext, enabled: boolean) {
+  const colors = ctx.MaterialTheme.colorScheme;
   const dark = ctx.Theme.getCurrent().brightness === "dark";
   const track = dark ? colors.surfaceContainerLowest : colors.surfaceContainerHighest.copy({ alpha: 0.52 });
   const outline = colors.outlineVariant.copy({ alpha: dark ? 0.34 : 0.52 });
@@ -91,13 +89,19 @@ export function memoryUi(ctx: ComposeDslContext, enabled: boolean) {
         ctx.UI.Spacer({ height: 10 }), ctx.UI.Column({ fillMaxWidth: true, spacing: 8 }, children),
       ])));
   }
+  /** Keeps selection, shape and contrast consistent across lists and form rows. */
+  function rowStyle(selected: boolean) {
+    const shape = { cornerRadius: 10.5 };
+    return {
+      backgroundShape: shape, background: selected ? selectedFill : track,
+      modifier: ctx.Modifier.border(0.85, selected ? selectedBorder : outline, shape),
+    };
+  }
   /** Shares the SatinActionTile alignment across switches and library rows. */
   function tile(key: string, leading: ComposeNode, label: string, subtitle: string | undefined,
       trailing: ComposeNode[], action?: () => void, selected = false): ComposeNode {
-    const shape = { cornerRadius: 10.5 };
     return ctx.UI.Row({ key, fillMaxWidth: true, paddingHorizontal: 11, paddingVertical: subtitle ? 10 : 8,
-      spacing: 8, verticalAlignment: "center", backgroundShape: shape, background: selected ? selectedFill : track,
-      modifier: ctx.Modifier.border(0.85, selected ? selectedBorder : outline, shape),
+      spacing: 8, verticalAlignment: "center", ...rowStyle(selected),
       ...(enabled && action ? { onClick: action } : {}) }, [leading,
       ctx.UI.Column({ weight: 1, spacing: 2 }, [
         ctx.UI.Text({ text: label, fontSize: 12.2, fontWeight: "500", color: selected && !dark ? colors.primary : colors.onSurface,
@@ -119,16 +123,16 @@ export function memoryUi(ctx: ComposeDslContext, enabled: boolean) {
   }
   /** Edits normalized relationship and memory scores to hundredths. */
   function score(key: string, label: string, value: string, change: (value: string) => void): ComposeNode {
-    return memorySlider(ctx, key, label, "Tune", value, change, { min: 0, max: 1, decimals: 2, enabled });
+    return satinSlider(ctx, key, label, "Tune", value, change, { min: 0, max: 1, decimals: 2, enabled });
   }
   /** Gives each settings tab an equal slot and a selected pill like SatinSegmentedControl. */
-  function tabs(key: string, items: { id: string; label: string }[], current: string, select: (id: string) => void): ComposeNode {
+  function tabs(key: string, items: { id: string; label: string; key?: string }[], current: string, select: (id: string) => void): ComposeNode {
     const shape = { cornerRadius: 10.5 };
     return ctx.UI.Box({ fillMaxWidth: true, paddingHorizontal: 16, paddingVertical: 10 },
       ctx.UI.Row({ key, fillMaxWidth: true, padding: 3, spacing: 3, background: track, backgroundShape: shape,
-        modifier: ctx.Modifier.border(0.8, outline, shape) }, items.map(({ id, label }) => {
+        modifier: ctx.Modifier.border(0.8, outline, shape) }, items.map(({ id, label, key: itemKey }) => {
         const selected = current === id, pill = { cornerRadius: 7.8 };
-        return ctx.UI.Box({ key: key + ":" + id, weight: 1, paddingHorizontal: 3, paddingVertical: 8, contentAlignment: "center",
+        return ctx.UI.Box({ key: itemKey ?? key + ":" + id, weight: 1, paddingHorizontal: 3, paddingVertical: 8, contentAlignment: "center",
           ...(selected ? { background: selectedFill, backgroundShape: pill, modifier: ctx.Modifier.border(0.85, selectedBorder, pill) } : {}),
           ...(enabled ? { onClick: () => select(id) } : {}) }, ctx.UI.Text({ text: label, fontSize: 12, textAlign: "center",
           fontWeight: selected ? "600" : "500", color: selected ? colors.primary : colors.onSurfaceVariant }));
@@ -138,27 +142,6 @@ export function memoryUi(ctx: ComposeDslContext, enabled: boolean) {
   function divider(): ComposeNode {
     return ctx.UI.Box({ fillMaxWidth: true, height: 0.85, background: colors.outlineVariant.copy({ alpha: 0.3 }) });
   }
-  /** Ports the bounded SatinModalShell and summary editor header/footer without changing the host. */
-  function dialog(key: string, title: string, body: ComposeNode, footer: ComposeNode[], close: () => void,
-      variant: "compact" | "normal" | "large", onLoad?: () => Promise<void>, height?: number, icon = "HubOutlined"): ComposeNode {
-    const shape = { cornerRadius: 20 };
-    const width = Math.max(0, Math.min(variant === "compact" ? 420 : 560, base.size.width - 32));
-    const boundedHeight = Math.max(0, Math.min(height ?? (variant === "compact" ? 190 : 540), base.size.height - 40));
-    return ctx.UI.Dialog({ key, onLoad, closeOnDismissRequest: false, onDismissRequest: () => { if (enabled) close(); },
-      containerColor: colors.surface.copy({ alpha: 0 }), properties: { fullscreen: true, usePlatformDefaultWidth: false, dismissOnClickOutside: false } },
-      ctx.UI.Surface({ width, height: boundedHeight, color: dark ? colors.surfaceContainerLow : colors.surface, shape,
-        modifier: ctx.Modifier.border(1, outline, shape) }, ctx.UI.Column({ fillMaxSize: true }, [
-        ctx.UI.Row({ fillMaxWidth: true, paddingStart: 18, paddingEnd: 14, paddingTop: 13, paddingBottom: 11,
-          verticalAlignment: "center", spacing: 10 }, [badge(icon, 28),
-          ctx.UI.Text({ text: title, weight: 1, fontSize: 15, fontWeight: "700", maxLines: 2, overflow: "ellipsis" }),
-          ctx.UI.IconButton({ key: key + "-close", tooltip: text("close"), width: 30, height: 30, enabled,
-            contentPadding: { horizontal: 7, vertical: 7 }, onClick: close }, ctx.UI.Icon({ name: "Close", size: 16, tint: colors.onSurfaceVariant })),
-        ]), divider(),
-        ...(!enabled ? [ctx.UI.LinearProgressIndicator({ fillMaxWidth: true })] : []),
-        ctx.UI.Box({ weight: 1, fillMaxWidth: true, paddingVertical: 6 }, body), divider(),
-        ctx.UI.FlowRow({ fillMaxWidth: true, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 12,
-          horizontalArrangement: "end", spacing: 8, runSpacing: 8 }, footer),
-      ])));
-  }
-  return { ...base, field, decoration, toggle, dialog, section, badge, actionTile: tile, tabs, score };
+  return { field, decoration, toggle, section, badge, actionTile: tile, tabs, score, divider, rowStyle, outline,
+    surface: dark ? colors.surfaceContainerLow : colors.surface };
 }

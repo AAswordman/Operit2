@@ -1,3 +1,4 @@
+import { MemoryReferenceError, MemoryTitleConflict } from "../memory-jobs/failures";
 import type { StorageRecordGuard } from "../../../../../types/v201/storage.generated";
 import type { Storage } from "../../../../../types/v201/storage";
 import type { DocumentChunk, Memory, MemoryAutoSaveStatus, MemoryGraph, MemoryImportResult, MemoryJobState, MemoryLink, MemoryLinkUpdate, MemoryLinkValues, MemoryRebuildProgress, MemorySearchConfig, MemorySearchDebug, MemorySearchOptions, MemorySettings, MemorySpace, MemoryValues } from "../model";
@@ -7,7 +8,8 @@ import { assertMemorySpace, createMemorySpace } from "./state";
 import { clone, equal, storedValue } from "./records";
 import { CharacterMemoryDatabase } from "./memory";
 import type { ObjectMutation } from "./memory";
-import { embedTexts, embeddingSpace } from "../memory-jobs/embeddings";
+import { writeSourceVectors } from "../search/repair";
+import { embedTexts, embeddingSpace, validVector } from "../memory-jobs/embeddings";
 import { readNextAutoSaveRun, writeNextAutoSaveRun } from "./device-schedule";
 import type { SourceEmbedding } from "../memory-jobs/embeddings";
 import { searchDocumentChunks } from "../search/chunks";
@@ -110,7 +112,7 @@ export class DatabaseMemoryRepository {
   private async sourceEmbedding(text: string, settings: MemorySettings, existing: SourceEmbedding | null | undefined): Promise<SourceEmbedding | null> {
     if (!settings.cloudEmbeddingEnabled) return null;
     const space = embeddingSpace(settings);
-    if (existing !== undefined && existing !== null && existing.space === space && existing.text === text) return existing;
+    if (existing !== undefined && existing !== null && existing.space === space && existing.text === text && validVector(existing.vector)) return existing;
     return (await embedTexts([text], settings))[0];
   }
 
@@ -152,7 +154,7 @@ export class DatabaseMemoryRepository {
     assertSearchOptions(options);
     const owner = await this.findOwner(options.ownerKey);
     if (owner === null) return [];
-    return (await searchMemoryDatabase(this.memoryDatabase, owner.value.settings, options, owner.value.searchConfig)).result.candidates.map(
+    return (await searchMemoryDatabase(this.memoryDatabase, owner, options, owner.value.searchConfig)).result.candidates.map(
       /** Returns the complete source records selected in the database. */ hit => hit.memory);
   }
 
@@ -161,11 +163,11 @@ export class DatabaseMemoryRepository {
     assertSearchOptions(options);
     const owner = await this.findOwner(options.ownerKey);
     if (owner === null) return { ownerKey: options.ownerKey, items: [], documents: [], excludedBySnapshotCount: 0 };
-    const { result, queryEmbedding } = await searchMemoryDatabase(this.memoryDatabase, owner.value.settings, options, owner.value.searchConfig);
+    const { result, queryEmbedding } = await searchMemoryDatabase(this.memoryDatabase, owner, options, owner.value.searchConfig);
     const items = result.candidates.map(/** Projects only selected source records. */ hit => hit.memory);
     const documents = await Promise.all(items.filter(/** Selects only returned document sources. */ memory => memory.isDocumentNode).map(
       /** Reuses one query vector for every selected document without further HTTP requests. */
-      async memory => ({ memoryId: memory.id, ...await this.queryChunks(options.ownerKey, owner.value, memory, options.query, Math.min(options.limit ?? 20, 20), queryEmbedding) })));
+      async memory => ({ memoryId: memory.id, ...await this.queryChunks(owner, memory, options.query, Math.min(options.limit ?? 20, 20), queryEmbedding) })));
     return { ownerKey: options.ownerKey, items, documents, excludedBySnapshotCount: result.excludedBySnapshotCount };
   }
 
@@ -174,7 +176,7 @@ export class DatabaseMemoryRepository {
     assertSearchOptions(options); assertSearchConfig(config);
     const owner = await this.findOwner(options.ownerKey);
     if (owner === null) return { query: options.query, config, relevanceThreshold: options.relevanceThreshold ?? 0, memoriesInScopeCount: 0, candidates: [], excludedBySnapshotCount: 0 };
-    return (await searchMemoryDatabase(this.memoryDatabase, owner.value.settings, options, config, includeBelowThreshold)).result;
+    return (await searchMemoryDatabase(this.memoryDatabase, owner, options, config, includeBelowThreshold)).result;
   }
 
   /** Filters and counts in SQLite; only a bounded page crosses the host bridge. */
@@ -253,7 +255,7 @@ export class DatabaseMemoryRepository {
     incoming.updatedAt = now; assertMemory(incoming);
     const occupied = await this.memoryDatabase.select<Envelope<Memory>>("memories", ownerKey,
       "(json_extract(value,'$.record.title')=? OR json_extract(value,'$.record.uuid')=?) AND json_extract(value,'$.record.id')<>?", [incoming.title, incoming.uuid, incoming.id], 1);
-    if (occupied.length !== 0) throw new Error("Memory title or UUID already exists");
+    if (occupied.length !== 0) throw new MemoryTitleConflict("Memory title or UUID already exists");
     const embedding = await this.sourceEmbedding(incoming.isDocumentNode ? incoming.title : incoming.content, owner.value.settings, original?.value.embedding);
     await this.commit([put("memories", key(ownerKey, incoming.id), { ownerKey, record: incoming, embedding }, original === null ? null : original.version)], [{ collection: "owners", key: ownerKey, expectedVersion: owner.version }]);
     return incoming;
@@ -272,8 +274,8 @@ export class DatabaseMemoryRepository {
     const titles = [...new Set(sourceTitles.map(/** Validates explicit merge source titles. */ title => requireName(title, "merge source title")))];
     const sources = await this.rows("memories", ownerKey, "json_extract(value,'$.record.title') IN (SELECT value FROM json_each(?))", [JSON.stringify(titles)]);
     const memories = sources.map(/** Projects selected merge sources only. */ row => (row.value as unknown as Envelope<Memory>).record);
-    for (const title of titles) if (!memories.some(/** Requires an exact persisted source title. */ memory => memory.title === title)) throw new Error("Memory merge source does not exist: " + title);
-    if (memories.length < 2) throw new Error("Memory merge requires at least two unique source records");
+    for (const title of titles) if (!memories.some(/** Requires an exact persisted source title. */ memory => memory.title === title)) throw new MemoryReferenceError("Memory merge source does not exist: " + title);
+    if (memories.length < 2) throw new MemoryReferenceError("Memory merge requires at least two unique source records");
     const ids = memories.map(/** Captures stable source identities for relationship rewrites. */ memory => memory.id), uuids = memories.map(/** Captures document identities for chunk deletion. */ memory => memory.uuid);
     const occupied = await this.memoryDatabase.select("memories", ownerKey, "json_extract(value,'$.record.title')=? AND json_extract(value,'$.record.id') NOT IN (SELECT value FROM json_each(?))", [values.title.trim(), JSON.stringify(ids)], 1);
     if (occupied.length !== 0) throw new Error("Memory merge target title already exists");
@@ -332,7 +334,7 @@ export class DatabaseMemoryRepository {
   /** Creates a relationship after checking both exact source identities. */
   async createLink(ownerKey: string, values: MemoryLinkValues): Promise<MemoryLink> {
     await this.owner(ownerKey); await this.entry("memories", ownerKey, values.sourceMemoryId); await this.entry("memories", ownerKey, values.targetMemoryId);
-    if (values.sourceMemoryId === values.targetMemoryId) throw new Error("Self relationships are not allowed");
+    if (values.sourceMemoryId === values.targetMemoryId) throw new MemoryReferenceError("Self relationships are not allowed");
     assertNumber(values.weight, "link weight", 0, 1); assertString(values.description, "link description");
     const record = { ...values, type_: requireName(values.type_, "link type"), id: uuid() };
     await this.commit([put("links", key(ownerKey, record.id), { ownerKey, record }, null)]); return record;
@@ -383,7 +385,7 @@ export class DatabaseMemoryRepository {
       await this.commit(rows.map(
         /** Preserves concurrent status changes through the exact candidate version. */
         row => producerNodeId === null ? remove({ collection: "candidates", ...row }) : put("candidates", row.key,
-          { ...row.value, record: { ...row.value.record, producerNodeId, status: "pending", lastError: "", updatedAt: now } }, row.version)),
+          { ...row.value, record: { ...row.value.record, producerNodeId, status: "pending", lastError: "", issue: null, updatedAt: now } }, row.version)),
         [{ collection: "owners", key: ownerKey, expectedVersion: owner.version }]);
       count += rows.length; after = rows[rows.length - 1].key;
     }
@@ -404,19 +406,28 @@ export class DatabaseMemoryRepository {
   /** Counts candidate states in SQLite without loading their payloads. */
   async readMemoryAutoSaveStatus(ownerKey: string): Promise<MemoryAutoSaveStatus> {
     const owner = await this.findOwner(ownerKey);
-    if (owner === null) return { ownerKey, pendingCandidates: 0, pendingChats: 0, processingCandidates: 0, failedCandidates: 0, nextRunAtMs: 0, minutesUntilNextRun: 0, lastError: "" };
-    const rows = await this.memoryDatabase.query(`SELECT json_extract(value,'$.record.status') AS status,count(*) AS count,count(DISTINCT json_extract(value,'$.record.chatId')) AS chats
-      FROM plugin_objects WHERE collection='candidates' AND key>=? AND key<? GROUP BY json_extract(value,'$.record.status')`, [ownerKey + "/", ownerKey + "0"]);
-    let pendingCandidates = 0, pendingChats = 0, processingCandidates = 0, failedCandidates = 0;
-    for (const row of rows) {
-      if (row.status === "pending") { pendingCandidates = Number(row.count); pendingChats = Number(row.chats); }
-      if (row.status === "processing") processingCandidates = Number(row.count);
-      if (row.status === "failed") failedCandidates = Number(row.count);
-    }
-    const failed = await this.memoryDatabase.select<Envelope<MemoryJobState["candidates"][number]>>("candidates", ownerKey, "json_extract(value,'$.record.status')='failed'", [], 1);
+    if (owner === null) return { ownerKey, pendingCandidates: 0, pendingChats: 0, retryPending: false, processingCandidates: 0, failedCandidates: 0, nextRunAtMs: 0, minutesUntilNextRun: 0, lastError: "" };
+    const rows = await this.memoryDatabase.query(`
+      SELECT json_extract(value,'$.record.status') AS status, COUNT(*) AS count,
+             COUNT(DISTINCT json_extract(value,'$.record.chatId')) AS chats,
+             MAX(json_extract(value,'$.record.attemptCount')) AS attempts
+      FROM plugin_objects WHERE collection='candidates' AND key>=? AND key<? GROUP BY status`,
+      [ownerKey + "/", ownerKey + "0"]);
+    const pending = rows.find(row => row.status === "pending");
+    const processing = rows.find(row => row.status === "processing");
+    const failed = rows.find(row => row.status === "failed");
+    const [failure] = failed ? await this.memoryDatabase.select<Envelope<MemoryJobState["candidates"][number]>>(
+      "candidates", ownerKey, "json_extract(value,'$.record.status')='failed'", [], 1,
+    ) : [];
     const nextRunAtMs = owner.value.settings.nextAutoSaveRunAtMs;
-    return { ownerKey, pendingCandidates, pendingChats, processingCandidates, failedCandidates, nextRunAtMs,
-      minutesUntilNextRun: Math.max(0, Math.ceil((nextRunAtMs - Date.now()) / 60000)), lastError: failed.length === 0 ? "" : failed[0].value.record.lastError };
+    return {
+      ownerKey, nextRunAtMs,
+      pendingCandidates: Number(pending?.count ?? 0), pendingChats: Number(pending?.chats ?? 0),
+      retryPending: Number(pending?.attempts ?? 0) > 0,
+      processingCandidates: Number(processing?.count ?? 0), failedCandidates: Number(failed?.count ?? 0),
+      minutesUntilNextRun: Math.max(0, Math.ceil((nextRunAtMs - Date.now()) / 60000)),
+      lastError: failure?.value.record.lastError ?? "", issue: failure?.value.record.issue ?? null,
+    };
   }
 
   /** Reads persisted rebuild progress without waiting for model requests. */
@@ -438,10 +449,7 @@ export class DatabaseMemoryRepository {
       for (;;) {
         const rows = await this.memoryDatabase.select<Envelope<Memory | DocumentChunk>>(collection, ownerKey, "1", [], 256, after);
         if (rows.length === 0) break;
-        const texts = rows.map(/** Selects the exact searchable source input. */ row => collection === "memories" && (row.value.record as Memory).isDocumentNode ? (row.value.record as Memory).title : row.value.record.content);
-        const embeddings = await embedTexts(texts, owner.value.settings);
-        const mutations = rows.map(/** Publishes source provenance and vector together under the original version. */ (row, index) => put(collection, row.key, { ...row.value, embedding: embeddings[index] }, row.version));
-        for (let start = 0; start < mutations.length; start += 64) await this.commit(mutations.slice(start, start + 64), [{ collection: "owners", key: ownerKey, expectedVersion: owner.version }]);
+        await writeSourceVectors(this.memoryDatabase, owner, collection, rows);
         if (collection === "memories") count += rows.length;
         after = rows[rows.length - 1].key;
       }
@@ -484,7 +492,7 @@ export class DatabaseMemoryRepository {
           const existing = (original?.value as unknown as Envelope<object> | undefined)?.embedding;
           envelope.embedding = null;
           if (owner.settings.cloudEmbeddingEnabled) {
-            if (existing !== undefined && existing !== null && existing.space === space && existing.text === text) envelope.embedding = existing;
+            if (existing !== undefined && existing !== null && existing.space === space && existing.text === text && validVector(existing.vector)) envelope.embedding = existing;
             else pending.push({ text, envelope });
           }
         }
@@ -513,13 +521,13 @@ export class DatabaseMemoryRepository {
       return { total: Number(row.total), chunks: rows.map(row => JSON.parse(String(row.record))) };
     }
     const queryEmbedding = await prepareMemoryQuery(owner.value.settings, query, owner.value.searchConfig);
-    return this.queryChunks(ownerKey, owner.value, memory, query, count, queryEmbedding);
+    return this.queryChunks(owner, memory, query, count, queryEmbedding);
   }
 
   /** Ranks document chunks with the query vector already prepared for this operation. */
-  private async queryChunks(ownerKey: string, owner: Owner, memory: Memory, query: string, count: number, queryEmbedding: SourceEmbedding | null): Promise<{ total: number; chunks: DocumentChunk[] }> {
-    if (query.trim() === "*") return this.searchMemoryChunks(ownerKey, memory.id, query, count);
-    return searchDocumentChunks(this.memoryDatabase, ownerKey, memory, query, count, owner.searchConfig, queryEmbedding);
+  private async queryChunks(owner: Storage.Entry<Owner>, memory: Memory, query: string, count: number, queryEmbedding: SourceEmbedding | null): Promise<{ total: number; chunks: DocumentChunk[] }> {
+    if (query.trim() === "*") return this.searchMemoryChunks(owner.value.ownerKey, memory.id, query, count);
+    return searchDocumentChunks(this.memoryDatabase, owner, memory, query, count, owner.value.searchConfig, queryEmbedding);
   }
 
   /** Imports complete document-aware records, relationships, settings and USER text in this operation. */

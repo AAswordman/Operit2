@@ -1,3 +1,4 @@
+import { uiFeedback } from "./ui-feedback";
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { JsonValue } from "./model";
 import { readSelectorData, loadSelectorAvatars, type SelectorData, type SelectorOption } from "./ui-selector";
@@ -68,7 +69,7 @@ export function renderChatInputMenu(ctx: ComposeDslContext): ComposeNode {
         assertOwner(); setState({ data: resolved, unboundAvatar, error: "" });
       })().catch(() => {});
     } catch (error) {
-      assertOwner(); setState({ data: null, unboundAvatar: null, error: String(error) });
+      assertOwner(); setState({ data: null, unboundAvatar: null, error: uiFeedback(error, "characterLoadFailed") });
     }
   }
   const colors = ctx.MaterialTheme.colorScheme;

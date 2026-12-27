@@ -1,18 +1,15 @@
 import { callMainDomain } from "./ui-contributions";
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
-import type { Card, GlobalMemoryPreferences, MemoryAutoSaveStatus, MemoryRecallSettings, Request, RequestOutput } from "./model";
-import { memorySlider } from "./ui-memory-controls";
+import type { Card, GlobalMemoryPreferences, MemoryAutoSaveStatus, MemoryRecallSettings } from "./model";
+import { satinSlider } from "./ui-satin";
+import { uiRequest as request } from "./ui-controls";
+import { uiFeedback } from "./ui-feedback";
 import { MEMORY_RECALL_LIMIT_RANGE } from "./storage/state";
 import { chatIdentity } from "./ui-contributions";
 import { memoryQueueDescription } from "./ui-memory-status";
 import { definition } from "./definition";
 import { parseChatSelection } from "./chat-bindings";
 import { text, format } from "./lang.js";
-
-/** Calls the same serialized main-runtime service used by the memory editor and scheduler. */
-function request<R extends Request>(input: R): Promise<RequestOutput<R>> {
-  return ToolPkg.ipc.call<R, RequestOutput<R>>("character-memory.request", input, { targetRuntime: "main" });
-}
 
 /** Shows character shortcuts and global preferences as separate views. */
 export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
@@ -111,38 +108,32 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
     if (limit === current.limit) return;
     await writeRecall({ ...current, limit });
   }
-  /** Runs real extraction once and sends the original completion or failure text to the generic snackbar host. */
-  async function manual(): Promise<ToolPkg.JsonValue> {
-    assertOwner(); if (liveBusy.current || chatId === null) return null;
-    liveBusy.current = true; setBusy(true);
+  /** Keeps manual updates and explicit retries single-flight and reports only their outcome. */
+  async function organize(retry: boolean): Promise<ToolPkg.JsonValue> {
+    assertOwner();
+    if (liveBusy.current || chatId === null) return null;
+    liveBusy.current = true;
+    setBusy(true);
     try {
-      await request({ action: "updateCurrentChatMemory", chatId }); assertOwner(); await refreshQueue();
-      return { type: "toolpkg.ui.message", message: text("memoryExtractionComplete") };
+      let message: string;
+      if (retry) {
+        const result = await request({ action: "retryFailedCandidates", chatId });
+        message = format("requeuedFailedCandidates", result.retried);
+      } else {
+        await request({ action: "updateCurrentChatMemory", chatId });
+        message = text("memoryExtractionComplete");
+      }
+      assertOwner();
+      await refreshQueue();
+      return { type: "toolpkg.ui.message", message };
     } catch (error) {
-      assertOwner(); return { type: "toolpkg.ui.message", message: (text("memoryExtractionFailed")) + String(error) };
-    } finally { liveBusy.current = false; assertOwner(); setBusy(false); }
-  }
-  /** Returns every failed record to the pending queue and reports the actual requeued count. */
-  async function retryFailed(): Promise<ToolPkg.JsonValue> {
-    assertOwner(); if (liveBusy.current || chatId === null) return null;
-    liveBusy.current = true; setBusy(true);
-    try {
-      const result = await request({ action: "retryFailedCandidates", chatId }); assertOwner(); await refreshQueue();
-      return { type: "toolpkg.ui.message", message: format("reQueuedFailedCandidateS", result.retried) };
-    } catch (error) {
-      assertOwner(); return { type: "toolpkg.ui.message", message: (text("failedToRetryCandidates")) + String(error) };
-    } finally { liveBusy.current = false; assertOwner(); setBusy(false); }
-  }
-  /** Deletes every terminal failed record and reports the actual cleared count. */
-  async function clearFailed(): Promise<ToolPkg.JsonValue> {
-    assertOwner(); if (liveBusy.current || chatId === null) return null;
-    liveBusy.current = true; setBusy(true);
-    try {
-      const result = await request({ action: "clearFailedCandidates", chatId }); assertOwner(); await refreshQueue();
-      return { type: "toolpkg.ui.message", message: format("clearedFailedRecordS", result.cleared) };
-    } catch (error) {
-      assertOwner(); return { type: "toolpkg.ui.message", message: (text("failedToClearRecords")) + String(error) };
-    } finally { liveBusy.current = false; assertOwner(); setBusy(false); }
+      assertOwner();
+      return { type: "toolpkg.ui.message", message: uiFeedback(error, "memoryExtractionFailed") };
+    } finally {
+      liveBusy.current = false;
+      assertOwner();
+      setBusy(false);
+    }
   }
   /** The host already supplies the section background and outline. */
   function row(key: string, icon: string, title: string, action?: () => void | Promise<void> | Promise<ToolPkg.JsonValue>,
@@ -186,7 +177,7 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
       rows.push(switchRow("characterRecall", "Person", text("chatRecall"), character.memoryRecallEnabled, toggleCharacterRecall));
     }
     rows.push(ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center" }, [
-      row("manual", "SaveOutlined", text(busy ? "updatingMemory" : "organizeChat"), enabled ? manual : undefined, undefined, true),
+      row("manual", "SaveOutlined", text(busy ? "updatingMemory" : "organizeChat"), enabled ? () => organize(false) : undefined, undefined, true),
       row("settings", "Tune", text("memorySettings"), () => changeView("settings"), arrow, true),
     ]));
   } else {
@@ -194,13 +185,12 @@ export function renderMemoryMenu(ctx: ComposeDslContext): ComposeNode {
       switchRow("userDescriptionEnabled", "AssignmentIndOutlined", text("provideUserProfile"), preferences.userDescriptionEnabled, () => toggle("userDescriptionEnabled")),
       switchRow("autoUpdateEnabled", "SaveOutlined", text("autoOrganize"), preferences.autoUpdateEnabled, () => toggle("autoUpdateEnabled")),
       switchRow("memoryRecall", "AutoAwesome", text("globalRecall"), recall.enabled, toggleRecall),
-      memorySlider(ctx, "memory-recall-limit", text("recallCount"), "Tune", limitInput, setLimitInput,
+      satinSlider(ctx, "memory-recall-limit", text("recallCount"), "Tune", limitInput, setLimitInput,
         { ...MEMORY_RECALL_LIMIT_RANGE, enabled: !busy, finish: changeRecallLimit }),
       switchRow("memoryRecallRepeat", "Repeat", text("repeatMemories"), recall.allowRepeated, toggleRecallRepeat),
       row("info", "InfoOutline", text("memoryStatus"), showInfo, arrow));
     if (queue !== null && queue.failedCandidates > 0) {
-      rows.push(row("retry-failed", "Refresh", format("retryFailedCandidates", queue.failedCandidates), enabled ? retryFailed : undefined),
-        row("clear-failed", "DeleteOutline", format("clearFailedRecords", queue.failedCandidates), enabled ? clearFailed : undefined));
+      rows.push(row("retry-failed", "Refresh", text("retryFailedCandidates2"), enabled ? () => organize(true) : undefined));
     }
   }
   return ctx.UI.Column({ key: "memory-section", fillMaxWidth: true }, rows);

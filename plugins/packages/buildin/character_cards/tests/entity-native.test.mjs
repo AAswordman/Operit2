@@ -62,7 +62,7 @@ test("native preview reads saved content in one page and expands named configura
   } });
   const before = await plugin.disk.stateBytes(), ui = mount(plugin, "preview", "card", card.id); await ui.load(); const tree = ui.render().tree;
   oneSurface(tree); assert.equal(keyedNode(tree, "entity-preview-body").type, "LazyColumn");
-  assert.equal(keyedNode(tree, "entity-avatar").props.width, 72);
+  assert.equal(keyedNode(tree, "entity-avatar").props.width, 52);
   assert.equal(keyedNode(tree, "entity-preview-name").props.text, "温和的伙伴");
   assert.equal(composeNodes(tree, node => ["PrimaryTabRow", "HorizontalPager", "TextField"].includes(node.type)).length, 0);
   assert.ok(composeNodes(tree, node => node.props.text === "温和可靠").length);
@@ -229,17 +229,17 @@ test("native label editing remains staged until the complete character is saved"
   assert.equal(tag.promptContent, "实际完整标签提示词"); assert.deepEqual(plain(saved.attachedTagIds), [tag.id]);
 });
 
-test("native editor geometry follows main's scaffold field tabs and binding section contracts", async t => {
+test("native editor shares Satin fields, segmented tabs and compact binding rows", async t => {
   const plugin = await environment(t), card = await plugin.api("character.create", { values: { name: "原生角色卡", description: "来自 main 的对照布局", characterSetting: "角色设定正文", openingStatement: "你好。", otherContentChat: "聊天附加正文" } });
   const ui = mount(plugin, "edit", "card", card.id); await ui.load(); const tree = ui.render().tree;
-  const panel = keyedNode(tree, "native-entity-panel"); assert.equal(panel.props.width, 760); assert.equal(panel.props.height, 820);
-  assert.equal(tree.props.shape.cornerRadius, 28); assert.equal(tree.props.containerColor.__colorToken, "surfaceContainerHigh");
+  const panel = keyedNode(tree, "native-entity-panel"); assert.equal(panel.props.width, 560); assert.equal(panel.props.height, 650);
+  assert.equal(tree.props.shape.cornerRadius, 20); assert.equal(tree.props.containerColor.__colorToken, "surface");
   const header = keyedNode(tree, "entity-header").props;
-  assert.deepEqual([header.paddingStart, header.paddingTop, header.paddingEnd, header.paddingBottom], [24, 22, 16, 12]);
+  assert.deepEqual([header.paddingStart, header.paddingTop, header.paddingEnd, header.paddingBottom], [18, 13, 14, 11]);
   const footer = keyedNode(tree, "entity-footer"); assert.equal(footer.type, "FlowRow");
-  assert.deepEqual([footer.props.paddingStart, footer.props.paddingTop, footer.props.paddingEnd, footer.props.paddingBottom], [24, 0, 24, 20]);
+  assert.deepEqual([footer.props.paddingStart, footer.props.paddingTop, footer.props.paddingEnd, footer.props.paddingBottom], [16, 10, 16, 12]);
   assert.equal(footer.props.spacing, 8); assert.equal(footer.props.runSpacing, 8);
-  assert.equal(keyedNode(tree, "entity-tab").type, "PrimaryTabRow"); assert.equal(keyedNode(tree, "entity-pager").type, "HorizontalPager");
+  assert.equal(keyedNode(tree, "entity-tab").type, "Row"); assert.equal(keyedNode(tree, "entity-pager").type, "HorizontalPager");
   for (const i of [0, 1, 2]) {
     const list = keyedNode(tree, "entity-body-" + i);
     assert.equal(list.type, "LazyColumn");
@@ -249,20 +249,21 @@ test("native editor geometry follows main's scaffold field tabs and binding sect
     for (const [index, item] of items.entries()) {
       assert.equal(item.type, "Box");
       assert.deepEqual([item.props.paddingStart, item.props.paddingTop, item.props.paddingEnd, item.props.paddingBottom],
-        [18, index === 0 ? 10 : 0, 18, index === items.length - 1 ? 10 : 0]);
+        [16, index === 0 ? 6 : 0, 16, index === items.length - 1 ? 6 : 0]);
     }
   }
   assert.equal(keyedNode(tree, "entity-field-description").props.maxLines, 1);
-  assert.equal(keyedNode(tree, "entity-field-characterSetting").props.maxLines, 6);
-  assert.equal(keyedNode(tree, "entity-field-openingStatement").props.maxLines, 3);
-  assert.equal(keyedNode(tree, "entity-field-otherContentChat").props.maxLines, 4);
-  for (const [key, lines] of [["characterSetting", 6], ["openingStatement", 3], ["otherContentChat", 4]]) {
+  assert.equal(keyedNode(tree, "entity-field-characterSetting").props.maxLines, 4);
+  assert.equal(keyedNode(tree, "entity-field-openingStatement").props.maxLines, 2);
+  assert.equal(keyedNode(tree, "entity-field-otherContentChat").props.maxLines, 3);
+  for (const [key, lines] of [["characterSetting", 4], ["openingStatement", 2], ["otherContentChat", 3]]) {
     assert.equal(keyedNode(tree, "entity-field-" + key).props.minLines, lines);
   }
   assert.equal(keyedNode(tree, "entity-expand-characterSetting").props.width, 28);
   assert.deepEqual(plain(keyedNode(tree, "entity-expand-characterSetting").props.contentPadding), { horizontal: 0, vertical: 0 });
-  assert.equal(composeNodes(tree, node => node.type === "InputDecorator" && node.props.label === "角色头像").length, 1);
-  assert.equal(composeNodes(tree, node => node.type === "Image" && node.props.key === "entity-edit-avatar")[0].props.width, 44);
+  assert.equal(keyedNode(tree, "entity-field-name").props.decoration.cornerRadius, 11);
+  assert.equal(keyedNode(tree, "entity-avatar-row").type, "Row");
+  assert.equal(composeNodes(tree, node => node.type === "Image" && node.props.key === "entity-edit-avatar")[0].props.width, 36);
   for (const key of ["entity-model", "entity-theme", "entity-tts", "entity-memory", "entity-tool"]) assert.equal(keyedNode(tree, key + "-switch").type, "Switch");
   assert.equal(composeNodes(tree, node => node.type === "HorizontalDivider").length, 0);
   if (process.env.CHARACTER_CARDS_WRITE_NATIVE_FIXTURE === "1") {
@@ -279,7 +280,7 @@ test("expanded native text is staged and native page swipes update the selected 
   assert.equal(keyedNode(ui.render().tree, "entity-field-characterSetting").props.value, "原始正文");
   await click(ui, "entity-expand-characterSetting"); await click(ui, "entity-expanded-input", "onValueChange", "确认展开正文"); await click(ui, "entity-primary");
   assert.equal(keyedNode(ui.render().tree, "entity-field-characterSetting").props.value, "确认展开正文");
-  await click(ui, "entity-pager", "onPageChanged", 2); assert.equal(keyedNode(ui.render().tree, "entity-tab").props.selectedTabIndex, 2);
+  await click(ui, "entity-pager", "onPageChanged", 2); assert.ok(keyedNode(ui.render().tree, "entity-tab-2").props.background);
   await click(ui, "entity-tab-1"); assert.equal(keyedNode(ui.render().tree, "entity-pager").props.currentPage, 1);
   const saved = await click(ui, "entity-primary"); assert.equal(saved.actionResult.type, "toolpkg.presentation.complete");
   assert.equal((await plugin.api("character.get", { id: card.id })).characterSetting, "确认展开正文");
