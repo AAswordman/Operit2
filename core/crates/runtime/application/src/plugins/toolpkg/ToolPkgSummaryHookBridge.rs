@@ -97,7 +97,7 @@ impl SummaryGenerateHook for SummaryGenerateBridge {
                     ],
                     operit_util::AppLogger::VERBOSE_LEVEL_3,
                 );
-                let raw = ToolPkgPreHookTimeout::runHook(
+                let hook_run = ToolPkgPreHookTimeout::runHook(
                     budget.as_ref(),
                     &manager,
                     &hook.containerPackageName,
@@ -108,7 +108,31 @@ impl SummaryGenerateHook for SummaryGenerateBridge {
                     hook.functionSource.as_deref(),
                     summary_context_to_value(&current),
                 )
-                .await?;
+                .await;
+                let raw = match hook_run {
+                    Ok(raw) => raw,
+                    Err(error) => {
+                        ChainLogger::error(
+                            PLUGIN_CHAIN,
+                            "plugin.toolpkg.summary.run.error.isolated",
+                            &[
+                                ("stage", context.stage.clone()),
+                                ("package", hook.containerPackageName.clone()),
+                                ("hookId", hook.hookId.clone()),
+                                ("error", error.clone()),
+                            ],
+                        );
+                        super::ToolPkgHostEventHookBridge::ToolPkgHostEventHookBridge::publishNonFatalNotice(
+                            &self.runtime,
+                            "toolpkg_summary_hook",
+                            &error,
+                            Some(&hook.containerPackageName),
+                            Some(&hook.hookId),
+                            Some(&context.stage),
+                        );
+                        continue;
+                    }
+                };
                 let result = decodeToolPkgHookResult(raw);
                 if let Some(mutation) = parse_summary_hook_result(&context.stage, result)
                     .map_err(|error| format!("Summary hook {}:{}: {error}", hook.containerPackageName, hook.hookId))?

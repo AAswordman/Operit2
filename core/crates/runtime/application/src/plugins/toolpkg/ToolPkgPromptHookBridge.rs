@@ -329,7 +329,7 @@ impl ToolPromptComposeHook for BridgeToolCompose {
                     )?;
                     let mut payload = prompt_context_to_value(&current);
                     payload["metadata"]["executionContext"] = ownerContext;
-                    let raw = ToolPkgPreHookTimeout::runHook(
+                    let hook_run = ToolPkgPreHookTimeout::runHook(
                         budget.as_ref(),
                         &manager,
                         &container.packageName,
@@ -340,7 +340,31 @@ impl ToolPromptComposeHook for BridgeToolCompose {
                         hook.functionSource.as_deref(),
                         payload,
                     )
-                    .await?;
+                    .await;
+                    let raw = match hook_run {
+                        Ok(raw) => raw,
+                        Err(error) => {
+                            ChainLogger::error(
+                                PLUGIN_CHAIN,
+                                "plugin.toolpkg.tool_prompt.run.error.isolated",
+                                &[
+                                    ("stage", current.stage.clone()),
+                                    ("package", container.packageName.clone()),
+                                    ("hookId", hook.id.clone()),
+                                    ("error", error.clone()),
+                                ],
+                            );
+                            super::ToolPkgHostEventHookBridge::ToolPkgHostEventHookBridge::publishNonFatalNotice(
+                                &self.0.runtime,
+                                "toolpkg_tool_prompt_hook",
+                                &error,
+                                Some(&container.packageName),
+                                Some(&hook.id),
+                                Some(&current.stage),
+                            );
+                            continue;
+                        }
+                    };
                     if let Some(mutation) = decode_tool_prompt_policy_result(raw)? {
                         apply_prompt_mutation(&mut current, mutation.clone());
                         merge_prompt_mutation(&mut combined, mutation);
@@ -424,7 +448,7 @@ async fn dispatch_prompt_hooks(
             ],
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
-        let raw = ToolPkgPreHookTimeout::runHook(
+        let hook_run = ToolPkgPreHookTimeout::runHook(
             budget.as_ref(),
             &package_manager,
             &hook.containerPackageName,
@@ -435,7 +459,34 @@ async fn dispatch_prompt_hooks(
             hook.functionSource.as_deref(),
             prompt_context_to_value(&current),
         )
-        .await?;
+        .await;
+        let raw = match hook_run {
+            Ok(raw) => raw,
+            Err(error) => {
+                // One plugin's prompt hook failure (including script unavailable during reload)
+                // must never abort the whole chat turn. Log, publish on generic notice bus, and continue.
+                ChainLogger::error(
+                    PLUGIN_CHAIN,
+                    "plugin.toolpkg.prompt.run.error.isolated",
+                    &[
+                        ("event", event.to_string()),
+                        ("stage", current.stage.clone()),
+                        ("package", hook.containerPackageName.clone()),
+                        ("hookId", hook.hookId.clone()),
+                        ("error", error.clone()),
+                    ],
+                );
+                super::ToolPkgHostEventHookBridge::ToolPkgHostEventHookBridge::publishNonFatalNotice(
+                    runtime,
+                    "toolpkg_prompt_hook",
+                    &error,
+                    Some(&hook.containerPackageName),
+                    Some(&hook.hookId),
+                    Some(&current.stage),
+                );
+                continue;
+            }
+        };
         let result = decodeToolPkgHookResult(raw);
         if let Some(next_mutation) = parse_prompt_hook_result(event, result.as_ref(), &current) {
             apply_prompt_mutation(&mut current, next_mutation.clone());

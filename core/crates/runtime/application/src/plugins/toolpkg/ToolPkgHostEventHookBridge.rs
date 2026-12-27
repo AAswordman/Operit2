@@ -174,6 +174,41 @@ impl ToolPkgHostEventHookBridge {
     }
 }
 
+/// Topic for non-fatal plugin/tool notices routed to plugin-owned surfaces.
+/// Any plugin may subscribe with source="broadcast" and trigger.topic="operit.nonfatal.error".
+pub const TOPIC_NONFATAL_ERROR: &str = "operit.nonfatal.error";
+
+#[allow(non_snake_case)]
+impl ToolPkgHostEventHookBridge {
+    /// Publishes one non-fatal notice on the generic host-event bus.
+    /// Core never hardcodes which plugin (or whether any plugin) displays or routes it.
+    pub fn publishNonFatalNotice(
+        runtime: &ToolPkgBridgeRuntime,
+        category: &str,
+        message: &str,
+        container_package_name: Option<&str>,
+        hook_id: Option<&str>,
+        stage: Option<&str>,
+    ) {
+        let mut payload = serde_json::json!({
+            "topic": TOPIC_NONFATAL_ERROR,
+            "category": category,
+            "message": message,
+            "timestampMs": operit_host_api::TimeUtils::currentTimeMillis(),
+        });
+        if let Some(pkg) = container_package_name.filter(|s| !s.is_empty()) {
+            payload["sourcePackage"] = serde_json::Value::String(pkg.to_string());
+        }
+        if let Some(hook) = hook_id.filter(|s| !s.is_empty()) {
+            payload["sourceHookId"] = serde_json::Value::String(hook.to_string());
+        }
+        if let Some(stage) = stage.filter(|s| !s.is_empty()) {
+            payload["stage"] = serde_json::Value::String(stage.to_string());
+        }
+        Self::dispatchHostEvent(runtime, "broadcast", payload);
+    }
+}
+
 /// Tests whether one hook accepts the supplied target, topic, and platform.
 #[allow(non_snake_case)]
 fn hostEventHookMatchesPayload(hook: &ToolPkgHostEventRegistration, payload: &Value) -> bool {
@@ -516,5 +551,35 @@ mod tests {
                 "hookId": "same-id",
             }),
         ));
+    }
+}
+
+#[cfg(test)]
+mod nonfatal_notice_tests {
+    #[test]
+    fn nonfatal_broadcast_topic_is_generic_and_filter_compatible() {
+        let topic = super::TOPIC_NONFATAL_ERROR;
+        assert_eq!(topic, "operit.nonfatal.error");
+        // Subscriber filter: broadcast hooks with matching topic match when payload has no top-level
+        // containerPackageName or hookId (so subscribers are not mistaken for the failing target).
+        let hook = super::ToolPkgHostEventRegistration {
+            containerPackageName: "subscriber.plugin".to_string(),
+            hookId: "sub-notices".to_string(),
+            source: "broadcast".to_string(),
+            trigger: serde_json::json!({"kind": "broadcast", "topic": topic}),
+            functionName: "onNotice".to_string(),
+            functionSource: None,
+            enabled: true,
+        };
+        let payload = serde_json::json!({
+            "topic": topic,
+            "category": "toolpkg_prompt_hook",
+            "message": "ToolPkg main script is unavailable: io.example.other",
+            "sourcePackage": "io.example.other",
+            "sourceHookId": "other-hook"
+        });
+        assert!(super::hostEventHookMatchesPayload(&hook, &payload));
+        let wrong_topic = serde_json::json!({"topic": "system.power.connected"});
+        assert!(!super::hostEventHookMatchesPayload(&hook, &wrong_topic));
     }
 }
