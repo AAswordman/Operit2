@@ -243,6 +243,8 @@ pub struct BundledExternalPackageCandidate {
     pub subpackageCount: usize,
     #[serde(default)]
     pub supportedPlatforms: Vec<String>,
+    #[serde(default)]
+    pub apiVersion: String,
     /// Manifest-declared installation restriction; absent when users may choose a scope.
     pub requiredInstallationScope: Option<String>,
 }
@@ -3126,6 +3128,7 @@ impl RuntimePackageManager {
                 toolCount,
                 subpackageCount: 0,
                 supportedPlatforms: package.supported_platforms.unwrap_or_default(),
+                apiVersion: package.api_version,
                 requiredInstallationScope: None,
             });
         }
@@ -3152,6 +3155,7 @@ impl RuntimePackageManager {
                 toolCount,
                 subpackageCount,
                 supportedPlatforms: runtime.supportedPlatforms.unwrap_or_default(),
+                apiVersion: runtime.apiVersion,
                 requiredInstallationScope,
             });
         }
@@ -5455,6 +5459,7 @@ fn bundledToolPkgCatalogCandidate(
         toolCount: 0,
         subpackageCount: manifest.subpackages.len(),
         supportedPlatforms: manifest.supportedPlatforms.unwrap_or_default(),
+        apiVersion: manifest.apiVersion,
         requiredInstallationScope: manifest.installationScope.map(|scope| scope.as_str().into()),
     })
 }

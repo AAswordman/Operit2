@@ -5421,6 +5421,7 @@
   "uiArtifactPublishScreenLabelText": "Локальный пакет",
   "marketSupportedPlatforms": "Поддерживаемые платформы",
   "marketSupportedPlatformsHint": "Выбор взят из плагина. Подтвердите платформы для этой версии или оставьте поле пустым, если они не указаны.",
+  "marketAnyPlatform": "Любая платформа",
   "marketAllPlatforms": "Все платформы",
   "marketPlatformStatusUnknown": "Платформы не указаны",
   "marketPlatformsUndeclared": "Не указаны",

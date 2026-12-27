@@ -840,6 +840,8 @@ pub struct SdkExtensionCatalogCandidate {
     pub tool_count: usize,
     #[serde(rename = "supportedPlatforms")]
     pub supported_platforms: Vec<String>,
+    #[serde(rename = "apiVersion")]
+    pub api_version: String,
     #[serde(rename = "subpackageCount")]
     pub subpackage_count: usize,
 }

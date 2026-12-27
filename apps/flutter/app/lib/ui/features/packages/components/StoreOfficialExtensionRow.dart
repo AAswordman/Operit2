@@ -44,11 +44,15 @@ class StoreOfficialExtensionRow extends StatelessWidget {
         controller.findEntry(candidate.kind, candidate.id) != null;
     void open() => openExtensionDetail(kind: candidate.kind, id: candidate.id);
     return StoreAppRow(
-      icon: ExtensionAvatar(
-        seed: '${candidate.kind}:${candidate.id}',
-        label: candidate.displayName,
-        kind: kind,
-        size: 44,
+      icon: MarketApiAvatar(
+        type: candidate.kind,
+        apiVersion: candidate.apiVersion,
+        child: ExtensionAvatar(
+          seed: '${candidate.kind}:${candidate.id}',
+          label: candidate.displayName,
+          kind: kind,
+          size: MarketApiAvatar.size,
+        ),
       ),
       title: candidate.displayName,
       subtitle: candidate.description.trim().isEmpty

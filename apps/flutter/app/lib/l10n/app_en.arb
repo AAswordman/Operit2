@@ -6340,6 +6340,7 @@
   "uiArtifactPublishScreenLabelText": "Local Artifact",
   "marketSupportedPlatforms": "Supported platforms",
   "marketSupportedPlatformsHint": "Preselected from the plugin. Confirm which platforms this release supports, or leave blank if unspecified.",
+  "marketAnyPlatform": "Any platform",
   "marketAllPlatforms": "All platforms",
   "marketPlatformStatusUnknown": "Platforms not declared",
   "marketPlatformsUndeclared": "Not declared",

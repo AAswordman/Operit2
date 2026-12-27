@@ -4686,6 +4686,7 @@
   "uiArtifactPublishScreenLabelText": "Artifact local",
   "marketSupportedPlatforms": "Plateformes prises en charge",
   "marketSupportedPlatformsHint": "Présélection issue du plugin. Vérifiez les plateformes de cette version ou laissez ce champ vide si elles ne sont pas précisées.",
+  "marketAnyPlatform": "Sans restriction",
   "marketAllPlatforms": "Toutes les plateformes",
   "marketPlatformStatusUnknown": "Plateformes non précisées",
   "marketPlatformsUndeclared": "Non précisées",

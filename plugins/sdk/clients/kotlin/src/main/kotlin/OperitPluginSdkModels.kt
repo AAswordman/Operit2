@@ -1478,6 +1478,7 @@ data class ExtensionCatalogCandidate(
     val required_scope: String?,
     val tool_count: Int,
     val supported_platforms: List<String>,
+    val api_version: String,
     val subpackage_count: Int
 )
 
@@ -1494,6 +1495,7 @@ fun decodeExtensionCatalogCandidate(value: Any?): ExtensionCatalogCandidate {
         required_scope = input["requiredScope"]?.let { it as String } as String?,
         tool_count = (input["toolCount"] as Number).toInt() as Int,
         supported_platforms = (input["supportedPlatforms"] as List<*>).map { item -> item as String } as List<String>,
+        api_version = input["apiVersion"] as String as String,
         subpackage_count = (input["subpackageCount"] as Number).toInt() as Int,
     )
 }
@@ -1510,6 +1512,7 @@ fun ExtensionCatalogCandidate.toMessagePackValue(): Map<String, Any?> = mapOf(
     "requiredScope" to this.required_scope?.let { it },
     "toolCount" to this.tool_count,
     "supportedPlatforms" to this.supported_platforms.map { item -> item },
+    "apiVersion" to this.api_version,
     "subpackageCount" to this.subpackage_count,
 )
 

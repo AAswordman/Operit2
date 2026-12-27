@@ -1538,6 +1538,7 @@ export interface ExtensionCatalogCandidate {
   readonly required_scope: string | null;
   readonly tool_count: number;
   readonly supported_platforms: Array<string>;
+  readonly api_version: string;
   readonly subpackage_count: number;
 }
 
@@ -1554,6 +1555,7 @@ export function decodeExtensionCatalogCandidate(value: unknown): ExtensionCatalo
     required_scope: input['requiredScope'] == null ? null : input['requiredScope'] as string | null,
     tool_count: input['toolCount'] as number,
     supported_platforms: (input['supportedPlatforms'] as unknown[]).map((item) => item) as Array<string>,
+    api_version: input['apiVersion'] as string,
     subpackage_count: input['subpackageCount'] as number,
   };
 }
@@ -1571,6 +1573,7 @@ export function encodeExtensionCatalogCandidate(value: ExtensionCatalogCandidate
     'requiredScope': value.required_scope === null ? null : value.required_scope,
     'toolCount': value.tool_count,
     'supportedPlatforms': value.supported_platforms.map(item => item),
+    'apiVersion': value.api_version,
     'subpackageCount': value.subpackage_count,
   };
 }

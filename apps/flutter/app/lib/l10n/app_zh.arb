@@ -4580,6 +4580,7 @@
   "uiArtifactPublishScreenLabelText": "本地 Artifact",
   "marketSupportedPlatforms": "支持平台",
   "marketSupportedPlatformsHint": "已根据插件声明预选。请核对本版本实际支持的平台，留空表示未声明。",
+  "marketAnyPlatform": "不限平台",
   "marketAllPlatforms": "全平台",
   "marketPlatformStatusUnknown": "平台未声明",
   "marketPlatformsUndeclared": "未声明",

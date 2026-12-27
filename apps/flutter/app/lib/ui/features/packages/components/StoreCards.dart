@@ -150,21 +150,43 @@ class _MarketAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const size = 44.0;
     final avatar = MarketEntryAvatar(
       clients: clients,
       entry: entry,
       kind: kind,
-      size: size,
+      size: MarketApiAvatar.size,
     );
-    final apiVersion = marketV2ApiVersion(entry);
-    if (apiVersion == null) {
-      return avatar;
-    }
+    return MarketApiAvatar(
+      type: entry.type,
+      apiVersion: entry.latestVersion?.apiVersion,
+      child: avatar,
+    );
+  }
+}
+
+/// Applies the API corner to the shared 44-pixel market avatar.
+class MarketApiAvatar extends StatelessWidget {
+  const MarketApiAvatar({
+    super.key,
+    required this.type,
+    required this.apiVersion,
+    required this.child,
+  });
+
+  static const size = 44.0;
+  final String type;
+  final String? apiVersion;
+  final Widget child;
+
+  /// Preserves the avatar and its kind badge for every API version.
+  @override
+  Widget build(BuildContext context) {
+    final version = artifactV2ApiVersion(type, apiVersion);
+    if (version == null) return child;
     return Stack(
       clipBehavior: Clip.none,
       children: <Widget>[
-        avatar,
+        child,
         Positioned.fill(
           child: ClipPath(
             clipper: ShapeBorderClipper(
@@ -174,7 +196,7 @@ class _MarketAvatar extends StatelessWidget {
             ),
             child: Align(
               alignment: Alignment.topLeft,
-              child: _MarketV2CornerMark(size: 20, apiVersion: apiVersion),
+              child: _MarketV2CornerMark(size: 20, apiVersion: version),
             ),
           ),
         ),

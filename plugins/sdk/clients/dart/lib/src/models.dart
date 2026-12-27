@@ -1864,6 +1864,7 @@ class ExtensionCatalogCandidate {
     required this.required_scope,
     required this.tool_count,
     required this.supported_platforms,
+    required this.api_version,
     required this.subpackage_count,
   });
 
@@ -1879,6 +1880,7 @@ class ExtensionCatalogCandidate {
     required_scope: value['requiredScope'] == null ? null : value['requiredScope'] as String,
     tool_count: (value['toolCount'] as num).toInt(),
     supported_platforms: (value['supportedPlatforms'] as List<Object?>).map((item) => item as String).toList(growable: false),
+    api_version: value['apiVersion'] as String,
     subpackage_count: (value['subpackageCount'] as num).toInt(),
   );
 
@@ -1894,6 +1896,7 @@ class ExtensionCatalogCandidate {
     'requiredScope': required_scope == null ? null : required_scope!,
     'toolCount': tool_count,
     'supportedPlatforms': supported_platforms.map((item) => item).toList(growable: false),
+    'apiVersion': api_version,
     'subpackageCount': subpackage_count,
   };
 
@@ -1907,6 +1910,7 @@ class ExtensionCatalogCandidate {
   final String? required_scope;
   final int tool_count;
   final List<String> supported_platforms;
+  final String api_version;
   final int subpackage_count;
 }
 
