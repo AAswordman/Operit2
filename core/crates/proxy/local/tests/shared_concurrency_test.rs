@@ -707,6 +707,42 @@ async fn generated_proxy_chat_messages_flow_opens_local_flow() {
         .await;
 }
 
+/// A plugin inspecting another chat must leave the live and persisted foreground selection intact.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_show_reads_latest_messages_without_switching_the_main_chat() {
+    let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
+    tokio::task::LocalSet::new().run_until(async {
+        let storage = register_test_runtime_roots();
+        let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
+        hosts.runtimeStorageHost = Some(storage.clone());
+        hosts.runtimeSqliteHost = Some(storage);
+        hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
+        hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+        let proxy = proxy_with_loaded_packages(hosts);
+        let holder = proxy.chatRuntimeHolder();
+        let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap();
+        let mut history = holder.lock().await.coreForTarget(target).unwrap().chatHistoryDelegate.clone_for_core();
+        let manager = history.chatHistoryManager.clone();
+        let create = |title: &str| {
+            let draft = manager.newChatDraft(title.into(), Default::default(), None, None).unwrap();
+            manager.commitChatDraft(draft, None).unwrap().id
+        };
+        let old = create("Older chat");
+        history.openChatHistory(old.clone(), true).unwrap();
+        let active = create("Foreground chat");
+        history.openChatHistory(active.clone(), true).unwrap();
+        manager.addMessage(old.clone(), ChatMessage::new_with_markdown("user".into(), "new content".into())).unwrap();
+
+        let exec = proxy.hostManager().coreCommandExecutor.clone().unwrap();
+        let output = exec(vec!["chat".into(), "show".into(), old.clone(), "--json".into()]).await.unwrap();
+        let shown: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(shown["chat"]["id"], old);
+        assert_eq!(shown["messages"][0]["parts"][0]["content"], "new content");
+        assert_eq!(history.currentChatIdFlow.value().as_ref(), Some(&active));
+        assert_eq!(manager.currentChatIdFlow().unwrap(), Some(active));
+    }).await;
+}
+
 /// Verifies explicit parents survive creation/list projection without cloning source messages or selection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_chat_creation_preserves_parent_without_cloning_history() {

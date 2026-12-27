@@ -69,14 +69,11 @@ async fn list_chats_with_core(core: &mut CliCore) -> Result<(), String> {
     Ok(())
 }
 
+/// Displays the requested chat without reselecting it in the shared runtime.
 async fn show_chat_with_core(core: &mut CliCore, args: &[String]) -> Result<(), String> {
     let chatId = args
         .get(0)
         .ok_or_else(|| "usage: operit2 chat show <chat-id> [--runtime]".to_string())?;
-    core.chat_runtime_holder_main()
-        .switchChat(chatId.clone())
-        .await
-        .map_err(|error| error.to_string())?;
     let chat = core
         .chat_runtime_holder_main()
         .chatHistoriesFlowSnapshot()
