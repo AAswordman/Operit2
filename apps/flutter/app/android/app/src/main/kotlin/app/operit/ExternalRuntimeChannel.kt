@@ -48,7 +48,7 @@ class ExternalRuntimeChannel(private val activity: MainActivity, private val hos
         if (call.method !in setOf("connectCoreFfi", "dataRescue", "runtimeBootstrapRead", "runtimeBootstrapWrite",
                 "localRuntimeStorageDefaults", "localRuntimeStoragePaths", "setLocalRuntimeStorage",
                 "startLocalCoreService", "localRuntimeStartupStatus", "switchRuntimeIdentity", "restartApplication", "terminateApplication",
-                "hostEventScheduleFailures")) return false
+                "hostEventScheduleFailures", "stopGateway")) return false
         host.runBackground {
             try {
                 val response: Any? = when (call.method) {
@@ -75,6 +75,7 @@ class ExternalRuntimeChannel(private val activity: MainActivity, private val hos
                     "localRuntimeStartupStatus" -> mapOf("state" to "connecting", "message" to activity.getString(app.operit.R.string.operit_runtime_connecting))
                     "hostEventScheduleFailures" -> emptyList<Any>()
                     "switchRuntimeIdentity" -> "{\"ok\":true,\"restartRequired\":true}"
+                    "stopGateway" -> "{\"ok\":true}"
                     "restartApplication", "terminateApplication" -> {
                         activity.runOnUiThread { activity.finishAndRemoveTask(); Process.killProcess(Process.myPid()) }
                         null
