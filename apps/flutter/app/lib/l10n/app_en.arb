@@ -3207,7 +3207,7 @@
       }
     }
   },
-  "peerPairingProtocolIncompatible": "The pairing protocols are incompatible. Update both apps and pair again.",
+  "peerPairingProtocolIncompatible": "The devices are running incompatible versions of Operit. Update Operit on both devices, then pair again.",
   "peerProtocolMismatch": "The devices use different sync protocol versions. Update them to compatible versions before syncing or switching Core.",
   "peerProtocolIdentityMissing": "The other device did not provide a sync protocol identity. Check its version and reconnect.",
   "peerProtocolVersions": "Local protocol: {localVersion} · Remote protocol: {remoteVersion}",

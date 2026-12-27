@@ -3146,7 +3146,7 @@
       }
     }
   },
-  "peerPairingProtocolIncompatible": "Les protocoles d’appairage sont incompatibles. Mettez les deux applications à jour et recommencez.",
+  "peerPairingProtocolIncompatible": "Les versions d’Operit sont incompatibles. Mettez Operit à jour sur les deux appareils, puis relancez l’appairage.",
   "peerProtocolMismatch": "Les appareils utilisent des versions différentes du protocole de synchronisation. Mettez-les à jour vers des versions compatibles avant de synchroniser ou de changer de Core.",
   "peerProtocolIdentityMissing": "L’autre appareil n’a pas fourni d’identifiant de protocole de synchronisation. Vérifiez sa version et reconnectez-le.",
   "peerProtocolVersions": "Protocole local : {localVersion} · Protocole distant : {remoteVersion}",

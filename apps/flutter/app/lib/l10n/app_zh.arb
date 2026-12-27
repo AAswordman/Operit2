@@ -3040,7 +3040,7 @@
       }
     }
   },
-  "peerPairingProtocolIncompatible": "配对协议不兼容，请更新双方应用后重新配对。",
+  "peerPairingProtocolIncompatible": "两台设备上的 Operit 版本不兼容。请在两台设备上更新 Operit，然后重新配对。",
   "peerProtocolMismatch": "设备的同步协议版本不一致，请将设备更新到兼容版本后再同步或切换 Core。",
   "peerProtocolIdentityMissing": "对方设备未提供同步协议标识，请检查其版本并重新连接。",
   "peerProtocolVersions": "本机协议：{localVersion} · 对方协议：{remoteVersion}",
