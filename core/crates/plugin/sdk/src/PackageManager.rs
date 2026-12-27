@@ -297,6 +297,7 @@ fn applyPackageState(package: &ToolPackage, stateId: Option<&str>) -> ToolPackag
         tools,
         name: package.name.clone(), description: package.description.clone(),
         api_version: package.api_version.clone(),
+        supported_platforms: package.supported_platforms.clone(),
         states: package.states.clone(), env: package.env.clone(),
         is_built_in: package.is_built_in, enabled_by_default: package.enabled_by_default,
         display_name: package.display_name.clone(), category: package.category.clone(),

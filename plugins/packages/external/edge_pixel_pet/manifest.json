@@ -15,5 +15,6 @@
       "description": "读取能力、应用配置或清除设备配置"
     }
   ],
+  "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.0"
 }

@@ -54,6 +54,7 @@ class StoreOfficialExtensionRow extends StatelessWidget {
       subtitle: candidate.description.trim().isEmpty
           ? kind.label
           : '${kind.label} · ${candidate.description}',
+      footer: StorePlatformLabel(platforms: candidate.supportedPlatforms),
       action: StoreGetButton(
         label: context.l10n.uiStoreCardsLabel,
         busy: controller.isBusy(

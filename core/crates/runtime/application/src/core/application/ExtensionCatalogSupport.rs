@@ -68,6 +68,8 @@ pub struct ExtensionCatalogCandidate {
     pub category: String,
     pub required_scope: Option<String>,
     pub tool_count: usize,
+    #[serde(default)]
+    pub supported_platforms: Vec<String>,
     pub subpackage_count: usize,
 }
 
@@ -193,6 +195,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             required_scope: candidate.requiredInstallationScope.clone(),
             tool_count: candidate.toolCount,
             subpackage_count: candidate.subpackageCount,
+            supported_platforms: candidate.supportedPlatforms.clone(),
         });
     }
 

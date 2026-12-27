@@ -8,6 +8,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../market/MarketInstallStateStore.dart';
+import '../market/ArtifactMarketSupport.dart';
 import '../market/MarketFilters.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import 'ExtensionAvatar.dart';
@@ -59,6 +60,52 @@ class StoreMarketGetButton extends StatelessWidget {
           onPressed: installed ? null : () => _install(context),
         );
       },
+    );
+  }
+}
+
+/// Shows coverage for the current release without changing the height of a list row.
+class StorePlatformLabel extends StatelessWidget {
+  const StorePlatformLabel({
+    super.key,
+    required this.platforms,
+    this.alignEnd = false,
+  });
+
+  final List<String> platforms;
+  final bool alignEnd;
+
+  /// Keeps the full declaration available when the shelf has limited width.
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final ids = marketPlatformIds(platforms);
+    final names = marketPlatformNames(ids);
+    final label = ids.isEmpty
+        ? context.l10n.marketPlatformStatusUnknown
+        : ids.length == marketPlatformLabels.length
+        ? context.l10n.marketAllPlatforms
+        : names;
+    final tone = ids.isEmpty
+        ? theme.colorScheme.onSurfaceVariant
+        : theme.colorScheme.primary;
+    return Tooltip(
+      message: ids.isEmpty ? label : names,
+      child: Text.rich(
+        TextSpan(
+          children: [
+            WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Icon(Icons.devices_rounded, size: 14, color: tone),
+            ),
+            TextSpan(text: ' $label'),
+          ],
+        ),
+        textAlign: alignEnd ? TextAlign.end : TextAlign.start,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.labelSmall?.copyWith(color: tone),
+      ),
     );
   }
 }
@@ -227,8 +274,24 @@ class StoreMarketCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 _MarketAvatar(clients: installState.clients, entry: entry),
-                const Spacer(),
-                StoreBadge(label: kind.label, icon: kind.icon),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      StoreBadge(label: kind.label, icon: kind.icon),
+                      if (marketTypeHasApi(entry.type)) ...[
+                        const SizedBox(height: 4),
+                        StorePlatformLabel(
+                          platforms:
+                              entry.latestVersion?.supportedPlatforms ??
+                              const [],
+                          alignEnd: true,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 12),
@@ -406,7 +469,19 @@ class StoreMarketRow extends StatelessWidget {
         kind.label,
         if (publisher.isNotEmpty) publisher,
       ].join(' · '),
-      footer: _MarketStats(entry: entry),
+      footer: Row(
+        children: [
+          _MarketStats(entry: entry),
+          if (marketTypeHasApi(entry.type)) ...[
+            const SizedBox(width: 10),
+            Expanded(
+              child: StorePlatformLabel(
+                platforms: entry.latestVersion?.supportedPlatforms ?? const [],
+              ),
+            ),
+          ],
+        ],
+      ),
       action: StoreMarketGetButton(entry: entry, installState: installState),
       onTap: () => openMarketEntryDetail(entry),
     );

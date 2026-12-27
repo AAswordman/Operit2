@@ -125,6 +125,7 @@ METADATA
 {
     "name": "Automatic_bilibili_assistant",
     "api_version": "2.0.1",
+    "supported_platforms": ["android", "web"],
     "display_name": {
         "zh": "B站智能助手",
         "en": "Bilibili Assistant"
@@ -155,6 +156,7 @@ METADATA
 
 -   `name`: 脚本的唯一标识符。
 -   `api_version`: 脚本包 API 契约版本。新建脚本包填写 `"2.0.1"`；省略时默认 `"1.0.0"` 并启用 v1 兼容适配。不要与插件自身的发布版本混用。
+-   `supported_platforms` 为可选字符串数组。按本版本实际支持范围填写。可用值为 `android`、`ios`、`ohos`、`windows`、`macos`、`linux` 和 `web`。发布表单可调整预选结果，省略表示未声明。
 -   `display_name`: （可选，推荐）用于界面显示的名称。不会影响脚本 ID；脚本 ID 仍由 `name` 决定。支持字符串或多语言对象（见 3.1.2）。
 -   `description`: 对脚本功能的详细描述。
 -   `author`: （可选）作者信息，支持单个字符串或字符串数组。

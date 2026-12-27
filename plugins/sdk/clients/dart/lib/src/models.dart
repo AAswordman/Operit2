@@ -180,6 +180,7 @@ class ToolPackage {
   const ToolPackage({
     required this.name,
     required this.api_version,
+    required this.supported_platforms,
     required this.description,
     required this.tools,
     required this.states,
@@ -195,6 +196,7 @@ class ToolPackage {
   factory ToolPackage.fromMessagePackValue(Map<String, Object?> value) => ToolPackage(
     name: value['name'] as String,
     api_version: value['api_version'] as String,
+    supported_platforms: value['supported_platforms'] == null ? null : (value['supported_platforms'] as List<Object?>).map((item) => item as String).toList(growable: false),
     description: LocalizedText.fromMessagePackValue(value['description'] as Map<String, Object?>),
     tools: (value['tools'] as List<Object?>).map((item) => PackageTool.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     states: (value['states'] as List<Object?>).map((item) => ToolPackageState.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
@@ -210,6 +212,7 @@ class ToolPackage {
   Map<String, Object?> toMessagePackValue() => <String, Object?>{
     'name': name,
     'api_version': api_version,
+    'supported_platforms': supported_platforms == null ? null : supported_platforms!.map((item) => item).toList(growable: false),
     'description': description.toMessagePackValue(),
     'tools': tools.map((item) => item.toMessagePackValue()).toList(growable: false),
     'states': states.map((item) => item.toMessagePackValue()).toList(growable: false),
@@ -223,6 +226,7 @@ class ToolPackage {
 
   final String name;
   final String api_version;
+  final List<String>? supported_platforms;
   final LocalizedText description;
   final List<PackageTool> tools;
   final List<ToolPackageState> states;
@@ -855,6 +859,7 @@ class ToolPkgContainerRuntime {
     required this.description,
     required this.version,
     required this.apiVersion,
+    required this.supportedPlatforms,
     required this.publicApi,
     required this.publicApis,
     required this.requires,
@@ -917,6 +922,7 @@ class ToolPkgContainerRuntime {
     description: LocalizedText.fromMessagePackValue(value['description'] as Map<String, Object?>),
     version: value['version'] as String,
     apiVersion: value['apiVersion'] as String,
+    supportedPlatforms: value['supportedPlatforms'] == null ? null : (value['supportedPlatforms'] as List<Object?>).map((item) => item as String).toList(growable: false),
     publicApi: value['publicApi'] == null ? null : value['publicApi'] as String,
     publicApis: (value['publicApis'] as List<Object?>).map((item) => ToolPkgRegisteredFunctionHook.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     requires: (value['requires'] as List<Object?>).map((item) => ToolPkgManifestRequirement.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
@@ -979,6 +985,7 @@ class ToolPkgContainerRuntime {
     'description': description.toMessagePackValue(),
     'version': version,
     'apiVersion': apiVersion,
+    'supportedPlatforms': supportedPlatforms == null ? null : supportedPlatforms!.map((item) => item).toList(growable: false),
     'publicApi': publicApi == null ? null : publicApi!,
     'publicApis': publicApis.map((item) => item.toMessagePackValue()).toList(growable: false),
     'requires': requires.map((item) => item.toMessagePackValue()).toList(growable: false),
@@ -1039,6 +1046,7 @@ class ToolPkgContainerRuntime {
   final LocalizedText description;
   final String version;
   final String apiVersion;
+  final List<String>? supportedPlatforms;
   final String? publicApi;
   final List<ToolPkgRegisteredFunctionHook> publicApis;
   final List<ToolPkgManifestRequirement> requires;
@@ -1855,6 +1863,7 @@ class ExtensionCatalogCandidate {
     required this.category,
     required this.required_scope,
     required this.tool_count,
+    required this.supported_platforms,
     required this.subpackage_count,
   });
 
@@ -1869,6 +1878,7 @@ class ExtensionCatalogCandidate {
     category: value['category'] as String,
     required_scope: value['requiredScope'] == null ? null : value['requiredScope'] as String,
     tool_count: (value['toolCount'] as num).toInt(),
+    supported_platforms: (value['supportedPlatforms'] as List<Object?>).map((item) => item as String).toList(growable: false),
     subpackage_count: (value['subpackageCount'] as num).toInt(),
   );
 
@@ -1883,6 +1893,7 @@ class ExtensionCatalogCandidate {
     'category': category,
     'requiredScope': required_scope == null ? null : required_scope!,
     'toolCount': tool_count,
+    'supportedPlatforms': supported_platforms.map((item) => item).toList(growable: false),
     'subpackageCount': subpackage_count,
   };
 
@@ -1895,6 +1906,7 @@ class ExtensionCatalogCandidate {
   final String category;
   final String? required_scope;
   final int tool_count;
+  final List<String> supported_platforms;
   final int subpackage_count;
 }
 

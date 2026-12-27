@@ -23,6 +23,46 @@ import 'package:operit2/data/preferences/AppLanguage.dart';
 void main() {
   setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
   tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
+  testWidgets(
+    'All platforms follows the individual choices and publishes explicit IDs',
+    (tester) async {
+      final fixture = _PublishFixture(isToolPkg: true);
+      await _mount(tester, fixture);
+      final all = find.widgetWithText(FilterChip, '全平台');
+      final web = find.widgetWithText(FilterChip, 'Web');
+      expect(tester.widget<FilterChip>(all).selected, isFalse);
+      await tester.tap(all);
+      await _settle(tester);
+      expect(
+        tester
+            .widgetList<FilterChip>(find.byType(FilterChip))
+            .where((chip) => chip.selected),
+        hasLength(8),
+      );
+      await tester.tap(web);
+      await _settle(tester);
+      expect(tester.widget<FilterChip>(all).selected, isFalse);
+      await tester.tap(web);
+      await _settle(tester);
+      expect(tester.widget<FilterChip>(all).selected, isTrue);
+      await _selectRelease(tester, fixture);
+      await _publish(tester, fixture);
+      final args = fixture.registrations.single.args as Map;
+      expect(
+        args['supported_platforms'],
+        unorderedEquals([
+          'android',
+          'ios',
+          'ohos',
+          'windows',
+          'macos',
+          'linux',
+          'web',
+        ]),
+      );
+    },
+  );
+
   for (final isToolPkg in [false, true]) {
     final kind = isToolPkg ? 'toolpkg' : 'script';
 
@@ -31,10 +71,16 @@ void main() {
       (tester) async {
         final fixture = _PublishFixture(isToolPkg: isToolPkg);
         await _mount(tester, fixture);
+        final web = find.widgetWithText(FilterChip, 'Web');
+        expect(tester.widget<FilterChip>(web).selected, isToolPkg);
+        await tester.tap(web);
+        await _settle(tester);
         await _selectRelease(tester, fixture);
         await _publish(tester, fixture);
 
         expect(find.text('发布完成'), findsOneWidget);
+        final args = fixture.registrations.single.args as Map;
+        expect(args['supported_platforms'], isToolPkg ? ['android'] : ['web']);
         expect(fixture.releaseReloads, hasLength(1));
         expect(fixture.downloads, hasLength(1));
         _expectOriginalRead(fixture);
@@ -129,6 +175,10 @@ void main() {
       );
       final args = request.args as Map;
       expect(args['entry_id'], 'existing-entry');
+      expect(
+        args['supported_platforms'],
+        isToolPkg ? ['android', 'web'] : null,
+      );
       for (final key in [
         'entry_title',
         'entry_description',
@@ -667,6 +717,7 @@ class _PublishFixture {
         isToolPkg: isToolPkg,
         inferredVersion: _version,
         apiVersion: isToolPkg ? '2.0.0' : null,
+        supportedPlatforms: isToolPkg ? const ['android', 'web'] : const [],
       );
 
   List<CoreCallRequest> callsNamed(String method) =>

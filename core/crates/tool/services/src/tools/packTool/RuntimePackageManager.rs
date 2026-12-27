@@ -241,6 +241,8 @@ pub struct BundledExternalPackageCandidate {
     pub category: String,
     pub toolCount: usize,
     pub subpackageCount: usize,
+    #[serde(default)]
+    pub supportedPlatforms: Vec<String>,
     /// Manifest-declared installation restriction; absent when users may choose a scope.
     pub requiredInstallationScope: Option<String>,
 }
@@ -3004,6 +3006,7 @@ impl RuntimePackageManager {
                 isToolPkg: false,
                 inferredVersion: None,
                 apiVersion: Some(toolPackage.api_version),
+                supportedPlatforms: toolPackage.supported_platforms.unwrap_or_default(),
             });
         }
 
@@ -3049,6 +3052,7 @@ impl RuntimePackageManager {
                     Some(runtime.version)
                 },
                 apiVersion: Some(runtime.apiVersion),
+                supportedPlatforms: runtime.supportedPlatforms.unwrap_or_default(),
             });
         }
 
@@ -3121,6 +3125,7 @@ impl RuntimePackageManager {
                 category: package.category,
                 toolCount,
                 subpackageCount: 0,
+                supportedPlatforms: package.supported_platforms.unwrap_or_default(),
                 requiredInstallationScope: None,
             });
         }
@@ -3146,6 +3151,7 @@ impl RuntimePackageManager {
                 category: "ToolPkg".to_string(),
                 toolCount,
                 subpackageCount,
+                supportedPlatforms: runtime.supportedPlatforms.unwrap_or_default(),
                 requiredInstallationScope,
             });
         }
@@ -3937,6 +3943,7 @@ impl RuntimePackageManager {
         if actual.packageName != expected.packageName || actual.sourceType != expected.sourceType
             || actual.sourcePath != expected.sourcePath || actual.version != expected.version
             || actual.apiVersion != expected.apiVersion || actual.mainEntry != expected.mainEntry
+            || actual.supportedPlatforms != expected.supportedPlatforms
             || resources(&actual) != resources(expected)
             || childNames(&actual) != childNames(expected)
             || self.extensionStore().record("package", &record.id)? != *record
@@ -5447,6 +5454,7 @@ fn bundledToolPkgCatalogCandidate(
         category: "ToolPkg".into(),
         toolCount: 0,
         subpackageCount: manifest.subpackages.len(),
+        supportedPlatforms: manifest.supportedPlatforms.unwrap_or_default(),
         requiredInstallationScope: manifest.installationScope.map(|scope| scope.as_str().into()),
     })
 }

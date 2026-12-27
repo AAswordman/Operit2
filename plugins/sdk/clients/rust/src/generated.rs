@@ -83,6 +83,8 @@ pub struct SdkToolPackage {
     pub name: String,
     #[serde(rename = "api_version")]
     pub api_version: String,
+    #[serde(rename = "supported_platforms")]
+    pub supported_platforms: Option<Vec<String>>,
     #[serde(rename = "description")]
     pub description: SdkLocalizedText,
     #[serde(rename = "tools")]
@@ -385,6 +387,8 @@ pub struct SdkToolPkgContainerRuntime {
     pub version: String,
     #[serde(rename = "apiVersion")]
     pub apiVersion: String,
+    #[serde(rename = "supportedPlatforms")]
+    pub supportedPlatforms: Option<Vec<String>>,
     #[serde(rename = "publicApi")]
     pub publicApi: Option<String>,
     #[serde(rename = "publicApis")]
@@ -834,6 +838,8 @@ pub struct SdkExtensionCatalogCandidate {
     pub required_scope: Option<String>,
     #[serde(rename = "toolCount")]
     pub tool_count: usize,
+    #[serde(rename = "supportedPlatforms")]
+    pub supported_platforms: Vec<String>,
     #[serde(rename = "subpackageCount")]
     pub subpackage_count: usize,
 }

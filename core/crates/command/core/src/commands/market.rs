@@ -216,9 +216,9 @@ fn print_usage(output: &mut CoreCommandOutput) {
         "comment: operit2 market comment <entryId> <body-or-@file>",
         "comment edit: operit2 market comment edit <commentId> <body-or-@file>",
         "comment delete: operit2 market comment delete <commentId>",
-        "publish artifact: operit2 market publish artifact <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [apiVersion-or-]",
+        "publish artifact: operit2 market publish artifact <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [apiVersion-or-] [supportedPlatformsCsv-or-]",
         "publish repo: operit2 market publish repo <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <sourceUrl> <refType> <refName> <installConfig-or-@file> <version> <formatVer> <changelog-or->",
-        "publish version artifact: operit2 market publish version artifact <entryId> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-] [apiVersion-or-]",
+        "publish version artifact: operit2 market publish version artifact <entryId> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-] [apiVersion-or-] [supportedPlatformsCsv-or-]",
         "publish version repo: operit2 market publish version repo <entryId> <version> <formatVer> <changelog-or-> <refType> <refName> <installConfig-or-@file> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-]",
         "publish update-entry: operit2 market publish update-entry <entryId> <title-or-> <description-or-@file-or-> <detail-or-@file-or-> <categoryId-or-> <allowPublicUpdates-or->",
         "install: operit2 market install <entryId> [versionId]",
@@ -651,7 +651,7 @@ async fn publish_artifact_cli(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     if args.len() < 18 {
-        return Err("usage: operit2 market publish artifact <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [apiVersion-or-]".to_string());
+        return Err("usage: operit2 market publish artifact <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [apiVersion-or-] [supportedPlatformsCsv-or-]".to_string());
     }
     require_login(core)?;
     let description = read_content_arg(&core.context, &args[2])?;
@@ -679,6 +679,8 @@ async fn publish_artifact_cli(
         &args[16],
         &args[17],
         parse_optional_string_arg(args.get(18)),
+        parse_optional_string_arg(args.get(19))
+            .map(|ids| ids.split(',').map(|id| id.trim().to_owned()).collect()),
     ).await?;
     write_publish_response(resp, output);
     Ok(())
@@ -741,7 +743,7 @@ async fn publish_artifact_version_cli(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     if args.len() < 13 {
-        return Err("usage: operit2 market publish version artifact <entryId> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-] [apiVersion-or-]".to_string());
+        return Err("usage: operit2 market publish version artifact <entryId> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-] [apiVersion-or-] [supportedPlatformsCsv-or-]".to_string());
     }
     require_login(core)?;
     let resp = core.api().publish_artifact_version(
@@ -772,6 +774,8 @@ async fn publish_artifact_version_cli(
         parse_optional_string_arg(args.get(16)),
         parse_optional_bool_arg(args.get(17))?,
         parse_optional_string_arg(args.get(18)),
+        parse_optional_string_arg(args.get(19))
+            .map(|ids| ids.split(',').map(|id| id.trim().to_owned()).collect()),
     ).await?;
     write_publish_response(resp, output);
     Ok(())
