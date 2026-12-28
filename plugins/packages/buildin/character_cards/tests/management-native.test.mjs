@@ -109,6 +109,12 @@ test("memory native forms save all fields, preserve drafts on rejection and canc
   await action(ui, "memory-create"); nativeOnly(ui);
   assert.equal(composeNodes(ui.render().tree, node => node.props.key === "memory-source").length, 0);
   await action(ui, "memory-advanced");
+  const expanded = ui.render().tree;
+  assert.equal(composeNodes(expanded, node => node.props.modifier?.__modifierOps.some(op => op.name === "onSizeChanged")).length, 0,
+    "Keyboard animation must not dispatch page measurements to the memory plugin");
+  const panel = keyedNode(expanded, "memory-form-dialog").children[0];
+  assert.equal(panel.props.height, 770, "The expanded form must have its requested height before any page measurement");
+  assert.deepEqual(plain(panel.props.modifier.__modifierOps[0]), { name: "padding", args: [16, 20] });
   for (const [key, value] of [["memory-title", "迁移记忆"], ["memory-content", "第一行\n第二行"], ["memory-content-type", "text/markdown"], ["memory-source", "test"], ["memory-credibility", 0.9], ["memory-importance", 0.6], ["memory-folder", "生活/日常"], ["memory-tags", "标签一,标签二"]]) await action(ui, key, "onValueChange", value);
   await action(ui, "memory-save"); const items = (await plugin.web({ action: "memoryPage", ownerKey: "character:default" })).items; const item = items.find(item => item.title === "迁移记忆"); assert.ok(item);
   assert.equal(item.content, "第一行\n第二行"); assert.equal(item.contentType, "text/markdown"); assert.equal(item.credibility, 0.9); assert.equal(item.importance, 0.6); assert.equal(item.folderPath, "生活/日常"); assert.deepEqual(plain(item.tags.map(tag => tag.name)).sort(), ["标签一", "标签二"]);

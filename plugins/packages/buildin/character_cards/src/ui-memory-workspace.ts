@@ -221,5 +221,5 @@ export function renderMemoryWorkspace(ctx: ComposeDslContext, target: MemoryTarg
     layers.push(ui.dialog("memory-form-dialog", title, formBody, [ui.button("memory-form-cancel", text("cancel"), back), submit], back, panel.type === "memory" || panel.type === "profile" || panel.type === "export" ? "large" : confirmation || panel.type === "import" ? "compact" : "normal", undefined, panel.type === "import" ? 360 : panel.type === "memory" ? (panel.advanced ? 770 : 440) : undefined,
       confirmation ? "DeleteOutline" : panel.type === "profile" ? "AccountBoxOutlined" : panel.type === "link" ? "Link" : "EditOutlined"));
   }
-  return ctx.UI.Box({ key: "memory-workspace-root", fillMaxSize: true, modifier: ui.measure, onLoad: load }, layers);
+  return ctx.UI.Box({ key: "memory-workspace-root", fillMaxSize: true, onLoad: load }, layers);
 }

@@ -56,9 +56,6 @@ export function nativeUi(ctx: ComposeDslContext, enabled = true) {
   const colors = ctx.MaterialTheme.colorScheme;
   const satin = satinControls(ctx, enabled);
   const { surface, divider, badge, outline } = satin;
-  const [size, setSize] = ctx.useState("character-ui-size", { width: 0, height: 0 });
-  const dialogWidth = Math.max(0, Math.min(560, size.width - 32));
-  const measure = ctx.Modifier.onSizeChanged(value => { if (value.width !== size.width || value.height !== size.height) setSize(value); });
   /** Creates readable text in the current Material palette. */
   function bodyLabel(value: string, title = false, key?: string): ComposeNode { return ctx.UI.Text({ key, text: value, fontSize: title ? 13.5 : 12, fontWeight: title ? "600" : "400", color: title ? colors.onSurface : colors.onSurfaceVariant }); }
   /** Creates a stable keyed action with an explicit busy state. */
@@ -101,16 +98,15 @@ export function nativeUi(ctx: ComposeDslContext, enabled = true) {
     if (compact) return ctx.UI.MenuAnchor({ key, tooltip: label, items: options.map(() => ({ enabled })), anchor: ctx.UI.Row({ height: 32, paddingHorizontal: 10, spacing: 8, verticalAlignment: "center", modifier: ctx.Modifier.border(1, colors.outlineVariant, { cornerRadius: 8 }) }, [ctx.UI.Icon({ name: "FolderOutlined", size: 16 }), ctx.UI.Text({ text: options.find(option => option.id === selected)!.label, fontSize: 13 }), ctx.UI.Icon({ name: "KeyboardArrowDown", size: 16 })]), onSelect: index => { if (enabled && options[index] !== undefined) return change(options[index].id); } }, options.map(option => ctx.UI.Text({ text: option.label, fontSize: 13 })) );
     return ctx.UI.Box({ key: key + "-box", fillMaxWidth: true, paddingTop: 8, paddingBottom: 8 }, ctx.UI.DropdownMenu({ key, label, text: options.find(option => option.id === selected)?.label ?? selected, enabled, fillMaxWidth: true, onClick: index => { if (enabled && options[index] !== undefined) return change(options[index].id); } }, options.map(option => ctx.UI.Text({ text: option.label, paddingVertical: 8 }))));
   }
-  /** Ports the bounded SatinModalShell and summary editor header/footer without changing the host. */
+  /** Lets the host constrain the panel to the current keyboard-safe area in the same layout pass. */
   function dialog(key: string, title: string, body: ComposeNode, footer: ComposeNode[], close: () => void,
-      variant: "compact" | "normal" | "large", onLoad?: () => Promise<void>, height?: number, icon = "HubOutlined"): ComposeNode {
+      variant: "compact" | "normal" | "large", onLoad?: () => Promise<void>, height = variant === "compact" ? 190 : 540, icon = "HubOutlined"): ComposeNode {
     const shape = { cornerRadius: 20 };
-    const width = variant === "compact" ? Math.min(420, dialogWidth) : dialogWidth;
-    const boundedHeight = Math.max(0, Math.min(height ?? (variant === "compact" ? 190 : 540), size.height - 40));
+    const width = variant === "compact" ? 420 : 560;
     return ctx.UI.Dialog({ key, onLoad, closeOnDismissRequest: false, onDismissRequest: () => { if (enabled) close(); },
       containerColor: colors.surface.copy({ alpha: 0 }), properties: { fullscreen: true, usePlatformDefaultWidth: false, dismissOnClickOutside: false } },
-      ctx.UI.Surface({ width, height: boundedHeight, color: surface, shape,
-        modifier: ctx.Modifier.border(1, outline, shape) }, ctx.UI.Column({ fillMaxSize: true }, [
+      ctx.UI.Surface({ width, height, color: surface, shape,
+        modifier: ctx.Modifier.padding(16, 20).border(1, outline, shape) }, ctx.UI.Column({ fillMaxSize: true }, [
         ctx.UI.Row({ fillMaxWidth: true, paddingStart: 18, paddingEnd: 14, paddingTop: 13, paddingBottom: 11,
           verticalAlignment: "center", spacing: 10 }, [badge(icon, 28),
           ctx.UI.Text({ text: title, weight: 1, fontSize: 15, fontWeight: "700", maxLines: 2, overflow: "ellipsis" }),
@@ -123,6 +119,6 @@ export function nativeUi(ctx: ComposeDslContext, enabled = true) {
           horizontalArrangement: "end", spacing: 8, runSpacing: 8 }, footer),
       ])));
   }
-  return { ...satin, primary, menu, size, measure, choose, dialog, dialogWidth, text: bodyLabel, button, iconButton,
+  return { ...satin, primary, menu, choose, dialog, text: bodyLabel, button, iconButton,
     sectionAction, actions, list, card };
 }

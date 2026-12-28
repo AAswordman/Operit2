@@ -37,6 +37,7 @@ export function chatBindingLabel(selection: string | null, snapshot: Snapshot): 
 /** Owns both management routes entirely in DSL, reusing the existing entity editor. */
 export function renderManagement(ctx: ComposeDslContext, view: "characters" | "memory"): ComposeNode {
   const { state, live, update } = uiState<ManagementState>(ctx, "management:" + view, { snapshot: null, busy: false, error: "", notice: "", panel: null, memory: null, navigation: 0, defaultAvatar: null });
+  const [pageWidth, setPageWidth] = ctx.useState("management-width", 0);
   const [managed, setManaged] = ctx.useState<ManagedEntityRequest | null>("managed-entity", null);
   const sequence = ctx.useRef("management-entity-sequence", 0);
   const recovery = initializationRecoveryUi(ctx, () => { void load(); });
@@ -143,7 +144,8 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
     const current = targets.find(target => target.id === draft.selection);
     const prompt = text("bindToCharacterCardOrGroup");
     const frame = ui.rowStyle(false);
-    const anchor = ctx.UI.Row({ ...frame, modifier: frame.modifier.width(Math.max(0, ui.dialogWidth - 32)),
+    const dialogWidth = Math.min(560, pageWidth - 32);
+    const anchor = ctx.UI.Row({ ...frame, modifier: frame.modifier.width(Math.max(0, dialogWidth - 32)),
       paddingHorizontal: 12, paddingVertical: 8, verticalAlignment: "center", spacing: 9 }, [
       current ? current.portrait() : ui.badge("BadgeOutlined", 32),
       ...(current ? [ui.text(text("bindingTarget"))] : []),
@@ -418,9 +420,13 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
   if (state.panel) overlays.push(managementDialog(state.panel));
   if (state.memory !== null) {
     const workspace = renderMemoryWorkspace(ctx, state.memory, () => update({ memory: null }), "management-memory:" + state.navigation);
-    if (state.memory.initial === "browse") return ctx.UI.Box({ key: "management-memory-page", fillMaxSize: true, modifier: ui.measure }, workspace);
+    if (state.memory.initial === "browse") return ctx.UI.Box({ key: "management-memory-page", fillMaxSize: true }, workspace);
     overlays.push(workspace);
   }
   if (managed !== null) overlays.push(renderManagedEntityScreen(ctx, managed, finishEntity));
-  return ctx.UI.Box({ key: "management-root", fillMaxSize: true, modifier: ui.measure, onLoad: load }, [ctx.UI.Column({ fillMaxSize: true }, [ctx.UI.LazyColumn({ key: "management-list", weight: 1, fillMaxWidth: true, paddingHorizontal: ui.size.width <= 600 ? 12 : 16, paddingTop: 12, paddingBottom: 20 }, children)]), ...overlays]);
+  const measureWidth = ctx.Modifier.onSizeChanged(({ width }) => { if (width !== pageWidth) setPageWidth(width); });
+  return ctx.UI.Box({ key: "management-root", fillMaxSize: true, modifier: measureWidth, onLoad: load }, [
+    ctx.UI.Column({ fillMaxSize: true }, [ctx.UI.LazyColumn({ key: "management-list", weight: 1, fillMaxWidth: true,
+      paddingHorizontal: pageWidth <= 600 ? 12 : 16, paddingTop: 12, paddingBottom: 20 }, children)]), ...overlays,
+  ]);
 }
