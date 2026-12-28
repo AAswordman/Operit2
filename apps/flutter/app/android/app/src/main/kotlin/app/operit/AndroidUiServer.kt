@@ -179,9 +179,7 @@ internal class AndroidUiServer(private val context: Context) {
             launched = true
             val endpoint = ready.get(12, TimeUnit.SECONDS)
             check(endpoint.protocolVersion == 4) { "Unsupported Android UI server protocol" }
-            val windowSession = Class.forName("android.view.WindowManagerGlobal")
-                .getMethod("getWindowSession").invoke(null) as android.os.IInterface
-            endpoint.attach(owner, windowSession.asBinder())
+            endpoint.attach(owner, AndroidWindowSession.forServer(endpoint.asBinder()))
             server = endpoint
             return endpoint
         } catch (error: Exception) {

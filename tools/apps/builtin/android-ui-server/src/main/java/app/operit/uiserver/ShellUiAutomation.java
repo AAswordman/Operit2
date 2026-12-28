@@ -4,10 +4,15 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.hardware.HardwareBuffer;
 import android.hardware.display.DisplayManager;
+import android.media.Image;
+import android.media.ImageReader;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -19,6 +24,7 @@ import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.ByteArrayOutputStream;
@@ -27,8 +33,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import android.view.accessibility.AccessibilityEvent;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -155,7 +164,6 @@ final class ShellUiAutomation implements AutoCloseable {
             case "prepare_surface_video": return prepareVideo(target);
             case "get_window_frame": return new JSONObject().put("left", target.bounds.left).put("top", target.bounds.top)
                     .put("width", target.bounds.width()).put("height", target.bounds.height());
-            case "capture_screenshot": case "capture_surface": return screenshot(target, parameters, operation.equals("capture_surface"));
             case "focus_window": focus(target); break;
             case "tap": case "long_press": case "swipe": gesture(target, operation, parameters); break;
             case "set_input_text": replaceText(target, parameters); break;
@@ -662,31 +670,88 @@ final class ShellUiAutomation implements AutoCloseable {
         if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) throw new IllegalStateException("Android rejected text input");
     }
 
-    /** Captures compositor pixels with release-specific native APIs, without accessibility screenshot throttling. */
-    private JSONObject screenshot(Target target, JSONObject parameters, boolean jpeg) throws Exception {
-        Bitmap image;
-        if (Build.VERSION.SDK_INT >= 34) {
-            Method captureDisplay = displayCaptureMethod();
-            Class<?>[] parameterTypes = captureDisplay.getParameterTypes();
-            Class<?> capture = parameterTypes[1].getDeclaringClass();
-            if (capture == null || capture != parameterTypes[2].getDeclaringClass())
-                throw new IllegalStateException("Android display capture types have different owners: " + captureDisplay);
-            Object listener = capture.getMethod("createSyncCaptureListener").invoke(null);
-            if (!parameterTypes[2].isInstance(listener))
-                throw new IllegalStateException("Android display capture returned an incompatible listener");
-            Object manager = Class.forName("android.view.WindowManagerGlobal").getMethod("getWindowManagerService").invoke(null);
-            captureDisplay.invoke(manager, target.display, null, listener);
-            Object buffer = listener.getClass().getMethod("getBuffer").invoke(listener);
-            if (buffer == null) throw new IllegalStateException("Android compositor returned no display screenshot");
-            android.hardware.HardwareBuffer hardware = (android.hardware.HardwareBuffer) buffer.getClass().getMethod("getHardwareBuffer").invoke(buffer);
+    /** Delivers a still frame on the capture worker without blocking it on an ImageReader callback. */
+    void capture(JSONObject request, Executor worker, BiConsumer<JSONObject, Exception> complete) {
+        try {
+            if (stopping) throw new IllegalStateException("Android UI server is stopping");
+            JSONObject parameters = request.getJSONObject("parameters");
+            Target target = target(parameters);
+            boolean jpeg = request.getString("operation").equals("capture_surface");
+            if (Build.VERSION.SDK_INT >= 34) {
+                complete.accept(encodeScreenshot(captureDisplay(target), target, parameters, jpeg), null);
+                return;
+            }
+            Display screen = context.getSystemService(DisplayManager.class).getDisplay(target.display);
+            if (screen == null) throw new IllegalStateException("The captured Android display has closed");
+            DisplayMetrics metrics = new DisplayMetrics(); screen.getRealMetrics(metrics);
+            Rect bounds = new Rect(0, 0, metrics.widthPixels, metrics.heightPixels);
+            // Android 11/12 reject captureLayers on a detached mirror. Render the selected stack
+            // in its current logical orientation, including when the hosted preview is minimized.
+            Handler main = new Handler(Looper.getMainLooper());
+            CompletableFuture<Boolean> ready = new CompletableFuture<>();
+            Runnable timeout = () -> ready.complete(false);
+            ImageReader reader = ImageReader.newInstance(bounds.width(), bounds.height(), PixelFormat.RGBA_8888,
+                    2, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
+            AutoCloseable projection;
             try {
-                Bitmap wrapped = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
-                if (wrapped == null) throw new IllegalStateException("Android compositor returned an invalid display screenshot");
-                try { image = wrapped.copy(Bitmap.Config.ARGB_8888, false); } finally { wrapped.recycle(); }
-            } finally { if (hardware != null) hardware.close(); }
-        } else {
-            image = captureLegacyDisplay(target);
+                reader.setOnImageAvailableListener(source -> ready.complete(true), main);
+                projection = ShellDisplayMirror.projectLayerStack(screen, reader.getSurface(), Surface.ROTATION_0, bounds, bounds);
+            } catch (Exception error) {
+                reader.close();
+                throw error;
+            }
+            main.postDelayed(timeout, 2000);
+            ready.thenAcceptAsync(received -> {
+                main.removeCallbacks(timeout);
+                try {
+                    Bitmap image;
+                    try (reader; projection) {
+                        if (!received) throw new IllegalStateException("Timed out capturing Android display " + target.display);
+                        image = readFrame(reader);
+                    }
+                    complete.accept(encodeScreenshot(image, target, parameters, jpeg), null);
+                } catch (Exception error) { complete.accept(null, error); }
+            }, worker);
+        } catch (Exception error) { complete.accept(null, error); }
+    }
+
+    /** Copies the queued frame before returning its hardware buffer to the compositor. */
+    private static Bitmap readFrame(ImageReader reader) {
+        try (Image frame = reader.acquireLatestImage()) {
+            if (frame == null) throw new IllegalStateException("Android returned no display frame");
+            try (HardwareBuffer buffer = frame.getHardwareBuffer()) {
+                if (buffer == null) throw new IllegalStateException("Android returned no display buffer");
+                Bitmap wrapped = Bitmap.wrapHardwareBuffer(buffer, null);
+                if (wrapped == null) throw new IllegalStateException("Android returned an invalid display buffer");
+                try { return wrapped.copy(Bitmap.Config.ARGB_8888, false); } finally { wrapped.recycle(); }
+            }
         }
+    }
+
+    /** Captures a logical display through WindowManager on Android 14 and newer. */
+    private static Bitmap captureDisplay(Target target) throws Exception {
+        Method captureDisplay = displayCaptureMethod();
+        Class<?>[] parameterTypes = captureDisplay.getParameterTypes();
+        Class<?> capture = parameterTypes[1].getDeclaringClass();
+        if (capture == null || capture != parameterTypes[2].getDeclaringClass())
+            throw new IllegalStateException("Android display capture types have different owners: " + captureDisplay);
+        Object listener = capture.getMethod("createSyncCaptureListener").invoke(null);
+        if (!parameterTypes[2].isInstance(listener))
+            throw new IllegalStateException("Android display capture returned an incompatible listener");
+        Object manager = Class.forName("android.view.WindowManagerGlobal").getMethod("getWindowManagerService").invoke(null);
+        captureDisplay.invoke(manager, target.display, null, listener);
+        Object buffer = listener.getClass().getMethod("getBuffer").invoke(listener);
+        if (buffer == null) throw new IllegalStateException("Android compositor returned no display screenshot");
+        HardwareBuffer hardware = (HardwareBuffer) buffer.getClass().getMethod("getHardwareBuffer").invoke(buffer);
+        try {
+            Bitmap wrapped = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
+            if (wrapped == null) throw new IllegalStateException("Android compositor returned an invalid display screenshot");
+            try { return wrapped.copy(Bitmap.Config.ARGB_8888, false); } finally { wrapped.recycle(); }
+        } finally { if (hardware != null) hardware.close(); }
+    }
+
+    /** Crops the selected window before encoding either a PNG or a scaled JPEG snapshot. */
+    private static JSONObject encodeScreenshot(Bitmap image, Target target, JSONObject parameters, boolean jpeg) throws Exception {
         if (image == null) throw new IllegalStateException("Android rejected the display screenshot");
         try {
             if (!target.origin.isEmpty() && (target.bounds.left < 0 || target.bounds.top < 0
@@ -723,38 +788,6 @@ final class ShellUiAutomation implements AutoCloseable {
         }
         if (selected == null) throw new NoSuchMethodException("Android WindowManager has no display capture contract");
         return selected;
-    }
-
-    /** Captures an exact mirrored display through Android 11-13 compositor layer APIs. */
-    private Bitmap captureLegacyDisplay(Target target) throws Exception {
-        Class<?> surfaceType = Class.forName("android.view.SurfaceControl");
-        Object mirror = surfaceType.getConstructor().newInstance();
-        try {
-            Object manager = Class.forName("android.view.WindowManagerGlobal").getMethod("getWindowManagerService").invoke(null);
-            boolean mirrored = (Boolean) Class.forName("android.view.IWindowManager")
-                    .getMethod("mirrorDisplay", int.class, surfaceType).invoke(manager, target.display, mirror);
-            if (!mirrored) throw new IllegalStateException("Android rejected display mirroring for capture");
-            Display screen = context.getSystemService(DisplayManager.class).getDisplay(target.display);
-            if (screen == null) throw new IllegalStateException("The captured Android display has closed");
-            DisplayMetrics metrics = new DisplayMetrics(); screen.getRealMetrics(metrics);
-            Object buffer = surfaceType.getMethod("captureLayers", surfaceType, Rect.class, float.class)
-                    .invoke(null, mirror, new Rect(0, 0, metrics.widthPixels, metrics.heightPixels), 1f);
-            if (buffer == null) throw new IllegalStateException("Android compositor returned no mirrored screenshot");
-            Object storage = buffer.getClass().getMethod(Build.VERSION.SDK_INT >= 31 ? "getHardwareBuffer" : "getGraphicBuffer").invoke(buffer);
-            try {
-                Bitmap wrapped;
-                if (Build.VERSION.SDK_INT >= 31) wrapped = (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
-                else wrapped = (Bitmap) Bitmap.class.getMethod("wrapHardwareBuffer", Class.forName("android.graphics.GraphicBuffer"), android.graphics.ColorSpace.class)
-                        .invoke(null, storage, buffer.getClass().getMethod("getColorSpace").invoke(buffer));
-                if (wrapped == null) throw new IllegalStateException("Android compositor returned invalid mirrored pixels");
-                try { return wrapped.copy(Bitmap.Config.ARGB_8888, false); } finally { wrapped.recycle(); }
-            } finally {
-                if (storage != null) {
-                    if (Build.VERSION.SDK_INT >= 31) ((android.hardware.HardwareBuffer) storage).close();
-                    else storage.getClass().getMethod("destroy").invoke(storage);
-                }
-            }
-        } finally { surfaceType.getMethod("release").invoke(mirror); }
     }
 
     /** Returns only mouse buttons and physical keys injected by this UI-server owner. */

@@ -28,8 +28,10 @@ The ActivityManager shell entry points launch apps and hand off Binder without
 presenting an unregistered application-thread token to system_server.
 
 Android 15 requires a registered application process when opening an IWindowSession.
-The existing Android owner supplies its window-session Binder during attach; the
-payload owns every View, Surface, input receiver and rendering operation. Window
+The existing Android owner supplies its window-session Binder during attach. On
+Android 11, the system checks the calling UID for overlay permission on every window
+addition, so the owner forwards its live UI server's window calls through that session.
+The payload owns every View, Surface, input receiver and rendering operation. Window
 app-op attribution uses the verified owner's package and existing overlay permission.
 Display creation, application launch and input injection still use shell UID 2000.
 The native chrome has no autofill or content-capture service: those features belong
@@ -91,7 +93,7 @@ resolution fitted to the device's pixel dimensions. Minimize animates the live S
 into a preview below the system bars near the top-right edge. Tapping that
 preview restores the previous bounds, with the same display and window ID. MotionEvent copies
 retain all pointers, history and axes and transform coordinates into that exact
-display. Android's IME policy is local to the virtual display.
+display. Trusted displays use a local IME.
 
 ## Shell automation
 
@@ -125,10 +127,12 @@ authentication and secure-window capture restrictions.
 Private Binder protocol 4 appends executeAutomation to the existing endpoint;
 large trees and still snapshots travel through a pipe. Separate snapshot and input
 workers keep encoding off the native window Looper and input queue. Android 14+
-snapshots use WindowManager captureDisplay; Android 11-13 snapshots use an exact
-mirrored display and SurfaceControl captureLayers. Compositor buffers and mirror
-handles are released after capture. These are AI still snapshots; the remote
-video pipeline continues using its hardware encoder and Surface transport.
+snapshots use WindowManager captureDisplay. Android 11-13 project the selected
+display's layer stack into a temporary non-secure ImageReader in logical screen
+coordinates. SurfaceFlinger on Android 11 and 12 rejects captureLayers on a
+detached mirror. A frame callback or a two-second deadline releases the projection
+and reader. Still images are cropped and encoded on the capture worker. Remote
+video continues using its hardware encoder and Surface transport.
 
 Display capture resolves its argument and listener classes from the running
 IWindowManager method signature. This follows framework class moves such as
@@ -195,11 +199,12 @@ virtual display, independent of the floating window's scale. The server scales
 human touch input; privileged native input targets the same display explicitly.
 This payload requires Android 11/API 30 or newer for multi-display accessibility
 and input routing. Native focus/flags and IME setup use the Android release's API.
-Android 12+ enforces `ADD_TRUSTED_DISPLAY`; AOSP grants this to shell from Android
-13. Android 12 devices need their firmware to grant that capability to shell.
-Denial of trusted displays, system windows, launch or input is reported as an
-error, including on older/vendor firmware; the process does not retain Root to
-bypass the shell permission boundary.
+Android 12+ enforces `ADD_TRUSTED_DISPLAY`. The UI server checks its shell UID's
+permission before requesting a trusted display, separate power group or local IME.
+On devices without that grant, hosted applications run on a public, own-content-only
+display using the system's default power and IME policies. Android may show the
+keyboard on the primary screen. Window creation, launch and input failures are
+reported directly. The server always runs as shell.
 
 ## Device verification
 

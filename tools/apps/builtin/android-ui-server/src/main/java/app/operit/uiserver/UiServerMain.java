@@ -191,6 +191,11 @@ public final class UiServerMain {
             schedulePage(request, output, lease, SystemClock.uptimeMillis() + 1500);
             return;
         }
+        if (error == null && worker == captureWorker) {
+            worker.execute(() -> automation.capture(request, worker, (frame, failure) ->
+                    automationResponse(request, output, lease, failure, frame)));
+            return;
+        }
         worker.execute(() -> automationResponse(request, output, lease, error, null));
     }
 
@@ -218,7 +223,7 @@ public final class UiServerMain {
     }
 
     /** Writes one streamed response and ends exactly the power lease owned by that operation. */
-    private void automationResponse(JSONObject request, ParcelFileDescriptor output, String lease, Exception preparationError, JSONObject page) {
+    private void automationResponse(JSONObject request, ParcelFileDescriptor output, String lease, Exception preparationError, JSONObject prepared) {
         String operation = request.optString("operation");
         boolean succeeded = false;
         try (java.io.Writer writer = new java.io.OutputStreamWriter(
@@ -226,7 +231,7 @@ public final class UiServerMain {
             JSONObject response;
             try {
                 if (preparationError != null) throw preparationError;
-                JSONObject data = operation.equals("get_page_info") ? page : automation.execute(request);
+                JSONObject data = prepared != null ? prepared : automation.execute(request);
                 response = new JSONObject().put("success", true).put("data", data);
                 succeeded = true;
             } catch (Exception error) {
