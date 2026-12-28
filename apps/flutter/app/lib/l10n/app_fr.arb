@@ -5308,5 +5308,12 @@
   "hostPermissionOhosBluetoothTitle": "Accès au Bluetooth",
   "hostPermissionOhosBluetoothDescription": "Permet à l’hôte de détecter les appareils Bluetooth classiques et BLE, de s’y connecter et d’échanger des données.",
   "workspaceNewFile": "Nouveau fichier",
-  "workspaceNewFolder": "Nouveau dossier"
+  "workspaceNewFolder": "Nouveau dossier",
+  "toolPkgCodeReloadBannerTitle": "Extension mise à jour",
+  "toolPkgCodeReloadAction": "Recharger",
+  "toolPkgCodeReloadAllAction": "Tout recharger",
+  "toolPkgCodeChangedAttentionTitle": "{count} extensions ont des changements de code",
+  "@toolPkgCodeChangedAttentionTitle": {"placeholders": {"count": {"type": "int"}}},
+  "toolPkgCodeChangedSheetTitle": "Extensions au code modifié",
+  "toolPkgCodeChangedSheetSubtitle": "Le nouveau code est installé, mais les sessions actives utilisent encore l’ancien. Rechargez pour l’appliquer sans redémarrer Operit."
 }

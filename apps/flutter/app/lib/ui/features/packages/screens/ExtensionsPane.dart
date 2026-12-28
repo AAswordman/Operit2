@@ -10,6 +10,7 @@ import '../components/ExtensionEntryTiles.dart';
 import '../components/StoreDetailKit.dart';
 import '../components/StoreVisuals.dart';
 import '../model/ExtensionCatalogController.dart';
+import '../../../main/navigation/ToolPkgCodeUpdateRegistry.dart';
 
 enum ExtensionGrouping { kind, location, status }
 
@@ -50,6 +51,7 @@ class _Group {
 class _ExtensionsPaneState extends State<ExtensionsPane> {
   ExtensionGrouping _grouping = ExtensionGrouping.kind;
   final Set<String> _revealed = <String>{};
+  ToolPkgCodeUpdateRegistry? _codeRegistry;
 
   ExtensionCatalogController get _controller => widget.controller;
 
@@ -60,8 +62,20 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final registry = ToolPkgCodeUpdateScope.of(context);
+    if (!identical(registry, _codeRegistry)) {
+      _codeRegistry?.removeListener(_onChanged);
+      _codeRegistry = registry;
+      registry.addListener(_onChanged);
+    }
+  }
+
+  @override
   void dispose() {
     _controller.removeListener(_onChanged);
+    _codeRegistry?.removeListener(_onChanged);
     super.dispose();
   }
 
@@ -236,11 +250,14 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
         .where(ExtensionCatalogController.isEnabled)
         .length;
     final groups = _groups(visible);
+    final codeUpdates =
+        _codeRegistry?.pending ?? const <ToolPkgPendingCodeUpdate>[];
     final showAttention =
         query.isEmpty &&
         (problems.isNotEmpty ||
             updates.isNotEmpty ||
-            snapshot.diagnostics.isNotEmpty);
+            snapshot.diagnostics.isNotEmpty ||
+            codeUpdates.isNotEmpty);
 
     return RefreshIndicator(
       onRefresh: _controller.refresh,
@@ -279,8 +296,10 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
                       problems: problems,
                       updates: updates,
                       diagnostics: snapshot.diagnostics,
+                      codeUpdateCount: codeUpdates.length,
                       onUpdateAll: () => _run(_controller.updateAll),
                       onShowDiagnostics: _showDiagnostics,
+                      onShowCodeUpdates: _showCodeUpdates,
                       run: _run,
                     ),
                   ),
@@ -502,6 +521,187 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
     );
   }
 
+  /// Shows plugins whose installed code changed, with native reload actions.
+  Future<void> _showCodeUpdates() {
+    final registry = _codeRegistry ?? ToolPkgCodeUpdateScope.of(context);
+    final reloadingKeys = <String>{};
+    var reloadingAll = false;
+    String? reloadError;
+    return showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 720),
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => ListenableBuilder(
+          listenable: registry,
+          builder: (context, child) {
+            final theme = Theme.of(context);
+            final updates = registry.pending;
+            // Resolve display names from installed catalog entries when available.
+            final installed = _controller.snapshot?.installed;
+            String labelOf(ToolPkgPendingCodeUpdate item) {
+              if (installed != null) {
+                for (final entry in installed) {
+                  if (entry.id == item.packageName &&
+                      entry.displayName.trim().isNotEmpty) {
+                    return entry.displayName;
+                  }
+                }
+              }
+              return item.displayName;
+            }
+
+            void maybeCloseSheetIfDone() {
+              if (!context.mounted ||
+                  reloadingAll ||
+                  reloadingKeys.isNotEmpty) {
+                return;
+              }
+              if (registry.pending.isNotEmpty) return;
+              final route = ModalRoute.of(context);
+              if (route != null &&
+                  route.isCurrent &&
+                  Navigator.of(context).canPop()) {
+                Navigator.of(context).pop();
+              }
+            }
+
+            Future<void> runOne(ToolPkgPendingCodeUpdate item) async {
+              if (reloadingAll || reloadingKeys.isNotEmpty) return;
+              setSheetState(() {
+                reloadingKeys.add(item.packageName);
+                reloadError = null;
+              });
+              try {
+                await registry.reload(<String>[item.packageName]);
+              } catch (error) {
+                if (context.mounted) {
+                  setSheetState(() => reloadError = error.toString());
+                }
+              } finally {
+                if (context.mounted) {
+                  setSheetState(() => reloadingKeys.remove(item.packageName));
+                  maybeCloseSheetIfDone();
+                }
+              }
+            }
+
+            Future<void> runAll() async {
+              if (reloadingAll || reloadingKeys.isNotEmpty || updates.isEmpty)
+                return;
+              setSheetState(() {
+                reloadingAll = true;
+                reloadError = null;
+              });
+              try {
+                await registry.reloadAll();
+              } catch (error) {
+                if (context.mounted) {
+                  setSheetState(() => reloadError = error.toString());
+                }
+              } finally {
+                if (context.mounted) {
+                  setSheetState(() => reloadingAll = false);
+                  maybeCloseSheetIfDone();
+                }
+              }
+            }
+
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      context.l10n.toolPkgCodeChangedSheetTitle,
+                      style: SettingsControlStyles.sectionTitleTextStyle(
+                        context,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      context.l10n.toolPkgCodeChangedSheetSubtitle,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    if (reloadError != null) ...<Widget>[
+                      Text(
+                        reloadError!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.error,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    if (updates.isEmpty)
+                      Text(
+                        context.l10n.uiExtensionsPaneChildren3,
+                        style: theme.textTheme.bodyMedium,
+                      )
+                    else
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: StoreGroupedList(
+                            children: <Widget>[
+                              for (final item in updates)
+                                StoreListRow(
+                                  leading: StoreRowGlyph(
+                                    icon: Icons.extension_rounded,
+                                    color: theme.colorScheme.primary,
+                                  ),
+                                  title: labelOf(item),
+                                  subtitle: item.displayName == labelOf(item)
+                                      ? null
+                                      : item.packageName,
+                                  trailing: StoreGetButton(
+                                    label: context.l10n.toolPkgCodeReloadAction,
+                                    prominent: true,
+                                    compact: true,
+                                    busy:
+                                        reloadingAll ||
+                                        reloadingKeys.isNotEmpty,
+                                    onPressed: () => runOne(item),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (updates.length > 1) ...<Widget>[
+                      const SizedBox(height: 12),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: FilledButton.tonalIcon(
+                          onPressed: reloadingAll || reloadingKeys.isNotEmpty
+                              ? null
+                              : runAll,
+                          icon: reloadingAll
+                              ? const SizedBox.square(
+                                  dimension: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.refresh_rounded, size: 18),
+                          label: Text(context.l10n.toolPkgCodeReloadAllAction),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   /// Offers removal for failed import records and installed failure sources.
   Widget _diagnosticAction(core_proxy.ExtensionCatalogDiagnostic diagnostic) {
     if (!diagnostic.canDelete) {
@@ -621,8 +821,10 @@ class _AttentionBlock extends StatelessWidget {
     required this.problems,
     required this.updates,
     required this.diagnostics,
+    required this.codeUpdateCount,
     required this.onUpdateAll,
     required this.onShowDiagnostics,
+    required this.onShowCodeUpdates,
     required this.run,
   });
 
@@ -630,14 +832,20 @@ class _AttentionBlock extends StatelessWidget {
   final List<core_proxy.ExtensionCatalogEntry> problems;
   final List<core_proxy.ExtensionCatalogEntry> updates;
   final List<core_proxy.ExtensionCatalogDiagnostic> diagnostics;
+  final int codeUpdateCount;
   final VoidCallback onUpdateAll;
   final VoidCallback onShowDiagnostics;
+  final VoidCallback onShowCodeUpdates;
   final Future<void> Function(Future<void> Function() action) run;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final count = problems.length + updates.length + diagnostics.length;
+    final count =
+        problems.length +
+        updates.length +
+        diagnostics.length +
+        (codeUpdateCount > 0 ? 1 : 0);
     final updating = updates.any(
       (entry) => controller.isBusy(ExtensionCatalogController.entryKey(entry)),
     );
@@ -680,6 +888,18 @@ class _AttentionBlock extends StatelessWidget {
                   ),
                   onPressed: () => run(() => controller.update(entry)),
                 ),
+              ),
+            if (codeUpdateCount > 0)
+              StoreListRow(
+                leading: StoreRowGlyph(
+                  icon: Icons.system_update_alt_rounded,
+                  color: theme.colorScheme.primary,
+                ),
+                title: context.l10n.toolPkgCodeChangedAttentionTitle(
+                  codeUpdateCount,
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: onShowCodeUpdates,
               ),
             if (diagnostics.isNotEmpty)
               StoreListRow(
