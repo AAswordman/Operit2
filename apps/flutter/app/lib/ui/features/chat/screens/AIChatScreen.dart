@@ -1561,7 +1561,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   Future<void> _enqueueDraftToPendingQueueInRuntime() async {
     final draftText = _messageController.text.trim();
     final chatId = _currentChatId;
-    if (_pendingQueueEnqueueInFlight || draftText.isEmpty || chatId == null) {
+    if (_pendingQueueEnqueueInFlight ||
+        (draftText.isEmpty && _attachments.isEmpty) ||
+        chatId == null) {
       return;
     }
     _pendingQueueEnqueueInFlight = true;
@@ -1804,7 +1806,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       }
     }
     if (mode == _QueuedMessageSendMode.guide) {
-      if (queuedText.trim().isEmpty) {
+      if (queuedText.trim().isEmpty && item.attachments.isEmpty) {
         await _viewModel.restorePendingQueueMessage(
           chatId: queueChatId,
           message: item,
@@ -1814,13 +1816,15 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       await _viewModel.steerMessage(
         chatId: queueChatId,
         messageText: queuedText.trim(),
+        attachments: item.attachments,
+        fromQueue: true,
       );
       return;
     }
     if (shouldSuppressAutoDequeue) {
       await _viewModel.cancelMessage(queueChatId);
     }
-    if (queuedText.trim().isEmpty) {
+    if (queuedText.trim().isEmpty && item.attachments.isEmpty) {
       return;
     }
     if (mounted && _currentChatId == queueChatId) {
@@ -2534,27 +2538,20 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Applies the submit decision before changing the composer or starting a send.
   Future<void> _sendMessageWithHooksInner(_BusyDraftSendMode busyMode) async {
     final text = _messageController.text.trim();
-    final hasAttachments = _attachments.isNotEmpty;
-    if (text.isEmpty && !hasAttachments) {
+    final submittedAttachments = _attachments;
+    if (text.isEmpty && submittedAttachments.isEmpty) {
       return;
     }
     if (text.startsWith('/') && await _tryHandleSubmittedSlashCommand(text)) {
       return;
     }
-    final wasQueueBlocked = _isQueueBlocked;
-    if (wasQueueBlocked &&
-        text.isNotEmpty &&
-        busyMode == _BusyDraftSendMode.queue) {
+    if (_isQueueBlocked && busyMode == _BusyDraftSendMode.queue) {
       _clearMentionSuggestionState();
       _enqueueDraftToPendingQueue();
       return;
     }
-    if (wasQueueBlocked && text.isEmpty) {
-      return;
-    }
-    if (busyMode == _BusyDraftSendMode.guide &&
-        (hasAttachments || _replyToMessage != null)) {
-      _showLocalToast(AppLocalizationContext.current.chatGuidanceTextOnly);
+    if (busyMode == _BusyDraftSendMode.guide && _replyToMessage != null) {
+      _showLocalToast(AppLocalizationContext.current.chatGuidanceRemoveReply);
       return;
     }
     if (_currentChatId == null || _currentChatId!.trim().isEmpty) {
@@ -2569,7 +2566,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       text: text,
       selectionStart: inputValue.selection.start,
       selectionEnd: inputValue.selection.end,
-      attachments: _attachments,
+      attachments: submittedAttachments,
       replyToMessageTimestamp: _replyToMessage?.timestamp,
     );
     if (!mounted || _currentChatId != chatId) {
@@ -2607,11 +2604,19 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
     final submittedText = _messageController.text.trim();
     if (busyMode == _BusyDraftSendMode.guide) {
-      if (submittedText.isEmpty) {
+      if (submittedText.isEmpty && submittedAttachments.isEmpty) {
         return;
       }
-      await _viewModel.steerMessage(chatId: chatId, messageText: submittedText);
+      await _viewModel.steerMessage(
+        chatId: chatId,
+        messageText: submittedText,
+        attachments: submittedAttachments,
+        fromQueue: false,
+      );
       _clearSubmittedDraft(chatId, submittedText);
+      if (mounted && _currentChatId == chatId && submittedAttachments.isNotEmpty) {
+        await _refreshAttachments();
+      }
       if (mounted && _currentChatId == chatId) {
         _showLocalToast(context.l10n.chatGuidanceAccepted);
       }

@@ -126,7 +126,7 @@
   "chatInterruptAndSend": "打断并发送",
   "chatInterruptAndSendDescription": "停止当前回复，立即发送这条消息",
   "chatGuidanceAccepted": "已添加引导，将在后续模型请求中生效",
-  "chatGuidanceTextOnly": "引导仅支持文本，请先移除附件和回复目标。",
+  "chatGuidanceRemoveReply": "请先取消引用回复，再引导当前对话。",
   "chatQueueWithdrawToEditor": "撤回到编辑框",
   "chatPleaseCreateNewChat": "请新建对话",
   "cancel": "取消",

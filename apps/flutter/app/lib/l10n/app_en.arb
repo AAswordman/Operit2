@@ -147,7 +147,7 @@
   "chatInterruptAndSend": "Interrupt and send",
   "chatInterruptAndSendDescription": "Stop the current reply and send this message now",
   "chatGuidanceAccepted": "Guidance added for a later model request",
-  "chatGuidanceTextOnly": "Guidance supports text only. Remove attachments and the reply target first.",
+  "chatGuidanceRemoveReply": "Remove the reply target before guiding this conversation.",
   "chatQueueWithdrawToEditor": "Withdraw to editor",
   "chatPleaseCreateNewChat": "Please create a chat",
   "cancel": "Cancel",

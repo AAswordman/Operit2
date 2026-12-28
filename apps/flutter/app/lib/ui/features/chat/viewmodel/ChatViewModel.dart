@@ -350,8 +350,15 @@ class ChatViewModel {
   Future<void> steerMessage({
     required String chatId,
     required String messageText,
+    required List<AttachmentInfo> attachments,
+    required bool fromQueue,
   }) {
-    return _chat.steerMessage(chatId: chatId, messageText: messageText);
+    return _chat.steerMessage(
+      chatId: chatId,
+      messageText: messageText,
+      attachments: attachments,
+      fromQueue: fromQueue,
+    );
   }
 
   /// Adds a message to the runtime-owned queue for one chat.

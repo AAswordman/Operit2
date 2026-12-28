@@ -1630,15 +1630,15 @@ impl MessageProcessingDelegate {
         }
         let mut latestTimestamp = None;
         loop {
-            for guidanceText in pending.drain(..) {
+            for guidance in pending.drain(..) {
                 if !self.isCurrentChatTurn(chatId, turnId) {
                     return Ok(None);
                 }
                 let content = self
                     .buildUserMessageContentForSend(BuildUserMessageContentForSendRequest {
-                        messageText: guidanceText,
+                        messageText: guidance.text,
                         proxySenderNameOverride: None,
-                        attachments: Vec::new(),
+                        attachments: guidance.attachments,
                         workspacePath: workspacePath.clone(),
                         replyToMessage: None,
                         chatId: chatId.to_string(),
@@ -1914,15 +1914,15 @@ impl MessageProcessingDelegate {
 
     /// Adds guidance to the exact active turn without cancelling or starting a send.
     #[allow(non_snake_case)]
-    pub fn steerMessage(&self, chatId: String, messageText: String) -> Result<(), String> {
-        self.readRuntime(Some(chatId.clone()), |runtime| {
-            if !self.isChatLoading(chatId.clone()) || runtime.isCancelling {
+    pub fn steerMessage(&self, chatId: &str, messageText: &str, attachments: &[AttachmentInfo]) -> Result<(), String> {
+        self.readRuntime(Some(chatId.to_owned()), |runtime| {
+            if !self.isChatLoading(chatId.to_owned()) || runtime.isCancelling {
                 return Err("The current chat turn is no longer running".to_string());
             }
             let inbox = runtime.guidanceInbox.as_ref().ok_or_else(|| {
                 "The current chat turn does not accept guidance".to_string()
             })?;
-            inbox.enqueue(messageText)
+            inbox.enqueue(messageText, attachments)
         })
         .unwrap_or_else(|| Err("The current chat turn is no longer running".to_string()))
     }
@@ -3259,6 +3259,59 @@ mod tests {
         Arc,
     };
     use tokio::sync::mpsc;
+
+    /// Both guidance sources must reach the committed history used by the next model request.
+    #[tokio::test]
+    async fn guidance_attachments_reach_continuation_history() {
+        use crate::services::ChatServiceCore::pending_queue_attachment_tests::queueTestCore;
+        let mut core = queueTestCore();
+        let manager = core.chatHistoryDelegate.chatHistoryManager.clone();
+        let draft = manager.newChatDraft("Guide".into(), Default::default(), None, None).unwrap();
+        let id = manager.commitChatDraft(draft, None).unwrap().id;
+        core.chatHistoryDelegate.currentChatIdFlow.set_value(Some(id.clone()));
+        core.handleAttachment("pasted_text:a < b".into()).await;
+        let paste = core.attachments();
+        assert_eq!(paste.len(), 1);
+        assert!(core.steerMessage(id.clone(), String::new(), paste.clone(), false).is_err());
+        assert_eq!(core.attachments(), paste);
+
+        let lease = manager.beginChatExecution(&id).unwrap();
+        let mut worker = core.messageProcessingDelegate.clone_for_core();
+        let turn = worker.beginChatTurn(id.clone(), Default::default(), lease.clone());
+        worker.setChatExecutionStateForTest(id.clone(), activeExecutionState());
+        let inbox = worker.readRuntime(Some(id.clone()), |runtime| runtime.guidanceInbox.clone()).unwrap().unwrap();
+        let bindings = worker.functionalConfigManager.functionModelBindingFlow().unwrap().first().unwrap();
+        let binding = &bindings[&super::FunctionType::CHAT];
+        let profile = serde_json::json!({
+            "id":"model:chat", "name":"Model", "avatarUri":null, "introPrompt":"",
+            "userPreferencesText":"", "openingStatement":"", "ttsConfigId":"voice",
+            "modelBinding":{"providerId":binding.providerId,"modelId":binding.modelId}, "resources":[],
+            "toolAccess":{"enabled":false,"allowedBuiltinTools":[],"allowedPackages":[],"allowedSkills":[],"allowedMcpServers":[]}
+        });
+        let mut config: super::ChatConfigurationResult = serde_json::from_value(serde_json::json!({
+            "contextKey":"chat", "historyPolicy":{"isolateParticipants":false,"labelUserMessages":false},
+            "profile":profile, "participants":[profile], "executionData":{"version":1}
+        })).unwrap();
+        config.extensionOwner = "host.chat.model".into();
+
+        core.steerMessage(id.clone(), "queued".into(), paste.clone(), true).unwrap();
+        assert_eq!(core.attachments(), paste);
+        core.handleAttachment("pasted_text:new draft".into()).await;
+        core.steerMessage(id.clone(), String::new(), paste, false).unwrap();
+        assert_eq!(core.attachments().len(), 1);
+        assert_eq!(core.attachments()[0].content, "new draft");
+        let last = worker.commitGuidanceMessages(&id, turn, &inbox, &mut core.chatHistoryDelegate,
+            &lease, &config, None).await.unwrap();
+        let history = core.chatHistoryDelegate.getRuntimeChatHistory(id);
+        assert_eq!(history.len(), 2);
+        assert_eq!(last, Some(history[1].timestamp));
+        let prompt = super::AIMessageManager::getMemoryFromMessages(history, &config).unwrap();
+        assert_eq!(prompt.len(), 2);
+        assert_eq!(prompt[0].content, format!("queued {}", prompt[1].content));
+        let xml = roxmltree::Document::parse(&prompt[1].content).unwrap();
+        assert!(xml.root_element().has_tag_name("attachment"));
+        assert_eq!(xml.root_element().text(), Some("a < b"));
+    }
 
     /// Keeps summary occupancy distinct from streaming while all terminal phases release the chat.
     #[test]

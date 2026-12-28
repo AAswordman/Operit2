@@ -31,6 +31,7 @@ class _QueueBridge extends OperitRuntimeBridge {
       case 'restorePendingQueueMessage':
       case 'clearAttachments':
       case 'sendUserMessage':
+      case 'steerMessage':
         value = null;
       case 'attachments':
         value = coreAttachments.map((item) => item.toJson()).toList();
@@ -84,7 +85,7 @@ void main() {
     expect(args['attachments'], <Object?>[attachment.toJson()]);
   });
 
-  test('an explicit queue action decodes the stored attachments', () async {
+  test('queued guidance forwards the stored image and leaves the draft alone', () async {
     final bridge = _QueueBridge();
     final attachment = _attachment('/tmp/queued.png');
     bridge.nextItem = core_proxy.PendingQueueMessageItem(
@@ -99,7 +100,20 @@ void main() {
       suppressNextAutoDequeue: false,
     );
     expect(item, isNotNull);
-    expect(item!.attachments.single.filePath, '/tmp/queued.png');
+    await viewModel.steerMessage(
+      chatId: 'chat-a',
+      messageText: item!.text,
+      attachments: item.attachments,
+      fromQueue: true,
+    );
+    expect(bridge.calls.last.methodName, 'steerMessage');
+    expect(bridge.calls.last.args, <String, Object?>{
+      'chatId': 'chat-a',
+      'messageText': 'look at this',
+      'attachments': [attachment.toJson()],
+      'fromQueue': true,
+    });
+    expect(bridge.calls, hasLength(2));
   });
 
   test('restore round-trips the full item including attachments', () async {
@@ -174,7 +188,12 @@ void main() {
       source.indexOf('Future<void> _sendQueuedItemNow('),
       source.indexOf('void _setPendingQueueExpanded('),
     );
-    expect(send, contains('attachments: item.attachments,'));
+    final guide = send.substring(
+      send.indexOf('await _viewModel.steerMessage('),
+      send.indexOf('return;', send.indexOf('await _viewModel.steerMessage(')),
+    );
+    expect(guide, contains('attachments: item.attachments,'));
+    expect(guide, contains('fromQueue: true,'));
     expect(send, contains('attachmentsOverride: item.attachments,'));
     expect(send, isNot(contains('attachments: const [],')));
   });

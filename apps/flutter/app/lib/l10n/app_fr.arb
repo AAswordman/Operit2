@@ -142,7 +142,7 @@
   "chatInterruptAndSend": "Interrompre et envoyer",
   "chatInterruptAndSendDescription": "Arrêter la réponse en cours et envoyer ce message maintenant",
   "chatGuidanceAccepted": "Instruction ajoutée pour une requête ultérieure au modèle",
-  "chatGuidanceTextOnly": "Les instructions ne prennent en charge que le texte. Retirez d'abord les pièces jointes et la cible de réponse.",
+  "chatGuidanceRemoveReply": "Annulez la réponse au message avant de guider la conversation.",
   "chatQueueWithdrawToEditor": "Renvoyer vers l'éditeur",
   "chatPleaseCreateNewChat": "Veuillez créer une conversation",
   "cancel": "Annuler",

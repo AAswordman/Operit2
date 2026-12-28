@@ -1118,9 +1118,26 @@ impl ChatServiceCore {
     /// Guides the active logical turn without cancelling its current model or tool round.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub fn steerMessage(&mut self, chatId: String, messageText: String) -> Result<(), String> {
+    pub fn steerMessage(
+        &mut self,
+        chatId: String,
+        messageText: String,
+        attachments: Vec<AttachmentInfo>,
+        fromQueue: bool,
+    ) -> Result<(), String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        self.messageProcessingDelegate.steerMessage(chatId, messageText)
+        self.messageProcessingDelegate.steerMessage(&chatId, &messageText, &attachments)?;
+        if !fromQueue {
+            self.consumeDraftAttachments(&chatId, &attachments);
+        }
+        Ok(())
+    }
+
+    /// Remove only the accepted draft's attachments, preserving later picks and other chats.
+    fn consumeDraftAttachments(&self, chatId: &str, submitted: &[AttachmentInfo]) {
+        if !submitted.is_empty() && self.chatHistoryDelegate.currentChatIdFlow.value().as_deref() == Some(chatId) {
+            self.attachments.update(|pending| pending.retain(|attachment| !submitted.contains(attachment)));
+        }
     }
 
     /// Queues a draft and consumes its unchanged composer attachments in the same Core call.
@@ -1132,10 +1149,7 @@ impl ChatServiceCore {
         messageText: String,
         attachments: Vec<AttachmentInfo>,
     ) {
-        // Only the original composer's submitted records belong to this queue.
-        if self.chatHistoryDelegate.currentChatIdFlow.value().as_deref() == Some(chatId.as_str()) {
-            self.attachments.update(|pending| pending.retain(|attachment| !attachments.contains(attachment)));
-        }
+        self.consumeDraftAttachments(&chatId, &attachments);
         self.pendingQueueStateFlow().update(|queues| {
             let queue = queues.entry(chatId.clone()).or_insert_with(|| PendingChatQueueState::new(self.slot.clone()));
             if queue.messages.is_empty() { queue.slot = self.slot.clone(); }
@@ -4221,7 +4235,7 @@ mod edge_plugin_metadata_tests {
 }
 
 #[cfg(test)]
-mod pending_queue_attachment_tests {
+pub(crate) mod pending_queue_attachment_tests {
     use super::*;
     use futures_util::FutureExt;
     use crate::services::core::MessageProcessingDelegate::ChatExecutionState;
@@ -4264,7 +4278,7 @@ mod pending_queue_attachment_tests {
     }
 
     /// Builds a chat core whose queue store is empty and whose storage hosts are process-wide.
-    fn queueTestCore() -> ChatServiceCore {
+    pub(crate) fn queueTestCore() -> ChatServiceCore {
         let root = std::env::temp_dir().join(format!("operit-queue-attach-{}", uuid::Uuid::new_v4()));
         let runtimeRoot = root.join("runtime");
         let workspaceRoot = root.join("workspaces");

@@ -1,5 +1,5 @@
 use crate::snapshot::Snapshot;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -39,6 +39,7 @@ use crate::runtime_support::{
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
+use operit_model::AttachmentInfo::AttachmentInfo;
 use operit_model::ChatMessage::SWITCH_EXTENSION;
 use operit_model::ContextWindowBreakdown::ContextWindowBreakdown;
 use operit_model::FunctionType::FunctionType;
@@ -251,6 +252,13 @@ impl MessageCancellationToken {
     }
 }
 
+/// Keeps each guidance submission intact until the chat commits it to history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatGuidanceMessage {
+    pub text: String,
+    pub attachments: Vec<AttachmentInfo>,
+}
+
 /// Shares user guidance between the owning chat turn and its provider worker.
 ///
 /// The provider only peeks at pending entries. The outer chat turn is the sole
@@ -262,14 +270,14 @@ pub struct ChatGuidanceInbox {
 
 #[derive(Clone, Debug)]
 struct ChatGuidanceInboxState {
-    pending: VecDeque<String>,
+    pending: Vec<ChatGuidanceMessage>,
     accepting: bool,
 }
 
 impl Default for ChatGuidanceInboxState {
     fn default() -> Self {
         Self {
-            pending: VecDeque::new(),
+            pending: Vec::new(),
             accepting: true,
         }
     }
@@ -278,16 +286,19 @@ impl Default for ChatGuidanceInboxState {
 #[allow(non_snake_case)]
 impl ChatGuidanceInbox {
     /// Accepts one nonempty guidance message while the logical turn remains open.
-    pub fn enqueue(&self, message: String) -> Result<(), String> {
-        let message = message.trim().to_string();
-        if message.is_empty() {
+    pub fn enqueue(&self, message: &str, attachments: &[AttachmentInfo]) -> Result<(), String> {
+        let text = message.trim();
+        if text.is_empty() && attachments.is_empty() {
             return Err("Guidance message cannot be empty".to_string());
         }
         self.state.update(|state| {
             if !state.accepting {
                 return Err("The current chat turn is no longer accepting guidance".to_string());
             }
-            state.pending.push_back(message.clone());
+            state.pending.push(ChatGuidanceMessage {
+                text: text.to_owned(),
+                attachments: attachments.to_vec(),
+            });
             Ok(())
         })
     }
@@ -302,19 +313,18 @@ impl ChatGuidanceInbox {
     /// An empty return therefore means no continuation is needed and later
     /// enqueue calls are rejected. A nonempty return leaves the inbox open so
     /// guidance can also be accepted between physical response segments.
-    pub fn drainOrClose(&self) -> Vec<String> {
+    pub fn drainOrClose(&self) -> Vec<ChatGuidanceMessage> {
         self.state.update(|state| {
             if state.pending.is_empty() {
                 state.accepting = false;
-                return Vec::new();
             }
-            state.pending.drain(..).collect()
+            std::mem::take(&mut state.pending)
         })
     }
 
     /// Drains entries that arrived while a guidance batch was being committed.
-    pub fn drainPending(&self) -> Vec<String> {
-        self.state.update(|state| state.pending.drain(..).collect())
+    pub fn drainPending(&self) -> Vec<ChatGuidanceMessage> {
+        self.state.update(|state| std::mem::take(&mut state.pending))
     }
 
     /// Rejects later entries and discards guidance not yet committed by the turn.
@@ -4001,21 +4011,36 @@ mod cancellation_tests {
 
 #[cfg(test)]
 mod guidance_tests {
-    use super::{ChatGuidanceInbox, EnhancedAISharedState, SendMessageOptions};
+    use super::{AttachmentInfo, ChatGuidanceInbox, ChatGuidanceMessage, EnhancedAISharedState, SendMessageOptions};
 
     #[test]
     fn inbox_clones_share_fifo_guidance_with_the_provider_worker() {
         let inbox = ChatGuidanceInbox::default();
         let worker = inbox.clone();
-        inbox.enqueue("first".to_string()).unwrap();
-        worker.enqueue("second".to_string()).unwrap();
+        let image = AttachmentInfo::new("/photo.png".into(), "photo.png".into(), "image/png".into(), 42);
+        inbox.enqueue(" first ", &[]).unwrap();
+        worker.enqueue("second", std::slice::from_ref(&image)).unwrap();
 
         assert!(worker.hasPending());
-        assert_eq!(
-            worker.drainOrClose(),
-            vec!["first".to_string(), "second".to_string()]
-        );
+        assert_eq!(worker.drainOrClose(), vec![
+            ChatGuidanceMessage { text: "first".into(), attachments: vec![] },
+            ChatGuidanceMessage { text: "second".into(), attachments: vec![image] },
+        ]);
         assert!(inbox.isAccepting());
+        assert!(!inbox.hasPending());
+    }
+
+    /// A long paste can be the entire submission, including during a batch commit.
+    #[test]
+    fn guidance_accepts_inline_attachments_without_text() {
+        let inbox = ChatGuidanceInbox::default();
+        let mut paste = AttachmentInfo::new("pasted_text_1".into(), "paste.txt".into(), "text/plain".into(), 5);
+        paste.content = "hello".into();
+        assert!(inbox.enqueue(" ", &[]).is_err());
+        inbox.enqueue(" ", std::slice::from_ref(&paste)).unwrap();
+        assert_eq!(inbox.drainPending(), vec![ChatGuidanceMessage {
+            text: String::new(), attachments: vec![paste],
+        }]);
         assert!(!inbox.hasPending());
     }
 
@@ -4025,17 +4050,17 @@ mod guidance_tests {
 
         assert!(inbox.drainOrClose().is_empty());
         assert!(!inbox.isAccepting());
-        assert!(inbox.enqueue("too late".to_string()).is_err());
+        assert!(inbox.enqueue("too late", &[]).is_err());
     }
 
     #[test]
     fn cancellation_discards_only_uncommitted_guidance() {
         let inbox = ChatGuidanceInbox::default();
-        inbox.enqueue("pending".to_string()).unwrap();
+        inbox.enqueue("pending", &[]).unwrap();
 
         inbox.closeAndClear();
         assert!(!inbox.hasPending());
-        assert!(inbox.enqueue("after cancellation".to_string()).is_err());
+        assert!(inbox.enqueue("after cancellation", &[]).is_err());
     }
 
     #[test]
@@ -4055,7 +4080,7 @@ mod guidance_tests {
             .guidanceInbox
             .as_ref()
             .unwrap()
-            .enqueue("guide the next request".to_string())
+            .enqueue("guide the next request", &[])
             .unwrap();
         assert!(registered.guidanceInbox.as_ref().unwrap().hasPending());
     }

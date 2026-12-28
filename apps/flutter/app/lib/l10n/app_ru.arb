@@ -149,7 +149,7 @@
   "chatInterruptAndSend": "Прервать и отправить",
   "chatInterruptAndSendDescription": "Остановить текущий ответ и отправить сообщение сразу",
   "chatGuidanceAccepted": "Уточнение будет учтено в следующем запросе к модели",
-  "chatGuidanceTextOnly": "Уточнение должно содержать только текст. Уберите вложения и отмените ответ на сообщение.",
+  "chatGuidanceRemoveReply": "Отмените ответ на сообщение, прежде чем направить беседу.",
   "chatQueueWithdrawToEditor": "Вернуть в поле ввода",
   "chatPleaseCreateNewChat": "Создайте чат",
   "cancel": "Отмена",
