@@ -79,6 +79,47 @@ void main() {
       },
     );
   }
+  testWidgets('unload stops a running prompt and waits for cache release', (
+    tester,
+  ) async {
+    final bridge = _Bridge()
+      ..runPending = Completer<void>()
+      ..unloadPending = Completer<void>();
+    final l10n = await _pumpCatalog(tester, bridge, 390, const Locale('zh'));
+    await _tapVisible(tester, find.text(l10n.localModelsRunChat));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, l10n.localModelsPrompt),
+      'Hello',
+    );
+    await _tapVisible(tester, find.text(l10n.localModelsGenerate));
+    await tester.pump();
+    expect(find.text(l10n.localModelsGenerating), findsOneWidget);
+    final release = find.widgetWithText(TextButton, l10n.localModelsUnload);
+    await tester.tap(release);
+    await tester.pump();
+    expect(find.text(l10n.localModelsStopping), findsOneWidget);
+    expect(find.text(l10n.localModelsGenerating), findsNothing);
+    expect(tester.widget<TextButton>(release).onPressed, isNull);
+    bridge.runPending!.completeError(StateError('Cancelled by unload'));
+    await tester.pump();
+    expect(find.textContaining('Cancelled by unload'), findsNothing);
+    expect(find.text(l10n.localModelsUnloading), findsOneWidget);
+    expect(tester.widget<TextButton>(release).onPressed, isNull);
+    bridge.unloadPending!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.localModelsUnloading), findsNothing);
+    expect(tester.widget<TextButton>(release).onPressed, isNotNull);
+    bridge.unloadPending = Completer<void>();
+    await tester.tap(release);
+    await tester.pump();
+    expect(find.text(l10n.localModelsUnloading), findsOneWidget);
+    expect(find.text(l10n.localModelsGenerating), findsNothing);
+    bridge.unloadPending!.complete();
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final locale in [const Locale('zh'), const Locale('en')]) {
     for (final width in [320.0, 1000.0]) {
       testWidgets('catalog filters, details and import at $width in $locale', (
@@ -503,6 +544,7 @@ class _Bridge extends OperitRuntimeBridge {
   Map<String, Object?>? fileImport;
   final importChunks = <Uint8List>[];
   Completer<void>? importCommit;
+  Completer<void>? runPending, unloadPending;
   Map<String, Object?>? inference, saved, chat;
   static final manifest = core.LocalModelManifest(
     id: 'tiny',
@@ -618,7 +660,11 @@ class _Bridge extends OperitRuntimeBridge {
         ];
       case 'getModelProfile':
         result = profile;
+      case 'unloadChatModel':
+        await unloadPending!.future;
+        result = null;
       case 'runChatInference':
+        await runPending?.future;
         inference = Map<String, Object?>.from(request.args as Map);
         result = {
           'text': 'Generated on the model device',

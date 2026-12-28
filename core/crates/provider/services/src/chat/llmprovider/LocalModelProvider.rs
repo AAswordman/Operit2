@@ -7,11 +7,14 @@ use super::AIService::{
 };
 use super::OpenAIProvider::OpenAIProvider;
 use super::ThinkingDialect::ThinkingDialect;
+use crate::chat::EnhancedAIService::MessageCancellationToken;
 use crate::runtime_support::ProviderRuntimeContext;
 use async_trait::async_trait;
 use operit_model::ModelConfigData::LocalModelRuntimeSettings;
-use operit_model::AiResponseStream::AiResponseStream;
-use operit_model::AiResponseStream::AiResponseEvent;
+use operit_model::AiResponseStream::{
+    AiResponseEvent, AiResponseStream, ColdAiResponseStream, TerminalFailureState,
+};
+use operit_util::stream::Stream::{FnStream, Stream};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -32,6 +35,7 @@ pub struct LocalChatAIProvider {
     inputTokens: i64,
     outputTokens: i64,
     reportedUsage: Arc<ArcSwapOption<ProviderUsageSnapshot>>,
+    cancellation: MessageCancellationToken,
 }
 impl LocalChatAIProvider {
     /// Configures native model tools or the explicitly selected XML compatibility protocol.
@@ -61,6 +65,7 @@ impl LocalChatAIProvider {
             inputTokens: 0,
             outputTokens: 0,
             reportedUsage: Default::default(),
+            cancellation: MessageCancellationToken::default(),
         }
     }
 
@@ -116,6 +121,12 @@ impl AIService for LocalChatAIProvider {
     /// Parses XML only when the model profile explicitly disables native tool calling.
     fn uses_text_tool_protocol(&self) -> bool { !self.enable_tool_call }
 
+    /// Cancels this provider's active calls without cancelling the next message.
+    fn cancel_streaming(&mut self) {
+        std::mem::take(&mut self.cancellation).cancel();
+    }
+
+    /// Keeps inference attached to the consumer so dropping a reply also stops native work.
     async fn send_provider_message(
         &mut self,
         request: SendMessageRequest,
@@ -137,19 +148,32 @@ impl AIService for LocalChatAIProvider {
         let native = self.enable_tool_call;
         let usage = Arc::new(ArcSwapOption::empty());
         let reported = usage.clone();
-        operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
-            .scheduleHostRuntimeAsyncTask("local-llm-response", Box::new(move || Box::pin(async move {
-                let result = runtime.support().generateLocalLlm(binding, model, body, settings, onToken)
-                    .await.map_err(AiServiceError::RequestFailed)
-                    .and_then(|response| finish_local_response(&producer, &response, native, &reported));
-                if let Err(error) = result { producer.set_terminal_failure(error.to_string()); }
-                producer.close();
-            })))
-            .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
+        let cancellation = self.cancellation.clone();
+        let failure = TerminalFailureState::new();
+        let terminal = failure.clone();
+        let mut run = Some(async move {
+            let result = cancellation.runUntilCancelled(async {
+                runtime.support().generateLocalLlm(binding, model, body, settings, onToken).await
+            }).await.ok_or(AiServiceError::RequestCancelled)
+                .and_then(|response| response.map_err(AiServiceError::RequestFailed))
+                .and_then(|response| finish_local_response(&producer, &response, native, &reported));
+            if let Err(error) = result {
+                terminal.set(error.to_string());
+            }
+            producer.close();
+        });
+        let mut output = Some(output);
+        let stream = FnStream::new(move |emit| {
+            let run = run.take().expect("local inference may be collected once");
+            let mut output = output.take().expect("local response may be collected once");
+            Box::pin(async move {
+                tokio::join!(run, output.collect(emit));
+            })
+        });
         self.inputTokens = self.input_token_count();
         self.outputTokens = self.output_token_count();
         self.reportedUsage = usage;
-        Ok(Box::new(output))
+        Ok(Box::new(ColdAiResponseStream::new(stream, failure)))
     }
     /// Estimates exactly the input selected by this request's serializer.
     async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
@@ -182,14 +206,17 @@ fn finish_local_response(
     usage: &ArcSwapOption<ProviderUsageSnapshot>,
 ) -> Result<(), AiServiceError> {
     let input = response["metadata"]["inputTokens"].as_i64().filter(|n| *n >= 0);
+    let cached = response["metadata"]["cachedInputTokens"]
+        .as_i64()
+        .filter(|&n| input.is_some_and(|total| (0..=total).contains(&n)));
     let output = response["metadata"]["outputTokens"].as_i64().filter(|n| *n >= 0);
     if input.is_some() || output.is_some() {
         usage.compare_and_swap(
             &None::<Arc<ProviderUsageSnapshot>>,
             Some(Arc::new(ProviderUsageSnapshot {
-                uncachedInputTokens: input,
+                uncachedInputTokens: input.zip(cached).map(|(total, hits)| total - hits),
                 totalInputTokens: input,
-                cachedInputTokens: Some(0),
+                cachedInputTokens: cached,
                 outputTokens: output,
                 reasoningIncludedInOutput: true,
                 ..Default::default()
@@ -262,6 +289,19 @@ mod tests {
         provider.build_request(&request).unwrap()
     }
 
+    /// A stop before collection must not dispatch work or poison a subsequent send.
+    #[tokio::test]
+    async fn local_stop_cancels_the_pending_request_only() {
+        let mut provider = LocalChatAIProvider::new(
+            "qwen@1".into(), Default::default(), fixtures::test_runtime_context(), false,
+        );
+        let request = fixtures::send_request(vec![PromptTurn::new(PromptTurnKind::USER, "Hello")]);
+        let stream = provider.send_provider_message(request).await.unwrap();
+        provider.cancel_streaming();
+        assert_eq!(collect_response_parts(stream).await.unwrap_err(), AiServiceError::RequestCancelled.to_string());
+        assert!(!provider.cancellation.isCancelled());
+    }
+
     /// Checks that streamed prefixes are visible before completion and committed only once.
     #[test]
     fn local_stream_preserves_deltas_and_usage() {
@@ -272,7 +312,7 @@ mod tests {
         assert_eq!(stream.current_parts().last().unwrap().content, "你");
         finish_local_response(&stream, &json!({
             "message":{"reasoning_content":"why", "content":"你好"},
-            "metadata":{"inputTokens":4,"outputTokens":3}
+            "metadata":{"inputTokens":4,"cachedInputTokens":3,"outputTokens":3}
         }), true, &usage).unwrap();
         let parts = stream.current_parts();
         assert_eq!(
@@ -282,7 +322,11 @@ mod tests {
                 .collect::<String>(),
             "why你好"
         );
-        assert_eq!(usage.load_full().unwrap().outputTokens, Some(3));
+        let counts = usage.load_full().unwrap();
+        assert_eq!(counts.totalInputTokens, Some(4));
+        assert_eq!(counts.cachedInputTokens, Some(3));
+        assert_eq!(counts.uncachedInputTokens, Some(1));
+        assert_eq!(counts.outputTokens, Some(3));
     }
 
     /// Keeps declarations, argument types, identities and result roles in native model requests.

@@ -541,6 +541,7 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(self.chatStorageHost(), self.chatSqliteHost()).recordProviderModelRequestDetailed(capture)
     }
 
+    /// Drops routed work when the provider stops collecting the local response.
     fn generateLocalLlm(
         &self,
         bindingKey: String,
@@ -551,13 +552,13 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + '_>>
     {
         let context = self.tool_handler.getContext();
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let (mut sender, receiver) = tokio::sync::oneshot::channel();
         let scheduled = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeAsyncTask(
                 "local-llm-inference",
                 Box::new(move || {
                     Box::pin(async move {
-                        let result = async {
+                        let inference = async {
                             let storage = context
                                 .runtimeStorageHost
                                 .clone()
@@ -580,9 +581,12 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
                             )
                             .await?;
                             serde_json::to_value(response).map_err(|error| error.to_string())
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = sender.closed() => {},
+                            result = inference => { let _ = sender.send(result); }
                         }
-                        .await;
-                        let _ = sender.send(result);
                     })
                 }),
             );
