@@ -15,6 +15,11 @@ function chatHost() {
     async edit(change) { change(values); return values; },
   };
   const Chat = {
+    /** Reads the latest persisted extension object directly from storage. */
+    async readExtension(target) {
+      assert.equal(target.kind, "chat");
+      return { extension: records.has(target.chatId) ? copy(records.get(target.chatId)) : null };
+    },
     /** Stores only metadata and wakes pending native watches. */
     async writeExtension(target, value) {
       assert.equal(target.kind, "chat");
@@ -549,4 +554,295 @@ test("real Compose workspace preserves the child transcript after parent switchi
   assert.equal(storage.observers.size, 0);
   assert.equal(h.chat.cancellations.length, 0);
   assert.equal(fixture.errors.length, 0);
+});
+
+/** Persists the initial task once in chat extension metadata instead of duplicating a large task prompt in lastInput. */
+test("initial spawn persists one copy of a large task prompt while keeping agent.lastInput intact", async () => {
+  const storage = chatHost();
+  const largeTask = "【评审简报】" + "详细任务约束与证据要求。".repeat(8000); // ~100KB Chinese prompt
+  const runtime = modules({ Tools: storage.tools, ToolPkg: { getSpaceDataDir: () => "/space/subagents" } });
+  const { Repository } = runtime.load("./storage");
+  const repository = new Repository();
+
+  const now = 1000;
+  const agent = {
+    schemaVersion: 1, id: "child-large", chatId: "child-large", parentChatId: "parent",
+    name: "reviewer", task: largeTask, participantId: null,
+    status: "running", runNumber: 1, lastInput: largeTask,
+    createdAt: now, updatedAt: now, error: null, result: null,
+  };
+  await repository.save(agent);
+
+  // Read back through the real native watch boundary to prove round-trip fidelity.
+  const loaded = await repository.load();
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0].task, largeTask);
+  assert.equal(loaded[0].lastInput, largeTask, "lastInput equal to task must restore full task text for execute()");
+
+  // Inspect actual persisted record bytes: must NOT contain two full copies of the prompt.
+  const raw = JSON.stringify((await (async () => {
+    for await (const entries of storage.tools.Chat.watchExtensions({})) return entries;
+  })())[0].value);
+  assert.ok(
+    Buffer.byteLength(raw, "utf8") < Buffer.byteLength(largeTask, "utf8") * 1.4,
+    `persisted extension metadata must store initial task once, got ${Buffer.byteLength(raw, "utf8")} bytes for ${Buffer.byteLength(largeTask, "utf8")} byte task`
+  );
+
+  // Follow-up turn with a distinct lastInput must still round-trip its exact message.
+  const followUp = "只检查 main 分支最新提交，其他不用看";
+  await repository.save({ ...agent, runNumber: 2, lastInput: followUp, status: "completed" });
+  const reloaded = await repository.load();
+  assert.equal(reloaded[0].task, largeTask);
+  assert.equal(reloaded[0].lastInput, followUp);
+});
+
+
+function legacyAgentRecord(id, task, overrides = {}) {
+  return {
+    schemaVersion: 1, name: "reviewer", task, participantId: null,
+    status: "completed", runNumber: 1, lastInput: task,
+    createdAt: 1, updatedAt: 2, error: null,
+    result: { outcome: { type: "not_persisted", status: "completed" }, response: null },
+    ...overrides,
+  };
+}
+
+async function readStored(storage, chatId) {
+  return (await storage.tools.Chat.readExtension({ kind: "chat", chatId })).extension;
+}
+
+/** Legacy duplicate records migrate in the background via the manager queue, once, without touching run state. */
+test("legacy duplicate lastInput records converge once in background via manager without write storms", async () => {
+  const storage = chatHost();
+  const legacyTask = "评审任务原文：".repeat(8000);
+  const seedIds = Array.from({ length: 5 }, (_, i) => `legacy-${i}`);
+  for (const id of seedIds) {
+    await storage.tools.Chat.writeExtension({ kind: "chat", chatId: id }, legacyAgentRecord(id, legacyTask));
+  }
+  storage.commits.length = 0;
+
+  const runtime = modules({ Tools: storage.tools, ToolPkg: { getSpaceDataDir: () => "/space/subagents" } });
+  const service = runtime.load("./service");
+  const listed = await service.receive({ action: "list", parentChatId: "parent" });
+  assert.equal(listed.agents.length, seedIds.length);
+  for (const agent of listed.agents) assert.equal(agent.lastInput, legacyTask);
+
+  // Let queued migration writes flush.
+  await flush();
+  for (let i = 0; i < 50; i++) await new Promise(resolve => setTimeout(resolve, 0));
+
+  // Each legacy record was rewritten at most once, and never re-migrated on subsequent requests.
+  for (const id of seedIds) {
+    assert.equal(storage.commits.filter(value => value === id).length, 1, `expected one migration write for ${id}`);
+    const stored = await readStored(storage, id);
+    assert.deepEqual(stored.lastInput, { taskRef: true });
+    assert.equal(stored.status, "completed");
+    assert.deepEqual(stored.result, legacyAgentRecord(id, legacyTask).result);
+  }
+  const commitsAfterMigration = storage.commits.length;
+  await service.receive({ action: "list", parentChatId: "parent" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(storage.commits.length, commitsAfterMigration, "already-migrated records must never be rewritten again");
+});
+
+/** Serializes migration behind normal saves: a slow migration must never overwrite a newer turn completion. */
+test("migration never overwrites a newer status or receipt when writes complete slowly", async () => {
+  const storage = chatHost();
+  const legacyTask = "并发覆盖测试简报：".repeat(8000);
+  const chatId = "slow-legacy";
+  const legacyRecord = legacyAgentRecord(chatId, legacyTask, { status: "interrupted", result: null });
+  await storage.tools.Chat.writeExtension({ kind: "chat", chatId }, legacyRecord);
+
+  // Delay the first observed write (the migration) so any overlapping write lands before it.
+  const innerWrite = storage.tools.Chat.writeExtension;
+  let activeWrites = 0;
+  let maxConcurrentWrites = 0;
+  let writeSeq = 0;
+  storage.tools.Chat.writeExtension = async (target, value) => {
+    writeSeq++;
+    const delayMs = writeSeq === 1 ? 30 : 2;
+    activeWrites++;
+    maxConcurrentWrites = Math.max(maxConcurrentWrites, activeWrites);
+    await new Promise(resolve => setTimeout(resolve, delayMs));
+    await innerWrite(target, value);
+    activeWrites--;
+  };
+  storage.commits.length = 0;
+
+  const runtime = modules({ Tools: storage.tools, ToolPkg: { getSpaceDataDir: () => "/space/subagents" } });
+  const service = runtime.load("./service");
+  await service.receive({ action: "list", parentChatId: "parent" });
+
+  // Concurrently trigger a real status transition on the same agent via repository.save().
+  const { Repository } = runtime.load("./storage");
+  const repository = new Repository();
+  const completedReceipt = { outcome: { type: "not_persisted", status: "completed" }, response: null };
+  await repository.save({
+    schemaVersion: 1, id: chatId, chatId, parentChatId: "parent", name: "reviewer", task: legacyTask,
+    participantId: null, status: "completed", runNumber: 2, lastInput: "第二轮新指令",
+    createdAt: 1, updatedAt: 99, error: null, result: completedReceipt,
+  });
+  for (let i = 0; i < 50; i++) await new Promise(resolve => setTimeout(resolve, 2));
+
+  const stored = await readStored(storage, chatId);
+  assert.equal(stored.status, "completed", "migration must not overwrite completed status with stale snapshot");
+  assert.equal(stored.runNumber, 2, "migration must not overwrite newer runNumber");
+  assert.equal(stored.lastInput, "第二轮新指令", "migration must not revert lastInput to initial task");
+  assert.deepEqual(stored.result, completedReceipt, "migration must not erase newer receipt");
+  assert.equal(maxConcurrentWrites, 1, `writes for subagent storage must be serialized, saw ${maxConcurrentWrites} concurrent writes`);
+  const commitCount = storage.commits.filter(id => id === chatId).length;
+  assert.ok(commitCount >= 1 && commitCount <= 2, `only the new save and at most one migration write may commit, got ${commitCount}`);
+});
+
+/** Serializes concurrent save() calls per chat so an earlier slow write cannot land after a newer state. */
+test("Repository.save serializes writes in issue order", async () => {
+  const storage = chatHost();
+  let releaseFirst;
+  const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+  const innerWrite = storage.tools.Chat.writeExtension;
+  let writeCount = 0;
+  storage.tools.Chat.writeExtension = async (target, value) => {
+    writeCount++;
+    if (writeCount === 1) await firstGate;
+    await innerWrite(target, value);
+  };
+  const { Repository } = modules({ Tools: storage.tools }).load("./storage");
+  const repository = new Repository();
+  const base = {
+    schemaVersion: 1, id: "c1", chatId: "c1", parentChatId: "parent", name: "w", task: "t",
+    participantId: null, createdAt: 1, result: null, error: null,
+  };
+  const first = repository.save({ ...base, status: "running", runNumber: 1, lastInput: "first", updatedAt: 1 });
+  const second = repository.save({ ...base, status: "completed", runNumber: 2, lastInput: "second", updatedAt: 2 });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  releaseFirst();
+  await Promise.all([first, second]);
+  const stored = await readStored(storage, "c1");
+  assert.equal(stored.runNumber, 2);
+  assert.equal(stored.status, "completed");
+});
+
+/** Uses a structured JSON reference instead of a magic string so no user text can ever collide with the marker. */
+test("object taskRef marker persists single copy and literal strings never collide", async () => {
+  const storage = chatHost();
+  const { Repository } = modules({ Tools: storage.tools, ToolPkg: { getSpaceDataDir: () => "/space/subagents" } }).load("./storage");
+  const repository = new Repository();
+  const task = "\u0000\u0000subagents:x and {\"taskRef\":true}";
+  const literalFollowUp = "\u0000subagents:task";
+  const base = {
+    schemaVersion: 1, id: "obj-1", chatId: "obj-1", parentChatId: "parent", name: "w", task,
+    participantId: null, createdAt: 1, updatedAt: 2, error: null, result: null,
+  };
+  await repository.save({ ...base, status: "running", runNumber: 1, lastInput: task });
+  const rawFirst = await readStored(storage, "obj-1");
+  assert.deepEqual(rawFirst.lastInput, { taskRef: true }, "equal task/lastInput must be stored as structured { taskRef: true }");
+  assert.equal((await repository.load())[0].lastInput, task);
+
+  await repository.save({ ...base, status: "completed", runNumber: 2, lastInput: literalFollowUp });
+  assert.equal((await readStored(storage, "obj-1")).lastInput, literalFollowUp, "literal string must be stored verbatim");
+  assert.equal((await repository.load())[0].lastInput, literalFollowUp, "literal string must never be rewritten to task");
+});
+
+/** Transient migration read/write failures retry with bounded backoff instead of being abandoned until restart. */
+test("migration retries transient failures with bounded backoff and stops after limit", async () => {
+  const { AgentManager } = modules().load("./manager");
+  const { TestClock } = await import("./runtime.mjs");
+  const task = "retry task";
+  const savedAgent = {
+    schemaVersion: 1, id: "r-1", chatId: "r-1", parentChatId: "parent", name: "w", task,
+    participantId: null, status: "completed", runNumber: 1, lastInput: task,
+    createdAt: 1, updatedAt: 2, error: null, result: null,
+  };
+  const clock = new TestClock();
+  const errors = [];
+  let attempts = 0;
+  const repository = {
+    async loadLimit() { return 8; },
+    async saveLimit() {},
+    async loadSettings() { return { defaultWaitMs: 30000, allowNested: false, expandPanel: false }; },
+    async saveSettings() {},
+    async load() { return [{ ...savedAgent }]; },
+    async save() {},
+    async migrateLegacyLastInput(chatId) {
+      assert.equal(chatId, "r-1");
+      attempts++;
+      if (attempts < 3) throw new Error("transient sqlite busy");
+      return true;
+    },
+  };
+  const manager = new AgentManager(repository, {}, clock, error => errors.push(error));
+  await manager.capacity();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(attempts, 1, "first attempt should run once");
+  assert.equal(errors.length, 1, "transient error must be reported, not swallowed");
+
+  clock.advance(1000);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(attempts, 2, "second attempt should run after backoff");
+
+  clock.advance(2000);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(attempts, 3, "third attempt should succeed and converge");
+  assert.equal(errors.length, 2, "successful retry must not report extra failure");
+
+  clock.advance(60000);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(attempts, 3, "converged migration must not retry again");
+});
+
+/** A permanently failing legacy record stops after three attempts and does not storm retries on later requests. */
+test("migration gives up after 3 consecutive failures and does not retry on subsequent ready()", async () => {
+  const { AgentManager } = modules().load("./manager");
+  const { TestClock } = await import("./runtime.mjs");
+  const task = "permanent failure task";
+  const savedAgent = {
+    schemaVersion: 1, id: "perm-1", chatId: "perm-1", parentChatId: "parent", name: "w", task,
+    participantId: null, status: "completed", runNumber: 1, lastInput: task,
+    createdAt: 1, updatedAt: 2, error: null, result: null,
+  };
+  const clock = new TestClock();
+  const errors = [];
+  let attempts = 0;
+  const repository = {
+    async loadLimit() { return 8; },
+    async saveLimit() {},
+    async loadSettings() { return { defaultWaitMs: 30000, allowNested: false, expandPanel: false }; },
+    async saveSettings() {},
+    async load() { return [{ ...savedAgent }]; },
+    async save() {},
+    async migrateLegacyLastInput() { attempts++; throw new Error("disk full"); },
+  };
+  const manager = new AgentManager(repository, {}, clock, error => errors.push(error));
+  await manager.capacity();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  clock.advance(1000);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  clock.advance(2000);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(attempts, 3);
+  assert.equal(errors.length, 3);
+
+  await manager.capacity();
+  clock.advance(120000);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(attempts, 3, "must not retry after reaching the failure cap");
+  assert.equal(errors.length, 3);
+});
+
+/** Even when task and follow-up contain NUL prefixes, a non-equal follow-up is never mistaken for a duplicate during migration. */
+test("non-equal NUL-prefixed follow-up never collides with legacy migration", async () => {
+  const storage = chatHost();
+  const { Repository } = modules({ Tools: storage.tools, ToolPkg: { getSpaceDataDir: () => "/space/subagents" } }).load("./storage");
+  const repository = new Repository();
+  const task = "\u0000\u0000subagents:x";
+  const followUp = "\u0000subagents:x";
+  await repository.save({
+    schemaVersion: 1, id: "col-1", chatId: "col-1", parentChatId: "parent", name: "w", task,
+    participantId: null, status: "completed", runNumber: 2, lastInput: followUp,
+    createdAt: 1, updatedAt: 2, error: null, result: null,
+  });
+  await repository.migrateLegacyLastInput("col-1");
+  const raw = await readStored(storage, "col-1");
+  assert.equal(raw.lastInput, followUp);
+  assert.equal((await repository.load())[0].lastInput, followUp);
 });
