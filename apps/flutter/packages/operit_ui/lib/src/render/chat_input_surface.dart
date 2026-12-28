@@ -19,6 +19,7 @@ class AgentInputSurface extends StatelessWidget {
     required this.margin,
     this.surfaceStyle = ThemeSurfaceStyle.normal,
     this.imageStyle,
+    this.surfaceKey,
   });
 
   final Color color;
@@ -30,6 +31,7 @@ class AgentInputSurface extends StatelessWidget {
   final EdgeInsetsGeometry margin;
   final ThemeSurfaceStyle surfaceStyle;
   final BubbleImageStyle? imageStyle;
+  final Key? surfaceKey;
 
   /// Retains the input surface paint while keyboard motion changes its position.
   @override
@@ -48,7 +50,9 @@ class AgentInputSurface extends StatelessWidget {
             children: <Widget>[
               Positioned.fill(
                 child: DecoratedBox(
-                  key: const ValueKey<String>('chat.input.surface'),
+                  key:
+                      surfaceKey ??
+                      const ValueKey<String>('chat.input.surface'),
                   decoration: ShapeDecoration(
                     color: effectiveColor,
                     shape: shape,
@@ -124,6 +128,7 @@ class ClassicInputSurface extends StatelessWidget {
     required this.margin,
     required this.child,
     this.imageStyle,
+    this.surfaceKey,
   });
 
   final Color color;
@@ -135,6 +140,7 @@ class ClassicInputSurface extends StatelessWidget {
   final EdgeInsetsGeometry margin;
   final Widget child;
   final BubbleImageStyle? imageStyle;
+  final Key? surfaceKey;
 
   /// Builds the classic input surface with opaque, nine-slice or glass styling.
   @override
@@ -152,7 +158,7 @@ class ClassicInputSurface extends StatelessWidget {
           children: <Widget>[
             Positioned.fill(
               child: DecoratedBox(
-                key: const ValueKey<String>('chat.input.surface'),
+                key: surfaceKey ?? const ValueKey<String>('chat.input.surface'),
                 decoration: ShapeDecoration(
                   color: effectiveColor,
                   shape: shape,

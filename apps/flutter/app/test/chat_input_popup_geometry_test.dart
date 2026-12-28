@@ -389,15 +389,14 @@ void main() {
             ),
           );
           final queue = find.byType(ChatPendingMessageQueuePanel);
-          final bubble = find.byType(ThemeComposerCard);
           final surface = find.byKey(
             const ValueKey('chat.pending-queue.surface'),
           );
           final input = find.byKey(const ValueKey('chat.input.surface'));
-          expect(find.descendant(of: bubble, matching: queue), findsNothing);
+          expect(find.descendant(of: input, matching: queue), findsNothing);
           expect(
             tester.getRect(queue).bottom,
-            lessThanOrEqualTo(tester.getRect(bubble).top),
+            lessThanOrEqualTo(tester.getRect(input).top),
           );
           expect(
             tester.getRect(surface).left,
@@ -442,18 +441,20 @@ void main() {
           );
           await tester.pump();
           final slot = find.byType(ChatComposerSlotHost);
-          final bubble = find.byType(ThemeComposerCard);
           expect(slot, findsOneWidget);
-          expect(find.descendant(of: bubble, matching: slot), findsNothing);
+          final inputSurface = find.byKey(const ValueKey('chat.input.surface'));
+          expect(
+            find.descendant(of: inputSurface, matching: slot),
+            findsNothing,
+          );
           expect(
             tester.getRect(slot).bottom,
-            lessThanOrEqualTo(tester.getRect(bubble).top),
+            lessThanOrEqualTo(tester.getRect(inputSurface).top),
           );
           final slotContent = find.descendant(
             of: slot,
             matching: find.byType(FutureBuilder<List<ToolPkgChatComposerSlot>>),
           );
-          final inputSurface = find.byKey(const ValueKey('chat.input.surface'));
           expect(
             tester.getRect(slotContent).left,
             closeTo(tester.getRect(inputSurface).left, 0.1),
