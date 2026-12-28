@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'WorkspaceMediaSource.dart';
@@ -89,42 +90,71 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
   PlayerState _state = PlayerState.stopped;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
+  Object? _error;
 
+  /// Observes player errors throughout preparation and playback.
   @override
   void initState() {
     super.initState();
     _player.onPlayerStateChanged.listen((state) {
-      if (mounted) {
+      if (mounted && _error == null) {
         setState(() => _state = state);
       }
-    });
+    }, onError: _onAudioError);
     _player.onPositionChanged.listen((position) {
-      if (mounted) {
+      if (mounted && _error == null) {
         setState(() => _position = position);
       }
-    });
+    }, onError: _onAudioError);
     _player.onDurationChanged.listen((duration) {
-      if (mounted) {
+      if (mounted && _error == null) {
         setState(() => _duration = duration);
       }
-    });
-    unawaited(_prepare());
+    }, onError: _onAudioError);
+    unawaited(
+      _player.setSourceUrl(widget.uri.toString()).catchError(_onAudioError),
+    );
   }
 
-  Object? _error;
+  /// Stops the failed preview once even when a pending command also fails.
+  void _onAudioError(Object error) {
+    if (!mounted || _error != null) return;
+    setState(() => _error = error);
+    unawaited(_releasePlayer());
+  }
 
-  /// Keeps preparation failures on the affected preview.
-  Future<void> _prepare() async {
+  /// Reports native cleanup failures without updating a closed preview.
+  Future<void> _releasePlayer() async {
     try {
-      await _player.setSourceUrl(widget.uri.toString());
-    } catch (error) {
-      if (mounted) setState(() => _error = error);
+      await _player.dispose();
+    } catch (error, stackTrace) {
+      ClientLogger.w(
+        'Cannot release workspace audio',
+        tag: 'WorkspaceAudio',
+        error: error,
+        stackTrace: stackTrace,
+      );
     }
   }
 
+  /// Handles errors returned by the pause and resume commands.
+  void _togglePlayback() {
+    final action = _state == PlayerState.playing
+        ? _player.pause()
+        : _player.resume();
+    unawaited(action.catchError(_onAudioError));
+  }
+
+  /// Keeps errors from pending seek operations on the preview.
+  void _seek(double value) {
+    final position = Duration(milliseconds: value.round());
+    unawaited(_player.seek(position).catchError(_onAudioError));
+  }
+
+  /// Releases a player that has not already failed.
   @override
   void dispose() {
-    _player.dispose();
+    if (_error == null) unawaited(_releasePlayer());
     super.dispose();
   }
 
@@ -167,9 +197,7 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
                 max: _duration.inMilliseconds <= 0
                     ? 1
                     : _duration.inMilliseconds.toDouble(),
-                onChanged: (value) {
-                  _player.seek(Duration(milliseconds: value.round()));
-                },
+                onChanged: _seek,
               ),
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -177,13 +205,7 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
                   Text(_formatDuration(_position)),
                   const SizedBox(width: 14),
                   IconButton.filled(
-                    onPressed: () {
-                      if (playing) {
-                        _player.pause();
-                      } else {
-                        _player.resume();
-                      }
-                    },
+                    onPressed: _togglePlayback,
                     icon: Icon(playing ? Icons.pause : Icons.play_arrow),
                   ),
                   const SizedBox(width: 14),
