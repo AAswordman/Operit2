@@ -105,6 +105,7 @@ set(PLUGIN_SOURCES
   "src/plugin/webview_windows_plugin.cc"
   "src/plugin/windows_host_api.cc"
   "src/webview/webview.cc"
+  "src/webview/surface_capture.cc"
   "src/webview/webview_bridge.cc"
   "src/webview/webview_host.cc"
   "src/platform/webview_platform.cc"
@@ -134,6 +135,8 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE
   flutter
   flutter_wrapper_plugin
   windowscodecs
+  windowsapp
+  d3d11
   comctl32
   ole32
   shlwapi

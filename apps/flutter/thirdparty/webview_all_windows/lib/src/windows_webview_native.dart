@@ -56,6 +56,9 @@ class WebviewHttpResponseError {
   });
 }
 
+/// One independently decodable JPEG from the WebView composition surface.
+typedef WebviewStreamFrame = ({Uint8List data, int width, int height});
+
 class WebviewSurfaceFrame {
   /// Creates one compositor surface frame captured by WebView2.
   const WebviewSurfaceFrame({
@@ -252,33 +255,23 @@ class WebviewController extends ValueNotifier<WebviewValue> {
     return WebviewSurfaceFrame.fromMap(result);
   }
 
-  final _surfaceStreamFrames = StreamController<String>.broadcast();
+  final _surfaceStreamFrames = StreamController<WebviewStreamFrame>.broadcast();
 
-  /// Delivers local CDP compressed frames; only decoded binary payloads cross Link.
-  Stream<String> get surfaceStreamFrames => _surfaceStreamFrames.stream;
+  /// Delivers binary JPEG frames with no JSON or base64 work on the UI isolate.
+  Stream<WebviewStreamFrame> get surfaceStreamFrames =>
+      _surfaceStreamFrames.stream;
 
-  /// Starts continuous compositor output with a bounded browser-side window.
-  Future<void> startSurfaceStream() => _methodChannel.invokeMethod<void>(
-    'startSurfaceStream',
-    jsonEncode({
-      'format': 'jpeg',
-      'quality': 80,
-      'maxWidth': 1920,
-      'maxHeight': 1920,
-      'everyNthFrame': 2,
-    }),
-  );
+  /// Attaches capture directly to the native WebView visual.
+  Future<void> startSurfaceStream() =>
+      _methodChannel.invokeMethod<void>('startSurfaceStream');
 
-  /// Releases a browser-side compressed frame after the owner accepts it.
-  Future<void> ackSurfaceStream(int sessionId) =>
-      _methodChannel.invokeMethod<void>(
-        'ackSurfaceStream',
-        jsonEncode({'sessionId': sessionId}),
-      );
+  /// Changes JPEG dimensions and quality without restarting the stream.
+  Future<void> setSurfaceMotion(bool motion) =>
+      _methodChannel.invokeMethod<void>('setSurfaceMotion', motion);
 
-  /// Stops compositor capture independently of page navigation and JavaScript.
+  /// Releases the capture visual and its frame pool.
   Future<void> stopSurfaceStream() =>
-      _methodChannel.invokeMethod<void>('stopSurfaceStream', '{}');
+      _methodChannel.invokeMethod<void>('stopSurfaceStream');
 
   PermissionRequestedDelegate? _permissionRequested;
   JavaScriptDialogRequestedDelegate? _javaScriptDialogRequested;
@@ -468,7 +461,14 @@ class WebviewController extends ValueNotifier<WebviewValue> {
             _securityStateChangedStreamController.add(map['value']);
             break;
           case 'surfaceStreamFrame':
-            _surfaceStreamFrames.add(map['value'] as String);
+            _surfaceStreamFrames.add((
+              data: map['data'] as Uint8List,
+              width: map['width'] as int,
+              height: map['height'] as int,
+            ));
+            break;
+          case 'surfaceStreamError':
+            _surfaceStreamFrames.addError(StateError(map['value'] as String));
             break;
           case 'titleChanged':
             _titleStreamController.add(map['value']);

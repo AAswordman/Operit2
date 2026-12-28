@@ -30,6 +30,9 @@ enum WindowsPopupWindowPolicy {
 /// Pointer button accepted by a Windows browser compositor surface.
 enum WindowsBrowserSurfacePointerButton { none, primary, secondary, tertiary }
 
+/// Binary WebView2 screencast frame, separate from the on-demand raw capture.
+typedef WindowsBrowserStreamFrame = native_webview.WebviewStreamFrame;
+
 /// Browser compositor frame returned by the Windows WebView surface.
 class WindowsBrowserSurfaceFrame {
   /// Creates one browser compositor frame.
@@ -218,6 +221,7 @@ class WindowsWebViewController extends PlatformWebViewController {
   Future<void> resizeBrowserSurface(Size size, double scaleFactor) async {
     await _ensureInitialized();
     await _webviewController.setSurfaceSize(size, scaleFactor);
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   /// Moves the real WebView compositor cursor.
@@ -278,23 +282,27 @@ class WindowsWebViewController extends PlatformWebViewController {
     );
   }
 
-  /// Exposes browser-produced compressed frames to the owner Host.
-  Stream<String> get browserSurfaceStreamFrames =>
+  /// Exposes native JPEG frames to the owner Host.
+  Stream<WindowsBrowserStreamFrame> get browserSurfaceStreamFrames =>
       _webviewController.surfaceStreamFrames;
 
   /// Starts capture only after the real WebView is initialized.
   Future<void> startBrowserSurfaceStream() async {
     await _ensureInitialized();
     await _webviewController.startSurfaceStream();
+    // The engine commits the new DirectComposition content on its next frame.
+    WidgetsBinding.instance.scheduleFrame();
   }
 
-  /// Acknowledges local compositor output independently of remote presentation.
-  Future<void> acknowledgeBrowserSurfaceStream(int sessionId) =>
-      _webviewController.ackSurfaceStream(sessionId);
+  /// Adjusts the active encoder while retaining the same compositor target.
+  Future<void> setBrowserSurfaceMotion(bool motion) =>
+      _webviewController.setSurfaceMotion(motion);
 
   /// Releases continuous capture while preserving the browser session.
-  Future<void> stopBrowserSurfaceStream() =>
-      _webviewController.stopSurfaceStream();
+  Future<void> stopBrowserSurfaceStream() async {
+    await _webviewController.stopSurfaceStream();
+    WidgetsBinding.instance.scheduleFrame();
+  }
 
   /// Encodes an on-demand WebView2 viewport capture as PNG.
   @override

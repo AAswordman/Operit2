@@ -26,12 +26,14 @@ class RuntimeBrowserSurfaceStream {
   RuntimeBrowserSurfaceStream({
     required this.start,
     required this.stop,
+    required this.setMotion,
     required this.publish,
     required this.reportError,
     int Function()? nowMillis,
   }) : _nowMillis = nowMillis;
 
   final Future<void> Function() start;
+  final Future<void> Function(bool motion) setMotion;
   final Future<void> Function() stop;
   final Future<void> Function(RuntimeBrowserSurfacePacket, int, List<String>)
   publish;
@@ -47,7 +49,11 @@ class RuntimeBrowserSurfaceStream {
   int get _now => _nowMillis?.call() ?? _clock.elapsedMilliseconds;
   RuntimeBrowserSurfacePacket? _latest;
   int _sequence = 0;
-  bool _running = false, _publishing = false, _closed = false;
+  bool _publishing = false, _closed = false;
+  bool _running = false, _motion = false;
+  int? _lastFrameMs;
+  int _busyIntervals = 0;
+  Timer? _detailTimer;
   Future<void> _lifecycle = Future<void>.value();
   Timer? _leaseTimer;
 
@@ -96,9 +102,45 @@ class RuntimeBrowserSurfaceStream {
       );
       return;
     }
+    _observeMotion(packet.data.length);
     _latest = packet;
     ++_sequence;
     _drain();
+  }
+
+  /// Switches only sustained, expensive bursts to smaller compositor frames.
+  void _observeMotion(int bytes) {
+    if (_detailTimer == null) {
+      final now = _now;
+      final last = _lastFrameMs;
+      _lastFrameMs = now;
+      if (last == null) return;
+      final interval = now - last;
+      // Use the screen viewer's 12 Mbps budget or actual credit pressure.
+      const bytesPerMs = 12000 ~/ 8;
+      final busy =
+          interval <= 120 &&
+          (bytes > bytesPerMs * interval.clamp(1, 120) ||
+              _viewers.values.every(
+                (v) => v.outstanding.length >= maxOutstandingFrames,
+              ));
+      _busyIntervals = busy ? _busyIntervals + 1 : 0;
+      if (_busyIntervals < 2) return;
+      unawaited(_synchronize());
+    }
+    _detailTimer?.cancel();
+    _detailTimer = Timer(const Duration(milliseconds: 300), () {
+      _resetMotion();
+      unawaited(_synchronize());
+    });
+  }
+
+  /// Clears the burst history so a still refresh cannot start another burst.
+  void _resetMotion() {
+    _detailTimer?.cancel();
+    _detailTimer = null;
+    _lastFrameMs = null;
+    _busyIntervals = 0;
   }
 
   /// Stops abandoned viewers after disconnect, including a static browser page.
@@ -152,16 +194,26 @@ class RuntimeBrowserSurfaceStream {
         .then((_) async {
           final wanted = !_closed && _viewers.isNotEmpty;
           if (!wanted) {
+            _resetMotion();
             _latest = null;
             _leaseTimer?.cancel();
             _leaseTimer = null;
           }
-          if (_running == wanted) return;
-          _running = wanted;
-          if (wanted) {
-            await start();
-          } else {
-            await stop();
+          if (_running != wanted) {
+            _running = wanted;
+            _motion = false;
+            if (wanted) {
+              await start();
+            } else {
+              await stop();
+            }
+          }
+          if (_running &&
+              !_closed &&
+              _viewers.isNotEmpty &&
+              _motion != (_detailTimer != null)) {
+            _motion = _detailTimer != null;
+            await setMotion(_motion);
           }
         })
         .catchError((Object error) async {
@@ -213,6 +265,7 @@ class RuntimeBrowserSurfaceStream {
   /// Cancels capture and all leases before the owning browser is released.
   Future<void> close() {
     _closed = true;
+    _resetMotion();
     _viewers.clear();
     _latest = null;
     _leaseTimer?.cancel();

@@ -18,6 +18,7 @@
 #include "util/logging.h"
 #include "util/string_converter.h"
 #include "webview/webview_host.h"
+#include "webview/surface_capture.h"
 
 using namespace Microsoft::WRL;
 
@@ -311,9 +312,7 @@ bool Webview::SetLocalResourceHandler(LocalResourceCallback callback) {
 
 // Closes the browser controller before destroying its native parent.
 Webview::~Webview() {
-  if (surface_stream_receiver_) {
-    surface_stream_receiver_->remove_DevToolsProtocolEventReceived(surface_stream_token_);
-  }
+  surface_capture_.reset();
   while (!downloads_.empty()) {
     const auto id = downloads_.begin()->first;
     CancelDownload(id);
@@ -327,19 +326,20 @@ Webview::~Webview() {
 
 // Assigns the engine-owned composition visual directly to the browser controller.
 bool Webview::AttachVisual(IUnknown* visual) {
+  surface_capture_.reset();
   return SUCCEEDED(composition_controller_->put_RootVisualTarget(visual));
 }
 
 // Shows or hides native browser content without suspending page state.
 void Webview::SetVisible(bool visible) {
   content_visible_ = visible;
-  webview_controller_->put_IsVisible(surface_stream_active_ || (content_visible_ && host_visible_));
+  webview_controller_->put_IsVisible(surface_capture_ || (content_visible_ && host_visible_));
 }
 
 /// Applies native window visibility independently of Flutter surface ownership.
 void Webview::SetHostVisible(bool visible) {
   host_visible_ = visible;
-  webview_controller_->put_IsVisible(surface_stream_active_ || (content_visible_ && host_visible_));
+  webview_controller_->put_IsVisible(surface_capture_ || (content_visible_ && host_visible_));
 }
 
 // Gives native IME support to the browser only while Flutter grants focus.
@@ -397,33 +397,35 @@ void Webview::CaptureSurfaceFrame(
   }
 }
 
-/// Subscribes before starting capture and reports asynchronous protocol failures.
-void Webview::SurfaceStreamCommand(const std::string& command,
-                                  const std::string& parameters,
-                                  OperationCompletedCallback result) {
-  if (command == "Page.startScreencast" || command == "Page.stopScreencast") {
-    surface_stream_active_ = command == "Page.startScreencast";
-    webview_controller_->put_IsVisible(surface_stream_active_ || (content_visible_ && host_visible_));
+/// Retains the composition controller and its input geometry for the whole stream.
+HRESULT Webview::StartSurfaceStream() {
+  if (surface_capture_ || !surface_stream_callback_) return E_UNEXPECTED;
+  RECT bounds{};
+  HRESULT hr = webview_controller_->get_Bounds(&bounds);
+  if (FAILED(hr)) return hr;
+  try {
+    auto capture = std::make_shared<SurfaceCapture>();
+    capture->Start(composition_controller_.get(), bounds.right - bounds.left,
+                   bounds.bottom - bounds.top, surface_stream_callback_);
+    winrt::check_hresult(webview_controller_->put_IsVisible(TRUE));
+    surface_capture_ = std::move(capture);
+    return S_OK;
+  } catch (...) {
+    return winrt::to_hresult();
   }
-  if (!surface_stream_receiver_) {
-    auto error = webview_->GetDevToolsProtocolEventReceiver(
-        L"Page.screencastFrame", surface_stream_receiver_.put());
-    if (FAILED(error)) { result(false); return; }
-    error = surface_stream_receiver_->add_DevToolsProtocolEventReceived(
-        Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
-            [this](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args) {
-              wil::unique_cotaskmem_string json;
-              if (surface_stream_callback_ && SUCCEEDED(args->get_ParameterObjectAsJson(&json))) {
-                surface_stream_callback_(util::Utf8FromUtf16(json.get()));
-              }
-              return S_OK;
-            }).Get(), &surface_stream_token_);
-    if (FAILED(error)) { surface_stream_receiver_.reset(); result(false); return; }
-  }
-  auto completion = Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
-      [result](HRESULT error, LPCWSTR) { result(SUCCEEDED(error)); return S_OK; });
-  if (FAILED(webview_->CallDevToolsProtocolMethod(util::Utf16FromUtf8(command).c_str(),
-          util::Utf16FromUtf8(parameters).c_str(), completion.Get()))) result(false);
+}
+
+/// Applies the viewer's bandwidth signal without disconnecting the visual.
+HRESULT Webview::SetSurfaceMotion(bool motion) {
+  if (!surface_capture_) return E_UNEXPECTED;
+  surface_capture_->SetMotion(motion);
+  return S_OK;
+}
+
+/// Stops remote frames while leaving the last local visibility request intact.
+HRESULT Webview::StopSurfaceStream() {
+  surface_capture_.reset();
+  return webview_controller_->put_IsVisible(content_visible_ && host_visible_);
 }
 
 void Webview::EnableSecurityUpdates() {
@@ -1057,6 +1059,13 @@ void Webview::SetSurfaceSize(size_t width, size_t height, float scale_factor) {
       util::LogWarning("Setting webview bounds failed.");
     }
 
+    if (surface_capture_) {
+      try {
+        surface_capture_->Resize(bounds.right, bounds.bottom);
+      } catch (...) {
+        surface_stream_callback_(winrt::to_hresult(), {}, 0, 0);
+      }
+    }
     if (surface_size_changed_callback_) {
       surface_size_changed_callback_(width, height);
     }
