@@ -3727,3 +3727,53 @@ fn preferences_schema_observer_can_edit_after_migration() {
     assert_eq!(store.schemaVersion().unwrap(), 1);
     assert_eq!(store.typedEntry::<bool>("after").unwrap(), Some(true));
 }
+
+
+/// A payload whose deep byte buffer clone count can be observed by tests.
+#[derive(Debug)]
+struct DeepCloneProbe {
+    bytes: Vec<u8>,
+    clones: Arc<AtomicUsize>,
+}
+
+impl PartialEq for DeepCloneProbe {
+    fn eq(&self, other: &Self) -> bool { self.bytes == other.bytes }
+}
+
+impl Clone for DeepCloneProbe {
+    fn clone(&self) -> Self {
+        self.clones.fetch_add(1, Ordering::SeqCst);
+        Self {
+            bytes: self.bytes.clone(),
+            clones: Arc::clone(&self.clones),
+        }
+    }
+}
+
+#[test]
+fn state_flow_map_initialization_avoids_redundant_deep_source_clones() {
+    let clones = Arc::new(AtomicUsize::new(0));
+    let source = mutableStateFlow(DeepCloneProbe {
+        bytes: vec![7u8; 64 * 1024],
+        clones: Arc::clone(&clones),
+    });
+    let sourceFlow = source.asStateFlow();
+    clones.store(0, Ordering::SeqCst);
+
+    let projected = sourceFlow.map(|probe| probe.bytes.len());
+    assert_eq!(projected.value(), 64 * 1024);
+
+    let initClones = clones.load(Ordering::SeqCst);
+    assert!(
+        initClones <= 2,
+        "deriving one list/summary flow must not deep-clone the whole source snapshot more than twice on creation; got {initClones}"
+    );
+
+    clones.store(0, Ordering::SeqCst);
+    source.set_value(DeepCloneProbe {
+        bytes: vec![9u8; 128 * 1024],
+        clones: Arc::clone(&clones),
+    });
+    assert_eq!(projected.value(), 128 * 1024);
+    drop(projected);
+}

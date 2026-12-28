@@ -509,10 +509,11 @@ impl<T: Clone + PartialEq + Sync> StateFlowDispatch<T> {
                 return;
             };
             while self.pending.swap(false, Ordering::SeqCst) {
-                let (value, version) = flow.versionedValue();
-                if subscriber.lastVersion.is_none_or(|previous| previous < version) {
-                    subscriber.lastVersion = Some(version);
-                    (subscriber.callback)(value);
+                // Only deep-clone the full snapshot when the revision actually advanced.
+                let snapshot = flow.inner.snapshot.load();
+                if subscriber.lastVersion.is_none_or(|previous| previous < snapshot.version) {
+                    subscriber.lastVersion = Some(snapshot.version);
+                    (subscriber.callback)(snapshot.value.as_ref().clone());
                 }
             }
             drop(subscriber);
@@ -756,18 +757,42 @@ where
         U: Clone + PartialEq + Send + Sync + 'static,
         F: Fn(T) -> U + Send + Sync + 'static,
     {
-        let initialValue = self.value();
-        let stateFlow = StateFlow::new(transform(initialValue.clone()));
-        let target = Arc::downgrade(&stateFlow.inner);
-        let mut latest = initialValue;
+        // Build the derived flow from the synchronous initial callback instead of pre-reading
+        // and cloning the source snapshot a second time. This also avoids retaining a full
+        // source-value cache (`latest`) for the lifetime of the derived flow.
+        enum MapInit<U> {
+            Collecting(Option<U>),
+            Ready(Weak<StateFlowInner<U>>),
+        }
+        let init = Arc::new(Mutex::new(MapInit::Collecting(None)));
+        let initForSubscriber = Arc::clone(&init);
         let subscriptionId = self.subscribe(move |value| {
-            if let Some(inner) = target.upgrade() {
-                if latest != value {
-                    latest = value.clone();
-                    StateFlow { inner }.set_value(transform(value));
+            let projected = transform(value);
+            let mut guard = initForSubscriber.lock().expect("StateFlow map init mutex must not be poisoned");
+            match &mut *guard {
+                MapInit::Collecting(slot) => *slot = Some(projected),
+                MapInit::Ready(target) => {
+                    let inner = target.upgrade();
+                    drop(guard);
+                    if let Some(inner) = inner {
+                        StateFlow { inner }.set_value(projected);
+                    }
                 }
             }
         });
+        let stateFlow = {
+            // Keep the guard held across StateFlow::new and the Ready transition so a concurrent
+            // source update cannot write into an intermediate Collecting slot and be dropped.
+            // StateFlow::new never invokes source callbacks, so it cannot re-enter this mutex.
+            let mut guard = init.lock().expect("StateFlow map init mutex must not be poisoned");
+            let initialProjected = match &mut *guard {
+                MapInit::Collecting(slot) => slot.take().expect("subscribe must emit an initial value synchronously"),
+                MapInit::Ready(_) => unreachable!("map target is not marked ready before construction"),
+            };
+            let stateFlow = StateFlow::new(initialProjected);
+            *guard = MapInit::Ready(Arc::downgrade(&stateFlow.inner));
+            stateFlow
+        };
         let source = self.clone();
         stateFlow.addUpstreamStateSubscription(StateFlowUpstreamSubscription::new(move || {
             source.unsubscribe(subscriptionId);
