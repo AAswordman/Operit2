@@ -1289,6 +1289,98 @@ void main() {
     expect(events.map((event) => event.value), ['early']);
     expect(platformMethods, ['connectCoreFfi', 'connectCoreFfi']);
   });
+
+  test(
+    'malformed native deliveries close with FormatException and safe diagnostics',
+    () async {
+      Pointer<TestDartCObject> allocObj() => calloc<TestDartCObject>();
+      Pointer<TestDartCObject> rawObj(int value) {
+        final obj = allocObj();
+        obj.ref.type = 3;
+        obj.ref.payload = value;
+        return obj;
+      }
+
+      Pointer<TestDartCObject> stringObj(String text) {
+        final obj = allocObj();
+        final bytes = Uint8List.fromList([...utf8.encode(text), 0]);
+        final ptr = calloc<Uint8>(bytes.length);
+        ptr.asTypedList(bytes.length).setAll(0, bytes);
+        obj.ref.type = 5;
+        obj.ref.payload = ptr.address;
+        return obj;
+      }
+
+      Pointer<TestDartCObject> arrayObj(List<Pointer<TestDartCObject>> items) {
+        final obj = allocObj();
+        final slots = calloc<Pointer<TestDartCObject>>(items.length);
+        for (var i = 0; i < items.length; i++) {
+          slots[i] = items[i];
+        }
+        obj.ref.type = 6;
+        obj.ref.payload = items.length;
+        obj.ref.arrayValues = slots.cast<Int64>();
+        return obj;
+      }
+
+      final postNative = NativeApi.postCObject
+          .asFunction<int Function(int, Pointer<Dart_CObject>)>();
+      final cases = <(String, Pointer<TestDartCObject>)>[
+        ('non-List root', rawObj(42)),
+        ('non-List frame', arrayObj([rawObj(7)])),
+        (
+          'non-Uint8List metadata',
+          arrayObj([
+            arrayObj([rawObj(1)]),
+          ]),
+        ),
+        (
+          'string metadata',
+          arrayObj([
+            arrayObj([stringObj('bad')]),
+          ]),
+        ),
+      ];
+      for (final (label, root) in cases) {
+        final directTransport = FfiCoreTransport();
+        final hostConn = _HostConnection();
+        _connections[hostConn.token.address] = hostConn;
+        final portId = await directTransport.debugNativePortForTest(
+          hostConn.descriptor(),
+        );
+        final failureCountBefore = _nativeFailures.length;
+        expect(postNative(portId, root.cast<Dart_CObject>()), isNot(0));
+        await pumpEventQueue();
+        final logs = _nativeFailures.sublist(failureCountBefore).join('\n');
+        final expectedMessage = switch (label) {
+          'non-List root' => 'Core FFI batch is not a List',
+          'non-List frame' => 'Core FFI frame 0 is not a List',
+          _ => 'Core FFI metadata slot is not Uint8List',
+        };
+        expect(logs, contains(expectedMessage), reason: label);
+        expect(logs, contains('diagnostics=ffi-v1-safe'), reason: label);
+        expect(logs, isNot(contains('TypeError')), reason: label);
+        await directTransport.close();
+      }
+    },
+  );
+
+  test(
+    'receiver diagnostics never query runtimeType on untrusted batch objects',
+    () async {
+      final failureCount = _nativeFailures.length;
+      final directTransport = FfiCoreTransport();
+      final hostConn = _HostConnection();
+      _connections[hostConn.token.address] = hostConn;
+      await directTransport.debugNativePortForTest(hostConn.descriptor());
+      directTransport.debugDeliverForTest(_TrapRuntimeTypeObject());
+      await pumpEventQueue();
+      final logs = _nativeFailures.sublist(failureCount).join('\n');
+      expect(logs, contains('batchType=unknown'));
+      expect(logs, isNot(contains('ffi_rx_diagnostic_error')));
+      await directTransport.close();
+    },
+  );
 }
 
 /// Keeps an owning isolate alive until its simulated Flutter engine is destroyed.
@@ -1367,3 +1459,24 @@ Map<String, Object?> _watchPayload(
     'value': value,
   },
 };
+
+/// Layout-compatible Dart_CObject struct for constructing test-only native messages.
+final class TestDartCObject extends Struct {
+  @Int32()
+  external int type;
+
+  /// Union start at offset 8: length (kArray) or int value / string pointer.
+  @Int64()
+  external int payload;
+
+  /// kArray `values` field at offset 16 in native Dart_CObject.
+  external Pointer<Int64> arrayValues;
+}
+
+class _TrapRuntimeTypeObject {
+  @override
+  Type get runtimeType => throw StateError('TRAP: runtimeType queried');
+
+  @override
+  String toString() => throw StateError('TRAP: toString queried');
+}
