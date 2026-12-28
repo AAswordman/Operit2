@@ -55,6 +55,12 @@ interface Waiter {
 export class AgentManager {
   private initialization: Promise<void> | null = null;
   private readonly agents = new Map<string, Agent>();
+  private readonly migrationQueue: string[] = [];
+  private readonly queuedMigrations = new Set<string>();
+  private readonly settledMigrations = new Set<string>();
+  private readonly migrationBackoff = new Set<string>();
+  private readonly migrationFailures = new Map<string, number>();
+  private migrationPumping = false;
   private readonly executions = new Map<string, Execution>();
   private readonly commands = new Set<string>();
   private readonly waiters = new Set<Waiter>();
@@ -76,7 +82,69 @@ export class AgentManager {
   /** Loads records once and truthfully marks observations lost through a runtime restart. */
   private ready(): Promise<void> {
     if (this.initialization === null) this.initialization = this.initialize();
-    return this.initialization;
+    return this.initialization.then(() => { this.scheduleMigration(); });
+  }
+
+  /** Queues idle legacy records for serialized background deduplication without blocking tool calls. */
+  private scheduleMigration(): void {
+    if (!this.repository.migrateLegacyLastInput) return;
+    for (const agent of this.agents.values()) {
+      if (isActive(agent.status) || this.settledMigrations.has(agent.id) || this.queuedMigrations.has(agent.id) || this.migrationBackoff.has(agent.id)) continue;
+      this.queuedMigrations.add(agent.id);
+      this.migrationQueue.push(agent.id);
+    }
+    this.kickMigrationPump();
+  }
+
+  private kickMigrationPump(): void {
+    if (this.migrationPumping || this.migrationQueue.length === 0) return;
+    this.migrationPumping = true;
+    void Promise.resolve().then(() => this.pumpMigration());
+  }
+
+  /** Reports a transient migration failure and schedules bounded backoff retries; settles permanently after 3 failures. */
+  private handleMigrationFailure(chatId: string, error: unknown): void {
+    this.reportError(error);
+    const failures = (this.migrationFailures.get(chatId) ?? 0) + 1;
+    this.migrationFailures.set(chatId, failures);
+    if (failures >= 3) {
+      this.settledMigrations.add(chatId);
+      return;
+    }
+    this.migrationBackoff.add(chatId);
+    const backoffMs = 1000 * Math.pow(2, failures - 1);
+    void this.clock.delay(backoffMs).then(() => {
+      this.migrationBackoff.delete(chatId);
+      if (this.settledMigrations.has(chatId) || this.queuedMigrations.has(chatId)) return;
+      this.queuedMigrations.add(chatId);
+      this.migrationQueue.push(chatId);
+      this.kickMigrationPump();
+    }).catch(error => { this.migrationBackoff.delete(chatId); this.reportError(error); });
+  }
+
+  private async pumpMigration(): Promise<void> {
+    try {
+      while (this.migrationQueue.length > 0) {
+        const chatId = this.migrationQueue.shift()!;
+        this.queuedMigrations.delete(chatId);
+        if (this.settledMigrations.has(chatId)) continue;
+        const current = this.agents.get(chatId);
+        const execution = this.executions.get(chatId);
+        if (current === undefined || isActive(current.status) || (execution !== undefined && !execution.settled) || this.commands.has(chatId)) continue;
+        try {
+          const converged = await this.repository.migrateLegacyLastInput!(chatId);
+          if (converged) {
+            this.settledMigrations.add(chatId);
+            this.migrationFailures.delete(chatId);
+          }
+        } catch (error) {
+          this.handleMigrationFailure(chatId, error);
+        }
+      }
+    } finally {
+      this.migrationPumping = false;
+      this.kickMigrationPump();
+    }
   }
 
   /** Preserves history while exposing lost ownership instead of claiming that a native turn finished. */
