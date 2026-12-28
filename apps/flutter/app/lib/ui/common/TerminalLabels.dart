@@ -24,6 +24,9 @@ abstract final class TerminalLabels {
     String terminal,
     String terminalType,
   ) {
+    if (terminal == 'android-system' && terminalType == 'bash') {
+      return l10n.terminalAndroidBash;
+    }
     final label = switch (terminal) {
       'native' => l10n.terminalImplementationNative,
       'proot' => l10n.terminalImplementationProot,

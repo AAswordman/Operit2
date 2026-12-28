@@ -61,6 +61,8 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
     fun execute(encoded: String): String = try {
         val request = JSONObject(encoded)
         when (request.getString("operation")) {
+            "mtTerminalAvailable" -> JSONObject().put("available", MtTerminalExtension.available(context))
+            "mtTerminalPrepare" -> JSONObject().put("prefix", MtTerminalExtension.prepare(context).absolutePath)
             "chrootBootstrap" -> JSONObject()
                 .put("classpath", context.applicationInfo.sourceDir)
                 .put("nativeLibraryDir", context.applicationInfo.nativeLibraryDir)

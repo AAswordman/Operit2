@@ -608,6 +608,9 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings>
 
   /// Distinguishes a WSL distribution from a native Bash profile in the list.
   String _profileDescription(AppLocalizations l10n, TerminalProfile profile) {
+    if (profile.options['mtExtension'] == 'on') {
+      return '${l10n.terminalAndroidBash} · MTermEx';
+    }
     final distribution = profile.options[_wslDistributionField];
     return distribution == null
         ? TerminalLabels.implementation(
@@ -1698,6 +1701,7 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
   late bool _usesWsl;
   String? _distribution;
   late String _directoryMode;
+  late bool _mtEnabled;
 
   /// Initializes the saved implementation and its registered fields.
   @override
@@ -1713,6 +1717,7 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
           );
     _distribution = widget.profile?.options[_wslDistributionField];
     _directoryMode = widget.profile?.options['directoryMode'] ?? 'home';
+    _mtEnabled = widget.profile?.options['mtExtension'] == 'on';
     _usesWsl = _distribution != null;
     final mounts = widget.profile?.options['mounts'];
     if (mounts != null) {
@@ -1725,6 +1730,7 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
     for (final field
         in widget.support.expand((entry) => entry.fields).toSet()) {
       if (field == _wslDistributionField ||
+          field == 'mtExtension' ||
           field == 'mounts' ||
           field == 'directoryMode') {
         continue;
@@ -1739,6 +1745,7 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
   Iterable<String> get _launchFields => _implementation.fields.where(
     (field) =>
         field != _wslDistributionField &&
+        field != 'mtExtension' &&
         field != 'mounts' &&
         field != 'directoryMode' &&
         (!_usesWsl || widget.profile?.options.containsKey(field) == true),
@@ -1746,6 +1753,10 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
 
   /// Exposes mounts only when the selected launcher advertises native mount support.
   bool get _supportsMounts => _implementation.fields.contains('mounts');
+
+  bool get _nativeBash => _implementation.fields.contains('mtExtension');
+  bool get _mtAvailable =>
+      _implementation.fieldChoices?['mtExtension']?.contains('on') == true;
 
   /// Reads the starting-directory policies supported by the selected launcher.
   List<String> get _directoryModes =>
@@ -1799,6 +1810,7 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
             if (_options[field]!.text.trim().isNotEmpty)
               field: _options[field]!.text.trim(),
           if (_usesWsl) _wslDistributionField: _distribution!,
+          if (_nativeBash) 'mtExtension': _mtEnabled ? 'on' : 'off',
           if (_directoryModes.isNotEmpty) 'directoryMode': _directoryMode,
           if (_supportsMounts && _mounts.isNotEmpty)
             'mounts': jsonEncode([
@@ -1907,6 +1919,9 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
                   setState(() {
                     _implementation = value.$1;
                     _usesWsl = value.$2;
+                    if (_nativeBash && _name.text.trim().isEmpty) {
+                      _name.text = l10n.terminalAndroidBash;
+                    }
                   });
                 },
               ),
@@ -1972,12 +1987,28 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
                     },
                   ),
                 ),
+              if (_nativeBash) ...[
+                const SizedBox(height: 12),
+                Text(l10n.terminalAndroidBashHelp),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l10n.terminalMtExtension),
+                  subtitle: Text(
+                    _mtAvailable ? l10n.terminalMtDetected : l10n.terminalMtMissing,
+                  ),
+                  value: _mtEnabled,
+                  onChanged: _mtAvailable || _mtEnabled
+                      ? (value) => setState(() => _mtEnabled = value)
+                      : null,
+                ),
+              ],
               if (_implementation.terminal == 'termux')
                 Padding(
                   padding: const EdgeInsets.only(top: 12),
                   child: Text(l10n.terminalProfileTermuxSetup),
                 ),
               if (!_usesWsl &&
+                  !_nativeBash &&
                   _launchFields.isEmpty &&
                   !_supportsMounts &&
                   _directoryModes.isEmpty)
