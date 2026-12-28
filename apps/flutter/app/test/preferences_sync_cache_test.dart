@@ -24,6 +24,37 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(ClientLogger.initialize);
 
+  test('compression saves run in order and recover per connection', () async {
+    final bridge = PreferenceBridge();
+    final preferences = UserPreferencesManager(
+      clients: GeneratedCoreProxyClients(bridge),
+    );
+    final reopened = UserPreferencesManager(
+      clients: GeneratedCoreProxyClients(bridge),
+    );
+    final other = UserPreferencesManager(
+      clients: GeneratedCoreProxyClients(PreferenceBridge()),
+    );
+    final gate = Completer<void>();
+    bridge.nextPreferenceRead = gate.future;
+    final first = preferences.saveDynamicCompression(true);
+    final second = reopened.saveDynamicCompression(false);
+    final read = preferences.loadDynamicCompression();
+    await Future<void>.delayed(Duration.zero);
+    expect(bridge.preferenceWrites, 1);
+    expect(await other.loadDynamicCompression(), isFalse);
+    gate.complete();
+    await Future.wait([first, second]);
+    expect(await read, isFalse);
+    expect(bridge.preferenceWrites, 2);
+    bridge.writeError = StateError('offline');
+    await expectLater(reopened.saveDynamicCompression(true), throwsStateError);
+    expect(await preferences.loadDynamicCompression(), isFalse);
+    bridge.writeError = null;
+    await preferences.saveDynamicCompression(true);
+    expect(await reopened.loadDynamicCompression(), isTrue);
+  });
+
   test(
     'pause allowance defaults to manual, validates values and observes peers',
     () async {

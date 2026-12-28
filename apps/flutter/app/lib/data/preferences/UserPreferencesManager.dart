@@ -288,26 +288,35 @@ class UserPreferencesManager {
   }
 
   static const _dynamicCompressionKey = 'dynamic_context_compression';
-  static Future<void> _compressionWrites = Future<void>.value();
+  // Share pending saves between menus on the same Core connection only.
+  static final _compressionWrites = Expando<Future<void>>();
 
   /// Reads the selected summary mode directly from persisted preferences.
   Future<bool> loadDynamicCompression() async {
-    await _compressionWrites;
+    await _compressionWrites[_clients.bridge];
     final values = await _getValues([_dynamicCompressionKey]);
     return values[_dynamicCompressionKey] == true;
   }
 
   /// Persists a selected summary mode and verifies the committed value.
-  Future<void> saveDynamicCompression(bool enabled) {
-    final write = _compressionWrites.then((_) async {
+  Future<void> saveDynamicCompression(bool enabled) async {
+    final bridge = _clients.bridge;
+    final previous = _compressionWrites[bridge];
+    final done = Completer<void>();
+    _compressionWrites[bridge] = done.future;
+    try {
+      await previous;
       await _setValues({_dynamicCompressionKey: enabled});
       final savedValues = await _getValues([_dynamicCompressionKey]);
       if (savedValues[_dynamicCompressionKey] != enabled) {
         throw StateError('Compression mode preference did not persist');
       }
-    });
-    _compressionWrites = write.catchError((Object error) {});
-    return write;
+    } finally {
+      if (identical(_compressionWrites[bridge], done.future)) {
+        _compressionWrites[bridge] = null;
+      }
+      done.complete();
+    }
   }
 
   /// Observes the explicit Enter preference, preserving the unset default state.

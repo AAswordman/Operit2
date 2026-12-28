@@ -14,6 +14,8 @@ import 'package:operit2/ui/features/chat/components/workspace/ChatContextStatsTo
 import 'package:operit2/ui/features/chat/components/workspace/context_stats/TopBarDynamicCapsule.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 
+import 'support/preferences_bridge.dart';
+
 /// Keeps the real context menu inside the primary pane of a split workspace.
 void main() {
   setUpAll(ClientLogger.initialize);
@@ -54,7 +56,7 @@ void main() {
     expect(find.text('上下文占用'), findsNothing);
     expect(button, findsOne);
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(seconds: 15));
   });
 
   for (final direction in TextDirection.values) {
@@ -187,8 +189,8 @@ void main() {
             }
           }
           await tester.pumpWidget(const SizedBox.shrink());
-          // Let the last summary timeout complete after stopping the poll timer.
-          await tester.pump(const Duration(seconds: 5));
+          // Allow the pending context read to reach its 15-second deadline.
+          await tester.pump(const Duration(seconds: 15));
           semantics.dispose();
         },
       );
@@ -198,10 +200,14 @@ void main() {
 
 class _PendingStatsBridge extends OperitRuntimeBridge {
   final _pending = Completer<Uint8List>();
+  final _preferences = PreferenceBridge();
 
   /// Leaves statistics pending so geometry does not depend on runtime data.
   @override
-  Future<Uint8List> callBytes(CoreCallRequest request) => _pending.future;
+  Future<Uint8List> callBytes(CoreCallRequest request) =>
+      request.methodName == 'getPreferences'
+      ? _preferences.callBytes(request)
+      : _pending.future;
 
   /// Rejects pushes unrelated to the context menu.
   @override

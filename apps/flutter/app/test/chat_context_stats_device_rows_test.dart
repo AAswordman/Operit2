@@ -16,10 +16,14 @@ import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
 import 'package:operit2/ui/features/chat/components/workspace/ChatContextStatsTopBarButton.dart';
+import 'package:operit2/ui/features/chat/components/workspace/context_stats/ContextUsagePanel.dart';
+import 'package:operit2/ui/features/chat/components/workspace/context_stats/TopBarCapsuleModels.dart';
 import 'package:operit2/ui/features/chat/components/workspace/context_stats/TopBarDynamicCapsule.dart';
 import 'package:operit2/ui/features/chat/components/workspace/context_stats/SpaceSyncRouteDetails.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+
+import 'support/preferences_bridge.dart';
 
 void main() {
   setUpAll(ClientLogger.initialize);
@@ -472,6 +476,47 @@ void main() {
     },
   );
 
+  testWidgets('compression uses the saved mode on the chat bridge', (
+    tester,
+  ) async {
+    final bridge = _DeviceStatsBridge('local');
+    Object? savedMode() => bridge
+        .preferences
+        .valuesByFile['user_preferences.preferences.json']!['dynamic_context_compression'];
+    ContextUsagePanel panel() => tester.widget(find.byType(ContextUsagePanel));
+    await tester.pumpWidget(_app(bridge));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TopBarDynamicCapsule));
+    await tester.pumpAndSettle();
+    expect(panel().compressionMode, ContextCompressionMode.minimal);
+
+    final gate = Completer<void>();
+    bridge.modeWrite = gate.future;
+    await tester.tap(find.text('动态'));
+    await tester.pumpAndSettle();
+    expect(panel().canCompact, isFalse);
+    await tester.tap(find.text('压缩'));
+    expect(bridge.compactCalls, 0);
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(savedMode(), isTrue);
+    expect(panel().canCompact, isTrue);
+    await tester.tap(find.text('压缩'));
+    await tester.pumpAndSettle();
+    expect(bridge.compactCalls, 1);
+
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TopBarDynamicCapsule));
+    await tester.pumpAndSettle();
+    expect(panel().compressionMode, ContextCompressionMode.dynamicMode);
+    await tester.tap(find.text('极简'));
+    await tester.pumpAndSettle();
+    expect(savedMode(), isFalse);
+    expect(panel().compressionMode, ContextCompressionMode.minimal);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('context updates during compaction and never polls while idle', (
     tester,
   ) async {
@@ -868,6 +913,8 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
   int summaryCalls = 0;
   int topologyCalls = 0;
   int compactCalls = 0;
+  final preferences = PreferenceBridge();
+  Future<void>? modeWrite;
   int currentWindowSize = 5826;
   int maxContextTokens = 1_000_000;
   int? cachedInputTokenCount;
@@ -898,6 +945,11 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'setPreferences') await modeWrite;
+    if (request.methodName == 'getPreferences' ||
+        request.methodName == 'setPreferences') {
+      return preferences.callBytes(request);
+    }
     if (request.methodName == 'observeSpaceSyncProgress') {
       observationCalls++;
       return encodeCoreLink({

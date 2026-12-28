@@ -338,6 +338,45 @@ mod tests {
         assert_eq!(open().summaryPrompt().unwrap(), settings.defaults);
     }
 
+    /// The top bar writes the mode independently of the editable summary template.
+    #[test]
+    fn summary_prompt_tracks_compression_mode_without_changing_the_draft() {
+        use super::super::PreferenceStorageManager::PreferenceStorageManager;
+        use super::super::UserPreferencesManager::UserPreferencesManager;
+        use operit_providers::chat::config::FunctionalPrompts::FunctionalPrompts;
+
+        let fixture = Fixture::new();
+        let preferences = UserPreferencesManager::withStorage(fixture.host.clone());
+        let storage = PreferenceStorageManager::withStorage(fixture.host.clone());
+        let defaults = preferences.getSummaryPromptSettings().unwrap().defaults;
+        let preservation = FunctionalPrompts::dynamicSummaryPreservationInstruction(false);
+        assert_eq!(preferences.summaryPrompt().unwrap(), defaults);
+        let mut draft = defaults.clone();
+        draft.globalRules = "保留用户指定的验收条件".into();
+        draft.sections[0].title = "当前状态".into();
+        draft.sections[1].enabled = false;
+
+        for dynamic in [true, false, true] {
+            storage.setPreferences("user_preferences.preferences.json", [
+                ("dynamic_context_compression".into(), json!(dynamic)),
+            ].into()).unwrap();
+            let preview = preferences.previewSummaryPrompt(draft.clone()).unwrap();
+            assert_eq!(preview.matches(preservation).count(), usize::from(dynamic));
+            assert!(preview.contains("【当前状态】"));
+            assert!(!preview.contains(&defaults.sections[1].title));
+            assert!(preview.contains(&draft.globalRules));
+            preferences.saveSummaryPrompt(draft.clone()).unwrap();
+            assert_eq!(preferences.getSummaryPromptSettings().unwrap().current, draft);
+            assert_eq!(preferences.summaryPrompt().unwrap().instruction(false), preview);
+            if !dynamic {
+                assert_eq!(preview, draft.instruction(false));
+            }
+        }
+        preferences.saveSummaryPrompt(defaults.clone()).unwrap();
+        assert_eq!(preferences.getSummaryPromptSettings().unwrap().current, defaults);
+        assert!(preferences.summaryPrompt().unwrap().instruction(false).contains(preservation));
+    }
+
     /// Keeps language persistent per device while accepting historical shared language writes.
     #[test]
     fn app_language_stays_local_across_space_replay() {

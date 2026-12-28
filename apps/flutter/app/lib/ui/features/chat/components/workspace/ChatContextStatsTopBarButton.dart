@@ -88,6 +88,10 @@ class _ChatContextStatsTopBarButtonState
   ContextCompressionMode? _compressionMode;
   bool _compressionModeLoading = false;
   bool _compressionModeSaving = false;
+  bool get _compressionModeBusy =>
+      _compressionModeLoading || _compressionModeSaving;
+  UserPreferencesManager get _preferences =>
+      UserPreferencesManager(clients: widget.viewModel.clients);
 
   ContextVisualMode _contextVisualMode = ContextVisualMode.segmented;
   NodeLabelDisplayMode _nodeDisplayMode = NodeLabelDisplayMode.auto;
@@ -378,18 +382,19 @@ class _ChatContextStatsTopBarButtonState
   }
 
   Future<void> _changeCompressionMode(ContextCompressionMode mode) async {
-    if (_compressionModeLoading || _compressionModeSaving) return;
+    if (_compressionModeBusy) return;
     final enabled = mode == ContextCompressionMode.dynamicMode;
     if (_compressionMode == mode) return;
     final previousMode = _compressionMode;
+    final generation = _compressionModeReadGeneration;
     setState(() {
       _compressionMode = mode;
       _compressionModeSaving = true;
       _compactError = null;
     });
     try {
-      await const UserPreferencesManager().saveDynamicCompression(enabled);
-      if (!mounted) return;
+      await _preferences.saveDynamicCompression(enabled);
+      if (!mounted || generation != _compressionModeReadGeneration) return;
       setState(() => _compressionModeSaving = false);
     } catch (error, stack) {
       ClientLogger.e(
@@ -398,7 +403,7 @@ class _ChatContextStatsTopBarButtonState
         error: error,
         stackTrace: stack,
       );
-      if (mounted) {
+      if (mounted && generation == _compressionModeReadGeneration) {
         setState(() {
           _compressionMode = previousMode;
           _compressionModeSaving = false;
@@ -411,8 +416,7 @@ class _ChatContextStatsTopBarButtonState
   /// Reads the selected mode whenever the context menu is opened.
   Future<void> _loadCompressionMode(int generation) async {
     try {
-      final enabled = await const UserPreferencesManager()
-          .loadDynamicCompression();
+      final enabled = await _preferences.loadDynamicCompression();
       if (!mounted ||
           generation != _compressionModeReadGeneration ||
           !_isOpen) {
@@ -437,6 +441,7 @@ class _ChatContextStatsTopBarButtonState
   }
 
   Future<void> _triggerCompaction() async {
+    if (_compressionModeBusy) return;
     final chatId = widget.currentChatId;
     if (chatId == null || chatId.trim().isEmpty || _compacting) return;
     final epoch = _requestEpoch;
@@ -636,6 +641,7 @@ class _ChatContextStatsTopBarButtonState
     }
     final anchor = overlayTargetRectOf(context, anchorBox);
     final canCompact =
+        !_compressionModeBusy &&
         widget.currentChatId?.trim().isNotEmpty == true &&
         (_summary?.currentWindowSize ?? 0) > 0 &&
         _processingState.tag != 'Summarizing';

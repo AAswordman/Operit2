@@ -5,9 +5,10 @@ use operit_store::PreferencesDataStore::{
     stringPreferencesKey, CoreNodeStateStore, Flow, Preferences, PreferencesDataStore,
     PreferencesDataStoreError,
 };
+use operit_providers::chat::config::FunctionalPrompts::FunctionalPrompts;
+use operit_providers::chat::config::SummaryPrompt::SummaryPromptConfig;
 use operit_util::LocaleUtils::LanguageCodes;
 use operit_util::OperitPaths;
-use operit_providers::chat::config::SummaryPrompt::SummaryPromptConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -25,6 +26,7 @@ pub struct PreferencesManager {
 }
 
 const SUMMARY_PROMPT_KEY: &str = "conversation_summary_prompt";
+const DYNAMIC_COMPRESSION_KEY: &str = "dynamic_context_compression";
 
 /// Distinguishes the saved draft from the current built-in template for reset.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -66,10 +68,10 @@ fn validateSummary(config: &SummaryPromptConfig) -> Result<(), PreferencesDataSt
 }
 
 impl UserPreferencesManager {
-    /// Loads fresh preferences for both manual and automatic summary generation.
-    pub(crate) fn summaryPrompt(&self) -> Result<SummaryPromptConfig, PreferencesDataStoreError> {
+    /// Reconstructs the editable draft without any runtime-only compression instructions.
+    fn summaryDraft(values: &Preferences) -> Result<SummaryPromptConfig, PreferencesDataStoreError> {
         let mut config = SummaryPromptConfig::current_defaults();
-        if let Some(mut saved) = self.userStore.data()?.getTyped::<SummaryOverrides>(
+        if let Some(mut saved) = values.getTyped::<SummaryOverrides>(
             &stringPreferencesKey(SUMMARY_PROMPT_KEY),
         )? {
             config.globalRules = saved.globalRules;
@@ -89,18 +91,42 @@ impl UserPreferencesManager {
         Ok(config)
     }
 
-    /// Opens the summary editor with the exact template used by this runtime.
+    /// Add guidance before the user's own rules and the exact output layout, only for this request.
+    fn applyCompressionMode(
+        mut draft: SummaryPromptConfig,
+        values: &Preferences,
+    ) -> SummaryPromptConfig {
+        let mode = values.get(&stringPreferencesKey(DYNAMIC_COMPRESSION_KEY));
+        if mode.and_then(Value::as_bool) == Some(true) {
+            let guidance = FunctionalPrompts::dynamicSummaryPreservationInstruction(false);
+            draft.globalRules = if draft.globalRules.is_empty() {
+                guidance.into()
+            } else {
+                format!("{guidance}\n\n{}", draft.globalRules)
+            };
+        }
+        draft
+    }
+
+    /// Read the mode and template from one current snapshot for every summary trigger.
+    pub(crate) fn summaryPrompt(&self) -> Result<SummaryPromptConfig, PreferencesDataStoreError> {
+        let values = self.userStore.data()?;
+        let draft = Self::summaryDraft(&values)?;
+        Ok(Self::applyCompressionMode(draft, &values))
+    }
+
+    /// Only expose user-editable fields so saving a draft never persists the selected mode's guidance.
     pub fn getSummaryPromptSettings(&self) -> Result<SummaryPromptSettings, PreferencesDataStoreError> {
         Ok(SummaryPromptSettings {
             defaults: SummaryPromptConfig::current_defaults(),
-            current: self.summaryPrompt()?,
+            current: Self::summaryDraft(&self.userStore.data()?)?,
         })
     }
 
     /// Renders an unsaved draft with the same composer as the final summary turn.
     pub fn previewSummaryPrompt(&self, config: SummaryPromptConfig) -> Result<String, PreferencesDataStoreError> {
         validateSummary(&config)?;
-        Ok(config.instruction(false))
+        Ok(Self::applyCompressionMode(config, &self.userStore.data()?).instruction(false))
     }
 
     /// Commits all edits together or removes the preference on reset.
