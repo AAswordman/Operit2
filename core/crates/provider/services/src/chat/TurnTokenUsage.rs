@@ -306,6 +306,7 @@ mod tests {
     use super::*;
     use crate::chat::llmprovider::AIService::AIService;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     struct CounterService(Option<Arc<Mutex<TokenCounts>>>);
 

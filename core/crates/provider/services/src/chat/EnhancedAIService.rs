@@ -3429,6 +3429,7 @@ mod estimate_hook_tests {
         PromptEstimateFinalizeHook, PromptEstimateHistoryHook, PromptFinalizeHook,
         PromptHistoryHook, PromptHookFuture, PromptHookMutation,
     };
+    use std::sync::Mutex;
 
     struct Probe {
         events: Arc<Mutex<Vec<String>>>,

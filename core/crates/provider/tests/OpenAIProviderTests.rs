@@ -152,11 +152,10 @@ fn reported_zero_cache_and_output_replace_estimates() {
     use crate::chat::llmprovider::AIService::AIService;
     let mut provider = testProvider();
     let history = vec![("user".to_string(), "a sufficiently long repeated prompt".to_string())];
-    {
-        let mut state = provider.state.lock().unwrap();
+    provider.state.update(|state| {
         state.tokenCacheManager.calculate_input_tokens(&history, None, true);
         state.tokenCacheManager.calculate_input_tokens(&history, None, true);
-    }
+    });
     provider.set_estimated_output_tokens("estimated output");
     assert!(provider.cached_input_token_count() > 0);
     assert!(provider.reported_token_usage().is_none());
