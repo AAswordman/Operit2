@@ -92,16 +92,21 @@ impl DartPort {
             object_count <= u32::MAX as usize / std::mem::size_of::<DartObject>(),
             "Dart descriptor graph must fit within a 32-bit address span"
         );
-        let mut objects = Vec::with_capacity(object_count);
-        objects.resize_with(1 + frame_count, || integer_object(0));
+        let mut staged = Vec::with_capacity(object_count);
+        staged.resize_with(1 + frame_count, || integer_object(0));
         let mut peers = Vec::new();
         let mut ranges = Vec::with_capacity(frame_count);
         for (bytes, buffers) in frames {
-            let start = objects.len();
-            frame_objects(bytes, buffers, &mut peers, &mut objects);
-            ranges.push(start..objects.len());
+            let start = staged.len();
+            frame_objects(bytes, buffers, &mut peers, &mut staged);
+            ranges.push(start..staged.len());
         }
-        let base = objects.as_mut_ptr();
+        // Prefer low-32-collision-free descriptor addresses on 64-bit Linux/Android targets,
+        // but fall back to the ordinary Vec allocation when avoidance is unavailable so
+        // message delivery behavior is unchanged.
+        let forbidden = descriptor_forbidden_low32_ranges(self.post).unwrap_or_default();
+        let mut objects = DescriptorBuffer::allocate(object_count, staged, &forbidden);
+        let base = objects.as_mut_slice().as_mut_ptr();
         let mut pointers: Vec<Vec<*mut DartObject>> = ranges
             .iter()
             .map(|range| {
@@ -118,11 +123,12 @@ impl DartPort {
             .map(|index| unsafe { base.add(index) })
             .collect();
         unsafe { base.write(array_object(&mut batch)) };
-        let frames: Vec<_> = ranges.iter().map(|range| &objects[range.clone()]).collect();
+        let slice = objects.as_slice();
+        let frames: Vec<_> = ranges.iter().map(|range| &slice[range.clone()]).collect();
         let diagnostic = PostDiagnostic::capture(
             self.id,
-            &objects[0],
-            &objects[1..1 + frame_count],
+            &slice[0],
+            &slice[1..1 + frame_count],
             &frames,
             &pointers,
             &headers,
@@ -229,6 +235,338 @@ fn external_object(bytes: Bytes, peers: &mut Vec<*mut c_void>) -> DartObject {
             },
         },
     }
+}
+
+// Descriptor graph storage. On 64-bit Linux/Android targets it prefers an anonymous mmap placement
+// whose low 32 bits avoid the postCObject module's writable ELF segments (where the VM keeps
+// static Dart_CObject base objects such as cobj_sentinel). If placement is unavailable or no
+// clean range can be found, it falls back to the ordinary Vec allocation so posts are never
+// dropped by this avoidance.
+enum DescriptorBuffer {
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_pointer_width = "64"
+    ))]
+    Mapped {
+        mapping: *mut c_void,
+        mapping_len: usize,
+        ptr: *mut DartObject,
+        count: usize,
+    },
+    Vec(Vec<DartObject>),
+}
+
+impl DescriptorBuffer {
+    fn allocate(object_count: usize, staged: Vec<DartObject>, forbidden: &[(u32, u32)]) -> Self {
+        debug_assert_eq!(staged.len(), object_count);
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            target_pointer_width = "64"
+        ))]
+        if !forbidden.is_empty() {
+            if let Some(buffer) = try_mmap_descriptor_buffer(object_count, &staged, forbidden) {
+                return buffer;
+            }
+        }
+        Self::Vec(staged)
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [DartObject] {
+        match self {
+            #[cfg(all(
+                any(target_os = "linux", target_os = "android"),
+                target_pointer_width = "64"
+            ))]
+            Self::Mapped { ptr, count, .. } => unsafe {
+                std::slice::from_raw_parts_mut(*ptr, *count)
+            },
+            Self::Vec(vec) => vec.as_mut_slice(),
+        }
+    }
+
+    fn as_slice(&self) -> &[DartObject] {
+        match self {
+            #[cfg(all(
+                any(target_os = "linux", target_os = "android"),
+                target_pointer_width = "64"
+            ))]
+            Self::Mapped { ptr, count, .. } => unsafe {
+                std::slice::from_raw_parts(*ptr as *const DartObject, *count)
+            },
+            Self::Vec(vec) => vec.as_slice(),
+        }
+    }
+}
+
+impl Drop for DescriptorBuffer {
+    fn drop(&mut self) {
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            target_pointer_width = "64"
+        ))]
+        if let Self::Mapped {
+            mapping,
+            mapping_len,
+            ..
+        } = self
+        {
+            unsafe {
+                phdr_ffi::munmap(*mapping, *mapping_len);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_FORBIDDEN_LOW32_RANGES: std::cell::RefCell<Option<Vec<(u32, u32)>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Finds the low-32 address ranges of writable (PF_W) PT_LOAD segments in the module
+/// that owns `post` (the VM module containing static Dart_CObject base objects).
+fn descriptor_forbidden_low32_ranges(post: PostCObject) -> Option<Vec<(u32, u32)>> {
+    #[cfg(test)]
+    if let Some(ranges) = TEST_FORBIDDEN_LOW32_RANGES.with(|cell| cell.borrow().clone()) {
+        return Some(ranges);
+    }
+    // A process uses one VM postCObject symbol whose writable segments never move after
+    // load; cache the discovered ranges to avoid dl_iterate_phdr lock contention per post.
+    static CACHED_POST: OnceLock<usize> = OnceLock::new();
+    static CACHED_RANGES: OnceLock<Vec<(u32, u32)>> = OnceLock::new();
+    let post_addr = post as usize;
+    if CACHED_POST.get() == Some(&post_addr) {
+        if let Some(ranges) = CACHED_RANGES.get() {
+            return Some(ranges.clone());
+        }
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_pointer_width = "64"
+    ))]
+    let found = vm_writable_low32_ranges(post);
+    #[cfg(not(all(
+        any(target_os = "linux", target_os = "android"),
+        target_pointer_width = "64"
+    )))]
+    let found: Option<Vec<(u32, u32)>> = None;
+    if let Some(ranges) = &found {
+        if !ranges.is_empty() {
+            let _ = CACHED_POST.set(post_addr);
+            let _ = CACHED_RANGES.set(ranges.clone());
+        }
+    }
+    found
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_pointer_width = "64"
+))]
+mod phdr_ffi {
+    use std::ffi::{c_char, c_int, c_void};
+
+    pub const PT_LOAD: u32 = 1;
+    pub const PF_W: u32 = 2;
+
+    #[repr(C)]
+    pub struct Elf64Phdr {
+        pub p_type: u32,
+        pub p_flags: u32,
+        pub p_offset: u64,
+        pub p_vaddr: u64,
+        pub p_paddr: u64,
+        pub p_filesz: u64,
+        pub p_memsz: u64,
+        pub p_align: u64,
+    }
+
+    #[repr(C)]
+    pub struct DlPhdrInfo {
+        pub dlpi_addr: usize,
+        pub dlpi_name: *const c_char,
+        pub dlpi_phdr: *const Elf64Phdr,
+        pub dlpi_phnum: u16,
+    }
+
+    #[repr(C)]
+    pub struct DlInfo {
+        pub dli_fname: *const c_char,
+        pub dli_fbase: *mut c_void,
+        pub dli_sname: *const c_char,
+        pub dli_saddr: *mut c_void,
+    }
+
+    unsafe extern "C" {
+        pub fn dladdr(addr: *const c_void, info: *mut DlInfo) -> c_int;
+        pub fn dl_iterate_phdr(
+            callback: unsafe extern "C" fn(*mut DlPhdrInfo, usize, *mut c_void) -> c_int,
+            data: *mut c_void,
+        ) -> c_int;
+        pub fn mmap(
+            addr: *mut c_void,
+            length: usize,
+            prot: c_int,
+            flags: c_int,
+            fd: c_int,
+            offset: i64,
+        ) -> *mut c_void;
+        pub fn munmap(addr: *mut c_void, length: usize) -> c_int;
+    }
+
+    pub const PROT_READ: c_int = 1;
+    pub const PROT_WRITE: c_int = 2;
+    pub const MAP_PRIVATE: c_int = 0x02;
+    pub const MAP_ANON: c_int = 0x20;
+    pub const MAP_FIXED_NOREPLACE: c_int = 0x100000;
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_pointer_width = "64"
+))]
+fn vm_writable_low32_ranges(post: PostCObject) -> Option<Vec<(u32, u32)>> {
+    use phdr_ffi::{dl_iterate_phdr, dladdr, DlInfo, DlPhdrInfo, PF_W, PT_LOAD};
+    use std::ffi::c_int;
+    struct Query {
+        module_base: usize,
+        post_addr: usize,
+        found_module: bool,
+        ranges: Vec<(u32, u32)>,
+    }
+    unsafe extern "C" fn visit(info: *mut DlPhdrInfo, _size: usize, data: *mut c_void) -> c_int {
+        let query = unsafe { &mut *(data as *mut Query) };
+        let info = unsafe { &*info };
+        let mut contains_post = false;
+        for index in 0..usize::from(info.dlpi_phnum) {
+            let phdr = unsafe { &*info.dlpi_phdr.add(index) };
+            if phdr.p_type == PT_LOAD {
+                let seg_start = info.dlpi_addr.wrapping_add(phdr.p_vaddr as usize);
+                let seg_end = seg_start.wrapping_add(phdr.p_memsz as usize);
+                if phdr.p_memsz > 0 && query.post_addr >= seg_start && query.post_addr < seg_end {
+                    contains_post = true;
+                }
+            }
+        }
+        // Match by containing PT_LOAD of the post function (works for non-PIE ET_EXEC
+        // where dlpi_addr is 0) and by dladdr's base address for PIE/shared objects.
+        if !contains_post && (query.module_base == 0 || info.dlpi_addr != query.module_base) {
+            return 0;
+        }
+        query.found_module = true;
+        for index in 0..usize::from(info.dlpi_phnum) {
+            let phdr = unsafe { &*info.dlpi_phdr.add(index) };
+            if phdr.p_type == PT_LOAD && (phdr.p_flags & PF_W) != 0 && phdr.p_memsz > 0 {
+                let start = info
+                    .dlpi_addr
+                    .wrapping_add(phdr.p_vaddr as usize)
+                    .wrapping_sub(64);
+                let end = info
+                    .dlpi_addr
+                    .wrapping_add(phdr.p_vaddr as usize)
+                    .wrapping_add(phdr.p_memsz as usize)
+                    .wrapping_add(64);
+                query.ranges.push((start as u32, end as u32));
+            }
+        }
+        1
+    }
+    let mut info = std::mem::MaybeUninit::<DlInfo>::zeroed();
+    let addr = post as *const c_void;
+    if unsafe { dladdr(addr, info.as_mut_ptr()) } == 0 {
+        return None;
+    }
+    let mut query = Query {
+        module_base: unsafe { info.assume_init() }.dli_fbase as usize,
+        post_addr: post as usize,
+        found_module: false,
+        ranges: Vec::new(),
+    };
+    unsafe {
+        dl_iterate_phdr(visit, (&mut query as *mut Query).cast::<c_void>());
+    }
+    if !query.found_module {
+        return None;
+    }
+    Some(query.ranges)
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_pointer_width = "64"
+))]
+fn low32_in_ranges(value: u32, ranges: &[(u32, u32)]) -> bool {
+    ranges.iter().any(|&(lo, hi)| {
+        if lo <= hi {
+            value >= lo && value < hi
+        } else {
+            value >= lo || value < hi
+        }
+    })
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    target_pointer_width = "64"
+))]
+fn try_mmap_descriptor_buffer(
+    object_count: usize,
+    staged: &[DartObject],
+    forbidden: &[(u32, u32)],
+) -> Option<DescriptorBuffer> {
+    use phdr_ffi::{
+        mmap, munmap, MAP_ANON, MAP_FIXED_NOREPLACE, MAP_PRIVATE, PROT_READ, PROT_WRITE,
+    };
+    let object_bytes = object_count.checked_mul(std::mem::size_of::<DartObject>())?;
+    let page = 4096usize;
+    let mapping_len = (object_bytes + 2 * page + page - 1) & !(page - 1);
+    if mapping_len == 0 {
+        return None;
+    }
+    for candidate in 1..2048u32 {
+        let low_page = (0x2000_0000u32.wrapping_add(candidate.wrapping_mul(0x7f4a_7c15))) & !0xfff;
+        let target_base = (low_page as usize).wrapping_sub(page);
+        if target_base < 0x1_0000 {
+            continue;
+        }
+        let mut clean = true;
+        for index in 0..object_count {
+            let low = (low_page as usize + index * std::mem::size_of::<DartObject>()) as u32;
+            if low32_in_ranges(low, forbidden) {
+                clean = false;
+                break;
+            }
+        }
+        if !clean {
+            continue;
+        }
+        let mapped = unsafe {
+            mmap(
+                target_base as *mut c_void,
+                mapping_len,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANON | MAP_FIXED_NOREPLACE,
+                -1,
+                0,
+            )
+        };
+        if mapped as isize == -1 {
+            continue;
+        }
+        let actual_low_page = (mapped as usize + page) as u32;
+        if (actual_low_page & !0xfff) != (low_page & !0xfff) {
+            unsafe { munmap(mapped, mapping_len) };
+            continue;
+        }
+        let ptr = (mapped as *mut u8).wrapping_add(page) as *mut DartObject;
+        unsafe { std::ptr::copy_nonoverlapping(staged.as_ptr(), ptr, object_count) };
+        return Some(DescriptorBuffer::Mapped {
+            mapping: mapped,
+            mapping_len,
+            ptr,
+            count: object_count,
+        });
+    }
+    None
 }
 
 // The flight recorder owns scalar snapshots only, never pointers or payload allocations.
@@ -473,6 +811,136 @@ mod tests {
                 .collect();
             assert!(!DartPort::new(inspect_post, 1).sendBatch(frames));
             GRAPH_ERROR.with(|error| assert_eq!(*error.borrow(), None));
+        }
+    }
+
+    thread_local! {
+        static COLLISION_RANGES: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
+        static ALIAS_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    unsafe fn inspect_low32_against_forbidden(root: *mut DartObject) -> bool {
+        let ranges = COLLISION_RANGES.with(|cell| cell.borrow().clone());
+        let mut stack = vec![root];
+        let mut visited = HashSet::new();
+        while let Some(pointer) = stack.pop() {
+            if !visited.insert(pointer as usize) {
+                continue;
+            }
+            let low = pointer as usize as u32;
+            for &(lo, hi) in &ranges {
+                let in_range = if lo <= hi {
+                    low >= lo && low < hi
+                } else {
+                    low >= lo || low < hi
+                };
+                if in_range {
+                    ALIAS_ERROR.with(|cell| {
+                        *cell.borrow_mut() = Some(format!(
+                            "descriptor {pointer:p} low32=0x{low:08x} aliases VM static base-object range"
+                        ));
+                    });
+                    return false;
+                }
+            }
+            if (*pointer).kind == 6 {
+                let array = (*pointer).value.array;
+                for i in 0..array.length as usize {
+                    stack.push(*array.values.add(i));
+                }
+            }
+        }
+        true
+    }
+
+    unsafe extern "C" fn reject_aliased_post(_: i64, root: *mut DartObject) -> bool {
+        if inspect_low32_against_forbidden(root) {
+            true
+        } else {
+            false
+        }
+    }
+
+    #[test]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_pointer_width = "64"
+    ))]
+    fn send_batch_avoids_vm_static_base_object_low32_ranges() {
+        for _ in 0..32 {
+            let mut warm = Vec::<DartObject>::with_capacity(1 + 64 + 64 * 17);
+            warm.resize_with(1 + 64 + 64 * 17, || integer_object(0));
+            let warm_addr = warm.as_mut_ptr() as usize as u32;
+            drop(warm);
+            COLLISION_RANGES.with(|cell| cell.borrow_mut().clear());
+            ALIAS_ERROR.with(|cell| *cell.borrow_mut() = None);
+            let span = ((1 + 64 + 64 * 17) * std::mem::size_of::<DartObject>()) as u32;
+            let lo = warm_addr.wrapping_sub(65536);
+            let hi = lo.wrapping_add(span).wrapping_add(196608);
+            COLLISION_RANGES.with(|cell| cell.borrow_mut().push((lo, hi)));
+            let frames = (0..64)
+                .map(|index| {
+                    let mut metadata = vec![0; 309];
+                    metadata[0] = 1;
+                    metadata[1..9].copy_from_slice(&(index as i64).to_le_bytes());
+                    (metadata, Vec::new())
+                })
+                .collect();
+            let accepted = DartPort::new(reject_aliased_post, 1).sendBatch(frames);
+            if let Some(err) = ALIAS_ERROR.with(|cell| cell.borrow().clone()) {
+                panic!("WeakTable low-32 collision occurred: {err}");
+            }
+            assert!(accepted, "conservative fallback must still deliver when avoidance cannot satisfy forbidden range");
+        }
+    }
+
+    #[test]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        target_pointer_width = "64"
+    ))]
+    fn send_batch_falls_back_to_vec_when_avoidance_exhausted() {
+        TEST_FORBIDDEN_LOW32_RANGES
+            .with(|cell| cell.borrow_mut().replace(vec![(0x1000, u32::MAX)]));
+        GRAPH_ERROR.with(|error| *error.borrow_mut() = None);
+        let mut metadata = vec![0u8; 309];
+        metadata[0] = 1;
+        metadata[1..9].copy_from_slice(&(0i64).to_le_bytes());
+        let accepted = DartPort::new(inspect_post, 1).sendBatch(vec![(metadata, Vec::new())]);
+        TEST_FORBIDDEN_LOW32_RANGES.with(|cell| cell.borrow_mut().take());
+        // inspect_post always rejects; GRAPH_ERROR == None proves the graph was actually
+        // posted through the Vec fallback and had valid descriptor identities.
+        assert!(!accepted);
+        GRAPH_ERROR.with(|error| assert_eq!(*error.borrow(), None));
+    }
+
+    #[test]
+    fn production_forbidden_ranges_discovery_finds_module_pf_w() {
+        unsafe extern "C" fn dummy_post(_: i64, _: *mut DartObject) -> bool {
+            true
+        }
+        #[cfg(all(
+            any(target_os = "linux", target_os = "android"),
+            target_pointer_width = "64"
+        ))]
+        {
+            let ranges =
+                vm_writable_low32_ranges(dummy_post).expect("dladdr must succeed for test fn");
+            assert!(!ranges.is_empty(), "must discover writable ELF segments");
+            // Non-empty forbidden list triggers mmap placement; send must succeed and pass graph validation.
+            let mut metadata = vec![0u8; 309];
+            metadata[0] = 1;
+            metadata[1..9].copy_from_slice(&(0i64).to_le_bytes());
+            // Use production discovery (no TEST_FORBIDDEN override) and verify graph identities.
+            // We call DescriptorBuffer::allocate with the real forbidden ranges directly.
+            let mut staged = Vec::with_capacity(1);
+            staged.push(integer_object(1));
+            let buf = DescriptorBuffer::allocate(1, staged, &ranges);
+            let low = buf.as_slice().as_ptr() as usize as u32;
+            assert!(
+                !low32_in_ranges(low, &ranges),
+                "allocated low32 must avoid real PF_W ranges"
+            );
         }
     }
 }

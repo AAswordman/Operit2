@@ -5,6 +5,7 @@ import 'dart:ffi';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 
@@ -70,6 +71,28 @@ class FfiCoreTransport implements CoreByteTransport {
       _opening = null;
       Error.throwWithStackTrace(error, stack);
     });
+  }
+
+  /// Opens a connection from a test descriptor and returns its native SendPort id.
+  @visibleForTesting
+  Future<int> debugNativePortForTest(String descriptor) async {
+    final connection = _FfiConnection(
+      jsonDecode(descriptor) as Map<String, dynamic>,
+      onClosed: () {
+        _opening = null;
+        _attached = null;
+        _closed = true;
+      },
+    );
+    _attached = connection;
+    _opening = Future.value(connection);
+    return connection._port.sendPort.nativePort;
+  }
+
+  /// Feeds a decoded batch directly into the production receiver for diagnostics tests.
+  @visibleForTesting
+  void debugDeliverForTest(dynamic batch) {
+    _attached?._receive(batch);
   }
 
   /// Releases this isolate's connection without destroying the platform runtime.
@@ -391,12 +414,22 @@ class _FfiConnection implements Finalizable {
     _receiveStage = 'batch';
     _receiveSlot = -1;
     try {
-      final frames = message as List<dynamic>;
+      // Never use `as` casts on untrusted native deliveries: throwing TypeError
+      // queries src_value.GetType(), which for VM-internal Sentinel instances writes
+      // Class.declaration_type_ in a read-only snapshot page and aborts the process.
+      if (message is! List<dynamic>) {
+        throw const FormatException('Core FFI batch is not a List');
+      }
+      final frames = message;
       if (frames.isEmpty) throw const FormatException('Empty Core FFI batch');
       for (index = 0; index < frames.length; index++) {
         _receiveStage = 'frame';
         _receiveSlot = -1;
-        _receiveFrame(frames[index] as List<dynamic>);
+        final frame = frames[index];
+        if (frame is! List<dynamic>) {
+          throw FormatException('Core FFI frame $index is not a List');
+        }
+        _receiveFrame(frame);
         _receivedFrames++;
       }
     } catch (error, stack) {
@@ -405,10 +438,15 @@ class _FfiConnection implements Finalizable {
   }
 
   /// Captures bounded object shapes and aliases without traversing payloads or cycles.
+  ///
+  /// Uses static `is` labels instead of runtimeType / identityHashCode: malformed native
+  /// deliveries can contain VM-internal objects (for example a snapshot Sentinel
+  /// substituted via low-32-bit WeakTable aliasing) on which querying runtimeType writes
+  /// Class.declaration_type_ into a read-only snapshot page and aborts the process.
   String _failureContext(dynamic message, int index) {
     final context = StringBuffer(
-      'diagnostics=ffi-v1 nativePort=${_port.sendPort.nativePort} '
-      'batchType=${message.runtimeType} batchIndex=$index '
+      'diagnostics=ffi-v1-safe nativePort=${_port.sendPort.nativePort} '
+      'batchType=${_typeLabel(message)} batchIndex=$index '
       'receiveBatch=$_receivedBatches receivedFrames=$_receivedFrames '
       'stage=$_receiveStage failingSlot=$_receiveSlot '
       'connectionAgeMs=${_receiveClock.elapsedMilliseconds} '
@@ -416,19 +454,17 @@ class _FfiConnection implements Finalizable {
       'nativeApi=${NativeApi.majorVersion}.${NativeApi.minorVersion}',
     );
     try {
-      context.write(' lifecycle=${SchedulerBinding.instance.lifecycleState}');
+      context.write(' lifecycle=${_lifecycleLabel()}');
     } catch (_) {
       context.write(' lifecycle=unavailable');
     }
     try {
       if (message is! List) return context.toString();
-      context.write(
-        ' batchLength=${message.length} batchIdentity=${identityHashCode(message)}',
-      );
+      context.write(' batchLength=${_safeListLength(message)}');
       if (index < 0 || index >= message.length) return context.toString();
       final frame = message[index];
       context.write(
-        ' frameType=${frame.runtimeType} frame=${_diagnosticShape(frame)}',
+        ' frameType=${_typeLabel(frame)} frame=${_diagnosticShape(frame)}',
       );
       // Inspect the bad frame first, so large batches cannot hide the fault in truncated logs.
       if (frame is List) {
@@ -465,23 +501,64 @@ class _FfiConnection implements Finalizable {
         context.write('\nffi_rx_frames_omitted=${message.length - count}');
       }
     } catch (diagnosticError) {
-      // Diagnostic failures must never replace the original receiver error.
-      context.write(
-        '\nffi_rx_diagnostic_error type=${diagnosticError.runtimeType}',
-      );
+      // Diagnostic failures must never replace the original receiver error, nor query
+      // runtimeType on an error object that might itself be a VM-internal instance.
+      final kind = diagnosticError is FormatException
+          ? 'FormatException'
+          : diagnosticError is StateError
+          ? 'StateError'
+          : diagnosticError is ArgumentError
+          ? 'ArgumentError'
+          : 'Error';
+      context.write('\nffi_rx_diagnostic_error type=$kind');
     }
     return context.toString();
+  }
+
+  /// Static type label that never invokes runtimeType, hashCode or toString().
+  String _typeLabel(dynamic value) {
+    if (value == null) return 'Null';
+    if (value is Uint8List) return 'Uint8List';
+    if (value is int) return 'int';
+    if (value is double) return 'double';
+    if (value is bool) return 'bool';
+    if (value is String) return 'String';
+    if (value is List) return 'List';
+    return 'unknown';
+  }
+
+  String _lifecycleLabel() {
+    switch (SchedulerBinding.instance.lifecycleState) {
+      case AppLifecycleState.resumed:
+        return 'AppLifecycleState.resumed';
+      case AppLifecycleState.inactive:
+        return 'AppLifecycleState.inactive';
+      case AppLifecycleState.paused:
+        return 'AppLifecycleState.paused';
+      case AppLifecycleState.detached:
+        return 'AppLifecycleState.detached';
+      case AppLifecycleState.hidden:
+        return 'AppLifecycleState.hidden';
+      case null:
+        return 'unavailable';
+    }
+  }
+
+  int? _safeListLength(List list) {
+    try {
+      return list.length;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Logs only byte headers and shallow type samples; never invokes arbitrary toString().
   String _diagnosticShape(dynamic value) {
     if (value == null) return 'type=Null';
     if (value is int) return 'type=int value=$value';
-    final result = StringBuffer(
-      'type=${value.runtimeType} identity=${identityHashCode(value)}',
-    );
+    final result = StringBuffer('type=${_typeLabel(value)}');
     if (value is! List) return result.toString();
-    result.write(' length=${value.length}');
+    result.write(' length=${_safeListLength(value)}');
     if (value is Uint8List) {
       if (value.length >= 9) {
         result.write(
@@ -490,7 +567,8 @@ class _FfiConnection implements Finalizable {
       }
       return result.toString();
     }
-    final count = value.length < 16 ? value.length : 16;
+    final length = _safeListLength(value) ?? 0;
+    final count = length < 16 ? length : 16;
     var byteValues = 0;
     var lists = 0;
     final types = <String>[];
@@ -500,7 +578,7 @@ class _FfiConnection implements Finalizable {
       if (entry is List) lists++;
       if (i < 8) {
         types.add(
-          '${entry.runtimeType}${entry is List ? "(length=${entry.length})" : ""}',
+          '${_typeLabel(entry)}${entry is List ? "(length=${_safeListLength(entry)})" : ""}',
         );
       }
     }
@@ -550,18 +628,40 @@ class _FfiConnection implements Finalizable {
     }
     _receiveStage = 'metadata';
     _receiveSlot = 0;
-    final bytes = (envelope[0] as Uint8List).asUnmodifiableView();
+    final rawBytes = envelope[0];
+    if (rawBytes is! Uint8List) {
+      throw const FormatException('Core FFI metadata slot is not Uint8List');
+    }
+    final bytes = rawBytes.asUnmodifiableView();
     final buffers = <CoreLinkSharedBuffer>[];
     for (var index = 1; index < envelope.length; index += 4) {
       _receiveStage = 'receipt';
       _receiveSlot = index;
-      final token = envelope[index] as int;
+      final rawToken = envelope[index];
+      if (rawToken is! int) {
+        throw FormatException('Core FFI receipt token at $index is not int');
+      }
+      final token = rawToken;
       _receiveSlot = index + 1;
-      final receipt = envelope[index + 1] as Uint8List;
+      final rawReceipt = envelope[index + 1];
+      if (rawReceipt is! Uint8List) {
+        throw FormatException(
+          'Core FFI receipt view at ${index + 1} is not Uint8List',
+        );
+      }
+      final receipt = rawReceipt;
       _receiveSlot = index + 2;
-      final address = envelope[index + 2] as int;
+      final rawAddress = envelope[index + 2];
+      if (rawAddress is! int) {
+        throw FormatException('Core FFI address at ${index + 2} is not int');
+      }
+      final address = rawAddress;
       _receiveSlot = index + 3;
-      final length = envelope[index + 3] as int;
+      final rawLength = envelope[index + 3];
+      if (rawLength is! int) {
+        throw FormatException('Core FFI length at ${index + 3} is not int');
+      }
+      final length = rawLength;
       if (receipt.length != 1 || token == 0 || address == 0 || length < 0) {
         throw const FormatException('Invalid Core FFI buffer receipt');
       }
