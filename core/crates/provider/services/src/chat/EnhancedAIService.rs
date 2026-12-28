@@ -255,6 +255,7 @@ impl MessageCancellationToken {
 #[derive(Clone, Debug, Default)]
 pub struct ChatGuidanceInbox {
     state: Arc<Snapshot<ChatGuidanceInboxState>>,
+    waitingChanged: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Clone, Debug)]
@@ -302,12 +303,39 @@ impl ChatGuidanceInbox {
     }
 
     pub fn enqueueWaiting(&self, id: i64) -> bool {
-        self.state.update(|state| {
+        let accepted = self.state.update(|state| {
             if !state.accepting || state.waiting.contains(&id) { return false; }
             state.waiting.push(id);
             state.pending.push_back(ChatGuidance::Waiting(id));
             true
-        })
+        });
+        if accepted { self.waitingChanged.notify_one(); }
+        accepted
+    }
+
+    /// Race only model I/O. Never drop a tool future or a partially received tool call.
+    async fn modelRequest<T>(
+        inbox: Option<&Self>, toolCall: &AtomicBool, request: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let Some(inbox) = inbox else { return Some(request.await); };
+        let waiting = async {
+            loop {
+                let notified = inbox.waitingChanged.notified();
+                if !toolCall.load(Ordering::Acquire) && inbox.state.update(|state| {
+                    if !state.pending.iter().any(|item| matches!(item, ChatGuidance::Waiting(_))) {
+                        return false;
+                    }
+                    state.reserved = state.pending.len();
+                    true
+                }) { return; }
+                notified.await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = waiting => None,
+            output = request => Some(output),
+        }
     }
 
     /// A withdrawal racing the final tool result either wins or leaves delivery intact.
@@ -582,6 +610,10 @@ pub struct ResponseRound {
 }
 
 impl ResponseRound {
+    fn hasToolCall(&self) -> bool {
+        self.state.parts().iter().any(|part| part.kind == MessagePartKind::ToolCall)
+    }
+
     /// Creates the single semantic accumulator for a provider round.
     pub fn new() -> Self {
         Self { state: AiResponseState::default(), roundIndex: 0 }
@@ -2025,6 +2057,7 @@ impl EnhancedAIService {
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
         let (turnUsage, tokenRequest);
+        let toolCall = AtomicBool::new(false);
         let providerResult = {
             let mut service = operit_host_api::tracked_lock!("aiService", runtime.aiService);
             if !self.isExecutionContextActive(&execContext) {
@@ -2045,13 +2078,16 @@ impl EnhancedAIService {
                 String::new(),
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
-            service
-                .send_message(options.provider_request(
+            ChatGuidanceInbox::modelRequest(options.guidanceInbox.as_ref(), &toolCall,
+                service.send_message(options.provider_request(
                     &runtime,
                     &execContext.conversationHistory,
                     &window.availableTools,
-                ))
-                .await
+                ))).await
+        };
+        let Some(providerResult) = providerResult else {
+            self.pauseModelRequest(&runtime, &turnUsage, &tokenRequest).await;
+            return Ok(());
         };
         let mut provider_stream = match providerResult {
             Ok(stream) => stream,
@@ -2079,7 +2115,7 @@ impl EnhancedAIService {
         let mut chunkCount = 0;
         let activeExecutionState = self.shared_state.clone();
         let mut collectionError = None;
-        provider_stream
+        let completed = ChatGuidanceInbox::modelRequest(options.guidanceInbox.as_ref(), &toolCall, provider_stream
             .collect(&mut |event| {
                 if !Self::isExecutionContextActiveInSharedState(&activeExecutionState, &execContext)
                     || collectionError.is_some()
@@ -2109,8 +2145,12 @@ impl EnhancedAIService {
                 chunkCount += 1;
                 totalChars += event.payload_bytes();
                 collectionError = Self::forwardResponseEvent(&mut execContext, &responseStream, event).err();
-            })
-            .await;
+                toolCall.store(execContext.roundManager.hasToolCall(), Ordering::Release);
+            })).await;
+        if completed.is_none() {
+            self.pauseModelRequest(&runtime, &turnUsage, &tokenRequest).await;
+            return Ok(());
+        }
         if let Some(error) = collectionError {
             return Err(AiServiceError::RequestFailed(error));
         }
@@ -2184,6 +2224,14 @@ impl EnhancedAIService {
             return Err(error);
         }
         self.finishSendRequest(&options, &runtime, execContext, responseStream).await
+    }
+
+    /// Close only this provider request. The outer turn persists its partial output,
+    /// commits the reserved submissions and continues using the same execution lease.
+    async fn pauseModelRequest(&self, runtime: &SendMessageRuntime, usage: &TurnTokenUsage, request: &RequestTokenUsage) {
+        request.markStatus(UsageRequestStatus::CANCELLED);
+        runtime.aiService.lock().await.cancel_streaming();
+        usage.finishRequest(request, self.provider_runtime_context.support()).await;
     }
 
     async fn finishSendRequest(
@@ -2474,6 +2522,7 @@ impl EnhancedAIService {
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
         let (turnUsage, tokenRequest);
+        let toolCall = AtomicBool::new(false);
         let responseResult = {
             let mut service = operit_host_api::tracked_lock!("aiService", runtime.aiService);
             if !self.isExecutionContextActive(context) {
@@ -2495,7 +2544,12 @@ impl EnhancedAIService {
                 String::new(),
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
-            service.send_message(options.provider_request(runtime, currentChatHistory, availableTools)).await
+            ChatGuidanceInbox::modelRequest(options.guidanceInbox.as_ref(), &toolCall,
+                service.send_message(options.provider_request(runtime, currentChatHistory, availableTools))).await
+        };
+        let Some(responseResult) = responseResult else {
+            self.pauseModelRequest(runtime, &turnUsage, &tokenRequest).await;
+            return Ok(false);
         };
         let mut response = match responseResult {
             Ok(response) => response,
@@ -2532,7 +2586,7 @@ impl EnhancedAIService {
         let mut chunkCount = 0usize;
         let mut totalChars = 0usize;
         let mut collectionError = None;
-        response
+        let completed = ChatGuidanceInbox::modelRequest(options.guidanceInbox.as_ref(), &toolCall, response
             .collect(&mut |event| {
                 if !Self::isExecutionContextActiveInSharedState(&activeExecutionState, context)
                     || collectionError.is_some()
@@ -2545,8 +2599,12 @@ impl EnhancedAIService {
                 chunkCount += 1;
                 totalChars += event.payload_bytes();
                 collectionError = Self::forwardResponseEvent(context, collector, event).err();
-            })
-            .await;
+                toolCall.store(context.roundManager.hasToolCall(), Ordering::Release);
+            })).await;
+        if completed.is_none() {
+            self.pauseModelRequest(runtime, &turnUsage, &tokenRequest).await;
+            return Ok(false);
+        }
         if let Some(error) = collectionError {
             return Err(AiServiceError::RequestFailed(error));
         }
@@ -3969,6 +4027,39 @@ mod cancellation_tests {
 #[cfg(test)]
 mod guidance_tests {
     use super::{ChatGuidance, ChatGuidanceInbox, EnhancedAISharedState, SendMessageOptions};
+    use std::sync::atomic::AtomicBool;
+
+    #[tokio::test]
+    async fn waiting_wakes_a_stalled_model_but_guidance_and_withdrawal_do_not() {
+        let inbox = ChatGuidanceInbox::default();
+        let tool = AtomicBool::new(false);
+        let mut request = Box::pin(ChatGuidanceInbox::modelRequest(
+            Some(&inbox), &tool, std::future::pending::<()>(),
+        ));
+        inbox.enqueue("next round".into()).unwrap();
+        assert!(futures_util::poll!(&mut request).is_pending());
+        assert!(inbox.enqueueWaiting(1));
+        assert!(inbox.withdrawWaiting(1));
+        assert!(futures_util::poll!(&mut request).is_pending());
+        assert!(inbox.enqueueWaiting(2));
+        assert!(futures_util::poll!(&mut request).is_ready());
+        assert!(!inbox.withdrawWaiting(2));
+        assert_eq!(inbox.drainOrClose(), [ChatGuidance::Text("next round".into()), ChatGuidance::Waiting(2)]);
+    }
+
+    #[tokio::test]
+    async fn waiting_protects_tool_call_until_results_are_ready() {
+        let inbox = ChatGuidanceInbox::default();
+        assert!(inbox.enqueueWaiting(1));
+        let tool = AtomicBool::new(true);
+        let completed = ChatGuidanceInbox::modelRequest(Some(&inbox), &tool, async { "finished" }).await;
+        assert_eq!(completed, Some("finished"));
+        assert!(inbox.reserveAtToolBoundary());
+        assert_eq!(inbox.drainOrClose(), [ChatGuidance::Waiting(1)]);
+        assert!(inbox.enqueueWaiting(2));
+        let next = ChatGuidanceInbox::modelRequest(Some(&inbox), &AtomicBool::new(false), async { "stale" }).await;
+        assert_eq!(next, None);
+    }
 
     #[test]
     fn guidance_withdrawal_and_tool_boundary_have_one_winner() {

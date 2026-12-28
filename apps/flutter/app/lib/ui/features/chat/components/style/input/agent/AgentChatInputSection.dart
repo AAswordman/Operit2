@@ -1204,7 +1204,9 @@ class _InputBody extends StatelessWidget {
               tooltip: showCancelAction
                   ? l10n.cancel
                   : showQueueAction
-                  ? l10n.chatQueueAddMessage
+                  ? (onWaitForToolMessage == null
+                        ? l10n.chatQueueAddMessage
+                        : l10n.chatWaitForTool)
                   : showMissingHost
                   ? l10n.chatRouteClaimHostPrompt
                   : (canSendMessage ? l10n.send : ''),
@@ -1212,7 +1214,7 @@ class _InputBody extends StatelessWidget {
                 if (showCancelAction) {
                   onCancelMessage();
                 } else if (showQueueAction) {
-                  onQueueMessage();
+                  (onWaitForToolMessage ?? onQueueMessage)();
                 } else if (showMissingHost || canSendMessage) {
                   onSendMessage();
                 } else {

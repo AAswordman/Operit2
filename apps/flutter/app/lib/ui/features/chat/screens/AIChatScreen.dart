@@ -2655,7 +2655,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     unawaited(_sendMessageWithHooks(_BusyDraftSendMode.guide));
   }
 
-  /// Waits for active tools to finish before the next model request.
+  /// Protects tool batches and lets Core handle a turn that closed during preflight.
   void _waitForToolMessage() {
     unawaited(_sendMessageWithHooks(_BusyDraftSendMode.wait));
   }
@@ -2666,6 +2666,12 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// visible as a toast instead of surfacing only as an uncaught zone error.
   Future<void> _sendMessageWithHooks(_BusyDraftSendMode busyMode) async {
     if (_waitingSendInFlight || _pendingQueueEnqueueInFlight) return;
+    // Keyboard submission and the primary button use the same delivery policy.
+    if (busyMode != _BusyDraftSendMode.guide && _isQueueBlocked) {
+      busyMode = _inputProcessingState.tag == 'Summarizing'
+          ? _BusyDraftSendMode.queue
+          : _BusyDraftSendMode.wait;
+    }
     if (busyMode == _BusyDraftSendMode.wait) _waitingSendInFlight = true;
     try {
       await _sendMessageWithHooksInner(busyMode);

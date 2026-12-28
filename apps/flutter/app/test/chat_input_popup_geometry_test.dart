@@ -20,6 +20,46 @@ void main() {
   setUp(ClientLogger.initialize);
   for (final agent in [false, true]) {
     testWidgets(
+      '${agent ? 'agent' : 'classic'} sends at the tool boundary by default and keeps explicit queueing',
+      (tester) async {
+        final controller = TextEditingController(text: 'next input');
+        final focus = FocusNode();
+        addTearDown(controller.dispose);
+        addTearDown(focus.dispose);
+        final actions = <String>[];
+        await tester.pumpWidget(
+          OperitTheme(
+            initialThemePreferenceSnapshot:
+                UserPreferencesManager.defaultThemePreferenceSnapshot,
+            initialThemeIsReady: false,
+            unconfiguredChildEnabled: true,
+            hostInteractionHostsEnabled: false,
+            child: Scaffold(
+              body: _composer(
+                agent: agent,
+                controller: controller,
+                focus: focus,
+                viewModel: ChatViewModel(bridge: ComposerMetadataBridge()),
+                mention: null,
+                actions: actions,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chat.send')));
+        await tester.pumpAndSettle();
+        expect(actions, ['wait']);
+        await tester.tap(find.byKey(const ValueKey('chat.send-options')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('chat.send-option.queue')));
+        await tester.pumpAndSettle();
+        expect(actions, ['wait', 'queue']);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
       '${agent ? 'agent' : 'classic'} mention moves with its composer between page overlays',
       (tester) async {
         tester.view.devicePixelRatio = 1;
@@ -575,20 +615,23 @@ Widget _composer({
   required ChatViewModel viewModel,
   required Widget? mention,
   String? chatId,
+  List<String>? actions,
   List<PendingQueueMessageItem> queue = const [],
 }) => agent
     ? AgentChatInputSection(
         key: key,
         controller: controller,
         focusNode: focus,
-        isLoading: false,
+        isLoading: actions != null,
         inputState: AlwaysStoppedAnimation(InputProcessingState.idle()),
         mentionSuggestionPanel: mention,
         viewModel: viewModel,
         currentChatId: chatId,
         pendingQueueMessages: queue,
         onSendMessage: () {},
-        onQueueMessage: () {},
+        onQueueMessage: () => actions?.add('queue'),
+        onWaitForToolMessage: actions == null ? null : () => actions.add('wait'),
+        onGuideMessage: actions == null ? null : () => actions.add('guide'),
         onCancelMessage: () {},
         voiceInput: createIdleVoiceInputSession(),
       )
@@ -596,14 +639,16 @@ Widget _composer({
         key: key,
         controller: controller,
         focusNode: focus,
-        isLoading: false,
+        isLoading: actions != null,
         inputState: AlwaysStoppedAnimation(InputProcessingState.idle()),
         mentionSuggestionPanel: mention,
         viewModel: viewModel,
         currentChatId: chatId,
         pendingQueueMessages: queue,
         onSendMessage: () {},
-        onQueueMessage: () {},
+        onQueueMessage: () => actions?.add('queue'),
+        onWaitForToolMessage: actions == null ? null : () => actions.add('wait'),
+        onGuideMessage: actions == null ? null : () => actions.add('guide'),
         onCancelMessage: () {},
         voiceInput: createIdleVoiceInputSession(),
       );
