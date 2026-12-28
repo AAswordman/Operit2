@@ -1,5 +1,6 @@
 use super::AIService::InputEstimate;
 use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
+use operit_model::MessagePart::MessagePartKind;
 use super::ApiKeyProvider::KeyGetter;
 use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::ProviderHttp::KeyAuthentication;
@@ -1075,7 +1076,11 @@ impl OpenAIProvider {
                         first_output.mark_output();
                     }
                     for event in state.chunks[emitted_before..].iter().cloned() {
-                        if let AiResponseEvent::Text { text, .. } = &event { emitter.emit_chunk(text); }
+                        match &event {
+                            AiResponseEvent::Text { text, .. }
+                            | AiResponseEvent::TextDelta { kind: MessagePartKind::Thinking, text, .. } => emitter.emit_chunk(text),
+                            _ => {}
+                        }
                         output.emit(event);
                     }
                     processed?;
@@ -1445,27 +1450,18 @@ impl OpenAIProvider {
                     }
                 }
             }
-            "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
+            "response.reasoning_text.delta" | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.done" | "response.reasoning_summary_text.done" => {
                 state.reasoningObserved = true;
-                let delta = normalized
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if !delta.is_empty() {
-                    if let Some(key) = responsesReasoningTextKey(normalized) {
-                        state.emittedResponsesReasoningTextKeys.insert(key);
+                let delta = eventType.ends_with(".delta");
+                let field = if delta { "delta" } else { "text" };
+                if let Some(text) = normalized[field].as_str().filter(|text| !text.is_empty() && *text != "null") {
+                    let first = responsesReasoningTextKey(normalized)
+                        .map(|key| state.emittedResponsesReasoningTextKeys.insert(key));
+                    if delta || first != Some(false) {
+                        state.hasModelOutput = true;
+                        OpenAIResponsesPayloadAdapter::push_reasoning(&mut state.chunks, text, first == Some(true));
                     }
-                    self.processContentDelta(delta, "", state);
-                }
-            }
-            "response.reasoning_text.done" | "response.reasoning_summary_text.done" => {
-                state.reasoningObserved = true;
-                let text = normalized.get("text").and_then(Value::as_str).unwrap_or("");
-                let key = responsesReasoningTextKey(normalized);
-                if !text.is_empty()
-                    && key.is_none_or(|key| state.emittedResponsesReasoningTextKeys.insert(key))
-                {
-                    self.processContentDelta(text, "", state);
                 }
             }
             "response.reasoning_summary_part.done" => {
@@ -1552,7 +1548,6 @@ impl OpenAIProvider {
                             outputIndex,
                             state,
                         );
-                        self.closeAssistantReasoning(state);
                         if let Some(metadataTag) = self
                             .create_responses_reasoning_metadata_tag(&Value::Object(item.clone()))?
                         {
@@ -1860,8 +1855,9 @@ impl OpenAIProvider {
             } else {
                 None
             };
-            if key.is_none_or(|key| state.emittedResponsesReasoningTextKeys.insert(key)) {
-                self.processContentDelta(&text, "", state);
+            if text != "null" && key.is_none_or(|key| state.emittedResponsesReasoningTextKeys.insert(key)) {
+                state.hasModelOutput = true;
+                OpenAIResponsesPayloadAdapter::push_reasoning(&mut state.chunks, &text, true);
             }
         }
     }
@@ -2412,15 +2408,15 @@ fn responsesReasoningTextKey(event: &Value) -> Option<String> {
         .get("output_index")
         .and_then(Value::as_i64)
         .unwrap_or(-1);
-    let contentIndex = event
-        .get("content_index")
-        .and_then(Value::as_i64)
-        .unwrap_or(-1);
+    let section = match event.get("summary_index").and_then(Value::as_i64) {
+        Some(index) => format!("summary_{index}"),
+        None => event.get("content_index").and_then(Value::as_i64).unwrap_or(-1).to_string(),
+    };
     if !itemId.is_empty() {
-        return Some(format!("{itemId}_{contentIndex}"));
+        return Some(format!("{itemId}_{section}"));
     }
     if outputIndex >= 0 {
-        return Some(format!("output_{outputIndex}_{contentIndex}"));
+        return Some(format!("output_{outputIndex}_{section}"));
     }
     None
 }

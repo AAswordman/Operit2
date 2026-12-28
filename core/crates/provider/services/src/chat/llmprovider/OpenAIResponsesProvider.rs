@@ -1,5 +1,6 @@
 use super::AIService::InputEstimate;
 use super::OpenAIProvider::RequestTokenInput;
+use operit_model::MessagePart::MessagePartKind;
 use operit_model::MessagePartData::{MessageProviderData, MessageSearchResult, ResponseReasoning};
 use super::ProviderResponse::{decode_metadata, provider_data};
 use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
@@ -563,12 +564,28 @@ impl OpenAIResponsesPayloadAdapter {
         converted
     }
 
+    /// Appends consecutive sections to one thinking part across hidden reasoning replay records.
+    pub(super) fn push_reasoning(events: &mut Vec<AiResponseEvent>, text: &str, starts_section: bool) {
+        if text.is_empty() { return; }
+        let previous = events.iter().rev().find(|event| !matches!(event,
+            AiResponseEvent::Part(part) if part.content.is_empty() && !part.providerData.responsesReasoning.is_empty()
+        ));
+        let (partId, text) = match previous {
+            Some(AiResponseEvent::TextDelta { partId, kind: MessagePartKind::Thinking, .. }) => {
+                let text = if starts_section { format!("\n\n{text}") } else { text.to_owned() };
+                (partId.clone(), text)
+            }
+            _ => (format!("responses-thinking-{}", events.len()), text.to_owned()),
+        };
+        events.push(AiResponseEvent::TextDelta { partId, kind: MessagePartKind::Thinking, text });
+    }
+
     /// Decodes buffered Responses output in the provider's original item order.
     pub fn parse_non_streaming_response(response: &Value) -> Result<ParsedResponseOutput, AiServiceError> {
         Self::parse_response_events(response, |item, events| {
             events.extend(Self::create_reasoning_metadata_tag(item)?);
             for part in item.get("summary").and_then(Value::as_array).into_iter().flatten() {
-                if let Some(text) = part.get("text").and_then(Value::as_str) { events.push(AiResponseEvent::thinking(text)); }
+                if let Some(text) = part.get("text").and_then(Value::as_str) { Self::push_reasoning(events, text, true); }
             }
             Ok(())
         }, |_| Ok(None))
@@ -593,7 +610,7 @@ impl OpenAIResponsesPayloadAdapter {
                         if let Some(text) = part.get("text").and_then(Value::as_str) {
                             match part.get("type").and_then(Value::as_str) {
                                 Some("output_text" | "text") if !commentary => events.push(AiResponseEvent::text(text)),
-                                Some("output_text" | "text" | "reasoning_text") => events.push(AiResponseEvent::thinking(text)),
+                                Some("output_text" | "text" | "reasoning_text") => Self::push_reasoning(&mut events, text, true),
                                 _ => {}
                             }
                         }

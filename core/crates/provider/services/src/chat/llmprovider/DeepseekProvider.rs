@@ -84,7 +84,9 @@ impl DeepseekResponsesPayloadAdapter {
     pub fn parse_non_streaming_response(response: &Value) -> Result<ParsedResponseOutput, AiServiceError> {
         OpenAIResponsesPayloadAdapter::parse_response_events(response, |item, events| {
             events.extend(Self::create_reasoning_metadata_tag(item)?);
-            events.extend(Self::reasoning_texts(item).into_iter().map(AiResponseEvent::thinking));
+            for text in Self::reasoning_texts(item) {
+                OpenAIResponsesPayloadAdapter::push_reasoning(events, &text, true);
+            }
             Ok(())
         }, Self::create_commentary_metadata_tag)
     }
