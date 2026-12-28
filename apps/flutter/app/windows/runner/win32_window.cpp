@@ -185,9 +185,9 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
     case WM_SIZE: {
-      RECT rect = GetClientArea();
-      if (child_content_ != nullptr) {
-        // Size and position the child window.
+      // Keep Flutter's last layout while Windows reports the minimized icon size.
+      if (wparam != SIZE_MINIMIZED && child_content_ != nullptr) {
+        const RECT rect = GetClientArea();
         MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
                    rect.bottom - rect.top, TRUE);
       }
