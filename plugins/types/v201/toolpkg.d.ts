@@ -1281,6 +1281,10 @@ export namespace ToolPkg {
      */
     useEnglish?: boolean;
     /**
+     * Indicates whether this request allows model tools during composition and finalization, including estimates.
+     */
+    toolsEnabled?: boolean;
+    /**
      * Contains user input before prompt processing.
      */
     rawInput?: string;
@@ -1346,6 +1350,10 @@ export namespace ToolPkg {
      * Requests English prompt text from the host pipeline.
      */
     useEnglish?: boolean;
+    /**
+     * Indicates whether the request allows model tools.
+     */
+    toolsEnabled?: boolean;
     /**
      * Contains user input before prompt processing.
      */
@@ -1889,6 +1897,10 @@ export namespace ToolPkg {
      * Reports whether the chat is processing a request.
      */
     isProcessing?: boolean;
+    /**
+     * Indicates whether model tools are enabled when submission is requested.
+     */
+    toolsEnabled?: boolean;
     /**
      * Identifies the active chat input mode.
      */

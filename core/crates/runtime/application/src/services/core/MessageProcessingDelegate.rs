@@ -808,9 +808,9 @@ struct MessageProcessingCallbacks {
 
 impl SendMessageCallbacks for MessageProcessingCallbacks {
     /// Records the actual finalized device prompt only for persisted executions.
-    fn onSystemPrompt(&self, system: &mut String) -> Result<Option<PromptTurn>, String> {
+    fn onSystemPrompt(&self, system: &mut String, toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
         match &self.environment {
-            Some(submission) => submission.prepare(system),
+            Some(submission) => submission.prepare(system, toolsEnabled),
             None => Ok(None),
         }
     }

@@ -39,6 +39,7 @@ use crate::runtime_support::{
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
+use operit_model::ChatMessage::SWITCH_EXTENSION;
 use operit_model::ContextWindowBreakdown::ContextWindowBreakdown;
 use operit_model::FunctionType::FunctionType;
 use operit_model::InputProcessingState::InputProcessingState;
@@ -178,7 +179,7 @@ impl EnhancedAISharedState {
 
 pub trait SendMessageCallbacks: Send + Sync {
     /// Commits a device transition against the finalized prompt before the new input is appended.
-    fn onSystemPrompt(&self, _system: &mut String) -> Result<Option<PromptTurn>, String> {
+    fn onSystemPrompt(&self, _system: &mut String, _toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
         Ok(None)
     }
 
@@ -497,6 +498,7 @@ impl MessageExecutionContext {
 #[derive(Default)]
 pub struct HistoryFinalization {
     pinnedSystem: Option<String>,
+    toolsDisabled: bool,
     fileDirectory: Option<String>,
 }
 
@@ -567,6 +569,7 @@ pub enum PromptPreparationPurpose {
 }
 
 pub struct RuntimePromptHistoryHooks {
+    toolsEnabled: bool,
     purpose: PromptPreparationPurpose,
     prompt_hooks: Arc<PromptHookRegistry>,
 }
@@ -597,6 +600,7 @@ impl PromptHistoryHookDispatcher for RuntimePromptHistoryHooks {
                 function_type: None,
                 prompt_function_type: Some(context.prompt_function_type.clone()),
                 use_english: context.use_english,
+                tools_enabled: Some(self.toolsEnabled),
                 raw_input: None,
                 processed_input: Some(context.processed_input.clone()),
                 chat_history: context.chat_history.clone(),
@@ -955,6 +959,17 @@ impl EnhancedAIService {
         Ok(metadata)
     }
 
+    /// Removes automatic device prompts before hooks see tool-free history, preserving user-written handoffs.
+    fn takeDevicePrompt(history: &mut Vec<PromptTurn>, toolsDisabled: bool) -> Option<String> {
+        if toolsDisabled {
+            history.retain(|turn| !turn.metadata.contains_key(SWITCH_EXTENSION));
+            return None;
+        }
+        history.first().is_some_and(|turn| {
+            turn.kind == PromptTurnKind::SYSTEM && turn.metadata.contains_key(SWITCH_EXTENSION)
+        }).then(|| history.remove(0).content)
+    }
+
     /// Applies the committed prefix after hooks, then places a new switch before the current input.
     fn finalizeHistory(
         mut preparedHistory: Vec<PromptTurn>,
@@ -963,19 +978,17 @@ impl EnhancedAIService {
         originalCurrentMessage: &str,
         finalizedCurrentMessage: &str,
     ) -> Result<Vec<PromptTurn>, AiServiceError> {
-        let HistoryFinalization { pinnedSystem, fileDirectory } = context;
+        let HistoryFinalization { pinnedSystem, fileDirectory, toolsDisabled } = context;
         let mut switch = None;
         if pinnedSystem.is_some() || callbacks.is_some() {
             let system = preparedHistory
                 .iter_mut()
                 .find(|turn| turn.kind == PromptTurnKind::SYSTEM)
                 .ok_or_else(|| AiServiceError::RequestFailed("Finalized chat has no system prompt".into()))?;
-            switch = match callbacks {
-                Some(callbacks) => {
-                    callbacks.onSystemPrompt(&mut system.content).map_err(AiServiceError::RequestFailed)?
-                }
-                None => None,
-            };
+            if let Some(callbacks) = callbacks {
+                switch = callbacks.onSystemPrompt(&mut system.content, !toolsDisabled)
+                    .map_err(AiServiceError::RequestFailed)?;
+            }
             if let Some(prefix) = pinnedSystem {
                 system.content = prefix;
             }
@@ -1012,9 +1025,8 @@ impl EnhancedAIService {
         purpose: PromptPreparationPurpose,
         runtime: &SendMessageRuntime,
     ) -> Result<(Vec<PromptTurn>, HistoryFinalization), AiServiceError> {
-        let pinnedSystem = chatHistory.first().is_some_and(|turn| {
-            turn.kind == PromptTurnKind::SYSTEM && turn.metadata.contains_key("host.chat.switch")
-        }).then(|| chatHistory.remove(0).content);
+        let toolsDisabled = runtime.permissionMode == AiPermissionMode::Disabled;
+        let pinnedSystem = Self::takeDevicePrompt(&mut chatHistory, toolsDisabled);
         let config = &runtime.modelConfig;
         let useToolCallApi = config.capabilities.toolCall;
         let chatModelHasDirectImage = config.capabilities.directImage;
@@ -1022,10 +1034,11 @@ impl EnhancedAIService {
         let chatModelHasDirectVideo = config.capabilities.directVideo;
 
         let history_hooks = RuntimePromptHistoryHooks {
+            toolsEnabled: !toolsDisabled,
             purpose,
             prompt_hooks: self.provider_runtime_context.prompt_hooks(),
         };
-        let (workspacePath, workspaceFolders) = if runtime.permissionMode == AiPermissionMode::Disabled {
+        let (workspacePath, workspaceFolders) = if toolsDisabled {
             (None, Vec::new())
         } else {
             (workspacePath, workspaceFolders)
@@ -1077,7 +1090,7 @@ impl EnhancedAIService {
                 &system_prompt_composer,
                 runtime.useEnglish,
             )).await.map_err(AiServiceError::RequestFailed)?;
-        Ok((history, HistoryFinalization { pinnedSystem, fileDirectory }))
+        Ok((history, HistoryFinalization { pinnedSystem, fileDirectory, toolsDisabled }))
     }
 
     /// Prepares a text-only assistant reply through the real conversation prompt and accounting pipeline.
@@ -1203,6 +1216,7 @@ impl EnhancedAIService {
         )?);
         let prompt_hooks = self.provider_runtime_context.prompt_hooks();
         let finalized = self.applyPromptFinalizeHooks(PromptHookContext {
+            tools_enabled: Some(runtime.permissionMode != AiPermissionMode::Disabled),
             stage: "before_send_to_model".into(),
             function_type: Some(function_type_name(&FunctionType::CHAT).into()),
             prompt_function_type: Some(prompt_function_type_name(&options.promptFunctionType).into()),
@@ -1338,7 +1352,7 @@ impl EnhancedAIService {
         workspaceFolders: Vec<String>,
         runtime: &SendMessageRuntime,
     ) -> Result<Vec<ToolPrompt>, AiServiceError> {
-        if runtime.textOnly || runtime.permissionMode == AiPermissionMode::Disabled { return Ok(Vec::new()); }
+        if runtime.permissionMode == AiPermissionMode::Disabled { return Ok(Vec::new()); }
         let tools = self.getAvailableToolsForFunction(
             functionType.clone(), chatId.clone(), Some(promptFunctionType.clone()),
             Some(runtime.chatConfiguration.profile.id.clone()), None, None, runtime,
@@ -1432,6 +1446,7 @@ impl EnhancedAIService {
             false,
         )?);
         let context = PromptHookContext {
+            tools_enabled: Some(runtime.permissionMode != AiPermissionMode::Disabled),
             stage: "before_finalize_prompt".into(),
             chat_id: chatId,
             function_type: Some(function_type_name(&FunctionType::CHAT).into()),
@@ -1712,9 +1727,12 @@ impl EnhancedAIService {
         let introPrompt = profile.introPrompt.clone();
         let aiName = profile.name.clone();
         let userPreferencesText = profile.userPreferencesText.clone();
-        let permissionMode = self.tool_handler.getToolPermissionSystem()
-            .getAiPermissionMode()
-            .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
+        let permissionMode = if options.textOnly {
+            AiPermissionMode::Disabled
+        } else {
+            self.tool_handler.getToolPermissionSystem().getAiPermissionMode()
+                .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?
+        };
 
         Ok(SendMessageRuntime {
             textOnly: options.textOnly,
@@ -1932,6 +1950,7 @@ impl EnhancedAIService {
             options.isSubTask,
         )?);
         let mut prompt = PromptHookContext {
+            tools_enabled: Some(runtime.permissionMode != AiPermissionMode::Disabled),
             chat_id: options.chatId.clone(),
             function_type: Some(function_type_name(&options.functionType).into()),
             prompt_function_type: Some(prompt_function_type_name(&options.promptFunctionType).into()),
@@ -3120,6 +3139,7 @@ async fn applyToolPromptComposeHooksToAvailableTools(
     let hookContext = ToolExecutionManager::scopeToolRuntimeContext(toolContext,
         prompt_hooks.dispatchToolPromptComposeHooks(PromptHookContext {
         stage: "filter_tool_call_tools".to_string(),
+        tools_enabled: Some(true),
         chat_id: chatId.clone(),
         function_type: Some(function_type_name(&functionType).to_string()),
         prompt_function_type: promptFunctionType
@@ -3320,8 +3340,9 @@ mod provider_error_callback_tests {
 
     impl SendMessageCallbacks for SwitchCallback {
         /// Observes the fully composed target before restoring the previous device prompt.
-        fn onSystemPrompt(&self, system: &mut String) -> Result<Option<PromptTurn>, String> {
+        fn onSystemPrompt(&self, system: &mut String, toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
             assert_eq!(system, "target after hooks");
+            if !toolsEnabled { return Ok(None); }
             *system = "previous device".into();
             Ok(Some(PromptTurn::new(PromptTurnKind::SWITCH, "device delta")))
         }
@@ -3385,6 +3406,30 @@ mod provider_error_callback_tests {
         assert_eq!(next["messages"][1]["content"][0]["signature"], "sig");
     }
 
+    /// Old device instructions must not replace the current tool-free system prompt.
+    #[test]
+    fn disabled_tools_preserve_fresh_prompt_across_device_switches() {
+        let mut prefix = PromptTurn::new(PromptTurnKind::SYSTEM, "previous device");
+        let mut delta = PromptTurn::new(PromptTurnKind::SWITCH, "previous terminal");
+        prefix.metadata.insert(SWITCH_EXTENSION.into(), true.into());
+        delta.metadata.insert(SWITCH_EXTENSION.into(), true.into());
+        let handoff = PromptTurn::new(PromptTurnKind::SWITCH, "user handoff");
+        let mut history = vec![prefix, delta, handoff.clone()];
+        let pinnedSystem = EnhancedAIService::takeDevicePrompt(&mut history, true);
+        assert_eq!(history, [handoff.clone()]);
+        history.insert(0, PromptTurn::new(PromptTurnKind::SYSTEM, "target after hooks"));
+        let result = EnhancedAIService::finalizeHistory(
+            history, HistoryFinalization { pinnedSystem, toolsDisabled: true, fileDirectory: None },
+            Some(&SwitchCallback), "question", "question",
+        ).unwrap();
+        assert_eq!(result, [
+            PromptTurn::new(PromptTurnKind::SYSTEM, "target after hooks"),
+            handoff,
+            PromptTurn::new(PromptTurnKind::USER, "question"),
+        ]);
+    }
+
+    /// Keeps normal device replay intact when tools are enabled.
     #[test]
     fn environment_switch_finalizes_prefix_and_current_input_once() {
         for hasCurrentInput in [false, true] {
@@ -3484,6 +3529,7 @@ mod estimate_hook_tests {
                 fn on_event_async<'a>(&'a self, context: &'a PromptHookContext) -> PromptHookFuture<'a> {
                     Box::pin(async move {
                         if context.chat_id.as_deref() != Some("estimate-routing-test") { return Ok(None); }
+                        assert_eq!(context.tools_enabled, Some(false));
                         self.events.lock().unwrap().push(format!("{}:{}", $name, context.stage));
                         if context.metadata.get("fail") == Some(&json!(true)) {
                             return Err("estimate hook failed".into());
@@ -3512,6 +3558,7 @@ mod estimate_hook_tests {
         prompt_hooks.registerPromptFinalizeHook(probe.clone());
         prompt_hooks.registerPromptEstimateFinalizeHook(probe);
         let dispatcher = RuntimePromptHistoryHooks {
+            toolsEnabled: false,
             purpose: PromptPreparationPurpose::Estimate,
             prompt_hooks: prompt_hooks.clone(),
         };
@@ -3525,6 +3572,7 @@ mod estimate_hook_tests {
         history.stage = "after_prepare_history".into();
         history = dispatcher.dispatch_prompt_history_hooks(history).await.unwrap();
         let context = PromptHookContext {
+            tools_enabled: Some(false),
             chat_id: history.chat_id, prepared_history: history.prepared_history,
             processed_input: Some(history.processed_input), ..Default::default()
         };

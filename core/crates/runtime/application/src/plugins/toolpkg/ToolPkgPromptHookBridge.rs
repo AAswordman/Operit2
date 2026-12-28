@@ -486,6 +486,7 @@ fn prompt_context_to_value(context: &PromptHookContext) -> Value {
         "functionType": context.function_type,
         "promptFunctionType": context.prompt_function_type,
         "useEnglish": context.use_english,
+        "toolsEnabled": context.tools_enabled,
         "rawInput": context.raw_input,
         "processedInput": context.processed_input,
         "chatHistory": context.chat_history,
@@ -522,15 +523,18 @@ mod payload_tests {
         assert_eq!(mutation.prepared_history.unwrap(), context.prepared_history);
         assert!(payload.get("promptFunctionType").is_none());
         assert!(payload.get("functionType").is_none());
+        assert!(payload.get("toolsEnabled").is_none());
 
         let explicit = PromptHookContext {
             prompt_function_type: Some("VOICE".to_string()),
             use_english: Some(false),
+            tools_enabled: Some(false),
             ..context
         };
         let payload = prompt_context_to_value(&explicit);
         assert_eq!(payload["promptFunctionType"], "VOICE");
         assert_eq!(payload["useEnglish"], false);
+        assert_eq!(payload["toolsEnabled"], false);
     }
 
     /// Surfaces the workspace path carried in hook metadata as a top-level payload field.
