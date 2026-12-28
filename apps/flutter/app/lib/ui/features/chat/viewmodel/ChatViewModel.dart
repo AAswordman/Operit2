@@ -396,12 +396,6 @@ class ChatViewModel {
     return _chat.clearPendingQueueAutoDequeueSuppression(chatId: chatId);
   }
 
-  /// Atomically takes the next queued message when its chat has become ready.
-  Future<core_proxy.PendingQueueMessageItem?>
-  takeNextPendingQueueMessageIfReady(String chatId) {
-    return _chat.takeNextPendingQueueMessageIfReady(chatId: chatId);
-  }
-
   /// Restores a queued message after its submit hook rejects delivery.
   Future<void> restorePendingQueueMessage({
     required String chatId,

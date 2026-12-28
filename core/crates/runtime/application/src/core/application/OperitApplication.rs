@@ -230,6 +230,7 @@ impl OperitApplication {
             .bindRuntimeServices(toolHandler.clone(), providerRuntimeContext.clone())
             .expect("tool runtime services must bind exactly once");
         let initializedChatRuntimeHolder = ChatRuntimeHolder::newWithRuntimeDependencies(
+            Arc::downgrade(&chatRuntimeHolder),
             chatFilesystem,
             toolHandler.clone(),
             providerRuntimeContext.clone(),

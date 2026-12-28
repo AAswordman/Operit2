@@ -773,6 +773,9 @@ pub struct MessageProcessingDelegate {
     pub modelConfigManager: ModelConfigManager,
     pub filesystem: Option<VisualFileSystem>,
     executionStateByChatIdFlow: MutableStateFlow<HashMap<String, ChatExecutionState>>,
+    pub(crate) pendingQueueStore: std::sync::Weak<crate::services::ChatServiceCore::PendingChatQueueStore>,
+    /// Only the submitting delegate owns this signal. Background clones cannot acknowledge another input.
+    pub(crate) queuedInputCommitted: Option<Arc<AtomicBool>>,
     pub scrollToBottomEvent: Vec<()>,
     pub nonFatalErrorEvent: Vec<String>,
     pub nonFatalErrorEventFlow: MutableStateFlow<Option<String>>,
@@ -839,6 +842,8 @@ impl MessageProcessingDelegate {
             tokenStatisticsDelegate: TokenStatisticsDelegate::default(),
             filesystem: None,
             executionStateByChatIdFlow: mutableStateFlow(HashMap::new()),
+            pendingQueueStore: std::sync::Weak::new(),
+            queuedInputCommitted: None,
             scrollToBottomEvent: Vec::new(),
             nonFatalErrorEvent: Vec::new(),
             nonFatalErrorEventFlow: mutableStateFlow(None),
@@ -869,6 +874,8 @@ impl MessageProcessingDelegate {
             tokenStatisticsDelegate: self.tokenStatisticsDelegate.clone(),
             filesystem: self.filesystem.clone(),
             executionStateByChatIdFlow: self.executionStateByChatIdFlow.clone(),
+            pendingQueueStore: self.pendingQueueStore.clone(),
+            queuedInputCommitted: None,
             scrollToBottomEvent: self.scrollToBottomEvent.clone(),
             nonFatalErrorEvent: self.nonFatalErrorEvent.clone(),
             nonFatalErrorEventFlow: self.nonFatalErrorEventFlow.clone(),
@@ -1304,6 +1311,11 @@ impl MessageProcessingDelegate {
         });
         self.dispatchToolPkgChatRuntimeStateChange(&chatId, &changedState.inputProcessingState);
         self.publishWorkState(&chatId, &changedState.inputProcessingState);
+        if !changedState.isProcessing() {
+            if let Some(queues) = self.pendingQueueStore.upgrade() {
+                queues.schedule(&chatId);
+            }
+        }
     }
 
     /// Seeds logical lifecycle state for tests that supply their own execution resources.
@@ -1500,7 +1512,7 @@ impl MessageProcessingDelegate {
             previousWorkId.as_deref(),
         );
         ToolProgressBus::clear();
-        self.updateChatExecutionState(chatId, |state| {
+        self.updateChatExecutionState(chatId.clone(), |state| {
             state.isLoading = true;
             state.currentRound = 0;
             state.taskTitle = Some(title.clone());
@@ -1508,6 +1520,9 @@ impl MessageProcessingDelegate {
                 message: "message_processing".to_string(),
             };
         });
+        if let Some(queues) = self.pendingQueueStore.upgrade() {
+            queues.turnStarted(&chatId);
+        }
         crate::services::WorkActivityService::WorkRequestGuard::new(workId)
     }
 
@@ -2165,6 +2180,9 @@ impl MessageProcessingDelegate {
                 ],
             );
 
+            if let Some(committed) = self.queuedInputCommitted.take() {
+                committed.store(true, Ordering::Release);
+            }
             self.recordCommittedUser(&chatId, turnId, committedUser.timestamp);
             userMessageAdded = true;
             if let Some(provisionalTitle) = provisionalTitle {
