@@ -21,6 +21,7 @@ import '../../../common/ThinkingLevelText.dart';
 import '../../../common/ModelDisplayName.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../common/layout/OverlayGeometry.dart';
+import '../../../main/MainLayoutController.dart';
 import '../../../main/components/SidebarMoreMenu.dart';
 import '../../chat/components/style/input/agent/AgentInputMenuPopup.dart'
     show InputMenuPopupTransition, InputMenuPopupTransitionState;
@@ -58,6 +59,8 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
   GeneratedCoreProxyClients get clients => widget.clients;
   Future<ModelSettingsData>? _future;
   final _settingsSubscriptions = <StreamSubscription<Object?>>[];
+  bool _visible = false;
+  int _visit = 0;
   Map<String, core_proxy.ProviderQuotaSnapshot> _quotaSnapshots =
       const <String, core_proxy.ProviderQuotaSnapshot>{};
 
@@ -66,7 +69,6 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
   void initState() {
     super.initState();
     _future = load();
-    unawaited(_loadQuotaSnapshots(refresh: true));
     _settingsSubscriptions.addAll([
       clients.preferencesFunctionalConfigManager
           .functionModelBindingFlow()
@@ -79,11 +81,25 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
     ]);
   }
 
+  /// The navigation stack retains settings when another main screen opens.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = MainScreenActivityScope.isCurrentScreenOf(context);
+    if (visible == _visible) return;
+    _visible = visible;
+    _visit++;
+    if (visible) {
+      unawaited(_loadQuotaSnapshots(refresh: true));
+    }
+  }
+
   Future<void> _loadQuotaSnapshots({bool refresh = false}) async {
+    final visit = _visit;
     try {
       final state = await clients.servicesProviderQuotaService
           .getQuotaCenterState();
-      if (!mounted) {
+      if (!mounted || visit != _visit) {
         return;
       }
       setState(() {
@@ -91,7 +107,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
           for (final s in state.snapshots) s.providerId: s,
         };
       });
-      if (refresh) await _refreshVisibleProviderQuotas(state);
+      if (refresh) await _refreshVisibleProviderQuotas(state, visit);
     } on CoreLinkError {
       // Surface stays usable even if quota state fails to load.
     }
@@ -100,35 +116,44 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
   /// Core resolves the billing protocol for each profile, including custom endpoints.
   Future<void> _refreshVisibleProviderQuotas(
     core_proxy.ProviderQuotaCenterState state,
+    int visit,
   ) async {
     final configs = {for (final c in state.probeConfigs) c.providerId: c};
     Future<bool>? codexSignedIn;
-    await Future.wait(_quotaSnapshots.values.map((provider) async {
-      final id = provider.providerId;
-      final config = configs[id];
-      if (config?.protocol == core_proxy.ProviderBalanceProtocol.unsupported ||
-          provider.protocol == core_proxy.ProviderBalanceProtocol.unsupported ||
-          provider.protocol == core_proxy.ProviderBalanceProtocol.localCompute) {
-        return;
-      }
-      try {
-        if (provider.protocol == core_proxy.ProviderBalanceProtocol.codexWhamUsage) {
-          codexSignedIn ??= clients.servicesCodexOAuthService
-              .sessionStatus()
-              .then((status) => status.signedIn);
-          if (!await codexSignedIn! || !mounted) return;
+    await Future.wait(
+      _quotaSnapshots.values.map((provider) async {
+        final id = provider.providerId;
+        final config = configs[id];
+        if (config?.protocol ==
+                core_proxy.ProviderBalanceProtocol.unsupported ||
+            provider.protocol ==
+                core_proxy.ProviderBalanceProtocol.unsupported ||
+            provider.protocol ==
+                core_proxy.ProviderBalanceProtocol.localCompute) {
+          return;
         }
-        final snapshot = await clients.servicesProviderQuotaService
-            .refreshProviderQuota(
-              providerId: id,
-              targetNodeId: config?.preferredProbeNodeId,
-            );
-        if (!mounted || !_quotaSnapshots.containsKey(id)) return;
-        setState(() => _quotaSnapshots = {..._quotaSnapshots, id: snapshot});
-      } on CoreLinkError {
-        // Keep this provider's cached balance while the others finish.
-      }
-    }));
+        try {
+          if (provider.protocol ==
+              core_proxy.ProviderBalanceProtocol.codexWhamUsage) {
+            codexSignedIn ??= clients.servicesCodexOAuthService
+                .sessionStatus()
+                .then((status) => status.signedIn);
+            if (!await codexSignedIn! || !mounted || visit != _visit) return;
+          }
+          final snapshot = await clients.servicesProviderQuotaService
+              .refreshProviderQuota(
+                providerId: id,
+                targetNodeId: config?.preferredProbeNodeId,
+              );
+          if (!mounted || visit != _visit || !_quotaSnapshots.containsKey(id)) {
+            return;
+          }
+          setState(() => _quotaSnapshots = {..._quotaSnapshots, id: snapshot});
+        } on CoreLinkError {
+          // Keep this provider's cached balance while the others finish.
+        }
+      }),
+    );
   }
 
   /// Stops observing settings when this responsive panel is removed.

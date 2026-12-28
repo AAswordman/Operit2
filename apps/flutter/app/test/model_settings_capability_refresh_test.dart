@@ -21,6 +21,7 @@ import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatI
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentModelSelectorPopup.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/features/settings/model/ProviderLogo.dart';
+import 'package:operit2/ui/main/MainLayoutController.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'support/chat_voice_input_session.dart';
 import 'package:operit2/data/preferences/AppLanguage.dart';
@@ -159,40 +160,57 @@ void main() {
     }
   });
 
-  testWidgets('balances refresh once per visit, independently of settings edits', (
-    tester,
-  ) async {
-    final bridge = _ModelSettingsBridge();
-    core.ProviderQuotaSnapshot quota(
-      String id,
-      core.ProviderBalanceProtocol protocol,
-    ) =>
-        core.ProviderQuotaSnapshot(
-          providerId: id,
-          providerName: id,
-          providerType: core.ApiProviderType.siliconflow,
-          providerTypeId: 'SILICONFLOW',
-          accountKind: core.QuotaAccountKind.balance,
-          protocol: protocol,
-          status: core.QuotaProbeStatus.stale,
+  testWidgets(
+    'balances refresh once per visit, independently of settings edits',
+    (tester) async {
+      final bridge = _ModelSettingsBridge();
+      core.ProviderQuotaSnapshot quota(
+        String id,
+        core.ProviderBalanceProtocol protocol,
+      ) => core.ProviderQuotaSnapshot(
+        providerId: id,
+        providerName: id,
+        providerType: core.ApiProviderType.siliconflow,
+        providerTypeId: 'SILICONFLOW',
+        accountKind: core.QuotaAccountKind.balance,
+        protocol: protocol,
+        status: core.QuotaProbeStatus.stale,
+      );
+      bridge.quotaSnapshots = [
+        quota(
+          'test-provider',
+          core.ProviderBalanceProtocol.siliconflowUserInfo,
+        ),
+        quota('relay', core.ProviderBalanceProtocol.auto),
+        quota('off', core.ProviderBalanceProtocol.unsupported),
+        quota('local', core.ProviderBalanceProtocol.localCompute),
+      ];
+      final panel = ModelSettingsPanel(
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      Future<void> show(bool active) async {
+        await tester.pumpWidget(
+          _themed(
+            MainScreenActivityScope(isCurrentScreen: active, child: panel),
+          ),
         );
-    bridge.quotaSnapshots = [
-      quota('test-provider', core.ProviderBalanceProtocol.siliconflowUserInfo),
-      quota('relay', core.ProviderBalanceProtocol.auto),
-      quota('off', core.ProviderBalanceProtocol.unsupported),
-      quota('local', core.ProviderBalanceProtocol.localCompute),
-    ];
-    final key = GlobalKey<ModelSettingsPanelState>();
-    for (var visit = 1; visit <= 2; visit++) {
-      await _pumpModelSettings(tester, bridge, key);
-      expect(find.textContaining('34.56'), findsOneWidget);
-      bridge.emitProfiles();
-      await tester.pumpAndSettle();
-      expect(bridge.quotaRequests, ['test-provider', 'relay']);
-      bridge.quotaRequests.clear();
+        await tester.pumpAndSettle();
+      }
+
+      await show(false);
+      expect(bridge.quotaRequests, isEmpty);
+      for (var visit = 1; visit <= 2; visit++) {
+        await show(true);
+        expect(find.textContaining('34.56'), findsOneWidget);
+        bridge.emitProfiles();
+        await tester.pumpAndSettle();
+        await show(false);
+        expect(bridge.quotaRequests, ['test-provider', 'relay']);
+        bridge.quotaRequests.clear();
+      }
       await tester.pumpWidget(const SizedBox.shrink());
-    }
-  });
+    },
+  );
 
   testWidgets('function model mappings expand without decoding errors', (
     tester,
