@@ -50,7 +50,8 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   const [, publish] = ctx.useState<ReturnType<Assistant["snapshot"]> | null>("turn", null);
   const assistant = session.current ??= new Assistant(publish);
   const state = assistant.snapshot();
-  const { phase, question, answer, preview, half, muted } = state;
+  const { phase, question, answer, preview, layout: windowLayout, muted } = state;
+  const half = windowLayout === "half";
   const [zoom, setZoom] = ctx.useState("zoom", false);
   const [short, setShort] = ctx.useState("short", false);
   const travel = ctx.useRef("travel", 0);
@@ -72,18 +73,24 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     ]);
   }
 
+  if (windowLayout === "bubble") return ui.Box({
+    fillMaxSize: true, contentAlignment: "center", backgroundBrush: glass, backgroundShape: circle,
+    modifier: ctx.Modifier.tapGestures({ onTap: () => assistant.resize("half") }),
+  }, [ui.Tooltip({ message: words.half }, orb(ctx, phase, level, "bubble"))]);
+
   if (zoom && preview) return ui.Column({ fillMaxSize: true, background: "#EA211F24", padding: 20,
     modifier: ctx.Modifier.safeDrawingPadding(), spacing: 10, horizontalAlignment: "center" }, [
     ui.Image({ uri: preview, weight: 1, fillMaxWidth: true, contentScale: "inside", contentDescription: words.preview }),
     ui.Button({ text: words.back, shape: pill, containerColor: "#FFFFFFFF", contentColor: ink, onClick: () => setZoom(false) }),
   ]);
 
-  const handle = ui.Box({ width: 130, height: 42, contentAlignment: "center", onClick: () => assistant.toggleSize(),
+  const handle = ui.Box({ width: 130, height: 42, contentAlignment: "center", onClick: () => assistant.resize(half ? "full" : "half"),
     modifier: ctx.Modifier.dragGestures({
       onDragStart: () => { travel.current = 0; },
       onDrag: event => { travel.current += event.deltaY; },
       onDragEnd: async () => {
-        if ((half && travel.current < -18) || (!half && travel.current > 18)) await assistant.toggleSize();
+        if (travel.current > 18) await assistant.resize(half ? "bubble" : "half");
+        if (half && travel.current < -18) await assistant.resize("full");
       },
     }),
   }, [ui.Box({ width: 43, height: 5, background: "#62242328", backgroundShape: pill })]);
@@ -103,12 +110,17 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   if (answer) content.push(ui.Text({ text: answer, fontSize: half ? 17 : 20, color: ink, lineHeight: 1.58, fillMaxWidth: true }));
   if (prompt) content.push(ui.Text({ text: prompt, fontSize: reading ? 15 : 19, color: ink, textAlign: reading ? "start" : "center" }));
   if (state.error) content.push(ui.Text({ text: state.error, color: "#8C2626", fontSize: 14 }));
-  const body = reading ? ui.Row({ weight: 1, fillMaxWidth: true, spacing: 9, paddingVertical: 12, verticalAlignment: "topStart" }, [
-    orb(ctx, phase, level, true),
-    ui.ScrollArea({ weight: 1, fillMaxHeight: true }, [ui.Column({ spacing: 9, paddingTop: 8, fillMaxWidth: true }, content)]),
-  ]) : ui.Column({ weight: 1, fillMaxWidth: true, horizontalAlignment: "center", paddingBottom: short ? 0 : 12 }, [
-    ui.Box({ weight: 1, fillMaxWidth: true, contentAlignment: "center" }, [orb(ctx, phase, level, false)]),
-    ...content,
+  // Keep the canvas mounted as the transcript opens so its motion clock survives.
+  const body = ui.Box({ key: "body", weight: 1, fillMaxWidth: true }, [
+    ui.Column({ fillMaxSize: true, horizontalAlignment: "center", paddingBottom: short ? 0 : 12 }, [
+      ui.Box({ weight: 1, fillMaxWidth: true }, [orb(ctx, phase, level, reading ? "inline" : "center")]),
+      ...(!reading ? content : []),
+    ]),
+    ui.Box({ key: "transcript", modifier: ctx.Modifier.align("topEnd"),
+      animation: { animateContentSize: true, alignment: "topStart", durationMillis: 380, curve: "easeInOut" } },
+      reading ? [ui.ScrollArea({ fillMaxSize: true, paddingStart: 65, paddingVertical: 12 }, [
+        ui.Column({ spacing: 9, paddingTop: 8, fillMaxWidth: true }, content),
+      ])] : []),
   ]);
 
   const attachment = preview ? ui.Row({ fillMaxWidth: true, verticalAlignment: "center", spacing: 10,

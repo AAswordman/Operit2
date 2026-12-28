@@ -86,6 +86,7 @@ test('hides before capture, docks live speech and sends a confirmed image once',
       hide: async () => steps.push('hide'), show: async () => steps.push('show'),
       record: () => audio.promise,
       setBottomHalf: async id => steps.push(['half', id]),
+      setBubble: async id => steps.push(['bubble', id]),
       setFullscreen: async (id, full) => steps.push(['full', id, full]),
     } },
   };
@@ -109,16 +110,22 @@ test('hides before capture, docks live speech and sends a confirmed image once',
   assert.deepEqual(steps, ['hide', 'capture_screenshot', 'show']);
   assert.equal(assistant.snapshot().preview, '/temp/one.png');
   await assistant.primary();
-  await assistant.toggleSize();
+  await assistant.resize('half');
+  assert.equal(assistant.snapshot().layout, 'half');
+  await assistant.resize('bubble');
+  assert.equal(assistant.snapshot().layout, 'bubble');
   await assistant.capture();
   assert.equal(assistant.snapshot().phase, 'listening');
-  assert.equal(assistant.snapshot().half, true);
+  assert.equal(assistant.snapshot().preview, '/temp/one.png');
+  await assistant.resize('half');
   audio.resolve({ audio: [1] });
   await next();
   assert.equal(assistant.snapshot().phase, 'review');
   assert.equal(sent.length, 0);
-  await assistant.toggleSize();
-  assert.deepEqual(steps.slice(3), [['half', 'assistant'], ['full', 'assistant', true]]);
+  await assistant.resize('full');
+  assert.deepEqual(steps.slice(3), [
+    ['half', 'assistant'], ['bubble', 'assistant'], ['half', 'assistant'], ['full', 'assistant', true],
+  ]);
   await assistant.primary();
   await next();
   assert.equal(sent[0].attachments[0].vfsPath, '/space/assistant/screens/one.png');

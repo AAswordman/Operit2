@@ -260,11 +260,14 @@ class RuntimeFloatingWindowController {
         await _close(key, owned);
         return null;
       case 'setBottomHalf':
+      case 'setBubble':
         if (!owned.fill || owned.window.isApplicationWindow) {
-          throw StateError('Bottom docking requires a full-display system window');
+          throw StateError('Docking requires a full-display system window');
         }
         await owned.window
-            .contentCommand('window.bottomHalf')
+            .contentCommand(
+              operation == 'setBubble' ? 'window.bubble' : 'window.bottomHalf',
+            )
             .timeout(_windowRequestTimeout);
         return null;
       case 'setFullscreen':

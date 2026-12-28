@@ -1,10 +1,10 @@
 # 语音助理
 
-在 Android 手机上使用支持 `system_assistant` 和 `setBottomHalf` 的 Operit2 宿主，启用 `com.operit.voice_assistant`。它与「语音通话」可单独启用。需要配置语音识别、当前对话和模型，开启朗读时还需配置语音合成。
+在 Android 手机上使用支持 `system_assistant`、`setBottomHalf` 和 `setBubble` 的 Operit2 宿主，启用 `com.operit.voice_assistant`。它与「语音通话」可单独启用。需要配置语音识别、当前对话和模型，开启朗读时还需配置语音合成。
 
-- 点顶栏麦克风首次打开，按提示允许 Operit2 显示在其他应用上层。系统悬浮窗授权与默认助理选择相互独立。
+- 点顶栏麦克风打开。多个插件注册顶栏入口时，从右上角插件菜单选择「语音助理」。首次使用按提示允许 Operit2 显示在其他应用上层。系统悬浮窗授权与默认助理选择相互独立。
 - 要从别的应用直接唤起，到「设置 → 工具与权限 → 系统授权 → 默认数字助理」选择 Operit2，再使用设备支持的系统助理手势或按键。
-- 助理默认全屏。轻点顶部短横条，或从短横条向下滑动，将窗口收至半屏。上方能直接点按、滑动原应用。向上滑动或轻点短横条恢复全屏。切换大小、重复唤起和离开 Operit 都会保留当前窗口。
+- 助理默认全屏。轻点顶部短横条，或从短横条向下滑动，将窗口收至半屏。再下滑一次会缩成可拖动的光球，光球以外的区域可以操作原应用。点光球回到半屏，向上滑动短横条或轻点它恢复全屏。收起时录音、朗读和待确认的截图都会保留。
 - 背景使用半透明材质。Android 12 及以上在系统启用跨窗口模糊时，磨砂效果只作用于助理覆盖的区域。该效果不读取截图。
 - 轻触麦克风开始说话，首次使用需授权。停顿约一秒或点勾号结束，单次最长 20 秒。普通语音转成文字后发往当前对话。回答时可关闭朗读，或点麦克风打断并提问。点右上角关闭会终止助理当前操作。
 
@@ -18,4 +18,4 @@
 
 [Gemini Live](https://support.google.com/gemini/answer/15274899?hl=en) 的底部操作、[ChatGPT Voice](https://help.openai.com/en/articles/8400625-voice-mode-faq) 的回答字幕、[Claude 语音模式](https://support.claude.com/en/articles/11101966-using-voice-mode) 的对话延续和 [Siri](https://www.apple.com/siri/) 的视觉焦点为交互提供了参考。
 
-界面由 `src/assistant.ui.ts` 用 Compose DSL 构建。`src/orb.ts` 通过 `Canvas` 的径向渐变和 `DrawRibbon` 指令绘制光球，动画帧由 Flutter 生成。聆听时使用实际录音电平，阅读时缩小光球，把空间留给回答。图片通过 DSL 的 `Image` 直接读取临时 VFS 文件。
+界面由 `src/assistant.ui.ts` 用 Compose DSL 构建。`src/orb.ts` 通过 `Canvas` 的径向渐变和 `DrawRibbon` 指令绘制光球，动画帧由 Flutter 生成。空闲时光带缓慢起伏，聆听时随麦克风电平舒展。识别和思考时光带向内盘旋，朗读时两道波纹横穿球心。不同状态沿用同一块画布，光带连续变色、变形和变速。显示对话文字时，光球移到文字左侧并缩小，继续提问时回到中央。截图预览通过 DSL 的 `Image` 直接读取临时 VFS 文件。

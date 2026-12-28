@@ -7,6 +7,8 @@ export const ROUTE = "toolpkg:com.operit.voice_assistant:ui:assistant";
 type Phase = "idle" | "listening" | "recognizing" | "thinking" | "speaking" | "done" |
   "capturing" | "review" | "preparing" | "silent" | "noChat" | "noReply" | "stopping" | "error";
 
+type Layout = "full" | "half" | "bubble";
+
 type Screenshot = { path: string; size: number };
 
 /** Keeps recordings and the unapproved screenshot private to a single overlay. */
@@ -16,7 +18,7 @@ export class Assistant {
   private answer = "";
   private error = "";
   private muted = false;
-  private half = false;
+  private layout: Layout = "full";
   private resizing = false;
   private shot: Screenshot | null = null;
   private chatId = "";
@@ -30,7 +32,7 @@ export class Assistant {
   /** Supplies the DSL image node with the current temporary VFS image. */
   snapshot() {
     return { phase: this.phase, question: this.question, answer: this.answer, muted: this.muted,
-      error: this.error, half: this.half, preview: this.shot ? this.shot.path : null };
+      error: this.error, layout: this.layout, preview: this.shot ? this.shot.path : null };
   }
 
   /** Pushes phase changes without remounting the animated surface. */
@@ -45,16 +47,25 @@ export class Assistant {
     this.display("error");
   }
 
-  /** Changes actual host bounds while leaving the running turn untouched. */
-  async toggleSize(): Promise<void> {
-    if (this.closed || this.resizing || this.phase === "capturing") return;
+  /** Changes only the native bounds, keeping the microphone and current turn alive. */
+  async resize(layout: Layout): Promise<void> {
+    if (this.closed || this.resizing || this.phase === "capturing" || this.layout === layout) return;
     this.resizing = true;
+    const previous = this.layout;
+    const windows = ToolPkg.ui.floatingWindows;
     try {
-      if (this.half) await ToolPkg.ui.floatingWindows.setFullscreen(WINDOW, true);
-      else await ToolPkg.ui.floatingWindows.setBottomHalf(WINDOW);
-      this.half = !this.half;
-    } catch (error) { this.error = String(error); }
-    finally {
+      if (layout === "bubble") {
+        // Replace the large controls before shrinking their native surface.
+        this.layout = layout;
+        this.display(this.phase);
+        await windows.setBubble(WINDOW);
+      } else if (layout === "half") await windows.setBottomHalf(WINDOW);
+      else await windows.setFullscreen(WINDOW, true);
+      this.layout = layout;
+    } catch (error) {
+      this.layout = previous;
+      this.error = String(error);
+    } finally {
       this.resizing = false;
       this.display(this.phase);
     }

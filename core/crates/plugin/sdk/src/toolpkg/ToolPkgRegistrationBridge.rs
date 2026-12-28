@@ -590,6 +590,8 @@ pub fn buildToolPkgRegistrationBridgeScript(restrictHostCapabilities: bool) -> S
                 setFullscreen: function(id, fullscreen) { return windowCommand('setFullscreen', {id:id, fullscreen:fullscreen}); },
                 /** Docks the owned surface while keeping the live content. */
                 setBottomHalf: function(id) { return windowCommand('setBottomHalf', {id:id}); },
+                /** Shrinks the live window into a movable bubble. */
+                setBubble: function(id) { return windowCommand('setBubble', {id:id}); },
                 captureCameraFrame: function(id) { return windowCommand('captureCameraFrame', {id:id}); }
               }
             },

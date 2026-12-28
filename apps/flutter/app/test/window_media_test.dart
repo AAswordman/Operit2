@@ -214,7 +214,9 @@ void main() {
         options: const FloatingWindowOptions(),
         fill: true,
         onWindowCommand: (method, arguments) async {
-          if (method != 'update') throw StateError('Unexpected command $method');
+          if (method != 'update') {
+            throw StateError('Unexpected command $method');
+          }
           updates.add(arguments as Map);
           return null;
         },
@@ -229,7 +231,7 @@ void main() {
         ),
       );
       final child = tester.element(find.text('active'));
-      await frame.currentState!.setFullscreen(false, bottomHalf: true);
+      await frame.currentState!.setLayout(FloatingWindowLayout.bottomHalf);
       await tester.pump();
       expect(updates.single, {
         'fill': false,
@@ -239,11 +241,27 @@ void main() {
         'height': 400,
         'draggable': false,
       });
+      await frame.currentState!.setLayout(FloatingWindowLayout.bubble);
+      await tester.pump();
+      expect(updates.last, {
+        'fill': false,
+        'x': 288,
+        'y': 660,
+        'width': 60,
+        'height': 60,
+        'draggable': true,
+      });
       tester.view.display.size = const Size(2400, 1080);
       await tester.pumpAndSettle();
+      expect(updates.last['x'], 728);
+      expect(updates.last['y'], 220);
+      expect(updates.last['width'], 60);
+      await frame.currentState!.setLayout(FloatingWindowLayout.bottomHalf);
+      await tester.pump();
+      expect(updates.last['draggable'], isFalse);
       expect(updates.last['width'], 800);
       expect(updates.last['y'], 180);
-      await frame.currentState!.setFullscreen(true);
+      await frame.currentState!.setLayout(FloatingWindowLayout.fullscreen);
       await tester.pump();
       expect(updates.last, {'fill': true, 'draggable': false});
       expect(tester.element(find.text('active')), same(child));
@@ -281,15 +299,15 @@ void main() {
         ),
       ),
     );
-    final enter = key.currentState!.setFullscreen(true);
-    final restore = key.currentState!.setFullscreen(false);
+    final enter = key.currentState!.setLayout(FloatingWindowLayout.fullscreen);
+    final restore = key.currentState!.setLayout(FloatingWindowLayout.floating);
     await tester.pumpAndSettle();
     await Future.wait([enter, restore]);
     expect(updates, [true, false]);
     expect(find.text('false'), findsOneWidget);
     fail = true;
     final failed = expectLater(
-      key.currentState!.setFullscreen(true),
+      key.currentState!.setLayout(FloatingWindowLayout.fullscreen),
       throwsStateError,
     );
     await tester.pumpAndSettle();

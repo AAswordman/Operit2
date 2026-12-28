@@ -16,14 +16,14 @@ void main() {
       const center = {'unit': 'fraction', 'value': .5};
 
       /// Mounts the same Canvas with the platform animation preference applied.
-      Widget canvas(bool reduced) => MaterialApp(
+      Widget canvas(bool reduced, {bool compact = false}) => MaterialApp(
         home: MediaQuery(
           data: MediaQueryData(disableAnimations: reduced),
           child: Center(
             child: RepaintBoundary(
               key: capture,
               child: buildComposeDslLayoutForTest(
-                node: const {
+                node: {
                   'type': 'Canvas',
                   'props': {
                     'width': 100,
@@ -31,25 +31,27 @@ void main() {
                     'commands': [
                       {
                         'type': 'Circle',
-                        'cx': center,
-                        'cy': center,
-                        'radius': 48,
+                        'cx': compact ? 20 : center,
+                        'cy': compact ? 20 : center,
+                        'radius': compact ? 16 : 48,
                         'brush': {
                           'type': 'RadialGradient',
-                          'colors': ['#FF0000', '#0000FF'],
+                          'colors': compact
+                              ? ['#00FF00', '#AAFFFF']
+                              : ['#FF0000', '#0000FF'],
                         },
                       },
                       {
                         'type': 'DrawRibbon',
-                        'cx': center,
-                        'cy': center,
-                        'radius': 22,
+                        'cx': compact ? 20 : center,
+                        'cy': compact ? 20 : center,
+                        'radius': compact ? 10 : 22,
                         'width': 7,
                         'amplitude': 3,
                         'angle': 0,
-                        'tilt': .4,
+                        'tilt': compact ? 1.25 : .4,
                         'phase': 0,
-                        'speed': 1,
+                        'speed': compact ? -3 : 1,
                         'brush': {
                           'type': 'VerticalGradient',
                           'colors': ['#00FF00', '#FFFFFF'],
@@ -90,7 +92,26 @@ void main() {
       expect(first[4 * 5050], greaterThan(240));
       expect(first[4 * 5095 + 2], greaterThan(220));
       await tester.pump(const Duration(milliseconds: 450));
-      expect(listEquals(first, await pixels()), isFalse);
+      final moving = await pixels();
+      expect(listEquals(first, moving), isFalse);
+
+      // Retarget the same canvas, including an interruption during the move.
+      await tester.pumpWidget(canvas(false, compact: true));
+      expect(listEquals(moving, await pixels()), isTrue);
+      await tester.pump(const Duration(milliseconds: 190));
+      final during = await pixels();
+      expect(during[4 * 3535], greaterThan(60));
+      expect(during[4 * 3535 + 1], greaterThan(60));
+      await tester.pumpWidget(canvas(false));
+      expect(listEquals(during, await pixels()), isTrue);
+      await tester.pump(const Duration(milliseconds: 90));
+      final returning = await pixels();
+      await tester.pumpWidget(canvas(false, compact: true));
+      expect(listEquals(returning, await pixels()), isTrue);
+      await tester.pump(const Duration(milliseconds: 400));
+      final compact = await pixels();
+      expect(compact[4 * 5050 + 3], 0);
+      expect(compact[4 * 2020 + 1], greaterThan(200));
       await tester.pumpWidget(canvas(true));
       await tester.pump(const Duration(milliseconds: 450));
       expect(listEquals(first, await pixels()), isTrue);

@@ -20,6 +20,19 @@ class _AnimatedComposeCanvasState extends State<_AnimatedComposeCanvas>
     duration: const Duration(seconds: 1),
   )..repeat();
 
+  final _motion = <int, _ContourMotion>{};
+
+  /// Discards tracks when their drawing command leaves the canvas.
+  @override
+  void didUpdateWidget(_AnimatedComposeCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _motion.removeWhere(
+      (i, _) =>
+          i >= widget.commands.length ||
+          oldWidget.commands[i]['type'] != widget.commands[i]['type'],
+    );
+  }
+
   /// Stops the frame source when the host removes this Canvas.
   @override
   void dispose() {
@@ -39,10 +52,106 @@ class _AnimatedComposeCanvasState extends State<_AnimatedComposeCanvas>
           colorScheme: theme.colorScheme,
           textTheme: theme.textTheme,
           clock: _clock,
+          motion: _motion,
         ),
       ),
     );
   }
+}
+
+/// Geometry shared by the gradient circles and their animated ribbon contours.
+typedef _Contour = ({
+  Offset center,
+  double radius,
+  double amplitude,
+  double width,
+  double angle,
+  double tilt,
+  double phase,
+  double speed,
+  Gradient field,
+});
+
+/// Keeps the last painted pose, independently of how often the DSL sends samples.
+class _ContourMotion {
+  /// Starts a newly mounted contour at the requested pose.
+  _ContourMotion(_Contour initial, double now)
+    : _from = initial,
+      _to = initial,
+      _visible = initial,
+      _lastTime = now;
+
+  _Contour _from, _to, _visible;
+  double _lastTime;
+  double _started = -1;
+  double _travel = 0;
+  double _sampled = -1;
+  late double _sampleRadius, _sampleAmplitude;
+
+  /// Morph from the visible shape, even when a second transition interrupts the first.
+  _Contour frame(_Contour next, double now) {
+    if (next != _to) {
+      final samePose =
+          next.center == _to.center &&
+          next.width == _to.width &&
+          next.angle == _to.angle &&
+          next.tilt == _to.tilt &&
+          next.phase == _to.phase &&
+          next.speed == _to.speed &&
+          next.field == _to.field;
+      if (samePose) {
+        // Meter samples arrive faster than the pose transition. Smooth their
+        // target separately so a new sample never restarts the motion.
+        final s = _sampleProgress(now);
+        _sampleRadius = s == 1
+            ? _to.radius
+            : _mix(_sampleRadius, _to.radius, s);
+        _sampleAmplitude = s == 1
+            ? _to.amplitude
+            : _mix(_sampleAmplitude, _to.amplitude, s);
+        _sampled = now;
+      } else {
+        _from = _visible;
+        _started = now;
+        _sampled = -1;
+      }
+      _to = next;
+    }
+    final t = Curves.easeInOut.transform(
+      ((now - _started) / .38).clamp(0.0, 1.0),
+    );
+    final s = _sampleProgress(now);
+    final radius = s == 1 ? next.radius : _mix(_sampleRadius, next.radius, s);
+    final amplitude = s == 1
+        ? next.amplitude
+        : _mix(_sampleAmplitude, next.amplitude, s);
+    final speed = _mix(_from.speed, next.speed, t);
+    // Integrate angular velocity so a change of direction cannot rewind the clock.
+    _travel += (now - _lastTime) * (_visible.speed + speed) * .5;
+    _lastTime = now;
+    _visible = (
+      center: Offset.lerp(_from.center, next.center, t)!,
+      radius: _mix(_from.radius, radius, t),
+      amplitude: _mix(_from.amplitude, amplitude, t),
+      width: _mix(_from.width, next.width, t),
+      angle: _mix(_from.angle, next.angle, t),
+      tilt: _mix(_from.tilt, next.tilt, t),
+      phase: _mix(_from.phase, next.phase, t),
+      speed: speed,
+      field: t == 1 ? next.field : Gradient.lerp(_from.field, next.field, t)!,
+    );
+    return _visible;
+  }
+
+  /// Accumulated rotation excludes the interpolated initial phase.
+  double get travel => _travel;
+
+  /// Interpolates scalar command values in resolved canvas coordinates.
+  static double _mix(double a, double b, double t) => a + (b - a) * t;
+
+  /// Tracks the existing 100 ms sampling interval independently of the shape.
+  double _sampleProgress(double now) =>
+      Curves.easeOut.transform(((now - _sampled) / .1).clamp(0.0, 1.0));
 }
 
 class _ComposeCanvasPainter extends CustomPainter {
@@ -52,9 +161,11 @@ class _ComposeCanvasPainter extends CustomPainter {
     required this.colorScheme,
     required this.textTheme,
     this.clock,
+    this.motion,
   }) : super(repaint: clock);
 
   final AnimationController? clock;
+  final Map<int, _ContourMotion>? motion;
 
   final List<Map<String, Object?>> commands;
   final ColorScheme colorScheme;
@@ -63,13 +174,13 @@ class _ComposeCanvasPainter extends CustomPainter {
   /// Resolves paint for the Compose DSL renderer.
   @override
   void paint(Canvas canvas, Size size) {
-    for (final command in commands) {
+    for (final (index, command) in commands.indexed) {
       final type = _normalizeToken(
         _string(command['type'] ?? command['command']),
       );
       switch (type) {
         case 'drawribbon':
-          _drawRibbon(canvas, size, command);
+          _drawRibbon(canvas, size, command, index);
           break;
         case 'line':
         case 'drawline':
@@ -85,7 +196,7 @@ class _ComposeCanvasPainter extends CustomPainter {
           break;
         case 'circle':
         case 'drawcircle':
-          _drawCircle(canvas, size, command);
+          _drawCircle(canvas, size, command, index);
           break;
         case 'text':
         case 'drawtext':
@@ -151,8 +262,51 @@ class _ComposeCanvasPainter extends CustomPainter {
     );
   }
 
-  /// Resolves draw circle for the Compose DSL renderer.
-  void _drawCircle(Canvas canvas, Size size, Map<String, Object?> command) {
+  /// Resolves fractions and fixed coordinates before blending them in one space.
+  _Contour _contour(Size size, Map<String, Object?> command, int index) {
+    final axis = size.shortestSide;
+    final ribbon = command['type'] == 'DrawRibbon';
+    final target = (
+      center: Offset(
+        _canvasNumber(command['cx'] ?? command['x'], size.width),
+        _canvasNumber(command['cy'] ?? command['y'], size.height),
+      ),
+      radius: _canvasNumber(command['radius'] ?? command['r'], axis),
+      amplitude: _canvasNumber(command['amplitude'], axis),
+      width: _canvasNumber(command['width'], axis),
+      angle: ribbon ? (command['angle'] as num).toDouble() : 0.0,
+      tilt: ribbon ? (command['tilt'] as num).toDouble() : 0.0,
+      phase: ribbon ? (command['phase'] as num).toDouble() : 0.0,
+      speed: ribbon ? (command['speed'] as num).toDouble() : 0.0,
+      field: _composeGradient(colorScheme, _stringMap(command['brush'])),
+    );
+    if (clock == null) return target;
+    final now =
+        (clock!.lastElapsedDuration ?? Duration.zero).inMicroseconds / 1e6;
+    final track = motion!.putIfAbsent(index, () => _ContourMotion(target, now));
+    return track.frame(target, now);
+  }
+
+  /// Keeps gradient circles in step with the animated contours above them.
+  void _drawCircle(
+    Canvas canvas,
+    Size size,
+    Map<String, Object?> command,
+    int index,
+  ) {
+    if (motion != null && command['brush'] is Map && !_isStroke(command)) {
+      final circle = _contour(size, command, index);
+      final bounds = Rect.fromCircle(
+        center: circle.center,
+        radius: circle.radius,
+      );
+      canvas.drawCircle(
+        circle.center,
+        circle.radius,
+        Paint()..shader = circle.field.createShader(bounds),
+      );
+      return;
+    }
     final center = Offset(
       _canvasNumber(command['cx'] ?? command['x'], size.width),
       _canvasNumber(command['cy'] ?? command['y'], size.height),
@@ -178,47 +332,76 @@ class _ComposeCanvasPainter extends CustomPainter {
     return (angle: a, x: math.cos(a), y: math.sin(a));
   });
 
-  /// Projects a folded strip in perspective, with the outer contour defining its rim.
-  void _drawRibbon(Canvas canvas, Size size, Map<String, Object?> command) {
+  /// Projects the two sides of a twisting band and moves a light along its rim.
+  void _drawRibbon(
+    Canvas canvas,
+    Size size,
+    Map<String, Object?> command,
+    int index,
+  ) {
     final axis = size.shortestSide;
-    final radius = _canvasNumber(command['radius'], axis);
+    final shape = _contour(size, command, index);
+    final radius = shape.radius;
     if (radius <= 0) return;
-    final width = _canvasNumber(command['width'], axis);
-    final amplitude = _canvasNumber(command['amplitude'], axis);
-    final time = (clock?.lastElapsedDuration?.inMicroseconds ?? 0) / 1e6;
-    final motion = time * (command['speed'] as num);
-    final phase = (command['phase'] as num) + motion;
-    final tilt = (command['tilt'] as num) + .19 * math.sin(phase);
+    final amplitude = shape.amplitude;
+    final phase = shape.phase + (motion?[index]?.travel ?? 0);
+    final breath = math.sin(phase);
+    final tilt = shape.tilt + .23 * math.cos(phase);
     final bank = math.cos(tilt), depth = math.sin(tilt);
-    final field = _composeGradient(colorScheme, _stringMap(command['brush']));
+    final spread = shape.width * (1 + .24 * math.sin(phase * 2));
+    final base = radius * (1 + .075 * breath);
+    final field = shape.field;
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeJoin = StrokeJoin.round
       ..shader = field.createShader(
-        Rect.fromCircle(center: Offset.zero, radius: radius * 1.3),
+        Rect.fromCircle(center: Offset.zero, radius: radius * 1.26),
       );
     canvas.save();
-    canvas.translate(
-      _canvasNumber(command['cx'], size.width),
-      _canvasNumber(command['cy'], size.height),
+    canvas.translate(shape.center.dx, shape.center.dy);
+    canvas.rotate(shape.angle - .23 * bank * breath);
+    // A soft reflection moves under the contours, following the ribbon plane.
+    final reflection = Rect.fromCircle(
+      center: Offset(math.cos(phase), bank * breath) * (radius * .76),
+      radius: radius * .68,
     );
-    canvas.rotate((command['angle'] as num) + motion * .21);
+    final tint = Color.lerp(
+      field.colors.first,
+      field.colors.last,
+      .5 + .5 * breath,
+    )!;
+    final light = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          tint.withValues(alpha: tint.a * .52),
+          tint.withValues(alpha: 0),
+        ],
+      ).createShader(reflection);
+    canvas.drawOval(reflection, light);
     final path = Path();
-    for (var layer = 0; layer <= 28; layer++) {
-      final t = layer / 28;
-      final fold = phase + t * math.pi * .95;
+    // Keep the filament count stable when only the radius changes.
+    final layers = (axis * .09).round().clamp(9, 24);
+    for (var layer = 0; layer <= layers; layer++) {
+      final t = layer / layers;
+      final fold = phase + t * (3.23 + .64 * breath);
+      final cross = 1.36 * t - phase;
+      final track = base + spread * (t - .5);
       path.reset();
       for (final point in _ring) {
-        final wave = math.sin(2 * point.angle + fold);
-        final r = radius + width * (t - .45) + amplitude * wave;
+        // Let the outline coil around the more slowly undulating plane.
+        final wave = 2 * point.angle + fold;
+        final ripple = 3 * point.angle + cross;
+        final r =
+            track +
+            amplitude *
+                (.79 * math.sin(wave + phase) +
+                    .33 * math.cos(ripple + 3 * phase));
         final z =
-            radius *
-            (.39 * math.cos(2 * point.angle + fold + t * .75) +
-                .16 * math.sin(point.angle + fold));
+            radius * (.35 * math.cos(wave + t * .8) + .14 * math.sin(ripple));
         final y = r * point.y;
         final scale =
             1 /
-            (1 - ((y * depth + z * bank) / (radius * 4.4)).clamp(-.85, .85));
+            (1 - ((y * depth + z * bank) / (radius * 5.6)).clamp(-.85, .85));
         final x = r * point.x * scale;
         final projectedY = (y * bank - z * depth) * scale;
         if (point.angle == 0) {
@@ -228,11 +411,35 @@ class _ComposeCanvasPainter extends CustomPainter {
         }
       }
       path.close();
+      final rim = layer == layers;
       paint
-        ..strokeWidth = math.max(.38, radius * (layer == 28 ? .016 : .007))
-        ..color = Colors.white.withValues(alpha: .18 + .64 * t);
+        ..strokeWidth = math.max(.42, radius * (rim ? .021 : .0095))
+        ..color = Colors.white.withValues(alpha: rim ? .94 : .21 + .48 * t);
       canvas.drawPath(path, paint);
     }
+    final edge = path.computeMetrics().first;
+    final spot = edge
+        .getTangentForOffset(edge.length * ((phase / (math.pi * 2)) % 1))!
+        .position;
+    final glow = Rect.fromCircle(center: spot, radius: radius * .30);
+    light
+      ..shader = const RadialGradient(
+        colors: [
+          Colors.white,
+          Color(0x8CFFFFFF),
+          Color(0x23FFFFFF),
+          Color(0x00FFFFFF),
+        ],
+        stops: [0, .09, .46, 1],
+      ).createShader(glow);
+    canvas.drawOval(glow, light);
+    light
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(.7, radius * .023)
+      ..shader = const RadialGradient(
+        colors: [Colors.white, Color(0x00FFFFFF)],
+      ).createShader(glow.inflate(radius * .55));
+    canvas.drawPath(path, light);
     canvas.restore();
   }
 

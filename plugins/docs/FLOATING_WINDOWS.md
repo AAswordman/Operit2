@@ -143,7 +143,7 @@ return ctx.UI.MediaStage({
 
 `set` 创建窗口时设置 `backgroundBlur: true` 可请求系统合成器对当前窗口范围内的背景进行模糊。Android 12 及以上由系统决定跨窗口模糊是否可用，省电模式或设备限制可能关闭此效果。内容需保留透明度，模糊过程不创建截图。
 
-以 `fill: true` 打开的系统悬浮窗可调用 `setBottomHalf(id)` 固定在屏幕下半部。宿主调整实际窗口边界，关闭整窗拖动，上方区域可直接操作其他应用。调用 `setFullscreen(id, true)` 恢复全屏，两种布局共用当前会话和录音。
+以 `fill: true` 打开的系统悬浮窗可调用 `setBottomHalf(id)` 固定在屏幕下半部，或调用 `setBubble(id)` 收成可拖动的 60 × 60 逻辑像素小窗。两者都调整实际窗口边界，窗口外可直接操作其他应用。插件负责绘制小窗内容和处理点按。调用 `setBottomHalf(id)` 回到半屏并停止整窗拖动，调用 `setFullscreen(id, true)` 恢复全屏。三种布局共用当前会话和录音。
 
 `captureCameraFrame(id)` 仅拍摄用户已开启的摄像头，返回 `{ path, name, mimeType, size }`。`path` 是通用文件选择临时存储中的 VFS 路径，应用退出时会清理。需要保存在聊天历史中的图片，插件应先通过 `Tools.Files.copy` 复制到 `ToolPkg.getSpaceDataDir()` 下，再组装附件；使用后通过 `Tools.Files.deleteFile` 释放临时文件。摄像头未开启、窗口隐藏或平台不支持时返回 `null`；设备或存储失败会拒绝 Promise。该接口不接收聊天 ID，不发送消息，也不创建聊天附件。插件决定是否取帧、如何解释文件元数据以及是否随某轮对话发送。发布过程中窗口隐藏或关闭时，宿主删除未交付的文件。
 

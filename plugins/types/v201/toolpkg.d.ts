@@ -4786,6 +4786,10 @@ export namespace ToolPkg {
      */
     setBottomHalf(id: string): Promise<void>;
     /**
+     * Collapses a full-display system window into a movable bubble without ending its session.
+     */
+    setBubble(id: string): Promise<void>;
+    /**
      * Captures a temporary file from a user-enabled camera; null while off, hidden or unsupported.
      */
     captureCameraFrame(id: string): Promise<FloatingWindowCameraFrame | null>;

@@ -3674,6 +3674,8 @@ pub trait ToolPkgFloatingWindowApiMethods: Send + Sync {
     fn setFullscreen(&self, id: String, fullscreen: bool) -> JsFuture<()>;
     /// Docks a full-display system window to the lower half without replacing its session.
     fn setBottomHalf(&self, id: String) -> JsFuture<()>;
+    /// Collapses a full-display system window into a movable bubble without ending its session.
+    fn setBubble(&self, id: String) -> JsFuture<()>;
     /// Captures a temporary file from a user-enabled camera; null while off, hidden or unsupported.
     fn captureCameraFrame(&self, id: String) -> JsFuture<JsNullable<ToolPkgFloatingWindowCameraFrame>>;
 }

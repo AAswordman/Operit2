@@ -41,30 +41,24 @@ class _FloatingWindowAppState extends State<FloatingWindowApp>
   RuntimeWindowCamera? _camera;
   final _frame = GlobalKey<FloatingWindowFrameState>();
 
+  /// Sends geometry and camera commands to the active window without remounting its route.
   Future<Object?> _contentCommand(String name) async {
-    switch (name) {
-      case 'window.fullscreen.enter':
-        await _setFullscreen(true);
-        return null;
-      case 'window.fullscreen.exit':
-      case 'window.bottomHalf':
-        await _setFullscreen(false, bottomHalf: name == 'window.bottomHalf');
-        return null;
-      case windowCameraCaptureCommand:
-        return _camera?.capture();
-      case windowCameraStopCommand:
-        await _camera?.stop();
-        return null;
-      default:
-        throw ArgumentError('Unknown window content command: $name');
+    if (name == windowCameraCaptureCommand) return _camera?.capture();
+    if (name == windowCameraStopCommand) {
+      await _camera?.stop();
+      return null;
     }
-  }
-
-  /// Routes geometry changes to the frame retaining the current plugin session.
-  Future<void> _setFullscreen(bool fullscreen, {bool bottomHalf = false}) async {
+    final layout = switch (name) {
+      'window.fullscreen.enter' => FloatingWindowLayout.fullscreen,
+      'window.fullscreen.exit' => FloatingWindowLayout.floating,
+      'window.bottomHalf' => FloatingWindowLayout.bottomHalf,
+      'window.bubble' => FloatingWindowLayout.bubble,
+      _ => throw ArgumentError('Unknown window content command: $name'),
+    };
     final frame = _frame.currentState;
     if (frame == null) throw StateError('Window content is not ready');
-    await frame.setFullscreen(fullscreen, bottomHalf: bottomHalf);
+    await frame.setLayout(layout);
+    return null;
   }
 
   @override
