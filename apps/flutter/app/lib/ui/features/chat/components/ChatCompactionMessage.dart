@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit2/ui/common/ApiErrorText.dart';
+import 'package:operit2/ui/features/packages/utils/PackageDisplayUtils.dart';
 
 /// Formats errors caught by a compaction action without exposing Core stack traces.
 String chatCompactionFailure(AppLocalizations l10n, Object error) {
@@ -16,7 +17,7 @@ String chatCompactionFailure(AppLocalizations l10n, Object error) {
   return l10n.chatCompactionFailed(reason);
 }
 
-/// Localizes Core summary events without interpreting unrelated provider text.
+/// Localizes summary and chat hook events without interpreting unrelated provider text.
 String? chatCompactionMessage(AppLocalizations l10n, Object error) {
   final key = error is CoreLinkError ? error.message : error.toString();
   const limitPrefix = 'chat.context.limit:';
@@ -33,8 +34,10 @@ String? chatCompactionMessage(AppLocalizations l10n, Object error) {
   }
   const failed = 'chat.summary.failed:';
   if (key.startsWith(failed)) {
-    final reason = _failureReason(l10n, key.substring(failed.length));
-    return l10n.chatCompactionFailed(reason);
+    final cause = key.substring(failed.length);
+    final plugin = _chatHookFailure(l10n, cause);
+    if (plugin != null) return l10n.chatCompactionPluginFailed(plugin);
+    return l10n.chatCompactionFailed(_failureReason(l10n, cause));
   }
   const connection = 'chat.summary.connection:';
   if (key.startsWith(connection)) {
@@ -51,8 +54,48 @@ String? chatCompactionMessage(AppLocalizations l10n, Object error) {
     'chat.summary.timeout' => l10n.chatCompactionTimeout,
     'chat.summary.cancelled' => l10n.chatCompactionCancelled,
     'chat.summary.retry' => l10n.chatCompactionRetry,
-    _ => null,
+    _ => _chatHookFailure(l10n, key),
   };
+}
+
+// CoreLink and the provider can each prefix a single-line Core event.
+final _hookEvent = RegExp(
+  r'^(?:COMMAND_ERROR: )?(?:request failed: )?TOOLPKG_HOOK_FAILED: (\{.*\})$',
+  multiLine: true,
+);
+
+/// Keeps the plugin and cause ahead of the technical identifiers in compact notices.
+String? _chatHookFailure(AppLocalizations l10n, String message) {
+  final match = _hookEvent.matchAsPrefix(message);
+  if (match == null) return null;
+  final Object? failure;
+  try {
+    failure = jsonDecode(match[1]!);
+  } on FormatException {
+    return null;
+  }
+  if (failure case {
+    'package': String package,
+    'hook': String hook,
+    'stage': String stage,
+    'cause': String cause,
+    'names': final names,
+  }) {
+    final name = localizedText(names, languageCode: l10n.localeName);
+    final plugin = [if (name.isNotEmpty) name, package].join(' · ');
+    final title = switch (stage) {
+      'before_compose_system_prompt' ||
+      'compose_system_prompt_sections' ||
+      'after_compose_system_prompt' => l10n.chatPluginPromptFailed(plugin),
+      'submit_requested' => l10n.chatPluginSubmitFailed(plugin),
+      _ => l10n.chatPluginHookFailed(plugin),
+    };
+    final reason = cause.startsWith('Chat binding is unavailable: ')
+        ? l10n.chatPluginBindingUnavailable
+        : cause;
+    return '$title\n$reason\nTOOLPKG_HOOK_FAILED · $hook · $stage';
+  }
+  return null;
 }
 
 /// Pairs the localized HTTP status with the provider's specific failure.

@@ -15,6 +15,8 @@ pub struct ComposeColorTokenMethodsCopyOptions {
 pub enum ComposeCanvasBrushType {
     /// Interpolates colors from the top edge toward the bottom edge.
     VerticalGradient,
+    /// Interpolates colors from the shape center to its edge.
+    RadialGradient,
 }
 /// Completion mode returned by the primary-click handler.
 pub enum ComposeModifierCombinedClickableOptionsOnClickOutput {
@@ -1642,6 +1644,8 @@ pub struct ComposeCanvasCircleCommand {
     pub cy: ComposeCanvasNumber,
     /// Distance from the center to the circle edge.
     pub radius: ComposeCanvasNumber,
+    /// Gradient mapped to the circle's bounding box.
+    pub brush: Option<ComposeCanvasBrush>,
     /// Color used to fill or stroke the circle.
     pub color: Option<ComposeColor>,
     /// Opacity multiplier applied to the circle color.
@@ -1856,6 +1860,36 @@ pub struct ComposeCanvasDrawIconCommand {
     /// Default unit for scalar position and size values.
     pub unit: Option<ComposeCanvasUnit>,
 }
+/// Identifies a projected ribbon drawn from a family of closed contours.
+pub enum ComposeCanvasDrawRibbonCommandType {
+    /// Draws a folded ribbon with an optional host animation.
+    DrawRibbon,
+}
+/// A closed ribbon projected around a center. Angles are in radians.
+pub struct ComposeCanvasDrawRibbonCommand {
+    /// Selects the ribbon command.
+    pub r#type: ComposeCanvasDrawRibbonCommandType,
+    /// Horizontal center relative to canvas width.
+    pub cx: ComposeCanvasNumber,
+    /// Vertical center relative to canvas height.
+    pub cy: ComposeCanvasNumber,
+    /// Centerline radius relative to the shorter canvas axis.
+    pub radius: ComposeCanvasNumber,
+    /// Band width relative to the shorter canvas axis.
+    pub width: ComposeCanvasNumber,
+    /// Distance of each fold from the centerline.
+    pub amplitude: ComposeCanvasNumber,
+    /// Rotation in the drawing plane.
+    pub angle: f64,
+    /// Tilt of the ribbon plane toward the viewer.
+    pub tilt: f64,
+    /// Initial phase of the folds.
+    pub phase: f64,
+    /// Signed angular velocity in radians per second. Zero keeps the ribbon still.
+    pub speed: f64,
+    /// Color field shared by the ribbon's contours.
+    pub brush: ComposeCanvasBrush,
+}
 /// Drawing operation rendered in order by a Compose canvas node.
 pub enum ComposeCanvasCommand {
     /// Strokes a straight line segment.
@@ -1876,6 +1910,8 @@ pub enum ComposeCanvasCommand {
     Variant8(ComposeCanvasDrawTextCommand),
     /// Draws a named Material icon.
     Variant9(ComposeCanvasDrawIconCommand),
+    /// Projects a folded band using the host animation clock.
+    Variant10(ComposeCanvasDrawRibbonCommand),
 }
 /// Serialized operation name stored in a Compose modifier chain.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

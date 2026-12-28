@@ -52,6 +52,47 @@ void main() {
     });
   }
 
+  test('manual and automatic compaction identify a failed prompt plugin', () {
+    final l10n = lookupAppLocalizations(const Locale('zh'));
+    const error = CoreLinkError(
+      code: 'COMMAND_ERROR',
+      message:
+          'chat.summary.failed:TOOLPKG_HOOK_FAILED: '
+          '{"package":"com.operit.waifu","names":{"zh":"Waifu 模式"},'
+          '"hook":"waifu_prompt","stage":"after_compose_system_prompt",'
+          '"cause":"Chat binding is unavailable: <chat-15>"}',
+    );
+    final text = chatCompactionFailure(l10n, error);
+    expect(chatCompactionMessage(l10n, error.message), text);
+    expect(text, startsWith('压缩失败'));
+    expect(text, contains('Waifu 模式'));
+    expect(text, contains('com.operit.waifu'));
+    expect(text, contains('系统提示词'));
+    expect(text, contains('角色卡绑定'));
+    expect(text, contains('waifu_prompt'));
+    expect(text, contains('TOOLPKG_HOOK_FAILED'));
+    expect(text, isNot(contains('功能模型分配')));
+    expect(text, isNot(contains('<chat-15>')));
+  });
+
+  test('a submit hook exposes its own cause without Rust diagnostics', () {
+    final l10n = lookupAppLocalizations(const Locale('zh'));
+    const error = CoreLinkError(
+      code: 'COMMAND_ERROR',
+      message:
+          'TOOLPKG_HOOK_FAILED: '
+          '{"package":"example.plugin","names":null,"hook":"merge",'
+          '"stage":"submit_requested","cause":"Storage failed: E42"}',
+      location: CoreLinkErrorLocation(file: 'internal.rs', line: 1, column: 2),
+    );
+    final text = chatCompactionMessage(l10n, error.toString())!;
+    expect(text, contains('example.plugin'));
+    expect(text, contains('发送'));
+    expect(text, contains('Storage failed: E42'));
+    expect(text, isNot(contains('压缩')));
+    expect(text, isNot(contains('internal.rs')));
+  });
+
   test('connection and Core failures retain their specific cause', () {
     final l10n = lookupAppLocalizations(const Locale('zh'));
     final network = chatCompactionMessage(

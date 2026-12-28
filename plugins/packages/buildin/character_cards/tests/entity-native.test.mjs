@@ -263,7 +263,7 @@ test("native editor shares Satin fields, segmented tabs and compact binding rows
   assert.deepEqual(plain(keyedNode(tree, "entity-expand-characterSetting").props.contentPadding), { horizontal: 0, vertical: 0 });
   assert.equal(keyedNode(tree, "entity-field-name").props.decoration.cornerRadius, 11);
   assert.equal(keyedNode(tree, "entity-avatar-row").type, "Row");
-  assert.equal(composeNodes(tree, node => node.type === "Image" && node.props.key === "entity-edit-avatar")[0].props.width, 36);
+  assert.equal(composeNodes(tree, node => node.type === "Image" && node.props.key === "entity-edit-avatar")[0].props.width, 60);
   for (const key of ["entity-model", "entity-theme", "entity-tts", "entity-memory", "entity-tool"]) assert.equal(keyedNode(tree, key + "-switch").type, "Switch");
   assert.equal(composeNodes(tree, node => node.type === "HorizontalDivider").length, 0);
   if (process.env.CHARACTER_CARDS_WRITE_NATIVE_FIXTURE === "1") {
@@ -606,6 +606,87 @@ test("native avatar selection copies picker bytes into shared data independently
   const preview = mount(plugin, "preview", "card", card.id, "avatar-preview"); await preview.load();
   assert.equal(keyedNode(preview.render().tree, "entity-avatar").props.uri, uri);
   assert.deepEqual(await readFile(saved.avatarUri), image);
+});
+
+/** Exercises the picker, live preview, real codec and saved image through the native editor. */
+test("native avatar frame is previewed, saved and cleared independently", async t => {
+  // A transparent ring with red and blue frames lasting 80 and 150 ms.
+  const gif = Buffer.from("R0lGODlhDAAMAIEAAAAAAP8oPAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQJCAAAACwAAAAADAAMAAAIMQABCAQQoGCAgQMNKjwo0CBChwQZPjxYEOHEihYbQsyoMKPGiBwZbowoceFIjRgFBgQAIfkECQ8AAAAsAAAAAAwADACBAAAAKFr/AAAAAAAACDEAAQgEEKBggIEDDSo8KNAgQocEGT48WBDhxIoWG0LMqDCjxogcGW6MKHHhSI0YBQYEADs=", "base64");
+  const plugin = await environment(t, [], {
+    /** Supplies the border as a temporary picker result. */
+    async __operitNativeComposeFilePickerCommand() {
+      return { cancelled: false, files: [{ name: "frame.gif", path: "/tmp/frame.gif", size: gif.length, contentBase64: gif.toString("base64") }] };
+    },
+    /** Executes the actual picker command. */
+    async __operitInvokeHostAsync(command, args) { return command(...args); },
+  });
+  const avatarUri = plugin.disk.directory + "/photo.png";
+  const photo = await readFile(new URL("../resources/operit-avatar.png", import.meta.url));
+  await plugin.disk.files.writeBinary(avatarUri, photo.toString("base64"));
+  const { id } = await plugin.api("character.create", { values: { name: "头像框", avatarUri } });
+  const ui = mount(plugin, "edit", "card", id); await ui.load();
+  await click(ui, "entity-choose-avatar-frame");
+  const portrait = keyedNode(ui.render().tree, "entity-edit-avatar");
+  const [base, frame] = composeNodes(portrait, node => node.type === "Image");
+  assert.equal(base.props.uri, avatarUri);
+  assert.ok(base.props.width < frame.props.width);
+  assert.equal(frame.props.width, portrait.props.width);
+  assert.equal((await plugin.api("character.get", { id })).avatarFrameUri, null);
+  await click(ui, "entity-primary");
+  const saved = await plugin.api("character.get", { id });
+  assert.equal(saved.avatarSourceUri, avatarUri);
+  assert.equal(saved.avatarFrameUri, frame.props.uri);
+  assert.deepEqual(await readFile(saved.avatarFrameUri), gif);
+  const rendered = await readFile(saved.avatarUri);
+  assert.equal(rendered.toString("ascii", 0, 6), "GIF89a");
+  assert.equal(rendered.readUInt16LE(6), 200);
+  const delays = [...rendered.toString("latin1").matchAll(/\x21\xf9\x04.[\s\S]{2}.\x00/g)].map(match => rendered.readUInt16LE(match.index + 4));
+  assert.deepEqual(delays, [8, 15]);
+  const renamed = await plugin.api("character.update", { id, changes: { name: "星光" } });
+  assert.equal(renamed.avatarUri, saved.avatarUri);
+  const preview = mount(plugin, "preview", "card", id, "framed"); await preview.load();
+  assert.equal(keyedNode(preview.render().tree, "entity-avatar").props.uri, saved.avatarUri);
+  await click(preview, "entity-primary"); await click(preview, "entity-clear-avatar-frame");
+  assert.equal(keyedNode(preview.render().tree, "entity-edit-avatar").props.uri, avatarUri);
+  await click(preview, "entity-primary");
+  const cleared = await plugin.api("character.get", { id });
+  assert.equal(cleared.avatarUri, avatarUri);
+  assert.equal(cleared.avatarFrameUri, null);
+  assert.deepEqual(await readFile(avatarUri), photo);
+});
+
+/** Uses packaged images for try-on and keeps the host's temporary paths out of the saved card. */
+test("native avatar gallery previews each frame and restores the default portrait after removal", async t => {
+  const plugin = await environment(t);
+  const { id } = await plugin.api("character.create", { values: { name: "锦鲤" } });
+  const ui = mount(plugin, "edit", "card", id); await ui.load();
+  const gallery = keyedNode(ui.render().tree, "entity-frame-gallery");
+  assert.equal(composeNodes(gallery, node => node.type === "Image").length, 5);
+  for (const name of ["moon", "sakura", "forest", "pulse", "koi"]) {
+    const key = "entity-frame-" + name;
+    await click(ui, key);
+    const tree = ui.render().tree, preview = keyedNode(tree, "entity-edit-avatar");
+    const [photo, frame] = composeNodes(preview, node => node.type === "Image");
+    assert.equal(photo.props.width / frame.props.width, 160 / 200);
+    assert.equal(path.basename(frame.props.uri), name + ".webp");
+    assert.equal(frame.props.uri, composeNodes(keyedNode(tree, key), node => node.type === "Image")[0].props.path);
+    assert.ok(keyedNode(tree, key).props.background);
+  }
+  assert.ok(!plugin.disk.calls.some(call => call.method === "writeBinary" || call.method === "wasm.load"));
+  assert.equal((await plugin.api("character.get", { id })).avatarFrameUri, null);
+  await click(ui, "entity-primary");
+  const saved = await plugin.api("character.get", { id });
+  assert.equal(saved.avatarFrameUri, "resources/frames/koi.webp");
+  assert.ok(plugin.disk.calls.some(call => call.method === "readBinary" && call.args[0].endsWith("/internal/operit-avatar.png")));
+  assert.equal(saved.avatarSourceUri, null);
+  assert.equal((await readFile(saved.avatarUri)).toString("ascii", 0, 6), "GIF89a");
+  const preview = mount(plugin, "preview", "card", id, "gallery"); await preview.load();
+  await click(preview, "entity-primary");
+  assert.ok(keyedNode(preview.render().tree, "entity-frame-koi").props.background);
+  await click(preview, "entity-clear-avatar-frame"); await click(preview, "entity-primary");
+  const cleared = await plugin.api("character.get", { id });
+  assert.equal(cleared.avatarUri, null);
+  assert.equal(cleared.avatarFrameUri, null);
 });
 
 test("cancelled or invalid avatar selections preserve the saved avatar and do not write files", async t => {

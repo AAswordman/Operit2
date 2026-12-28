@@ -1115,7 +1115,7 @@ mod tests {
         let page = journal.planOperationsSinceWithInventory(
             &crate::SyncOperationStore::SyncReceipt::default(), &domains, 100, None,
         ).unwrap();
-        assert!(page.into_iter().map(|op| (op.read)(std::slice::from_ref(&op.id)).unwrap()).any(|op|
+        assert!(page.into_iter().filter_map(|op| (op.read)(std::slice::from_ref(&op.id)).unwrap()).any(|op|
             op.domain == USAGE_SYNC_DOMAIN && op.entityId == recorded.id && op.operation == "upsert"
         ));
 

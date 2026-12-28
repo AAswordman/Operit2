@@ -6,6 +6,7 @@ mod extension;
 mod host;
 mod local_models;
 mod log;
+mod perf;
 mod market;
 mod mcp;
 mod model;
@@ -44,6 +45,10 @@ pub async fn run_core_command(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
+    // Keep diagnostics callable even while a plugin is still loading or stalled.
+    if args.first().map(String::as_str) == Some(BuiltinRoot::Perf.name()) {
+        return perf::run(&application.hostManager, &args[1..], output).await;
+    }
     let registry = ReadyCommandRegistry::load(&application.toolHandler).await?;
     if args.is_empty() {
         return print_core_usage(&registry, output);
@@ -95,6 +100,7 @@ async fn run_core_owned_command(
         BuiltinRoot::Market => market::run_market_command(application, args, output).await,
         BuiltinRoot::Host => host::run_host_command(application, args, output),
         BuiltinRoot::Log => log::run_log_command(args, output).await,
+        BuiltinRoot::Perf => perf::run(&application.hostManager, args, output).await,
         BuiltinRoot::LocalModels => {
             local_models::run_local_models_command(application, args, output).await
         }
@@ -150,6 +156,7 @@ fn print_core_usage(
         "operit2 market <rank|list|search|show|comments|comment|like|notifications|my|publish|install|download>",
         "operit2 host <show>",
         "operit2 log <show|package|path|clear>",
+        perf::USAGE,
         "operit2 local-models <paths|catalog|show|installed|installed-show|install|verify|delete|engine-delete|file-engines|file-import|test|unload>",
         "operit2 stt <provider-list|provider-model-list|config|transcribe|transcribe-config>",
         "operit2 tts <provider-list|voices|voice-add|voice-custom|config|synthesize>",

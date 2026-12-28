@@ -67,7 +67,11 @@ class MainFlutterWindow: NSWindow {
     isReleasedWhenClosed = false
     observeLifecycle()
     let flutterViewController = FlutterViewController()
-    let windowFrame = self.frame
+    let dataRescue = ProcessInfo.processInfo.arguments.contains("--data-rescue")
+    var windowFrame = frame
+    if !dataRescue, let work = NSScreen.main?.visibleFrame {
+      windowFrame = work
+    }
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
 
@@ -83,7 +87,7 @@ class MainFlutterWindow: NSWindow {
       result(self?.mainUiVisible ?? false)
     }
     AppleRuntimeChannel.register(binaryMessenger: flutterViewController.engine.binaryMessenger)
-    if !ProcessInfo.processInfo.arguments.contains("--data-rescue") {
+    if !dataRescue {
       FlutterMultiWindowPlugin.setOnWindowCreatedCallback { childFlutterViewController in
         self.registerPlugins(for: childFlutterViewController)
         AppleRuntimeChannel.register(binaryMessenger: childFlutterViewController.engine.binaryMessenger)

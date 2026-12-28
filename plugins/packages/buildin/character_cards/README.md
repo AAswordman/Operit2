@@ -32,6 +32,22 @@ its card references for normal identity remapping during space merges.
 
 ## Avatar storage
 
+The character editor offers five animated frames and accepts transparent GIF,
+WebP or PNG uploads. A 160 px circular portrait sits at the center of a 200 px
+canvas. The inner rim of each built-in frame overlaps the portrait edge, and
+its ornaments fit within the circular chat crop. The editor uses the same 4:5
+portrait-to-frame ratio. Built-in frames use their package-relative resource
+paths in `avatarFrameUri`, so each device opens its own copy of the artwork.
+
+Saving a changed layer writes the composite to `avatarUri`. Animated
+frames produce a looping GIF. Static PNG and WebP frames produce a PNG.
+`avatarSourceUri` retains the original portrait while `avatarFrameUri` is set.
+Clearing the frame restores the source, including the default portrait.
+
+The package build uses Cargo with the `wasm32-unknown-unknown` target to build
+`vendor/avatar` into `resources/avatar.wasm`. Run `node scripts/build-wasm.mjs`
+before running the plugin tests on a fresh checkout.
+
 Selected image bytes are stored under `ToolPkg.getSpaceDataDir()/avatars`, alongside
 the shared character records. The generic Files write/copy path publishes their
 Space file snapshots. Avatar ownership is independent of whether the plugin itself

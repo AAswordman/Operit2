@@ -9,7 +9,7 @@ export function compareCardsByOrder(left: Card, right: Card): number {
 export function createCharacterDraft(): Card {
   return {
     id: "", name: "", description: "", characterSetting: "", openingStatement: "",
-    otherContentChat: "", otherContentVoice: "", avatarUri: null, attachedTagIds: [],
+    otherContentChat: "", otherContentVoice: "", avatarUri: null, avatarSourceUri: null, avatarFrameUri: null, attachedTagIds: [],
     advancedCustomPrompt: "", marks: "", chatModelBindingMode: "FOLLOW_GLOBAL", chatModelId: null, chatProviderId: null,
     ttsConfigId: null, themeConfigId: null, memoryBindingMode: "CHARACTER", sharedMemoryId: null, sharedMemoryMounts: [],
     memoryRecallEnabled: true,

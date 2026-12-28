@@ -120,7 +120,7 @@ const toolAccess = shape({ enabled: required(boolean), allowedBuiltinTools: requ
 const property = shape({ id: required(propertyIdentifier), key: required(text), value: required(text) });
 const characterFields: Fields = {
   name: optional(nonblank), description: optional(text), characterSetting: optional(text), openingStatement: optional(text),
-  otherContentChat: optional(text), otherContentVoice: optional(text), avatarUri: optional(nullable(text)), attachedTagIds: optional(identifiers),
+  otherContentChat: optional(text), otherContentVoice: optional(text), avatarUri: optional(nullable(text)), avatarFrameUri: optional(nullable(nonblank)), attachedTagIds: optional(identifiers),
   advancedCustomPrompt: optional(text), marks: optional(text), chatModelBindingMode: optional(enumeration("FOLLOW_GLOBAL", "FIXED_MODEL")),
   chatModelId: optional(nullable(text)), chatProviderId: optional(nullable(text)), ttsConfigId: optional(nullable(text)), themeConfigId: optional(nullable(text)), memoryBindingMode: optional(enumeration("CHARACTER", "SHARED")),
   sharedMemoryId: optional(nullable(text)), sharedMemoryMounts: optional(array(mount)), memoryRecallEnabled: optional(boolean), toolAccessConfig: optional(toolAccess),

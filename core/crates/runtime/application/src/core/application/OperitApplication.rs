@@ -137,6 +137,7 @@ impl OperitApplication {
     /// Creates an application around a supplied host manager and installs shared host defaults.
     #[allow(non_snake_case)]
     pub fn newWithContext(mut hostManager: HostManager) -> Self {
+        operit_util::performance::core_started();
         if let (Some(terminal), Some(storage)) = (hostManager.terminalHost.clone(), hostManager.runtimeStorageHost.clone()) {
             let registry = Arc::new(operit_host_api::ProfileTerminalHost::ProfileTerminalHost::new(terminal, storage));
             hostManager.terminalHost = Some(Arc::new(crate::services::PublishingTerminalHost::RuntimeSessionPublishingTerminalHost::new(registry)));

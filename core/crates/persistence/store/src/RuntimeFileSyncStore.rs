@@ -810,6 +810,11 @@ impl RuntimeFileSyncStore {
         Ok(reference)
     }
 
+    /// Publishes a single verified encoding of a relational outbox record.
+    pub(crate) fn capture_original(&self, fingerprint: &str, value: &impl Serialize) -> Result<Option<serde_json::Value>, String> {
+        crate::SyncBlobIo::capture_original(self.storageHost.as_ref(), &self.blobPath(fingerprint)?, fingerprint, value)
+    }
+
     /// Encodes directly into a private host file instead of constructing a second JSON buffer.
     pub fn storeJsonBlob<T: serde::Serialize>(&self, value: &T) -> Result<RuntimeFileSyncReference, String> {
         let (hash,size) = crate::Transaction::serialized_digest(value)?;

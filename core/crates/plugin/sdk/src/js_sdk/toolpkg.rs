@@ -2555,6 +2555,9 @@ pub enum ToolPkgNavigationSurface {
     /// Places an icon button in the application top bar.
     #[serde(rename = "app_bar")]
     AppBar,
+    /// Opens the first enabled assistant entry in navigation order on a system assist gesture.
+    #[serde(rename = "system_assistant")]
+    SystemAssistant,
     /// Places a registered UI route in the chat attachment menu; route is required and action callbacks are unsupported.
     /// The route completes or cancels through the V1 presentation protocol using opaque plugin-owned params.
     #[serde(rename = "chat_attachments")]
@@ -3563,6 +3566,8 @@ pub struct ToolPkgFloatingWindowContent {
     /// Shallow-merges supplied JSON state into the live UI session.
     pub state: Option<JsObject>,
     pub fill: Option<bool>,
+    /// Requests a translucent window with compositor blur inside its bounds at creation.
+    pub backgroundBlur: Option<bool>,
     /// Applies supplied options without resetting other options or the UI session.
     pub options: Option<ToolPkgFloatingWindowOptions>,
 }
@@ -3667,6 +3672,8 @@ pub trait ToolPkgFloatingWindowApiMethods: Send + Sync {
     fn cancelRecording(&self, id: String) -> JsFuture<()>;
     /// Changes the window geometry without resetting the live UI or camera.
     fn setFullscreen(&self, id: String, fullscreen: bool) -> JsFuture<()>;
+    /// Docks a full-display system window to the lower half without replacing its session.
+    fn setBottomHalf(&self, id: String) -> JsFuture<()>;
     /// Captures a temporary file from a user-enabled camera; null while off, hidden or unsupported.
     fn captureCameraFrame(&self, id: String) -> JsFuture<JsNullable<ToolPkgFloatingWindowCameraFrame>>;
 }

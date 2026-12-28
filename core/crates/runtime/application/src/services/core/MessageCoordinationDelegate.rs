@@ -1620,6 +1620,23 @@ mod automatic_summary_tests {
                 let mut holder = app.chatRuntimeHolder.lock().await;
                 let core = holder.getCore(ChatRuntimeSlot::MAIN);
                 let mut processing = core.messageProcessingDelegate.clone_for_core();
+                let cause = crate::plugins::toolpkg::ToolPkgHookBridgeSupport::chat_hook_failure(
+                    &app.toolHandler.getOrCreatePackageManager().load_full(),
+                    "com.operit.waifu", "waifu_prompt", "after_compose_system_prompt",
+                    "Chat binding is unavailable: chat".into(),
+                );
+                let failure = MessageCoordinationDelegate::summaryErrorMessage(
+                    operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(cause),
+                );
+                MessageCoordinationDelegate::reportSummaryFailure(&mut processing, &failure);
+                let toast = processing.toastEventFlow.value().unwrap();
+                let details: serde_json::Value = serde_json::from_str(
+                    toast.strip_prefix("chat.summary.failed:TOOLPKG_HOOK_FAILED: ").unwrap(),
+                ).unwrap();
+                assert_eq!(details["package"], "com.operit.waifu");
+                assert_eq!(details["hook"], "waifu_prompt");
+                assert_eq!(details["stage"], "after_compose_system_prompt");
+                assert_eq!(details["cause"], "Chat binding is unavailable: chat");
                 processing.setChatExecutionStateForTest("chat".into(), ChatExecutionState {
                     taskTitle: None, currentRound: 1, isLoading: false,
                     inputProcessingState: InputProcessingState::Completed,

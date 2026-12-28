@@ -6,6 +6,17 @@ use operit_host_api::HostManager::HostManager;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 
+/// Identifies the failed chat hook across the string-only provider and command boundaries.
+pub(crate) fn chat_hook_failure(
+    manager: &RuntimePackageManager, package: &str, hook: &str, stage: &str, cause: String,
+) -> String {
+    let failure = serde_json::json!({
+        "package": package, "hook": hook, "stage": stage, "cause": cause,
+        "names": manager.getToolPkgContainerRuntime(package).map(|plugin| plugin.displayName.values),
+    });
+    format!("TOOLPKG_HOOK_FAILED: {failure}")
+}
+
 /// Holds the ToolPkg execution dependencies owned by one runtime instance.
 #[derive(Clone)]
 pub struct ToolPkgBridgeRuntime {

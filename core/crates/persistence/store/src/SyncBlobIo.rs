@@ -65,13 +65,20 @@ pub(crate) fn verify_transaction(host:&dyn RuntimeStorageHost,root:&str,operatio
 
 const BUFFER_BYTES: usize = 64 * 1024;
 
-struct SessionWriter {
+struct SessionWriter<'a> {
+    host: &'a dyn RuntimeStorageHost,
+    path: &'a str,
     session: Option<Box<dyn RuntimeStorageWriteSession>>,
     hash: Sha256,
     bytes: u64,
 }
-impl Write for SessionWriter {
+impl Write for SessionWriter<'_> {
+    /// Small inline snapshots never open a file.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.session.is_none() {
+            self.session = Some(self.host.openWriteSession(self.path).map_err(io::Error::other)?
+                .ok_or_else(|| io::Error::other("Storage host cannot stream synchronization blobs"))?);
+        }
         self.session.as_mut().expect("open blob writer").writeChunk(bytes).map_err(io::Error::other)?;
         self.hash.update(bytes);
         self.bytes += bytes.len() as u64;
@@ -79,7 +86,7 @@ impl Write for SessionWriter {
     }
     fn flush(&mut self) -> io::Result<()> { Ok(()) }
 }
-impl Drop for SessionWriter {
+impl Drop for SessionWriter<'_> {
     fn drop(&mut self) {
         if let Some(session) = self.session.take() { let _ = session.discard(); }
     }
@@ -93,6 +100,26 @@ pub(crate) fn write_json<T: Serialize>(host: &dyn RuntimeStorageHost, path: &str
         return host.writeBytesAtomically(path,&bytes).map_err(|e|e.to_string());
     }
     write_stream(host,path,reference,|writer|serde_json::to_writer(writer,value).map_err(|e|e.to_string()))
+}
+
+/// Capture a selected immutable original once. Only verified bytes may become a blob or inline payload.
+pub(crate) fn capture_original(host: &dyn RuntimeStorageHost, path: &str, expected: &str, value: &impl Serialize)
+    -> Result<Option<serde_json::Value>, String> {
+    let sink = SessionWriter { host, path, session: None, hash: Sha256::new(), bytes: 0 };
+    let mut writer = BufWriter::with_capacity(32 * 1024 + 1, sink);
+    serde_json::to_writer(&mut writer, value).map_err(|e| e.to_string())?;
+    if writer.get_ref().session.is_none() && writer.buffer().len() <= 32 * 1024 {
+        let (_, bytes) = writer.into_parts();
+        let bytes = bytes.map_err(|e| e.to_string())?;
+        if format!("{:x}", Sha256::digest(&bytes)) != expected { return Ok(None); }
+        let original: SyncOperation = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        return Ok(Some(original.payload));
+    }
+    let mut sink = writer.into_inner().map_err(|e| e.to_string())?;
+    if format!("{:x}", sink.hash.clone().finalize()) != expected { return Ok(None); }
+    let reference = RuntimeFileSyncReference { contentHash: expected.to_owned(), size: sink.bytes as i64 };
+    sink.session.take().expect("streamed original").commit().map_err(|e| e.to_string())?;
+    Ok(Some(serde_json::json!({"transactionBlob": reference})))
 }
 
 pub(crate) enum BlobFlush { All, File }
@@ -109,7 +136,7 @@ pub(crate) fn write_stream(host:&dyn RuntimeStorageHost,path:&str,reference:&Run
 pub(crate) fn write_stream_with_flush(host:&dyn RuntimeStorageHost,path:&str,reference:&RuntimeFileSyncReference,
     flush: BlobFlush, write:impl FnOnce(&mut dyn Write)->Result<(),String>)->Result<bool,String> {
     let session=host.openWriteSession(path).map_err(|e|e.to_string())?.ok_or("Storage host cannot stream synchronization blobs")?;
-    let mut writer = BufWriter::with_capacity(BUFFER_BYTES, SessionWriter { session: Some(session), hash: Sha256::new(), bytes: 0 });
+    let mut writer = BufWriter::with_capacity(BUFFER_BYTES, SessionWriter { host, path, session: Some(session), hash: Sha256::new(), bytes: 0 });
     write(&mut writer)?;
     writer.flush().map_err(|e|e.to_string())?;
     let mut writer = writer.into_inner().map_err(|e|e.to_string())?;

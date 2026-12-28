@@ -22,4 +22,5 @@
     <string name="ocr_cannot_read_image">Cannot read image file: %1$s</string>
     <string name="ocr_cannot_decode_bitmap_from_uri">Cannot decode an image from the URI</string>
     <string name="ocr_cannot_open_uri_stream">Cannot open the input stream for the URI</string>
+    <string name="overlay_microphone">Listening through a floating window</string>
 </resources>

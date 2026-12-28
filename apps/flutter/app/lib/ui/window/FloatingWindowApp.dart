@@ -47,7 +47,8 @@ class _FloatingWindowAppState extends State<FloatingWindowApp>
         await _setFullscreen(true);
         return null;
       case 'window.fullscreen.exit':
-        await _setFullscreen(false);
+      case 'window.bottomHalf':
+        await _setFullscreen(false, bottomHalf: name == 'window.bottomHalf');
         return null;
       case windowCameraCaptureCommand:
         return _camera?.capture();
@@ -59,10 +60,11 @@ class _FloatingWindowAppState extends State<FloatingWindowApp>
     }
   }
 
-  Future<void> _setFullscreen(bool fullscreen) async {
+  /// Routes geometry changes to the frame retaining the current plugin session.
+  Future<void> _setFullscreen(bool fullscreen, {bool bottomHalf = false}) async {
     final frame = _frame.currentState;
     if (frame == null) throw StateError('Window content is not ready');
-    await frame.setFullscreen(fullscreen);
+    await frame.setFullscreen(fullscreen, bottomHalf: bottomHalf);
   }
 
   @override

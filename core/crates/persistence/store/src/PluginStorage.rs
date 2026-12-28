@@ -473,6 +473,9 @@ fn openDatabase(
         }
         let existing = !tables.is_empty();
         for sql in DATABASE_SCHEMA.split(';').chain(crate::Transaction::compaction::SCHEMA.split(';')).filter(|sql| !sql.trim().is_empty()) { tx.execute(sql, Vec::new())?; }
+        if manifest.sync {
+            crate::Transaction::receipt_index::install(tx.raw(), "_operit_log", "origin", None)?;
+        }
         if manifest.kind == StorageKind::Objects { for sql in OBJECT_CHANGE_SCHEMA { tx.execute(sql, Vec::new())?; } }
         let manifestColumns = tx.queryRows("PRAGMA table_info(_operit_manifest)", Vec::new())?;
         if !manifestColumns.iter().any(|row| row.get::<_, String>(1).ok().as_deref() == Some("merge")) {
@@ -1423,15 +1426,7 @@ pub fn receipt(
         let result = (|| -> Result<(), SqliteStoreError> {
             let store = openSyncedDatabase(host.clone(), &path)?.store;
             crate::Transaction::compaction::prepare(&store)?;
-            store.visitRows(
-                "SELECT origin,sequence FROM _operit_log UNION SELECT origin,sequence FROM _operit_compacted ORDER BY origin,sequence",
-                Vec::new(), &mut |row| {
-                    receipt.observe(&row.valueAt(0)?.asString()?, row.valueAt(1)?.asI64()?);
-                    Ok(())
-                },
-            )?;
-            if let Some((_,origin,sequence)) = crate::Transaction::compaction::initialization_identity(&store)? { receipt.observe(&origin,sequence); }
-            crate::Transaction::compaction::observe_coverage(&store,&mut receipt)?;
+            receipt.merge(crate::Transaction::receipt_index::read(&store)?);
             Ok(())
         })();
         if let Err(error) = result {
@@ -1466,7 +1461,7 @@ fn withOpenDataset<R>(database: Database, path: &str, node: &str,
         node: node.into(), tables: &names,
         cleanup: "DELETE FROM _operit_dirty",
         migrations: &[], restore_schema: Some(restoreSnapshotSchema),
-        revisions: "SELECT origin || ':' || sequence,created_at,origin,sequence FROM _operit_log UNION SELECT id,business_time,origin,sequence FROM _operit_compacted" })
+        revisions: "SELECT origin || ':' || sequence,created_at,origin,sequence FROM _operit_log UNION ALL SELECT id,business_time,origin,sequence FROM _operit_compacted" })
 }
 
 /// Every catalog access performs the same identity checks and internal migrations as a plugin open.
@@ -1786,7 +1781,7 @@ pub fn planOperationsSince<K: SyncOperationKnowledge>(
                     vec![SqliteValue::Text(origin.clone()),SqliteValue::Integer(sequence)]).map_err(|error|error.to_string())?
                     .ok_or("Missing synchronization payload")?;
                 let payload: String = row.get(0).map_err(|error|error.to_string())?;
-                Ok(storageOperation(&origin, sequence, createdAt, serde_json::from_str(&payload).map_err(|error|error.to_string())?))
+                Ok(Some(storageOperation(&origin, sequence, createdAt, serde_json::from_str(&payload).map_err(|error|error.to_string())?)))
             }),
         });
     }

@@ -3234,7 +3234,7 @@ export namespace ToolPkg {
   /**
    * Enumerates supported navigation surface values.
    */
-  export type NavigationSurface = "toolbox" | "main_sidebar_plugins" | "app_bar" | "chat_attachments" | "chat_sidebar_tabs" | "chat_input_menu" | "chat_input_menu_sections" | "chat_message_after" | "workspace" | "workspace_file" | "workspace_home";
+  export type NavigationSurface = "toolbox" | "main_sidebar_plugins" | "app_bar" | "system_assistant" | "chat_attachments" | "chat_sidebar_tabs" | "chat_input_menu" | "chat_input_menu_sections" | "chat_message_after" | "workspace" | "workspace_file" | "workspace_home";
 
   /**
    * Describes a plugin action exposed through a host navigation surface.
@@ -4615,6 +4615,10 @@ export namespace ToolPkg {
     state?: object;
     fill?: boolean;
     /**
+     * Requests a translucent window with compositor blur inside its bounds at creation.
+     */
+    backgroundBlur?: boolean;
+    /**
      * Applies supplied options without resetting other options or the UI session.
      */
     options?: FloatingWindowOptions;
@@ -4777,6 +4781,10 @@ export namespace ToolPkg {
      * Changes the window geometry without resetting the live UI or camera.
      */
     setFullscreen(id: string, fullscreen: boolean): Promise<void>;
+    /**
+     * Docks a full-display system window to the lower half without replacing its session.
+     */
+    setBottomHalf(id: string): Promise<void>;
     /**
      * Captures a temporary file from a user-enabled camera; null while off, hidden or unsupported.
      */

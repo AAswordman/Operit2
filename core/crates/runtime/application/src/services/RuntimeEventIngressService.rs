@@ -102,6 +102,20 @@ impl RuntimeEventIngressService {
         // Raw platform/Flutter lifecycle is diagnostic data. Only the owner's
         // product visibility changes foreground/background, never blur or detach.
         let lifecycleEvent = appLifecycleEventName(&event.topic, &event.payload);
+        let point = match event.topic {
+            RuntimeEventTopic::AppVisibilityChanged => event.payload["visibility"].as_str(),
+            RuntimeEventTopic::AppLifecycleResumed => Some("resumed"),
+            RuntimeEventTopic::AppLifecycleInactive => Some("inactive"),
+            RuntimeEventTopic::AppLifecyclePaused => Some("paused"),
+            RuntimeEventTopic::AppLifecycleHidden => Some("lifecycleHidden"),
+            RuntimeEventTopic::AppLifecycleDetached => Some("detached"),
+            RuntimeEventTopic::AppLifecycleLowMemory => Some("lowMemory"),
+            RuntimeEventTopic::AppLifecycleTrimMemory => Some("trimMemory"),
+            _ => None,
+        };
+        if let Some(point) = point {
+            operit_util::performance::lifecycle(point, event.occurredAtMillis);
+        }
         match lifecycleEvent {
             Some(TOOLPKG_EVENT_APPLICATION_ON_FOREGROUND) => self
                 .toolpkg_runtime

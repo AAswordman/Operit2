@@ -73,6 +73,7 @@ pub struct JsEngine {
 #[derive(Clone)]
 struct JsEngineWorker {
     owner: Arc<JsEngineOwner>,
+    package: Option<Arc<str>>,
     executionHost: Option<Arc<dyn JsExecutionHost>>,
 }
 
@@ -417,6 +418,7 @@ impl JsEngineWorker {
         };
         let runtimeHost = defaultHostJavaScriptRuntimeHost();
         let runtimeHostForState = runtimeHost.clone();
+        let package = toolPkgContext.as_ref().map(|context| Arc::from(context.container_package_name.as_str()));
         let workerExecutionHost = executionHost.clone();
         let lifetimeInterrupt = HostJavaScriptExecutionInterrupt::unlimited();
         let stateLifetimeInterrupt = lifetimeInterrupt.clone();
@@ -467,7 +469,9 @@ impl JsEngineWorker {
                 }
                 taskRequested.store(false, Ordering::Release);
                 let result = match state.downcast_mut::<JsEngineState>() {
-                    Some(state) => state.advanceJavaScriptExecutions(interrupt).await
+                    Some(state) => operit_host_api::profile::Span::new("background", "JavaScript callbacks",
+                        state.toolPkgContext.as_ref().map(|c| c.container_package_name.as_str()))
+                        .track(state.advanceJavaScriptExecutions(interrupt), Result::is_ok).await
                         .map_err(|error| HostError::new(error.to_string())),
                     None => Err(HostError::new("Invalid JavaScript runtime state")),
                 };
@@ -499,6 +503,7 @@ impl JsEngineWorker {
             owner: Arc::new(JsEngineOwner { lifetimeInterrupt, hostTasks, runtimeHost, stateHandle, alive,
                 preparedSources: ArcSwapOption::empty() }),
             executionHost: workerExecutionHost,
+            package,
         })
     }
 
@@ -545,7 +550,8 @@ impl JsEngineWorker {
     ) -> JsExecutionCompletion<JsExecutionResult<Option<Value>>> {
         let executionHost = self.executionHost.as_ref().map(|host| host.capture_tool_invocation_host());
         let worker = self.clone();
-        Box::pin(async move {
+        let span = operit_host_api::profile::Span::new("plugin", &functionName, self.package.as_deref());
+        Box::pin(span.track(async move {
             if !worker.alive.load(Ordering::Acquire) {
                 return Err(JsExecutionError::worker_unavailable(
                     "JavaScript runtime was destroyed",
@@ -681,7 +687,7 @@ impl JsEngineWorker {
                 lease.callId = None;
             }
             result
-        })
+        }, Result::is_ok))
     }
 
     /// Executes one ToolPkg registration request through the host-owned state executor.
@@ -697,7 +703,8 @@ impl JsEngineWorker {
         let script = script.to_owned();
         let functionName = functionName.to_owned();
         let params = params.clone();
-        Box::pin(async move {
+        let span = operit_host_api::profile::Span::new("registration", &functionName, self.package.as_deref());
+        Box::pin(span.track(async move {
             let (sender, receiver) = tokio::sync::oneshot::channel();
             worker.runtimeHost.enqueueHostJavaScriptRuntimeStateTask(
                 worker.stateHandle,
@@ -716,7 +723,7 @@ impl JsEngineWorker {
                 }))),
             ).map_err(javaScriptExecutionErrorFromHost)?;
             receiver.await.map_err(|error| JsExecutionError::worker_unavailable(error.to_string()))?
-        })
+        }, Result::is_ok))
     }
 
 }
@@ -952,6 +959,7 @@ impl PreparedJsEngine {
         let host = executionHost.for_toolpkg_execution_context(&context)?;
         let engine = &mut self.engine;
         let boundHost = host.clone();
+        let package = Arc::from(context.container_package_name.as_str());
         engine
             .worker
             .runtimeHost
@@ -981,6 +989,7 @@ impl PreparedJsEngine {
             .await
             .map_err(|error| error.to_string())?;
         engine.worker.executionHost = Some(host);
+        engine.worker.package = Some(package);
         Ok(self.engine)
     }
 }
@@ -1328,7 +1337,9 @@ impl JsEngineState {
                         "JavaScript execution was cancelled",
                     ));
                 }
-                let pending = self.startScriptFunctionForRequest(request).await?;
+                let span = operit_host_api::profile::Span::new("engine", &request.functionName,
+                    self.toolPkgContext.as_ref().map(|c| c.container_package_name.as_str()));
+                let pending = span.track(self.startScriptFunctionForRequest(request), Result::is_ok).await?;
                 if let Some(timing) = &pending.context.ipcTiming {
                     timing.mark("startSyncMs").map_err(javaScriptExecutionErrorFromHost)?;
                 }

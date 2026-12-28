@@ -21,8 +21,9 @@ class NotificationActivationService {
   static const String _logTag = 'NotificationActivation';
   static const MethodChannel _runtimeChannel = MethodChannel('operit/runtime');
 
-  final List<String> _queuedChatIds = <String>[];
-  Future<void> Function(String chatId)? _chatHandler;
+  // A system assist request targets the current conversation without selecting a new ID.
+  final List<String?> _queuedChatIds = <String?>[];
+  Future<void> Function(String? chatId)? _chatHandler;
   Future<void> _deliveryTail = Future<void>.value();
   bool _initialized = false;
 
@@ -44,8 +45,12 @@ class NotificationActivationService {
     }
   }
 
-  /// Sets the main-screen callback that opens the chat selected by an activation.
-  void installChatHandler(Future<void> Function(String chatId) handler) {
+  /// Completes the native handoff after a system assistant surface is visible.
+  Future<void> assistantOverlayShown() =>
+      _runtimeChannel.invokeMethod<void>('assistantOverlayShown');
+
+  /// Installs the main-screen callback for the current chat or a specific chat ID.
+  void installChatHandler(Future<void> Function(String? chatId) handler) {
     _chatHandler = handler;
     _scheduleDelivery();
   }
@@ -55,11 +60,15 @@ class NotificationActivationService {
     _chatHandler = null;
   }
 
-  /// Receives one activation emitted by a native notification click.
+  /// Receives one activation from a system notification or assistant gesture.
   Future<void> receive(Object? payload) async {
     final activation = _activationMap(payload);
     switch (activation['type']) {
       case 'open_application':
+        return;
+      case 'system_assistant':
+        _queuedChatIds.add(null);
+        _scheduleDelivery();
         return;
       case 'open_chat':
         final chatId = activation['chatId'];

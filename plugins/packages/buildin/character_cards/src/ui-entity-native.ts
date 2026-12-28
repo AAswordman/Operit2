@@ -6,6 +6,7 @@ import type { UiPresentation, UiScreenSession } from "./ui-contributions";
 import { createUiScreenSession } from "./ui-contributions";
 import { createCharacterDraft, createGroupDraft } from "./drafts";
 import { MAX_AVATAR_BYTES, readAvatarImport, saveAvatar } from "./image-source";
+import { avatarFrames, avatarSource } from "./character-avatar";
 import { renderEntityPreview, sharedMemoryDescription } from "./ui-entity-preview";
 import { uiRequest as request, uiState } from "./ui-controls";
 import { InputError, uiFeedback } from "./ui-feedback";
@@ -22,7 +23,7 @@ interface EntityState {
   fullscreen: boolean; deleting: boolean; finished: boolean;
   tags: TagEdit[]; tagChanges: TagChanges; tagDraft: TagEdit | null; tagDeleting: boolean; nextTag: number;
   expanded: ExpandedField | null; picker: NativePicker | null; tagManaging: boolean; toolDraft: ToolAccessConfig | null; toolTab: number; toolQuery: string; exporting: boolean; exportContent: string; exportName: string;
-  avatar: string | null; themes: ThemeChoice[] | null; themeError: string;
+  avatar: string | null; framePaths: Record<string, string>; themes: ThemeChoice[] | null; themeError: string;
 }
 /** Copies complete persisted records without introducing another storage contract. */
 function copy<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
@@ -75,12 +76,12 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     previewConfigurationExpanded: false, loading: true, busy: false, error: "", fullscreen: false, deleting: false, finished: false,
     tags: [], tagChanges: { created: [], updated: [], deleted: [] }, tagDraft: null, tagDeleting: false, nextTag: 0,
     expanded: null, picker: null, tagManaging: false, toolDraft: null, toolTab: 0, toolQuery: "", exporting: false, exportContent: "", exportName: "",
-    avatar: null, themes: null, themeError: "",
+    avatar: null, framePaths: {}, themes: null, themeError: "",
   });
   const assertOwner = lifecycle.assertOwner;
   assertOwner();
   /** Serializes mutations and retains failures in the same native surface. */
-  async function act(operation: () => Promise<ToolPkgTypes.JsonValue | void>, hint: "actionFailed" | "avatarFileFailed" = "actionFailed"): Promise<ToolPkgTypes.JsonValue> {
+  async function act(operation: () => Promise<ToolPkgTypes.JsonValue | void>, hint: "actionFailed" | "avatarFileFailed" | "avatarFrameFileFailed" = "actionFailed"): Promise<ToolPkgTypes.JsonValue> {
     assertOwner(); if (live.current.busy || live.current.finished) return null;
     update({ busy: true, error: "" });
     try { const value = await operation(); if (!live.current.finished) assertOwner(); return value ?? null; }
@@ -118,17 +119,26 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
       assertOwner(); update({ avatar });
     } catch { /* Image lookup must not prevent entity editing or cancellation. */ }
   }
+  /** Loads the frame gallery once per card editor and keeps local paths out of the draft. */
+  async function loadEditorAssets(): Promise<void> {
+    if (live.current.themes === null) void loadThemes();
+    if (input.entity !== "card" || Object.keys(live.current.framePaths).length) return;
+    const paths = await Promise.all(avatarFrames.map(async frame => [frame.uri, await frame.open()] as const));
+    assertOwner(); update({ framePaths: Object.fromEntries(paths) });
+  }
   /** Resolves exactly the requested saved entity; never substitutes the active/default role. */
   async function load(): Promise<void> {
     await act(async () => {
-      const snapshot = await request({ action: "snapshot" }); assertOwner();
+      const [snapshot] = await Promise.all([
+        request({ action: "snapshot" }), live.current.editing && loadEditorAssets(),
+      ]);
+      assertOwner();
       const record = input.mode === "create"
         ? input.entity === "card" ? createCharacterDraft() : createGroupDraft()
         : input.entity === "card" ? snapshot.cards.find(value => value.id === input.id) : snapshot.groups.find(value => value.id === input.id);
       if (record === undefined) throw new Error("预览实体不存在：" + input.id);
       assertOwner(); update({ snapshot, tags: copy(snapshot.tags), card: input.entity === "card" ? copy(record as Card) : null, group: input.entity === "group" ? copy(record as Group) : null, loading: false });
-      if (input.entity === "group" || (record as Card).avatarUri === null) void loadDefaultAvatar();
-      if (live.current.editing) void loadThemes();
+      if (input.entity === "group" || avatarSource(record as Card) === null) void loadDefaultAvatar();
     });
     if (live.current.loading) update({ loading: false });
   }
@@ -151,7 +161,13 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     update({ finished: true });
     return input.mode === "preview" ? lifecycle.complete() : lifecycle.cancel();
   }
-  async function edit(): Promise<void> { assertOwner(); update({ editing: true, tab: 0 }); if (live.current.themes === null) void loadThemes(); }
+  /** Opens the same editor from a read-only presentation. */
+  async function edit(): Promise<void> {
+    await act(async () => {
+      await loadEditorAssets();
+      assertOwner(); update({ editing: true, tab: 0 });
+    });
+  }
   /** Expands readonly bindings without mutating records or blocking dismissal. */
   function togglePreviewConfiguration(): void {
     assertOwner();
@@ -230,16 +246,17 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     });
   }
   /** Uses the existing host picker and file service; the selected asset remains plugin-owned. */
-  async function chooseAvatar(): Promise<void> {
+  async function chooseAvatar(layer: "avatar" | "avatar-frame"): Promise<void> {
     await act(async () => {
       const selected = await ctx.openFilePicker({ picker: "image", allowMultiple: false, mimeTypes: ["image/*"], maxContentBytes: MAX_AVATAR_BYTES }); assertOwner();
       if (selected.cancelled) return;
       if (selected.files.length !== 1) throw new Error("请选择一个头像文件");
-      const contentBase64 = readAvatarImport(selected.files[0]); assertOwner();
+      const contentBase64 = readAvatarImport(selected.files[0], layer); assertOwner();
       const uri = await saveAvatar(contentBase64); assertOwner();
-      if (input.entity === "card") update({ card: { ...card(), avatarUri: uri } });
+      if (layer === "avatar-frame") update({ card: { ...card(), avatarFrameUri: uri } });
+      else if (input.entity === "card") update({ card: { ...card(), avatarUri: uri } });
       else update({ group: { ...group(), avatarUri: uri } });
-    }, "avatarFileFailed");
+    }, layer === "avatar-frame" ? "avatarFrameFileFailed" : "avatarFileFailed");
   }
   const colors = ctx.MaterialTheme.colorScheme;
   const enabled = !state.busy && !state.finished;
@@ -352,26 +369,72 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
         paddingBottom: 12, horizontalArrangement: "end", spacing: 8, runSpacing: 8 }, actions),
     ]);
   }
-  /** Shows the actual image and keeps private storage paths out of the editor. */
+  /** Keeps each layer independently selectable and removable beside the live preview. */
+  function imageControl(layer: "avatar" | "avatar-frame", label: string, clear?: () => void): ComposeNode {
+    const frame = layer === "avatar-frame";
+    const tooltip = frame ? "clearAvatarFrame" : input.entity === "group" ? "useTheMemberCollage" : "clear";
+    return ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center" }, [
+      ctx.UI.Text({ text: label, weight: 1, fontSize: 12, maxLines: 2, overflow: "ellipsis" }),
+      standardButton("entity-choose-" + layer, text(frame ? "avatarFrameUpload" : "choose"), () => chooseAvatar(layer)),
+      ...(clear ? [ctx.UI.IconButton({ key: "entity-clear-" + layer, enabled, width: 30, height: 30,
+        tooltip: text(tooltip), onClick: clear, contentPadding: { horizontal: 6, vertical: 6 } },
+        ctx.UI.Icon({ name: "Close", size: 16, tint: colors.onSurfaceVariant }))] : []),
+    ]);
+  }
+  /** Stages one built-in frame without writing a file or changing the portrait. */
+  function frameGallery(current: string | null): ComposeNode {
+    return ctx.UI.Row({ key: "entity-frame-gallery", fillMaxWidth: true, spacing: 4 }, avatarFrames.map(({ id, label, uri }) => {
+      const selected = current === uri;
+      return ctx.UI.Column({ key: "entity-frame-" + id, weight: 1, horizontalAlignment: "center", paddingVertical: 4, spacing: 2,
+        ...(selected ? ui.rowStyle(true) : {}),
+        ...(enabled ? { onClick: () => changeCard({ avatarFrameUri: uri }) } : {}),
+      }, [
+        ctx.UI.Image({ path: state.framePaths[uri], width: 38, height: 38, contentScale: "fit" }),
+        ctx.UI.Text({ text: text(label), fontSize: 10.5, maxLines: 1, overflow: "ellipsis",
+          fontWeight: selected ? "600" : "500", color: selected ? colors.primary : colors.onSurfaceVariant }),
+      ]);
+    }));
+  }
+  /** Shares one compact image panel between cards and groups. */
   function avatarRow(image: ComposeNode, custom: boolean, clear: () => void): ComposeNode {
-    const isCard = input.entity === "card";
-    const label = custom ? text("customAvatar") : text(isCard ? "characterAvatar" : "autoComposedFromMembersInOrderUpTo9");
+    const label = custom ? "customAvatar" : state.card ? "characterAvatar" : "autoComposedFromMembersInOrderUpTo9";
+    const controls = [imageControl("avatar", text(label), custom ? clear : undefined)];
+    if (state.card) controls.push(ui.divider(), imageControl("avatar-frame", text("avatarFrame"),
+      state.card.avatarFrameUri ? () => changeCard({ avatarFrameUri: null }) : undefined));
     return ctx.UI.Box({ paddingBottom: 9, fillMaxWidth: true },
-      ctx.UI.Row({ key: "entity-avatar-row", fillMaxWidth: true, paddingHorizontal: 10, paddingVertical: 7,
-        spacing: 6, verticalAlignment: "center", ...ui.rowStyle(false) }, [
-        image, ctx.UI.Text({ text: label, weight: 1, fontSize: 12, maxLines: 2, overflow: "ellipsis" }),
-        standardButton("entity-choose-avatar", text("choose"), chooseAvatar),
-        ...(custom ? [ctx.UI.IconButton({ key: "entity-clear-avatar", enabled, width: 30, height: 30,
-          tooltip: text(isCard ? "clear" : "useTheMemberCollage"), onClick: clear,
-          contentPadding: { horizontal: 6, vertical: 6 } }, ctx.UI.Icon({ name: "Close", size: 16 }))] : []),
+      ctx.UI.Column({ fillMaxWidth: true, paddingHorizontal: 10, paddingVertical: 7, spacing: 5, ...ui.rowStyle(false) }, [
+        ctx.UI.Row({ key: "entity-avatar-row", fillMaxWidth: true, spacing: 10, verticalAlignment: "center" }, [
+          image, ctx.UI.Column({ weight: 1, spacing: 3 }, controls),
+        ]),
+        ...(state.card ? [ui.divider(), frameGallery(state.card.avatarFrameUri)] : []),
       ]));
   }
 
-  /** Renders a circular card portrait using either the authored image or the bundled resource. */
-  function portrait(draft: Card, size: number, key?: string): ComposeNode {
-    return ctx.UI.Image({ key, width: size, height: size, contentDescription: draft.name, contentScale: "crop",
-      ...(draft.avatarUri === null ? { path: state.avatar ?? undefined } : { uri: draft.avatarUri }),
+  /** Renders saved member images and the original portrait of the current draft. */
+  function portrait({ name, avatarUri }: Pick<Card, "name" | "avatarUri">, size: number, key?: string): ComposeNode {
+    return ctx.UI.Image({ key, width: size, height: size, contentDescription: name, contentScale: "crop",
+      ...(avatarUri === null ? { path: state.avatar ?? undefined } : { uri: avatarUri }),
       modifier: ctx.Modifier.clip({ type: "circle" }) });
+  }
+
+  /** Previews both inputs immediately without encoding intermediate edits. */
+  function avatarEditor(draft: Card): ComposeNode {
+    const saved = state.snapshot!.cards.find(card => card.id === draft.id);
+    const source = avatarSource(saved, draft.avatarUri);
+    const image = { name: draft.name, avatarUri: source };
+    const key = "entity-edit-avatar", size = 60;
+    const preset = avatarFrames.find(frame => frame.uri === draft.avatarFrameUri);
+    const frame = preset ? state.framePaths[preset.uri] : draft.avatarFrameUri;
+    const preview = frame
+      ? ctx.UI.Box({ key, width: size, height: size, contentAlignment: "center" }, [
+          portrait(image, size * 4 / 5),
+          ctx.UI.Image({ uri: frame, width: size, height: size, contentScale: "fit" }),
+        ])
+      : portrait(image, size, key);
+    return avatarRow(preview, source !== null, () => {
+      changeCard({ avatarUri: null });
+      if (live.current.avatar === null) void loadDefaultAvatar();
+    });
   }
 
   /** Updates only the tag selection in the live card draft. */
@@ -394,10 +457,7 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     return [
       field("name", text("characterName"), draft.name, name => changeCard({ name })),
       field("description", text("description"), draft.description, description => changeCard({ description })),
-      avatarRow(portrait(draft, 36, "entity-edit-avatar"), draft.avatarUri !== null, () => {
-        changeCard({ avatarUri: null });
-        if (live.current.avatar === null) void loadDefaultAvatar();
-      }),
+      avatarEditor(draft),
       field("characterSetting", text("characterSetting"), draft.characterSetting, characterSetting => changeCard({ characterSetting }), 4),
       field("openingStatement", text("openingStatement"), draft.openingStatement, openingStatement => changeCard({ openingStatement }), 2),
       ui.section("entity-tags", text("tags"), "LabelOutlined", [

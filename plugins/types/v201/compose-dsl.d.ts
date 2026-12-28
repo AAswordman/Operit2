@@ -16,7 +16,7 @@ export interface ComposeColorTokenMethodsCopyOptions {
 /**
  * Gradient direction supported by a canvas brush.
  */
-export type ComposeCanvasBrushType = "VerticalGradient";
+export type ComposeCanvasBrushType = "VerticalGradient" | "RadialGradient";
 
 /**
  * Completion mode returned by the primary-click handler.
@@ -1925,6 +1925,10 @@ export interface ComposeCanvasCircleCommand {
    */
   radius: ComposeCanvasNumber;
   /**
+   * Gradient mapped to the circle's bounding box.
+   */
+  brush?: ComposeCanvasBrush;
+  /**
    * Color used to fill or stroke the circle.
    */
   color?: ComposeColor;
@@ -2317,9 +2321,64 @@ export interface ComposeCanvasDrawIconCommand {
 }
 
 /**
+ * Identifies a projected ribbon drawn from a family of closed contours.
+ */
+export type ComposeCanvasDrawRibbonCommandType = "DrawRibbon";
+
+/**
+ * A closed ribbon projected around a center. Angles are in radians.
+ */
+export interface ComposeCanvasDrawRibbonCommand {
+  /**
+   * Selects the ribbon command.
+   */
+  type: ComposeCanvasDrawRibbonCommandType;
+  /**
+   * Horizontal center relative to canvas width.
+   */
+  cx: ComposeCanvasNumber;
+  /**
+   * Vertical center relative to canvas height.
+   */
+  cy: ComposeCanvasNumber;
+  /**
+   * Centerline radius relative to the shorter canvas axis.
+   */
+  radius: ComposeCanvasNumber;
+  /**
+   * Band width relative to the shorter canvas axis.
+   */
+  width: ComposeCanvasNumber;
+  /**
+   * Distance of each fold from the centerline.
+   */
+  amplitude: ComposeCanvasNumber;
+  /**
+   * Rotation in the drawing plane.
+   */
+  angle: number;
+  /**
+   * Tilt of the ribbon plane toward the viewer.
+   */
+  tilt: number;
+  /**
+   * Initial phase of the folds.
+   */
+  phase: number;
+  /**
+   * Signed angular velocity in radians per second. Zero keeps the ribbon still.
+   */
+  speed: number;
+  /**
+   * Color field shared by the ribbon's contours.
+   */
+  brush: ComposeCanvasBrush;
+}
+
+/**
  * Drawing operation rendered in order by a Compose canvas node.
  */
-export type ComposeCanvasCommand = ComposeCanvasLineCommand | ComposeCanvasRectCommand | ComposeCanvasRoundRectCommand | ComposeCanvasCircleCommand | ComposeCanvasTextCommand | ComposeCanvasDrawPathCommand | ComposeCanvasDrawRoundRectCommand | ComposeCanvasDrawTextCommand | ComposeCanvasDrawIconCommand;
+export type ComposeCanvasCommand = ComposeCanvasLineCommand | ComposeCanvasRectCommand | ComposeCanvasRoundRectCommand | ComposeCanvasCircleCommand | ComposeCanvasTextCommand | ComposeCanvasDrawPathCommand | ComposeCanvasDrawRoundRectCommand | ComposeCanvasDrawTextCommand | ComposeCanvasDrawIconCommand | ComposeCanvasDrawRibbonCommand;
 
 /**
  * Serialized operation name stored in a Compose modifier chain.

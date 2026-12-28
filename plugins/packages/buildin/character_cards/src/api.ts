@@ -140,6 +140,7 @@ export interface ChatGroupTurnStatus {
 export interface CharacterRecord {
   id: string; name: string; description: string; characterSetting: string; openingStatement: string;
   otherContentChat: string; otherContentVoice: string; avatarUri: string | null; attachedTagIds: string[];
+  avatarFrameUri: string | null; readonly avatarSourceUri: string | null;
   advancedCustomPrompt: string; marks: string; chatModelBindingMode: string; chatModelId: string | null; chatProviderId: string | null;
   ttsConfigId: string | null; themeConfigId: string | null; memoryBindingMode: string; sharedMemoryId: string | null;
   sharedMemoryMounts: { sharedMemoryId: string; readable: boolean; writable: boolean }[];
@@ -219,9 +220,9 @@ export interface MemorySettingsRecord {
 /** Defines the repository's search scoring configuration. */
 export interface MemorySearchConfigRecord { scoreMode: "BALANCED" | "KEYWORD_FIRST" | "SEMANTIC_FIRST"; keywordWeight: number; tagWeight: number; vectorWeight: number; edgeWeight: number }
 /** Defines character creation fields; omitted values retain the manager's creation semantics. */
-export type CharacterCreate = Pick<CharacterRecord, "name"> & Partial<Omit<CharacterRecord, "name">>;
+export type CharacterCreate = Pick<CharacterRecord, "name"> & Partial<Omit<CharacterRecord, "name" | "avatarSourceUri">>;
 /** Defines an explicit character patch, including bindings, mounts, and tool permissions. */
-export type CharacterChanges = Partial<Omit<CharacterRecord, "id">>;
+export type CharacterChanges = Partial<Omit<CharacterRecord, "id" | "avatarSourceUri">>;
 /** Defines group creation fields. */
 export type GroupCreate = Pick<GroupRecord, "name"> & Partial<Omit<GroupRecord, "name">>;
 /** Defines an explicit group patch. */

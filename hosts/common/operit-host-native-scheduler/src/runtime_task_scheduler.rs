@@ -197,6 +197,21 @@ impl NativeHostRuntimeTaskSchedulerHost {
 }
 
 impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
+    /// Collects process data only for explicitly requested profiler samples.
+    fn performanceSample(&self, threads: bool) -> HostResult<operit_host_api::HostProcessSample> {
+        crate::performance::sample(threads)
+    }
+
+    /// Correlates a task poll with the actual executing OS thread.
+    fn performanceThreadId(&self) -> Option<u64> {
+        crate::performance::thread_id()
+    }
+
+    /// Uses the shared high-resolution monotonic timeline.
+    fn performanceMicros(&self) -> HostResult<u64> {
+        Ok(crate::performance::micros())
+    }
+
     /// Reads the process-local monotonic clock shared by all native Host tasks.
     fn monotonicTimeMillis(&self) -> HostResult<u64> {
         static START: OnceLock<std::time::Instant> = OnceLock::new();

@@ -80,6 +80,7 @@ pub fn buildToolPkgRegistrationBridgeScript(restrictHostCapabilities: bool) -> S
                 case 'toolbox':
                 case 'main_sidebar_plugins':
                 case 'app_bar':
+                case 'system_assistant':
                 case 'chat_attachments':
                 case 'chat_sidebar_tabs':
                 case 'chat_input_menu':
@@ -587,6 +588,8 @@ pub fn buildToolPkgRegistrationBridgeScript(restrictHostCapabilities: bool) -> S
                 finishRecording: function(id) { return windowCommand('finishRecording', {id:id}); },
                 cancelRecording: function(id) { return windowCommand('cancelRecording', {id:id}); },
                 setFullscreen: function(id, fullscreen) { return windowCommand('setFullscreen', {id:id, fullscreen:fullscreen}); },
+                /** Docks the owned surface while keeping the live content. */
+                setBottomHalf: function(id) { return windowCommand('setBottomHalf', {id:id}); },
                 captureCameraFrame: function(id) { return windowCommand('captureCameraFrame', {id:id}); }
               }
             },

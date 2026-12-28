@@ -6,7 +6,7 @@ use operit_model::AttachmentInfo::AttachmentInfo;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 
-use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
+use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::{chat_hook_failure, ToolPkgBridgeRuntime};
 use crate::plugins::toolpkg::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout;
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_CHAT_INPUT;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgChatInputHookRegistration;
@@ -96,18 +96,13 @@ impl ToolPkgChatInputHookBridge {
         let mut finalDecision = None;
         for hook in activeHooks {
             let payload = buildChatInputEventPayload(&current);
-            let raw = ToolPkgPreHookTimeout::runHook(
+            let parsed = ToolPkgPreHookTimeout::runHook(
                 budget.as_ref(), &manager, &hook.containerPackageName, &hook.functionName,
                 TOOLPKG_EVENT_CHAT_INPUT, &current.eventName, &hook.hookId,
                 hook.functionSource.as_deref(), payload,
-            ).await.map_err(|error| format!("Chat input {} hook failed for {}:{}: {error}",
-                current.eventName, hook.containerPackageName, hook.hookId))?;
-            let parsed = parseChatInputHookResult(raw).map_err(|error| {
-                format!(
-                    "Chat input {} invalid result for {}:{}: {error}",
-                    current.eventName, hook.containerPackageName, hook.hookId
-                )
-            })?;
+            ).await.and_then(parseChatInputHookResult).map_err(|error| chat_hook_failure(
+                &manager, &hook.containerPackageName, &hook.hookId, &current.eventName, error,
+            ))?;
             let Some(mut parsed) = parsed else {
                 continue;
             };

@@ -21,8 +21,32 @@ class FloatingWindowFrame extends StatefulWidget {
   State<FloatingWindowFrame> createState() => FloatingWindowFrameState();
 }
 
-class FloatingWindowFrameState extends State<FloatingWindowFrame> {
+class FloatingWindowFrameState extends State<FloatingWindowFrame>
+    with WidgetsBindingObserver {
   late bool _fullscreen = widget.launch.fill;
+  Size? _dockedDisplay;
+
+  /// Reads the display behind the window, independent of the current view height.
+  Size get _displaySize {
+    final display = View.of(context).display;
+    return display.size / display.devicePixelRatio;
+  }
+
+  /// Repositions a docked surface when the display rotates or changes density.
+  @override
+  void didChangeMetrics() {
+    if (_dockedDisplay != null && _dockedDisplay != _displaySize) {
+      unawaited(setFullscreen(false, bottomHalf: true));
+    }
+  }
+
+  /// Releases the display observer with the live content.
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
   bool _busy = false;
   Future<void> _geometry = Future<void>.value();
   String? _error;
@@ -39,31 +63,49 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame> {
   int? _resizePointer;
 
   /// Serializes UI and plugin requests against the same live geometry.
-  Future<void> setFullscreen(bool value) {
-    final next = _geometry.then((_) => _setFullscreen(value));
+  Future<void> setFullscreen(bool value, {bool bottomHalf = false}) {
+    final next = _geometry.then((_) => _setFullscreen(value, bottomHalf));
     _geometry = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     return next;
   }
 
-  Future<void> _setFullscreen(bool value) async {
+  /// Applies a single native resize so uncovered content immediately receives input.
+  Future<void> _setFullscreen(bool value, bool bottomHalf) async {
     final resizing = _resizing;
     if (resizing != null) await resizing;
     if (!mounted) throw StateError('Window content has closed');
-    if (value == _fullscreen) return;
+    final display = bottomHalf ? _displaySize : null;
+    if (value == _fullscreen && display == _dockedDisplay) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      if (value) _restore = await FloatingWindows.currentBounds(widget.launch);
-      await FloatingWindows.updateCurrent(
-        widget.launch,
-        value
-            ? const FloatingWindowOptions(draggable: false)
-            : _restore.merge(const FloatingWindowOptions(draggable: true)),
-        fill: value,
-      );
-      if (mounted) setState(() => _fullscreen = value);
+      if (value && _dockedDisplay == null) {
+        _restore = await FloatingWindows.currentBounds(widget.launch);
+      }
+      final options = switch (display) {
+        final Size size => FloatingWindowOptions(
+          x: 0,
+          y: size.height / 2,
+          width: size.width,
+          height: size.height / 2,
+          draggable: false,
+        ),
+        null when value => const FloatingWindowOptions(draggable: false),
+        null => _restore.merge(const FloatingWindowOptions(draggable: true)),
+      };
+      await FloatingWindows.updateCurrent(widget.launch, options, fill: value);
+      if (!mounted) return;
+      if (_dockedDisplay == null && display != null) {
+        WidgetsBinding.instance.addObserver(this);
+      } else if (display == null) {
+        WidgetsBinding.instance.removeObserver(this);
+      }
+      setState(() {
+        _fullscreen = value;
+        _dockedDisplay = display;
+      });
     } catch (error) {
       if (mounted) setState(() => _error = error.toString());
       rethrow;

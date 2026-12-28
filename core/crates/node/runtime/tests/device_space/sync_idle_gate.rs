@@ -122,7 +122,8 @@ impl operit_link::CoreLinkSharedClient for GateTestApplicationClient {
                         })
                         .collect();
                     let covered = args["clock"]["handoff"] == true && operations.len() <= limit;
-                    let remaining = (args["clock"]["includeProgress"] == true).then_some(operations.len());
+                    let remaining = (args["clock"]["includeProgress"] == true && self.gateErrors().is_empty())
+                        .then_some(operations.len());
                     let page = operations.into_iter().take(limit).collect::<Vec<_>>();
                     operit_link::toCoreValue(
                         serde_json::json!({"operations":page, "remaining":remaining, "inventoryCovered":covered, "errors":self.gateErrors(), "failedDomains":if self.gateErrors().is_empty() { vec![] } else { vec!["plugin_storage"] }}),
@@ -510,19 +511,20 @@ async fn a_lost_clock_probe_backs_off_instead_of_forcing_a_full_exchange() {
     );
 }
 
-/// A rejected digest is bypassed by a verified full pass, without a network timer.
+/// A denied method is a protocol error. Do not bypass it by starting a full exchange.
 #[tokio::test]
-async fn rejected_digest_probes_force_full_correction() {
+async fn rejected_digest_probe_reports_the_error_without_exporting() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
     let (routers, _access, peers, _) = gateMesh("sync-rejected-probe");
     let observer = idleObserver(&routers[1]);
     observer.synchronizeOnce().await.unwrap();
     observer.synchronizeOnce().await.unwrap();
-    let before = synchronizedMethodCount(&peers[1], "syncConsistency");
+    let before = fullPassMarkers(&peers[1]);
     peers[1].faults.lock().unwrap().insert("syncClockDigest".into(), CallFault::MethodDenied);
-    observer.synchronizeOnce().await.unwrap();
-    assert!(synchronizedMethodCount(&peers[1], "syncConsistency") > before);
+    let error = observer.synchronizeOnce().await.unwrap_err();
+    assert!(error.contains("PEER_SYNC_METHOD_DENIED"), "{error}");
+    assert_eq!(fullPassMarkers(&peers[1]), before);
     assert!(observer.progressFlow().value().is_empty());
 }
 
@@ -654,7 +656,7 @@ async fn preference_edit_during_business_receipt_is_delivered_before_the_gate_se
     assert!(access[1].deviceSpace().unwrap().members.contains(&target));
 }
 
-/// Healthy replication continues and a correction failure never suppresses subsequent passes.
+/// Deliver healthy work once, report the failing source and reopen only for changed or explicit inputs.
 #[tokio::test]
 async fn partial_plugin_failure_keeps_healthy_replication_moving() {
     let _guard = routeTestGlobalLock().lock().await;
@@ -683,14 +685,20 @@ async fn partial_plugin_failure_keeps_healthy_replication_moving() {
         before + 1
     );
     let markers = fullPassMarkers(&peers[1]);
+    let exports = synchronizedMethodCount(&peers[1], "syncOperationsSince");
+    let peer = routers[0].localNodeId();
+    let error = observer.synchronizeRequestedPeer(peer, 512, false).await.err().unwrap();
+    assert!(error.to_string().contains("plugin database is unavailable"));
+    assert_eq!(synchronizedMethodCount(&peers[1], "syncOperationsSince"), exports,
+        "a peer wakeup with unchanged inputs must not repeat the failing export");
     observer.testExpirePeerSyncBackoff(&routers[0].localNodeId());
     assert!(observer.synchronizeOnce().await.is_err());
     assert!(fullPassMarkers(&peers[1]) > markers, "correction failures must not close the gate");
     access[0]
         .updateDeviceSpacePolicy("sync.partial.plugin".into(), "v2".into())
         .unwrap();
-    observer.testExpirePeerSyncBackoff(&routers[0].localNodeId());
-    assert!(observer.synchronizeOnce().await.is_err());
+    let error = observer.synchronizeRequestedPeer(routers[0].localNodeId(), 512, false).await.err().unwrap();
+    assert!(error.to_string().contains("plugin database is unavailable"));
     assert_eq!(
         routers[1]
             .networkControlStore
@@ -901,6 +909,11 @@ async fn snapshot_changes_finish_in_the_same_pass_and_storage_errors_do_not_retr
             }
             _ => observer.synchronizeOnce().await,
         };
+        if fault == "incremental" {
+            assert!(result.unwrap_err().contains("invalid incremental payload"));
+            assert_eq!(synchronizedMethodCount(&peers[1], "syncConsistency"), 0);
+            continue;
+        }
         if matches!(fault, "stage" | "missing-blob") {
             assert!(result.is_err(), "{fault}");
             assert_eq!(synchronizedMethodCount(&peers[1], "syncStageInitialization"), usize::from(fault == "stage"));

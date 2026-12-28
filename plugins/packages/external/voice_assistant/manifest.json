@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "toolpkg_id": "com.operit.voice_assistant",
+  "version": "0.1.0",
+  "api_version": "2.0.1",
+  "main": "dist/main.js",
+  "display_name": { "zh": "语音助理", "en": "Voice Assistant", "fr": "Assistant vocal", "ru": "Голосовой помощник" },
+  "description": {
+    "zh": "在其他应用上方唤起语音助理。可收至半屏，边操作边提问，确认后将屏幕截图随问题发送。",
+    "en": "Ask by voice over other apps. Collapse to half screen and review a screenshot before sharing it with your question.",
+    "fr": "Posez vos questions par-dessus vos applis. Passez en demi-écran et vérifiez une capture avant de l’envoyer.",
+    "ru": "Задавайте вопросы поверх приложений. Сверните помощника до половины экрана и проверьте снимок перед отправкой."
+  },
+  "enabled_by_default": false,
+  "subpackages": [],
+  "resources": []
+}

@@ -14,6 +14,8 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS _operit_state_layout(id INTEGER PRIMARY KEY CHECK(id=1),schema_version INTEGER NOT NULL,owner TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS _operit_state_tables(name TEXT PRIMARY KEY,definition TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS _operit_state_dirty(name TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(name,key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS _operit_state_dirty_buckets(name TEXT NOT NULL,kind INTEGER NOT NULL,prefix INTEGER NOT NULL,
+    PRIMARY KEY(name,kind,prefix)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS _operit_state_rows(name TEXT NOT NULL,key TEXT NOT NULL,raw TEXT,raw_bytes INTEGER,content TEXT,content_bytes INTEGER,PRIMARY KEY(name,key)) WITHOUT ROWID;";
 
 const SUMMARY_SCHEMA: &str = "
@@ -490,7 +492,22 @@ pub(super) fn prepare(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&s
             ["insert", "delete", "update"].map(|suffix| text(&format!("_operit_state_{}_{suffix}", table.name))).to_vec())
             .map_err(|e|e.to_string())?.ok_or("Missing trigger count")?.get(0).map_err(|e|e.to_string())?;
         if previous.remove(&table.name).as_ref() == Some(&definition) && tracked == 3 && install.is_none() { continue; }
-        rebuild_records(tx, owner, table, install.as_deref_mut())?;
+        tx.execute("DELETE FROM _operit_state_dirty_buckets WHERE name=?1", vec![text(&table.name)]).map_err(|e| e.to_string())?;
+        // Bootstrap live chat databases from keys only. The same triggers track edits
+        // while successive transactions build the row fingerprints.
+        if install.is_none() && owner.path == operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH {
+            for index in ["_operit_state_rows", "_operit_state_nodes", "_operit_state_dirty"] {
+                tx.execute(&format!("DELETE FROM {index} WHERE name=?1"), vec![text(&table.name)]).map_err(|e| e.to_string())?;
+            }
+            for kind in 0..=i64::from(needs_projection(owner, &table.name)) {
+                publish_root(tx, kind, &table.name, &BTreeMap::new())?;
+            }
+            tx.execute(&format!("INSERT INTO _operit_state_dirty SELECT ?1,{} FROM {}",
+                table.key_sql(""), sql_identifier(&table.name)), vec![text(&table.name)]).map_err(|e| e.to_string())?;
+        } else {
+            rebuild_records(tx, owner, table, install.as_deref_mut())?;
+            rebuilt.push(table);
+        }
         for (suffix, action, qualifiers) in [("insert", "INSERT", &["NEW."][..]), ("delete", "DELETE", &["OLD."][..]), ("update", "UPDATE", &["OLD.", "NEW."][..])] {
             let trigger = sql_identifier(&format!("_operit_state_{}_{suffix}", table.name));
             tx.execute(&format!("DROP TRIGGER IF EXISTS {trigger}"), vec![]).map_err(|e| e.to_string())?;
@@ -501,13 +518,12 @@ pub(super) fn prepare(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&s
             }).collect::<String>();
             tx.execute(&format!("CREATE TRIGGER {trigger} AFTER {action} ON {} BEGIN {body} END", sql_identifier(&table.name)), vec![]).map_err(|e| e.to_string())?;
         }
-        rebuilt.push(table);
         tx.execute("INSERT INTO _operit_state_tables VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET definition=excluded.definition",
             vec![text(&table.name), text(&definition)]).map_err(|e|e.to_string())?;
     }
     for name in previous.keys() {
         invalidate_table(tx, name)?;
-        for (table, column) in [("_operit_state_dirty", "name"), ("_operit_state_rows", "name"), ("_operit_state_nodes", "name"), ("_operit_state_roots", "name"), ("_operit_state_tables", "name")] {
+        for (table, column) in [("_operit_state_dirty", "name"), ("_operit_state_dirty_buckets", "name"), ("_operit_state_rows", "name"), ("_operit_state_nodes", "name"), ("_operit_state_roots", "name"), ("_operit_state_tables", "name")] {
             tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), vec![text(name)]).map_err(|e|e.to_string())?;
         }
     }
@@ -640,6 +656,8 @@ fn refresh_buckets(tx: &mut SqliteTransaction<'_>, name: &str, dirty: &[BTreeSet
             let summary = buckets.finish().remove(prefix);
             save_bucket(tx, kind as i64, name, *prefix, summary.as_ref())?;
         }
+        if tx.queryOne("SELECT 1 FROM _operit_state_dirty_buckets WHERE name=?1 AND kind=?2 LIMIT 1",
+            vec![text(name), SqliteValue::Integer(kind as i64)]).map_err(|e| e.to_string())?.is_some() { continue; }
         let all_buckets = partitions(tx, kind as i64, name)?;
         publish_root(tx, kind as i64, name, &all_buckets)?;
     }
@@ -761,7 +779,7 @@ fn publish_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table) -
 }
 
 /// Refreshes changed primary keys with indexed lookups; alias graphs retain graph-wide normalization.
-fn refresh_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table) -> Result<()> {
+fn refresh_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table, keys: &[String]) -> Result<()> {
     if aliases(owner, &table.name) {
         rebuild_records(tx, owner, table, None)?;
         return publish_table(tx, owner, table);
@@ -769,25 +787,60 @@ fn refresh_table(tx: &mut SqliteTransaction<'_>, owner: &Owner, table: &Table) -
     let mut buckets = [BTreeSet::new(), BTreeSet::new()];
     let query = format!("SELECT {} FROM {} WHERE {}", table.columns.iter().map(|column| sql_identifier(column)).collect::<Vec<_>>().join(","), sql_identifier(&table.name),
         table.keys.iter().map(|column| format!("{} IS ?", sql_identifier(column))).collect::<Vec<_>>().join(" AND "));
-    loop {
-        let dirty = tx.queryRows("SELECT key FROM _operit_state_dirty WHERE name=?1 ORDER BY key LIMIT 256", vec![text(&table.name)]).map_err(|e| e.to_string())?;
-        if dirty.is_empty() { break; }
-        let mut completed = vec![text(&table.name)];
-        for dirty in dirty {
-            let key: String = dirty.get(0).map_err(|e| e.to_string())?;
-            let values: Vec<Value> = serde_json::from_str(&key).map_err(|e| e.to_string())?;
-            let params = values.into_iter().map(|value| match value {
-                Value::String(value) => Ok(SqliteValue::Text(value)), Value::Null => Ok(SqliteValue::Null),
-                Value::Number(value) => value.as_i64().map(SqliteValue::Integer).ok_or("Invalid SQL state primary key"),
-                _ => Err("Invalid SQL state primary key"),
-            }).collect::<std::result::Result<Vec<_>, _>>()?;
-            let row = tx.queryOne(&query, params).map_err(|e| e.to_string())?.map(|row| row.values.into_iter().map(Cell::from).collect::<Vec<_>>());
-            update_row(tx, owner, table, &key, row.as_deref(), &mut buckets)?;
-            completed.push(text(&key));
-        }
-        tx.execute(&format!("DELETE FROM _operit_state_dirty WHERE name=? AND key IN ({})", vec!["?"; completed.len() - 1].join(",")), completed).map_err(|e|e.to_string())?;
+    let mut completed = vec![text(&table.name)];
+    for key in keys {
+        let values: Vec<Value> = serde_json::from_str(key).map_err(|e| e.to_string())?;
+        let params = values.into_iter().map(|value| match value {
+            Value::String(value) => Ok(SqliteValue::Text(value)), Value::Null => Ok(SqliteValue::Null),
+            Value::Number(value) => value.as_i64().map(SqliteValue::Integer).ok_or("Invalid SQL state primary key"),
+            _ => Err("Invalid SQL state primary key"),
+        }).collect::<std::result::Result<Vec<_>, _>>()?;
+        let row = tx.queryOne(&query, params).map_err(|e| e.to_string())?.map(|row| row.values.into_iter().map(Cell::from).collect::<Vec<_>>());
+        update_row(tx, owner, table, key, row.as_deref(), &mut buckets)?;
+        completed.push(text(key));
     }
-    refresh_buckets(tx, &table.name, &buckets)
+    tx.execute(&format!("DELETE FROM _operit_state_dirty WHERE name=? AND key IN ({})", vec!["?"; completed.len() - 1].join(",")), completed).map_err(|e|e.to_string())?;
+    // Persist invalidations with the row changes. An interrupted refresh can never
+    // lose a bucket, and a large edit rehashes each affected partition only once.
+    for (kind, prefixes) in buckets.iter().enumerate() {
+        if prefixes.is_empty() { continue; }
+        let params = prefixes.iter().map(|prefix| SqliteValue::Integer(*prefix as i64));
+        tx.execute(&format!("INSERT OR IGNORE INTO _operit_state_dirty_buckets VALUES {}",
+            vec!["(?1,?2,?)"; prefixes.len()].join(",")),
+            [text(&table.name), SqliteValue::Integer(kind as i64)].into_iter().chain(params).collect()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Advance one batch of tracked keys or partitions. Only a clean index can supply a manifest.
+fn refresh_step(tx: &mut SqliteTransaction<'_>, owner: &Owner, tables: &[Table]) -> Result<bool> {
+    let mut keys = BTreeMap::<String, Vec<String>>::new();
+    for row in tx.queryRows("SELECT name,key FROM _operit_state_dirty ORDER BY name,key LIMIT 128", vec![]).map_err(|e| e.to_string())? {
+        let name: String = row.get(0).map_err(|e| e.to_string())?;
+        keys.entry(name).or_default().push(row.get(1).map_err(|e| e.to_string())?);
+    }
+    for (name, batch) in keys {
+        let table = tables.iter().find(|table| table.name == name).ok_or("Unknown dirty SQL table")?;
+        refresh_table(tx, owner, table, &batch)?;
+    }
+    if tx.queryOne("SELECT 1 FROM _operit_state_dirty LIMIT 1", vec![]).map_err(|e| e.to_string())?.is_some() {
+        return Ok(false);
+    }
+    let rows = tx.queryRows("SELECT name,kind,prefix FROM _operit_state_dirty_buckets ORDER BY name,kind,prefix LIMIT 16",
+        vec![]).map_err(|e| e.to_string())?;
+    if rows.is_empty() { return Ok(true); }
+    let mut dirty = BTreeMap::<String, [BTreeSet<u8>; 2]>::new();
+    for row in rows {
+        let name: String = row.get(0).map_err(|e| e.to_string())?;
+        let kind: i64 = row.get(1).map_err(|e| e.to_string())?;
+        let prefix: i64 = row.get(2).map_err(|e| e.to_string())?;
+        dirty.entry(name).or_default().get_mut(kind as usize).ok_or("Invalid SQL projection")?
+            .insert(u8::try_from(prefix).map_err(|e| e.to_string())?);
+    }
+    tx.execute("DELETE FROM _operit_state_dirty_buckets WHERE (name,kind,prefix) IN
+        (SELECT name,kind,prefix FROM _operit_state_dirty_buckets ORDER BY name,kind,prefix LIMIT 16)", vec![]).map_err(|e| e.to_string())?;
+    for (name, buckets) in dirty { refresh_buckets(tx, &name, &buckets)?; }
+    Ok(tx.queryOne("SELECT 1 FROM _operit_state_dirty_buckets LIMIT 1", vec![]).map_err(|e| e.to_string())?.is_none())
 }
 
 /// Preserve only the first image of each key changed after a chat correction.
@@ -937,9 +990,19 @@ pub(super) fn patch_chat(tx: &mut SqliteTransaction<'_>, names: &[&str], reuse: 
 /// Reads current raw and business roots after refreshing only transactionally recorded changes.
 pub(crate) fn current(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&str]) -> Result<[Summary; 2]> {
     let tables = prepare(tx, owner, names, None)?;
-    let dirty = tx.queryRows("SELECT DISTINCT name FROM _operit_state_dirty", vec![]).map_err(|e| e.to_string())?.iter()
-        .map(|row| row.get::<_, String>(0).map_err(|e| e.to_string())).collect::<Result<BTreeSet<_>>>()?;
-    for table in &tables { if dirty.contains(&table.name) { refresh_table(tx, owner, table)?; } }
+    while !refresh_step(tx, owner, &tables)? {}
+    summaries(tx, owner, tables)
+}
+
+/// Release the owner connection between batches. The final read shares the metadata transaction.
+pub(crate) fn manifest_step(tx: &mut SqliteTransaction<'_>, owner: &Owner, names: &[&str]) -> Result<Option<[Summary; 2]>> {
+    let tables = prepare(tx, owner, names, None)?;
+    if !refresh_step(tx, owner, &tables)? { return Ok(None); }
+    summaries(tx, owner, tables).map(Some)
+}
+
+/// Combine the roots after the last pending partition has been published.
+fn summaries(tx: &mut SqliteTransaction<'_>, owner: &Owner, tables: Vec<Table>) -> Result<[Summary; 2]> {
     let mut summaries = [BTreeMap::new(), BTreeMap::new()];
     let mut columns = [BTreeMap::new(), BTreeMap::new()];
     for table in tables {
