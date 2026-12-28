@@ -84,6 +84,9 @@ class ThemeTopBarChrome extends StatelessWidget {
   /// Shared vertical geometry for the app bar and desktop sidebar headers.
   static const double toolbarHeight = 64;
 
+  /// Keeps adjacent workspace and plugin actions evenly sized.
+  static const Size actionSize = Size(36, 48);
+
   final Widget title;
   final IconData? navigationIcon;
   final String? navigationTooltip;
@@ -168,25 +171,23 @@ class ThemeWorkspaceTopBarButton extends StatelessWidget {
   <path d="M15 3h3a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3h-3V3z" fill="currentColor"/>
 </svg>''';
 
+  /// Centers the workspace icon without adding space before the next action.
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final iconColor = open ? scheme.primary : scheme.onSurface;
-    return Padding(
-      padding: const EdgeInsetsDirectional.only(end: 4),
-      child: SizedBox(
-        width: 48,
-        height: 48,
-        child: IconButton(
-          onPressed: onPressed,
-          icon: SvgPicture.string(
-            open ? _workspaceOpenSvg : _workspaceClosedSvg,
-            width: 20,
-            height: 20,
-            colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
-          ),
-          tooltip: tooltip,
+    return SizedBox.fromSize(
+      size: ThemeTopBarChrome.actionSize,
+      child: IconButton(
+        padding: EdgeInsets.zero,
+        onPressed: onPressed,
+        icon: SvgPicture.string(
+          open ? _workspaceOpenSvg : _workspaceClosedSvg,
+          width: 20,
+          height: 20,
+          colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
         ),
+        tooltip: tooltip,
       ),
     );
   }

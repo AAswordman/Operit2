@@ -13,6 +13,7 @@ import '../TopBarController.dart';
 import '../navigation/AppNavigationModels.dart';
 import '../layout/DrawerMotionScope.dart';
 import '../screens/OperitScreens.dart';
+import 'TopBarPluginAction.dart';
 import 'TopBarTitleText.dart';
 
 class AppContent extends StatefulWidget {
@@ -331,13 +332,10 @@ class _AppContentState extends State<AppContent> {
                         flipNavigationIcon: shouldFlipNavigationIcon,
                         actions: <Widget>[
                           if (actions != null) ...actions(context),
-                          for (final entry in widget.appBarEntries)
-                            IconButton(
-                              tooltip: entry.title,
-                              onPressed: () =>
-                                  widget.onAppBarEntrySelected(entry),
-                              icon: Icon(entry.icon, color: appBarContentColor),
-                            ),
+                          TopBarPluginAction(
+                            entries: widget.appBarEntries,
+                            onSelected: widget.onAppBarEntrySelected,
+                          ),
                         ],
                       );
                     },
