@@ -13,7 +13,7 @@ pub(super) struct ChatAttachmentTask {
 
 impl ChatAttachmentTask {
     /// Captures the originating composer and tool handles without cloning the chat core.
-    pub(super) fn new(core: &ChatServiceCore) -> Self {
+    pub(super) fn new(core: &mut ChatServiceCore) -> Self {
         let selectedChatId = core.chatHistoryDelegate.currentChatIdFlow();
         let originChatId = selectedChatId.value();
         let chatId = originChatId.clone()
@@ -25,7 +25,7 @@ impl ChatAttachmentTask {
         Self {
             filesystem: core.filesystem.clone(),
             toolHandler: core.enhancedAiService.as_ref().map(|service| service.tool_handler.clone()),
-            attachments: core.attachments.clone(),
+            attachments: core.attachmentFlow(originChatId.clone()),
             selectedChatId,
             originChatId,
             chatId,

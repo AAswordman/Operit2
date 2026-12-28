@@ -67,10 +67,18 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
                 Arc::new(|operation, params| Box::pin(ownerSystemOperation::<serde_json::Value>(operation, params))),
             )),
         )
-    }
-    .withTerminalHost(Arc::new(AndroidTerminalHost::new().withTermuxLauncher(Arc::new(
-        |request| Box::pin(ownerSystemOperation("launch_termux_terminal", request)),
-    ))));
+    };
+    let storage = context.runtimeStorageHost.clone().ok_or("Android storage is required")?;
+    let terminal = AndroidTerminalHost::new()
+        .withManualBashAccess(Arc::new(move || {
+            use operit_tools::tools::ToolPermissionSystem::{AiPermissionMode, ToolPermissionSystem};
+            matches!(ToolPermissionSystem::withStorage(storage.clone()).getAiPermissionMode(),
+                Ok(AiPermissionMode::Full))
+        }))
+        .withTermuxLauncher(Arc::new(
+            |request| Box::pin(ownerSystemOperation("launch_termux_terminal", request)),
+        ));
+    context = context.withTerminalHost(Arc::new(terminal));
     context = context.withUiAutomationHost(Arc::new(operit_host_api::UiAutomation::OwnerUiAutomationHost {
         invoke: Arc::new(|operation, parameters| Box::pin(ownerSystemOperation("ui_automation", serde_json::json!({ "operation": operation, "parameters": parameters })))),
         start_video: Arc::new(|session_id, sink| {

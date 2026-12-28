@@ -63,6 +63,10 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
         when (request.getString("operation")) {
             "mtTerminalAvailable" -> JSONObject().put("available", MtTerminalExtension.available(context))
             "mtTerminalPrepare" -> JSONObject().put("prefix", MtTerminalExtension.prepare(context).absolutePath)
+            "shizukuBashPrepare" -> MtTerminalExtension.prepareShizukuBash(context, request.getBoolean("mt")) { script ->
+                val result = executePiped(script, 20_000L)
+                check(result.exitCode == 0) { "Shizuku Bash setup failed: ${result.stderrText().take(512)}" }
+            }
             "chrootBootstrap" -> JSONObject()
                 .put("classpath", context.applicationInfo.sourceDir)
                 .put("nativeLibraryDir", context.applicationInfo.nativeLibraryDir)

@@ -242,16 +242,14 @@ class ChatViewModel {
   Future<void> sendUserMessage(
     String text, {
     ChatUiMessage? replyToMessage,
-    String? chatIdOverride,
-    List<AttachmentInfo>? attachmentsOverride,
+    required String chatIdOverride,
+    required List<AttachmentInfo> attachments,
+    required bool fromComposer,
   }) async {
     debugPrint(
-      'Chat send requested chatId=${chatIdOverride ?? 'current'} '
+      'Chat send requested chatId=$chatIdOverride '
       'chars=${text.length}',
     );
-    // A queued send carries its own captured attachments; Core consumed those
-    // records from the composer when the draft entered the queue.
-    final attachments = attachmentsOverride ?? await _chat.attachments();
     await _chat.sendUserMessage(
       promptFunctionType: core_proxy.PromptFunctionType.chat,
       participantId: null,
@@ -271,9 +269,9 @@ class ChatViewModel {
         chatInputSubmitRequestedHandled: true,
       ),
     );
-    debugPrint('Chat send accepted chatId=${chatIdOverride ?? 'current'}');
-    if (attachmentsOverride == null && attachments.isNotEmpty) {
-      await _chat.clearAttachments();
+    debugPrint('Chat send accepted chatId=$chatIdOverride');
+    if (fromComposer) {
+      await consumeComposerAttachments(chatIdOverride, attachments);
     }
   }
 
@@ -328,16 +326,52 @@ class ChatViewModel {
     return _chat.steerMessage(chatId: chatId, messageText: messageText);
   }
 
+  /// Waiting drafts retain any text replacement when returned to the queue.
+  Future<ChatInputSubmitDecision?> prepareQueuedSubmission(
+    String chatId,
+    core_proxy.PendingQueueMessageItem item,
+  ) async {
+    if (item.chatInputSubmitRequestedHandled) return null;
+    return dispatchChatInputSubmitRequested(
+      chatId: chatId,
+      text: item.text,
+      selectionStart: item.text.length,
+      selectionEnd: item.text.length,
+      attachments: item.attachments,
+      replyToMessageTimestamp: item.replyToMessage?.timestamp,
+    );
+  }
+
+  /// Submits the captured payload to the next model request in this turn.
+  Future<void> waitForToolMessage({
+    required String chatId,
+    required String messageText,
+    required List<AttachmentInfo> attachments,
+    required ChatUiMessage? replyToMessage,
+    required bool fromComposer,
+  }) => _chat.waitForToolMessage(
+    chatId: chatId,
+    messageText: messageText,
+    attachments: attachments,
+    replyToMessage: replyToMessage,
+    fromComposer: fromComposer,
+  );
+
+  Future<bool> withdrawWaitingMessage(String chatId, int messageId) =>
+      _chat.withdrawWaitingMessage(chatId: chatId, messageId: messageId);
+
   /// Adds a message to the runtime-owned queue for one chat.
   Future<void> enqueuePendingQueueMessage({
     required String chatId,
     required String messageText,
     List<AttachmentInfo> attachments = const <AttachmentInfo>[],
+    ChatUiMessage? replyToMessage,
   }) {
     return _chat.enqueuePendingQueueMessage(
       chatId: chatId,
       messageText: messageText,
       attachments: attachments,
+      replyToMessage: replyToMessage,
     );
   }
 
@@ -356,18 +390,13 @@ class ChatViewModel {
   Future<core_proxy.PendingQueueMessageItem?> takePendingQueueMessage({
     required String chatId,
     required int messageId,
-    required bool suppressNextAutoDequeue,
+    bool toComposer = false,
   }) {
     return _chat.takePendingQueueMessage(
       chatId: chatId,
       messageId: messageId,
-      suppressNextAutoDequeue: suppressNextAutoDequeue,
+      toComposer: toComposer,
     );
-  }
-
-  /// Clears the one-shot automatic dequeue suppression for a manually claimed item.
-  Future<void> clearPendingQueueAutoDequeueSuppression(String chatId) {
-    return _chat.clearPendingQueueAutoDequeueSuppression(chatId: chatId);
   }
 
   /// Atomically takes the next queued message when its chat has become ready.
@@ -395,8 +424,8 @@ class ChatViewModel {
     );
   }
 
-  Future<List<AttachmentInfo>> attachments() {
-    return _chat.attachments();
+  Future<List<AttachmentInfo>> attachments(String? chatId) {
+    return _chat.attachmentsForChat(chatId: chatId);
   }
 
   Future<void> handleAttachment(String filePath) {
@@ -530,8 +559,15 @@ class ChatViewModel {
     return _chat.removeAttachment(filePath: filePath);
   }
 
-  Future<void> clearAttachments() {
-    return _chat.clearAttachments();
+  Future<void> consumeComposerAttachments(
+    String chatId,
+    List<AttachmentInfo> attachments,
+  ) async {
+    if (attachments.isEmpty) return;
+    await _chat.consumeComposerAttachments(
+      chatId: chatId,
+      attachments: attachments,
+    );
   }
 
   /// Splits Markdown with the runtime surface that owns this chat.

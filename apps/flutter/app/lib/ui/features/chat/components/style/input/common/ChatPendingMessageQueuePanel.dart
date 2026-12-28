@@ -172,7 +172,12 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
                     onDeleteMessage: onDeleteMessage,
                     onEditMessage: onEditMessage,
                     onSendMessage: onSendMessage,
-                    onGuideMessage: canGuide ? onGuideMessage : null,
+                    onGuideMessage:
+                        canGuide &&
+                            item.attachments.isEmpty &&
+                            item.replyToMessage == null
+                        ? onGuideMessage
+                        : null,
                   );
                 },
               ),
@@ -272,7 +277,7 @@ class _PendingQueueMessageTile extends StatelessWidget {
             ),
           _QueueIconAction(
             icon: Icons.arrow_upward_rounded,
-            tooltip: l10n.chatInterruptAndSend,
+            tooltip: l10n.chatWaitForTool,
             color: defaultIconColor,
             hoverColor: colorScheme.primary,
             onTap: onSendMessage == null ? null : () => onSendMessage!(item.id),

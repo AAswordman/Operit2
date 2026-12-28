@@ -14,9 +14,15 @@ Build instructions are in [BUILDING.md](BUILDING.md).
 ## Native Android Bash
 
 In **Settings → Workspace and browser → Terminal profiles**, add an **Enhanced
-native Android Bash** profile. It runs Operit's packaged Bash with the app UID,
-Android system commands, BusyBox and a private `~/.bashrc` under
-`files/android-bash/home`. Interactive sessions load `.bashrc`; individual
+native Android Bash** profile. With **Full** tool permissions, each new manual
+or AI session uses authorized Root first, then authorized Shizuku, then the app
+UID. Other permission modes run native Bash as the app. Reopen an existing
+terminal to change its identity. `id` reports the active UID.
+
+Root and app sessions use `files/android-bash/home`. Shizuku runs as Android
+shell (UID 2000), with a separate `~/.bashrc` and home under
+`/data/local/tmp/operit-bash-<app uid>/home`. Bash and BusyBox are linked from
+Operit's APK. Interactive sessions load `.bashrc`; individual
 commands use `bash -c`. Keep `PROMPT_COMMAND` intact so Operit can track exit
 codes and directory changes. The system `sh` profile retains its separate
 Root/Shizuku policy. Selecting a default affects new workspace and AI sessions.
@@ -26,7 +32,9 @@ The optional **MT terminal extension** switch requires the signed ARM64
 v3.8). Install it through [MT Manager](https://mt2.cn/guide/file/terminal.html)
 and reopen the profile to refresh detection. The Android package manager owns
 the executables. Operit links the installed commands and stages libraries and
-configuration in its private code cache, checking Coreutils on first use.
+configuration in its private code cache (under the shell-owned directory for
+Shizuku), checking Coreutils on first use. Enabled tools and interactive
+startup files run with the selected session's privileges.
 The extension's shell and privilege wrappers are excluded. After removal,
 disable the switch or reinstall the extension before starting another session.
 

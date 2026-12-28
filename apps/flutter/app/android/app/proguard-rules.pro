@@ -16,6 +16,11 @@
     *;
 }
 
+# Shizuku prepares the verified MT libraries under its own shell identity.
+-keep class app.operit.MtTerminalExtension {
+    public static void main(java.lang.String[]);
+}
+
 # Root launches the managed rootfs entry point by its exact JVM name.
 -keep class app.operit.AndroidTerminalStorage {
     *;

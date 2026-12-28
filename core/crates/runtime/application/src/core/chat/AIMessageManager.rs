@@ -1911,6 +1911,26 @@ mod tests {
         assert_eq!(turns[0].parts[3].content, "after");
     }
 
+    #[test]
+    fn waiting_messages_follow_completed_terminal_results_in_model_history() {
+        let tools = ChatMessage::new_with_parts("ai".into(), vec![
+            MessagePart::toolCall("call".into(), 0, "run".into(), "terminal".into(), BTreeMap::new()),
+            MessagePart::toolResult("result".into(), 1, Some("run".into()),
+                "terminal".into(), "success".into(), "exit=0".into()),
+        ]);
+        let turns = AIMessageManager::getMemoryFromMessages(vec![
+            tools,
+            ChatMessage::new_with_markdown("user".into(), "check output".into()),
+            ChatMessage::new_with_markdown("user".into(), "then continue".into()),
+        ], &historyConfiguration(false, false)).unwrap();
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[0].kind, PromptTurnKind::ASSISTANT);
+        assert_eq!(turns[0].parts[1].toolCallId, turns[0].parts[0].toolCallId);
+        assert_eq!(turns[0].parts[1].content, "exit=0");
+        assert_eq!(turns[1], PromptTurn::new(PromptTurnKind::USER, "check output"));
+        assert_eq!(turns[2], PromptTurn::new(PromptTurnKind::USER, "then continue"));
+    }
+
     /// Enforces a fixed review size even for chats with thousands of messages.
     #[test]
     fn summary_review_bounds_entries_and_omits_the_middle() {

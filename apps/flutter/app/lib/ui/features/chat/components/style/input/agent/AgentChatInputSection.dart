@@ -56,7 +56,7 @@ class AgentChatInputSection extends StatefulWidget {
     required this.onSendMessage,
     required this.onQueueMessage,
     this.onGuideMessage,
-    this.onInterruptAndSendMessage,
+    this.onWaitForToolMessage,
     required this.onCancelMessage,
     required this.voiceInput,
     this.pendingQueueMessages = const <PendingQueueMessageItem>[],
@@ -99,7 +99,7 @@ class AgentChatInputSection extends StatefulWidget {
   final VoidCallback onSendMessage;
   final VoidCallback onQueueMessage;
   final VoidCallback? onGuideMessage;
-  final VoidCallback? onInterruptAndSendMessage;
+  final VoidCallback? onWaitForToolMessage;
   final VoidCallback onCancelMessage;
   final ChatVoiceInputSession voiceInput;
   final List<PendingQueueMessageItem> pendingQueueMessages;
@@ -753,8 +753,8 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         const TextStyle(fontSize: 14, height: 20 / 14);
     final hasDraftText = widget.controller.text.trim().isNotEmpty;
     final canSendMessage = hasDraftText || widget.attachments.isNotEmpty;
-    final showCancelAction = processing && !hasDraftText;
-    final showQueueAction = processing && hasDraftText;
+    final showCancelAction = processing && !canSendMessage;
+    final showQueueAction = processing && canSendMessage;
 
     return Material(
       color: Colors.transparent,
@@ -847,8 +847,8 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
                       onSendMessage: widget.onSendMessage,
                       onQueueMessage: widget.onQueueMessage,
                       onGuideMessage: widget.onGuideMessage,
-                      onInterruptAndSendMessage:
-                          widget.onInterruptAndSendMessage,
+                      onWaitForToolMessage:
+                          widget.onWaitForToolMessage,
                       onCancelMessage: widget.onCancelMessage,
                       voiceInput: widget.voiceInput,
                       inputExpanded: _inputExpanded,
@@ -949,7 +949,7 @@ class _InputBody extends StatelessWidget {
     required this.onSendMessage,
     required this.onQueueMessage,
     this.onGuideMessage,
-    this.onInterruptAndSendMessage,
+    this.onWaitForToolMessage,
     required this.onCancelMessage,
     required this.voiceInput,
     required this.inputExpanded,
@@ -995,7 +995,7 @@ class _InputBody extends StatelessWidget {
   final VoidCallback onSendMessage;
   final VoidCallback onQueueMessage;
   final VoidCallback? onGuideMessage;
-  final VoidCallback? onInterruptAndSendMessage;
+  final VoidCallback? onWaitForToolMessage;
   final VoidCallback onCancelMessage;
   final ChatVoiceInputSession voiceInput;
   final bool inputExpanded;
@@ -1149,7 +1149,7 @@ class _InputBody extends StatelessWidget {
         children: <Widget>[
           if (showQueueAction &&
               onGuideMessage != null &&
-              onInterruptAndSendMessage != null)
+              onWaitForToolMessage != null)
             ChatComposerSendActionMenu(
               onAction: (action) {
                 if (action == ChatComposerSendAction.queue) {
@@ -1157,7 +1157,7 @@ class _InputBody extends StatelessWidget {
                 } else if (action == ChatComposerSendAction.guide) {
                   onGuideMessage!();
                 } else {
-                  onInterruptAndSendMessage!();
+                  onWaitForToolMessage!();
                 }
               },
             ),

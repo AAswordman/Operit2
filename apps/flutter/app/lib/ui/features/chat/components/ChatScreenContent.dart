@@ -32,6 +32,7 @@ import 'style/input/classic/ClassicChatInputSection.dart';
 import 'style/input/common/ChatAttachmentMenuPopup.dart';
 import 'style/input/common/ChatRouteStatusHint.dart';
 import 'style/input/common/PendingQueueMessageItem.dart';
+import 'style/input/common/ChatWaitingMessages.dart';
 
 class ChatScreenContent extends StatelessWidget {
   /// Creates the native chat layout with plugin-provided display context.
@@ -85,9 +86,11 @@ class ChatScreenContent extends StatelessWidget {
     required this.onSendMessage,
     required this.onQueueMessage,
     this.onGuideMessage,
-    this.onInterruptAndSendMessage,
+    this.onWaitForToolMessage,
     required this.onCancelMessage,
     required this.pendingQueueMessages,
+    this.waitingMessages = const [],
+    this.onWithdrawWaitingMessage,
     required this.isPendingQueueExpanded,
     required this.toolPermissionRequests,
     required this.onToolPermissionDecision,
@@ -175,9 +178,11 @@ class ChatScreenContent extends StatelessWidget {
   final VoidCallback onSendMessage;
   final VoidCallback onQueueMessage;
   final VoidCallback? onGuideMessage;
-  final VoidCallback? onInterruptAndSendMessage;
+  final VoidCallback? onWaitForToolMessage;
   final VoidCallback onCancelMessage;
   final List<PendingQueueMessageItem> pendingQueueMessages;
+  final List<PendingQueueMessageItem> waitingMessages;
+  final ValueChanged<int>? onWithdrawWaitingMessage;
   final bool isPendingQueueExpanded;
   final List<core_proxy.RuntimeHostInteractionToolPermissionRequest>
   toolPermissionRequests;
@@ -286,6 +291,19 @@ class ChatScreenContent extends StatelessWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
+                      if (!isPreparingChatSwitch && waitingMessages.isNotEmpty)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth:
+                                themePreferenceSnapshot.bubbleWideLayoutEnabled
+                                ? chatWideContentMaxWidth
+                                : chatContentMaxWidth,
+                          ),
+                          child: ChatWaitingMessages(
+                            messages: waitingMessages,
+                            onWithdraw: onWithdrawWaitingMessage,
+                          ),
+                        ),
                       if (!isPreparingChatSwitch &&
                           toolPermissionRequests.isNotEmpty)
                         Align(
@@ -414,7 +432,7 @@ class ChatScreenContent extends StatelessWidget {
         onSendMessage: sendMessage,
         onQueueMessage: onQueueMessage,
         onGuideMessage: onGuideMessage,
-        onInterruptAndSendMessage: onInterruptAndSendMessage,
+        onWaitForToolMessage: onWaitForToolMessage,
         onCancelMessage: onCancelMessage,
         pendingQueueMessages: pendingQueueMessages,
         isPendingQueueExpanded: isPendingQueueExpanded,
@@ -455,7 +473,7 @@ class ChatScreenContent extends StatelessWidget {
         onSendMessage: sendMessage,
         onQueueMessage: onQueueMessage,
         onGuideMessage: onGuideMessage,
-        onInterruptAndSendMessage: onInterruptAndSendMessage,
+        onWaitForToolMessage: onWaitForToolMessage,
         onCancelMessage: onCancelMessage,
         pendingQueueMessages: pendingQueueMessages,
         isPendingQueueExpanded: isPendingQueueExpanded,

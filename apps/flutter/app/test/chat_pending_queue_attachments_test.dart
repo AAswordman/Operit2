@@ -14,7 +14,8 @@ class _QueueBridge extends OperitRuntimeBridge {
   final List<CoreCallRequest> calls = [];
 
   /// Attachments currently held by the Core composer snapshot.
-  List<core_proxy.AttachmentInfo> coreAttachments = <core_proxy.AttachmentInfo>[];
+  List<core_proxy.AttachmentInfo> coreAttachments =
+      <core_proxy.AttachmentInfo>[];
 
   /// Item returned by the next automatic dequeue, when present.
   core_proxy.PendingQueueMessageItem? nextItem;
@@ -28,11 +29,14 @@ class _QueueBridge extends OperitRuntimeBridge {
     Object? value;
     switch (request.methodName) {
       case 'enqueuePendingQueueMessage':
+      case 'waitForToolMessage':
       case 'restorePendingQueueMessage':
-      case 'clearAttachments':
+      case 'consumeComposerAttachments':
       case 'sendUserMessage':
         value = null;
-      case 'attachments':
+      case 'withdrawWaitingMessage':
+        value = true;
+      case 'attachmentsForChat':
         value = coreAttachments.map((item) => item.toJson()).toList();
       case 'takeNextPendingQueueMessageIfReady':
         value = nextItem?.toJson();
@@ -68,35 +72,89 @@ core_proxy.AttachmentInfo _attachment(String path) => core_proxy.AttachmentInfo(
 );
 
 void main() {
-  test('enqueue forwards composer attachments to the Core queue call', () async {
+  test('waiting and withdrawal never cancel or start a second turn', () async {
     final bridge = _QueueBridge();
-    final viewModel = ChatViewModel(bridge: bridge);
-    final attachment = _attachment('/tmp/queued.png');
-    await viewModel.enqueuePendingQueueMessage(
+    final vm = ChatViewModel(bridge: bridge);
+    final file = _attachment('/tmp/photo.png');
+    await vm.waitForToolMessage(
       chatId: 'chat-a',
-      messageText: 'look at this',
-      attachments: <core_proxy.AttachmentInfo>[attachment],
+      messageText: 'follow up',
+      attachments: [file],
+      replyToMessage: null,
+      fromComposer: false,
     );
-    final call = bridge.callsNamed('enqueuePendingQueueMessage').single;
-    final args = call.args as Map<String, Object?>;
-    expect(args['chatId'], 'chat-a');
-    expect(args['messageText'], 'look at this');
-    expect(args['attachments'], <Object?>[attachment.toJson()]);
+    expect(await vm.withdrawWaitingMessage('chat-a', 4), isTrue);
+    expect(bridge.calls.map((call) => call.methodName), [
+      'waitForToolMessage',
+      'withdrawWaitingMessage',
+    ]);
+    expect(
+      bridge.calls.first.args,
+      containsPair('attachments', [file.toJson()]),
+    );
+    expect(bridge.calls.first.args, containsPair('fromComposer', false));
+    expect(bridge.calls.last.args, containsPair('messageId', 4));
   });
 
-  test('automatic dequeue decodes the attachments stored on the item', () async {
-    final bridge = _QueueBridge();
-    final attachment = _attachment('/tmp/queued.png');
-    bridge.nextItem = core_proxy.PendingQueueMessageItem(
-      id: 4,
-      text: 'look at this',
-      attachments: <core_proxy.AttachmentInfo>[attachment],
-    );
-    final viewModel = ChatViewModel(bridge: bridge);
-    final item = await viewModel.takeNextPendingQueueMessageIfReady('chat-a');
-    expect(item, isNotNull);
-    expect(item!.attachments.single.filePath, '/tmp/queued.png');
-  });
+  test(
+    'a waiting draft returning to the queue skips repeated submit hooks',
+    () async {
+      final bridge = _QueueBridge();
+      final vm = ChatViewModel(bridge: bridge);
+      bridge.nextItem = const core_proxy.PendingQueueMessageItem(
+        id: 4,
+        text: 'already replaced',
+        chatInputSubmitRequestedHandled: true,
+      );
+      final item = await vm.takeNextPendingQueueMessageIfReady('chat-a');
+      await vm.prepareQueuedSubmission('chat-a', item!);
+      expect(bridge.callsNamed('dispatchChatInputSubmitRequested'), isEmpty);
+      await vm.prepareQueuedSubmission(
+        'chat-a',
+        const core_proxy.PendingQueueMessageItem(id: 5, text: 'ordinary'),
+      );
+      final request = bridge
+          .callsNamed('dispatchChatInputSubmitRequested')
+          .single;
+      expect(request.args, containsPair('messageText', 'ordinary'));
+    },
+  );
+
+  test(
+    'enqueue forwards composer attachments to the Core queue call',
+    () async {
+      final bridge = _QueueBridge();
+      final viewModel = ChatViewModel(bridge: bridge);
+      final attachment = _attachment('/tmp/queued.png');
+      await viewModel.enqueuePendingQueueMessage(
+        chatId: 'chat-a',
+        messageText: 'look at this',
+        attachments: <core_proxy.AttachmentInfo>[attachment],
+      );
+      final call = bridge.callsNamed('enqueuePendingQueueMessage').single;
+      final args = call.args as Map<String, Object?>;
+      expect(args['chatId'], 'chat-a');
+      expect(args['messageText'], 'look at this');
+      expect(args['attachments'], <Object?>[attachment.toJson()]);
+    },
+  );
+
+  test(
+    'automatic dequeue decodes the attachments stored on the item',
+    () async {
+      final bridge = _QueueBridge();
+      final attachment = _attachment('/tmp/queued.png');
+      bridge.nextItem = core_proxy.PendingQueueMessageItem(
+        id: 4,
+        text: 'look at this',
+        attachments: <core_proxy.AttachmentInfo>[attachment],
+      );
+      final viewModel = ChatViewModel(bridge: bridge);
+      final item = await viewModel.takeNextPendingQueueMessageIfReady('chat-a');
+      expect(item, isNotNull);
+      expect(item!.attachments.single.filePath, '/tmp/queued.png');
+    },
+  );
 
   test('restore round-trips the full item including attachments', () async {
     final bridge = _QueueBridge();
@@ -116,51 +174,77 @@ void main() {
     ]);
   });
 
-  test('queued send uses its captured attachments and leaves Core untouched', () async {
-    final bridge = _QueueBridge();
-    bridge.coreAttachments = <core_proxy.AttachmentInfo>[
-      _attachment('/tmp/composer.png'),
-    ];
-    final viewModel = ChatViewModel(bridge: bridge);
-    final queued = _attachment('/tmp/queued.png');
-    await viewModel.sendUserMessage(
-      'look at this',
-      chatIdOverride: 'chat-a',
-      attachmentsOverride: <core_proxy.AttachmentInfo>[queued],
-    );
-    final args =
-        bridge.callsNamed('sendUserMessage').single.args as Map<String, Object?>;
-    expect(args['attachments'], <Object?>[queued.toJson()]);
-    expect(bridge.callsNamed('clearAttachments'), isEmpty);
-    expect(bridge.callsNamed('attachments'), isEmpty);
-  });
+  test(
+    'queued send uses its captured attachments and leaves Core untouched',
+    () async {
+      final bridge = _QueueBridge();
+      bridge.coreAttachments = <core_proxy.AttachmentInfo>[
+        _attachment('/tmp/composer.png'),
+      ];
+      final viewModel = ChatViewModel(bridge: bridge);
+      final queued = _attachment('/tmp/queued.png');
+      await viewModel.sendUserMessage(
+        'look at this',
+        chatIdOverride: 'chat-a',
+        attachments: <core_proxy.AttachmentInfo>[queued],
+        fromComposer: false,
+      );
+      final args =
+          bridge.callsNamed('sendUserMessage').single.args
+              as Map<String, Object?>;
+      expect(args['attachments'], <Object?>[queued.toJson()]);
+      expect(bridge.callsNamed('consumeComposerAttachments'), isEmpty);
+      expect(bridge.callsNamed('attachmentsForChat'), isEmpty);
+    },
+  );
 
-  test('normal send still reads and clears the Core composer attachments', () async {
-    final bridge = _QueueBridge();
-    final composer = _attachment('/tmp/composer.png');
-    bridge.coreAttachments = <core_proxy.AttachmentInfo>[composer];
-    final viewModel = ChatViewModel(bridge: bridge);
-    await viewModel.sendUserMessage('hello', chatIdOverride: 'chat-a');
-    final args =
-        bridge.callsNamed('sendUserMessage').single.args as Map<String, Object?>;
-    expect(args['attachments'], <Object?>[composer.toJson()]);
-    expect(bridge.callsNamed('clearAttachments'), hasLength(1));
-  });
+  test(
+    'a send consumes only the original chat and attachment snapshot',
+    () async {
+      final bridge = _QueueBridge();
+      final composer = _attachment('/tmp/composer.png');
+      bridge.coreAttachments = <core_proxy.AttachmentInfo>[composer];
+      final viewModel = ChatViewModel(bridge: bridge);
+      final snapshot = await viewModel.attachments('chat-a');
+      bridge.coreAttachments = [_attachment('/tmp/new-draft.png')];
+      await viewModel.sendUserMessage(
+        'hello',
+        chatIdOverride: 'chat-a',
+        attachments: snapshot,
+        fromComposer: true,
+      );
+      final args =
+          bridge.callsNamed('sendUserMessage').single.args
+              as Map<String, Object?>;
+      expect(args['attachments'], <Object?>[composer.toJson()]);
+      expect(
+        bridge.callsNamed('attachmentsForChat').single.args,
+        containsPair('chatId', 'chat-a'),
+      );
+      expect(bridge.callsNamed('consumeComposerAttachments').single.args, {
+        'chatId': 'chat-a',
+        'attachments': [composer.toJson()],
+      });
+    },
+  );
 
-  test('screen enqueue captures attachments and only refreshes after Core accepts', () {
-    final source = File(
-      'lib/ui/features/chat/screens/AIChatScreen.dart',
-    ).readAsStringSync();
-    final enqueue = source.substring(
-      source.indexOf('Future<void> _enqueueDraftToPendingQueueInRuntime()'),
-      source.indexOf('void _clearSubmittedDraft('),
-    );
-    expect(enqueue, contains('final submittedAttachments = _attachments;'));
-    expect(enqueue, contains('attachments: submittedAttachments,'));
-    expect(enqueue, contains('await _refreshAttachments();'));
-    expect(enqueue, isNot(contains('clearAttachments(')));
-    expect(source, isNot(contains('_clearSubmittedAttachments')));
-  });
+  test(
+    'screen enqueue captures attachments and only refreshes after Core accepts',
+    () {
+      final source = File(
+        'lib/ui/features/chat/screens/AIChatScreen.dart',
+      ).readAsStringSync();
+      final enqueue = source.substring(
+        source.indexOf('Future<void> _enqueueDraftToPendingQueueInRuntime()'),
+        source.indexOf('void _clearSubmittedDraft('),
+      );
+      expect(enqueue, contains('final submittedAttachments = _attachments;'));
+      expect(enqueue, contains('attachments: submittedAttachments,'));
+      expect(enqueue, contains('await _refreshAttachments();'));
+      expect(enqueue, isNot(contains('clearAttachments(')));
+      expect(source, isNot(contains('_clearSubmittedAttachments')));
+    },
+  );
 
   test('screen dequeued send delivers the item attachments end to end', () {
     final source = File(
@@ -171,7 +255,7 @@ void main() {
       source.indexOf('void _setPendingQueueExpanded('),
     );
     expect(send, contains('attachments: item.attachments,'));
-    expect(send, contains('attachmentsOverride: item.attachments,'));
+    expect(send, contains('fromComposer: false,'));
     expect(send, isNot(contains('attachments: const [],')));
   });
 }

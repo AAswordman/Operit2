@@ -36,6 +36,8 @@ use operit_link::{
     CoreStreamSource, CoreValue, CoreWatchRequest,
 };
 use operit_model::AttachmentInfo::AttachmentInfo;
+use crate::services::ChatServiceCore::PendingChatQueueStore;
+use operit_providers::chat::EnhancedAIService::ChatGuidance;
 use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::ChatMessageDisplayMode::ChatMessageDisplayMode;
@@ -449,8 +451,8 @@ struct TurnResources {
 
 impl TurnResources {
     /// Closes resources only after their removal from the runtime has been published.
-    fn close(self) {
-        if let Some(inbox) = self.inbox { inbox.closeAndClear(); }
+    fn close(self, queues: &PendingChatQueueStore, chat: &str) {
+        if let Some(inbox) = self.inbox { queues.requeue(chat, &inbox.closeAndClear(), false); }
         if let Some(hook) = self.hook { hook.close(); }
         if let Some(lease) = self.lease { lease.release().expect("Execution lease release must succeed"); }
     }
@@ -768,6 +770,8 @@ pub struct ChatToastEvent {
 
 /// Manages message send state, streaming persistence, cancellation, and UI flows.
 pub struct MessageProcessingDelegate {
+    pub(crate) pendingQueueStore: Arc<PendingChatQueueStore>,
+    pub(crate) chatInputRuntime: Option<operit_plugin_sdk::js_sdk::chat::ChatRuntime>,
     pub(crate) tokenStatisticsDelegate: TokenStatisticsDelegate,
     pub functionalConfigManager: FunctionalConfigManager,
     pub modelConfigManager: ModelConfigManager,
@@ -835,6 +839,8 @@ impl MessageProcessingDelegate {
         Self {
             functionalConfigManager,
             modelConfigManager,
+            pendingQueueStore: Arc::new(PendingChatQueueStore::new()),
+            chatInputRuntime: None,
             tokenStatisticsDelegate: TokenStatisticsDelegate::default(),
             filesystem: None,
             executionStateByChatIdFlow: mutableStateFlow(HashMap::new()),
@@ -865,6 +871,8 @@ impl MessageProcessingDelegate {
         Self {
             functionalConfigManager: self.functionalConfigManager.clone(),
             modelConfigManager: self.modelConfigManager.clone(),
+            pendingQueueStore: self.pendingQueueStore.clone(),
+            chatInputRuntime: self.chatInputRuntime.clone(),
             tokenStatisticsDelegate: self.tokenStatisticsDelegate.clone(),
             filesystem: self.filesystem.clone(),
             executionStateByChatIdFlow: self.executionStateByChatIdFlow.clone(),
@@ -1077,7 +1085,7 @@ impl MessageProcessingDelegate {
         executionLease: ChatExecutionLease,
     ) -> u64 {
         let now = messageTimingNow().startedAtMs as i64;
-        let (turnId, retiredInbox) = self.withRuntime(Some(chatId), |runtime| {
+        let (turnId, retiredInbox) = self.withRuntime(Some(chatId.clone()), |runtime| {
             let previousInbox = runtime.guidanceInbox.take();
             let supportsGuidance = turnOptions.persistTurn
                 && !turnOptions.deferSequenceCompletion
@@ -1103,7 +1111,7 @@ impl MessageProcessingDelegate {
             runtime.responseStream = None;
             (runtime.activeTurnId, retiredInbox)
         });
-        if let Some(inbox) = retiredInbox { inbox.closeAndClear(); }
+        if let Some(inbox) = retiredInbox { self.pendingQueueStore.requeue(&chatId, &inbox.closeAndClear(), false); }
         turnId
     }
 
@@ -1201,7 +1209,7 @@ impl MessageProcessingDelegate {
     /// Clears one turn's runtime state without touching a newer turn for the chat.
     #[allow(non_snake_case)]
     fn cleanupRuntimeAfterTurn(&mut self, chatId: String, turnId: u64) -> bool {
-        let resources = self.withExistingRuntime(Some(chatId), |runtime| {
+        let resources = self.withExistingRuntime(Some(chatId.clone()), |runtime| {
             if runtime.activeTurnId != turnId || runtime.isCancelling { return None; }
             let resources = runtime.takeTurnResources();
             runtime.sendJob = None;
@@ -1211,7 +1219,7 @@ impl MessageProcessingDelegate {
             Some(resources)
         }).flatten();
         let Some(resources) = resources else { return false; };
-        resources.close();
+        resources.close(&self.pendingQueueStore, &chatId);
         true
     }
 
@@ -1242,7 +1250,7 @@ impl MessageProcessingDelegate {
             })
         }).flatten();
         let Some(resources) = resources else { return false; };
-        resources.close();
+        resources.close(&self.pendingQueueStore, &chatId);
         self.updateChatExecutionState(chatId, |state| {
             state.isLoading = false;
             state.inputProcessingState = InputProcessingState::Summarizing {
@@ -1555,7 +1563,7 @@ impl MessageProcessingDelegate {
             runtime.activeStreamingAiMessage = None;
             resources
         });
-        if let Some(resources) = resources { resources.close(); }
+        if let Some(resources) = resources { resources.close(&self.pendingQueueStore, &chatId); }
         ToolProgressBus::clear();
         self.updateChatExecutionState(chatId, |state| {
             state.isLoading = false;
@@ -1637,17 +1645,26 @@ impl MessageProcessingDelegate {
         }
         let mut latestTimestamp = None;
         loop {
-            for guidanceText in pending.drain(..) {
+            for guidance in pending.drain(..) {
                 if !self.isCurrentChatTurn(chatId, turnId) {
                     return Ok(None);
                 }
+                let (waitingId, guidanceText, attachments, replyToMessage) = match guidance {
+                    ChatGuidance::Text(text) => (None, text, Vec::new(), None),
+                    ChatGuidance::Waiting(id) => {
+                        let item = self.pendingQueueStore.waiting(chatId, id)
+                            .ok_or_else(|| "Waiting message no longer belongs to this turn".to_string())?;
+                        self.dispatchWaitingSubmission(chatId, &item).await?;
+                        (Some(id), item.text, item.attachments, item.replyToMessage)
+                    }
+                };
                 let content = self
                     .buildUserMessageContentForSend(BuildUserMessageContentForSendRequest {
                         messageText: guidanceText,
                         proxySenderNameOverride: None,
-                        attachments: Vec::new(),
+                        attachments,
                         workspacePath: workspacePath.clone(),
-                        replyToMessage: None,
+                        replyToMessage,
                         chatId: chatId.to_string(),
                         participantId: configuration.profile.id.clone(),
                         modelBinding: configuration.profile.modelBinding.clone(),
@@ -1667,7 +1684,20 @@ impl MessageProcessingDelegate {
                     .protectRevision(message.timestamp, 0)
                     .map_err(|error| error.to_string())?;
                 AIMessageManager::applyConfigurationIdentity(&mut message, configuration);
-                let committed = history.commitUserMessage(chatId, message)?;
+                if let Some(id) = waitingId {
+                    if let Some(handler) = &self.toolPkgHandler {
+                        message = ToolPkgMessageTransformBridge::transform(
+                            handler, chatId, message, "before_persist", 0, false,
+                        ).await?;
+                    }
+                    if !self.isCurrentChatTurn(chatId, turnId) || !inbox.claimWaitingCommit(id) {
+                        return Ok(None);
+                    }
+                }
+                let committed = history.commitUserMessage(chatId, message).inspect_err(|_| {
+                    if let Some(id) = waitingId { self.pendingQueueStore.requeue(chatId, &[id], false); }
+                })?;
+                if let Some(id) = waitingId { self.pendingQueueStore.delivered(chatId, id); }
                 latestTimestamp = Some(committed.timestamp);
             }
             pending = inbox.drainPending();
@@ -1761,7 +1791,7 @@ impl MessageProcessingDelegate {
         });
         if let Some(Ok(Some((_, _, _, _, _, token, inbox)))) = &cancellation {
             token.cancel();
-            if let Some(inbox) = inbox { inbox.closeAndClear(); }
+            if let Some(inbox) = inbox { self.pendingQueueStore.requeue(&chatId, &inbox.closeAndClear(), false); }
         }
         let mut delegate = self.clone_for_core();
         async move {
@@ -1811,7 +1841,7 @@ impl MessageProcessingDelegate {
                 })
                 .flatten();
             if let Some(resources) = cancelled {
-                resources.close();
+                resources.close(&delegate.pendingQueueStore, &chatId);
                 AppLogger::v_with_level(
                     "ResponseExecutionTrace",
                     &format!("response_cancelled chatId={} turnId={}", chatId, cancelledTurnId),
@@ -1917,6 +1947,12 @@ impl MessageProcessingDelegate {
             .value()
             .get(chatId)
             .is_some_and(ChatExecutionState::isProcessing)
+    }
+
+    pub(crate) fn activeGuidanceInbox(&self, chatId: &str) -> Option<ChatGuidanceInbox> {
+        self.readRuntime(Some(chatId.to_owned()), |runtime| {
+            if runtime.isCancelling { None } else { runtime.guidanceInbox.clone() }
+        }).flatten()
     }
 
     /// Adds guidance to the exact active turn without cancelling or starting a send.

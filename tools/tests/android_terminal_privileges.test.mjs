@@ -16,7 +16,12 @@ test('Rust owns priority selection and only the non-proot shell reads privileges
   const terminal = source('hosts/android/src/terminal.rs');
   const bash = terminal.slice(terminal.indexOf('fn buildAndroidBashPtyCommand('), terminal.indexOf('fn buildAndroidShellPtyCommand('));
   assert.doesNotMatch(bash, /privileges\(\)|Shizuku|suArguments/);
-  assert.match(terminal, /fn buildAndroidShellPtyCommand[\s\S]*?terminal_privilege::privileges\(\)\?\.select\(\)\?/);
+  assert.match(terminal, /androidShellTransport\(native\.is_some\(\), fullAccess, crate::terminal_privilege::privileges\)\?/);
+  assert.match(terminal, /if nativeBash && !fullAccess[\s\S]*?ShellTransport::App[\s\S]*?read\(\)\?\.select\(\)/);
+  assert.match(terminal, /buildAndroidShellProcess\(directory, script, false, profile, fullAccess\)/);
+  assert.match(terminal, /buildAndroidShellProcess\(workingDir, None, true, Some\(profile\), fullAccess\)/);
+  const bridge = source('apps/flutter/native/operit-flutter-bridge/src/platform_runtime/android.rs');
+  assert.match(bridge, /withManualBashAccess[\s\S]*?getAiPermissionMode\(\)[\s\S]*?AiPermissionMode::Full/);
 });
 
 test('native bridge exposes the same terminal method and keeps direct process entry points', () => {

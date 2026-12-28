@@ -1,11 +1,6 @@
-import 'dart:async';
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_ui/operit_ui.dart' show ThemeComposerActionButton;
-import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
-import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
@@ -19,6 +14,7 @@ import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 import 'support/chat_voice_input_session.dart';
+import 'support/composer_metadata_bridge.dart';
 
 /// Checks transcript updates against the production composer and selection UI.
 void main() {
@@ -162,7 +158,7 @@ class _ContentFixture {
   final autoScroll = ValueNotifier(false);
   final toast = ValueNotifier<String?>(null);
   final voice = createIdleVoiceInputSession();
-  final viewModel = ChatViewModel(bridge: _PendingMetadataBridge());
+  final viewModel = ChatViewModel(bridge: ComposerMetadataBridge());
 
   /// Uses the real layout and both composer styles while metadata is pending.
   Widget screen(String style, {bool loading = false, bool selecting = false}) =>
@@ -286,26 +282,3 @@ ChatMessage _message(int timestamp) => ChatMessage(
   isFavorite: false,
   contentStream: null,
 );
-
-class _PendingMetadataBridge extends OperitRuntimeBridge {
-  final pending = Completer<Uint8List>();
-
-  /// Leaves asynchronous metadata unresolved while testing refresh ownership.
-  @override
-  Future<Uint8List> callBytes(CoreCallRequest request) => pending.future;
-
-  /// Rejects writes outside the refresh test's metadata boundary.
-  @override
-  Future<CorePushSink> push(CorePushRequest request) =>
-      throw UnimplementedError();
-
-  /// Rejects snapshots outside the refresh test's metadata boundary.
-  @override
-  Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
-      throw UnimplementedError();
-
-  /// Provides no metadata updates during the layout-only test.
-  @override
-  Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
-      const Stream.empty();
-}

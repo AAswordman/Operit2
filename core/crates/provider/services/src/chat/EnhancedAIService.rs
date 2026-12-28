@@ -250,8 +250,8 @@ impl MessageCancellationToken {
 
 /// Shares user guidance between the owning chat turn and its provider worker.
 ///
-/// The provider only peeks at pending entries. The outer chat turn is the sole
-/// consumer and commits each entry before starting the continuation that reads it.
+/// The provider reserves the batch before pausing. Only the outer chat turn
+/// commits it to history and starts the continuation.
 #[derive(Clone, Debug, Default)]
 pub struct ChatGuidanceInbox {
     state: Arc<Snapshot<ChatGuidanceInboxState>>,
@@ -259,14 +259,26 @@ pub struct ChatGuidanceInbox {
 
 #[derive(Clone, Debug)]
 struct ChatGuidanceInboxState {
-    pending: VecDeque<String>,
+    pending: VecDeque<ChatGuidance>,
+    reserved: usize,
+    // Includes drained entries until the writer takes ownership for the synchronous commit.
+    waiting: Vec<i64>,
     accepting: bool,
+}
+
+/// The application retains attachments and reply targets in its per-chat queue.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatGuidance {
+    Text(String),
+    Waiting(i64),
 }
 
 impl Default for ChatGuidanceInboxState {
     fn default() -> Self {
         Self {
             pending: VecDeque::new(),
+            reserved: 0,
+            waiting: Vec::new(),
             accepting: true,
         }
     }
@@ -284,8 +296,47 @@ impl ChatGuidanceInbox {
             if !state.accepting {
                 return Err("The current chat turn is no longer accepting guidance".to_string());
             }
-            state.pending.push_back(message.clone());
+            state.pending.push_back(ChatGuidance::Text(message.clone()));
             Ok(())
+        })
+    }
+
+    pub fn enqueueWaiting(&self, id: i64) -> bool {
+        self.state.update(|state| {
+            if !state.accepting || state.waiting.contains(&id) { return false; }
+            state.waiting.push(id);
+            state.pending.push_back(ChatGuidance::Waiting(id));
+            true
+        })
+    }
+
+    /// A withdrawal racing the final tool result either wins or leaves delivery intact.
+    pub fn withdrawWaiting(&self, id: i64) -> bool {
+        self.state.update(|state| {
+            let Some(index) = state.pending.iter().position(|entry| *entry == ChatGuidance::Waiting(id)) else {
+                return false;
+            };
+            if index < state.reserved { return false; }
+            state.pending.remove(index);
+            state.waiting.retain(|item| *item != id);
+            true
+        })
+    }
+
+    /// Cancellation and the synchronous history writer must never both own the same item.
+    pub fn claimWaitingCommit(&self, id: i64) -> bool {
+        self.state.update(|state| {
+            let Some(index) = state.waiting.iter().position(|item| *item == id) else { return false; };
+            state.waiting.remove(index);
+            true
+        })
+    }
+
+    /// Never stop a tool continuation on the strength of a revocable peek.
+    fn reserveAtToolBoundary(&self) -> bool {
+        self.state.update(|state| {
+            state.reserved = state.pending.len();
+            state.reserved != 0
         })
     }
 
@@ -299,27 +350,30 @@ impl ChatGuidanceInbox {
     /// An empty return therefore means no continuation is needed and later
     /// enqueue calls are rejected. A nonempty return leaves the inbox open so
     /// guidance can also be accepted between physical response segments.
-    pub fn drainOrClose(&self) -> Vec<String> {
+    pub fn drainOrClose(&self) -> Vec<ChatGuidance> {
         self.state.update(|state| {
             if state.pending.is_empty() {
                 state.accepting = false;
                 return Vec::new();
             }
+            state.reserved = 0;
             state.pending.drain(..).collect()
         })
     }
 
     /// Drains entries that arrived while a guidance batch was being committed.
-    pub fn drainPending(&self) -> Vec<String> {
+    pub fn drainPending(&self) -> Vec<ChatGuidance> {
         self.state.update(|state| state.pending.drain(..).collect())
     }
 
-    /// Rejects later entries and discards guidance not yet committed by the turn.
-    pub fn closeAndClear(&self) {
+    /// Return outstanding user submissions so cancellation cannot silently discard them.
+    pub fn closeAndClear(&self) -> Vec<i64> {
         self.state.update(|state| {
             state.accepting = false;
             state.pending.clear();
-        });
+            state.reserved = 0;
+            std::mem::take(&mut state.waiting)
+        })
     }
 
     /// Reports whether this inbox can still be inherited by a continuation.
@@ -2302,7 +2356,7 @@ impl EnhancedAIService {
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
-        if context.guidanceInbox.as_ref().is_some_and(ChatGuidanceInbox::hasPending) {
+        if context.guidanceInbox.as_ref().is_some_and(ChatGuidanceInbox::reserveAtToolBoundary) {
             AppLogger::i(
                 TAG,
                 &format!(
@@ -3914,7 +3968,28 @@ mod cancellation_tests {
 
 #[cfg(test)]
 mod guidance_tests {
-    use super::{ChatGuidanceInbox, EnhancedAISharedState, SendMessageOptions};
+    use super::{ChatGuidance, ChatGuidanceInbox, EnhancedAISharedState, SendMessageOptions};
+
+    #[test]
+    fn guidance_withdrawal_and_tool_boundary_have_one_winner() {
+        let inbox = ChatGuidanceInbox::default();
+        assert!(inbox.enqueueWaiting(1));
+        assert!(inbox.withdrawWaiting(1));
+        assert!(!inbox.reserveAtToolBoundary());
+        assert!(inbox.enqueueWaiting(2));
+        inbox.enqueue("continue".into()).unwrap();
+        assert!(inbox.enqueueWaiting(3));
+        assert!(inbox.reserveAtToolBoundary());
+        assert!(!inbox.withdrawWaiting(2));
+        assert!(inbox.enqueueWaiting(4));
+        assert!(inbox.withdrawWaiting(4));
+        assert_eq!(inbox.drainOrClose(), [ChatGuidance::Waiting(2), ChatGuidance::Text("continue".into()), ChatGuidance::Waiting(3)]);
+        assert!(inbox.claimWaitingCommit(2));
+        assert!(!inbox.claimWaitingCommit(2));
+        assert_eq!(inbox.closeAndClear(), [3]);
+        assert!(!inbox.claimWaitingCommit(3));
+        assert!(!inbox.enqueueWaiting(5));
+    }
 
     #[test]
     fn inbox_clones_share_fifo_guidance_with_the_provider_worker() {
@@ -3926,7 +4001,7 @@ mod guidance_tests {
         assert!(worker.hasPending());
         assert_eq!(
             worker.drainOrClose(),
-            vec!["first".to_string(), "second".to_string()]
+            vec![ChatGuidance::Text("first".into()), ChatGuidance::Text("second".into())]
         );
         assert!(inbox.isAccepting());
         assert!(!inbox.hasPending());

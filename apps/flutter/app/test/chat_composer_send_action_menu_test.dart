@@ -9,9 +9,41 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/chat/components/style/input/common/ChatComposerSendActionMenu.dart';
 import 'package:operit2/ui/features/chat/components/style/input/common/ChatPendingMessageQueuePanel.dart';
 import 'package:operit2/ui/features/chat/components/style/input/common/PendingQueueMessageItem.dart';
+import 'package:operit2/ui/features/chat/components/style/input/common/ChatWaitingMessages.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 void main() {
+  testWidgets('grey waiting messages withdraw only the long-pressed item', (
+    tester,
+  ) async {
+    final withdrawn = <int>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ChatWaitingMessages(
+            messages: const [
+              PendingQueueMessageItem(id: 7, text: 'first'),
+              PendingQueueMessageItem(id: 9, text: 'second'),
+            ],
+            onWithdraw: withdrawn.add,
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('长按撤回'), findsNWidgets(2));
+    expect(
+      tester.widget<Text>(find.text('second')).style?.color,
+      Colors.grey.shade700,
+    );
+    await tester.tap(find.text('second'));
+    expect(withdrawn, isEmpty);
+    await tester.longPress(find.text('first'));
+    expect(withdrawn, [7]);
+  });
+
   testWidgets('busy send highlights are exclusive and browsing sends nothing', (
     tester,
   ) async {
@@ -29,7 +61,7 @@ void main() {
       ),
     );
     final trigger = find.byKey(const ValueKey('chat.send-options'));
-    final labels = ['加入队列', '引导当前对话', '打断并发送'];
+    final labels = ['加入队列', '引导当前对话', '等待发送'];
     final alternatives = [
       for (final title in labels) find.semantics.byLabel(title),
     ];
@@ -55,7 +87,7 @@ void main() {
     await tester.pumpAndSettle();
     check(null);
     expect(find.textContaining('不打断当前任务'), findsOneWidget);
-    expect(find.textContaining('停止当前回复'), findsOneWidget);
+    expect(find.textContaining('工具执行完毕'), findsOneWidget);
     final id = alternatives[1].evaluate().single.id;
     tester.semantics.performAction(
       alternatives[1],
@@ -126,7 +158,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Queue message'), findsOneWidget);
       expect(find.text('Guide current conversation'), findsOneWidget);
-      expect(find.text('Interrupt and send'), findsOneWidget);
+      expect(find.text('Send after tools'), findsOneWidget);
       await tester.tap(
         find.byKey(ValueKey('chat.send-option.${_actionKey(action)}')),
       );
@@ -137,7 +169,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('queued message exposes guide, interrupt, and withdraw actions', (
+  testWidgets('queued message exposes guide, wait, and withdraw actions', (
     tester,
   ) async {
     final actions = <String>[];
@@ -244,6 +276,6 @@ String _actionKey(ChatComposerSendAction action) {
   return switch (action) {
     ChatComposerSendAction.queue => 'queue',
     ChatComposerSendAction.guide => 'guide',
-    ChatComposerSendAction.sendNow => 'send-now',
+    ChatComposerSendAction.waitForTool => 'wait-for-tool',
   };
 }

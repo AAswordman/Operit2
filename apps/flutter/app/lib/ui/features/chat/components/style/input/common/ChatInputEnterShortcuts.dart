@@ -82,7 +82,7 @@ class ChatInputEnterShortcuts extends StatelessWidget {
     );
   }
 
-  /// Sends the draft or interrupts with the queue head on an empty desktop input.
+  /// Sends the draft or submits the queue head on an empty desktop input.
   void _sendIfReady() {
     if (canSendMessage) {
       onSendMessage();

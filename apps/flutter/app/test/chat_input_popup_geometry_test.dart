@@ -1,11 +1,6 @@
-import 'dart:async';
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_ui/operit_ui.dart';
-import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
-import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
@@ -18,6 +13,7 @@ import 'package:operit2/ui/features/chat/components/style/input/common/ChatPendi
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'support/chat_voice_input_session.dart';
+import 'support/composer_metadata_bridge.dart';
 
 /// Verifies real composer popups against root and constrained page overlays.
 void main() {
@@ -39,7 +35,7 @@ void main() {
           agent: agent,
           controller: controller,
           focus: focus,
-          viewModel: ChatViewModel(bridge: _PendingModelBridge()),
+          viewModel: ChatViewModel(bridge: ComposerMetadataBridge()),
           mention: const SizedBox(
             key: ValueKey('moving-mention'),
             height: 64,
@@ -116,7 +112,7 @@ void main() {
       (tester) async {
         final controller = TextEditingController();
         final focus = FocusNode();
-        final viewModel = ChatViewModel(bridge: _PendingModelBridge());
+        final viewModel = ChatViewModel(bridge: ComposerMetadataBridge());
         addTearDown(controller.dispose);
         addTearDown(focus.dispose);
         late StateSetter update;
@@ -177,7 +173,7 @@ void main() {
         final focus = FocusNode();
         addTearDown(controller.dispose);
         addTearDown(focus.dispose);
-        final viewModel = ChatViewModel(bridge: _PendingModelBridge());
+        final viewModel = ChatViewModel(bridge: ComposerMetadataBridge());
         var selections = 0;
         var composer = _composer(
           agent: agent,
@@ -283,7 +279,7 @@ void main() {
       (tester) async {
         final controller = TextEditingController(text: '@draft');
         final focus = FocusNode();
-        final viewModel = ChatViewModel(bridge: _PendingModelBridge());
+        final viewModel = ChatViewModel(bridge: ComposerMetadataBridge());
         addTearDown(controller.dispose);
         addTearDown(focus.dispose);
         addTearDown(tester.view.resetViewInsets);
@@ -379,7 +375,7 @@ void main() {
                   agent: agent,
                   controller: controller,
                   focus: focus,
-                  viewModel: ChatViewModel(bridge: _PendingModelBridge()),
+                  viewModel: ChatViewModel(bridge: ComposerMetadataBridge()),
                   mention: null,
                   queue: const [
                     PendingQueueMessageItem(
@@ -437,7 +433,7 @@ void main() {
                   agent: agent,
                   controller: controller,
                   focus: focus,
-                  viewModel: ChatViewModel(bridge: _PendingModelBridge()),
+                  viewModel: ChatViewModel(bridge: ComposerMetadataBridge()),
                   mention: null,
                   chatId: 'parent',
                 ),
@@ -496,7 +492,7 @@ void main() {
             agent: agent,
             controller: controller,
             focus: focus,
-            viewModel: ChatViewModel(bridge: _PendingModelBridge()),
+            viewModel: ChatViewModel(bridge: ComposerMetadataBridge()),
             mention: modelPopup
                 ? null
                 : const SizedBox(
@@ -541,7 +537,7 @@ void main() {
           for (final keyboard in [0.0, 260.0, 0.0]) {
             tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
             await tester.pump();
-            await tester.pump(const Duration(milliseconds: 500));
+            await tester.pumpAndSettle();
             final anchorRect = tester.getRect(anchor);
             final popupRect = tester.getRect(popup);
             expect(anchorRect.top - popupRect.bottom, closeTo(8, 0.1));
@@ -610,26 +606,3 @@ Widget _composer({
         onCancelMessage: () {},
         voiceInput: createIdleVoiceInputSession(),
       );
-
-class _PendingModelBridge extends OperitRuntimeBridge {
-  final _pending = Completer<Uint8List>();
-
-  /// Keeps model loading pending so geometry tests do not depend on backend data.
-  @override
-  Future<Uint8List> callBytes(CoreCallRequest request) => _pending.future;
-
-  /// Rejects pushes unrelated to popup geometry.
-  @override
-  Future<CorePushSink> push(CorePushRequest request) =>
-      throw UnimplementedError();
-
-  /// Rejects snapshots unrelated to popup geometry.
-  @override
-  Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
-      throw UnimplementedError();
-
-  /// Supplies no runtime events while the popup is being positioned.
-  @override
-  Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
-      const Stream<CoreEvent>.empty();
-}
