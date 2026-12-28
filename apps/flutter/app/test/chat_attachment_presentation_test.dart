@@ -375,6 +375,48 @@ void main() {
     });
   }
 
+  testWidgets('command-style images stack only when the row overflows', (
+    tester,
+  ) async {
+    final images = List.generate(
+      4,
+      (index) => AttachmentData(
+        id: '/missing-operit-preview/$index.jpg',
+        filename: '$index.jpg',
+        type: 'image/jpeg',
+      ),
+    );
+    final previews = find.byType(ChatAttachmentImagePreview);
+    await tester.pumpWidget(_app(images, width: 312));
+    expect(previews, findsNWidgets(4));
+    expect(
+      tester.getTopLeft(previews.last) - tester.getTopLeft(previews.first),
+      const Offset(240, 0),
+    );
+
+    await tester.pumpWidget(_app(images, width: 296));
+    expect(previews, findsNWidgets(3));
+    expect(find.text('4'), findsOneWidget);
+    final left = tester.getTopLeft(find.byType(ChatMessageAttachments)).dx;
+    await tester.tap(find.text('4'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(previews, findsNWidgets(4));
+    final first = tester.getTopLeft(_layoutCard('0.jpg'));
+    expect(first.dx, left);
+    expect(
+      tester.getTopLeft(_layoutCard('3.jpg')) - first,
+      const Offset(0, 80),
+    );
+
+    await tester.tap(find.text('收起 (4)'));
+    await tester.pump();
+    expect(find.text('4'), findsOneWidget);
+    expect(previews, findsNWidgets(3));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('density changes remeasure the real user bubble and deck', (
     tester,
   ) async {
@@ -429,26 +471,27 @@ void main() {
         text: List<String>.filled(60, 'W').join(),
         count: 3,
         avatar: true,
-        width: 360,
+        // The avatar moves a 300dp content row across the 232dp threshold.
+        width: 332,
       ),
     );
     await tester.pumpAndSettle();
-    expect(_measuredBubbleWidth(tester), closeTo(216.0, 0.01));
+    expect(_measuredBubbleWidth(tester), closeTo(221.0, 0.01));
     expect(find.text('3'), findsOneWidget);
 
     _updateBubbleAppearance(tester, avatar: false);
     await tester.pumpAndSettle();
-    expect(_measuredBubbleWidth(tester), closeTo(246.0, 0.01));
+    expect(_measuredBubbleWidth(tester), closeTo(255.0, 0.01));
     _expectFlatLayout(tester, 3);
 
     _updateBubbleAppearance(tester, avatar: true, wide: true, padding: 12);
     await tester.pumpAndSettle();
-    expect(_measuredBubbleWidth(tester), closeTo(246.0, 0.01));
+    expect(_measuredBubbleWidth(tester), closeTo(300.0, 0.01));
     _expectFlatLayout(tester, 3);
 
     _updateBubbleAppearance(tester, wide: false, padding: 8);
     await tester.pumpAndSettle();
-    expect(_measuredBubbleWidth(tester), closeTo(216.0, 0.01));
+    expect(_measuredBubbleWidth(tester), closeTo(221.0, 0.01));
     expect(find.text('3'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
