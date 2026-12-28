@@ -646,8 +646,9 @@ void main() {
     expect(_refreshButton(tester).onPressed, isNull);
     expect(bridge.summaryCalls, 1);
 
-    await tester.pump(const Duration(seconds: 4));
+    await tester.pump(const Duration(seconds: 14));
     expect(bridge.summaryCalls, 1);
+    expect(find.text('无法加载上下文信息'), findsNothing);
 
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();

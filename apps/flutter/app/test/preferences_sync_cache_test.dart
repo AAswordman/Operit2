@@ -74,10 +74,13 @@ void main() {
       expect(bridge.preferenceWrites, 0);
       for (final language in AppLanguage.values) {
         await preferences.saveAppLanguage(language);
+        expect(
+          bridge.valuesByFile[_languageFile]!['app_language'],
+          language.code ?? 'system',
+        );
         expect(await preferences.loadAppLanguage(), language);
         expect(UserPreferencesManager.appLanguage.value, language);
       }
-      expect(bridge.valuesByFile[_languageFile]!['app_language'], 'fr');
       await preferences.saveAppLanguage(AppLanguage.system);
       expect(bridge.valuesByFile[_languageFile]!['app_language'], 'system');
       expect(bridge.valuesByFile[_userFile]!['app_language'], 'fr');

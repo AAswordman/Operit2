@@ -802,7 +802,10 @@ class _DecentralizedFiberTopologyPanelState
                 alignment: Alignment.center,
                 children: <Widget>[
                   if (isSwitching)
-                    const M3LoadingIndicator(size: 14)
+                    const SizedBox.square(
+                      dimension: 14,
+                      child: M3LoadingIndicator(),
+                    )
                   else
                     Icon(
                       devicePlatformIcon(local.platform),
@@ -1024,7 +1027,10 @@ class _DecentralizedFiberTopologyPanelState
                   ),
                   if (isSwitching) ...<Widget>[
                     const SizedBox(width: 5),
-                    const M3LoadingIndicator(size: 13),
+                    const SizedBox.square(
+                      dimension: 13,
+                      child: M3LoadingIndicator(),
+                    ),
                   ] else if (isBrokenExec) ...<Widget>[
                     const SizedBox(width: 5),
                     Container(
