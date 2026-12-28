@@ -159,6 +159,41 @@ void main() {
     }
   });
 
+  testWidgets('balances refresh once per visit, independently of settings edits', (
+    tester,
+  ) async {
+    final bridge = _ModelSettingsBridge();
+    core.ProviderQuotaSnapshot quota(
+      String id,
+      core.ProviderBalanceProtocol protocol,
+    ) =>
+        core.ProviderQuotaSnapshot(
+          providerId: id,
+          providerName: id,
+          providerType: core.ApiProviderType.siliconflow,
+          providerTypeId: 'SILICONFLOW',
+          accountKind: core.QuotaAccountKind.balance,
+          protocol: protocol,
+          status: core.QuotaProbeStatus.stale,
+        );
+    bridge.quotaSnapshots = [
+      quota('test-provider', core.ProviderBalanceProtocol.siliconflowUserInfo),
+      quota('relay', core.ProviderBalanceProtocol.auto),
+      quota('off', core.ProviderBalanceProtocol.unsupported),
+      quota('local', core.ProviderBalanceProtocol.localCompute),
+    ];
+    final key = GlobalKey<ModelSettingsPanelState>();
+    for (var visit = 1; visit <= 2; visit++) {
+      await _pumpModelSettings(tester, bridge, key);
+      expect(find.textContaining('34.56'), findsOneWidget);
+      bridge.emitProfiles();
+      await tester.pumpAndSettle();
+      expect(bridge.quotaRequests, ['test-provider', 'relay']);
+      bridge.quotaRequests.clear();
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   testWidgets('function model mappings expand without decoding errors', (
     tester,
   ) async {
@@ -1453,6 +1488,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
   List<Object?> parameters = const [];
   bool transferredSnapshots = false;
   List<core.ProviderQuotaSnapshot> quotaSnapshots = const [];
+  final quotaRequests = <String>[];
 
   /// Reports whether a mounted consumer still observes model settings.
   bool get hasListeners => _bindings.hasListener || _profiles.hasListener;
@@ -1803,6 +1839,21 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         result = core.ProviderQuotaCenterState(
           snapshots: quotaSnapshots,
         ).toJson();
+      case 'refreshProviderQuota':
+        final id = (request.args as Map)['providerId'] as String;
+        quotaRequests.add(id);
+        final previous = quotaSnapshots.singleWhere((s) => s.providerId == id);
+        result = {
+          ...previous.toJson(),
+          'status': core.QuotaProbeStatus.ok.toJson(),
+          'balance': (previous.balance ??
+                  const core.QuotaBalanceBreakdown(
+                    currency: 'CNY',
+                    totalBalance: 34.56,
+                    isAvailable: true,
+                  ))
+              .toJson(),
+        };
       case 'getProviderProfiles':
         result = [
           provider.toJson(),

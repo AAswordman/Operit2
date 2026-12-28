@@ -66,7 +66,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
   void initState() {
     super.initState();
     _future = load();
-    unawaited(_loadQuotaSnapshots());
+    unawaited(_loadQuotaSnapshots(refresh: true));
     _settingsSubscriptions.addAll([
       clients.preferencesFunctionalConfigManager
           .functionModelBindingFlow()
@@ -79,7 +79,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
     ]);
   }
 
-  Future<void> _loadQuotaSnapshots() async {
+  Future<void> _loadQuotaSnapshots({bool refresh = false}) async {
     try {
       final state = await clients.servicesProviderQuotaService
           .getQuotaCenterState();
@@ -91,47 +91,44 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
           for (final s in state.snapshots) s.providerId: s,
         };
       });
-      await _refreshVisibleProviderQuotas();
+      if (refresh) await _refreshVisibleProviderQuotas(state);
     } on CoreLinkError {
       // Surface stays usable even if quota state fails to load.
     }
   }
 
-  /// Refreshes supported balance readouts when the model panel opens.
-  Future<void> _refreshVisibleProviderQuotas() async {
-    try {
-      final providers = await clients.preferencesModelConfigManager
-          .getProviderProfiles();
-      bool? codexSignedIn;
-      for (final provider in providers) {
-        if (!mounted) return;
-        final type = provider.providerTypeId;
-        if (type != 'OPENAI_CODEX' && type != 'DEEPSEEK') continue;
-        if (type == 'OPENAI_CODEX') {
-          codexSignedIn ??=
-              (await clients.servicesCodexOAuthService.sessionStatus()).signedIn;
-          if (!mounted || !codexSignedIn) continue;
-        }
-        try {
-          final snapshot = await clients.servicesProviderQuotaService
-              .refreshProviderQuota(
-                providerId: provider.id,
-                targetNodeId: null,
-              );
-          if (!mounted) return;
-          setState(() {
-            _quotaSnapshots = <String, core_proxy.ProviderQuotaSnapshot>{
-              ..._quotaSnapshots,
-              provider.id: snapshot,
-            };
-          });
-        } on CoreLinkError {
-          // The provider card remains usable when the Codex usage endpoint is unavailable.
-        }
+  /// Core resolves the billing protocol for each profile, including custom endpoints.
+  Future<void> _refreshVisibleProviderQuotas(
+    core_proxy.ProviderQuotaCenterState state,
+  ) async {
+    final configs = {for (final c in state.probeConfigs) c.providerId: c};
+    Future<bool>? codexSignedIn;
+    await Future.wait(_quotaSnapshots.values.map((provider) async {
+      final id = provider.providerId;
+      final config = configs[id];
+      if (config?.protocol == core_proxy.ProviderBalanceProtocol.unsupported ||
+          provider.protocol == core_proxy.ProviderBalanceProtocol.unsupported ||
+          provider.protocol == core_proxy.ProviderBalanceProtocol.localCompute) {
+        return;
       }
-    } on CoreLinkError {
-      // OAuth state and provider quota are optional decorations in this screen.
-    }
+      try {
+        if (provider.protocol == core_proxy.ProviderBalanceProtocol.codexWhamUsage) {
+          codexSignedIn ??= clients.servicesCodexOAuthService
+              .sessionStatus()
+              .then((status) => status.signedIn);
+          if (!await codexSignedIn! || !mounted) return;
+        }
+        final snapshot = await clients.servicesProviderQuotaService
+            .refreshProviderQuota(
+              providerId: id,
+              targetNodeId: config?.preferredProbeNodeId,
+            );
+        if (!mounted || !_quotaSnapshots.containsKey(id)) return;
+        setState(() => _quotaSnapshots = {..._quotaSnapshots, id: snapshot});
+      } on CoreLinkError {
+        // Keep this provider's cached balance while the others finish.
+      }
+    }));
   }
 
   /// Stops observing settings when this responsive panel is removed.
