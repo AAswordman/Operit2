@@ -90,6 +90,28 @@ fn summary_memory_edits_are_persisted() {
                     .await
             );
 
+            // Editing one revision invalidates only its own delivered bubbles.
+            let key = operit_model::ChatMessagePresentation::PRESENTATION_EXTENSION;
+            let mut reply = ChatMessage::new_with_markdown_timestamp("ai".into(), "Old".into(), 150);
+            reply.pluginExtensions.insert(key.into(), serde_json::json!({"pending": false, "bubbles": [reply.parts]}));
+            reply.pluginExtensions.insert("actor".into(), serde_json::json!({"name": "Alice"}));
+            let manager = core.chatHistoryDelegate.chatHistoryManager.clone();
+            manager.addMessage("chat".into(), reply.clone()).unwrap();
+            manager.addMessageVariant("chat".into(), 150, reply.clone()).unwrap();
+            for (index, text) in [(0, "Edited"), (1, "")] {
+                manager.selectMessageVariant("chat".into(), 150, index).unwrap();
+                let opened = core.chatHistoryDelegate.loadLatestCurrentChatDisplayWindow();
+                assert_eq!(opened.last().unwrap().pluginExtensions, reply.pluginExtensions);
+                assert!(core.updateMessage("chat".into(), 150, text.into()).await);
+                let live = core.chatHistoryDelegate.currentChatMessagesSnapshot();
+                let saved = manager.loadChatMessageVariant("chat", 150, index).unwrap();
+                for message in [live.last().unwrap(), &saved] {
+                    assert_eq!(message.displayText(), text);
+                    assert!(!message.pluginExtensions.contains_key(key));
+                    assert_eq!(message.pluginExtensions["actor"], reply.pluginExtensions["actor"]);
+                }
+            }
+
             // An editor may outlive the display page that originally supplied its message.
             for timestamp in 200..260 {
                 core.chatHistoryDelegate.chatHistoryManager.addMessage(

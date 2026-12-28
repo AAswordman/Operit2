@@ -26,6 +26,7 @@ use operit_model::ChatEntity::ChatEntity;
 use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::ChatMessageLocatorPreview::ChatMessageLocatorPreview;
+use operit_model::ChatMessagePresentation::PRESENTATION_EXTENSION;
 use operit_model::MessageEntity::MessageEntity;
 use operit_model::MessagePart::MessagePart;
 use operit_model::MessagePartEntity::MessagePartEntity;
@@ -34,6 +35,7 @@ use operit_model::OperitChatArchive::{
     OperitArchivedChat, OperitArchivedMessage, OperitArchivedMessageVariant, OperitChatArchive,
     ARCHIVE_TYPE, CURRENT_FORMAT_VERSION,
 };
+use operit_model::PluginExtensionTarget::PluginExtensionTarget;
 use operit_model::Workspace::{Workspace, WorkspaceFolder};
 use serde::{Deserialize, Serialize};
 
@@ -1174,6 +1176,18 @@ impl ChatHistoryManager {
                             sqliteParams![chatId, timestamp, crate::PluginExtensions::encodePluginExtensions(&live)?])?;
                     }
                 }
+            }
+            // A saved presentation describes only the parts of its own revision.
+            if messageToPersist.sender == "ai"
+                && !messageToPersist.pluginExtensions.contains_key(PRESENTATION_EXTENSION)
+                && existing.as_ref().is_some_and(|row| {
+                    variantIndex > 0 || row.pluginExtensions.contains_key(PRESENTATION_EXTENSION)
+                })
+            {
+                let target = PluginExtensionTarget::Message {
+                    chatId: chatId.into(), messageTimestamp: timestamp, variantIndex,
+                };
+                SqlChatSyncStore::setExtensionInTransaction(transaction, &target, PRESENTATION_EXTENSION, None)?;
             }
             MessagePartDao::replacePartsInTransaction(
                 transaction, chatId, timestamp, variantIndex,

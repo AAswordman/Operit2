@@ -49,6 +49,7 @@ use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatHistoryListItem::ChatHistoryListItem;
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::ChatMessageLocatorPreview::ChatMessageLocatorPreview;
+use operit_model::ChatMessagePresentation::PRESENTATION_EXTENSION;
 use operit_model::ChatTurnOptions::ChatTurnOptions;
 use operit_model::ContextWindowBreakdown::ContextWindowBreakdown;
 use operit_plugin_sdk::js_sdk::results::{JsOptional, MessageSendOutcome, MessageSendResultData};
@@ -1654,7 +1655,11 @@ impl ChatServiceCore {
                 .find(|message| message.timestamp == messageTimestamp)?;
             match editedMessage.sender.as_str() {
                 "ai" => match MessagePartCodec::parseAssistantMarkup(&editedContent) {
-                    Ok(parts) => editedMessage.parts = parts,
+                    Ok(parts) => {
+                        editedMessage.parts = parts;
+                        editedMessage.contentStream = None;
+                        editedMessage.pluginExtensions.remove(PRESENTATION_EXTENSION);
+                    }
                     Err(error) => {
                         AppLogger::e(
                             "ChatServiceCore",
