@@ -11,6 +11,17 @@ use operit_host_api::{
 };
 use std::sync::Mutex;
 
+#[test]
+fn stream_idle_timeout_prefers_a_valid_provider_override() {
+    assert_eq!(stream_idle_timeout_ms(None, None), 90_000);
+    assert_eq!(stream_idle_timeout_ms(None, Some("invalid")), 90_000);
+    assert_eq!(stream_idle_timeout_ms(None, Some("9999")), 90_000);
+    assert_eq!(stream_idle_timeout_ms(None, Some("10123")), 10_123);
+    assert_eq!(stream_idle_timeout_ms(Some(9), Some("10123")), 10_123);
+    assert_eq!(stream_idle_timeout_ms(Some(10), None), 10_000);
+    assert_eq!(stream_idle_timeout_ms(Some(600), Some("45000")), 600_000);
+}
+
 #[path = "ImmediateResponseScheduler.rs"]
 mod immediate_response_scheduler;
 

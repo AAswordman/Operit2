@@ -438,9 +438,13 @@ impl Response {
             .unwrap_or_default()
     }
 
-    /// Transfers ownership of cancellation to the body consumer.
-    pub(super) fn bytes_stream(self) -> ResponseBody {
-        self.body
+    /// Resolves the idle limit once per stream, independently of the Host read timeout.
+    pub(super) fn bytes_stream(self, options: &ProviderHttpOptions) -> ResponseStream {
+        let env_ms = std::env::var("OPERIT_PROVIDER_STREAM_IDLE_TIMEOUT_MS").ok();
+        ResponseStream {
+            body: self.body,
+            idle_ms: stream_idle_timeout_ms(options.streamIdleTimeoutSeconds, env_ms.as_deref()),
+        }
     }
 
     /// Reads a nonstreaming response without blocking a runtime worker.
@@ -466,8 +470,33 @@ pub(super) enum Event {
     Closed(Result<(), String>),
 }
 
+/// Applies the provider's idle limit only to streaming model responses.
+pub(super) struct ResponseStream {
+    body: ResponseBody,
+    idle_ms: u64,
+}
+
+impl ResponseStream {
+    /// Bounds each wait for nonempty bytes after model output has started.
+    pub(super) async fn next_chunk(
+        &mut self,
+        has_output: bool,
+    ) -> Option<Result<Vec<u8>, AiServiceError>> {
+        let mut chunks = (&mut self.body)
+            .filter(|chunk| std::future::ready(!matches!(chunk, Ok(bytes) if bytes.is_empty())));
+        if !has_output {
+            return chunks.next().await;
+        }
+        tokio::select! {
+            biased;
+            chunk = chunks.next() => chunk,
+            error = stream_idle_error(self.idle_ms) => Some(Err(error)),
+        }
+    }
+}
+
 /// Releases the Host request on completion, cancellation, parsing failure or consumer drop.
-pub(super) struct ResponseBody {
+struct ResponseBody {
     host: Option<Arc<dyn HttpHost>>,
     id: String,
     events: tokio::sync::mpsc::UnboundedReceiver<Event>,
@@ -476,19 +505,6 @@ pub(super) struct ResponseBody {
 }
 
 impl ResponseBody {
-    /// Bounds each wait for nonempty bytes after model output has started.
-    pub(super) async fn next_chunk(&mut self, has_output: bool) -> Option<Result<Vec<u8>, AiServiceError>> {
-        let mut chunks = self.filter(|chunk| std::future::ready(!matches!(chunk, Ok(bytes) if bytes.is_empty())));
-        if !has_output {
-            return chunks.next().await;
-        }
-        tokio::select! {
-            biased;
-            chunk = chunks.next() => chunk,
-            error = stream_idle_error() => Some(Err(error)),
-        }
-    }
-
     /// Owns the routed stream until completion or cancellation by the response consumer.
     fn open_gateway(binding: String, request: HttpRequestData) -> Result<Self, AiServiceError> {
         let (sender, events) = tokio::sync::mpsc::unbounded_channel();
@@ -535,12 +551,17 @@ impl ResponseBody {
     }
 }
 
+/// Legacy profiles inherit the process setting, including its ten-second minimum.
+fn stream_idle_timeout_ms(provider_seconds: Option<u32>, env_ms: Option<&str>) -> u64 {
+    provider_seconds
+        .filter(|seconds| *seconds >= 10)
+        .map(|seconds| u64::from(seconds) * 1000)
+        .or_else(|| env_ms?.parse::<u64>().ok().filter(|millis| *millis >= 10_000))
+        .unwrap_or(90_000)
+}
+
 /// Waits for the configured inter-chunk limit on the platform scheduler.
-async fn stream_idle_error() -> AiServiceError {
-    let millis = std::env::var("OPERIT_PROVIDER_STREAM_IDLE_TIMEOUT_MS")
-        .ok().and_then(|value| value.parse::<u64>().ok())
-        .filter(|millis| *millis >= 10_000)
-        .unwrap_or(90_000);
+async fn stream_idle_error(millis: u64) -> AiServiceError {
     match defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(millis).await {
         Ok(()) => AiServiceError::ConnectionFailed(format!("Model response stream idle for {millis}ms without data")),
         Err(error) => AiServiceError::RequestFailed(error.to_string()),

@@ -838,12 +838,20 @@ pub struct ProviderHttpOptions {
     pub gzipRequestBody: bool,
     pub connectTimeoutSeconds: u32,
     pub readTimeoutSeconds: u32,
+    /// Omit unset overrides to preserve existing connection-test fingerprints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streamIdleTimeoutSeconds: Option<u32>,
 }
 
 impl Default for ProviderHttpOptions {
     /// Retains the original provider transport settings for existing profiles.
     fn default() -> Self {
-        Self { gzipRequestBody: false, connectTimeoutSeconds: 60, readTimeoutSeconds: 1000 }
+        Self {
+            gzipRequestBody: false,
+            connectTimeoutSeconds: 60,
+            readTimeoutSeconds: 1000,
+            streamIdleTimeoutSeconds: None,
+        }
     }
 }
 
@@ -1014,6 +1022,24 @@ pub fn default_deepseek_model() -> ModelProfile {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_stream_idle_timeout_is_optional_and_persisted() {
+        use super::ProviderProfile;
+        let mut old = serde_json::to_value(super::default_deepseek_provider()).unwrap();
+        old["httpOptions"] = serde_json::json!({
+            "gzipRequestBody": true, "connectTimeoutSeconds": 7, "readTimeoutSeconds": 900
+        });
+        let options = old["httpOptions"].clone();
+        let mut profile: ProviderProfile = serde_json::from_value(old).unwrap();
+        assert_eq!(profile.httpOptions.streamIdleTimeoutSeconds, None);
+        assert_eq!(serde_json::to_value(&profile.httpOptions).unwrap(), options);
+        profile.httpOptions.streamIdleTimeoutSeconds = Some(600);
+        let saved = serde_json::to_value(&profile).unwrap();
+        assert_eq!(saved["httpOptions"]["streamIdleTimeoutSeconds"], 600);
+        let restored: ProviderProfile = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.httpOptions, profile.httpOptions);
+    }
+
     #[test]
     fn anthropic_cache_defaults_and_legacy_ttls() {
         use super::{AnthropicPromptCachePolicy::*, ModelRequestSpec, ProviderProfile};

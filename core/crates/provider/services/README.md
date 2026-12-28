@@ -96,14 +96,21 @@ use `llmprovider/ProviderHttp.rs` to encode requests and consume asynchronous
 `HttpHost::openHttpResponseStream` callbacks. Providers do not own network
 clients. The Host owns sockets, TLS, proxy handling and connection pools;
 the native Host shares pools across streaming and buffered requests with the
-same request policy. Model requests use a shared 60-second connection timeout
-and 1000-second read-idle timeout. Each OpenAI, Claude and Gemini generation
-attempt also has a 120-second first-output deadline, starting before HTTP dispatch
-and covering the wait for response headers. Parsed text, reasoning, tool calls
-or image output release that deadline; heartbeats and metadata do not. Buffered
-requests stay bounded through complete JSON decoding. Expiry drops the owning
-HTTP request before entering the existing retry policy. There is no total
-generation deadline after first output.
+same request policy. Model requests default to a 60-second connection timeout
+and a 1000-second read-idle timeout. Where enabled, the 120-second first-output
+deadline starts before HTTP dispatch and covers the wait for response headers.
+Parsed text, reasoning, tool calls or image output release that deadline.
+Heartbeats and metadata leave it active. Buffered requests stay bounded through
+complete JSON decoding. Expiry drops the owning HTTP request before entering
+the existing retry policy. There is no total generation deadline after first output.
+
+After output starts, OpenAI, Claude and Gemini streams time out on a gap
+between nonempty chunks. Heartbeat bytes restart this timer. In the provider's
+advanced settings, set **Stream idle timeout (s)** (`httpOptions.streamIdleTimeoutSeconds`)
+to an integer of at least 10, for example 600 for a long reasoning pause.
+Leaving it blank inherits `OPERIT_PROVIDER_STREAM_IDLE_TIMEOUT_MS` (minimum
+10000 ms), falling back to 90 seconds. A shorter HTTP read timeout can still
+end the request first.
 
 Model connection tests use the application's current streaming-output preference
 for chat, tool-call, image, audio, and video probes. Streaming is enabled by default.

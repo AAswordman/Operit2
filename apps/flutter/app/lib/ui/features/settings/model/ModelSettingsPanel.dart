@@ -989,6 +989,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   late final TextEditingController _customHeadersController;
   late final TextEditingController _connectTimeout;
   late final TextEditingController _readTimeout;
+  late final TextEditingController _streamIdleTimeout;
   late bool _gzipRequestBody;
   late final TextEditingController _requestLimitController;
   late final TextEditingController _maxConcurrentController;
@@ -1047,6 +1048,9 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     );
     _readTimeout = TextEditingController(
       text: (http?.readTimeoutSeconds ?? 1000).toString(),
+    );
+    _streamIdleTimeout = TextEditingController(
+      text: http?.streamIdleTimeoutSeconds?.toString() ?? '',
     );
     _customHeadersController = TextEditingController(
       text: provider?.customHeaders ?? '{}',
@@ -1126,6 +1130,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     _customHeadersController.dispose();
     _connectTimeout.dispose();
     _readTimeout.dispose();
+    _streamIdleTimeout.dispose();
     _requestLimitController.dispose();
     _maxConcurrentController.dispose();
     _priceRateController.dispose();
@@ -1421,7 +1426,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             .refreshProviderQuota(providerId: saved.id, targetNodeId: null);
       } else {
         if (_validateTimeout(_connectTimeout.text) != null ||
-            _validateTimeout(_readTimeout.text) != null) {
+            _validateTimeout(_readTimeout.text) != null ||
+            _validateStreamIdleTimeout(_streamIdleTimeout.text) != null) {
           _validateProviderForm();
           return;
         }
@@ -1734,20 +1740,66 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     );
   }
 
-  /// Validates positive seconds within the Core unsigned integer range.
-  String? _validateTimeout(String? text) {
+  /// Parses whole seconds within the Core unsigned integer range.
+  int? _timeoutSeconds(String? text, {int minimum = 1}) {
     final seconds = int.tryParse(text ?? '', radix: 10);
-    return seconds != null && seconds > 0 && seconds <= 0xffffffff
-        ? null
-        : context.l10n.settingsModelProviderInvalidNumber;
+    return seconds != null && seconds >= minimum && seconds <= 0xffffffff
+        ? seconds
+        : null;
+  }
+
+  String? _validateTimeout(String? text) => _timeoutSeconds(text) == null
+      ? context.l10n.settingsModelProviderInvalidNumber
+      : null;
+
+  int? _streamIdleSeconds(String? text) => _timeoutSeconds(text, minimum: 10);
+
+  /// A blank override inherits the process setting, including on existing profiles.
+  String? _validateStreamIdleTimeout(String? text) {
+    if (text == null || text.trim().isEmpty) return null;
+    return _streamIdleSeconds(text) == null
+        ? context.l10n.settingsModelStreamIdleTimeoutInvalid
+        : null;
+  }
+
+  /// Explains when the HTTP read timeout could interrupt a long pause.
+  Widget _buildStreamIdleTimeout() {
+    return ListenableBuilder(
+      listenable: Listenable.merge([_readTimeout, _streamIdleTimeout]),
+      builder: (context, _) {
+        final l10n = context.l10n;
+        final read = _timeoutSeconds(_readTimeout.text);
+        final idle = _streamIdleSeconds(_streamIdleTimeout.text);
+        final shorterRead = read != null && idle != null && read < idle;
+        return TextFormField(
+          controller: _streamIdleTimeout,
+          keyboardType: TextInputType.number,
+          style: Theme.of(
+            context,
+          ).textTheme.bodyMedium?.copyWith(fontSize: 13.5),
+          decoration: _satinFieldDecoration(
+            context,
+            label: l10n.settingsModelStreamIdleTimeout,
+            helperText: shorterRead
+                ? l10n.settingsModelStreamIdleTimeoutReadWarning
+                : l10n.settingsModelStreamIdleTimeoutHint,
+            helperMaxLines: 5,
+            errorMaxLines: 3,
+          ),
+          validator: _validateStreamIdleTimeout,
+        );
+      },
+    );
   }
 
   /// Collects the same settings for credential tests and saved profiles.
-  core_proxy.ProviderHttpOptions get _httpOptions => core_proxy.ProviderHttpOptions(
-    gzipRequestBody: _gzipRequestBody,
-    connectTimeoutSeconds: int.parse(_connectTimeout.text, radix: 10),
-    readTimeoutSeconds: int.parse(_readTimeout.text, radix: 10),
-  );
+  core_proxy.ProviderHttpOptions get _httpOptions =>
+      core_proxy.ProviderHttpOptions(
+        gzipRequestBody: _gzipRequestBody,
+        connectTimeoutSeconds: int.parse(_connectTimeout.text, radix: 10),
+        readTimeoutSeconds: int.parse(_readTimeout.text, radix: 10),
+        streamIdleTimeoutSeconds: _streamIdleSeconds(_streamIdleTimeout.text),
+      );
 
   core_proxy.ProviderProfile _buildDraftProfile({
     required String id,
@@ -2696,6 +2748,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                           ),
                                         ],
                                       ),
+                                      _buildStreamIdleTimeout(),
                                       const SizedBox(height: 12),
                                     ],
                                     ProviderCustomHeadersEditor(

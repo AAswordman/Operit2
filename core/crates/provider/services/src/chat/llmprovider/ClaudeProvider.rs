@@ -904,7 +904,7 @@ impl ClaudeProvider {
         let mut chunks = Vec::new();
         let mut accumulated_usage = Map::new();
         let mut decoder = SseDecoder::default();
-        let mut bytes_stream = response.bytes_stream();
+        let mut bytes_stream = response.bytes_stream(&self.http_options);
         let mut tool_blocks = ClaudeToolBlocks::default();
         let mut is_in_thinking_block = false;
         let mut completed = false;
