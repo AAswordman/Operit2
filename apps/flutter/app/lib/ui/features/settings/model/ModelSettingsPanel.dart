@@ -5220,7 +5220,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
       direction == TextDirection.ltr ? -1 : 1,
       opensBelow ? -1 : 1,
     ).resolve(direction);
-    final generation = ++_modelAddMenuGeneration;
+    _modelAddMenuGeneration++;
     final completer = Completer<_ModelAddAction?>();
     _modelAddMenuCompleter = completer;
 
@@ -5245,6 +5245,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
                   child: Material(
                     color: Colors.transparent,
                     child: InkWell(
+                      autofocus: action == actions.first,
                       borderRadius: BorderRadius.circular(7),
                       onTap: action.enabled
                           ? () => unawaited(_closeModelAddMenu(action.value))
