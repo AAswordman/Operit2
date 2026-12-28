@@ -234,6 +234,7 @@ impl OperitApplication {
             toolHandler.clone(),
             providerRuntimeContext.clone(),
         );
+        initializedChatRuntimeHolder.bindPendingDelivery(&chatRuntimeHolder);
         runtimeToolSupport
             .bindChatProcessingState(initializedChatRuntimeHolder.processingState())
             .expect("tool runtime must bind live chat processing state exactly once");

@@ -1333,6 +1333,9 @@ impl MessageProcessingDelegate {
         });
         self.dispatchToolPkgChatRuntimeStateChange(&chatId, &changedState.inputProcessingState);
         self.publishWorkState(&chatId, &changedState.inputProcessingState);
+        if !changedState.isProcessing() {
+            self.pendingQueueStore.schedule(&chatId);
+        }
     }
 
     /// Seeds logical lifecycle state for tests that supply their own execution resources.
@@ -1483,6 +1486,7 @@ impl MessageProcessingDelegate {
             self.setInputProcessingStateForChat(chatId.to_string(), InputProcessingState::Idle);
         }
         self.summaryTasksByChatId.finish(chatId, taskId);
+        self.pendingQueueStore.schedule(chatId);
     }
     /// Updates input-processing state for a concrete chat id.
     #[allow(non_snake_case)]

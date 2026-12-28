@@ -1,5 +1,8 @@
 #[path = "ChatAttachmentTask.rs"]
 mod attachment_task;
+#[path = "PendingChatDelivery.rs"]
+mod pending_delivery;
+use crate::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
 use crate::services::core::MessageProcessingDelegate::ChatToastEvent;
 use attachment_task::ChatAttachmentTask;
 use crate::plugins::toolpkg::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge;
@@ -221,6 +224,8 @@ struct PendingChatQueueState {
     isExpanded: bool,
     nextMessageId: i64,
     wasBlocked: bool,
+    slot: ChatRuntimeSlot,
+    submitting: Option<i64>,
 }
 
 impl PendingChatQueueState {
@@ -232,14 +237,16 @@ impl PendingChatQueueState {
             isExpanded: true,
             nextMessageId: 1,
             wasBlocked: false,
+            slot: ChatRuntimeSlot::MAIN,
+            submitting: None,
         }
     }
 }
 
 /// Shares pending-message queues between every chat surface in one runtime.
-#[derive(Clone)]
 pub(crate) struct PendingChatQueueStore {
     stateFlow: MutableStateFlow<HashMap<String, PendingChatQueueState>>,
+    runtime: std::sync::OnceLock<std::sync::Weak<tokio::sync::Mutex<crate::core::chat::ChatRuntimeHolder::ChatRuntimeHolder>>>,
 }
 
 impl PendingChatQueueStore {
@@ -247,6 +254,7 @@ impl PendingChatQueueStore {
     pub(crate) fn new() -> Self {
         Self {
             stateFlow: MutableStateFlow::new(HashMap::new()),
+            runtime: std::sync::OnceLock::new(),
         }
     }
 
@@ -265,8 +273,9 @@ impl PendingChatQueueStore {
         }
     }
 
-    fn add(&self, chat: &str, waiting: bool, create: impl Fn(i64) -> PendingQueueMessageItem) -> i64 {
+    fn add(&self, chat: &str, slot: &ChatRuntimeSlot, waiting: bool, create: impl Fn(i64) -> PendingQueueMessageItem) -> i64 {
         self.edit(chat, |state| {
+            if state.messages.is_empty() && state.waiting.is_empty() { state.slot = slot.clone(); }
             let id = state.nextMessageId;
             state.nextMessageId += 1;
             let item = create(id);
@@ -327,6 +336,7 @@ pub struct ChatServiceCore {
     pub uiBridge: EmptyChatServiceUiBridge,
     /// A detached picker or queue edit must keep its original composer's list across navigation.
     attachmentsByChat: HashMap<Option<String>, MutableStateFlow<Vec<AttachmentInfo>>>,
+    pub(crate) queueSlot: ChatRuntimeSlot,
     pendingQueueStore: Arc<PendingChatQueueStore>,
     chatEnhancedAiServicesByChatId: Arc<ArcSwap<HashMap<String, EnhancedAIService>>>,
 }
@@ -507,6 +517,7 @@ impl ChatServiceCore {
             additionalOnTurnComplete: None,
             uiBridge: EmptyChatServiceUiBridge,
             attachmentsByChat: HashMap::new(),
+            queueSlot: ChatRuntimeSlot::MAIN,
             pendingQueueStore,
             chatEnhancedAiServicesByChatId: Arc::new(ArcSwap::from_pointee(HashMap::new())),
         };
@@ -1144,7 +1155,7 @@ impl ChatServiceCore {
             .loadChatMessageVariant(&chatId, message.timestamp, message.selectedVariantIndex)
             .map_err(|error| error.to_string())).transpose()?;
         let inbox = self.messageProcessingDelegate.activeGuidanceInbox(&chatId);
-        let id = self.pendingQueueStore.add(&chatId, inbox.is_some(), |id| PendingQueueMessageItem {
+        let id = self.pendingQueueStore.add(&chatId, &self.queueSlot, inbox.is_some(), |id| PendingQueueMessageItem {
             id, text: messageText.clone(), attachments: attachments.clone(), replyToMessage: reply.clone(),
             chatInputSubmitRequestedHandled: true,
         });
@@ -1152,6 +1163,7 @@ impl ChatServiceCore {
             if !inbox.enqueueWaiting(id) { self.pendingQueueStore.requeue(&chatId, &[id], true); }
         }
         if fromComposer { self.consumeSubmittedAttachments(&chatId, &attachments); }
+        self.pendingQueueStore.schedule(&chatId);
         Ok(())
     }
 
@@ -1161,6 +1173,7 @@ impl ChatServiceCore {
         let Some(inbox) = self.messageProcessingDelegate.activeGuidanceInbox(&chatId) else { return false; };
         if !inbox.withdrawWaiting(messageId) { return false; }
         self.pendingQueueStore.requeue(&chatId, &[messageId], true);
+        self.pendingQueueStore.schedule(&chatId);
         true
     }
 
@@ -1195,10 +1208,11 @@ impl ChatServiceCore {
         replyToMessage: Option<ChatMessage>,
     ) {
         self.consumeSubmittedAttachments(&chatId, &attachments);
-        self.pendingQueueStore.add(&chatId, false, |id| PendingQueueMessageItem {
+        self.pendingQueueStore.add(&chatId, &self.queueSlot, false, |id| PendingQueueMessageItem {
             id, text: messageText.clone(), attachments: attachments.clone(), replyToMessage: replyToMessage.clone(),
             chatInputSubmitRequestedHandled: false,
         });
+        self.pendingQueueStore.schedule(&chatId);
     }
 
     /// Deletes one queued message from a specific chat.
@@ -1241,15 +1255,11 @@ impl ChatServiceCore {
         &mut self,
         chatId: String,
     ) -> Option<PendingQueueMessageItem> {
-        if self.messageProcessingDelegate.isChatProcessing(&chatId) {
+        if self.messageProcessingDelegate.isChatProcessing(&chatId)
+            || self.messageProcessingDelegate.summaryTaskForChat(&chatId).is_some() {
             return None;
         }
-        self.pendingQueueStore.edit(&chatId, |state| {
-            if !state.wasBlocked || !state.waiting.is_empty() { return None; }
-            state.wasBlocked = false;
-            if state.messages.is_empty() { return None; }
-            Some(state.messages.remove(0))
-        })
+        self.pendingQueueStore.claim(&chatId, false)
     }
 
     /// Inserts a rejected queued message back at the front of its chat queue.

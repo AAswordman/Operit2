@@ -129,6 +129,7 @@ impl ChatRuntimeCoreFactory {
             self.storageHost.clone(),
             self.sqliteHost.clone(),
         );
+        core.queueSlot = slot;
         if let Some(runtimeDependencies) = &self.runtimeDependencies {
             core.enhancedAiService = Some(EnhancedAIService::new(
                 runtimeDependencies.toolHandler.clone(),
@@ -158,6 +159,11 @@ pub struct ChatRuntimeHolder {
 }
 
 impl ChatRuntimeHolder {
+    /// Queue work outlives chat pages, but never keeps a stopped runtime alive.
+    pub(crate) fn bindPendingDelivery(&self, holder: &Arc<tokio::sync::Mutex<Self>>) {
+        self.coreFactory.pendingQueueStore.bind(holder);
+    }
+
     /// Commits a prepared reply once and publishes its canonical record to every open runtime slot.
     #[allow(non_snake_case)]
     pub(crate) fn commitPreparedAssistantMessage(

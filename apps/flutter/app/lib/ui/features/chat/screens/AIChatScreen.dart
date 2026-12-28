@@ -1614,51 +1614,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     return _loading || _inputProcessingState.isProcessing;
   }
 
-  /// Requests a Rust-owned automatic dequeue after the active chat becomes ready.
-  void _syncPendingQueueAfterSnapshot() {
-    final contentData = _chatContentDataNotifier.value;
-    if (!_isQueueBlocked && contentData.pendingQueueMessages.isNotEmpty) {
-      _schedulePendingQueueAutoDequeue();
-    }
-  }
-
-  /// Schedules an atomic Rust dequeue only while the owning chat remains active.
-  void _schedulePendingQueueAutoDequeue() {
-    final queueChatId = _currentChatId;
-    final contentData = _chatContentDataNotifier.value;
-    if (queueChatId == null || contentData.pendingQueueMessages.isEmpty) {
-      return;
-    }
-    Future<void>.delayed(const Duration(milliseconds: 250), () {
-      final currentContentData = _chatContentDataNotifier.value;
-      if (!mounted ||
-          _currentChatId != queueChatId ||
-          _isQueueBlocked ||
-          currentContentData.pendingQueueMessages.isEmpty) {
-        return;
-      }
-      unawaited(_takeNextPendingQueueMessageIfReady(queueChatId));
-    });
-  }
-
-  /// Atomically takes and submits the next Rust-owned queued message when available.
-  Future<void> _takeNextPendingQueueMessageIfReady(String chatId) async {
-    try {
-      final item = await _viewModel.takeNextPendingQueueMessageIfReady(chatId);
-      if (item == null) {
-        return;
-      }
-      await _sendQueuedItemNow(chatId, item, _QueuedMessageSendMode.automatic);
-    } catch (error, stackTrace) {
-      ClientLogger.e(
-        'Failed to dequeue pending chat message',
-        tag: 'AIChatScreen',
-        error: error,
-        stackTrace: stackTrace,
-      );
-    }
-  }
-
   /// Enqueues the current draft in the Rust-owned queue for the active chat.
   void _enqueueDraftToPendingQueue() {
     unawaited(_enqueueDraftToPendingQueueInRuntime());
@@ -2629,7 +2584,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _updateTopBarActions();
       _mainLayoutController?.refreshAttachment(owner: _mainLayoutOwner);
     }
-    _syncPendingQueueAfterSnapshot();
     _updateIncomingAttachmentReceiver();
   }
 
