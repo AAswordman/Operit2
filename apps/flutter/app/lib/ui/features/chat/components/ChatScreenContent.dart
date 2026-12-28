@@ -1,5 +1,7 @@
 // ignore_for_file: file_names
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:operit_ui/operit_ui.dart' show ThemePreferenceDefaults;
 import 'package:flutter/material.dart';
@@ -7,12 +9,14 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/host/AppToastController.dart';
+import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'ChatToolPermissionPanel.dart';
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import 'ChatCompactionMessage.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
+import '../../../common/components/RetainedPage.dart';
 import '../../../theme/OperitThemeAssets.dart';
 import '../../../common/interactions/DrawerGestureExclusion.dart';
 import '../../../theme/OperitTheme.dart';
@@ -20,6 +24,7 @@ import '../viewmodel/ChatViewModel.dart';
 import '../tts/TtsPlaybackController.dart';
 import '../voice_input/ChatVoiceInputSession.dart';
 import 'ChatArea.dart';
+import 'ChatRuntimeScope.dart';
 import 'NewChatIntro.dart';
 import 'ChatLayoutMetrics.dart';
 import 'ChatMultiSelectBar.dart';
@@ -34,11 +39,64 @@ import 'style/input/common/ChatRouteStatusHint.dart';
 import 'style/input/common/PendingQueueMessageItem.dart';
 import 'style/input/common/ChatWaitingMessages.dart';
 
+/// One conversation's paired observations and independent transcript viewport.
+class ChatTranscriptWindow {
+  ChatTranscriptWindow(this.chatId);
+
+  final String chatId;
+  int lastUsed = 0;
+  final scroll = ScrollController();
+  final follow = ValueNotifier(true);
+  StreamSubscription<ChatWindowUpdate>? subscription;
+  List<ChatUiMessage> messages = const [];
+  core_proxy.ChatState? state;
+  String? avatarUri;
+  bool _controllersDisposed = false;
+
+  void _cancelSubscription() {
+    final current = subscription;
+    subscription = null;
+    unawaited(
+      current?.cancel().catchError((Object error) {
+        ClientLogger.e(
+          'Failed to close chat watches',
+          tag: 'AIChatScreen',
+          error: error,
+        );
+      }),
+    );
+  }
+
+  bool get running =>
+      state?.isLoading == true ||
+      state?.inputProcessingState.isProcessing == true ||
+      messages.lastOrNull?.contentStream != null;
+
+  void dispose() {
+    _cancelSubscription();
+    _disposeControllers();
+  }
+
+  /// Waits for the retained page to leave the tree before disposing its scroll.
+  void retire() {
+    _cancelSubscription();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _disposeControllers());
+  }
+
+  void _disposeControllers() {
+    if (_controllersDisposed) return;
+    _controllersDisposed = true;
+    scroll.dispose();
+    follow.dispose();
+  }
+}
+
 class ChatScreenContent extends StatelessWidget {
   /// Creates the native chat layout with plugin-provided display context.
   const ChatScreenContent({
     super.key,
     required this.messagesListenable,
+    this.transcriptWindows = const [],
     required this.loading,
     required this.errorMessage,
     required this.messageController,
@@ -127,6 +185,7 @@ class ChatScreenContent extends StatelessWidget {
   /// Keeps the shared transcript available when another workflow owns submission.
   final bool showInput;
   final ValueListenable<List<ChatUiMessage>> messagesListenable;
+  final List<ChatTranscriptWindow> transcriptWindows;
 
   /// Reads the latest transcript for actions without rebuilding the composer.
   List<ChatUiMessage> get messages => messagesListenable.value;
@@ -259,7 +318,33 @@ class ChatScreenContent extends StatelessWidget {
                         IgnorePointer(
                           ignoring: isPreparingChatSwitch,
                           child: _StableChatTranscriptInsets(
-                            child: _buildChatArea(context),
+                            child: transcriptWindows.isEmpty
+                                ? _buildChatArea(context)
+                                : Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      // Key the direct stack children so evicting an earlier
+                                      // window cannot remount another chat's stream renderer.
+                                      for (final window in transcriptWindows)
+                                        Offstage(
+                                          key: ObjectKey(window),
+                                          offstage:
+                                              window.chatId != currentChatId,
+                                          child: RetainedPage(
+                                            active:
+                                                window.chatId == currentChatId,
+                                            child: ChatRuntimeScope(
+                                              chatCore: viewModel.chatCore,
+                                              chatId: window.chatId,
+                                              child: _buildChatArea(
+                                                context,
+                                                window,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                           ),
                         ),
                         Positioned.fill(
@@ -504,26 +589,35 @@ class ChatScreenContent extends StatelessWidget {
   }
 
   /// Builds the scrollable chat area with message-level actions.
-  Widget _buildChatArea(BuildContext context) {
+  Widget _buildChatArea(BuildContext context, [ChatTranscriptWindow? window]) {
+    final active = window == null || window.chatId == currentChatId;
+    final background = active ? null : window.state!;
     return ChatArea(
-      messages: messages,
-      isLoading: loading,
-      errorMessage: errorMessage,
-      scrollController: scrollController,
-      currentChatId: currentChatId,
-      fileDirectory: fileDirectory,
-      identityAvatarUri: chatIdentity?.avatarUri,
-      onIdentityTap: onIdentityTap,
+      active: active,
+      messages: active ? messages : window.messages,
+      isLoading: background?.isLoading ?? loading,
+      errorMessage: active ? errorMessage : null,
+      scrollController: window?.scroll ?? scrollController,
+      currentChatId: window?.chatId ?? currentChatId,
+      fileDirectory: active ? fileDirectory : background?.currentFileDirectory,
+      identityAvatarUri: active ? chatIdentity?.avatarUri : window.avatarUri,
+      onIdentityTap: active ? onIdentityTap : null,
       clients: viewModel.clients,
       packageManager: viewModel.clients.application.packageManager(),
-      autoScrollToBottomListenable: autoScrollToBottomListenable,
-      hasOlderDisplayHistory: hasOlderDisplayHistory,
-      hasNewerDisplayHistory: hasNewerDisplayHistory,
-      isLoadingDisplayWindow: isLoadingDisplayWindow,
-      messageNavigation: messageNavigation,
+      autoScrollToBottomListenable:
+          window?.follow ?? autoScrollToBottomListenable,
+      hasOlderDisplayHistory:
+          background?.hasOlderDisplayHistory ?? hasOlderDisplayHistory,
+      hasNewerDisplayHistory:
+          background?.hasNewerDisplayHistory ?? hasNewerDisplayHistory,
+      isLoadingDisplayWindow:
+          background?.isLoadingDisplayWindow ?? isLoadingDisplayWindow,
+      messageNavigation: active ? messageNavigation : null,
       loadLocatorEntries: loadLocatorEntries,
       onRevealMessageForLocator: onRevealMessageForLocator,
-      onAutoScrollToBottomChanged: onAutoScrollToBottomChanged,
+      onAutoScrollToBottomChanged: active
+          ? onAutoScrollToBottomChanged
+          : (_) {},
       onLoadOlderDisplayWindow: onLoadOlderDisplayWindow,
       onLoadNewerDisplayWindow: onLoadNewerDisplayWindow,
       onShowLatestDisplayWindow: onShowLatestDisplayWindow,
@@ -543,8 +637,8 @@ class ChatScreenContent extends StatelessWidget {
       onToggleMultiSelectMode: onToggleMultiSelectMode,
       onToggleMessageSelection: onToggleMessageSelection,
       onRefreshRequested: onRefreshRequested,
-      isMultiSelectMode: isMultiSelectMode,
-      selectedMessageTimestamps: selectedMessageTimestamps,
+      isMultiSelectMode: active && isMultiSelectMode,
+      selectedMessageTimestamps: active ? selectedMessageTimestamps : const {},
       hasCustomBackground:
           backgroundUri != null && backgroundUri!.trim().isNotEmpty,
       bottomContentInset: 0,

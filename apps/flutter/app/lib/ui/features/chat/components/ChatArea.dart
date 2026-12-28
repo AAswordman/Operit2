@@ -42,6 +42,7 @@ const double _bottomFollowPositionTolerance = 1;
 class ChatArea extends StatefulWidget {
   const ChatArea({
     super.key,
+    this.active = true,
     required this.messages,
     required this.isLoading,
     required this.errorMessage,
@@ -86,6 +87,7 @@ class ChatArea extends StatefulWidget {
     this.hasCustomBackground = false,
   });
 
+  final bool active;
   final List<ChatUiMessage> messages;
   final bool isLoading;
   final String? errorMessage;
@@ -226,7 +228,7 @@ class _ChatAreaState extends State<ChatArea>
     EmbeddedPluginSurfaceEntry entry,
     Object? value,
   ) async {
-    if (!mounted || widget.currentChatId != chatId) return;
+    if (!mounted || !widget.active || widget.currentChatId != chatId) return;
     final current = widget.messages.firstWhereOrNull(
       (item) => item.timestamp == message.timestamp,
     );
@@ -674,7 +676,8 @@ class _ChatAreaState extends State<ChatArea>
   /// Prefetches one small body batch in the user's scroll direction without adding transcript UI.
   Future<void> _loadHistoryNearEdge() async {
     final scroll = widget.scrollController;
-    if (_historyLoadDirection == ScrollDirection.idle ||
+    if (!widget.active ||
+        _historyLoadDirection == ScrollDirection.idle ||
         _historyLoadRequest != null ||
         widget.isLoadingDisplayWindow ||
         _pendingJumpToMessageTimestamp != null ||
@@ -826,6 +829,7 @@ class _ChatAreaState extends State<ChatArea>
   /// Reports whether the viewport currently belongs to automatic bottom following.
   bool _ownsBottomScroll() {
     return mounted &&
+        widget.active &&
         _activeUserScrollPointers.isEmpty &&
         widget.autoScrollToBottomListenable.value &&
         !widget.hasNewerDisplayHistory &&
@@ -918,7 +922,8 @@ class _ChatAreaState extends State<ChatArea>
 
   /// Reports whether bottom following should continue for live or completing rows.
   bool _shouldRunBottomFollow() {
-    return _hasLiveBottomStream() || _isCompletingBottomFollow();
+    return widget.active &&
+        (_hasLiveBottomStream() || _isCompletingBottomFollow());
   }
 
   /// Reports whether a finished bottom stream is still settling its final layout.
@@ -929,6 +934,7 @@ class _ChatAreaState extends State<ChatArea>
   /// Starts the final smooth-follow window for a completed bottom stream.
   void _beginBottomFollowCompletion() {
     if (!mounted ||
+        !widget.active ||
         !widget.autoScrollToBottomListenable.value ||
         widget.hasNewerDisplayHistory ||
         widget.isLoadingDisplayWindow ||
@@ -1148,6 +1154,13 @@ class _ChatAreaState extends State<ChatArea>
     _messageContributions.bindClients(widget.clients);
     _chatBusyNotifier.value = widget.isLoading;
     _layoutScrollController.delegate = widget.scrollController;
+    if (oldWidget.active && !widget.active) {
+      _historyLoadDirection = ScrollDirection.idle;
+      _clearPendingMessageJump();
+      _stopBottomFollow();
+    } else if (!oldWidget.active && widget.active && _ownsBottomScroll()) {
+      _layoutScrollController.alignBottom();
+    }
     final chatChanged = oldWidget.currentChatId != widget.currentChatId;
     if (oldWidget.fileDirectory != widget.fileDirectory) {
       _messageRowCache.clear();

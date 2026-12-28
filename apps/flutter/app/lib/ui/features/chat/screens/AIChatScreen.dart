@@ -332,7 +332,11 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   final TextEditingController _messageController = TextEditingController();
   TextEditingValue _previousMessageInputValue = TextEditingValue.empty;
   final FocusNode _inputFocusNode = FocusNode();
-  final ScrollController _scrollController = ScrollController();
+  final _emptyWindow = ChatTranscriptWindow('');
+  final _windows = <String, ChatTranscriptWindow>{};
+  int _windowUseSequence = 0;
+  ChatTranscriptWindow get _visibleWindow =>
+      _windows[_currentChatId] ?? _emptyWindow;
   final _messageNavigation = ChatMessageNavigationController();
   String? _voiceToolChatId;
   StreamSubscription<ChatVoiceTarget?>? _voiceTargets;
@@ -351,7 +355,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   Set<String>? _attachmentHostCapabilities;
   late final ValueNotifier<_ChatContentData> _chatContentDataNotifier;
   final _chatMessagesNotifier = ValueNotifier<List<ChatUiMessage>>(const []);
-  late final ValueNotifier<bool> _autoScrollToBottomNotifier;
   late final ValueNotifier<String?> _toastMessageNotifier;
   final ValueNotifier<core_proxy.InputProcessingState>
   _inputProcessingStateNotifier =
@@ -367,7 +370,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   Object? _chatFlowError;
   String? _chatFlowErrorMessage;
   StreamSubscription<String?>? _currentChatIdSubscription;
-  StreamSubscription<ChatWindowUpdate>? _chatWindowSubscription;
   StreamSubscription<List<core_proxy.ChatHistoryListItem>>?
   _chatHistoryItemsSubscription;
   String? _requestedChatFlowChatId;
@@ -407,7 +409,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _inputDraftsByChatId[_currentChatId]?.reply;
   bool _isMultiSelectMode = false;
   Set<int> _selectedMessageTimestamps = const <int>{};
-  bool _autoScrollToBottom = true;
   bool _hasOlderDisplayHistory = false;
   bool _hasNewerDisplayHistory = false;
   bool _isLoadingDisplayWindow = false;
@@ -490,7 +491,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _chatContentDataNotifier = ValueNotifier<_ChatContentData>(
       _currentChatContentData(),
     );
-    _autoScrollToBottomNotifier = ValueNotifier<bool>(_autoScrollToBottom);
     _toastMessageNotifier = ValueNotifier<String?>(_toastMessage);
     _workspaceSession = WorkspaceShell.session;
     _workspaceOpen = _workspaceSession.isOpen;
@@ -589,19 +589,20 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _messageController.dispose();
     _mentionSuggestionController.dispose();
     _inputFocusNode.dispose();
-    _scrollController.dispose();
+    _emptyWindow.dispose();
+    for (final window in _windows.values) {
+      window.dispose();
+    }
     _messageNavigation.dispose();
     _chatContentDataNotifier.dispose();
     _replyLifecycle.dispose();
     _replySubscription.cancel();
     _chatMessagesNotifier.dispose();
-    _autoScrollToBottomNotifier.dispose();
     _toastMessageNotifier.dispose();
     _inputProcessingStateNotifier.dispose();
     _currentChatIdSubscription?.cancel();
     _chatSwitchLoadingTimer?.cancel();
     _fileSyncPreviewTimer?.cancel();
-    _chatWindowSubscription?.cancel();
     _toastEventSubscription?.cancel();
     _chatHistoryItemsSubscription?.cancel();
     _workspacesSubscription?.cancel();
@@ -2355,24 +2356,47 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         .listen(_bindChatFlows, onError: _handleChatFlowError);
   }
 
-  /// Rebinds the two per-chat Core watches after the selected chat changes.
+  /// Keep the most recent windows mounted, retiring idle conversations first.
+  void _pruneChatWindows() {
+    final inactive = _windows.values.where(
+      (window) =>
+          window.chatId != _currentChatId &&
+          window.chatId != _requestedChatFlowChatId,
+    );
+    final expired = inactive
+        .where(
+          (window) =>
+              window.subscription == null ||
+              window.state?.isLoadingDisplayWindow == true,
+        )
+        .toList();
+    for (final window in expired) {
+      _windows.remove(window.chatId)?.retire();
+    }
+    while (_windows.length > 3) {
+      final candidates = inactive.toList()
+        ..sort((left, right) {
+          if (left.running != right.running) return left.running ? 1 : -1;
+          return left.lastUsed.compareTo(right.lastUsed);
+        });
+      if (candidates.isEmpty) break;
+      final oldest = candidates.first;
+      _windows.remove(oldest.chatId)?.retire();
+    }
+  }
+
+  /// Only the selected conversation may publish composer state or request actions.
   void _bindChatFlows(String? chatId) {
     _watchToolVoice(null);
     _requestedChatFlowChatId = chatId;
     IncomingAttachmentService.instance.clearComposer(this);
     _chatSelectionGeneration += 1;
     _clearChatFlowError();
-    unawaited(
-      _chatWindowSubscription?.cancel().catchError((Object error) {
-        ClientLogger.e(
-          'Failed to close chat watches',
-          tag: 'AIChatScreen',
-          error: error,
-        );
-      }),
-    );
-    _chatWindowSubscription = null;
     if (chatId == null || chatId.isEmpty) {
+      for (final window in _windows.values) {
+        window.retire();
+      }
+      _windows.clear();
       _cancelChatSwitchLoading();
       setState(() {
         _isPreparingChatSwitch = false;
@@ -2395,20 +2419,52 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _mainLayoutController?.refreshAttachment(owner: _mainLayoutOwner);
       return;
     }
+    final previous = _windows[chatId];
+    if (previous != null && previous.subscription != null) {
+      previous.lastUsed = ++_windowUseSequence;
+      if (previous.state != null) {
+        _applyChatWindow((messages: previous.messages, state: previous.state));
+      }
+      return;
+    }
+    final window = previous ?? ChatTranscriptWindow(chatId);
+    window.lastUsed = ++_windowUseSequence;
+    _windows[chatId] = window;
+    if (_windows.length > 3) setState(_pruneChatWindows);
     final transition = ChatSelectionTransition.requests.value;
-    _chatWindowSubscription = _viewModel
+    window.subscription = _viewModel
         .watchChatWindow(
           chatId,
           timer: transition?.chatId == chatId ? transition?.startedAt : null,
         )
-        .listen(_applyChatWindow, onError: _handleChatFlowError);
+        .listen(
+          (update) {
+            if (update.messages case final messages?) {
+              window.messages = List.unmodifiable(messages);
+            }
+            if (update.state case final state?) window.state = state;
+            if (_requestedChatFlowChatId == chatId) {
+              _applyChatWindow((
+                messages: update.messages == null ? null : window.messages,
+                state: update.state,
+              ));
+            }
+          },
+          onError: (Object error, StackTrace stack) {
+            window.subscription = null;
+            if (_requestedChatFlowChatId == chatId) {
+              _handleChatFlowError(error, stack);
+            }
+          },
+          cancelOnError: true,
+        );
   }
 
   /// Publishes messages under their own chat identity, including on the first frame.
   void _applyChatWindow(ChatWindowUpdate update) {
     final (:messages, :state) = update;
     if (messages != null) {
-      _messages = List.unmodifiable(messages);
+      _messages = messages;
       ClientLogger.v(
         'chat.messages_applied chatId=$_requestedChatFlowChatId count=${messages.length} '
         'firstTimestamp=${messages.firstOrNull?.timestamp} lastTimestamp=${messages.lastOrNull?.timestamp}',
@@ -2472,7 +2528,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     }
     _cancelChatSwitchLoading();
     _pendingChatSwitchTargetId = request.chatId;
-    _setAutoScrollToBottom(true);
     _mutateChatContentData(() {
       _clearChatFlowError();
       _isPreparingChatSwitch = true;
@@ -2513,7 +2568,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         _currentFileDirectory != state.currentFileDirectory;
     if (chatChanged) {
       _saveCurrentInputDraft();
+      _visibleWindow.avatarUri = _chatUiContext?.identity?.avatarUri;
       _currentChatId = state.currentChatId;
+      _pruneChatWindows();
       _fileSyncPromptedChats.remove(state.currentChatId);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_checkChatFileDownload());
@@ -2830,8 +2887,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     }
     _clearChatFlowError();
     _mutateChatContentData(() {
-      _autoScrollToBottom = true;
-      _autoScrollToBottomNotifier.value = true;
+      _setAutoScrollToBottom(true);
       _loading = true;
       _inputProcessingState = core_proxy.InputProcessingState.processing(
         message: 'message_processing',
@@ -2843,7 +2899,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
   /// Requests the latest display window before ChatArea follows layout growth.
   void _scheduleScrollToBottom() {
-    if (!_autoScrollToBottom) {
+    if (!_visibleWindow.follow.value) {
       return;
     }
     if (_hasNewerDisplayHistory && !_isLoadingDisplayWindow) {
@@ -2923,11 +2979,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   }
 
   void _setAutoScrollToBottom(bool value) {
-    if (_autoScrollToBottom == value) {
-      return;
-    }
-    _autoScrollToBottom = value;
-    _autoScrollToBottomNotifier.value = value;
+    _visibleWindow.follow.value = value;
   }
 
   /// Reads the complete lightweight message index independently of the transcript window.
@@ -3576,11 +3628,15 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         final content = ChatScreenContent(
           showInput: widget.showInput,
           messagesListenable: _chatMessagesNotifier,
+          transcriptWindows: [
+            for (final window in _windows.values)
+              if (window.state != null) window,
+          ],
           loading: data.loading,
           errorMessage: data.errorMessage,
           messageController: _messageController,
           inputFocusNode: _inputFocusNode,
-          scrollController: _scrollController,
+          scrollController: _visibleWindow.scroll,
           inputProcessingStateListenable: _inputProcessingStateNotifier,
           mentionSuggestionPanel: _buildMentionSuggestionPanel(),
           viewModel: _viewModel,
@@ -3591,7 +3647,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           onIdentityTap: data.chatUiContext?.avatarAction == null
               ? null
               : _showChatAvatarPreview,
-          autoScrollToBottomListenable: _autoScrollToBottomNotifier,
+          autoScrollToBottomListenable: _visibleWindow.follow,
           hasOlderDisplayHistory: data.hasOlderDisplayHistory,
           hasNewerDisplayHistory: data.hasNewerDisplayHistory,
           isLoadingDisplayWindow: data.isLoadingDisplayWindow,

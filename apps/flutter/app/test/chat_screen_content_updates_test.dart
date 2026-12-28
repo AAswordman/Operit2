@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_ui/operit_ui.dart' show ThemeComposerActionButton;
@@ -8,6 +10,8 @@ import 'package:operit2/ui/features/chat/components/ChatArea.dart';
 import 'package:operit2/ui/features/chat/components/ChatMultiSelectBar.dart';
 import 'package:operit2/ui/features/chat/components/ChatScreenContent.dart';
 import 'package:operit2/ui/features/chat/components/NewChatIntro.dart';
+import 'package:operit2/ui/features/chat/components/part/StructuredMessagePartRenderer.dart';
+import 'package:operit2/ui/features/chat/screens/AIChatScreen.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatInputSection.dart';
 import 'package:operit2/ui/features/chat/components/style/input/classic/ClassicChatInputSection.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
@@ -19,6 +23,84 @@ import 'support/composer_metadata_bridge.dart';
 /// Checks transcript updates against the production composer and selection UI.
 void main() {
   setUp(ClientLogger.initialize);
+  testWidgets(
+    'switching chats retains live output and isolates background updates',
+    (tester) async {
+      final model = _SwitchingModel();
+      var opens = 0;
+      final output = StreamController<MarkdownStreamEvent>.broadcast(
+        onListen: () => opens++,
+      );
+      await tester.pumpWidget(
+        OperitTheme(
+          initialThemePreferenceSnapshot:
+              UserPreferencesManager.defaultThemePreferenceSnapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: Scaffold(
+            body: AIChatEmbed(viewModel: model, showInput: false),
+          ),
+        ),
+      );
+      Future<void> select(String id) async {
+        model.selection.add(id);
+        await tester.pump();
+        await tester.pump();
+      }
+
+      ChatArea area() => tester.widget<ChatArea>(find.byType(ChatArea));
+      await select('b');
+      final historyScroll = area().scrollController;
+      area().onAutoScrollToBottomChanged(false);
+      model.windows['b']!.add((
+        messages: null,
+        state: model.stateFor('b', hasNewer: true),
+      ));
+      await tester.pump();
+      await select('a');
+      expect(area().autoScrollToBottomListenable.value, isTrue);
+      final live = _message(1, stream: output.stream);
+      model.windows['a']!.add((messages: [live], state: null));
+      await tester.pump();
+      final renderer = find.byType(StreamingStructuredMessageRenderer);
+      final first = tester.state(renderer);
+      expect(opens, 1);
+      await select('b');
+      expect(renderer, findsNothing);
+      expect(area().currentChatId, 'b');
+      expect(area().scrollController, same(historyScroll));
+      expect(area().hasNewerDisplayHistory, isTrue);
+      expect(area().autoScrollToBottomListenable.value, isFalse);
+      model.windows['a']!.add((messages: [_message(0), live], state: null));
+      await tester.pump();
+      expect(area().messages, isEmpty);
+      await select('a');
+      expect(area().messages, hasLength(2));
+      expect(tester.state(renderer), same(first));
+      expect(opens, 1);
+      await select('c');
+      await select('d');
+      expect(model.windows['b']!.hasListener, isFalse);
+      expect(model.windows['a']!.hasListener, isTrue);
+      expect(first.mounted, isTrue);
+      expect(opens, 1);
+      model.windows['a']!.add((messages: [_message(2)], state: null));
+      await select('a');
+      expect(area().messages.single.timestamp, 2);
+      expect(output.hasListener, isFalse);
+      expect(model.opens, ['b', 'a', 'c', 'd']);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(model.windows.values.any((w) => w.hasListener), isFalse);
+      unawaited(model.selection.close());
+      for (final stream in model.windows.values) {
+        unawaited(stream.close());
+      }
+      unawaited(output.close());
+    },
+  );
+
   for (final style in ['agent', 'classic']) {
     testWidgets('$style transcript snapshots retain the composer and draft', (
       tester,
@@ -149,6 +231,39 @@ void main() {
   });
 }
 
+class _SwitchingModel extends ChatViewModel {
+  _SwitchingModel() : super(bridge: ComposerMetadataBridge());
+
+  final selection = StreamController<String?>();
+  final windows = <String, StreamController<ChatWindowUpdate>>{};
+  final opens = <String>[];
+
+  @override
+  Stream<String?> watchCurrentChatId() => selection.stream;
+
+  @override
+  Stream<ChatWindowUpdate> watchChatWindow(String chatId, {Stopwatch? timer}) {
+    opens.add(chatId);
+    final stream = windows[chatId] = StreamController<ChatWindowUpdate>();
+    stream.add((messages: [], state: stateFor(chatId)));
+    return stream.stream;
+  }
+
+  ChatState stateFor(String chatId, {bool hasNewer = false}) => ChatState(
+    currentChatId: chatId,
+    currentChatTitle: chatId,
+    currentWorkspacePath: null,
+    isLoading: chatId == 'a',
+    inputProcessingState: InputProcessingState.idle(),
+    hasOlderDisplayHistory: false,
+    hasNewerDisplayHistory: hasNewer,
+    isLoadingDisplayWindow: false,
+    pendingQueueMessages: const [],
+    isPendingQueueExpanded: false,
+    toolPermissionRequests: const [],
+  );
+}
+
 class _ContentFixture {
   final messages = ValueNotifier<List<ChatMessage>>([]);
   final inputState = ValueNotifier(InputProcessingState.idle());
@@ -261,24 +376,25 @@ class _ContentFixture {
 }
 
 /// Creates a user row without invoking streaming or presentation plugins.
-ChatMessage _message(int timestamp) => ChatMessage(
-  pluginExtensions: const {},
-  sender: 'user',
-  parts: const [],
-  timestamp: timestamp,
-  roleName: '',
-  selectedVariantIndex: 0,
-  variantCount: 1,
-  provider: '',
-  modelName: '',
-  inputTokens: 0,
-  outputTokens: 0,
-  cachedInputTokens: 0,
-  sentAt: 0,
-  waitDurationMs: 0,
-  outputDurationMs: 0,
-  completedAt: 0,
-  displayMode: ChatMessageDisplayMode.normal,
-  isFavorite: false,
-  contentStream: null,
-);
+ChatMessage _message(int timestamp, {Stream<MarkdownStreamEvent>? stream}) =>
+    ChatMessage(
+      pluginExtensions: const {},
+      sender: stream == null ? 'user' : 'ai',
+      parts: const [],
+      timestamp: timestamp,
+      roleName: '',
+      selectedVariantIndex: 0,
+      variantCount: 1,
+      provider: '',
+      modelName: '',
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
+      sentAt: 0,
+      waitDurationMs: 0,
+      outputDurationMs: 0,
+      completedAt: 0,
+      displayMode: ChatMessageDisplayMode.normal,
+      isFavorite: false,
+      contentStream: stream,
+    );
