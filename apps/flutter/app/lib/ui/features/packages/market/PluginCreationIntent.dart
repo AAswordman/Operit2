@@ -78,8 +78,8 @@ String _buildCreationPrompt({
   return <String>[
     taskLine,
     '先阅读 PackageBuilder/references/PLUGIN_CREATION_WORKFLOW.md，使用随 Skill 携带的当前版本类型；按需通过 VFS 自行查阅当前已安装插件。',
-    '需要操作包、Skill、MCP、日志或模型时，调用 operit_editor 包的 operit_editor 工具，传入 args 字符串数组实际执行命令；args: [] 获取命令帮助，不使用自然语言 query。',
-    '通过 ["skill", "show", "PackageBuilder"] 读取真实 Skill 目录，通过终端 host 信息和实际文件访问确定用户同意使用的开发根目录，不写死平台路径。',
+    '需要操作包、Skill、MCP、日志或模型时，调用 operit_editor 包的 operit_editor 工具。每次传一条命令字符串，例如 {"args":"package list"}，用 {"args":""} 获取命令帮助。',
+    '通过 {"args":"skill show PackageBuilder"} 读取真实 Skill 目录，通过终端 host 信息和实际文件访问确定用户同意使用的开发根目录，不写死平台路径。',
     '参考插件时，自行列举 VFS 路径 /operitapp/data/extensions/device/packages/ 和 /operitapp/data/extensions/space/packages/，按需查看 /operitapp/data/cache/toolpkg/ 已有缓存；缓存须与安装版本核验，不批量解压 toolpkg。',
     packageRuleLine,
     'Operit2 新建 ToolPkg 显式声明 api_version 为 2.0.1；其对 1.0.0 和 1.0.1 的加载支持并不完整。Operit1 完整支持 1.0.0 和 1.0.1，这两个版本主要面向 Android，是旧版 API 形式。',

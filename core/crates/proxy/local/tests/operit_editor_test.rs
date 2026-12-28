@@ -97,7 +97,7 @@ async fn editor_executes_against_the_live_runtime_without_reentering_the_applica
 exports.parallel = async function () {
     const results = await Promise.all(Array.from({length: 12}, () => Tools.SoftwareSettings.exec([
         "package", "exec", "operit_editor:operit_editor",
-        JSON.stringify({args: ["package", "show", "editor_target"]})
+        JSON.stringify({args: "package show editor_target"})
     ])));
     if (results.length !== 12 || results.some(result => !result.includes("editor_target"))) {
         throw new Error("Concurrent editor calls lost a result");
@@ -115,7 +115,7 @@ exports.parallel = async function () {
                 &proxy,
                 CoreCallRequest::new("editor-enable", "core/application", "runCoreCommand", toCoreValue(json!({
                     "args": ["package", "exec", "operit_editor:operit_editor",
-                        json!({"args": ["package", "enable", "editor_target"]}).to_string(), "--json"]
+                        json!({"args": "package enable editor_target"}).to_string(), "--json"]
                 })).unwrap()),
             )).await.expect("nested editor execution must not deadlock on the application dispatch lock");
             let output: operit_command_core::CoreCommandOutput = fromCoreValue(response.result.unwrap()).unwrap();
@@ -125,11 +125,15 @@ exports.parallel = async function () {
                 "the original application must observe the editor's mutation, not a second package manager");
 
             // Re-enter both the editor and execute_cli_command while their parent calls await.
-            let mut nested_args = vec!["package".to_string(), "show".to_string(), "editor_target".to_string()];
-            for _ in 0..6 {
-                nested_args = vec!["package".into(), "exec".into(), "operit_editor:operit_editor".into(),
-                    json!({"args": nested_args}).to_string()];
+            let mut command = "package show editor_target".to_string();
+            for _ in 0..5 {
+                let payload = json!({"args": command}).to_string();
+                command = format!("package exec operit_editor:operit_editor {}", json!(payload));
             }
+            let nested_args = vec![
+                "package".into(), "exec".into(), "operit_editor:operit_editor".into(),
+                json!({"args": command}).to_string(),
+            ];
             let nested_output = tokio::time::timeout(Duration::from_secs(20), executor(nested_args))
                 .await.expect("repeated nested editor and CLI calls must not deadlock")
                 .expect("nested editor execution must succeed");
@@ -151,7 +155,7 @@ exports.parallel = async function () {
             let response = CoreLinkSharedClient::call(&proxy, CoreCallRequest::new(
                 "editor-command-error", "core/application", "runCoreCommand", toCoreValue(json!({
                     "args": ["package", "exec", "operit_editor:operit_editor",
-                        json!({"args": ["package", "show", "__missing_editor_target__"]}).to_string()]
+                        json!({"args": "package show __missing_editor_target__"}).to_string()]
                 })).unwrap(),
             )).await;
             assert!(response.result.is_err(), "host command failure must remain a failed editor call");

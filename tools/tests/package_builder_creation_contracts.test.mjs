@@ -38,10 +38,14 @@ function editor(exec = async () => { throw new Error('Unexpected editor host cal
   return context.exports;
 }
 
-/** Extracts only CLI-style string arrays, preserving escaped JSON arguments. */
-function commands(text) {
-  return Array.from(text.matchAll(/\[(?:"(?:\\.|[^"\\])*"\s*(?:,\s*)?)+\]/gu),
-    match => JSON.parse(match[0]));
+/** Runs documented editor inputs and captures the arguments sent to the SDK. */
+async function commands(text) {
+  const calls = [];
+  const { operit_editor } = editor(async args => { calls.push(Array.from(args)); });
+  for (const [line] of text.matchAll(/^\{"args":.*\}$/gmu)) {
+    await operit_editor(JSON.parse(line));
+  }
+  return calls;
 }
 
 /** Confirms every include stays in the plugin tree and names an existing resource. */
@@ -101,8 +105,8 @@ test('operit_editor declares required args and no query parameter', () => {
   assert.equal(metadata.tools.length, 1);
   assert.equal(metadata.tools[0].name, 'operit_editor');
   assert.deepEqual(metadata.tools[0].parameters.map(({ name, type, required }) => ({ name, type, required })),
-    [{ name: 'args', type: 'array', required: true }]);
-  assert.match(metadata.tools[0].description.zh, /Tools\.SoftwareSettings\.exec\(args\)/u);
+    [{ name: 'args', type: 'string', required: true }]);
+  assert.match(metadata.tools[0].description.zh, /package list/u);
   assert.match(metadata.tools[0].description.zh, /用户确认/u);
 });
 
@@ -123,21 +127,26 @@ test('operit_editor executes commands once and returns the actual host output', 
     ['prefs', 'thinking', 'on'], ['log', 'package'], ['workspace', 'list'],
   ];
   for (const args of commands) {
-    assert.equal(await exports.operit_editor({ args }), `host-output:${JSON.stringify(args)}`);
+    assert.equal(await exports.operit_editor({ args: args.join(' ') }), `host-output:${JSON.stringify(args)}`);
   }
   assert.deepEqual(calls, commands);
 });
 
 /** Preserves JSON payloads, whitespace, quotes, Unicode, and paths as separate arguments. */
-test('operit_editor accepts native and JSON arrays without rewriting arguments', async () => {
+test('operit_editor preserves quoted arguments and JSON in a command string', async () => {
   const calls = [];
   const exports = editor(async args => { calls.push(Array.from(args)); return ''; });
   const args = ['package', 'exec', 'sample:hello_world', JSON.stringify({
     name: '世界', text: '  a \"quoted\" line\n第二行  ', path: 'C:\\Users\\test folder\\main.ts',
   })];
-  assert.equal(await exports.operit_editor({ args }), '');
-  assert.equal(await exports.main({ args: JSON.stringify(args) }), '');
-  assert.deepEqual(calls, [args, args]);
+  await exports.operit_editor({ args: `package exec sample:hello_world '${args[3]}'` });
+  await exports.main({ args: `package exec sample:hello_world ${JSON.stringify(args[3])}` });
+  await exports.main({ args: String.raw`  package  import "C:\My Packages\sample.js"  ` });
+  await exports.main({ args: `chat send -- '  hello world  ' ""` });
+  assert.deepEqual(calls, [args, args,
+    ['package', 'import', String.raw`C:\My Packages\sample.js`],
+    ['chat', 'send', '--', '  hello world  ', ''],
+  ]);
 });
 
 /** Rejects misleading legacy input and malformed arguments before reaching the host. */
@@ -146,11 +155,10 @@ test('operit_editor rejects query and invalid args without executing anything', 
   const exports = editor(async args => { calls.push(args); return 'must not run'; });
   const inputs = [
     undefined, null, [], 'package list', {}, { query: '启用插件' },
-    { query: '启用插件', args: ['package', 'list'] },
+    { query: '启用插件', args: 'package list' },
     { args: undefined }, { args: null }, { args: 1 }, { args: true },
-    { args: 'package list' }, { args: 'null' }, { args: '{}' },
-    { args: '["package",]' }, { args: ['package', 1] }, { args: ['package', null] },
-    { args: ['package', {}] }, { args: '["package",true]' }, { args: new Array(1) },
+    { args: ['package', 'list'] }, { args: '["package","list"]' },
+    { args: `package import 'unterminated` }, { args: 'package show "unterminated' },
   ];
   for (const params of inputs) {
     await assert.rejects(exports.operit_editor(params), /operit_editor:/u);
@@ -164,16 +172,16 @@ test('operit_editor preserves executor failure and never retries or falls back t
     const failure = new Error(message);
     let calls = 0;
     const exports = editor(async () => { calls++; throw failure; });
-    await assert.rejects(exports.operit_editor({ args: ['package', 'list'] }), error => error === failure);
+    await assert.rejects(exports.operit_editor({ args: 'package list' }), error => error === failure);
     assert.equal(calls, 1);
   }
   const output = 'stderr: command failed\nstdout: diagnostic details';
-  assert.equal(await editor(async () => output).operit_editor({ args: [] }), output);
+  assert.equal(await editor(async () => output).operit_editor({ args: '' }), output);
 });
 
 /** Checks documented editor command arity against the current core command surface. */
 test('editor command examples include current required arguments', async () => {
-  const listed = commands(source(guideDirectory + 'PLUGIN_CREATION_WORKFLOW.md'));
+  const listed = await commands(source(guideDirectory + 'PLUGIN_CREATION_WORKFLOW.md'));
   const arity = new Map([
     ['package.help', 2], ['package.dir', 2], ['package.import', 3], ['package.delete', 3],
     ['package.list', 2], ['package.more', 2], ['package.load', 3], ['package.show', 3],
@@ -188,6 +196,7 @@ test('editor command examples include current required arguments', async () => {
   ]);
   assert.ok(listed.length > 10);
   for (const args of listed) {
+    if (args.length === 0) continue; // Empty input requests the command help.
     const key = args.slice(0, 2).join('.');
     assert.equal(args.length, arity.get(key), JSON.stringify(args));
     const rust = source(`core/crates/command/core/src/commands/${args[0]}.rs`);
@@ -198,12 +207,12 @@ test('editor command examples include current required arguments', async () => {
 });
 
 /** Verifies workflow commands are explicit installation operations, not shell snippets. */
-test('workflow documents installation, observed state, authorized replacement, and skill refresh', () => {
+test('workflow documents installation, observed state, authorized replacement, and skill refresh', async () => {
   const text = source(guideDirectory + 'PLUGIN_CREATION_WORKFLOW.md');
-  const listed = commands(text);
+  const listed = await commands(text);
   for (const expected of [
     ['package', 'import', '<artifact_host_path>'],
-    ['package', 'delete', '<package_id>'],
+    ['package', 'enable', '<package_id>'],
     ['package', 'exec', '<runtime_package_name>:<tool_name>', '{}'],
     ['skill', 'delete', 'PackageBuilder'],
     ['skill', 'load', 'PackageBuilder'],
@@ -212,7 +221,7 @@ test('workflow documents installation, observed state, authorized replacement, a
     assert.ok(listed.some(actual => JSON.stringify(actual) === JSON.stringify(expected)), JSON.stringify(expected));
   }
   assert.match(text, /启用后重新读取.*真实.*enabled/u);
-  assert.match(text, /不提供覆盖安装或自动热更新/u);
+  assert.match(text, /直接调用.*package import.*不先卸载/u);
   assert.match(text, /获得用户确认后执行/u);
   assert.match(text, /不会自动覆盖它的附件/u);
   assert.match(text, /manifest 必须位于 ZIP 根目录/u);
@@ -221,14 +230,14 @@ test('workflow documents installation, observed state, authorized replacement, a
 });
 
 /** Checks each embedded command example contains a valid escaped JSON tool payload. */
-test('first-script execution example preserves its declared name and JSON parameters', () => {
+test('first-script execution example preserves its declared name and JSON parameters', async () => {
   const text = source(guideDirectory + 'SCRIPT_DEV_GUIDE.md');
-  const exec = commands(text).filter(args => args[0] === 'package' && args[1] === 'exec');
+  const exec = (await commands(text)).filter(args => args[0] === 'package' && args[1] === 'exec');
   assert.deepEqual(exec, [['package', 'exec', 'MyNewScript:hello_world', '{"name":"世界"}']]);
   assert.deepEqual(JSON.parse(exec[0][3]), { name: '世界' });
   assert.match(text, /"name": "MyNewScript"/u);
   assert.match(text, /"typeRoots": \["\.\.\/types"\]/u);
-  assert.match(text, /"include": \["src\/\*\*\/\*\.ts", "\.\.\/types\/\*\*\/\*\.d\.ts"\]/u);
+  assert.match(text, /"include": \["src\/\*\*\/\*\.ts", "\.\.\/types\/v201\/\*\*\/\*\.d\.ts"\]/u);
 });
 
 /** Prevents setup from reporting success before reading the actual package state. */

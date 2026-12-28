@@ -1285,12 +1285,12 @@ const iconPath = await ToolPkg.readResource('icon');
 
 ### 8.2 外部包
 
-用户可在包管理中选择“导入包”并选择成品文件。AI 或脚本可通过当前 core command 执行：
+用户可在包管理中选择“导入包”并选择成品文件。AI 通过 `operit_editor` 执行以下命令，每行是一次工具调用的参数。
 
-```json
-["package", "import", "<artifact_host_path>"]
-["package", "enable", "<package_id>"]
-["package", "list"]
+```jsonl
+{"args":"package import '<artifact_host_path>'"}
+{"args":"package enable <package_id>"}
+{"args":"package list"}
 ```
 
 路径必须由当前 runtime 的 FileSystemHost 实际可读，不指定应用私有目录或某个平台的存储目录。核对导入结果、真实启用状态和对应应用场景。普通本地外部 `.toolpkg` 可按相同 ID 直接再次导入更新；流程见 [插件创作流程第 5 节](./PLUGIN_CREATION_WORKFLOW.md#5-同-id-的修改与更新)。
@@ -1402,7 +1402,7 @@ my_toolpkg/
 
 1. 核验归档根目录包含 manifest，清单中每个入口、资源与模块文件存在。解析 JSON/HJSON 并检查 API 版本，不把外层目录误打入归档。
 2. 在导入后查看 `package show` 和 `package list` 的实际结果，核对工具名与真实启用状态。
-3. 用 `["log", "package"]`、`["log", "show"]` 和 `["log", "path"]` 查看当前 runtime 日志；不要依赖某个平台的日志命令。
+3. 用 `log package`、`log show` 和 `log path` 查看当前 runtime 日志；不要依赖某个平台的日志命令。
 4. 将不确定的工具逻辑隔离成最小测试包，通过正式的导入与执行入口验证。日志保留原始错误，不通过猜字符串宣称成功。
 
 ### 10.3 同 ID 的迭代测试

@@ -46,7 +46,7 @@ ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统
 
 从包管理的“快速创作你的插件”开始时，应用准备 Operit 插件开发套件 与 operit_editor，并把需求填入聊天草稿。用户发送草稿后，由 AI 与用户协作开发；不是按钮自动生成或安装成品。
 
-先阅读 [当前版本插件创作流程](./PLUGIN_CREATION_WORKFLOW.md)。通过 `["skill", "show", "PackageBuilder"]` 读取真实 Skill 目录，检查终端 host 与可写文件位置，确定 `<dev_root>`。所有平台都使用现有 host API；不固定到某个平台的下载目录。
+先阅读 [当前版本插件创作流程](./PLUGIN_CREATION_WORKFLOW.md)。向 `operit_editor` 传入 `{"args":"skill show PackageBuilder"}` 读取真实 Skill 目录，检查终端 host 与可写文件位置，确定 `<dev_root>`。所有平台都使用现有 host API；不固定到某个平台的下载目录。
 
 独立插件项目放在 `<dev_root>/<package_id>/`，将 Skill 的 `types/` 完整复制到 `<dev_root>/types/`。贡献 Operit 主项目时，脚本源码位于 `plugins/packages/buildin/` 或 `plugins/packages/external/`；不要把 Skill 内的示例副本当作应用已经安装的包。
 
@@ -96,15 +96,15 @@ ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统
 
 在 `<dev_root>/<package_id>/src/my_new_script.ts` 按第 4 章写入 `METADATA` 和导出函数，构建得到 `dist/my_new_script.js`。单文件 JS 包直接导入编译成品；ToolPkg 按格式指南打包后导入。
 
-以下是系统工具 `execute_cli_command` 的参数数组，路径须替换为当前 runtime FileSystemHost 可读的真实成品路径：
+每行是一次 `operit_editor` 调用的参数。路径须替换为当前 runtime FileSystemHost 可读的真实成品路径。用单引号将 JSON 保留为一个参数。
 
-```json
-["package", "import", "<artifact_host_path>"]
-["package", "enable", "MyNewScript"]
-["package", "list"]
-["package", "show", "MyNewScript"]
-["package", "exec", "MyNewScript:hello_world", "{\"name\":\"世界\"}"]
-["log", "package"]
+```jsonl
+{"args":"package import '<artifact_host_path>'"}
+{"args":"package enable MyNewScript"}
+{"args":"package list"}
+{"args":"package show MyNewScript"}
+{"args":"package exec MyNewScript:hello_world '{\"name\":\"世界\"}'"}
+{"args":"log package"}
 ```
 
 名称与导出函数来自第 4 章示例。实际项目使用导入结果与 `package show` 返回的名称。核对 `package list` 的真实启用状态与执行返回内容。独立脚本仍拒绝同名重新导入；普通本地 `.toolpkg` 的同 ID 更新按 [创作流程第 5 节](./PLUGIN_CREATION_WORKFLOW.md#5-同-id-的修改与更新) 完成明确授权的导入与验证。
@@ -600,8 +600,8 @@ if (loginButton) {
 ## 7. 调试
 
 - 将不确定的逻辑缩为有 `METADATA` 和导出函数的独立测试包，通过 `package import/enable/list/show/exec` 验证真实行为。
-- operit_editor 的 `operit_editor` 工具实际执行 `args` 指定的 core command，`args: []` 读取实际命令帮助。它不提供任意脚本片段直跑功能；不要编造其工具名。
-- 查看 `["log", "package"]`、`["log", "show"]` 的实际日志，保存原始失败信息。工具调用失败后停止并定位，不切换另一套执行链路。
+- operit_editor 的 `operit_editor` 工具实际执行 `args` 指定的 core command，`{"args":""}` 读取实际命令帮助。它不提供任意脚本片段直跑功能；不要编造其工具名。
+- 查看 `log package`、`log show` 的实际日志，保存原始失败信息。工具调用失败后停止并定位，不切换另一套执行链路。
 - UI、hook、provider 注册需要安装并在应用对应场景测试，不能仅执行一个导出函数就宣称这些能力已经通过测试。
 - 构建、安装、启用、执行与发布分别核验，交付时明确说明哪些环节已验证。
 
@@ -613,7 +613,7 @@ if (loginButton) {
 
 ## 9. 安装、更新与测试
 
-使用 [当前版本插件创作流程](./PLUGIN_CREATION_WORKFLOW.md) 中的首次安装与同 ID 更新步骤。Core command 参数数组不含 `operit2`；脚本可调用 `Tools.SoftwareSettings.exec(args)`，AI 可直接调用系统工具 `execute_cli_command`。
+使用 [当前版本插件创作流程](./PLUGIN_CREATION_WORKFLOW.md) 中的首次安装与同 ID 更新步骤。AI 向 `operit_editor` 传入命令字符串，脚本调用 `Tools.SoftwareSettings.exec(args)` 时仍传入字符串数组。两者都省略 `operit2`。
 
 `package import` 接收成品文件，不接收源码目录。普通本地外部 `.toolpkg` 可按同 ID 直接再次导入更新，保留原配置、安装位置及既有成员启用状态，新增子包默认关闭；其他重名及固定安装范围冲突仍拒绝。内置、市场及随应用包沿用各自既有流程，独立脚本不因此支持同名覆盖。
 
