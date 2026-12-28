@@ -27,6 +27,8 @@ namespace Operit.Installer
         public string Version { get; }
         public string CurrentAction { get; private set; } = "初始化安装界面";
         public string LoggingError { get; private set; }
+        public int CleanupWarningCount { get; private set; }
+        public const string CleanupWarning = "部分临时文件未能清理。详情请查看诊断日志。";
         public bool HasErrors { get { lock (sync) return failures.Count != 0; } }
 
         /// <summary>Creates a unique diagnostic file outside application and user-data removal directories.</summary>
@@ -51,6 +53,30 @@ namespace Operit.Installer
                 CurrentAction = action;
                 Write("ActionStart", action + " — " + description);
             }
+        }
+
+        /// <summary>Logs backup cleanup issues without interrupting progress. Returns true for a blocking error.</summary>
+        public bool RecordMsiError(int code, string message, bool fatal)
+        {
+            if (!fatal && CurrentAction == "RollbackCleanup" && (code == 1926 || code == 1321 || code == 2911))
+            {
+                CleanupWarningCount++;
+                Write("Warning", CurrentAction + " (" + code + ") " + message);
+                return false;
+            }
+            AddFailure(code, message);
+            return true;
+        }
+
+        /// <summary>Requires the product's successful MSI action result and no blocking errors.</summary>
+        public bool Complete(int? installResult, bool cancelRequested)
+        {
+            // INSTALLMESSAGE_INSTALLEND uses action return values (1 = success), unlike msiexec exit codes.
+            bool success = installResult == 1 && !HasErrors;
+            string result = success ? "操作完成" : cancelRequested ? "操作未完成，用户请求取消" : "操作未完成";
+            if (CleanupWarningCount > 0) result += $"，清理警告 {CleanupWarningCount} 条";
+            Write("Result", $"{result} (InstallEnd={installResult})");
+            return success;
         }
 
         /// <summary>Preserves every failure so later transaction errors cannot overwrite the original cause.</summary>
@@ -181,7 +207,9 @@ namespace Operit.Installer
                 if (codes.Count == 0) text.AppendLine("请按下面的原始错误检查文件占用、安装目录和系统权限；无法解决时请提供本页详情及日志。");
                 text.AppendLine("\r\n原始错误（按发生顺序保留）\r\n" + string.Join("\r\n\r\n", failures));
             }
-            else text.AppendLine("尚未收到 Windows Installer 的具体错误。当前步骤：" + CurrentAction);
+            else if (CleanupWarningCount == 0) text.AppendLine("尚未收到 Windows Installer 的具体错误。当前步骤：" + CurrentAction);
+            if (CleanupWarningCount > 0)
+                text.AppendLine($"清理警告（RollbackCleanup，共 {CleanupWarningCount} 条）\r\n{CleanupWarning}");
             text.AppendLine("\r\n诊断日志：" + LogPath);
             text.AppendLine("MSI 详细日志：" + (string.IsNullOrWhiteSpace(MsiLogPath)
                 ? "Windows Installer 未提供日志路径。请按下方命令生成详细日志。" : MsiLogPath));
