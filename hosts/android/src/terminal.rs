@@ -1726,6 +1726,23 @@ fn buildAndroidShellProcess(workingDir: &str, script: Option<&str>, managedPromp
     )
 }
 
+/// Matches the primary user's two data mount names without rewriting the guest path.
+fn isAndroidPrivateDirectory(directory: &Path, internalRoot: &Path) -> bool {
+    // Bind mounts can keep distinct absolute paths even after canonicalization.
+    const PRIMARY_USER_ROOTS: [&str; 2] = ["/data/data", "/data/user/0"];
+    let Some(files) = PRIMARY_USER_ROOTS
+        .iter()
+        .find_map(|base| internalRoot.strip_prefix(base).ok())
+    else {
+        return directory.starts_with(internalRoot);
+    };
+    PRIMARY_USER_ROOTS.iter().any(|base| {
+        directory
+            .strip_prefix(base)
+            .is_ok_and(|relative| relative.starts_with(files))
+    })
+}
+
 /// Supplies the full script to sh before startup; no startup text is typed into the terminal.
 fn buildAndroidSystemShellProcess(
     command: Option<&str>, managedPrompt: bool, transport: crate::terminal_privilege::ShellTransport,
@@ -1735,7 +1752,9 @@ fn buildAndroidSystemShellProcess(
     use crate::terminal_privilege::ShellTransport;
 
     let workDir = nonBlank(workingDir, "working_directory")?;
-    let workspace = if transport == ShellTransport::Shizuku && Path::new(&workDir).starts_with(internalRoot) {
+    let workspace = if transport == ShellTransport::Shizuku
+        && isAndroidPrivateDirectory(Path::new(&workDir), internalRoot)
+    {
         Some(format!("operit-workspace-{}", uuid::Uuid::new_v4().simple()))
     } else {
         None
@@ -2878,7 +2897,7 @@ mod tests {
             transport,
             directory,
             Path::new("/private/runtime"),
-            Path::new("/private/app"),
+            Path::new("/data/user/0/app.operit/files"),
             Path::new("/private/tmp"),
             Path::new("/private/lib"),
             "/system/bin",
@@ -2894,7 +2913,7 @@ mod tests {
                 "/custom path/su".into(),
                 "--flag".into(),
             ]),
-            "/private/app",
+            "/data/user/0/app.operit/files",
         );
         let argv = command
             .argv
@@ -2924,9 +2943,13 @@ mod tests {
     fn shizuku_mounts_private_workspace_and_keeps_shared_paths_native() {
         let host = AndroidTerminalHost::default();
         use crate::terminal_privilege::ShellTransport;
-        for directory in ["/private/app/workspaces/project", "/private/app/workspaces/my project"] {
+        for (vfs, directory) in [
+            ("/operitapp/workspaces/project", "/data/user/0/app.operit/files/workspaces/project"),
+            ("/operitapp/workspaces/my project", "/data/user/0/app.operit/files/workspaces/my project"),
+            ("/operitapp/outputs/chat", "/data/data/app.operit/files/runtime/identities/identity-test/data/chat_outputs/chat"),
+        ] {
             let resolved = host.resolveWorkingDirectory(
-                ANDROID_SYSTEM_TERMINAL, "shell", "/operitapp/workspaces/project",
+                ANDROID_SYSTEM_TERMINAL, "shell", vfs,
                 &|_| Ok(directory.into()),
             ).unwrap();
             let command = system_shell(ShellTransport::Shizuku, &resolved);
@@ -2939,7 +2962,11 @@ mod tests {
             assert!(script.contains(&format!(r#"'-w' '/' '/system/bin/sh' '-c' 'cd "$1" || exit 1; shift; exec "$@"' 'operit-workspace' '{directory}' '/system/bin/sh' '-i'"#)));
             assert!(script.contains("PROOT_LOADER=/private/lib/liboperit_loader.so"));
         }
-        for directory in ["/sdcard/custom", "/private/app-other/workspaces/project"] {
+        for directory in [
+            "/sdcard/custom",
+            "/data/data/app.operit-other/files/workspaces/project",
+            "/data/user/10/app.operit/files/workspaces/project",
+        ] {
             let command = system_shell(ShellTransport::Shizuku, directory);
             assert!(command.shizuku);
             assert_eq!(command.cwd.to_str().unwrap(), "/");
@@ -2954,14 +2981,14 @@ mod tests {
     /// Literal paths cannot inject commands and the app shell keeps its original private directory.
     #[test]
     fn app_system_shell_preserves_directory_and_quotes_literals() {
-        let directory = "/private/app/a'b; touch bad";
+        let directory = "/data/user/0/app.operit/files/a'b; touch bad";
         let command = system_shell(crate::terminal_privilege::ShellTransport::App, directory);
         assert!(!command.shizuku);
         assert_eq!(command.workingDir.as_deref(), Some(directory));
         assert!(command.argv[2]
             .to_str()
             .unwrap()
-            .contains("cd '/private/app/a'\\''b; touch bad' || exit;"));
+            .contains("cd '/data/user/0/app.operit/files/a'\\''b; touch bad' || exit;"));
         assert_eq!(command.argv[0].to_str().unwrap(), "/system/bin/sh");
         assert_eq!(quoteAndroidShellArgument("$(id)"), "'$(id)'");
     }
