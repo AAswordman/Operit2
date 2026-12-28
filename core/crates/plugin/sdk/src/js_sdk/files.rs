@@ -85,8 +85,14 @@ pub trait FilesHost: Send + Sync {
     ///Write base64 encoded content to a binary file
     ///@param path - VFS file path
     ///@param base64Content - Base64 encoded content to write
+    ///@param append - Whether to append to the file (streaming large exports as chunks)
     ///
-    fn writeBinary(&self, path: String, base64Content: String) -> JsFuture<FileOperationData>;
+    fn writeBinary(
+        &self,
+        path: String,
+        base64Content: String,
+        append: Option<bool>,
+    ) -> JsFuture<FileOperationData>;
     ///
     ///Read binary file content as a structured result with Base64 data
     ///@param path - VFS file path

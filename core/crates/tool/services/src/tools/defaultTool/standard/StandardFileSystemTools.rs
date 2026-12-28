@@ -840,11 +840,12 @@ impl StandardFileSystemTools {
     }
 
     #[allow(non_snake_case)]
-    /// Writes base64-encoded binary content to a file.
+    /// Writes base64-encoded binary content to a file, optionally appending streamed chunks.
     pub async fn writeFileBinary(&self, tool: &AITool) -> ToolResult {
         let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let base64Content = parameterValue(tool, "base64Content");
+        let append = parameterBool(tool, "append");
         let vfs = self.vfs();
 
         let decoded = match STANDARD.decode(base64Content.as_bytes()) {
@@ -854,14 +855,23 @@ impl StandardFileSystemTools {
                 return toolError(tool, fileOperationDataToString(&message), message);
             }
         };
-        match self.writeMappedBytes(&vfs, &path, &decoded).await {
+        let writeResult = if append {
+            self.synchronizeMappedChanges(&[&path], || vfs.appendFileBytes(&path, &decoded)).await
+        } else {
+            self.writeMappedBytes(&vfs, &path, &decoded).await
+        };
+        match writeResult {
             Ok(()) => successData(
                 tool,
                 fileOperationResult(
                     "write_binary",
                     &path,
                     true,
-                    format!("Binary content written to {path} ({} bytes)", decoded.len()),
+                    format!(
+                        "Binary content {} to {path} ({} bytes)",
+                        if append { "appended" } else { "written" },
+                        decoded.len()
+                    ),
                 ),
             ),
             Err(errorValue) => {

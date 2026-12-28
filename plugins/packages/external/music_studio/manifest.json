@@ -3,7 +3,7 @@
   "toolpkg_id": "com.operit.music_studio",
   "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.1",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "main": "dist/main.js",
   "public_api": "src/api.ts",
   "display_name": {
