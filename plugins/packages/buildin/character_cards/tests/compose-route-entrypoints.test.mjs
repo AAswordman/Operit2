@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { buildMainScript, buildUiScreenScripts } from "../scripts/build.mjs";
 import { packageRuntime, sdkScript } from "./package-runtime.mjs";
+import { fixture } from "./fixtures.mjs";
 
 /** Runs actual main registration through the SDK; the only transport adapter records lazy IPC handlers. */
 function registeredPackage(modules, registrationOnly = false) {
@@ -27,6 +28,8 @@ function registeredPackage(modules, registrationOnly = false) {
   assert.equal(main.registerToolPkg(), true);
   const routes = JSON.parse(vm.runInContext("JSON.stringify(__operitToolPkgRegistrationCapture.uiRoutes.map(JSON.parse))", runtime.context));
   const apis = JSON.parse(vm.runInContext("JSON.stringify(__operitToolPkgRegistrationCapture.publicApis.map(JSON.parse))", runtime.context));
+  const promptHooks = JSON.parse(vm.runInContext("JSON.stringify(__operitToolPkgRegistrationCapture.systemPromptComposeHooks.map(JSON.parse))", runtime.context));
+  assert.equal(promptHooks.find(hook => hook.id === "character-active-memory")?.function, "activeMemoryPrompt");
   return { ...runtime, main, routes, apis };
 }
 
@@ -38,7 +41,7 @@ function renderRoute(modules, route, state) {
   const wrapper = sdkScript("ToolPkgComposeDslRuntimeScript.rs");
   vm.runInContext(wrapper, runtime.context);
   composeStreamFixture(runtime.context).adapt();
-  return runtime.context.__operit_render_compose_dsl({ state, moduleSpec: route });
+  return runtime.context.__operit_render_compose_dsl({ theme: fixture().theme, state, moduleSpec: route });
 }
 
 /** Traverses only serialized tree nodes to verify which actual screen was rendered. */
@@ -67,7 +70,7 @@ test("the SDK Compose wrapper renders every serialized character route with its 
     main: { state: {}, type: "Box", key: "management-root" },
     memory: { state: {}, type: "Box", key: "management-root" },
     "memory-attachment": { state: { presentation: { requestId: "attachment-route-test", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } } }, type: "Column", key: "memory-attachment-root" },
-    "chat-sidebar": { state: { input: { view: "characters" }, chatSidebar: { chats: [], currentChatId: null, activeStreamingChatIds: [] } }, type: "Column", key: "native-character-sidebar" },
+    "chat-sidebar": { state: { input: { view: "characters" }, chatSidebar: { chats: [], currentChatId: null, activeStreamingChatIds: [] } }, type: "LazyColumn", key: "native-character-sidebar" },
     "chat-input-menu": { state: { chatId: null, input: {} }, type: "Box", key: "current-character-loading" },
     "chat-input-memory": { state: { chatId: null, input: {} }, type: "Box", key: "memory-menu-loading" },
     "memory-status": { state: { presentation: { requestId: "status-route-test", input: { description: "Actual queue status" } } }, type: "AlertDialog", key: "memory-status" },

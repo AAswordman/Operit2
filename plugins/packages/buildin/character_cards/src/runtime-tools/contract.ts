@@ -25,6 +25,13 @@ export function optionalText(input: ToolParameters, name: string): string | unde
   if (typeof value !== "string") throw new Error(name + " must be a string");
   return value;
 }
+/** Reads an optional boolean parameter without coercing supplied text or numbers. */
+export function optionalBoolean(input: ToolParameters, name: string): boolean | undefined {
+  if (!Object.prototype.hasOwnProperty.call(input, name)) return undefined;
+  const value = input[name];
+  if (typeof value !== "boolean") throw new Error(name + " must be a boolean");
+  return value;
+}
 /** Requires nonblank text while retaining the complete authored value. */
 export function requiredText(input: ToolParameters, name: string): string {
   const value = optionalText(input, name);

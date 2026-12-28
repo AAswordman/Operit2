@@ -143,6 +143,7 @@ export async function memoryRecallQuery(participantId: string, query: string, li
   return memoryQueries.execute("query_memory", {
     query,
     limit,
+    always_inject: false,
     ...(snapshotId === null ? {} : { snapshot_id: snapshotId }),
   }, { chatId: null, participantId, callerName: null });
 }
@@ -611,12 +612,4 @@ export function registerDomainApis(): void {
   ToolPkg.registerApi<DomainInput<"memory.link.delete">, DomainOutput<"memory.link.delete">>({ name: "memory.link.delete", function: memoryLinkDeleteApi });
   ToolPkg.registerApi<DomainInput<"memory.export">, DomainOutput<"memory.export">>({ name: "memory.export", function: memoryExportApi });
   ToolPkg.registerApi<DomainInput<"memory.import">, DomainOutput<"memory.import">>({ name: "memory.import", function: memoryImportApi });
-}
-
-/** Resolve the same private/shared library used by the active character tools. */
-export async function characterDirectory(participantId: string): Promise<string> {
-  const ownerKey = await memoryQueries.execute("get_memory_owner_key", {}, { chatId: null, participantId, callerName: null });
-  const { items, total } = await dispatchDomain("memory.list", { ownerKey, limit: 24, importantFirst: true });
-  const entries = items.map(item => [item.folderPath, item.title.slice(0, 100), item.content.slice(0, 140)]);
-  return JSON.stringify({ total, entries });
 }

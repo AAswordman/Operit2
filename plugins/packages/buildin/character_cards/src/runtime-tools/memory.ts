@@ -2,8 +2,9 @@ import type { DomainInput, MemoryChanges, MemoryRecord, MemoryQueryMatch, Memory
 import type { DocumentChunk } from "../model";
 import { parseMemoryIdentifier } from "../domain";
 import { MEMORY_SEARCH_THRESHOLD } from "../memory-search";
+import { lowValueText } from "../memory-quality";
 import type { CallerContext, DomainCall, MemoryToolName, ToolParameters, MemoryToolResult } from "./contract";
-import { formatTime, limit, optionalNumber, optionalText, requiredText, score, timeBoundary } from "./contract";
+import { formatTime, limit, optionalBoolean, optionalNumber, optionalText, requiredText, score, timeBoundary } from "./contract";
 
 /** Preserves the original query result fields and lossless plugin relationship identities. */
 export type MemoryInfo = MemoryQueryMatch;
@@ -11,6 +12,13 @@ export type MemoryInfo = MemoryQueryMatch;
 export type QueryResult = MemoryQueryResult;
 export interface LinkInfo { linkId: string; sourceTitle: string; targetTitle: string; linkType: string; weight: number; description: string }
 interface Snapshot { seen: Set<string>; access: number; pending: Promise<void> }
+
+/** Reject empty and generic model writes without blocking a user's manual edits or unpinning. */
+function requireDurableContent(content: string): string {
+  if (!content.trim() || lowValueText(content)) throw new Error("Skip this memory: greetings, acknowledgements and status alone have no durable content.");
+  return content;
+}
+
 /** Owns ephemeral pagination only; all records and mutations remain in the main file repository. */
 export class MemoryTools {
   private readonly snapshots = new Map<string, Map<string, Snapshot>>();
@@ -62,7 +70,7 @@ export class MemoryTools {
     return { ownerKey, title: memory.title, content: memory.content, source: memory.source, tags: memory.tags.map(
       /** Retains actual tag names in the historical query projection. */
       tag => tag.name,
-    ), createdAt: formatTime(memory.createdAt), chunkInfo: null, chunkIndices: null };
+    ), createdAt: formatTime(memory.createdAt), chunkInfo: null, chunkIndices: null, alwaysInject: memory.alwaysInject };
   }
   /** Formats the original five-chunk document result with one-based display indices. */
   private formatChunks(title: string, total: number, chunks: DocumentChunk[]): string {
@@ -122,8 +130,12 @@ export class MemoryTools {
       case "query_memory": return this.query(ownerKey, input);
       case "get_memory_by_title": return this.byTitle(ownerKey, input);
       case "create_memory": {
-        const contentType = optionalText(input, "content_type"), source = optionalText(input, "source"), folderPath = optionalText(input, "folder_path"), tags = optionalText(input, "tags");
-        const result = await this.domain("memory.create", { ownerKey, values: { title: requiredText(input, "title"), content: requiredText(input, "content"), contentType: contentType === undefined ? "text/plain" : contentType, source: source === undefined ? "ai_created" : source, folderPath: folderPath === undefined ? null : folderPath, tags: tags === undefined ? [] : this.tags(tags) } });
+        const contentType = optionalText(input, "content_type"), source = optionalText(input, "source"), folderPath = optionalText(input, "folder_path"), tags = optionalText(input, "tags"), alwaysInject = optionalBoolean(input, "always_inject");
+        const result = await this.domain("memory.create", { ownerKey, values: {
+          title: requiredText(input, "title"), content: requireDurableContent(requiredText(input, "content")),
+          contentType: contentType ?? "text/plain", source: source ?? "ai_created", alwaysInject: alwaysInject ?? false,
+          folderPath: folderPath ?? null, tags: tags === undefined ? [] : this.tags(tags),
+        } });
         return "Successfully created memory: '" + result.item.title + "' (UUID: " + result.item.uuid + ")";
       }
       case "update_memory": {
@@ -132,6 +144,8 @@ export class MemoryTools {
           const value = optionalText(input, parameter); if (value !== undefined) changes[field] = value;
         }
         for (const field of ["credibility", "importance"] as const) { const value = score(input, field); if (value !== undefined) changes[field] = value; }
+        const alwaysInject = optionalBoolean(input, "always_inject"); if (alwaysInject !== undefined) changes.alwaysInject = alwaysInject;
+        if (changes.content !== undefined || alwaysInject) requireDurableContent(changes.content ?? current.item.content);
         const tags = optionalText(input, "tags"); if (tags !== undefined) changes.tags = this.tags(tags);
         if (Object.keys(changes).length === 0) throw new Error("At least one memory change must be provided");
         const updated = await this.domain("memory.update", { ownerKey, originalTitle: oldTitle, expectedId: current.item.id, changes });
@@ -176,6 +190,7 @@ export class MemoryTools {
   private async query(ownerKey: string, input: ToolParameters): Promise<QueryResult> {
     const query = requiredText(input, "query"), count = limit(input, 20);
     const threshold = optionalNumber(input, "threshold"), folder = optionalText(input, "folder_path");
+    const alwaysInject = optionalBoolean(input, "always_inject");
     if (threshold !== undefined && threshold < 0) throw new Error("Invalid threshold. Expected number >= 0.");
     const start = timeBoundary(input, "start_time"), end = timeBoundary(input, "end_time");
     if (start !== null && end !== null && start > end) throw new Error("start_time must not be after end_time");
@@ -189,6 +204,7 @@ export class MemoryTools {
     try {
       const excludeIds = [...snapshot.state.seen].map(/** Removes the exact selected owner namespace. */ identity => identity.slice(ownerKey.length + 1));
       const result = await this.domain("memory.searchWithOptions", { ownerKey, query, limit: count, excludeIds,
+        ...(alwaysInject === undefined ? {} : { alwaysInject }),
         folderPath: folder === undefined ? null : folder, relevanceThreshold: threshold === undefined ? MEMORY_SEARCH_THRESHOLD : threshold,
         createdAtStartMs: start, createdAtEndMs: end });
       if (result.ownerKey !== ownerKey) throw new Error("Memory search owner does not match the requested owner");

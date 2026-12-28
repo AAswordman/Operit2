@@ -7,6 +7,31 @@ The package owns character cards and memory in one ToolPkg
 The offline Material UI is present, but passing Node or browser tests does **not**
 mean the application is connected or the original feature has been fully extracted.
 
+## Character memory (0.2.17)
+
+With global and character recall enabled, each character chat turn reads the
+current primary library (private or shared). The system prompt includes the
+full text of forced memories and a small directory of ordinary titles. The
+input hook retrieves relevant ordinary memories independently, using the
+configured limit and per-chat repeat policy. Turning recall off stops both
+automatic reads. The automatic organization setting controls background writes.
+
+In the memory editor, open **Advanced options** to toggle **Forced memory**.
+Reserve this for confirmed requirements and cautions needed on every turn.
+Include the project or other scope in the rule. A library can hold 20 forced
+memories, with up to 120 characters per title, 1,200 per body and 6,000 total
+including JSON escaping and folder paths. Shorten a rule or unpin obsolete
+ones if a save exceeds the limit. If synchronization combines two sets above
+the limit, the prompt reports the overflow and how to retrieve it.
+
+The `character_memory` tools accept `always_inject` on `create_memory`,
+`update_memory` and `query_memory`. Omission defaults to ordinary on creation,
+preserves status on update and searches both kinds on query. Query `*` with
+`always_inject=true` to review the forced set. Set the flag to `false` to keep
+an entry as ordinary memory. The public API and backups use `alwaysInject`;
+older records default to `false`. Automatic extraction only writes ordinary
+entries and cannot rewrite or merge a forced rule.
+
 ## First installation
 
 Version 0.2.14 publishes the `before_history_truncate` lifecycle handler used by

@@ -33,6 +33,8 @@ export class MemoryIndex {
   readonly units = new Map<string, Set<string>>();
   readonly chunkIds = new Map<string, Set<string>>();
   private readonly folderIds = new Map<string, Set<string>>();
+  private readonly forcedIds = new Set<string>();
+  private readonly ordinaryIds = new Set<string>();
   private readonly dates: { time: number; id: string }[] = [];
   private readonly groups = new Map<string, Group>();
   private readonly invalid = new Map<string, number>();
@@ -98,6 +100,7 @@ export class MemoryIndex {
       const old = this.memories.get(id);
       if (old) {
         this.titles.remove(id, old.title); this.parents.delete(old.uuid); this.memories.delete(id); this.all.delete(id);
+        this.forcedIds.delete(id); this.ordinaryIds.delete(id);
         for (const folder of folders(old)) removeFrom(this.folderIds, folder, id);
         const offset = this.datePosition(old.createdAt, id);
         if (this.dates[offset]?.id === id) this.dates.splice(offset, 1);
@@ -112,6 +115,7 @@ export class MemoryIndex {
       const memory = record as Memory;
       this.memories.set(id, { ...memory, content: "", tags: [], properties: [] }); this.parents.set(parent, id);
       if (memory.title === ".folder_placeholder") return;
+      (memory.alwaysInject === true ? this.forcedIds : this.ordinaryIds).add(id);
       this.all.add(id); for (const folder of folders(memory)) addTo(this.folderIds, folder, id);
       const date = { time: memory.createdAt, id };
       if (this.initialized) this.dates.splice(this.datePosition(memory.createdAt, id), 0, date); else this.dates.push(date);
@@ -137,6 +141,14 @@ export class MemoryIndex {
       const start = options.createdAtStartMs === null ? 0 : this.datePosition(options.createdAtStartMs, "");
       const end = options.createdAtEndMs === null ? this.dates.length : this.datePosition(options.createdAtEndMs + 1, "");
       ids = new Set(this.dates.slice(start, end).filter(item => ids.has(item.id)).map(item => item.id)); restricted = true;
+    }
+    if (options.alwaysInject === true) {
+      ids = new Set([...this.forcedIds].filter(id => ids.has(id))); restricted = true;
+    } else if (options.alwaysInject === false && this.forcedIds.size) {
+      if (restricted) {
+        ids = new Set(ids);
+        for (const id of this.forcedIds) ids.delete(id);
+      } else ids = this.ordinaryIds;
     }
     return { ids, restricted };
   }
@@ -201,7 +213,9 @@ export class MemoryIndex {
       }
     }
     const excludedLabels: bigint[] = [];
-    for (const id of excluded) {
+    // Ordinary recall excludes a few rules; avoid sending the entire library as an ANN allowlist.
+    const blocked = scope.ids === this.ordinaryIds ? new Set([...excluded, ...this.forcedIds]) : excluded;
+    for (const id of blocked) {
       const uuid = this.memories.get(id)?.uuid; if (uuid === undefined) continue;
       for (const identity of this.units.get(uuid) ?? []) { const source = this.sources.get(identity)!; if (source.group === groupKey(query)) excludedLabels.push(source.label); }
     }

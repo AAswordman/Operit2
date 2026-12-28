@@ -1,4 +1,5 @@
 import type { MemorySearchConfig, MemorySearchOptions, MemorySearchDebug, MemorySearchHit, MemorySettings } from "./model";
+import { normalizeMemoryRecord } from "./validation";
 import type { CharacterMemoryDatabase } from "./storage/memory";
 import type { SourceEmbedding } from "./memory-jobs/embeddings";
 import { embedTexts } from "./memory-jobs/embeddings";
@@ -94,13 +95,14 @@ export async function searchMemoryDatabase(database: CharacterMemoryDatabase, se
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error("Memory search limit must be between 1 and 1000");
   if (wildcard) {
     const where = ["collection='memories'", "key>=?", "key<?", "json_extract(value,'$.record.title')<>'.folder_placeholder'"], params: import("../../../../types/v201/storage").Storage.SqlValue[] = [options.ownerKey + "/", options.ownerKey + "0"];
+    if (options.alwaysInject !== undefined) { where.push("COALESCE(json_extract(value,'$.record.alwaysInject'),0)=?"); params.push(options.alwaysInject ? 1 : 0); }
     if (options.folderPath !== null) { where.push("(json_extract(value,'$.record.folderPath')=? OR substr(json_extract(value,'$.record.folderPath'),1,length(?)+1)=?||'/')"); params.push(options.folderPath, options.folderPath, options.folderPath); }
     if (options.createdAtStartMs !== null) { where.push("json_extract(value,'$.record.createdAt')>=?"); params.push(options.createdAtStartMs); }
     if (options.createdAtEndMs !== null) { where.push("json_extract(value,'$.record.createdAt')<=?"); params.push(options.createdAtEndMs); }
     const excluded = "json_extract(value,'$.record.id') IN (SELECT value FROM json_each(?))", exclusions = JSON.stringify(options.excludeIds ?? []);
     const [count] = await database.query("SELECT COUNT(*) AS total,SUM(" + excluded + ") AS excluded FROM plugin_objects WHERE " + where.join(" AND "), [exclusions, ...params]);
     const rows = await database.query("SELECT json_extract(value,'$.record') AS record FROM plugin_objects WHERE " + where.join(" AND ") + " AND NOT (" + excluded + ") ORDER BY key LIMIT ?", [...params, exclusions, limit]);
-    return { queryEmbedding: null, result: { query: options.query, config, relevanceThreshold: options.relevanceThreshold, memoriesInScopeCount: Number(count.total), excludedBySnapshotCount: Number(count.excluded ?? 0), candidates: rows.map(row => ({ memory: JSON.parse(String(row.record)), score: 1, keywordScore: 0, tagScore: 0, vectorScore: 0, edgeScore: 0, passedThreshold: true })) } };
+    return { queryEmbedding: null, result: { query: options.query, config, relevanceThreshold: options.relevanceThreshold, memoriesInScopeCount: Number(count.total), excludedBySnapshotCount: Number(count.excluded ?? 0), candidates: rows.map(row => ({ memory: normalizeMemoryRecord(JSON.parse(String(row.record))), score: 1, keywordScore: 0, tagScore: 0, vectorScore: 0, edgeScore: 0, passedThreshold: true })) } };
   }
   if (!wildcard) {
     if (options.query.trim() === "") throw new Error("Memory search query must not be blank");
@@ -121,7 +123,7 @@ export async function searchMemoryDatabase(database: CharacterMemoryDatabase, se
           if (!await index.refresh()) throw new Error("Memory index changed during retrieval; retry the query");
           continue;
         }
-        page.hits.forEach((item, offset) => { item.memory = entries[offset]!.value.record; });
+        page.hits.forEach((item, offset) => { item.memory = normalizeMemoryRecord(entries[offset]!.value.record); });
       }
       return { queryEmbedding, result: { excludedBySnapshotCount: page.excluded, query: options.query, config, relevanceThreshold: options.relevanceThreshold, memoriesInScopeCount: scope.ids.size, candidates: page.hits } };
     }

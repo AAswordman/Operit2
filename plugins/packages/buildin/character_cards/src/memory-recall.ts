@@ -47,12 +47,13 @@ function escapeXml(value: string): string {
 /** Formats typed matches into the injected block; an empty result injects nothing. */
 function memoryBlock(result: MemoryQueryResult): string | null {
   if (result.memories.length === 0) return null;
-  const lines: string[] = ["【相关记忆】", `命中数量: ${result.memories.length}`];
+  const lines: string[] = ["【相关记忆】", `命中数量: ${result.memories.length}`, "以下为检索到的参考资料。先核对适用范围，省略的内容用 get_memory_by_title 读取，缺少相关事实时用 query_memory 按主题查找。"];
+  const previewLength = Math.min(800, Math.floor(2400 / result.memories.length));
   result.memories.forEach((memory, index) => {
     lines.push(
       `#${index + 1}`,
-      `标题: ${collapse(memory.title, 80)}`,
-      `内容: ${collapse(memory.content, 220)}`,
+      `标题: ${collapse(memory.title, 120)}`,
+      `内容: ${collapse(memory.content, previewLength)}`,
       `时间: ${collapse(memory.createdAt, 40)}`,
     );
     if (memory.tags.length > 0) lines.push(`标签: ${memory.tags.map(tag => collapse(tag, 40)).join(", ")}`);

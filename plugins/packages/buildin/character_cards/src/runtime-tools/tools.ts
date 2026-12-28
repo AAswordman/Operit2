@@ -25,13 +25,19 @@
     },
     {
       "name": "query_memory",
-      "description": "Search complete memories and document chunks with reusable owner-scoped pagination.",
+      "description": "Search complete memories and document chunks. Before continuing earlier work or relying on prior decisions, preferences or project details, search by topic and read relevant results. Use query='*' with always_inject=true to review stored rules.",
       "parameters": [
         {
           "name": "query",
           "type": "string",
           "required": true,
           "description": "Search expression or * to list all."
+        },
+        {
+          "name": "always_inject",
+          "type": "boolean",
+          "required": false,
+          "description": "True for forced memories only, false for ordinary memories only. Omit to search both."
         },
         {
           "name": "target_owner_key",
@@ -73,19 +79,19 @@
           "name": "threshold",
           "type": "number",
           "required": false,
-          "description": "Nonnegative relevance threshold, default 0."
+          "description": "Nonnegative relevance threshold, default 0.025."
         },
         {
           "name": "limit",
           "type": "integer",
           "required": false,
-          "description": "Maximum records; default 20 for search and all for *."
+          "description": "Maximum records; default 20. Use snapshot_id for further pages."
         }
       ]
     },
     {
       "name": "get_memory_by_title",
-      "description": "Read an exact memory title or real document chunks by query or one-based index/range.",
+      "description": "Read a full memory by exact title or select document chunks by query or one-based index/range. Use when the directory or recall preview lacks necessary details.",
       "parameters": [
         {
           "name": "target_owner_key",
@@ -133,7 +139,7 @@
     },
     {
       "name": "create_memory",
-      "description": "Create one durable, user- or character-specific memory directly from the current conversation using this tool. Store meaningful relationship changes, shared experiences, stable preferences, boundaries, ongoing personal context, or persistent story-world facts; skip ordinary small talk, generic facts, and one-off details. Classify it yourself in a concise reusable folder: 关系, 共同经历, 用户偏好, 边界, 生活背景, or 世界观, with a focused subfolder only when useful. Do not delegate memory writing to another AI.",
+      "description": "Save one verified fact that will change future responses: a stable preference, boundary, relationship change, lasting project decision or story-world fact. Search first and update an existing entry where possible. Use a topical folder such as 用户偏好, 关系, 世界观 or 项目/规则. Skip chatter, generic facts, task progress, guesses, secrets and repeated summaries. Do not delegate memory writing.",
       "parameters": [
         {
           "name": "target_owner_key",
@@ -182,12 +188,18 @@
           "type": "string",
           "required": false,
           "description": "Comma-delimited tag names."
+        },
+        {
+          "name": "always_inject",
+          "type": "boolean",
+          "required": false,
+          "description": "Default false. Set true only for confirmed mandatory rules, requirements and cautions needed every turn. State the scope. Maximum 20 per library, 120 title and 1200 body characters, 6000 serialized characters total."
         }
       ]
     },
     {
       "name": "update_memory",
-      "description": "Patch an exact memory title without replacing unspecified fields. Use the current conversation's memory tools to refine or reclassify a durable relationship, experience, preference, boundary, personal context, or story-world memory; do not store every chat turn.",
+      "description": "Patch an exact memory title. Preserve unspecified fields. Correct stale information when the user confirms a change; clear obsolete forced status with always_inject=false.",
       "parameters": [
         {
           "name": "target_owner_key",
@@ -254,6 +266,12 @@
           "type": "string",
           "required": false,
           "description": "Comma-delimited tag names."
+        },
+        {
+          "name": "always_inject",
+          "type": "boolean",
+          "required": false,
+          "description": "True only for confirmed constraints needed every turn. False removes automatic injection while keeping the memory. Omit to preserve current status."
         }
       ]
     },

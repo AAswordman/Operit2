@@ -21,7 +21,9 @@ test("generic routing source contracts include explicit unknown disabled and pro
 
 /** Executes real main registration and SDK export serialization without running the background callbacks or synthesizing persistence. */
 test("actual main uniquely registers lazy memory enqueue and 60000ms interval hooks with resolvable exported callbacks", async t => {
-  const disk = await createDiskHarness(t), plugin = openPlugin(disk);
+  const disk = await createDiskHarness(t), initialFiles = await disk.entries(), plugin = openPlugin(disk);
+  assert.equal(plugin.systemPromptComposeHooks.length, 1);
+  assert.equal(plugin.systemPromptComposeHooks[0].function, plugin.main.activeMemoryPrompt);
   assert.equal(importedCallCount("../src/main.ts", "./memory-jobs/hooks", "registerMemoryJobHooks"), 1);
   assert.equal(plugin.chatMessageHooks.length, 1);
   assert.equal(plugin.hostEventHooks.length, 1);
@@ -54,6 +56,7 @@ test("actual main uniquely registers lazy memory enqueue and 60000ms interval ho
   assert.equal(plugin.main[captured.chatMessageHooks[0].function], message.function);
   assert.equal(plugin.main[captured.hostEventHooks[0].function], interval.function);
   assert.equal(disk.calls.length, 0, "Registering and resolving callback exports must not initialize storage or execute memory jobs");
-  assert.deepEqual(await disk.entries(), ["local"], "Real plugin registration must leave the new plugin directory empty");
+  assert.deepEqual(await disk.entries(), initialFiles, "Registration must not create files or directories");
+  assert.deepEqual((await disk.files.list(disk.directory + "/config")).entries, []);
   assert.deepEqual((await disk.files.list(disk.directory + "/local")).entries, []);
 });

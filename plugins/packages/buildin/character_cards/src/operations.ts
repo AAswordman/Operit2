@@ -588,7 +588,7 @@ export async function dispatch(
       await requireOwner(request.ownerKey, host);
       const [config, recall] = await Promise.all([host.readMemorySearchConfig(request.ownerKey), host.readMemoryRecallSettings()]);
       const result = await host.searchMemoryDebug({ ownerKey: request.ownerKey, query: request.query,
-        folderPath: request.folderPath, relevanceThreshold: MEMORY_SEARCH_THRESHOLD,
+        folderPath: request.folderPath, alwaysInject: request.alwaysInject, relevanceThreshold: MEMORY_SEARCH_THRESHOLD,
         createdAtStartMs: null, createdAtEndMs: null, limit: recall.limit }, config, false);
       return { ...result, candidates: result.candidates.filter(hit => hit.passedThreshold) };
     }
@@ -723,6 +723,7 @@ export async function dispatch(
         source: request.source.trim(),
         credibility: request.credibility,
         importance: request.importance,
+        ...(request.alwaysInject === undefined ? {} : { alwaysInject: request.alwaysInject }),
         folderPath: request.folderPath,
         tags: normalizeNames(request.tags.split(",")),
       };
@@ -1078,7 +1079,7 @@ const handlers: DomainHandlers = {
   /** Initializes an intentional full new record and writes all memory metadata in the plugin snapshot. */
   "memory.create": async (input, host) => {
     await requireOwner(input.ownerKey, host);
-    const values = { id: "", uuid: "", contentType: "text", source: "", credibility: 0.5, importance: 0.5,
+    const values = { id: "", uuid: "", contentType: "text", source: "", credibility: 0.5, importance: 0.5, alwaysInject: false,
       documentPath: null, isDocumentNode: false, chunkIndexFilePath: null, folderPath: null, createdAt: 0, updatedAt: 0,
       lastAccessedAt: 0, tags: [] as string[], properties: [], ...input.values };
     assertStrings(values.tags, "记忆标签");

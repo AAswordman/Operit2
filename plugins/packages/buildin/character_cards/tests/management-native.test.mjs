@@ -108,6 +108,29 @@ test("memory native forms save all fields, preserve drafts on rejection and canc
   await action(ui, "memory-delete-selected"); assert.equal(((await plugin.web({ action: "memoryPage", ownerKey: "character:default" })).items).length, 1); await action(ui, "memory-delete-confirm"); assert.equal(((await plugin.web({ action: "memoryPage", ownerKey: "character:default" })).items).length, 0);
 });
 
+test("the forced memory switch persists edits and filters before the search limit", async t => {
+  const plugin = await environment(t), ownerKey = "character:default";
+  await plugin.web({ action: "writeMemoryRecallSettings", settings: { enabled: true, limit: 1, allowRepeated: false } });
+  await seed(plugin, ownerKey, "项目资料");
+  const ui = await memory(t, plugin);
+  await action(ui, "memory-create"); await action(ui, "memory-advanced");
+  assert.equal(keyedNode(ui.render().tree, "memory-always-inject").props.checked, false);
+  await action(ui, "memory-title", "onValueChange", "项目要求");
+  await action(ui, "memory-content", "onValueChange", "提交说明用中文");
+  await action(ui, "memory-always-inject", "onCheckedChange", true); await action(ui, "memory-save");
+  const page = await plugin.web({ action: "memoryPage", ownerKey, alwaysInject: true });
+  assert.equal(page.total, 1); assert.equal(page.items[0].title, "项目要求");
+  const rows = () => composeNodes(ui.render().tree, node => String(node.props.key).startsWith("memory-select:"));
+  assert.equal(rows().length, 2);
+  await action(ui, "memory-forced-filter"); await action(ui, "memory-search-query", "onSubmitted", "项目");
+  assert.equal(rows().length, 1);
+  await action(ui, "memory-select:" + page.items[0].uuid); await action(ui, "memory-edit-selected"); await action(ui, "memory-advanced");
+  assert.equal(keyedNode(ui.render().tree, "memory-always-inject").props.checked, true);
+  await action(ui, "memory-always-inject", "onCheckedChange", false); await action(ui, "memory-save");
+  assert.equal(rows().length, 0);
+  await action(ui, "memory-search-clear"); await action(ui, "memory-forced-filter"); assert.equal(rows().length, 2);
+});
+
 test("native USER.md edits use the selected shared owner and preserve private documents", async t => {
   const plugin = await environment(t), snapshot = await plugin.web({ action: "saveStore", create: true, store: { id: "", name: "共享资料" } }), store = snapshot.stores[0];
   await plugin.web({ action: "createMemoryLibrary", ownerKey: "shared:" + store.id });

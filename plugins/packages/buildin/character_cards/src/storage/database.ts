@@ -1,4 +1,5 @@
 import { CharacterChatStore } from "./chats";
+import { DIRECTORY_LIMIT, FORCED_MEMORY_LIMITS, type PromptMemory } from "../forced-memory";
 import { compareCardsByOrder, readCharacter } from "../drafts";
 import type { Storage } from "../../../../../types/v201/storage";
 import type {
@@ -302,6 +303,25 @@ export class DatabaseCharacterRepository implements CharacterRepositoryOwner {
       active: metadata.active ?? { Model: { id: "chat" } },
       memoryPreferences: metadata.memoryPreferences,
     };
+  }
+
+  /** Fetch rules and the directory from one snapshot. Ordinary bodies and vectors stay in SQLite. */
+  async readPromptMemories(ownerKey: string): Promise<PromptMemory[]> {
+    const { maxContent, maxTitle, maxTotalChars, maxCount } = FORCED_MEMORY_LIMITS;
+    // Include one extra character to detect invalid oversized records after sync.
+    const rows = await this.storage.memory.query(`SELECT
+      json_type(value,'$.record.alwaysInject') IS 'true' AS forced,
+      CASE WHEN json_type(value,'$.record.alwaysInject') IS 'true' THEN substr(json_extract(value,'$.record.content'),1,?) ELSE '' END AS content,
+      substr(json_extract(value,'$.record.folderPath'),1,?) AS folder,
+      substr(json_extract(value,'$.record.title'),1,?) AS title
+      FROM plugin_objects WHERE collection='memories' AND key>=? AND key<?
+        AND json_extract(value,'$.record.title')<>'.folder_placeholder'
+      ORDER BY forced DESC, json_extract(value,'$.record.importance') DESC, json_extract(value,'$.record.updatedAt') DESC, key
+      LIMIT ?`, [maxContent + 1, maxTotalChars, maxTitle + 1, ownerKey + "/", ownerKey + "0", maxCount + DIRECTORY_LIMIT]);
+    return rows.map(row => ({
+      alwaysInject: row.forced === 1, title: String(row.title), content: String(row.content),
+      folderPath: row.folder === null ? null : row.forced === 1 ? String(row.folder) : String(row.folder).slice(0, 80),
+    }));
   }
 
   /** Reads memory settings without loading bodies, vectors or job objects. */
