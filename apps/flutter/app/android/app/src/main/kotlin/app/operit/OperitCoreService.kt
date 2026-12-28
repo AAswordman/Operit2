@@ -100,6 +100,10 @@ class OperitCoreService : Service() {
         )
         check(intent.hasExtra(extraFiredAtMillis)) { "Scheduled event firing time is required" }
         val firedAtMillis = intent.getLongExtra(extraFiredAtMillis, 0L)
+        deliverScheduledEvent(schedule, firedAtMillis)
+    }
+
+    private fun deliverScheduledEvent(schedule: AndroidHostEventSchedule, firedAtMillis: Long) {
         val retain: (UndeliveredHostEventFire) -> Unit = {
             AndroidHostEventScheduler.retainUndelivered(applicationContext, it)
         }
@@ -138,6 +142,7 @@ class OperitCoreService : Service() {
     /** Releases Android event receivers owned by the foreground service. */
     override fun onDestroy() {
         destroyed.set(true)
+        AndroidHostEventScheduler.stopLocalTimer()
         HostEventBridge.clear(applicationContext)
         KeepAliveServiceHost.detach(this)
         super.onDestroy()
@@ -157,6 +162,7 @@ class OperitCoreService : Service() {
                 runtimeHost.ensureRuntimeHandle()
                 mainHandler.post {
                     if (!destroyed.get()) {
+                        AndroidHostEventScheduler.startLocalTimer(applicationContext, deliver = ::deliverScheduledEvent)
                         HostEventBridge.startHostEventReceivers(
                             applicationContext,
                             runtimeHost::emitRuntimeEvent,
