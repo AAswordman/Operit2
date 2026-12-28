@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../data/preferences/UserPreferencesManager.dart';
-import '../../../common/contributions/ChatSidebarTabHost.dart';
+import '../../../common/contributions/ChatSidebarTabCatalog.dart';
 import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../market/MarketInstallStateStore.dart';
 import '../utils/MCPCommandRunner.dart';
