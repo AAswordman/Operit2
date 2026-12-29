@@ -195,6 +195,7 @@ export function encodeCharacterExport(card: Card, format: "operit" | "tavern", t
             openingStatement: card.openingStatement, otherContent: card.otherContentChat,
             otherContentChat: card.otherContentChat, otherContentVoice: card.otherContentVoice,
             avatarUri: card.avatarUri, avatarSourceUri: card.avatarSourceUri, avatarFrameUri: card.avatarFrameUri,
+            avatarFrameTransform: card.avatarFrameTransform,
             attachedTagIds: [...card.attachedTagIds], attachedTags,
             advancedCustomPrompt: card.advancedCustomPrompt, marks: card.marks,
             chatModelBindingMode: card.chatModelBindingMode, chatModelId: card.chatModelId, chatProviderId: card.chatProviderId,

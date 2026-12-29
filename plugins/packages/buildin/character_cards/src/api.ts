@@ -141,6 +141,8 @@ export interface CharacterRecord {
   id: string; name: string; description: string; characterSetting: string; openingStatement: string;
   otherContentChat: string; otherContentVoice: string; avatarUri: string | null; attachedTagIds: string[];
   avatarFrameUri: string | null; readonly avatarSourceUri: string | null;
+  /** Scale and signed center offsets as integer percentages of the avatar canvas. */
+  avatarFrameTransform: { scale: number; offsetX: number; offsetY: number };
   advancedCustomPrompt: string; marks: string; chatModelBindingMode: string; chatModelId: string | null; chatProviderId: string | null;
   ttsConfigId: string | null; themeConfigId: string | null; memoryBindingMode: string; sharedMemoryId: string | null;
   sharedMemoryMounts: { sharedMemoryId: string; readable: boolean; writable: boolean }[];

@@ -631,11 +631,20 @@ test("native avatar frame is previewed, saved and cleared independently", async 
   assert.equal(base.props.uri, avatarUri);
   assert.ok(base.props.width < frame.props.width);
   assert.equal(frame.props.width, portrait.props.width);
+  const transform = { scale: 125, offsetX: 10, offsetY: -5 };
+  for (const [field, value] of Object.entries(transform)) await click(ui, "entity-frame-" + field, "onValueChange", value);
+  const adjusted = keyedNode(ui.render().tree, "entity-edit-avatar");
+  const [photoLayer, frameLayer] = composeNodes(adjusted, node => node.type === "Image");
+  assert.equal(photoLayer.props.width, base.props.width);
+  assert.deepEqual(plain(frameLayer.props.modifier.__modifierOps), [
+    { name: "offset", args: [6, -3] }, { name: "scale", args: [1.25] },
+  ]);
   assert.equal((await plugin.api("character.get", { id })).avatarFrameUri, null);
   await click(ui, "entity-primary");
   const saved = await plugin.api("character.get", { id });
   assert.equal(saved.avatarSourceUri, avatarUri);
   assert.equal(saved.avatarFrameUri, frame.props.uri);
+  assert.deepEqual(plain(saved.avatarFrameTransform), transform);
   assert.deepEqual(await readFile(saved.avatarFrameUri), gif);
   const rendered = await readFile(saved.avatarUri);
   assert.equal(rendered.toString("ascii", 0, 6), "GIF89a");
@@ -646,11 +655,21 @@ test("native avatar frame is previewed, saved and cleared independently", async 
   assert.equal(renamed.avatarUri, saved.avatarUri);
   const preview = mount(plugin, "preview", "card", id, "framed"); await preview.load();
   assert.equal(keyedNode(preview.render().tree, "entity-avatar").props.uri, saved.avatarUri);
+  await click(preview, "entity-primary");
+  for (const [field, value] of Object.entries(transform))
+    assert.equal(keyedNode(preview.render().tree, "entity-frame-" + field).props.value, value);
+  await click(preview, "entity-frame-offsetX", "onValueChange", -15);
+  await click(preview, "entity-primary");
+  const moved = await plugin.api("character.get", { id });
+  assert.equal(moved.avatarSourceUri, avatarUri);
+  assert.equal(moved.avatarFrameUri, saved.avatarFrameUri);
+  assert.notDeepEqual(await readFile(moved.avatarUri), rendered);
   await click(preview, "entity-primary"); await click(preview, "entity-clear-avatar-frame");
   assert.equal(keyedNode(preview.render().tree, "entity-edit-avatar").props.uri, avatarUri);
   await click(preview, "entity-primary");
   const cleared = await plugin.api("character.get", { id });
   assert.equal(cleared.avatarUri, avatarUri);
+  assert.deepEqual(plain(cleared.avatarFrameTransform), { scale: 100, offsetX: 0, offsetY: 0 });
   assert.equal(cleared.avatarFrameUri, null);
   assert.deepEqual(await readFile(avatarUri), photo);
 });

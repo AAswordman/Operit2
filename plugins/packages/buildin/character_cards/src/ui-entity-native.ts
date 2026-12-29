@@ -4,13 +4,13 @@ import type { Card, Group, Snapshot, ToolAccessConfig, TagEdit, TagChanges } fro
 import type { ThemeChoice } from "./selection-application";
 import type { UiPresentation, UiScreenSession } from "./ui-contributions";
 import { createUiScreenSession } from "./ui-contributions";
-import { createCharacterDraft, createGroupDraft } from "./drafts";
+import { createCharacterDraft, createGroupDraft, defaultFrameTransform } from "./drafts";
 import { MAX_AVATAR_BYTES, readAvatarImport, saveAvatar } from "./image-source";
 import { avatarFrames, avatarSource } from "./character-avatar";
 import { renderEntityPreview, sharedMemoryDescription } from "./ui-entity-preview";
 import { uiRequest as request, uiState } from "./ui-controls";
 import { InputError, uiFeedback } from "./ui-feedback";
-import { satinControls } from "./ui-satin";
+import { satinControls, satinSlider } from "./ui-satin";
 import { characterModelBindingMode, characterModelBindingStatus, sameCharacterModelBinding } from "./model-binding";
 import { groupPortrait, renderGroupAvatar } from "./group-avatar";
 import { text, format } from "./lang.js";
@@ -253,7 +253,7 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
       if (selected.files.length !== 1) throw new Error("请选择一个头像文件");
       const contentBase64 = readAvatarImport(selected.files[0], layer); assertOwner();
       const uri = await saveAvatar(contentBase64); assertOwner();
-      if (layer === "avatar-frame") update({ card: { ...card(), avatarFrameUri: uri } });
+      if (layer === "avatar-frame") update({ card: { ...card(), avatarFrameUri: uri, avatarFrameTransform: { ...defaultFrameTransform } } });
       else if (input.entity === "card") update({ card: { ...card(), avatarUri: uri } });
       else update({ group: { ...group(), avatarUri: uri } });
     }, layer === "avatar-frame" ? "avatarFrameFileFailed" : "avatarFileFailed");
@@ -387,7 +387,7 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
       const selected = current === uri;
       return ctx.UI.Column({ key: "entity-frame-" + id, weight: 1, horizontalAlignment: "center", paddingVertical: 4, spacing: 2,
         ...(selected ? ui.rowStyle(true) : {}),
-        ...(enabled ? { onClick: () => changeCard({ avatarFrameUri: uri }) } : {}),
+        ...(enabled ? { onClick: () => changeCard({ avatarFrameUri: uri, avatarFrameTransform: { ...defaultFrameTransform } }) } : {}),
       }, [
         ctx.UI.Image({ path: state.framePaths[uri], width: 38, height: 38, contentScale: "fit" }),
         ctx.UI.Text({ text: text(label), fontSize: 10.5, maxLines: 1, overflow: "ellipsis",
@@ -395,18 +395,31 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
       ]);
     }));
   }
+  /** Adjusts only the custom artwork, in percentages of the fixed canvas. */
+  function frameControls(draft: Card): ComposeNode[] {
+    const { avatarFrameUri, avatarFrameTransform } = draft;
+    if (!avatarFrameUri || avatarFrames.some(frame => frame.uri === avatarFrameUri)) return [];
+    /** Reads the live transform so consecutive slider events preserve the other axes. */
+    function slider(field: keyof Card["avatarFrameTransform"], label: string, min: number, max: number): ComposeNode {
+      return satinSlider(ctx, "entity-frame-" + field, label, "Tune", String(avatarFrameTransform[field]),
+        value => changeCard({ avatarFrameTransform: { ...card().avatarFrameTransform, [field]: Number(value) } }),
+        { min, max, enabled });
+    }
+    return [slider("scale", text("frameScale"), 50, 200), slider("offsetX", text("frameOffsetX"), -50, 50),
+      slider("offsetY", text("frameOffsetY"), -50, 50)];
+  }
   /** Shares one compact image panel between cards and groups. */
   function avatarRow(image: ComposeNode, custom: boolean, clear: () => void): ComposeNode {
     const label = custom ? "customAvatar" : state.card ? "characterAvatar" : "autoComposedFromMembersInOrderUpTo9";
     const controls = [imageControl("avatar", text(label), custom ? clear : undefined)];
     if (state.card) controls.push(ui.divider(), imageControl("avatar-frame", text("avatarFrame"),
-      state.card.avatarFrameUri ? () => changeCard({ avatarFrameUri: null }) : undefined));
+      state.card.avatarFrameUri ? () => changeCard({ avatarFrameUri: null, avatarFrameTransform: { ...defaultFrameTransform } }) : undefined));
     return ctx.UI.Box({ paddingBottom: 9, fillMaxWidth: true },
       ctx.UI.Column({ fillMaxWidth: true, paddingHorizontal: 10, paddingVertical: 7, spacing: 5, ...ui.rowStyle(false) }, [
         ctx.UI.Row({ key: "entity-avatar-row", fillMaxWidth: true, spacing: 10, verticalAlignment: "center" }, [
           image, ctx.UI.Column({ weight: 1, spacing: 3 }, controls),
         ]),
-        ...(state.card ? [ui.divider(), frameGallery(state.card.avatarFrameUri)] : []),
+        ...(state.card ? [...frameControls(state.card), ui.divider(), frameGallery(state.card.avatarFrameUri)] : []),
       ]));
   }
 
@@ -425,10 +438,12 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     const key = "entity-edit-avatar", size = 60;
     const preset = avatarFrames.find(frame => frame.uri === draft.avatarFrameUri);
     const frame = preset ? state.framePaths[preset.uri] : draft.avatarFrameUri;
+    const { scale, offsetX, offsetY } = draft.avatarFrameTransform;
     const preview = frame
-      ? ctx.UI.Box({ key, width: size, height: size, contentAlignment: "center" }, [
+      ? ctx.UI.Box({ key, width: size, height: size, contentAlignment: "center", modifier: ctx.Modifier.clipToBounds() }, [
           portrait(image, size * 4 / 5),
-          ctx.UI.Image({ uri: frame, width: size, height: size, contentScale: "fit" }),
+          ctx.UI.Image({ uri: frame, width: size, height: size, contentScale: "fit",
+            modifier: ctx.Modifier.offset(size * offsetX / 100, size * offsetY / 100).scale(scale / 100) }),
         ])
       : portrait(image, size, key);
     return avatarRow(preview, source !== null, () => {

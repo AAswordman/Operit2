@@ -16,6 +16,7 @@ export interface Card {
   /** Keeps the original portrait separately while avatarUri points to a rendered frame. */
   avatarSourceUri: string | null;
   avatarFrameUri: string | null;
+  avatarFrameTransform: import("./api").CharacterRecord["avatarFrameTransform"];
   attachedTagIds: string[];
   advancedCustomPrompt: string;
   marks: string;

@@ -1,4 +1,5 @@
 import type { Card } from "./model";
+import { defaultFrameTransform } from "./drafts";
 import { imageBytes, saveAvatar } from "./image-source";
 import { base64Bytes } from "./png-card";
 
@@ -17,7 +18,7 @@ export function avatarSource(saved: Card | undefined, uri = saved?.avatarUri ?? 
 }
 
 /** Uses a fresh instance per edit so closing it releases every decoded frame and buffer. */
-async function composeAvatar(source: string | null, frameUri: string): Promise<string> {
+async function composeAvatar(source: string | null, frameUri: string, transform: Card["avatarFrameTransform"]): Promise<string> {
   // Keep the encoder's copy separate from a preview that may still be exporting the same portrait.
   const uri = source ?? await ToolPkg.readResource("character_default_avatar", "operit-avatar.png", true);
   const preset = avatarFrames.find(frame => frame.uri === frameUri);
@@ -30,7 +31,8 @@ async function composeAvatar(source: string | null, frameUri: string): Promise<s
     const offset = Number(wasm.call("allocate", [{ type: "i32", value: base.length + border.length }]));
     wasm.writeMemory(offset, base);
     wasm.writeMemory(offset + base.length, border);
-    const size = Number(wasm.call("compose", [{ type: "i32", value: base.length }]));
+    const { scale, offsetX, offsetY } = transform;
+    const size = Number(wasm.call("compose", [base.length, scale, offsetX, offsetY].map(value => ({ type: "i32" as const, value }))));
     if (!size) throw new Error("头像框合成失败");
     const bytes = wasm.readMemory(Number(wasm.call("output")), size);
     const chunks: string[] = [];
@@ -41,8 +43,12 @@ async function composeAvatar(source: string | null, frameUri: string): Promise<s
 
 /** Publishes one ordinary image URI and retains the exact inputs for further edits. */
 export async function prepareAvatar(draft: Card, saved?: Card): Promise<void> {
-  if (saved && draft.avatarUri === saved.avatarUri && draft.avatarFrameUri === saved.avatarFrameUri) return;
+  if (!draft.avatarFrameUri || avatarFrames.some(frame => frame.uri === draft.avatarFrameUri))
+    draft.avatarFrameTransform = { ...defaultFrameTransform };
+  const transform = draft.avatarFrameTransform, previous = saved?.avatarFrameTransform;
+  if (saved && draft.avatarUri === saved.avatarUri && draft.avatarFrameUri === saved.avatarFrameUri
+    && previous && transform.scale === previous.scale && transform.offsetX === previous.offsetX && transform.offsetY === previous.offsetY) return;
   const source = avatarSource(saved, draft.avatarUri);
   draft.avatarSourceUri = draft.avatarFrameUri ? source : null;
-  draft.avatarUri = draft.avatarFrameUri ? await composeAvatar(source, draft.avatarFrameUri) : source;
+  draft.avatarUri = draft.avatarFrameUri ? await composeAvatar(source, draft.avatarFrameUri, transform) : source;
 }
