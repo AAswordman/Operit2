@@ -8,7 +8,10 @@ export class WebViewSettings implements WebSettings {
   private domStorageEnabled: boolean = false;
   private javaScriptCanOpenWindows: boolean = false;
   private multipleWindowsEnabled: boolean = false;
-  private windowSettingsListeners: Set<(automatic: boolean, multiple: boolean) => void> = new Set();
+  private browserListeners: Set<(commit: boolean) => Promise<void>> = new Set();
+  private originalFlags: Map<string, boolean> = new Map();
+  private mixedMode: MixedMode = MixedMode.All;
+  private cacheMode: CacheMode = CacheMode.Default;
   private backgroundColor: string = '';
   private javaScriptEnabled: boolean = false;
   private mediaRequiresUserGesture: boolean = false;
@@ -34,7 +37,7 @@ export class WebViewSettings implements WebSettings {
 
   setJavaScriptCanOpenWindowsAutomatically(flag: boolean): void {
     this.javaScriptCanOpenWindows = flag;
-    this.notifyWindowSettings();
+    this.notifyBrowserSettings(false);
   }
 
   getJavaScriptCanOpenWindowsAutomatically(): boolean {
@@ -43,24 +46,105 @@ export class WebViewSettings implements WebSettings {
 
   setSupportMultipleWindows(support: boolean): void {
     this.multipleWindowsEnabled = support;
-    this.notifyWindowSettings();
+    this.notifyBrowserSettings(false);
   }
 
   getSupportMultipleWindows(): boolean {
     return this.multipleWindowsEnabled;
   }
 
-  /** Observes window settings until the component that registered it detaches. */
-  onWindowSettingsChanged(callback: (automatic: boolean, multiple: boolean) => void): () => void {
-    this.windowSettingsListeners.add(callback);
-    return (): void => { this.windowSettingsListeners.delete(callback); };
+  /** Registers a component until it detaches from this view. */
+  onBrowserSettingsChanged(callback: (commit: boolean) => Promise<void>): () => void {
+    this.browserListeners.add(callback);
+    return (): void => { this.browserListeners.delete(callback); };
   }
 
-  /** Propagates changed window permissions to attached native Web components. */
-  private notifyWindowSettings(): void {
-    this.windowSettingsListeners.forEach((callback: (automatic: boolean, multiple: boolean) => void): void => {
-      callback(this.javaScriptCanOpenWindows, this.multipleWindowsEnabled);
+  /** Updates attached components and optionally awaits the native frame. */
+  private async notifyBrowserSettings(commit: boolean): Promise<void> {
+    const pending: Promise<void>[] = [];
+    this.browserListeners.forEach((listener: (commit: boolean) => Promise<void>): void => {
+      pending.push(listener(commit));
     });
+    await Promise.all(pending);
+  }
+
+  /** Keeps the setting that preceded the first override, including creation options. */
+  private resolveFlag(key: string, value: boolean | null, current: boolean): boolean {
+    if (value === null) {
+      const original = this.originalFlags.get(key);
+      this.originalFlags.delete(key);
+      return original === undefined ? current : original;
+    }
+    if (!this.originalFlags.has(key)) this.originalFlags.set(key, current);
+    return value;
+  }
+
+  /** Applies only ArkWeb attributes with an instance-scoped native effect. */
+  async applyBrowserSettings(changes: Map<string, Object | null>): Promise<string[]> {
+    const unsupported: string[] = [];
+    for (const entry of changes) {
+      const key = entry[0];
+      const value = entry[1];
+      if (key === 'mixedContentMode') {
+        switch (value) {
+          case null:
+          case 'alwaysAllow': this.mixedMode = MixedMode.All; break;
+          case 'neverAllow': this.mixedMode = MixedMode.None; break;
+          case 'compatibilityMode': this.mixedMode = MixedMode.Compatible; break;
+          default: unsupported.push(key);
+        }
+        continue;
+      }
+      if (key === 'cacheMode') {
+        switch (value) {
+          case null:
+          case 'default': this.cacheMode = CacheMode.Default; break;
+          case 'noCache': this.cacheMode = CacheMode.Online; break;
+          case 'cacheElseNetwork': this.cacheMode = CacheMode.None; break;
+          case 'cacheOnly': this.cacheMode = CacheMode.Only; break;
+          default: unsupported.push(key);
+        }
+        continue;
+      }
+      if (value !== null && typeof value !== 'boolean') {
+        unsupported.push(key);
+        continue;
+      }
+      const flag = value as boolean | null;
+      switch (key) {
+        case 'domStorageEnabled':
+          this.domStorageEnabled = this.resolveFlag(key, flag, this.domStorageEnabled);
+          break;
+        case 'javaScriptCanOpenWindowsAutomatically':
+          this.javaScriptCanOpenWindows = this.resolveFlag(key, flag, this.javaScriptCanOpenWindows);
+          break;
+        case 'supportMultipleWindows':
+          this.multipleWindowsEnabled = this.resolveFlag(key, flag, this.multipleWindowsEnabled);
+          break;
+        case 'allowFileAccess':
+          this.fileAccessEnabled = this.resolveFlag(key, flag, this.fileAccessEnabled);
+          break;
+        case 'loadWithOverviewMode':
+          this.overviewModeEnabled = this.resolveFlag(key, flag, this.overviewModeEnabled);
+          break;
+        case 'mediaPlaybackRequiresUserGesture':
+          this.mediaRequiresUserGesture = this.resolveFlag(key, flag, this.mediaRequiresUserGesture);
+          break;
+        default: unsupported.push(key);
+      }
+    }
+    if (unsupported.length < changes.size) await this.notifyBrowserSettings(true);
+    return unsupported;
+  }
+
+  /** Returns this view's mixed content policy. */
+  getMixedMode(): MixedMode {
+    return this.mixedMode;
+  }
+
+  /** Returns this view's cache policy. */
+  getCacheMode(): CacheMode {
+    return this.cacheMode;
   }
 
   setBackgroundColor(color: number): void {
@@ -124,7 +208,10 @@ export class WebViewSettings implements WebSettings {
   }
 
   setAllowFileAccess(enabled: boolean): void {
+    // Local file and asset loads must respect an explicit file access policy.
+    if (this.originalFlags.has('allowFileAccess')) return;
     this.fileAccessEnabled = enabled;
+    this.notifyBrowserSettings(false);
   }
 
   getAllowFileAccess(): boolean {

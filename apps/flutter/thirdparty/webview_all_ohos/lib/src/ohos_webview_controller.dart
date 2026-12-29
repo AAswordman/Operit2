@@ -1096,6 +1096,19 @@ ${params.functionBody}
     return _webView.settings.setAllowFullScreenRotate(enabled);
   }
 
+  /// Applies the changed attributes to this ArkWeb instance.
+  @override
+  Future<Set<String>> applyBrowserSettings(Map<String, Object?> changes) async {
+    if (changes.isEmpty) {
+      return <String>{};
+    }
+    // ignore: invalid_use_of_visible_for_testing_member
+    return ohos_webview.WebView.api.applyBrowserSettings(
+      webViewIdentifier,
+      changes,
+    );
+  }
+
   /// Sets whether DOM storage is enabled.
   Future<void> setDomStorageEnabled(bool enabled) {
     return _webView.settings.setDomStorageEnabled(enabled);
@@ -1164,6 +1177,7 @@ ${params.functionBody}
   /// Sets the text zoom of the page in percent.
   ///
   /// The default is 100.
+  @override
   Future<void> setTextZoom(int textZoom) =>
       _webView.settings.setTextZoom(textZoom);
 

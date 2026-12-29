@@ -109,28 +109,33 @@ void main() {
         );
         final controller = ScrollController(initialScrollOffset: 300);
         addTearDown(controller.dispose);
-        await tester.pumpWidget(
-          MaterialApp(
-            home: SingleChildScrollView(
-              controller: controller,
-              reverse: reverse,
-              child: Column(
-                children: [
-                  const SizedBox(height: 500),
-                  SizedBox(
-                    height: 200,
-                    child: ComposeDslWebView(
-                      props: const {'html': '<p>stable</p>', 'height': 200},
-                      onAction: (id, [payload]) async => null,
-                      hostContext: null,
-                    ),
+
+        /// Toggles boundary handoff on the existing browser instance.
+        Widget page(bool interop) => MaterialApp(
+          home: SingleChildScrollView(
+            controller: controller,
+            reverse: reverse,
+            child: Column(
+              children: [
+                const SizedBox(height: 500),
+                SizedBox(
+                  height: 200,
+                  child: ComposeDslWebView(
+                    props: {
+                      'html': '<p>stable</p>',
+                      'height': 200,
+                      'nestedScrollInterop': interop,
+                    },
+                    onAction: (id, [payload]) async => null,
+                    hostContext: null,
                   ),
-                  const SizedBox(height: 1000),
-                ],
-              ),
+                ),
+                const SizedBox(height: 1000),
+              ],
             ),
           ),
         );
+        await tester.pumpWidget(page(false));
         await tester.pumpAndSettle();
         final bridge =
             platform.controller.channels[composeDslWebViewBridgeChannelName]!;
@@ -150,6 +155,11 @@ void main() {
                 }),
               ),
             );
+        send('wheel', 70);
+        await tester.pump();
+        expect(controller.offset, 300);
+        await tester.pumpWidget(page(true));
+        await tester.pumpAndSettle();
         final direction = reverse ? -1 : 1;
         send('wheel', 70);
         await tester.pump();
@@ -537,6 +547,72 @@ void main() {
       ]);
     },
   );
+  testWidgets('browser settings apply before navigation and reset in place', (
+    tester,
+  ) async {
+    final platform = _ThemeTestPlatform();
+    WebViewPlatform.instance = platform;
+    const channel = MethodChannel('operit/webview_theme');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final messages = <Object?>[];
+
+    /// Retains the same page while a plugin updates its browser policies.
+    Future<void> showPage(Map<String, Object?> settings) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ComposeDslWebView(
+            props: {
+              'url': 'https://example.com',
+              'onConsoleMessage': 'console',
+              ...settings,
+            },
+            onAction: (id, [payload]) async {
+              if (id == 'console') messages.add(payload);
+              return null;
+            },
+            hostContext: null,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    final controller = platform.controller;
+    final ready = Completer<void>();
+    controller.settingsReady = ready.future;
+    const initial = {'domStorageEnabled': false, 'cacheMode': 'noCache'};
+    await showPage({...initial, 'textZoom': 130});
+    expect(controller.browserChanges, [
+      {'allowFileAccess': true, ...initial},
+    ]);
+    expect(controller.events, isNot(contains('load:https://example.com')));
+    ready.complete();
+    await tester.pumpAndSettle();
+    platform.navigation.onPageFinished('https://example.com');
+    await tester.pumpAndSettle();
+    await showPage({
+      'textZoom': 115,
+      'domStorageEnabled': false,
+      'databaseEnabled': true,
+      'allowFileAccess': false,
+    });
+    expect(controller.browserChanges.last, {
+      'allowFileAccess': false,
+      'cacheMode': null,
+      'databaseEnabled': true,
+    });
+    await showPage({'domStorageEnabled': false, 'databaseEnabled': true});
+    expect(controller.browserChanges.last, {'allowFileAccess': true});
+    expect(controller.textZoom, [130, 115, 100]);
+    expect((messages.single as Map)['message'], contains('databaseEnabled'));
+    expect(
+      controller.events.where((event) => event.startsWith('load:')),
+      hasLength(1),
+    );
+  });
+
   testWidgets('navigation awaits channel and native script registration', (
     tester,
   ) async {
@@ -1036,6 +1112,39 @@ class _ThemeTestController extends PlatformWebViewController {
   int htmlLoads = 0;
   final channels = <String, JavaScriptChannelParams>{};
 
+  /// Exposes the current test navigation to the page-finished handler.
+  @override
+  Future<String?> currentUrl() async => 'https://example.com';
+
+  /// The test page has no title.
+  @override
+  Future<String?> getTitle() async => null;
+
+  /// No previous navigation exists in the test view.
+  @override
+  Future<bool> canGoBack() async => false;
+
+  /// No subsequent navigation exists in the test view.
+  @override
+  Future<bool> canGoForward() async => false;
+
+  final textZoom = <int>[];
+
+  /// Records the independent text zoom across navigation and property updates.
+  @override
+  Future<void> setTextZoom(int value) async => textZoom.add(value);
+
+  final browserChanges = <Map<String, Object?>>[];
+  Future<void> settingsReady = Future.value();
+
+  /// Records native changes and reports a setting unavailable on the test host.
+  @override
+  Future<Set<String>> applyBrowserSettings(Map<String, Object?> changes) async {
+    browserChanges.add(changes);
+    await settingsReady;
+    return {if (changes.containsKey('databaseEnabled')) 'databaseEnabled'};
+  }
+
   /// Exposes the shared resource-handler contract without creating a native browser.
   @override
   String get localResourceScheme => 'https';
@@ -1175,6 +1284,7 @@ class _ThemeTestDelegate extends PlatformNavigationDelegate {
   /// Creates a delegate with inert callbacks.
   _ThemeTestDelegate(super.params) : super.implementation();
   late NavigationRequestCallback onNavigationRequest;
+  late PageEventCallback onPageFinished;
 
   /// Accepts navigation request callbacks.
   @override
@@ -1190,7 +1300,9 @@ class _ThemeTestDelegate extends PlatformNavigationDelegate {
 
   /// Accepts page completion callbacks.
   @override
-  Future<void> setOnPageFinished(PageEventCallback callback) async {}
+  Future<void> setOnPageFinished(PageEventCallback callback) async {
+    onPageFinished = callback;
+  }
 
   /// Accepts loading progress callbacks.
   @override

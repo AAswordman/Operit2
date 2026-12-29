@@ -29,6 +29,35 @@ abstract class PlatformWebViewController extends PlatformInterface {
   /// Reports whether a page dialog can wait for an asynchronous response.
   bool get supportsAsynchronousJavaScriptDialogs => true;
 
+  /// Scales the document's root font independently of the browser viewport.
+  /// Hosts with a native text-only zoom control implement this on the view.
+  Future<void> setTextZoom(int textZoom) async {
+    if (!supportsPageJavaScript) {
+      throw UnsupportedError(
+        'The host cannot change the text size of this page',
+      );
+    }
+    await runJavaScript('''
+      (function() {
+        const root = document.documentElement;
+        const key = Symbol.for('operit.webview.textZoom');
+        if (document[key]) document[key].remove();
+        if ($textZoom === 100) return;
+        const size = parseFloat(getComputedStyle(root).fontSize) * $textZoom / 100;
+        const style = document.createElement('style');
+        document[key] = style;
+        style.textContent = ':root { font-size: ' + size + 'px !important; }';
+        document.head.appendChild(style);
+      })();
+    ''');
+  }
+
+  /// Applies changed settings to this view and returns keys unavailable on this host.
+  /// A null value restores the setting that preceded the first override.
+  Future<Set<String>> applyBrowserSettings(
+    Map<String, Object?> changes,
+  ) async => changes.keys.toSet();
+
   /// Prepares the host's HTML file chooser before navigation.
   ///
   /// Engines that handle the chooser themselves need no controller setup.
