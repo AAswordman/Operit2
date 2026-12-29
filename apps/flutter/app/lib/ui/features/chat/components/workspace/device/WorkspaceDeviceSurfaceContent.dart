@@ -24,12 +24,20 @@ class WorkspaceDeviceSurfaceContent extends StatefulWidget {
     required this.windowId,
     required this.title,
     this.onTargetChanged,
+    this.onBrowserScreenshot,
+    this.onReselectBrowser,
+    this.lockedWindow = false,
     this.createController = _createController,
   });
   final WorkspaceArtifactOwner? owner;
   final String? windowId;
   final String title;
+  /// A single application window, with no desktop or alternate window picker.
+  final bool lockedWindow;
   final void Function(String? windowId, String title)? onTargetChanged;
+  /// Opens the browser presentation with a fixed native window and screenshot action.
+  final Future<void> Function(Uint8List bytes)? onBrowserScreenshot;
+  final Future<WorkspaceDeviceSurfaceSelection?> Function()? onReselectBrowser;
   final DeviceSurfaceController Function(String? nodeId, String? windowId)
   createController;
 
@@ -68,6 +76,12 @@ class _WorkspaceDeviceSurfaceContentState
       widget.owner?.nodeId,
       widget.windowId,
     );
+    // Windows virtual desktops without a graphics adapter cannot open the
+    // hardware D3D11 video path. Their GDI surface frames remain available.
+    if (widget.owner?.platform.toLowerCase() == 'windows' &&
+        !_controller.useSnapshots) {
+      _controller.setSnapshotMode(true);
+    }
     _controller.addListener(_showControlError);
   }
 
@@ -162,7 +176,10 @@ class _WorkspaceDeviceSurfaceContentState
           fixed: _fixed,
           owner: widget.owner,
           onTargetChanged: _targetChanged,
-          onOpenPage: _openPage,
+          onOpenPage: widget.onBrowserScreenshot == null && !widget.lockedWindow ? _openPage : null,
+          lockedWindow: widget.lockedWindow,
+          onBrowserScreenshot: widget.onBrowserScreenshot,
+          onReselectBrowser: widget.onReselectBrowser,
         );
 
   /// Closes the viewing connection without closing native windows or stopping applications.
@@ -200,7 +217,10 @@ class _DeviceSurfaceViewer extends StatefulWidget {
     required this.fixed,
     required this.owner,
     required this.onTargetChanged,
+    this.lockedWindow = false,
     this.onOpenPage,
+    this.onBrowserScreenshot,
+    this.onReselectBrowser,
   });
   final DeviceSurfaceController controller;
   final ValueListenable<String> title;
@@ -208,6 +228,9 @@ class _DeviceSurfaceViewer extends StatefulWidget {
   final WorkspaceArtifactOwner? owner;
   final void Function(String? windowId, String title) onTargetChanged;
   final VoidCallback? onOpenPage;
+  final bool lockedWindow;
+  final Future<void> Function(Uint8List bytes)? onBrowserScreenshot;
+  final Future<WorkspaceDeviceSurfaceSelection?> Function()? onReselectBrowser;
 
   /// Keeps gesture and keyboard focus state local to the viewing page.
   @override
@@ -245,6 +268,19 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   Offset? _touchOrigin;
   Offset? _heldOrigin;
   DeviceSurfaceController get controller => widget.controller;
+  bool get _windowView => widget.lockedWindow || widget.onBrowserScreenshot != null;
+  bool get _snapshotOnly => widget.lockedWindow || widget.owner?.platform.toLowerCase() == 'windows';
+  bool? _focusViewOverride;
+  bool _takingScreenshot = false;
+
+  bool get _focusView {
+    if (!_windowView) return false;
+    return _focusViewOverride ??
+        (const {TargetPlatform.android, TargetPlatform.iOS}.contains(
+              defaultTargetPlatform,
+            ) &&
+            MediaQuery.orientationOf(context) == Orientation.portrait);
+  }
 
   /// Forwards direct touches as native presses while the fitted picture is pinned.
   bool get _fixedTouch => widget.fixed.value && !_trackpad;
@@ -544,6 +580,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       _geometry = DeviceSurfaceGeometry(
         viewport: previous.viewport,
         source: previous.source,
+        fill: _focusView,
         zoom: _zoom,
         pan: _pan,
       );
@@ -554,7 +591,10 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   /// Rebases whenever fingers enter or leave so neither the canvas nor cursor jumps.
   void _beginGesture(Offset focalPoint, int pointers, double scale) {
     _gestureZoom = _zoom;
-    _gesturePan = _pan;
+    final geometry = _geometry;
+    _gesturePan = geometry == null
+        ? _pan
+        : geometry.rect.center - geometry.viewport.center(Offset.zero);
     _gestureOrigin = focalPoint;
     _scrollPosition = focalPoint;
     _gestureScale = scale;
@@ -872,6 +912,19 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     }
   }
 
+  Future<void> _reselectBrowser() async {
+    final selection = await widget.onReselectBrowser!();
+    if (!mounted || selection == null) return;
+    final surface = selection.surface;
+    final title = surface.title.isEmpty ? surface.packageName : surface.title;
+    if (surface.windowId == controller.windowId) {
+      widget.onTargetChanged(surface.windowId, title);
+      controller.retry();
+      return;
+    }
+    await _switchTarget(surface.windowId, title);
+  }
+
   /// Clears local gesture state as the controller releases the old native target.
   Future<void> _switchTarget(String? windowId, String title) async {
     if (controller.windowId == windowId) return;
@@ -1059,12 +1112,51 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     }
   }
 
+  /// Changes only the local framing of the existing target.
+  void _toggleFraming() {
+    final focused = !_focusView;
+    controller.releaseInput();
+    _buttons.clear();
+    _touchDown = false;
+    _touchOrigin = null;
+    _heldOrigin = null;
+    _pendingScale = null;
+    setState(() => _focusViewOverride = focused);
+    _resetZoom();
+  }
+
+  Future<void> _takeScreenshot() async {
+    final showScreenshot = widget.onBrowserScreenshot;
+    if (_takingScreenshot || showScreenshot == null) return;
+    controller.releaseInput();
+    _keyboard.close();
+    setState(() => _takingScreenshot = true);
+    try {
+      final frame = await controller.captureFrame();
+      if (mounted) await showScreenshot(frame.data);
+    } catch (error) {
+      if (mounted) AppToastController.instance.show('截图失败 · $error');
+    } finally {
+      if (mounted) setState(() => _takingScreenshot = false);
+    }
+  }
+
   /// Reserves space for controls so the entire remote picture remains accessible.
   @override
   Widget build(BuildContext context) {
     final content = Column(
       children: [
-        Expanded(child: _buildPicture()),
+        Expanded(
+          child: _windowView
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: _buildPicture(),
+                  ),
+                )
+              : _buildPicture(),
+        ),
         _buildControls(),
       ],
     );
@@ -1076,15 +1168,65 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       appBar: AppBar(
         title: ValueListenableBuilder(
           valueListenable: widget.title,
-          builder: (_, title, _) => Text(
-            context.l10n.uiWorkspaceDeviceSurfaceContentBuilder(
-              (title).toString(),
-              (widget.owner?.deviceName ?? context.l10n.workspaceThisDevice)
-                  .toString(),
-            ),
-            overflow: TextOverflow.ellipsis,
-          ),
+          builder: (_, title, _) {
+            final owner = widget.owner?.deviceName ?? '本设备';
+            if (!_windowView) {
+              return Text(context.l10n.uiWorkspaceDeviceSurfaceContentBuilder(title, owner), overflow: TextOverflow.ellipsis);
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                Text(owner, style: Theme.of(context).textTheme.labelMedium),
+              ],
+            );
+          },
         ),
+        actions: [
+          if (_windowView && !_snapshotOnly)
+            ListenableBuilder(
+              listenable: controller,
+              builder: (context, _) => PopupMenuButton<bool>(
+                tooltip: '画面模式',
+                icon: Icon(
+                  controller.useSnapshots
+                      ? Icons.image_outlined
+                      : Icons.videocam_outlined,
+                ),
+                onSelected: (snapshots) {
+                  _keyboard.close();
+                  _buttons.clear();
+                  _touchDown = false;
+                  _heldOrigin = null;
+                  controller.setSnapshotMode(snapshots);
+                },
+                itemBuilder: (_) => [
+                  CheckedPopupMenuItem(
+                    value: false,
+                    checked: !controller.useSnapshots,
+                    child: const Text('实时视频'),
+                  ),
+                  CheckedPopupMenuItem(
+                    value: true,
+                    checked: controller.useSnapshots,
+                    child: const Text('截图视图'),
+                  ),
+                ],
+              ),
+            ),
+          if (_windowView)
+            IconButton(
+              tooltip: _focusView ? '切换到完整视图' : '切换到聚焦视图',
+              onPressed: _toggleFraming,
+              icon: Icon(_focusView ? Icons.fit_screen : Icons.crop_free),
+            ),
+          if (widget.onBrowserScreenshot != null)
+            IconButton(
+              tooltip: '截图',
+              onPressed: _takingScreenshot ? null : _takeScreenshot,
+              icon: const Icon(Icons.photo_camera_outlined),
+            ),
+        ],
       ),
       body: content,
     );
@@ -1112,7 +1254,9 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
           !controller.releasingControl &&
           (controller.controlling ||
               controller.connectingControl ||
-              (controller.presenter != null && controller.error == null));
+              ((controller.presenter != null ||
+                      controller.snapshot.value != null) &&
+                  controller.error == null));
       return Material(
         color: theme.colorScheme.surface.withValues(alpha: 0.75),
         child: SafeArea(
@@ -1203,24 +1347,26 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       onSelected: _selectAction,
       position: PopupMenuPosition.over,
       itemBuilder: (_) => [
-        PopupMenuItem(
-          value: _DeviceSurfaceAction.screen,
-          child: Text(context.l10n.uiWorkspaceDeviceSurfaceContentChild3),
-        ),
-        PopupMenuItem(
-          value: _DeviceSurfaceAction.lockWindow,
-          child: Text(
-            controller.windowId == null ||
-                    controller.windowId!.startsWith('display:')
-                ? context.l10n.uiWorkspaceDeviceSurfaceContentChild4
-                : context.l10n.uiWorkspaceDeviceSurfaceContentChild5,
-          ),
-        ),
-        if (controller.windowId != null)
+        if (!_windowView) ...[
           PopupMenuItem(
-            value: _DeviceSurfaceAction.desktop,
-            child: Text(context.l10n.uiWorkspaceDeviceSurfaceContentChild6),
+            value: _DeviceSurfaceAction.screen,
+            child: Text(context.l10n.uiWorkspaceDeviceSurfaceContentChild3),
           ),
+          PopupMenuItem(
+            value: _DeviceSurfaceAction.lockWindow,
+            child: Text(
+              controller.windowId == null ||
+                      controller.windowId!.startsWith('display:')
+                  ? context.l10n.uiWorkspaceDeviceSurfaceContentChild4
+                  : context.l10n.uiWorkspaceDeviceSurfaceContentChild5,
+            ),
+          ),
+          if (controller.windowId != null)
+            PopupMenuItem(
+              value: _DeviceSurfaceAction.desktop,
+              child: Text(context.l10n.uiWorkspaceDeviceSurfaceContentChild6),
+            ),
+        ],
         if (widget.onOpenPage != null)
           PopupMenuItem(
             value: _DeviceSurfaceAction.openPage,
@@ -1247,10 +1393,11 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
             value: _DeviceSurfaceAction.resetZoom,
             child: Text(context.l10n.attachmentResetZoom),
           ),
-        PopupMenuItem(
-          value: _DeviceSurfaceAction.settings,
-          child: Text(context.l10n.uiWorkspaceDeviceSurfaceContentTitle),
-        ),
+        if (!controller.useSnapshots)
+          PopupMenuItem(
+            value: _DeviceSurfaceAction.settings,
+            child: Text(context.l10n.uiWorkspaceDeviceSurfaceContentTitle),
+          ),
       ],
     ),
   );
@@ -1279,13 +1426,21 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
                       onPressed: controller.retry,
                       child: Text(context.l10n.retry),
                     ),
+                    if (widget.onReselectBrowser != null)
+                      TextButton(
+                        onPressed: _reselectBrowser,
+                        child: const Text('重新选择窗口'),
+                      ),
                   ],
                 ),
               ),
             );
           }
           final presenter = controller.presenter;
-          if (presenter == null || controller.switchingWindow) {
+          final hasFrame = controller.useSnapshots
+              ? controller.snapshot.value != null
+              : presenter != null;
+          if (!hasFrame || controller.switchingWindow) {
             _geometry = null;
             return Center(
               child: Text(
@@ -1295,12 +1450,17 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
               ),
             );
           }
+          if (constraints.biggest.isEmpty) {
+            _geometry = null;
+            return const SizedBox.shrink();
+          }
           final geometry = DeviceSurfaceGeometry(
             viewport: constraints.biggest,
             source: Size(
               controller.sourceWidth.toDouble(),
               controller.sourceHeight.toDouble(),
             ),
+            fill: _focusView,
             zoom: _zoom,
             pan: _pan,
           );
@@ -1373,7 +1533,18 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
                               ).rect.size,
                             ),
                             children: [
-                              RepaintBoundary(child: presenter.buildView()),
+                              RepaintBoundary(
+                                child: controller.useSnapshots
+                                    ? ValueListenableBuilder(
+                                        valueListenable: controller.snapshot,
+                                        builder: (context, image, _) =>
+                                            RawImage(
+                                              image: image,
+                                              fit: BoxFit.fill,
+                                            ),
+                                      )
+                                    : presenter!.buildView(),
+                              ),
                             ],
                           ),
                         ),

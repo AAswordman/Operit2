@@ -1192,6 +1192,8 @@ class _SatinCollapsibleSectionCardState
 /// Visual motifs for custom-drawn AI capability section emblems.
 enum SatinAiGlyphKind {
   llmCore,
+  imageGeneration,
+  videoGeneration,
   ttsWave,
   sttMic,
   modelRouting,
@@ -1308,6 +1310,9 @@ class _SatinAiGlyphPainter extends CustomPainter {
     switch (kind) {
       case SatinAiGlyphKind.llmCore:
         _paintLlmCore(canvas);
+      case SatinAiGlyphKind.imageGeneration:
+      case SatinAiGlyphKind.videoGeneration:
+        _paintGeneration(canvas);
       case SatinAiGlyphKind.ttsWave:
         _paintTtsWave(canvas);
       case SatinAiGlyphKind.sttMic:
@@ -1316,6 +1321,30 @@ class _SatinAiGlyphPainter extends CustomPainter {
         _paintModelRouting(canvas);
     }
     canvas.restore();
+  }
+
+  void _paintGeneration(Canvas canvas) {
+    final pen = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.45
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..color = accent;
+    final frame = RRect.fromRectAndRadius(
+      Rect.fromLTRB(2, 4 - progress, 18, 17), const Radius.circular(3.6),
+    );
+    canvas.drawRRect(frame, Paint()..color = accent.withValues(alpha: .12));
+    canvas.drawRRect(frame, pen);
+    if (kind == SatinAiGlyphKind.imageGeneration) {
+      canvas.drawCircle(Offset(6.5, 8.3 - progress), 1.5, Paint()..color = accent);
+      canvas.drawPath(Path()
+        ..moveTo(3, 14.6)..lineTo(7, 11.5)..lineTo(9.3, 13.3)
+        ..lineTo(13.1, 9.3 - progress)..lineTo(17.6, 13.7), pen);
+    } else {
+      canvas.drawPath(Path()
+        ..moveTo(8, 7.2)..lineTo(13.3 + progress, 10.4)
+        ..lineTo(8, 13.6)..close(), Paint()..color = accent);
+    }
   }
 
   void _paintLlmCore(Canvas canvas) {

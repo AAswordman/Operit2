@@ -9,6 +9,8 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../common/ChatMessageIdentity.dart';
 import '../../../../common/ModelDisplayName.dart';
+import '../../../moss/MossRequestEvidence.dart';
+import '../../../moss/MossUsageCounts.dart';
 import '../../viewmodel/ChatViewModel.dart';
 
 /// Returns the primary header title for a cursor-style AI message.
@@ -70,10 +72,13 @@ String formatMessageStatsText(
   ThemePreferenceSnapshot snapshot, {
   AppLocalizations? l10n,
   DateTime? now,
+  bool compactMoss = false,
 }) {
   final parts = <String>[];
   if (snapshot.showMessageTokenStats) {
-    final tokenText = formatCompactTokenStats(message, l10n: l10n);
+    final tokenText = compactMoss
+        ? _mossTurnText(message, l10n ?? AppLocalizationContext.current)
+        : formatCompactTokenStats(message, l10n: l10n);
     if (tokenText.isNotEmpty) {
       parts.add(tokenText);
     }
@@ -91,6 +96,140 @@ String formatMessageStatsText(
     }
   }
   return parts.join(' · ');
+}
+
+/// A reply can span many requests. Keep that scope visible on touch screens
+/// where the full metadata tooltip is not always open.
+String _mossTurnText(ChatUiMessage message, AppLocalizations l10n) {
+  final background = MossBackgroundUsage.fromMessage(message);
+  if (background != null) {
+    return _backgroundText(background, l10n, compact: true);
+  }
+  final counts = MossUsageCounts.turn(message);
+  if (!counts.hasData) return '';
+  final label = switch (l10n.localeName.split('_').first) {
+    'zh' => '本轮累计',
+    'fr' => 'Total du tour',
+    _ => 'Turn total',
+  };
+  String count(int? value) =>
+      value == null ? '—' : formatCompactTokenCount(value);
+  final rate = counts.hitRate;
+  final cache = l10n.chatMessageCacheShort(
+    rate == null ? '—' : '${count(counts.cached)} ${(rate * 100).round()}%',
+  );
+  final last = _mossLastRequestLabel(message, l10n, compact: true);
+  return [
+    '$label ↑${count(counts.input)} ↓${count(counts.output)} ($cache)',
+    if (last != null) '· $last',
+  ].join(' ');
+}
+
+/// Both layouts identify the worker by the same short alias as the usage
+/// panel. Do not expose a task ID, raw node ID or prompt in this header.
+String _backgroundText(
+  MossBackgroundUsage usage,
+  AppLocalizations l10n, {
+  required bool compact,
+}) {
+  final language = l10n.localeName.split('_').first;
+  String t(String zh, String en, String fr) => switch (language) {
+    'zh' => zh,
+    'fr' => fr,
+    _ => en,
+  };
+  final id = usage.worker;
+  final worker = id == null
+      ? t('执行设备未知', 'Unknown worker', 'Appareil inconnu')
+      : "${t('执行设备', 'Worker', 'Appareil')} ${mossUsageAlias('node', id)!.substring(0, 8)}";
+  if (usage.conflict) {
+    return [
+      worker,
+      t(
+        '后台用量来源不一致',
+        'Conflicting task usage',
+        'Sources de consommation en conflit',
+      ),
+    ].join(' · ');
+  }
+  if (!usage.hasData) {
+    return [
+      worker,
+      t(
+        '后台用量未知',
+        'Background usage unknown',
+        'Consommation en arrière-plan inconnue',
+      ),
+    ].join(' · ');
+  }
+
+  String number(int? n) => n == null
+      ? '—'
+      : compact
+      ? formatCompactTokenCount(n)
+      : n.toString();
+  String counters(MossUsageCounts? counts, {required bool total}) {
+    if (counts == null || !counts.hasData) return '—';
+    final io = '↑${number(counts.input)} ↓${number(counts.output)}';
+    if (compact && !total) return io;
+    final rate = counts.hitRate;
+    final cache = l10n.chatMessageCacheShort(
+      [
+        number(counts.cached),
+        if (rate != null) '${(rate * 100).round()}%',
+      ].join(' '),
+    );
+    if (compact) return '$io ($cache)';
+    final miss = t('未命中', 'Uncached', 'Hors cache');
+    return '$io · $cache · $miss ${number(counts.uncached)}';
+  }
+
+  final total = usage.allAttempts != null
+      ? t('后台任务合计', 'Task total', 'Total de la tâche')
+      : (usage.attempt ?? 0) > 1
+          ? t('仅第 ${usage.attempt} 次执行', 'Attempt ${usage.attempt} only',
+              'Exécution ${usage.attempt} uniquement')
+          : t('后台累计', 'Background total', 'Total en arrière-plan');
+  final last = t('末次请求', 'Last request', 'Dernière requête');
+  final index = usage.index;
+  return [
+    '$total ${counters(usage.allAttempts ?? usage.total, total: true)}',
+    '$last${index == null ? '' : ' #$index'} ${counters(usage.reported, total: false)}',
+    worker,
+    if (!compact && usage.allAttempts != null)
+      t('合计包含 ${usage.attempt} 次后台执行的 ${usage.requests} 次请求，末次请求按最后一次执行编号。',
+          'Includes ${usage.requests} requests across ${usage.attempt} attempts. Last request index is per attempt.',
+          '${usage.requests} requêtes sur ${usage.attempt} exécutions. Dernier indice par exécution.')
+    else if (!compact)
+      t(
+        '累计取本次后台执行的 Core 计数，末次请求取服务商实报。— 表示未知。',
+        'Core counts for this background execution. The last request uses the provider report. — means unknown.',
+        'Compteurs du Core pour cette exécution. Dernière requête selon le fournisseur. — indique une valeur inconnue.',
+      ),
+  ].join(compact ? ' · ' : '\n');
+}
+
+/// Only read the two display fields on the transcript hot path. Request
+/// counters and window estimates cannot substitute for a provider report.
+String? _mossLastRequestLabel(
+  ChatUiMessage message,
+  AppLocalizations l10n, {
+  required bool compact,
+}) {
+  final data = message.pluginExtensions[MossRequestEvidence.extensionKey];
+  if (data is! Map) return null;
+  final index = data['requestIndex'];
+  if (index is! int || index < 1) return null;
+  final input = switch (data['reportedUsage']) {
+    {'totalInputTokens': final int n} when n >= 0 =>
+      compact ? formatCompactTokenCount(n) : n.toString(),
+    _ => '—',
+  };
+  return switch (l10n.localeName.split('_').first) {
+    'zh' => '末次请求 #$index ↑$input',
+    'fr' => 'Dernière requête #$index ↑$input',
+    _ => 'Last request #$index ↑$input',
+  };
 }
 
 /// Formats input, output tokens, cached input (with hit rate), and token generation speed.
@@ -163,6 +302,13 @@ String formatCompactTimingStats(ChatUiMessage message) {
 
 /// Formats token output speed in tokens per second (e.g., "25.4 t/s", "120 t/s").
 String formatTokenSpeed(ChatUiMessage message) {
+  // The message details menu also calls this without the chat's visual scope.
+  // MOSS outputDurationMs includes tool waits and potentially several requests.
+  if (message.pluginExtensions.keys.any(
+    (key) => key.startsWith('host.moss.'),
+  )) {
+    return '';
+  }
   final hasData =
       message.outputTokens > 0 ||
       message.inputTokens > 0 ||
@@ -236,19 +382,58 @@ String formatMessageMetadataTooltip(
   ChatUiMessage message,
   ThemePreferenceSnapshot snapshot, {
   AppLocalizations? l10n,
+  bool compactMoss = false,
+  bool showDetails = false,
 }) {
   final lines = <String>[];
   final identityParts = <String>[
-    if (snapshot.showRoleName && message.roleName.isNotEmpty) message.roleName,
-    if (snapshot.showModelName && message.modelName.isNotEmpty)
+    if ((showDetails || snapshot.showRoleName) && message.roleName.isNotEmpty)
+      message.roleName,
+    if ((showDetails || snapshot.showModelName) && message.modelName.isNotEmpty)
       message.modelName,
-    if (snapshot.showModelProvider && message.provider.isNotEmpty)
+    if ((showDetails || snapshot.showModelProvider) &&
+        message.provider.isNotEmpty)
       message.provider,
   ];
   if (identityParts.isNotEmpty) {
     lines.add(identityParts.join(' · '));
   }
-  if (snapshot.showMessageTokenStats &&
+  final showTokens = showDetails || snapshot.showMessageTokenStats;
+  if (showTokens && compactMoss) {
+    final background = MossBackgroundUsage.fromMessage(message);
+    final counts = MossUsageCounts.turn(message);
+    if (background != null) {
+      lines.add(
+        _backgroundText(
+          background,
+          l10n ?? AppLocalizationContext.current,
+          compact: false,
+        ),
+      );
+    } else if (counts.hasData) {
+      final strings = l10n ?? AppLocalizationContext.current;
+      final rate = counts.hitRate;
+      final miss = counts.uncached?.toString() ?? '—';
+      lines.add(switch (strings.localeName.split('_').first) {
+        'zh' => '消息记录 · 本轮累计（含工具往返）\n未命中 $miss · — 表示无法确认',
+        'fr' =>
+          'Message · Total du tour, outils inclus\nHors cache $miss · — indisponible',
+        _ =>
+          'Message · Turn total including tool rounds\nCache misses $miss · — unavailable',
+      });
+      lines.add(
+        strings.chatMessageTokensCachedTooltip(
+          counts.input?.toString() ?? '—',
+          rate == null
+              ? '—'
+              : '${counts.cached} (${(rate * 100).toStringAsFixed(1)}%)',
+          counts.output?.toString() ?? '—',
+        ),
+      );
+      final last = _mossLastRequestLabel(message, strings, compact: false);
+      if (last != null) lines.add(last);
+    }
+  } else if (showTokens &&
       (message.inputTokens > 0 ||
           message.outputTokens > 0 ||
           message.cachedInputTokens > 0)) {
@@ -259,22 +444,34 @@ String formatMessageMetadataTooltip(
     final speedText = formatTokenSpeed(message);
     final baseTokenLine = (l10n ?? AppLocalizationContext.current)
         .chatMessageTokensCachedTooltip(inputStr, cachedStr, outputStr);
+    final language = (l10n ?? AppLocalizationContext.current).localeName;
+    lines.add(switch (language.split('_').first) {
+      'zh' => '本轮累计用量（含工具往返）',
+      'fr' => 'Total du tour, appels d’outils inclus',
+      _ => 'Turn total including tool rounds',
+    });
     lines.add(
       speedText.isNotEmpty ? '$baseTokenLine · $speedText' : baseTokenLine,
     );
   }
-  if (snapshot.showMessageTimingStats &&
+  if ((showDetails || snapshot.showMessageTimingStats) &&
       (message.waitDurationMs > 0 || message.outputDurationMs > 0)) {
     final waitSec = '${(message.waitDurationMs / 1000).toStringAsFixed(2)}s';
     final outSec = '${(message.outputDurationMs / 1000).toStringAsFixed(2)}s';
+    final strings = l10n ?? AppLocalizationContext.current;
     lines.add(
-      (l10n ?? AppLocalizationContext.current).chatMessageTimingTooltip(
-        waitSec,
-        outSec,
-      ),
+      compactMoss
+          ? switch (strings.localeName.split('_').first) {
+              'zh' => '首响应等待 $waitSec · 后续耗时 $outSec（可能含工具等待）',
+              'fr' =>
+                'Première réponse après $waitSec · suite $outSec (outils compris)',
+              _ =>
+                'First response after $waitSec · remaining $outSec (may include tool waits)',
+            }
+          : strings.chatMessageTimingTooltip(waitSec, outSec),
     );
   }
-  if (snapshot.showMessageTimestamp) {
+  if (showDetails || snapshot.showMessageTimestamp) {
     final rawTimestamp = _messageDisplayTimestamp(message);
     if (rawTimestamp > 0) {
       final dateTime = DateTime.fromMillisecondsSinceEpoch(rawTimestamp);

@@ -16,6 +16,7 @@ import '../../../../core/host/FileSaveService.dart';
 import '../../../../core/host/SelectedFileInput.dart';
 import '../../../../core/host/IncomingAttachmentService.dart';
 import '../../../../core/link/CoreLinkProtocol.dart';
+import '../../../../core/link/CoreLinkRequestId.dart';
 import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -32,6 +33,7 @@ import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../main/MainLayoutController.dart';
 import '../../../main/TopBarController.dart';
 import '../../../main/components/TopBarTitleText.dart';
+import '../../moss/MossConversation.dart';
 import '../PendingChatDraftHandler.dart';
 import '../components/ChatScreenContent.dart';
 import '../components/ChatFileDownloadDialog.dart';
@@ -132,12 +134,14 @@ class AIChatEmbed extends StatelessWidget {
     this.viewModel,
     this.chatId,
     this.showInput = true,
+    this.fixedConversation = false,
     this.clients = const GeneratedCoreProxyClients(ProxyCoreRuntimeBridge()),
   }) : assert(viewModel == null || chatId == null);
 
   final ChatViewModel? viewModel;
   final String? chatId;
   final bool showInput;
+  final bool fixedConversation;
   final GeneratedCoreProxyClients clients;
 
   /// Uses a local chat selection for an explicitly identified conversation.
@@ -150,6 +154,7 @@ class AIChatEmbed extends StatelessWidget {
         clients: clients,
         chatId: target,
         showInput: showInput,
+        fixedConversation: fixedConversation,
       );
     }
     return _AIChatSurface(
@@ -167,12 +172,14 @@ class _BoundAIChatEmbed extends StatefulWidget {
     required this.clients,
     required this.chatId,
     required this.showInput,
+    required this.fixedConversation,
     super.key,
   });
 
   final GeneratedCoreProxyClients clients;
   final String chatId;
   final bool showInput;
+  final bool fixedConversation;
 
   /// Owns the local selection before mounting native chat subscriptions.
   @override
@@ -187,6 +194,7 @@ class _BoundAIChatEmbedState extends State<_BoundAIChatEmbed> {
     bridge: widget.clients.bridge,
     chat: _chatCore,
     observationChat: widget.clients.chatRuntimeHolderMain,
+    fixedConversation: widget.fixedConversation,
   );
   late final Future<void> _binding = _chatCore.switchChatLocal(
     chatId: widget.chatId,
@@ -340,6 +348,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
 
   bool _loading = true;
+  bool _submittingMoss = false;
+  ({String id, String text, int? reply, List<AttachmentInfo> files})? _mossDraft;
   final Set<String> _regeneratingChatIds = <String>{};
   core_proxy.InputProcessingState _inputProcessingState =
       core_proxy.InputProcessingState.idle();
@@ -2254,6 +2264,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _currentChatIdSubscription?.cancel();
     _currentChatIdSubscription = _viewModel
         .watchCurrentChatId()
+        .map((id) => widget.embedded ? id : workspaceChatId(id))
         .distinct()
         .listen(_bindChatFlows, onError: _handleChatFlowError);
   }
@@ -2277,16 +2288,23 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _chatWindowSubscription = null;
     if (chatId == null || chatId.isEmpty) {
       setState(() {
+        if (_currentChatId != null) _changeChatSelection(null);
         _loading = false;
         _messages = const [];
-        _currentChatId = null;
+        _currentChatTitle = '';
         _currentWorkspacePath = null;
         _currentFileDirectory = null;
+        _hasOlderDisplayHistory = false;
+        _hasNewerDisplayHistory = false;
+        _isLoadingDisplayWindow = false;
+        _toolPermissionRequests = const [];
         _selectWorkspaceSession();
         if (!widget.embedded) _workspaceSession.pluginHostState = const {};
         _inputProcessingState = core_proxy.InputProcessingState.idle();
-        _publishChatContentData();
+        _inputProcessingStateNotifier.value = _inputProcessingState;
+        _chatContentDataNotifier.value = _currentChatContentData();
       });
+      _updateTopBarTitle();
       _updateTopBarActions();
       _mainLayoutController?.refreshAttachment(owner: _mainLayoutOwner);
       return;
@@ -2374,6 +2392,18 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _updateIncomingAttachmentReceiver();
   }
 
+  /// Switches the composer and display identity together, including an empty workspace.
+  void _changeChatSelection(String? chatId) {
+    _saveCurrentInputDraft();
+    _currentChatId = chatId;
+    _isMultiSelectMode = false;
+    _selectedMessageTimestamps = const <int>{};
+    _replyToMessage = null;
+    _restoreInputDraftForChat(chatId);
+    _chatUiContext = null;
+    unawaited(_reloadChatUiContext());
+  }
+
   /// Applies one routed chat-state change without replacing the message window.
   void _applyChatState(core_proxy.ChatState state, bool messagesChanged) {
     final chatChanged = _currentChatId != state.currentChatId;
@@ -2382,21 +2412,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         _currentWorkspacePath != state.currentWorkspacePath ||
         _currentFileDirectory != state.currentFileDirectory;
     if (chatChanged) {
-      _saveCurrentInputDraft();
-      _currentChatId = state.currentChatId;
+      _changeChatSelection(state.currentChatId);
       _fileSyncPromptedChats.remove(state.currentChatId);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_checkChatFileDownload());
       });
-      _isMultiSelectMode = false;
-      _selectedMessageTimestamps = const <int>{};
-      _restoreInputDraftForChat(state.currentChatId);
     }
     _currentChatTitle = state.currentChatTitle;
-    if (chatChanged) {
-      _chatUiContext = null;
-      unawaited(_reloadChatUiContext());
-    }
     _currentWorkspacePath = state.currentWorkspacePath;
     _currentFileDirectory = state.currentFileDirectory;
     _selectWorkspaceSession();
@@ -2520,6 +2542,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Runs unawaited from [_sendMessage]; a failed hook dispatch or send must stay
   /// visible as a toast instead of surfacing only as an uncaught zone error.
   Future<void> _sendMessageWithHooks(_BusyDraftSendMode busyMode) async {
+    if (_submittingMoss) return;
+    final showSubmission =
+        _currentChatId == mossConversationId &&
+        (_messageController.text.trim().isNotEmpty || _attachments.isNotEmpty);
+    if (showSubmission) {
+      _mutateChatContentData(() => _submittingMoss = true);
+    }
     try {
       await _sendMessageWithHooksInner(busyMode);
     } catch (error, stackTrace) {
@@ -2531,6 +2560,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
       if (mounted) {
         _showLocalToast(error.toString());
+      }
+    } finally {
+      if (mounted && showSubmission) {
+        _mutateChatContentData(() => _submittingMoss = false);
       }
     }
   }
@@ -2545,7 +2578,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (text.startsWith('/') && await _tryHandleSubmittedSlashCommand(text)) {
       return;
     }
-    if (_isQueueBlocked && busyMode == _BusyDraftSendMode.queue) {
+    if (_currentChatId != mossConversationId && _isQueueBlocked && busyMode == _BusyDraftSendMode.queue) {
       _clearMentionSuggestionState();
       _enqueueDraftToPendingQueue();
       return;
@@ -2569,7 +2602,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       attachments: submittedAttachments,
       replyToMessageTimestamp: _replyToMessage?.timestamp,
     );
-    if (!mounted || _currentChatId != chatId) {
+    if (!mounted ||
+        _currentChatId != chatId ||
+        (chatId == mossConversationId &&
+            _messageController.text != inputValue.text)) {
       return;
     }
     if (decision != null) {
@@ -2625,6 +2661,30 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (busyMode == _BusyDraftSendMode.interrupt) {
       await _viewModel.cancelMessage(chatId);
     }
+    if (chatId == mossConversationId) {
+      final reply = _replyToMessage;
+      final previous = _mossDraft;
+      final sameDraft = previous != null && previous.text == submittedText &&
+          previous.reply == reply?.timestamp && listEquals(previous.files, _attachments);
+      final id = sameDraft ? previous.id : nextCoreLinkRequestId(prefix: 'moss');
+      _mossDraft = (id: id, text: submittedText, reply: reply?.timestamp, files: List.of(_attachments));
+      await _viewModel.sendUserMessage(
+        submittedText,
+        chatIdOverride: chatId,
+        replyToMessage: reply,
+        submissionId: id,
+      );
+      _mossDraft = null;
+      _clearSubmittedDraft(chatId, submittedText);
+      if (!mounted || _currentChatId != chatId) return;
+      if (identical(_replyToMessage, reply)) _replyToMessage = null;
+      _clearChatFlowError();
+      _autoScrollToBottom = true;
+      _autoScrollToBottomNotifier.value = true;
+      _scheduleScrollToBottom();
+      await _refreshAttachments();
+      return;
+    }
     _clearMentionSuggestionState();
     _messageController.clear();
     _inputFocusNode.unfocus();
@@ -2675,7 +2735,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
     });
     _scheduleScrollToBottom();
-    _sendMessageAfterNextFrame(text, chatId);
+    _dispatchSubmittedMessage(text, chatId);
   }
 
   /// Requests the latest display window before ChatArea follows layout growth.
@@ -2696,23 +2756,24 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     }
   }
 
-  /// Sends the submitted text after layout has accepted the optimistic UI state.
-  void _sendMessageAfterNextFrame(String text, String chatId) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+  /// Ordinary chats start after the first feedback frame.
+  void _dispatchSubmittedMessage(String text, String chatId) {
+    final reply = _replyToMessage;
+    void send() {
       if (!mounted) {
         return;
       }
       _viewModel
           .sendUserMessage(
             text,
-            replyToMessage: _replyToMessage,
+            replyToMessage: reply,
             chatIdOverride: chatId,
           )
           .then((_) async {
             if (!mounted || _currentChatId != chatId) {
               return null;
             }
-            _replyToMessage = null;
+            if (identical(_replyToMessage, reply)) _replyToMessage = null;
             await _refreshAttachments();
             return null;
           })
@@ -2724,6 +2785,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
             if (_currentChatId != chatId) {
               return null;
             }
+            if (_viewModel.fixedConversation &&
+                _messageController.text.isEmpty) {
+              _messageController.value = TextEditingValue(
+                text: text,
+                selection: TextSelection.collapsed(offset: text.length),
+              );
+            }
             _mutateChatContentData(() {
               _errorMessage = error.toString();
               _loading = false;
@@ -2733,7 +2801,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
             });
             return null;
           });
-    });
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => send());
   }
 
   /// Cancels the active turn for the selected chat.
@@ -3407,7 +3477,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           onSelectMessageToEdit: _selectMessageToEdit,
           onRegenerateMessage: _regenerateMessage,
           onInsertSummary: _insertSummary,
-          onCreateBranch: _createBranch,
+          onCreateBranch: _viewModel.fixedConversation
+              ? null
+              : _createBranch,
           onReplyToMessage: _replyToMessageTarget,
           onToggleMultiSelectMode: _toggleMultiSelectMode,
           onToggleMessageSelection: _toggleMessageSelection,
@@ -3515,7 +3587,11 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           navigation: _messageNavigation,
           loadEntries: _loadMessageLocatorEntries,
           onToggleFavorite: _setMessageFavorite,
-          acceptsSidebarRequests: !widget.embedded && _isCurrentMainScreen,
+          acceptsSidebarRequests: widget.embedded
+              ? _viewModel.fixedConversation &&
+                  data.currentChatId == mossConversationId &&
+                  TickerMode.valuesOf(context).enabled
+              : _isCurrentMainScreen,
           child: content,
         );
       },
@@ -3593,8 +3669,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         const <PendingQueueMessageItem>[],
     bool isPendingQueueExpanded = true,
   }) {
+    final sending = _submittingMoss && _currentChatId == mossConversationId;
     return _ChatContentData(
-      loading: _loading,
+      loading: _loading || sending,
       errorMessage: _errorMessage,
       currentChatId: _currentChatId,
       hasOlderDisplayHistory: _hasOlderDisplayHistory,

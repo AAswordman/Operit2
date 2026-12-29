@@ -13,6 +13,11 @@ set(OPERIT_CARGO_ENV
   "RUSTFLAGS=-Awarnings"
   "CARGO_TERM_COLOR=never"
 )
+foreach(inference_option IN ITEMS OPERIT_ENABLE_LLAMA OPERIT_ENABLE_MNN)
+  if(DEFINED ${inference_option})
+    list(APPEND OPERIT_CARGO_ENV "${inference_option}=${${inference_option}}")
+  endif()
+endforeach()
 if(OPERIT_CARGO_HOME)
   list(APPEND OPERIT_CARGO_ENV "CARGO_HOME=${OPERIT_CARGO_HOME}")
 endif()

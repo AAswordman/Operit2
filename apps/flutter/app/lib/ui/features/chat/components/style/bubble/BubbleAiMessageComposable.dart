@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     show MessagePartKind;
 import 'package:operit2/l10n/AppLocalization.dart';
+import 'package:operit2/ui/features/moss/MossChrome.dart';
+import 'package:operit2/ui/features/moss/MossReplyActivity.dart';
 import 'package:operit_ui/operit_ui.dart'
     show
         OperitFontWeight,
@@ -29,6 +31,7 @@ import 'BubbleSurface.dart';
 class BubbleAiMessageComposable extends StatefulWidget {
   const BubbleAiMessageComposable({
     super.key,
+    this.moss = false,
     required this.message,
     required this.backgroundColor,
     required this.textColor,
@@ -48,9 +51,11 @@ class BubbleAiMessageComposable extends StatefulWidget {
     this.onAvatarLongPressMention,
     this.onIdentityTap,
     this.splitMarkdownContent,
+    this.inlineContent,
   });
 
   final ChatUiMessage message;
+  final bool moss;
   final Color backgroundColor;
   final Color textColor;
   final ThemeSurfaceStyle surfaceStyle;
@@ -69,6 +74,7 @@ class BubbleAiMessageComposable extends StatefulWidget {
   final void Function(String roleName)? onAvatarLongPressMention;
   final VoidCallback? onIdentityTap;
   final MarkdownContentSplitter? splitMarkdownContent;
+  final Widget? inlineContent;
 
   @override
   State<BubbleAiMessageComposable> createState() =>
@@ -131,13 +137,6 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
     final textColor = widget.textColor;
     final showThinkingProcess =
         widget.forceShowThinkingProcess || snapshot.showThinkingProcess;
-    final roleNameText = bubbleAiPrimaryTitle(widget.message, snapshot);
-    final metadataText = _metadataText(widget.message, snapshot, l10n: l10n);
-    final tooltipText = formatMessageMetadataTooltip(
-      widget.message,
-      snapshot,
-      l10n: l10n,
-    );
     final avatarImagePath = widget.avatarImagePath;
     final messageFontFamily = operitMessageFontFamily(snapshot, isUser: false);
     final messageFontFamilyFallback = operitMessageFontFamilyFallback(
@@ -164,7 +163,10 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
       widget.bubbleContentPaddingRight,
       12,
     );
-    final image = _singleMarkdownImage(widget.message);
+    final image =
+        ChatReplyStreamScope.maybeOf(context)?.awaitingDescriptor == true
+        ? null
+        : _singleMarkdownImage(widget.message);
     final renderIdentity = _messageRenderIdentity(widget.message);
 
     final messageBody = Theme(
@@ -198,6 +200,70 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
       ),
     );
 
+    if (widget.moss) {
+      // Text-free deliveries are already represented by the file card below.
+      if (widget.inlineContent == null && widget.message.contentStream == null &&
+          widget.message.parts.every(
+            (part) =>
+                part.kind == MessagePartKind.markdown &&
+                part.content.trim().isEmpty,
+          )) {
+        return const SizedBox.shrink();
+      }
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final width = MossChrome.bubbleWidth(
+            constraints.maxWidth,
+            user: false,
+          );
+          if (image != null && widget.inlineContent == null) {
+            return _AiImageOnlyBubble(
+              image: image,
+              textColor: textColor,
+              enablePreview: widget.enableDialogs,
+              maxWidth: width,
+            );
+          }
+          return Align(
+            alignment: Alignment.centerLeft,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: width, minHeight: 44),
+              child: _AiBubbleBody(
+                backgroundColor: backgroundColor,
+                bubbleShape: MossChrome.replyShape,
+                imageStyle: null,
+                surfaceStyle: ThemeSurfaceStyle.normal,
+                contentPadding: MossChrome.bubbleInsets,
+                forceExpandedWidth: _shouldUseExpandedBubbleLayout(
+                  _rendererState,
+                ),
+                messageBody: widget.inlineContent == null
+                    ? messageBody
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [messageBody, widget.inlineContent!],
+                      ),
+              ),
+            ),
+          );
+        },
+      );
+    }
+    final roleNameText = bubbleAiPrimaryTitle(widget.message, snapshot);
+    final compactMoss = MossReplyActivity.inMoss(context);
+    final metadataText = _metadataText(
+      widget.message,
+      snapshot,
+      l10n: l10n,
+      compactMoss: compactMoss,
+    );
+    final tooltipText = formatMessageMetadataTooltip(
+      widget.message,
+      snapshot,
+      l10n: l10n,
+      compactMoss: compactMoss,
+    );
     final isInteracting = _isMessageHovered || _isMessageTouched;
     final layoutChild = snapshot.bubbleWideLayoutEnabled
         ? _WideAiBubbleLayout(
@@ -763,13 +829,19 @@ String _metadataText(
   ChatUiMessage message,
   ThemePreferenceSnapshot snapshot, {
   AppLocalizations? l10n,
+  required bool compactMoss,
 }) {
   final parts = <String>[];
   final modelProvider = formatModelProviderLabel(message, snapshot);
   if (modelProvider.isNotEmpty) {
     parts.add(modelProvider);
   }
-  final stats = formatMessageStatsText(message, snapshot, l10n: l10n);
+  final stats = formatMessageStatsText(
+    message,
+    snapshot,
+    l10n: l10n,
+    compactMoss: compactMoss,
+  );
   if (stats.isNotEmpty) {
     parts.add(stats);
   }

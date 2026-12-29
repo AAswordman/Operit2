@@ -12,6 +12,7 @@
 #include <array>
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
 #include <exception>
 #include <filesystem>
 #include <optional>
@@ -164,6 +165,54 @@ void ConfigureOperitNotificationProtocol() {
                        static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t))),
       "Failed to set the Operit notification protocol command.");
   ::RegCloseKey(command_key);
+}
+
+constexpr char kMossChromeOrigin[] =
+    "chrome-extension://ajelpdgfflpbdelhcaijbdbilmiffkmi/";
+
+/// Registers the current desktop executable with Chrome for this Windows user.
+bool RegisterMossChromeNativeHost() {
+  PWSTR roaming = nullptr;
+  if (FAILED(::SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roaming))) {
+    return false;
+  }
+  const std::filesystem::path directory =
+      std::filesystem::path(roaming) / OPERIT_WIDEN(OPERIT_APP_NAME) / L"chrome";
+  ::CoTaskMemFree(roaming);
+  std::array<wchar_t, 32768> executable{};
+  const DWORD length = ::GetModuleFileNameW(nullptr, executable.data(),
+                                           static_cast<DWORD>(executable.size()));
+  if (length == 0 || length == executable.size()) return false;
+  const auto executable_path = std::filesystem::path(executable.data()).u8string();
+  const auto manifest = directory / L"app.operit.moss.json";
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (error) return false;
+  std::ofstream output(manifest, std::ios::binary | std::ios::trunc);
+  output << R"({"name":"app.operit.moss","description":"Operit MOSS","type":"stdio","path":")";
+  for (const auto byte : executable_path) {
+    const char ch = static_cast<char>(byte);
+    if (ch == '\\' || ch == '"') output.put('\\');
+    output.put(ch);
+  }
+  output << R"(","allowed_origins":[")" << kMossChromeOrigin << R"("]})";
+  output.close();
+  if (!output) return false;
+  const auto& path = manifest.native();
+  return ::RegSetKeyValueW(HKEY_CURRENT_USER,
+      L"Software\\Google\\Chrome\\NativeMessagingHosts\\app.operit.moss",
+      nullptr, REG_SZ, path.c_str(),
+      static_cast<DWORD>((path.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+}
+
+/// Handles Chrome's stdio invocation before console setup or Flutter startup.
+int RunMossChromeNativeHost() {
+  HMODULE library = ::LoadLibraryExW(L"operit_flutter_bridge.dll", nullptr,
+      LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+  if (!library) return EXIT_FAILURE;
+  const auto run = reinterpret_cast<int (*)()>(
+      ::GetProcAddress(library, "operit_moss_chrome_native_main"));
+  return run ? run() : EXIT_FAILURE;
 }
 
 /// Extracts the notification protocol URI from a Flutter desktop command line.
@@ -344,14 +393,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
         !::SetEnvironmentVariableW(L"OPERIT_DEBUG_VARIANT", OPERIT_WIDEN(OPERIT_DEBUG_ENV_VALUE))) {
       throw std::runtime_error("Cannot set the Operit Host identity");
     }
+    std::vector<std::string> command_line_arguments =
+        GetCommandLineArguments();
+    if (!command_line_arguments.empty() && command_line_arguments.front() == kMossChromeOrigin) {
+      return RunMossChromeNativeHost();
+    }
     // Attach to console when present (e.g., 'flutter run') or create a
     // new console when running with a debugger.
     if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
       CreateAndAttachConsole();
     }
 
-    std::vector<std::string> command_line_arguments =
-        GetCommandLineArguments();
     int cli_exit_code = 0;
     if (ForwardHeadlessSubcommandToOperitCli(command_line_arguments,
                                              &cli_exit_code)) {
@@ -411,6 +463,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
         }
         ::CoUninitialize();
         return EXIT_SUCCESS;
+      }
+      if (!RegisterMossChromeNativeHost()) {
+        ::OutputDebugStringW(L"Could not register the Operit MOSS Chrome native host.\n");
       }
     }
     const std::optional<std::string> notification_activation =

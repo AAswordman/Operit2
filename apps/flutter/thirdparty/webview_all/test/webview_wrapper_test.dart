@@ -105,7 +105,7 @@ void main() {
       platform.receivedPromptMessage = request.message;
       return 'typed';
     });
-    final String promptText = await platform.onJavaScriptTextInputDialog!(
+    final String? promptText = await platform.onJavaScriptTextInputDialog!(
       const JavaScriptTextInputDialogRequest(
         message: 'prompt',
         url: 'https://example.test/',

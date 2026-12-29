@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="188" viewBox="0 0 240 188" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <linearGradient id="rim" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#e1ebff"/>
+      <stop offset=".46" stop-color="#a6beff"/>
+      <stop offset="1" stop-color="#6868ae"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#a6beff" stop-opacity=".34"/>
+      <stop offset=".48" stop-color="#a6beff" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#a6beff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="spark">
+      <stop stop-color="#e1ebff"/>
+      <stop offset=".18" stop-color="#a6beff" stop-opacity=".82"/>
+      <stop offset="1" stop-color="#a6beff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wash" x1=".25" y1="0" x2=".7" y2="1">
+      <stop stop-color="#c7e9ff" stop-opacity=".54"/><stop offset=".53" stop-color="#35477d" stop-opacity=".72"/><stop offset="1" stop-color="#c7e9ff" stop-opacity=".28"/>
+    </linearGradient>
+    <radialGradient id="crystal" cx=".32" cy=".25" r=".8">
+      <stop stop-color="#fff"/><stop offset=".37" stop-color="#bfdcff"/><stop offset=".77" stop-color="#768bda"/><stop offset="1" stop-color="#544d9e"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="135" cy="98" rx="92" ry="86" fill="url(#halo)"/>
+  <g stroke-width=".85" stroke="#a8b8ff">
+    <path opacity=".48" d="M51 89C114 31 145 167 217 76M50 97C111 43 151 176 218 84M49 105C110 55 157 186 219 92M48 113C109 67 164 195 220 100M47 121C108 79 171 204 221 108"/>
+    <path opacity=".32" d="M76 77Q80 42 124 32M152 32Q183 39 201 72M78 129Q116 181 173 148"/>
+  </g>
+  <g stroke="url(#rim)" stroke-width="1.4" fill="#1d3154">
+    <rect x="94" y="52" width="9" height="85" rx="4.5"/>
+    <rect x="131" y="35" width="9" height="117" rx="4.5"/>
+    <rect x="168" y="48" width="9" height="92" rx="4.5"/>
+  </g>
+  <g stroke-width="2.7" stroke="#bacbff">
+    <path d="M98.5 81v51m37-21v36m37-81v69"/>
+  </g>
+  <g fill="url(#halo)">
+    <circle cx="98.5" cy="81" r="29"/><circle cx="135.5" cy="111" r="29"/><circle cx="172.5" cy="66" r="29"/>
+  </g>
+  <g fill="#344575" stroke="#dee8ff" stroke-width="1.3">
+    <circle cx="98.5" cy="81" r="13"/><circle cx="135.5" cy="111" r="13"/><circle cx="172.5" cy="66" r="13"/>
+  </g>
+  <g fill="url(#crystal)" stroke="#d3dbff">
+    <circle cx="98.5" cy="81" r="9.5"/><circle cx="135.5" cy="111" r="9.5"/><circle cx="172.5" cy="66" r="9.5"/>
+  </g>
+  <path stroke="#c3cdff" stroke-width=".95" d="M85 105h-4m4 7h-8m8 7h-4m4 7h-8M122 54h-5m5 7h-8m8 7h-5m5 7h-8m8 7h-5M186 97h4m-4 7h8m-8 7h4m-4 7h8"/>
+  <path d="M70 61V36l19-7v22l-2 1V36l-15 5v19Z" fill="#dfe6ff" stroke="#d2dcff"/>
+  <g fill="url(#rim)"><ellipse cx="66" cy="61" rx="6" ry="4" transform="rotate(-23 66 61)"/><ellipse cx="84" cy="52" rx="6" ry="4" transform="rotate(-23 84 52)"/></g>
+  <circle cx="202" cy="51" r="15" fill="url(#spark)"/>
+  <path d="M202 39l2 10 7 2-7 2-2 9-2-9-7-2 7-2ZM117 137l1 5 4 1-4 1-1 5-1-5-4-1 4-1Z" fill="#e5edff"/>
+</svg>

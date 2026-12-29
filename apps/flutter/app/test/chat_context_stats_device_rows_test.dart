@@ -74,8 +74,10 @@ void main() {
 
         const error =
             '传输文件时，等待 Mac mini 响应超时。\nfile transfer: peer response timed out';
-        await tester.tap(find.byType(TopBarDynamicCapsule));
+        // The details popup owns the top-bar hit region until dismissed.
+        await tester.tapAt(tester.getCenter(find.byType(TopBarDynamicCapsule)));
         await tester.pumpAndSettle();
+        expect(find.text('正在交换数据记录'), findsNothing);
         bridge.syncEvents.add([
           _syncProgress('relay', error: error, retry: true),
         ]);
@@ -329,21 +331,32 @@ void main() {
       expect(bridge.switchCalls, isEmpty);
 
       await tester.tap(_deviceSemantics(_devices[2].deviceName, '在线 · 2 跳中继'));
+      // The anchor schedules the menu overlay rebuild after its own frame.
+      // Keep the route request pending while the overlay renders the target.
+      await tester.pump();
       await tester.pump();
       expect(bridge.switchCalls, hasLength(1));
       final request = bridge.switchCalls.single;
       expect(request.target, 'core/server.runtimeRemoteLinkService');
       expect(request.args, {'chatId': 'chat', 'targetNodeId': 'relay'});
-      expect(find.byType(M3LoadingIndicator), findsOneWidget);
+      final switching = _deviceSemantics(
+        _devices[2].deviceName,
+        '正在切换，在线 · 2 跳中继',
+      );
+      final indicator = find.byType(M3LoadingIndicator);
+      expect(indicator, findsOneWidget);
+      expect(
+        find.descendant(of: switching, matching: indicator),
+        findsOneWidget,
+      );
       expect(_selectedRow(_devices[1].deviceName), findsOneWidget);
       expect(_selectedRow(_devices[2].deviceName), findsNothing);
-      await tester.tap(
-        _deviceSemantics(_devices[2].deviceName, '正在切换，在线 · 2 跳中继'),
-      );
+      await tester.tap(switching);
       expect(bridge.switchCalls, hasLength(1));
       bridge.switchGate!.complete();
       await tester.pumpAndSettle();
-      expect(find.byType(M3LoadingIndicator), findsNothing);
+      expect(switching, findsNothing);
+      expect(indicator, findsNothing);
       expect(_selectedRow(_devices[1].deviceName), findsNothing);
       expect(_selectedRow(_devices[2].deviceName), findsOneWidget);
 
@@ -766,6 +779,7 @@ void main() {
       );
       expect(find.textContaining('97.7k / 850k (最大 1M)'), findsOneWidget);
       expect(find.text('缓存命中 81.2%'), findsOneWidget);
+      expect(find.byTooltip('累计输入缓存命中 1706040 tokens'), findsOneWidget);
       expect(find.text('剩余 752k'), findsOneWidget);
 
       await tester.tap(find.text('仪表'));

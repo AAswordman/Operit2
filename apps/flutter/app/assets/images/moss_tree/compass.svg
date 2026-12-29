@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="188" viewBox="0 0 240 188" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <linearGradient id="rim" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#f2e8ff"/>
+      <stop offset=".46" stop-color="#c5adff"/>
+      <stop offset="1" stop-color="#766ab6"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#c5adff" stop-opacity=".34"/>
+      <stop offset=".48" stop-color="#c5adff" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#c5adff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="spark">
+      <stop stop-color="#f2e8ff"/>
+      <stop offset=".18" stop-color="#c5adff" stop-opacity=".82"/>
+      <stop offset="1" stop-color="#c5adff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="enamel" x1=".25" y1="0" x2=".7" y2="1">
+      <stop stop-color="#dcd5ff" stop-opacity=".41"/>
+      <stop offset=".34" stop-color="#9385eb" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#584998" stop-opacity=".53"/>
+    </linearGradient>
+  </defs>
+  <circle cx="136" cy="91" r="84" fill="url(#halo)"/>
+  <g transform="translate(137 90) rotate(26)">
+    <circle r="61" stroke="#b2a8fc" stroke-width=".65" opacity=".46"/>
+    <circle r="49" stroke="url(#rim)" stroke-width="1.4"/>
+    <circle r="45" stroke="url(#rim)" stroke-width=".75" fill="url(#enamel)"/>
+    <circle r="36" stroke="#c1baff" stroke-width=".6" opacity=".68"/>
+    <path d="M0-47v9m47 38h-9m-38 47v-9m-47-38h9M-33-33l6 6m60-6-6 6m6 60-6-6m-60 6 6-6" stroke="#e4dfff" stroke-width="1.65"/>
+    <path d="M-17-40l1 3M17-40l-1 3M40-17l-3 1M40 17l-3-1M17 40l-1-3M-17 40l1-3M-40 17l3-1M-40-17l3 1" stroke="#d5cfff"/>
+    <path d="M-22 22l8-18-7-25 20 9 22-9-9 23 10 20-22-9Z" fill="#978adf" stroke="#c6bfff" opacity=".68"/>
+    <path d="M0-45L10-9 31 0 10 9 0 45-10 9-31 0-10-9Z" stroke="#ebd8ff" stroke-width=".95" fill="#413981"/>
+    <path d="M0-45L10-9 0 0ZM-31 0L-10-9 0 0ZM0 45L-10 9 0 0ZM31 0L10 9 0 0Z" fill="url(#rim)"/>
+    <path d="M0-45V45M-31 0H31" stroke="#e8e1ff" stroke-width=".9"/>
+    <path d="M-54 0h-8m124 0h-8M0 54v8m0-116v-8" stroke="#e4dfff"/>
+    <circle r="8" fill="#443a6b" stroke="#c4b8ff"/>
+    <circle r="4.8" fill="#efe0ff"/>
+  </g>
+  <path d="M89 68C28 128 87 158 177 97C248 49 219 35 190 46" stroke="url(#rim)" stroke-width=".9"/>
+  <path d="M83 121l-9 12 21-3M170 26l-6 9 9 6 6-9Z" stroke="#ebd7ff" stroke-width=".85"/>
+  <g fill="url(#spark)"><circle cx="137" cy="90" r="20"/><circle cx="86" cy="47" r="11"/><circle cx="197" cy="120" r="12"/><circle cx="183" cy="89" r="7"/></g>
+  <path fill="#f1e4ff" d="M86 37l1.5 8.4 7 1.6-7 1.6L86 57l-1.5-8.4-7-1.6 7-1.6ZM197 112l1.3 6.7 5.5 1.3-5.5 1.4-1.3 6.6-1.2-6.6-5.8-1.4 5.8-1.3ZM137 79l2 9 8 2-8 2-2 9-2-9-8-2 8-2ZM123 18l1 5 4 1-4 1-1 5-1-5-4-1 4-1Z"/>
+  <path d="M65 86a74 74 0 0 1 118-52M188 37l5 6m14 33q5 13 0 26m-17 31q-12 16-24 19m-62-3q-11-3-16-10" stroke="#c6aff9" stroke-width=".7" opacity=".49"/>
+  <ellipse cx="136" cy="161" rx="58" ry="9" fill="url(#halo)"/>
+  <path d="M100 158h24m6 0h28m-46 5h44m4 0h8m-48 4h25" stroke="#bdabff" stroke-width=".7" opacity=".55"/>
+</svg>

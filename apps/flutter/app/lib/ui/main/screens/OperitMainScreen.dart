@@ -22,6 +22,7 @@ import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../features/chat/components/NewChatIntro.dart';
 import '../../features/chat/viewmodel/ChatSelectionTransition.dart';
+import '../../features/moss/MossConversation.dart';
 import '../components/AppContent.dart';
 import '../components/DrawerConversationState.dart';
 import '../components/SidebarChatCreation.dart';
@@ -36,6 +37,7 @@ import '../navigation/AppNavigationModels.dart';
 import '../navigation/AppRouteCatalog.dart';
 import '../navigation/ToolPkgCatalogChangeBus.dart';
 import 'OperitScreens.dart';
+import 'ScreenRouteRegistry.dart';
 import '../../features/packages/screens/ToolPkgUiLauncherScreen.dart';
 
 /// Decides whether startup already has a conversation to show.
@@ -518,10 +520,10 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
         return;
       }
       _drawerConversationState.value = DrawerConversationState(
-        histories: List<core_proxy.ChatHistoryListItem>.unmodifiable(histories),
+        histories: List<core_proxy.ChatHistoryListItem>.unmodifiable(histories.where((chat) => chat.id != mossConversationId)),
         activeStreamingChatIds: currentState.activeStreamingChatIds,
         attention: currentState.attention,
-        currentChatId: currentChatId,
+        currentChatId: workspaceChatId(currentChatId),
         loading: false,
       );
     } catch (error, stackTrace) {
@@ -553,7 +555,7 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
             final state = _drawerConversationState.value;
             _drawerConversationState.value = DrawerConversationState(
               histories: List<core_proxy.ChatHistoryListItem>.unmodifiable(
-                histories,
+                histories.where((chat) => chat.id != mossConversationId),
               ),
               activeStreamingChatIds: state.activeStreamingChatIds,
               attention: state.attention,
@@ -593,7 +595,7 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
               histories: state.histories,
               activeStreamingChatIds: state.activeStreamingChatIds,
               attention: state.attention,
-              currentChatId: chatId,
+              currentChatId: workspaceChatId(chatId),
               errorMessage: state.errorMessage,
               loading: state.loading,
             );
@@ -730,6 +732,12 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
           .where((entry) => entry.surface == NavigationSurface.systemAssistant)
           .firstOrNull;
       if (assistant != null) _navigateToNavigationEntry(assistant);
+      return;
+    }
+    if (chatId == mossConversationId) {
+      _navigateToNavigationEntry(
+        _navigationModel.navigationEntriesById[ScreenRouteRegistry.mossEntryId]!,
+      );
       return;
     }
     ChatSelectionTransition.begin(chatId);

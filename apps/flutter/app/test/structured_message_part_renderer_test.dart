@@ -17,12 +17,203 @@ import 'package:operit2/ui/common/markdown/MarkdownTextReveal.dart';
 import 'package:operit2/ui/common/markdown/XmlRenderPluginRegistry.dart';
 import 'package:operit2/ui/features/chat/components/part/CustomXmlRenderer.dart';
 import 'package:operit2/ui/features/chat/components/part/FileDiffDisplay.dart';
+import 'package:operit2/ui/features/chat/components/part/MinimalChatActivity.dart';
 import 'package:operit2/ui/features/chat/components/part/StructuredMessagePartRenderer.dart';
 import 'package:operit2/ui/features/chat/components/part/ThinkToolsXmlNodeGrouper.dart';
+import 'package:operit2/ui/features/chat/components/part/ToolCallResultMergeRender.dart';
 import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.dart';
 
 /// Verifies semantic message parts keep the established XML render behavior.
 void main() {
+  group('minimal chat activity', () {
+    const grouper = ThinkToolsXmlNodeGrouper(showThinkingProcess: true);
+    final setting = UserPreferencesManager.minimalChatActivity;
+    final header = find.byType(MinimalActivitySummary);
+
+    setUp(() {
+      final previous = setting.value;
+      setting.value = true;
+      addTearDown(() => setting.value = previous);
+    });
+
+    testWidgets('one summary restores steps around visible prose and status', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _messagePartApp([
+          _activityPart(MessagePartKind.thinking),
+          _minimalPart(1, MessagePartKind.toolCall, call: 'a'),
+          _minimalPart(2, MessagePartKind.markdown, text: 'Between steps'),
+          _minimalPart(3, MessagePartKind.toolCall, call: 'b'),
+          _minimalPart(4, MessagePartKind.toolResult, call: 'b'),
+          _minimalPart(
+            5,
+            MessagePartKind.toolResult,
+            call: 'a',
+            text: 'permission denied',
+            attributes: const {'status': 'FAILED'},
+          ),
+          _minimalPart(
+            6,
+            MessagePartKind.status,
+            attributes: const {'type': 'completion'},
+          ),
+          _minimalPart(7, MessagePartKind.markdown, text: 'Final answer'),
+        ], nodeGrouper: grouper),
+      );
+      await tester.pumpAndSettle();
+      final prose = find.text('Between steps', findRichText: true);
+      expect(header, findsOneWidget);
+      expect(find.textContaining('2 calls'), findsOneWidget);
+      expect(find.text('1 failed'), findsOneWidget);
+      expect(prose, findsOneWidget);
+      expect(find.text('✓ Task completed'), findsOneWidget);
+      expect(find.text('Final answer', findRichText: true), findsOneWidget);
+      expect(find.byType(ToolCallRow), findsNothing);
+      expect(find.byType(SemanticMessagePart), findsOneWidget);
+
+      await tester.tap(header);
+      await tester.pumpAndSettle();
+      final rows = find.byType(ToolCallRow);
+      expect(rows, findsNWidgets(2));
+      expect(
+        tester.widget<ToolCallRow>(rows.first).presentation.isSuccess,
+        isFalse,
+      );
+      expect(
+        tester.getTopLeft(rows.first).dy,
+        lessThan(tester.getTopLeft(prose).dy),
+      );
+      expect(
+        tester.getTopLeft(rows.last).dy,
+        greaterThan(tester.getTopLeft(prose).dy),
+      );
+      await tester.tap(header);
+      await tester.pumpAndSettle();
+      expect(rows, findsNothing);
+      expect(prose, findsOneWidget);
+    });
+
+    testWidgets('live updates respect disclosure and keep one subscription', (
+      tester,
+    ) async {
+      final source = StreamController<MarkdownStreamEvent>();
+      addTearDown(source.close);
+      await tester.pumpWidget(
+        _messagePartApp(
+          const [],
+          contentStream: source.stream,
+          nodeGrouper: grouper,
+        ),
+      );
+      Future<void> send(MessagePart part) async {
+        source.add(_semanticEvent('part', part.toJson()));
+        await tester.pump();
+        await tester.pump(markdownStreamRenderInterval);
+      }
+
+      await send(_activityPart(MessagePartKind.thinking));
+      expect(header, findsOneWidget);
+      expect(find.byType(SemanticMessagePart), findsNothing);
+      await send(_minimalPart(1, MessagePartKind.toolCall, call: 'a'));
+      expect(find.byType(ToolCallRow), findsNothing);
+      expect(find.textContaining('Executing'), findsOneWidget);
+      await tester.tap(header);
+      await tester.pump();
+      await send(_minimalPart(2, MessagePartKind.toolCall, call: 'b'));
+      expect(find.byType(ToolCallRow), findsNWidgets(2));
+      await tester.tap(header);
+      await tester.pump();
+      await send(_minimalPart(3, MessagePartKind.toolResult, call: 'a'));
+      expect(find.byType(ToolCallRow), findsNothing);
+      setting.value = false;
+      await tester.pump();
+      expect(header, findsNothing);
+      expect(find.byType(ToolCallRow), findsNWidgets(2));
+      setting.value = true;
+      await tester.pump();
+      await send(_minimalPart(4, MessagePartKind.toolResult, call: 'b'));
+      expect(source.hasListener, isTrue);
+      source.add(_markdownEvent('completed'));
+      await tester.pump();
+      await tester.pump(markdownStreamRenderInterval);
+      expect(header, findsOneWidget);
+      expect(find.textContaining('Executing'), findsNothing);
+      expect(find.byType(ToolCallRow), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets(
+      'embedded activity shares the reply header and honors hidden thinking',
+      (tester) async {
+        await tester.pumpWidget(
+          _messagePartApp(
+            [
+              _activityPart(MessagePartKind.thinking),
+              _minimalPart(1, MessagePartKind.toolCall, call: 'a'),
+              _minimalPart(
+                2,
+                MessagePartKind.markdown,
+                text:
+                    '<think>private</think><tool name="read_file"></tool>'
+                    '<tool_result name="read_file">done</tool_result>Answer',
+              ),
+            ],
+            showThinkingProcess: false,
+            mergeRender: const ToolCallResultMergeRender(),
+            nodeGrouper: const ThinkToolsXmlNodeGrouper(
+              showThinkingProcess: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(header, findsOneWidget);
+        expect(
+          tester.widget<MinimalActivitySummary>(header).counts.thinking,
+          0,
+        );
+        expect(tester.widget<MinimalActivitySummary>(header).counts.calls, 2);
+        expect(find.text('Answer', findRichText: true), findsOneWidget);
+        expect(find.byType(ToolCallRow), findsNothing);
+        await tester.tap(header);
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('private', findRichText: true),
+          findsNothing,
+        );
+        expect(find.byType(ToolCallRow), findsNWidgets(2));
+      },
+    );
+
+    testWidgets('a file diff stays closed until its own tool row is opened', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _messagePartApp([
+          _minimalPart(
+            0,
+            MessagePartKind.toolResult,
+            call: 'edit',
+            text:
+                '<file-diff path="main.dart" details="updated">+line</file-diff>',
+            attributes: const {
+              'display': '{"label":{"en":"Edit"},"resultRenderer":"fileDiff"}',
+            },
+          ),
+        ], nodeGrouper: grouper),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ToolCallRow), findsNothing);
+      await tester.tap(header);
+      await tester.pumpAndSettle();
+      expect(find.byType(FileDiffDisplay), findsNothing);
+      await tester.tap(find.text('Edit'));
+      await tester.pumpAndSettle();
+      expect(find.byType(FileDiffDisplay), findsOneWidget);
+    });
+  });
+
   testWidgets('keeps streamed paragraphs in arrival order across tool rounds', (
     tester,
   ) async {
@@ -1972,6 +2163,7 @@ Widget _messagePartApp(
   bool showThinkingProcess = true,
   bool initialThinkingExpanded = false,
   required MarkdownNodeGrouper nodeGrouper,
+  MarkdownNodeMergeRender mergeRender = const NoopMarkdownNodeMergeRender(),
   Future<List<MarkdownStreamEvent>> Function(String) splitMarkdownContent =
       _splitMarkdownContent,
 }) {
@@ -1990,6 +2182,7 @@ Widget _messagePartApp(
         streamState: StreamMarkdownRendererState(),
         splitMarkdownContent: splitMarkdownContent,
         nodeGrouper: nodeGrouper,
+        mergeRender: mergeRender,
       ),
     ),
   );
@@ -2070,6 +2263,26 @@ class _CountingArguments extends MapBase<String, ToolArgumentValue> {
   @override
   ToolArgumentValue? remove(Object? key) => data.remove(key);
 }
+
+/// Supplies distinct identities for interleaved reply steps and their results.
+MessagePart _minimalPart(
+  int sequence,
+  MessagePartKind kind, {
+  String? call,
+  String text = '',
+  Map<String, String> attributes = const {},
+}) => MessagePart(
+  partId: 'part-$sequence',
+  sequence: sequence,
+  kind: kind,
+  content: text,
+  toolCallId: call,
+  toolName: call == null ? null : 'read_file',
+  attributes: attributes,
+  arguments: kind == MessagePartKind.toolCall
+      ? const ToolCallArguments(values: {})
+      : null,
+);
 
 /// Builds activity identities for live-versus-history presentation checks.
 MessagePart _activityPart(MessagePartKind kind) => MessagePart(

@@ -6,11 +6,13 @@ import 'dart:convert';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart' show Ticker, TickerProvider;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     hide ChatMessageLocatorPreview;
@@ -25,13 +27,20 @@ import 'package:operit2/ui/common/markdown/StreamMarkdownRendererState.dart';
 import 'package:operit2/ui/features/chat/components/ChatArea.dart';
 import 'package:operit2/ui/features/chat/components/ChatMessageExtent.dart';
 import 'package:operit2/ui/features/chat/components/ChatScrollNavigator.dart';
+import 'package:operit2/ui/features/chat/components/ChatScrollRailGeometry.dart';
 import 'package:operit2/ui/features/chat/components/MessageContextMenu.dart';
+import 'package:operit2/ui/features/chat/components/TransformedChatMessage.dart'
+    show chatMessageProjectionEnabled;
 import 'package:operit2/ui/features/chat/components/part/StructuredMessagePartRenderer.dart';
+import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.dart';
 import 'package:operit2/ui/features/chat/components/part/ThinkToolsXmlNodeGrouper.dart';
 import 'package:operit2/ui/features/chat/components/style/cursor/CursorStyleChatMessage.dart';
 import 'package:operit2/ui/features/chat/components/style/common/ChatTimelineMarker.dart';
 import 'package:operit2/ui/features/chat/components/style/bubble/BubbleAiMessageComposable.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
+import 'package:operit2/ui/features/moss/MossConversation.dart'
+    show mossConversationId;
+import 'package:operit2/ui/features/moss/MossReplyActivity.dart' show MossReplica;
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 /// Counts how many positions the owner controller holds at once.
@@ -50,6 +59,8 @@ class _PositionPeakController extends ScrollController {
 
 /// Verifies transcript rendering and scroll ownership across asynchronous updates.
 void main() {
+  setUpAll(ClientLogger.initialize);
+
   for (final style in ['bubble', 'cursor']) {
     testWidgets('$style switch marker edits and deletes its own instruction', (
       tester,
@@ -374,57 +385,73 @@ void main() {
       final scroll = ScrollController();
       final autoScroll = ValueNotifier(true);
       final bridge = _ScriptedGeneratedChatBridge()
-        ..deferMessageProjections = true;
+        ..deferMessageProjections = chatMessageProjectionEnabled;
+      final ready = {
+        for (final id in ['first', 'second', 'third']) id: Completer<void>(),
+      };
+      final requested = <String>[];
       addTearDown(scroll.dispose);
       addTearDown(autoScroll.dispose);
       addTearDown(bridge.dispose);
-      final messages = [
-        for (var index = 1; index <= 80; index++) _heightTestMessage(index),
-      ];
       Widget render(String chatId) => _chatArea(
         currentChatId: chatId,
         bridge: bridge,
-        messages: messages,
+        messages: [
+          for (var index = 1; index <= 80; index++)
+            _heightTestMessageWithContent(index, '$chatId row $index'),
+        ],
+        splitMarkdownContent: (content) async {
+          requested.add(content);
+          await ready[chatId]!.future;
+          return _splitMarkdownContent(content);
+        },
         isLoading: false,
         scrollController: scroll,
         autoScrollToBottom: autoScroll,
       );
       await tester.pumpWidget(render('first'));
       expect(find.byType(CustomScrollView), findsOneWidget);
-      expect(bridge.delayedProjections, isNotEmpty);
-      expect(
-        (bridge.delayedProjections.first.message as List).length,
-        lessThan(40),
-      );
+      // Projection is optional. In both modes keep the actual Markdown
+      // requests pending while switching between equal-timestamp histories.
+      if (chatMessageProjectionEnabled) {
+        expect(bridge.delayedProjections, isNotEmpty);
+        expect(
+          (bridge.delayedProjections.first.message as List).length,
+          lessThan(40),
+        );
+      } else {
+        expect(requested, contains('first row 80'));
+      }
       await tester.pumpWidget(render('second'));
       final oldRequests = bridge.delayedProjections.length;
       await tester.pumpWidget(render('third'));
+      bridge.deferMessageProjections = false;
       for (var index = 0; index < oldRequests; index++) {
         bridge.completeMessageProjection(index);
       }
-      await tester.pump();
-      expect(find.byType(CustomScrollView), findsOneWidget);
-      expect(find.text('Height row 80 line 0'), findsNothing);
-      for (var round = 0; round < 10; round++) {
-        final requests = bridge.delayedProjections.toList();
-        for (var index = 0; index < requests.length; index++) {
-          if (!requests[index].result.isCompleted) {
-            bridge.completeMessageProjection(index);
-          }
-        }
-        await tester.pump(const Duration(milliseconds: 16));
-      }
+      ready['first']!.complete();
+      ready['second']!.complete();
       await tester.pumpAndSettle();
-      expect(find.text('Height row 80 line 0'), findsOneWidget);
-      final requested = bridge.delayedProjections.expand(
+      expect(find.byType(CustomScrollView), findsOneWidget);
+      expect(find.text('first row 80'), findsNothing);
+      expect(find.text('second row 80'), findsNothing);
+      expect(find.text('third row 80'), findsNothing);
+      for (var i = oldRequests; i < bridge.delayedProjections.length; i++) {
+        bridge.completeMessageProjection(i);
+      }
+      ready['third']!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('third row 80'), findsOneWidget);
+      expect(requested, contains('third row 80'));
+      for (final id in ready.keys) {
+        expect(requested, isNot(contains('$id row 1')));
+      }
+      final projected = bridge.delayedProjections.expand(
         (request) => request.message as List,
       );
       expect(
-        requested.any(
-          (message) =>
-              (message as Map)['timestamp'] == messages.first.timestamp,
-        ),
-        false,
+        projected.any((message) => (message as Map)['timestamp'] == 80001),
+        isFalse,
       );
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
@@ -442,9 +469,12 @@ void main() {
     content: imageSource,
     toolCallId: null,
     toolName: null,
-    attributes: {'file_base_path': ?base},
+    attributes: {
+      'file_base_path': ?base,
+      if (base != null) 'file_node_id': 'origin',
+    },
   );
-  Future<void> settleImages(WidgetTester tester) async {
+  Future<void> settleImages(WidgetTester tester, {int decoded = 3}) async {
     await tester.pumpAndSettle();
     for (final element
         in find
@@ -458,6 +488,29 @@ void main() {
       );
     }
     await tester.pumpAndSettle();
+    final pixels = tester.widgetList<RawImage>(
+      find.descendant(
+        of: find.byType(MarkdownRemoteImage),
+        matching: find.byType(RawImage),
+      ),
+    );
+    expect(pixels.where((image) => image.image != null), hasLength(decoded));
+  }
+
+  void expectImageReads(
+    _ScriptedGeneratedChatBridge bridge,
+    String directory, {
+    String? sourceNode,
+  }) {
+    expect(bridge.imageReads.toSet(), {
+      for (final path in [
+        'operit_art.jpg',
+        '/operitapp/outputs/2026-11-05_12-34-10-303/operit_art.jpg',
+        'operit_art.png',
+      ])
+        (path: path, directory: directory, sourceNode: sourceNode),
+    });
+    expect(bridge.remoteImageUrls, isEmpty);
   }
 
   for (final live in [false, true]) {
@@ -487,19 +540,18 @@ void main() {
         ),
       );
       if (live) {
-        for (final event in semanticMarkdownEvents(imageSource)) {
-          stream.add(event);
-        }
-        await tester.pump();
+        _emitMarkdownPart(
+          stream.add,
+          imagePart(),
+          semanticMarkdownEvents(imageSource),
+        );
+        await _pumpRenderBoundary(tester);
       }
       await stream.close();
       await settleImages(tester);
       expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
       expect(find.byType(MarkdownRemoteImage), findsNWidgets(3));
-      expect(bridge.binaryImagePaths.toSet(), {
-        '$base/operit_art.jpg',
-        '$base/operit_art.png',
-      });
+      expectImageReads(bridge, base);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     });
@@ -531,30 +583,27 @@ void main() {
           ),
         );
     await render('/operitapp/outputs/current');
-    for (final event in semanticMarkdownEvents(imageSource)) {
-      stream.add(event);
-    }
-    await tester.pump();
-    await settleImages(tester);
-    expect(
-      bridge.binaryImagePaths,
-      contains('/operitapp/outputs/current/operit_art.jpg'),
+    _emitMarkdownPart(
+      stream.add,
+      imagePart(),
+      semanticMarkdownEvents(imageSource),
     );
+    await _pumpRenderBoundary(tester);
+    await settleImages(tester);
+    expectImageReads(bridge, '/operitapp/outputs/current');
+    bridge.imageReads.clear();
     final state = tester.state(find.byType(StreamMarkdownRenderer).first);
     await render('/operitapp/outputs/current', '/operitapp/outputs/saved');
     await settleImages(tester);
-    expect(
-      bridge.binaryImagePaths,
-      contains('/operitapp/outputs/saved/operit_art.jpg'),
-    );
+    expectImageReads(bridge, '/operitapp/outputs/saved', sourceNode: 'origin');
     expect(
       tester.state(find.byType(StreamMarkdownRenderer).first),
       same(state),
     );
-    final count = bridge.binaryImagePaths.length;
+    final count = bridge.imageReads.length;
     await render('/operitapp/workspaces/another', '/operitapp/outputs/saved');
     await settleImages(tester);
-    expect(bridge.binaryImagePaths, hasLength(count));
+    expect(bridge.imageReads, hasLength(count));
     expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
     expect(tester.takeException(), isNull);
     await stream.close();
@@ -581,14 +630,18 @@ void main() {
         ),
       );
       await render(null);
-      await settleImages(tester);
+      await settleImages(tester, decoded: 1);
       expect(find.byIcon(Icons.broken_image_outlined), findsNWidgets(2));
+      expect(bridge.remoteImageUrls.toSet(), {
+        'operit_art.jpg',
+        './operit_art.png',
+      });
+      expect(bridge.imageReads.single.directory, isNull);
+      bridge.remoteImageUrls.clear();
+      bridge.imageReads.clear();
       await render('/operitapp/outputs/resolved');
       await settleImages(tester);
-      expect(
-        bridge.binaryImagePaths,
-        contains('/operitapp/outputs/resolved/operit_art.jpg'),
-      );
+      expectImageReads(bridge, '/operitapp/outputs/resolved');
       expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
@@ -1003,6 +1056,46 @@ void main() {
     });
   }
 
+  testWidgets('floating MOSS header clears the transcript start and locator', (
+    tester,
+  ) async {
+    final scroll = ScrollController();
+    final follow = ValueNotifier(false);
+    addTearDown(scroll.dispose);
+    addTearDown(follow.dispose);
+    await tester.pumpWidget(
+      _chatArea(
+        currentChatId: mossConversationId,
+        bodyBuilder: (child) =>
+            MossReplica(nodeId: 'phone', headerHeight: 64, child: child),
+        messages: List.generate(
+          60,
+          (index) => _aiMessage(parts: const [], timestamp: 30000 + index),
+        ),
+        isLoading: false,
+        bottomContentInset: 1600,
+        scrollController: scroll,
+        autoScrollToBottom: follow,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final top = tester.getTopLeft(find.byType(CustomScrollView)).dy;
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey(30000))).dy,
+      greaterThanOrEqualTo(top + 64),
+    );
+    tester
+        .widget<ChatScrollNavigator>(find.byType(ChatScrollNavigator))
+        .onJumpToMessage(40);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey(30040))).dy,
+      closeTo(top + 64, 1),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('cancels locator correction when the user takes over scrolling', (
     tester,
   ) async {
@@ -1066,9 +1159,8 @@ void main() {
         if (entry == 'switch') {
           await tester.pumpWidget(transcript('switched'));
         } else if (entry == 'bottom button') {
-          tester
-              .widget<ChatScrollNavigator>(find.byType(ChatScrollNavigator))
-              .onRequestScrollToBottom();
+          await _settleNavigationViewport(tester);
+          await _tapScrollToBottom(tester);
         } else {
           tester
               .widget<ChatScrollNavigator>(find.byType(ChatScrollNavigator))
@@ -1184,7 +1276,8 @@ void main() {
         if (entry == 'switch') {
           await tester.pumpWidget(transcript('switched'));
         } else if (entry == 'bottom button') {
-          await tester.tap(find.byTooltip('回到底部'));
+          await _settleNavigationViewport(tester);
+          await _tapScrollToBottom(tester);
         } else {
           tester
               .widget<ChatScrollNavigator>(find.byType(ChatScrollNavigator))
@@ -1432,7 +1525,8 @@ void main() {
       expect(initialOffset, greaterThan(placeholderOffset));
       emitText(List.filled(80, 'Continued live output').join('\n'));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
+      // Start measuring at the first render of the appended content.
+      await tester.pump(markdownStreamRenderInterval);
       await tester.pump();
       expect(
         scrollController.position.maxScrollExtent,
@@ -1440,18 +1534,47 @@ void main() {
       );
       // Growth must be visible before the follower catches up, then settle
       // promptly rather than driving frames for several seconds.
+      final follower = _stateTickers(tester.state(find.byType(ChatArea))).single;
       expect(scrollController.position.extentAfter, greaterThan(1));
       await tester.pump(const Duration(milliseconds: 120));
+      expect(follower.isTicking, isTrue);
       expect(scrollController.offset, greaterThan(initialOffset));
       expect(scrollController.position.extentAfter, greaterThan(1));
       await tester.pump(const Duration(milliseconds: 140));
       await tester.pump();
       expect(scrollController.position.extentAfter, lessThanOrEqualTo(1));
+      // The transcript must release its own ticker by the first frame past
+      // 240 ms, independently of any animations still painting its children.
+      final pending = {
+        for (final state in tester.allStates)
+          if (state is TickerProvider)
+            for (final ticker in _stateTickers(state))
+              if (ticker.isTicking) ticker,
+      };
+      expect(follower.isActive, isFalse);
+      expect(pending, isEmpty);
+      final settledOffset = scrollController.offset;
+      var moves = 0;
+      scrollController.addListener(() => moves++);
+      // Scroll metrics arrive after layout. Publishing the anchors post-frame
+      // defers the enclosing LayoutBuilder's rebuild to the next frame.
+      // Flush that frame without giving the follower any extra animation time.
+      final settledTime = tester.binding.clock.now();
+      await tester.pump();
+      expect(tester.binding.clock.now(), settledTime);
+      expect(follower.isActive, isFalse);
       tester.binding.debugAssertNoTransientCallbacks(
-        "Follower should have settled",
+        'The follower and navigator must be idle after anchor layout',
       );
       expect(tester.binding.transientCallbackCount, 0);
       expect(tester.binding.hasScheduledFrame, isFalse);
+      for (final delay in [16, 300, 600]) {
+        await tester.pump(Duration(milliseconds: delay));
+        expect(tester.binding.transientCallbackCount, 0);
+        expect(tester.binding.hasScheduledFrame, isFalse);
+      }
+      expect(scrollController.offset, settledOffset);
+      expect(moves, 0);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     },
@@ -1467,26 +1590,18 @@ void main() {
       addTearDown(newController.dispose);
       addTearDown(autoScrollToBottom.dispose);
       final message = _aiMessage(parts: const [], timestamp: 45000);
-      await tester.pumpWidget(
-        _chatArea(
-          message: message,
-          isLoading: false,
-          bottomContentInset: 1600,
-          scrollController: oldController,
-          autoScrollToBottom: autoScrollToBottom,
-        ),
+      Widget transcript(ScrollController controller) => _chatArea(
+        wrapInApp: false,
+        message: message,
+        isLoading: false,
+        bottomContentInset: 1600,
+        scrollController: controller,
+        autoScrollToBottom: autoScrollToBottom,
       );
+      final mounted = await _mountTranscript(tester, transcript(oldController));
       await tester.pumpAndSettle();
       final position = oldController.position;
-      await tester.pumpWidget(
-        _chatArea(
-          message: message,
-          isLoading: false,
-          bottomContentInset: 1600,
-          scrollController: newController,
-          autoScrollToBottom: autoScrollToBottom,
-        ),
-      );
+      mounted.value = transcript(newController);
       await tester.pumpAndSettle();
       expect(oldController.hasClients, isFalse);
       expect(newController.position, same(position));
@@ -1541,9 +1656,18 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    tester
-        .widget<ChatScrollNavigator>(find.byType(ChatScrollNavigator))
-        .onJumpToMessage(12);
+    await _settleNavigationViewport(tester);
+    final rail = tester.getRect(
+      find.byKey(const ValueKey('chat-scroll-rail-hit-target')),
+    );
+    final geometry = ChatScrollRailGeometry(
+      entryCount: messages.length,
+      viewportHeight: rail.height,
+    );
+    expect(geometry.maxScrollOffset, 0);
+    await tester.tapAt(
+      Offset(rail.center.dx, rail.top + geometry.entryCenter(12)),
+    );
     await tester.pumpAndSettle();
     final target = find.byWidgetPredicate(
       (widget) =>
@@ -1695,12 +1819,15 @@ void main() {
       ),
     );
 
-    streamController
-      ..add(_markdownBlockStart())
-      ..add(_markdownBlockChunk('hello'));
-    await tester.pump(const Duration(milliseconds: 250));
+    _emitLiveText(streamController.add, 'hello');
+    await _pumpRenderBoundary(tester);
 
     expect(find.byType(StreamingCursor), findsOneWidget);
+    expect(
+      find.descendant(of: _answerSurface, matching: find.byType(StreamingCursor)),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('keeps live AI row mounted when persisted parts update', (
@@ -1726,10 +1853,8 @@ void main() {
         autoScrollToBottom: autoScrollToBottom,
       ),
     );
-    streamController
-      ..add(_markdownBlockStart())
-      ..add(_markdownBlockChunk('before snapshot'));
-    await tester.pump(const Duration(milliseconds: 250));
+    _emitLiveText(streamController.add, 'before snapshot');
+    await _pumpRenderBoundary(tester);
     final previousMessageWidget = tester.widget<CursorStyleChatMessage>(
       find.byType(CursorStyleChatMessage),
     );
@@ -1762,9 +1887,8 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(identical(currentMessageWidget, previousMessageWidget), isTrue);
 
-    streamController.add(_markdownBlockChunk(' after snapshot'));
-    await tester.pump(const Duration(milliseconds: 250));
-    await tester.pump(const Duration(milliseconds: 250));
+    _emitLiveText(streamController.add, ' after snapshot', append: true);
+    await _pumpRenderBoundary(tester);
 
     expect(find.textContaining('before snapshot after snapshot'), findsWidgets);
   });
@@ -1807,10 +1931,8 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 250));
-    stream
-      ..add(_markdownBlockStart())
-      ..add(_markdownBlockChunk('before sidebar'));
-    await tester.pump(const Duration(milliseconds: 250));
+    _emitLiveText(stream.add, 'before sidebar');
+    await _pumpRenderBoundary(tester);
     expect(find.textContaining('before sidebar'), findsWidgets);
     final list = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
     final position = scrollController.position;
@@ -1858,9 +1980,8 @@ void main() {
           .viewportHeight,
       400,
     );
-    stream.add(_markdownBlockChunk(' after sidebar'));
-    await tester.pump(const Duration(milliseconds: 250));
-    await tester.pump(const Duration(milliseconds: 250));
+    _emitLiveText(stream.add, ' after sidebar', append: true);
+    await _pumpRenderBoundary(tester);
     expect(find.textContaining('before sidebar after sidebar'), findsWidgets);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1978,21 +2099,20 @@ void main() {
         }
 
         /// Publishes the expanded body window through the normal widget update.
-        Future<void> render({bool hasMore = true}) => tester.pumpWidget(
-          _chatArea(
-            messages: messages,
-            isLoading: false,
-            hasOlderDisplayHistory: older && hasMore,
-            hasNewerDisplayHistory: !older && hasMore,
-            scrollController: scroll,
-            autoScrollToBottom: autoScroll,
-            onAutoScrollToBottomChanged: (value) => autoScroll.value = value,
-            onLoadOlderDisplayWindow: load,
-            onLoadNewerDisplayWindow: load,
-          ),
+        Widget transcript({bool hasMore = true}) => _chatArea(
+          wrapInApp: false,
+          messages: messages,
+          isLoading: false,
+          hasOlderDisplayHistory: older && hasMore,
+          hasNewerDisplayHistory: !older && hasMore,
+          scrollController: scroll,
+          autoScrollToBottom: autoScroll,
+          onAutoScrollToBottomChanged: (value) => autoScroll.value = value,
+          onLoadOlderDisplayWindow: load,
+          onLoadNewerDisplayWindow: load,
         );
 
-        await render();
+        final mounted = await _mountTranscript(tester, transcript());
         await tester.pumpAndSettle();
         expect(requests, 0);
         expect(find.textContaining('Load more history'), findsNothing);
@@ -2057,6 +2177,7 @@ void main() {
               widget.message.timestamp == timestamp,
         );
         final before = tester.getTopLeft(anchor).dy;
+        final position = scroll.position;
         messages = older
             ? [
                 for (var index = 0; index < 20; index++)
@@ -2068,9 +2189,11 @@ void main() {
                 for (var index = 60; index < 80; index++)
                   _heightTestMessage(index, lines: 8),
               ];
-        await render();
+        mounted.value = transcript();
+        await tester.pump();
         loaded.complete();
         await tester.pumpAndSettle();
+        expect(scroll.position, same(position));
         expect(tester.getTopLeft(anchor).dy, closeTo(before, 0.1));
         expect(autoScroll.value, isFalse);
         expect(requests, 1);
@@ -2090,7 +2213,8 @@ void main() {
           2,
           reason: 'The next boundary must allow another body batch',
         );
-        await render(hasMore: false);
+        mounted.value = transcript(hasMore: false);
+        await tester.pump();
         await tester.drag(
           find.byType(CustomScrollView),
           Offset(0, older ? 100 : -100),
@@ -2316,7 +2440,7 @@ void main() {
                 .widget<ChatScrollNavigator>(find.byType(ChatScrollNavigator))
                 .onJumpToMessage(messages.length - 1);
           } else {
-            await tester.tap(find.byTooltip('回到底部'));
+            await _tapScrollToBottom(tester);
           }
           await tester.pump();
           expect(scroll.position, same(position));
@@ -2361,7 +2485,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
     final position = scroll.position;
-    await tester.tap(find.byTooltip('回到底部'));
+    await _tapScrollToBottom(tester);
     await tester.pumpAndSettle();
     // No live chunks arrive to wake the follower while the preceding row grows.
     await tester.pump(const Duration(seconds: 1));
@@ -2426,10 +2550,11 @@ void main() {
     );
     await render(newer: true, loading: false, messages: older);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('回到底部'));
+    await _tapScrollToBottom(tester);
     await tester.pump();
     expect(latestRequests, 1);
     await render(newer: false, loading: true, messages: latest);
+    final capacity = _pendingTailCapacity(tester);
     await tester.pumpAndSettle();
     expect(find.text('Height row 100 line 0'), findsOneWidget);
     parsed.clear();
@@ -2437,13 +2562,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Height row 179 line 0'), findsOneWidget);
     expect(scroll.position.extentAfter, lessThanOrEqualTo(1));
-    // Pending rows must fill the real viewport and its cache before their
-    // Markdown heights are available, including rows above a short tail.
-    expect(parsed.length, lessThan(40));
     final position = scroll.position;
     loaded.complete();
     await tester.pumpAndSettle();
     expect(scroll.position, same(position));
+    _expectOnlyTailParsed(parsed, latest, capacity, limit: 39);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
@@ -2468,7 +2591,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('回到底部'));
+      await _tapScrollToBottom(tester);
       await tester.pump();
       autoScroll.value = false;
       await tester.pumpWidget(
@@ -2496,11 +2619,16 @@ void main() {
     },
   );
 
-  for (final live in [false, true]) {
-    testWidgets('bottom button skips intermediate history, live=$live', (
+  for (final (live, size, limit) in const [
+    (false, Size(390, 844), 51),
+    (true, Size(390, 844), 50),
+    (false, Size(800, 600), 39),
+    (true, Size(800, 600), 39),
+  ]) {
+    testWidgets('bottom button skips intermediate history, live=$live, $size', (
       tester,
     ) async {
-      tester.view.physicalSize = const Size(390, 844);
+      tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -2511,6 +2639,9 @@ void main() {
       addTearDown(autoScroll.dispose);
       addTearDown(stream.close);
       final parsed = <String>[];
+      // Keep the static Markdown cache independent across viewport fixtures.
+      String rowText(int index) =>
+          'Bottom row $index (${size.height.toInt()}${live ? 'L' : 'S'})';
       final messages = List.generate(
         500,
         (index) => _aiMessage(
@@ -2522,7 +2653,7 @@ void main() {
               partId: 'bottom-$index',
               sequence: 0,
               kind: MessagePartKind.markdown,
-              content: 'Bottom row $index',
+              content: rowText(index),
               toolCallId: null,
               toolName: null,
               attributes: const {},
@@ -2543,26 +2674,34 @@ void main() {
           },
         ),
       );
+      final capacity = _pendingTailCapacity(tester);
       await tester.pumpAndSettle();
-      expect(find.text('Bottom row 0'), findsOneWidget);
+      expect(find.text(rowText(0)), findsOneWidget);
       parsed.clear();
-      await tester.tap(find.byTooltip('回到底部'));
+      await _tapScrollToBottom(tester);
       for (var frame = 0; frame < 20; frame++) {
         await tester.pump(const Duration(milliseconds: 16));
       }
       await tester.pumpAndSettle();
       expect(autoScroll.value, isTrue);
       expect(scroll.position.extentAfter, lessThanOrEqualTo(1));
-      expect(
-        parsed.length,
-        lessThan(40),
-        reason: 'Intermediate Markdown requests: ${parsed.length}',
-      );
-      expect(parsed, isNot(contains('Bottom row 250')));
-      if (!live) expect(find.text('Bottom row 499'), findsOneWidget);
+      if (live) {
+        final part = messages.last.parts.single;
+        _emitMarkdownPart(
+          stream.add,
+          part,
+          await _splitMarkdownContent(part.content),
+        );
+        await _pumpRenderBoundary(tester);
+        await tester.pumpAndSettle();
+      }
+      expect(find.text(rowText(499)), findsOneWidget);
+      expect(scroll.position.extentAfter, lessThanOrEqualTo(1));
       debugPrint(
         'Bottom button live=$live: ${parsed.length}/500 Markdown requests',
       );
+      _expectOnlyTailParsed(parsed, messages, capacity, limit: limit);
+      expect(parsed, isNot(contains(rowText(250))));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     });
@@ -2652,14 +2791,18 @@ void main() {
           },
         ),
       );
+      final capacity = _pendingTailCapacity(tester);
       await tester.pumpAndSettle();
       if (entry == 'live switch') {
-        for (final event in await _splitMarkdownContent(
-          '$entry conversation response 79',
-        )) {
-          live.add(event);
-        }
+        final part = messages.last.parts.single;
+        _emitMarkdownPart(
+          live.add,
+          part,
+          await _splitMarkdownContent(part.content),
+        );
+        await _pumpRenderBoundary(tester);
         await tester.pumpAndSettle();
+        expect(find.text(part.content), findsOneWidget);
       }
       // Count all requests, including work from rows that were already unmounted.
       if (entry != 'live switch') {
@@ -2683,13 +2826,11 @@ void main() {
           lessThan(150),
         );
       }
-      // The former limit counted a viewport left mostly blank below its tail.
-      // Allow pending rows to fill the viewport and cache while excluding the
-      // distant history checked below.
-      expect(
-        parsed.length,
-        lessThan(40),
-        reason: 'Markdown requests: ${parsed.length}',
+      _expectOnlyTailParsed(
+        parsed,
+        messages,
+        capacity,
+        limit: entry == 'live switch' ? 50 : 51,
       );
       expect(parsed, isNot(contains('$entry conversation response 0')));
       expect(scroll.offset, scroll.position.maxScrollExtent);
@@ -2780,15 +2921,17 @@ void main() {
         streamState: StreamMarkdownRendererState(),
       ),
     );
-    streamController
-      ..add(_markdownBlockStart())
-      ..add(_markdownBlockChunk('final line\n'));
-    await tester.pump(const Duration(milliseconds: 250));
+    _emitLiveText(streamController.add, 'final line');
+    await _pumpRenderBoundary(tester);
+    expect(find.text('final line'), findsOneWidget);
+    final height = tester.getSize(_answerSurface).height;
+    expect(height, greaterThan(0));
 
-    expect(
-      find.byKey(const ValueKey<String>('markdown-paragraph-break-0')),
-      findsNothing,
-    );
+    _emitLiveText(streamController.add, '\n', append: true);
+    await _pumpRenderBoundary(tester);
+    expect(_renderedMarkdownText(tester), endsWith('\n'));
+    expect(find.text('final line'), findsOneWidget);
+    expect(tester.getSize(_answerSurface).height, closeTo(height, 0.01));
   });
 
   /// Verifies that separated Markdown paragraphs do not create duplicate keys.
@@ -2807,14 +2950,11 @@ void main() {
         streamState: StreamMarkdownRendererState(),
       ),
     );
-    streamController
-      ..add(_markdownBlockStart())
-      ..add(
-        _markdownBlockChunk(
-          'first paragraph\n\nsecond paragraph\n\nthird paragraph',
-        ),
-      );
-    await tester.pump(const Duration(milliseconds: 250));
+    _emitLiveText(
+      streamController.add,
+      'first paragraph\n\nsecond paragraph\n\nthird paragraph',
+    );
+    await _pumpRenderBoundary(tester);
 
     expect(tester.takeException(), isNull);
     expect(find.textContaining('first paragraph'), findsWidgets);
@@ -2844,11 +2984,9 @@ void main() {
         autoScrollToBottom: autoScrollToBottom,
       ),
     );
-    streamController
-      ..add(_markdownBlockStart())
-      ..add(_markdownBlockChunk('before flow rebuild'))
-      ..add(_markdownCompleted());
-    await tester.pump(const Duration(milliseconds: 250));
+    _emitLiveText(streamController.add, 'before flow rebuild');
+    streamController.add(_markdownCompleted());
+    await _pumpRenderBoundary(tester);
     expect(find.textContaining('before flow rebuild'), findsWidgets);
 
     await tester.pumpWidget(
@@ -2898,12 +3036,12 @@ void main() {
 
       expect(bridge.openedStreamIds, <String>['stream-ai']);
 
-      bridge
-        ..emitMarkdownEvent('stream-ai', _markdownBlockStart())
-        ..emitMarkdownEvent('stream-ai', _markdownBlockChunk('before switch '));
-      await tester.pump(const Duration(milliseconds: 250));
+      void send(MarkdownStreamEvent event) =>
+          bridge.emitMarkdownEvent('stream-ai', event);
+      _emitLiveText(send, 'before switch ');
+      await _pumpRenderBoundary(tester);
 
-      expect(_renderedMarkdownText(rendererState), contains('before switch'));
+      expect(_renderedMarkdownText(tester), contains('before switch'));
 
       bridge.emitChatSnapshot(<Object?>[
         _chatMessageLinkValue(
@@ -2912,16 +3050,13 @@ void main() {
       ]);
       await tester.pump();
 
-      expect(_renderedMarkdownText(rendererState), contains('before switch'));
+      expect(_renderedMarkdownText(tester), contains('before switch'));
 
-      bridge.emitMarkdownEvent(
-        'stream-ai',
-        _markdownBlockChunk('after switch'),
-      );
-      await tester.pump(const Duration(milliseconds: 250));
+      _emitLiveText(send, 'after switch', append: true);
+      await _pumpRenderBoundary(tester);
 
       expect(
-        _renderedMarkdownText(rendererState),
+        _renderedMarkdownText(tester),
         contains('before switch after switch'),
       );
 
@@ -2938,7 +3073,7 @@ void main() {
       await _pumpRenderBoundary(tester);
 
       expect(
-        _renderedMarkdownText(rendererState),
+        _renderedMarkdownText(tester),
         contains('before switch after switch'),
       );
       expect(bridge.openedStreamIds, <String>['stream-ai']);
@@ -3065,11 +3200,10 @@ void main() {
         autoScrollToBottom: autoScrollToBottom,
       ),
     );
-    streamController
-      ..add(_markdownBlockStart())
-      ..add(_markdownBlockChunk('final answer'))
-      ..add(_markdownCompleted());
-    await tester.pump(const Duration(milliseconds: 250));
+    _emitLiveText(streamController.add, 'final answer');
+    streamController.add(_markdownCompleted());
+    await _pumpRenderBoundary(tester);
+    expect(find.text('final answer'), findsOneWidget);
     final liveRenderer = tester.element(
       find.byType(StreamingStructuredMessageRenderer),
     );
@@ -3077,7 +3211,7 @@ void main() {
     await tester.pumpWidget(
       _chatArea(
         message: _aiMessage(
-          parts: const <MessagePart>[
+          parts: <MessagePart>[
             MessagePart(
               partId: 'part-0',
               sequence: 0,
@@ -3085,7 +3219,10 @@ void main() {
               content: '',
               toolCallId: 'call-1',
               toolName: 'read_file',
-              attributes: <String, String>{'path': 'README.md'},
+              attributes: const {},
+              arguments: ToolCallArguments(
+                values: {'path': ToolArgumentValue.string(text: 'README.md')},
+              ),
             ),
           ],
           completedAt: 1,
@@ -3102,23 +3239,187 @@ void main() {
       ),
       isTrue,
     );
-    expect(
-      find.byKey(const ValueKey<String>('assistant-markdown-surface')),
-      findsOneWidget,
-    );
-
     await tester.pumpAndSettle();
-
-    expect(
-      find.byKey(const ValueKey<String>('assistant-markdown-surface')),
-      findsOneWidget,
-    );
-    final completedRenderer = tester.widget<StreamMarkdownRenderer>(
-      find.byType(StreamMarkdownRenderer),
-    );
-    expect(completedRenderer.contentStream, isNull);
-    expect(completedRenderer.content, contains('<tool name="read_file"'));
+    final l10n = AppLocalizations.of(liveRenderer)!;
+    await tester.tap(find.textContaining(l10n.toolGroupCallCount(1)));
+    await tester.pumpAndSettle();
+    final call = tester.widget<ToolCallRow>(find.byType(ToolCallRow));
+    expect(call.presentation.toolName, 'read_file');
+    expect(call.presentation.parameters!.values['path']!.text, 'README.md');
+    expect(call.isStreaming, isFalse);
+    expect(find.text('final answer'), findsNothing);
+    expect(find.byType(StreamingCursor), findsNothing);
   });
+
+  for (final style in ['cursor', 'bubble']) {
+    testWidgets('$style keeps one subscription across missing descriptors', (
+      tester,
+    ) async {
+      final scroll = ScrollController();
+      final follow = ValueNotifier(true);
+      var listens = 0;
+      var cancels = 0;
+      final source = StreamController<MarkdownStreamEvent>.broadcast(
+        onListen: () => listens++,
+        onCancel: () => cancels++,
+      );
+      addTearDown(scroll.dispose);
+      addTearDown(follow.dispose);
+      addTearDown(source.close);
+      final theme = ThemePreferenceSnapshot.fromJson({
+        ...UserPreferencesManager.defaultThemePreferenceSnapshot.toJson(),
+        'aiChatStyle': style,
+      });
+      Widget transcript({bool attached = false, String? snapshot}) => _chatArea(
+        wrapInApp: false,
+        message: _aiMessage(
+          parts: [
+            if (snapshot != null)
+              MessagePart.fromJson(_messagePartLinkValue(snapshot)),
+          ],
+          stream: attached ? source.stream : null,
+        ),
+        scrollController: scroll,
+        autoScrollToBottom: follow,
+      );
+
+      final body = await _mountTranscript(
+        tester,
+        transcript(attached: true),
+        themeSnapshot: theme,
+      );
+      _emitLiveText(source.add, 'before');
+      await _pumpRenderBoundary(tester);
+      final surface = tester.element(_answerSurface);
+      var expected = 'before';
+      for (final snapshot in <String?>[
+        null,
+        'older partial',
+        if (style == 'bubble') '![](older.png)',
+      ]) {
+        body.value = transcript(snapshot: snapshot);
+        await _pumpRenderBoundary(tester);
+        final renderer = tester.widget<StreamingStructuredMessageRenderer>(
+          find.byType(StreamingStructuredMessageRenderer),
+        );
+        expect(renderer.contentStream, isNull);
+        expect(renderer.isComplete, isFalse);
+        expect(tester.element(_answerSurface), same(surface));
+        expect(source.hasListener, isTrue);
+        expect(find.byType(StreamingCursor), findsOneWidget);
+        _emitLiveText(source.add, ' during', append: true);
+        expected += ' during';
+        await _pumpRenderBoundary(tester);
+        expect(find.text(expected), findsOneWidget);
+      }
+
+      body.value = transcript(attached: true);
+      await tester.pump();
+      _emitLiveText(source.add, ' after', append: true);
+      await _pumpRenderBoundary(tester);
+      expect(find.text('$expected after'), findsOneWidget);
+      expect(tester.element(_answerSurface), same(surface));
+      expect(listens, 1);
+      expect(cancels, 0);
+      await tester.pumpWidget(const SizedBox());
+      expect(cancels, 1);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final boundary in [
+    'cancel',
+    'saved final',
+    'stream completed',
+    'stream closed',
+    'stream error',
+    'switch chat',
+    'replace message',
+    'switch variant',
+    'MOSS handoff',
+  ]) {
+    testWidgets('missing descriptor releases the old stream on $boundary', (
+      tester,
+    ) async {
+      final scroll = ScrollController();
+      final follow = ValueNotifier(true);
+      final source = StreamController<MarkdownStreamEvent>.broadcast();
+      addTearDown(scroll.dispose);
+      addTearDown(follow.dispose);
+      addTearDown(() async {
+        if (!source.isClosed) await source.close();
+      });
+      final chatId = boundary == 'MOSS handoff' ? mossConversationId : 'chat';
+      Widget transcript({bool attached = false, bool ended = false}) {
+        final changedVariant = ended && boundary == 'switch variant';
+        return _chatArea(
+          wrapInApp: false,
+          currentChatId: ended && boundary == 'switch chat' ? 'other' : chatId,
+          isLoading: !ended || boundary != 'cancel',
+          scrollController: scroll,
+          autoScrollToBottom: follow,
+          message: _aiMessage(
+            timestamp: ended && boundary == 'replace message' ? 2 : 1,
+            selectedVariantIndex: changedVariant ? 1 : 0,
+            completedAt: ended &&
+                    (boundary == 'saved final' || boundary.startsWith('stream '))
+                ? 1
+                : 0,
+            stream: attached ? source.stream : null,
+            parts: [
+              if (ended || (!attached && boundary == 'cancel'))
+                MessagePart.fromJson(_messagePartLinkValue('saved $boundary')),
+            ],
+          ),
+        );
+      }
+
+      final body = await _mountTranscript(tester, transcript(attached: true));
+      _emitLiveText(source.add, 'previous output');
+      await _pumpRenderBoundary(tester);
+      expect(source.hasListener, isTrue);
+      body.value = transcript();
+      await _pumpRenderBoundary(tester);
+      if (boundary == 'MOSS handoff') {
+        expect(source.hasListener, isFalse);
+      } else {
+        expect(source.hasListener, isTrue);
+      }
+      if (boundary.startsWith('stream ')) {
+        if (boundary == 'stream completed') {
+          source.add(_markdownCompleted());
+        } else if (boundary == 'stream closed') {
+          // Deliver onDone inside the widget clock. Do not await the same
+          // fake-async future again from the outer test tear-down.
+          var closeCompleted = false;
+          unawaited(source.close().then<void>((_) => closeCompleted = true));
+          await tester.pump();
+          expect(closeCompleted, isTrue);
+          expect(source.isClosed, isTrue);
+          expect(source.hasListener, isFalse);
+        } else {
+          source.addError(StateError('disconnected during snapshot'));
+        }
+        await _pumpRenderBoundary(tester);
+        expect(find.text('previous output'), findsOneWidget);
+        expect(find.byType(StreamingCursor), findsNothing);
+        expect(source.hasListener, isFalse);
+      }
+      body.value = transcript(ended: true);
+      await _pumpRenderBoundary(tester);
+      expect(find.text('saved $boundary'), findsOneWidget);
+      expect(find.text('previous output'), findsNothing);
+      expect(find.textContaining('disconnected during snapshot'), findsNothing);
+      expect(source.hasListener, isFalse);
+      if (!source.isClosed) {
+        _emitLiveText(source.add, ' stale', append: true);
+        await _pumpRenderBoundary(tester);
+        expect(find.textContaining(' stale'), findsNothing);
+      }
+      await tester.pumpWidget(const SizedBox());
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'keeps receiving live chunks when message parts arrive before stream end',
@@ -3136,10 +3437,9 @@ void main() {
           streamState: rendererState,
         ),
       );
-      streamController
-        ..add(_markdownBlockStart())
-        ..add(_markdownBlockChunk('before switch '));
-      await tester.pump(const Duration(milliseconds: 250));
+      _emitLiveText(streamController.add, 'before switch ');
+      await _pumpRenderBoundary(tester);
+      final surface = tester.element(_answerSurface);
 
       await tester.pumpWidget(
         _streamingStructuredRendererHarness(
@@ -3154,22 +3454,20 @@ void main() {
               attributes: <String, String>{},
             ),
           ],
-          contentStream: null,
+          contentStream: streamController.stream,
           streamState: rendererState,
         ),
       );
       await _pumpRenderBoundary(tester);
 
-      expect(
-        find.byKey(const ValueKey<String>('assistant-markdown-surface')),
-        findsOneWidget,
-      );
+      expect(tester.element(_answerSurface), same(surface));
+      expect(_renderedMarkdownText(tester), contains('before switch'));
 
-      streamController.add(_markdownBlockChunk('after switch'));
-      await tester.pump(const Duration(milliseconds: 250));
+      _emitLiveText(streamController.add, 'after switch', append: true);
+      await _pumpRenderBoundary(tester);
 
       expect(
-        _renderedMarkdownText(rendererState),
+        _renderedMarkdownText(tester),
         contains('before switch after switch'),
       );
 
@@ -3190,14 +3488,16 @@ void main() {
             ),
           ],
           contentStream: null,
+          isComplete: true,
           streamState: rendererState,
         ),
       );
       await _pumpRenderBoundary(tester);
 
+      expect(_answerSurface, findsOneWidget);
       expect(
-        find.byKey(const ValueKey<String>('assistant-markdown-surface')),
-        findsOneWidget,
+        tester.widget<StreamMarkdownRenderer>(_answerSurface).isStreaming,
+        isFalse,
       );
       expect(find.textContaining('before switch after switch'), findsOneWidget);
     },
@@ -3219,33 +3519,27 @@ void main() {
         streamState: rendererState,
       ),
     );
-    streamController
-      ..add(_markdownBlockStart())
-      ..add(_markdownBlockChunk('before switch '));
-    await tester.pump(const Duration(milliseconds: 250));
+    _emitLiveText(streamController.add, 'before switch ');
+    await _pumpRenderBoundary(tester);
+    final surface = tester.element(_answerSurface);
 
     await tester.pumpWidget(
       _streamingStructuredRendererHarness(
         parts: const <MessagePart>[],
-        contentStream: null,
+        contentStream: streamController.stream,
         streamState: rendererState,
       ),
     );
     await _pumpRenderBoundary(tester);
 
-    expect(
-      find.byKey(const ValueKey<String>('assistant-markdown-surface')),
-      findsOneWidget,
-    );
+    expect(tester.element(_answerSurface), same(surface));
+    expect(_renderedMarkdownText(tester), contains('before switch'));
 
     streamController.add(_markdownCompleted());
     await tester.pump(const Duration(milliseconds: 250));
 
-    expect(
-      find.byKey(const ValueKey<String>('assistant-markdown-surface')),
-      findsOneWidget,
-    );
-    expect(_renderedMarkdownText(rendererState), contains('before switch'));
+    expect(tester.element(_answerSurface), same(surface));
+    expect(_renderedMarkdownText(tester), contains('before switch'));
 
     await tester.pumpWidget(
       _streamingStructuredRendererHarness(
@@ -3261,14 +3555,16 @@ void main() {
           ),
         ],
         contentStream: null,
+        isComplete: true,
         streamState: rendererState,
       ),
     );
     await _pumpRenderBoundary(tester);
 
+    expect(_answerSurface, findsOneWidget);
     expect(
-      find.byKey(const ValueKey<String>('assistant-markdown-surface')),
-      findsOneWidget,
+      tester.widget<StreamMarkdownRenderer>(_answerSurface).isStreaming,
+      isFalse,
     );
     expect(find.textContaining('before switch'), findsOneWidget);
   });
@@ -3295,16 +3591,12 @@ void main() {
         autoScrollToBottom: autoScrollToBottom,
       ),
     );
-    streamController
-      ..add(_markdownBlockStart())
-      ..add(_markdownBlockChunk('live answer'))
-      ..add(_markdownCompleted());
-    await tester.pump(const Duration(milliseconds: 250));
-
-    expect(
-      find.byKey(const ValueKey<String>('assistant-markdown-surface')),
-      findsOneWidget,
-    );
+    _emitLiveText(streamController.add, 'live answer');
+    streamController.add(_markdownCompleted());
+    await _pumpRenderBoundary(tester);
+    expect(find.text('live answer'), findsOneWidget);
+    final surface = tester.element(_answerSurface);
+    final persisted = Completer<List<MarkdownStreamEvent>>();
 
     await tester.pumpWidget(
       _chatArea(
@@ -3324,25 +3616,23 @@ void main() {
         ),
         scrollController: scrollController,
         autoScrollToBottom: autoScrollToBottom,
+        splitMarkdownContent: (content) {
+          expect(content, 'final persisted answer');
+          return persisted.future;
+        },
       ),
     );
 
-    expect(find.textContaining('live answer'), findsWidgets);
-    expect(
-      find.byKey(
-        const ValueKey<String>('assistant-markdown-surface'),
-        skipOffstage: false,
-      ),
-      findsOneWidget,
-    );
+    expect(tester.element(_answerSurface), same(surface));
+    expect(find.text('live answer'), findsOneWidget);
+    expect(find.text('final persisted answer'), findsNothing);
 
+    persisted.complete(await _splitMarkdownContent('final persisted answer'));
     await tester.pumpAndSettle();
-
-    expect(
-      find.byKey(const ValueKey<String>('assistant-markdown-surface')),
-      findsOneWidget,
-    );
-    expect(find.textContaining('final persisted answer'), findsOneWidget);
+    expect(tester.element(_answerSurface), same(surface));
+    expect(find.text('live answer'), findsNothing);
+    expect(find.text('final persisted answer'), findsOneWidget);
+    expect(find.byType(StreamingCursor), findsNothing);
   });
 
   testWidgets('hides the scroll navigator after the scroll view detaches', (
@@ -3480,11 +3770,75 @@ void main() {
   }
 }
 
+/// Read the tickers reported by Flutter's single and multi ticker providers.
+Iterable<Ticker> _stateTickers(State<StatefulWidget> state) sync* {
+  for (final property in state.toDiagnosticsNode().getProperties()) {
+    final value = property.value;
+    if (value is Ticker) yield value;
+    if (value is Set<Ticker>) yield* value;
+  }
+}
+
+/// Measure before the asynchronous splitter returns. The regular rows share
+/// one placeholder height, while the last row omits its trailing spacing.
+int _pendingTailCapacity(WidgetTester tester) {
+  final viewport = tester.getSize(find.byType(CustomScrollView)).height;
+  final heights = tester
+      .renderObjectList<RenderChatMessageExtentBox>(
+        find.byType(ChatMessageExtentBox, skipOffstage: false),
+      )
+      .map((row) => row.size.height)
+      .toList()
+    ..sort();
+  final regularHeight = heights[heights.length ~/ 2];
+  expect(regularHeight, greaterThan(0));
+  // One visible screen, one prefetched screen and the separate tail row.
+  return (2 * viewport / regularHeight).ceil() + 1;
+}
+
+void _expectOnlyTailParsed(
+  List<String> parsed,
+  List<ChatUiMessage> messages,
+  int capacity, {
+  required int limit,
+}) {
+  expect(capacity, lessThan(messages.length));
+  final tail = messages
+      .skip(messages.length - capacity)
+      .where((row) => row.contentStream == null)
+      .map((row) => row.parts.single.content)
+      .toSet();
+  // Bound the measured window independently of placeholder layout changes.
+  // Count all work, including rows discarded before paint and duplicate reads.
+  expect(parsed, isNotEmpty);
+  expect(parsed.length, lessThanOrEqualTo(limit));
+  expect(parsed.length, lessThanOrEqualTo(tail.length));
+  expect(parsed.toSet(), hasLength(parsed.length));
+  expect(parsed, everyElement(isIn(tail)));
+}
+
+/// A resize is debounced by a timer, even when no frames are scheduled.
+Future<void> _settleNavigationViewport(WidgetTester tester) async {
+  await tester.pump(const Duration(milliseconds: 120));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _tapScrollToBottom(WidgetTester tester) async {
+  final navigator = find.byType(ChatScrollNavigator);
+  final l10n = AppLocalizations.of(tester.element(navigator))!;
+  final button = find.descendant(
+    of: navigator,
+    matching: find.byTooltip(l10n.chatScrollToBottom),
+  );
+  expect(button, findsOneWidget);
+  await tester.tap(button);
+}
+
 /// Pumps the renderer through stream delivery, throttled flush, and readiness frames.
 Future<void> _pumpRenderBoundary(WidgetTester tester) async {
   for (var index = 0; index < 3; index += 1) {
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(markdownStreamRenderInterval);
   }
   await tester.pump();
 }
@@ -3534,12 +3888,15 @@ class _GeneratedFlowRendererHarnessState
   Widget build(BuildContext context) {
     final message = _messages.isEmpty ? null : _messages.last;
     return MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(
         body: message == null
             ? const SizedBox.shrink()
             : StreamingStructuredMessageRenderer(
                 parts: message.parts,
                 contentStream: message.contentStream,
+                isComplete: message.completedAt > 0,
                 textColor: Colors.black,
                 backgroundColor: Colors.white,
                 showThinkingProcess: true,
@@ -3578,7 +3935,9 @@ class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
   final Map<String, CoreWatchRequest> _streamRequestsById =
       <String, CoreWatchRequest>{};
   final List<String> openedStreamIds = <String>[];
-  final List<String> binaryImagePaths = <String>[];
+  final imageReads =
+      <({String path, String? directory, String? sourceNode})>[];
+  final remoteImageUrls = <String>[];
   CoreWatchRequest? _chatWatchRequest;
 
   /// Releases all test-owned stream controllers.
@@ -3589,7 +3948,7 @@ class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
     }
   }
 
-  /// Declares an empty plugin catalog while keeping unrelated calls unsupported.
+  /// Handles the generated projection, file service and plugin catalog calls.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     switch (request.methodName) {
@@ -3625,25 +3984,18 @@ class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
           await Future<void>.delayed(messageProjectionDelay);
         }
         return encodeCoreLink({'Ok': (request.args as Map)['messages']});
-      case 'executeTool':
-        final tool = (request.args as Map)['tool'] as Map;
-        expect(tool['name'], 'read_file_binary');
-        final path =
-            ((tool['parameters'] as List).single as Map)['value'] as String;
-        binaryImagePaths.add(path);
+      case 'readFileBytes':
+        final args = request.args as Map;
+        expect(args['localOnly'], isTrue);
+        expect(args['preferLocal'], isTrue);
+        imageReads.add((
+          path: args['path'] as String,
+          directory: args['directory'] as String?,
+          sourceNode: args['sourceNode'] as String?,
+        ));
         const png =
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAANSURBVBhXY2Bg+P8fAAMCAf/Jsq3uAAAAAElFTkSuQmCC';
-        return encodeCoreLink({'Ok': {
-            'toolName': 'read_file_binary',
-            'success': true,
-            'error': null,
-            'result': {
-              '__type': 'BinaryFileContentData',
-              'path': path,
-              'contentBase64': png,
-              'size': base64Decode(png).length,
-            },
-          }});
+        return encodeCoreLink({'Ok': base64Decode(png)});
       case 'getToolPkgNavigationEntries':
       case 'getToolPkgUiRoutes':
       case 'getToolPkgChatMessageMenuItems':
@@ -3673,6 +4025,7 @@ class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
         return Stream.value(_rawGeneratedEvent(request, 'Snapshot', 0));
       case 'imageBytes':
         // An unresolved relative source fails until the chat directory arrives.
+        remoteImageUrls.add((request.args as Map)['url'] as String);
         return Stream.value(
           _rawGeneratedEvent(request, 'Changed', {
             'bytes': Uint8List(0),
@@ -3751,12 +4104,16 @@ Widget _streamingStructuredRendererHarness({
   required List<MessagePart> parts,
   required Stream<Object>? contentStream,
   required StreamMarkdownRendererState streamState,
+  bool isComplete = false,
 }) {
   return MaterialApp(
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
     home: Scaffold(
       body: StreamingStructuredMessageRenderer(
         parts: parts,
         contentStream: contentStream,
+        isComplete: isComplete,
         textColor: Colors.black,
         backgroundColor: Colors.white,
         showThinkingProcess: true,
@@ -3800,6 +4157,7 @@ Widget _chatArea({
   double bottomContentInset = 0,
   ValueChanged<bool>? onAutoScrollToBottomChanged,
   Widget Function(Widget)? bodyBuilder,
+  bool wrapInApp = true,
   ThemePreferenceSnapshot? themeSnapshot,
   MarkdownContentSplitter splitMarkdownContent = _splitMarkdownContent,
   RevealMessageForLocator? onRevealMessageForLocator,
@@ -3866,14 +4224,40 @@ Widget _chatArea({
     bottomContentInset: bottomContentInset,
     splitMarkdownContent: splitMarkdownContent,
   );
+  final body = bodyBuilder?.call(chatArea) ?? chatArea;
+  return wrapInApp ? _chatTestApp(body, themeSnapshot: themeSnapshot) : body;
+}
+
+Widget _chatTestApp(Widget body, {ThemePreferenceSnapshot? themeSnapshot}) {
   return OperitTheme(
     initialThemePreferenceSnapshot:
         themeSnapshot ?? UserPreferencesManager.defaultThemePreferenceSnapshot,
     initialThemeIsReady: false,
     unconfiguredChildEnabled: true,
     hostInteractionHostsEnabled: false,
-    child: Scaffold(body: bodyBuilder?.call(chatArea) ?? chatArea),
+    child: Scaffold(body: body),
   );
+}
+
+/// Rebuilds only the transcript so the inherited scroll configuration stays
+/// mounted when the owner publishes a new controller or history window.
+Future<ValueNotifier<Widget>> _mountTranscript(
+  WidgetTester tester,
+  Widget initial, {
+  ThemePreferenceSnapshot? themeSnapshot,
+}) async {
+  final transcript = ValueNotifier(initial);
+  addTearDown(transcript.dispose);
+  await tester.pumpWidget(
+    _chatTestApp(
+      ValueListenableBuilder<Widget>(
+        valueListenable: transcript,
+        builder: (context, body, _) => body,
+      ),
+      themeSnapshot: themeSnapshot,
+    ),
+  );
+  return transcript;
 }
 
 /// Reads the stream id from one generated openCoreStream request.
@@ -3959,8 +4343,62 @@ Map<String, Object?> _streamDescriptorLinkValue(String streamId) {
   };
 }
 
-/// Returns visible text currently represented by the live Markdown node state.
-String _renderedMarkdownText(StreamMarkdownRendererState state) {
+/// Routes Core's semantic delta and its Markdown events to the same part.
+void _emitLiveText(
+  void Function(MarkdownStreamEvent) send,
+  String text, {
+  bool append = false,
+}) {
+  const partId = 'part-0';
+  send(
+    _messageEvent(
+      AiResponseEvent.textDelta(
+        partId: partId,
+        kind: MessagePartKind.markdown,
+        text: text,
+      ),
+    ),
+  );
+  _emitPartEvents(send, partId, [
+    if (!append) ...[_markdownReset(), _markdownBlockStart()],
+    MarkdownStreamEvent(chatId: partId, eventType: 'chunk', value: text),
+    _markdownBlockChunk(text),
+  ]);
+}
+
+MarkdownStreamEvent _messageEvent(AiResponseEvent event) => MarkdownStreamEvent(
+  chatId: 'chat',
+  eventType: 'messageEvent',
+  value: jsonEncode(event.toJson()),
+);
+
+/// A part-local completion ends its parser without ending the whole response.
+void _emitMarkdownPart(
+  void Function(MarkdownStreamEvent) send,
+  MessagePart part,
+  Iterable<MarkdownStreamEvent> events,
+) {
+  send(_messageEvent(AiResponseEvent.partValue(value: part)));
+  _emitPartEvents(send, part.partId, events);
+}
+
+void _emitPartEvents(
+  void Function(MarkdownStreamEvent) send,
+  String partId,
+  Iterable<MarkdownStreamEvent> events,
+) {
+  for (final event in events) {
+    send(
+      MarkdownStreamEvent.fromJson({...event.toJson(), 'chatId': partId}),
+    );
+  }
+}
+
+Finder get _answerSurface => find.byKey(const ValueKey<String>('part-0'));
+
+/// Reads the renderer that owns the part, including text replayed after a rebuild.
+String _renderedMarkdownText(WidgetTester tester) {
+  final state = tester.widget<StreamMarkdownRenderer>(_answerSurface).state!;
   final buffer = StringBuffer();
   for (final node in state.renderNodes) {
     _appendRenderedMarkdownNodeText(buffer, node);
@@ -4016,6 +4454,7 @@ ChatUiMessage _aiMessage({
   Stream<MarkdownStreamEvent>? stream,
   int timestamp = 1,
   int completedAt = 0,
+  int selectedVariantIndex = 0,
 }) {
   return ChatMessage(
     pluginExtensions: const {},
@@ -4023,8 +4462,8 @@ ChatUiMessage _aiMessage({
     parts: parts,
     timestamp: timestamp,
     roleName: 'assistant',
-    selectedVariantIndex: 0,
-    variantCount: 1,
+    selectedVariantIndex: selectedVariantIndex,
+    variantCount: selectedVariantIndex + 1,
     provider: 'test',
     modelName: 'test',
     inputTokens: 0,

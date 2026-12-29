@@ -6,7 +6,9 @@ import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/data/preferences/VoiceInputPreferences.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit2/ui/common/layout/ApplicationZoomPreferences.dart';
+import 'package:operit2/ui/features/settings/global_behavior/GlobalBehaviorSettingsPanel.dart';
 import 'package:operit2/ui/main/layout/SidebarDockController.dart';
 import 'package:operit2/ui/main/layout/SidebarDockPreferences.dart';
 import 'package:operit2/ui/main/navigation/AppNavigationModels.dart';
@@ -163,6 +165,91 @@ void main() {
       expect(bridge.activeWatches, 0);
     },
   );
+
+  testWidgets(
+    'chat layout switch saves minimal mode and reports write errors',
+    (tester) async {
+      final bridge = PreferenceBridge();
+      final clients = GeneratedCoreProxyClients(bridge);
+      final setting = UserPreferencesManager.minimalChatActivity;
+      final previous = setting.value;
+      addTearDown(() => setting.value = previous);
+      setting.value = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: OperitTheme(
+            initialThemePreferenceSnapshot:
+                UserPreferencesManager.defaultThemePreferenceSnapshot,
+            initialThemeIsReady: false,
+            unconfiguredChildEnabled: true,
+            hostInteractionHostsEnabled: false,
+            child: Scaffold(
+              body: GlobalBehaviorSettingsPanel(
+                preferences: UserPreferencesManager(clients: clients),
+                voiceInputPreferences: VoiceInputPreferences(clients: clients),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final tile = find.byKey(const ValueKey('settings.minimalChatActivity'));
+      await tester.ensureVisible(tile);
+      await tester.pumpAndSettle();
+      expect(find.text('极简模式'), findsOneWidget);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(setting.value, isTrue);
+      expect(bridge.valuesByFile[_userFile]!['minimal_chat_activity'], isTrue);
+      bridge.writeError = StateError('disk full');
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(setting.value, isTrue);
+      expect(find.textContaining('disk full'), findsWidgets);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  test('minimal activity is opt-in and observes committed changes', () async {
+    final bridge = PreferenceBridge();
+    final preferences = UserPreferencesManager(
+      clients: GeneratedCoreProxyClients(bridge),
+    );
+    final setting = UserPreferencesManager.minimalChatActivity;
+    final previous = setting.value;
+    addTearDown(() => setting.value = previous);
+    expect(await preferences.loadMinimalChatActivity(), isFalse);
+    expect(bridge.preferenceWrites, 0);
+    await preferences.saveMinimalChatActivity(true);
+    expect(setting.value, isTrue);
+    expect(await preferences.loadMinimalChatActivity(), isTrue);
+    final observed = <bool>[];
+    final errors = <Object>[];
+    final subscription = preferences.minimalChatActivityFlow().listen(
+      observed.add,
+      onError: errors.add,
+    );
+    await _drainEvents();
+    bridge.applyPeerPreferences(_userFile, <String, Object?>{
+      'minimal_chat_activity': true,
+      'theme_mode': 'dark',
+    });
+    bridge.applyPeerPreferences(_userFile, <String, Object?>{});
+    bridge.applyPeerPreferences(_userFile, <String, Object?>{
+      'minimal_chat_activity': 'invalid',
+    });
+    await _drainEvents();
+    expect(observed, [true, false]);
+    expect(errors.single, isA<FormatException>());
+    await subscription.cancel();
+    expect(bridge.activeWatches, 0);
+    await preferences.saveMinimalChatActivity(false);
+    expect(setting.value, isFalse);
+    expect(await preferences.loadMinimalChatActivity(), isFalse);
+  });
 
   test(
     'tool display starts in standard and persists each slider mode',

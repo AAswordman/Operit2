@@ -15,10 +15,13 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:xml/xml_events.dart';
 
 import '../interactions/MessagePressShield.dart';
+import '../../features/moss/MossArtifacts.dart';
+import '../../features/moss/MossReplyActivity.dart';
 import '../../features/packages/screens/ComposeDslImageSource.dart';
 import 'MarkdownImagePreview.dart';
 import 'MarkdownFileScope.dart';
 import 'MarkdownLink.dart';
+import 'OutputFileActions.dart';
 
 class MarkdownRemoteImage extends StatelessWidget {
   /// Creates a Markdown image backed by the runtime file or HTTP service.
@@ -146,6 +149,35 @@ class MarkdownRemoteImage extends StatelessWidget {
         }
         if (!enablePreview) {
           return image;
+        }
+        // Historical Moss replies may have an inline image without a browser
+        // card. Keep thumbnails local-only; a tap authorizes a routed read.
+        if (vfsPath != null &&
+            MossReplyActivity.inMoss(context) &&
+            isMossOutputPath(vfsPath)) {
+          final mime = lookupMimeType(vfsPath);
+          if (mime != null && mime.startsWith('image/')) {
+            final name = vfsPath.split('/').last;
+            return MessagePressShieldRegion(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => showOutputImagePreview(
+                  context,
+                  read: () => readRuntimeFileBytes(
+                    owner,
+                    vfsPath,
+                    directory: scope?.basePath,
+                    sourceNode: scope?.nodeId,
+                    preferLocal: true,
+                  ),
+                  name: name,
+                  mime: mime,
+                  title: alt.trim().isEmpty ? name : alt.trim(),
+                ),
+                child: image,
+              ),
+            );
+          }
         }
         return MessagePressShieldRegion(
           child: GestureDetector(

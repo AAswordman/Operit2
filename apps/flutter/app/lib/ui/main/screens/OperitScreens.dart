@@ -7,6 +7,7 @@ import '../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../features/chat/screens/AIChatScreen.dart';
+import '../../features/moss/MossScreen.dart';
 import '../../features/packages/components/PackageTab.dart';
 import '../../features/packages/market/MarketStatsSupport.dart';
 import '../../features/packages/screens/ExtensionDetailScreen.dart';
@@ -93,6 +94,20 @@ class AiChatScreenRoute extends OperitScreen {
   Widget build(BuildContext context) {
     return AIChatScreen();
   }
+}
+
+class MossScreenRoute extends OperitScreen {
+  const MossScreenRoute({required this.onOpenDeviceSettings})
+    : super(routeTypeName: 'Moss', title: 'moss', handlesBottomSafeArea: true);
+
+  final VoidCallback onOpenDeviceSettings;
+
+  @override
+  bool ownsTopBar(double availableWidth) => true;
+
+  @override
+  Widget build(BuildContext context) =>
+      MossScreen(onOpenDeviceSettings: onOpenDeviceSettings);
 }
 
 class PackageManagerScreenRoute extends OperitScreen {

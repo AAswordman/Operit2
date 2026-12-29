@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Operit2</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header><strong>Operit2</strong><span id="state" role="status">未共享</span></header>
+  <main>
+    <section id="automatic" hidden>
+      <h2>接管 MOSS 新建标签页</h2>
+      <p id="automatic-state" role="status">准备连接本机 Operit2</p>
+      <button id="automatic-toggle">允许自动接管</button>
+    </section>
+    <section>
+      <h1 id="title">共享当前标签页</h1>
+      <p id="site"></p>
+      <div id="setup">
+        <p>点击 Chrome 工具栏上的 Operit2 图标，即可连接当前标签页。</p>
+      </div>
+      <button id="stop" hidden>停止共享</button>
+      <p id="error" role="alert"></p>
+    </section>
+    <section id="capture" hidden>
+      <h2>最近一次截图</h2>
+      <img id="preview" alt="MOSS 回传的网页截图">
+      <p id="captured"></p>
+    </section>
+    <section id="activity" hidden>
+      <h2>本次操作</h2>
+      <ol id="events"></ol>
+    </section>
+  </main>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

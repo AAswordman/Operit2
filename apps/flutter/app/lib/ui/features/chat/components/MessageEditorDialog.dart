@@ -120,9 +120,7 @@ class _MessageEditorDialogState extends State<MessageEditorDialog> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     return OperitDialogScaffold(
-      title: widget.showResendButton
-          ? l10n.chatEditMessage
-          : l10n.chatEditMemory,
+      title: l10n.chatEditMessage,
       maxWidth: 520,
       contentPadding: EdgeInsets.zero,
       titleActions: <Widget>[
@@ -154,7 +152,7 @@ class _MessageEditorDialogState extends State<MessageEditorDialog> {
         ] else
           FilledButton(
             onPressed: _submitting ? null : () => _submit(widget.onSave),
-            child: Text(l10n.chatUpdateMemory),
+            child: Text(l10n.save),
           ),
       ],
       child: ConstrainedBox(

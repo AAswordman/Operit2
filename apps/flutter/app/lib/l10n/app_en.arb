@@ -665,6 +665,8 @@
   "settingsSummaryEmpty": "Enable at least one section.",
   "settingsSummaryRequired": "Fill in the section title and instructions.",
   "settingsGlobalBehaviorChatLayoutSection": "Chat layout",
+  "settingsMinimalChatActivity": "Minimal mode",
+  "settingsMinimalChatActivityDescription": "Keep thinking and tool calls in one collapsed row per reply, even while streaming. Tap to view the steps.",
   "settingsGlobalBehaviorChatScrollNavigatorOnLeft": "Show message navigator on the left",
   "settingsGlobalBehaviorChatScrollNavigatorOnLeftDescription": "Mirror the navigator on the left side of the chat. It appears on the right by default.",
   "settingsToolDisplaySection": "Tool display",
@@ -3295,6 +3297,14 @@
   "toolGroupThinkingCount": "{count} thinking",
   "toolGroupCallCount": "{count, plural, one{{count} call} other{{count} calls}}",
   "toolGroupSearchCount": "{count} search",
+  "toolGroupFailureCount": "{count} failed",
+  "@toolGroupFailureCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "toolEditedFileCount": "{count, plural, one{Edited {count} file} other{Edited {count} files}}",
   "toolViewChanges": "View changes",
   "toolViewFileDiff": "View diff for {fileName}",

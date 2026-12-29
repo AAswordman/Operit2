@@ -1172,6 +1172,31 @@ void main() {
   );
 
   testWidgets(
+    'hiding the rail keeps search jumps without loading a history index',
+    (tester) async {
+      final navigation = ChatMessageNavigationController();
+      addTearDown(navigation.dispose);
+      final jumps = <int>[];
+      var loads = 0;
+      await _pumpNavigator(
+        tester,
+        showRail: false,
+        navigation: navigation,
+        jumps: jumps,
+        loadLocatorEntries: (_, _) async {
+          loads++;
+          return [];
+        },
+      );
+      navigation.jumpTo('other', 1200);
+      navigation.jumpTo('rail-test', 1201);
+      await tester.pump();
+      expect(jumps, [1201]);
+      expect(loads, 0);
+    },
+  );
+
+  testWidgets(
     'keyboard requests open lookup and ignore other chat selections',
     (tester) async {
       final navigation = ChatMessageNavigationController();
@@ -1322,6 +1347,7 @@ Future<void> _pumpNavigator(
   WidgetTester tester, {
   int count = 20,
   bool onLeft = false,
+  bool showRail = true,
   bool withLocatorHost = false,
   ChatMessageNavigationController? navigation,
   String chatId = 'rail-test',
@@ -1394,6 +1420,7 @@ Future<void> _pumpNavigator(
                     child: const SizedBox.expand(),
                   ),
                 ChatScrollNavigator(
+                  showRail: showRail,
                   onLeft: onLeft,
                   messages: visibleMessages,
                   currentChatId: chatId,

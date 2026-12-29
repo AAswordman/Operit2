@@ -46,7 +46,9 @@ class _ChatRouteStatusHintState extends State<ChatRouteStatusHint> {
   /// Opens only the status stream; chat data remains owned by its existing Core flows.
   void _bindStatus() {
     final chatId = widget.chatId;
-    _status = chatId == null ? null : widget.viewModel.watchRouteStatus(chatId);
+    _status = chatId == null || widget.viewModel.fixedConversation
+        ? null
+        : widget.viewModel.watchRouteStatus(chatId);
   }
 
   /// Subscribes once when the composer is created.
@@ -110,7 +112,7 @@ class _ChatRouteStatusHintState extends State<ChatRouteStatusHint> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    if (widget.chatId == null) {
+    if (_status == null) {
       return widget.builder(
         const ChatRouteComposerHint(
           suffix: '',

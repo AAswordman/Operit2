@@ -1057,6 +1057,11 @@ class _MarkdownNodeColumnState extends State<MarkdownNodeColumn> {
     var itemOffset = 0;
     while (itemOffset < groupedItems.length) {
       final item = groupedItems[itemOffset];
+      if (item is MarkdownInlineItem) {
+        builders.add(() => item.child);
+        itemOffset += 1;
+        continue;
+      }
       if (item is MarkdownGroupItem) {
         builders.add(() => renderGroupItem(item));
         itemOffset += 1;

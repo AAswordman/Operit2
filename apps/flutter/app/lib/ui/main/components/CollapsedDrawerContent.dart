@@ -13,6 +13,7 @@ import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../common/OperitLogoMark.dart';
 import '../../features/update/AppUpdateBadge.dart';
 import '../../features/chat/components/NewChatIntro.dart';
+import '../../features/moss/MossSidebar.dart';
 import '../../theme/OperitTheme.dart';
 import '../navigation/AppNavigationModels.dart';
 import '../layout/SidebarDockController.dart';
@@ -36,6 +37,9 @@ class CollapsedDrawerContent extends StatelessWidget {
     required this.onConversationActivated,
     required this.currentChatId,
     required this.histories,
+    this.onMossPanelToggle,
+    this.onExpandMossPanel,
+    this.mossPanelExpanded = false,
     this.bridge = const ProxyCoreRuntimeBridge(),
   });
 
@@ -48,6 +52,9 @@ class CollapsedDrawerContent extends StatelessWidget {
   final VoidCallback onConversationActivated;
   final String? currentChatId;
   final List<core_proxy.ChatHistoryListItem> histories;
+  final bool mossPanelExpanded;
+  final VoidCallback? onMossPanelToggle;
+  final VoidCallback? onExpandMossPanel;
   final OperitRuntimeBridge bridge;
   static const EdgeInsets _collapsedItemPadding = EdgeInsets.symmetric(
     vertical: 2,
@@ -144,18 +151,46 @@ class CollapsedDrawerContent extends StatelessWidget {
                   ),
                 ),
               ),
-              Padding(
-                padding: _collapsedItemPadding,
-                child: Center(
-                  child: _RoundDrawerButton(
-                    selected: false,
+              for (final entry in navigationEntries)
+                if (entry.entryId == ScreenRouteRegistry.mossEntryId)
+                  Padding(
+                    key: const ValueKey('moss-rail-entry'),
+                    padding: _collapsedItemPadding,
+                    child: Center(
+                      child: _RoundDrawerButton(
+                        selected: selectedRouteId == entry.routeId,
+                        appearance: appearance,
+                        icon: entry.icon,
+                        tooltip: entry.title,
+                        onClick:
+                            selectedRouteId == entry.routeId &&
+                                onMossPanelToggle != null
+                            ? onMossPanelToggle
+                            : () => onNavigationEntrySelected(entry),
+                      ),
+                    ),
+                  ),
+              if (selectedRouteId ==
+                  ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.moss)) ...[
+                if (!mossPanelExpanded)
+                  MossRailActions(
+                    clients: GeneratedCoreProxyClients(bridge),
                     appearance: appearance,
-                    icon: Icons.add_comment_outlined,
-                    tooltip: context.l10n.uiCollapsedDrawerContentTooltip,
-                    onClick: () => unawaited(_createConversation(context)),
+                    onExpandSidebar: onExpandMossPanel,
+                  ),
+              ] else
+                Padding(
+                  padding: _collapsedItemPadding,
+                  child: Center(
+                    child: _RoundDrawerButton(
+                      selected: false,
+                      appearance: appearance,
+                      icon: Icons.add_comment_outlined,
+                      tooltip: context.l10n.uiCollapsedDrawerContentTooltip,
+                      onClick: () => unawaited(_createConversation(context)),
+                    ),
                   ),
                 ),
-              ),
               if (pluginEntries.isNotEmpty) ...<Widget>[
                 Divider(
                   height: 12,

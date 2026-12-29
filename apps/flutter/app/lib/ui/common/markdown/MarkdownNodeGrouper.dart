@@ -125,6 +125,13 @@ class MarkdownSingleItem extends MarkdownGroupedItem {
   final int index;
 }
 
+/// A layout-only row that does not consume or renumber source nodes.
+class MarkdownInlineItem extends MarkdownGroupedItem {
+  const MarkdownInlineItem(this.child);
+
+  final Widget child;
+}
+
 class MarkdownGroupItem extends MarkdownGroupedItem {
   const MarkdownGroupItem({
     required this.startIndex,

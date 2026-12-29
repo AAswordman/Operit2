@@ -18,31 +18,55 @@ class BrowserAutomationRequest {
   factory BrowserAutomationRequest.fromHostPayload(
     RuntimeHostInteractionBrowserAutomationPayload payload,
   ) {
-    final parametersJson =
-        jsonDecode(payload.parametersJson) as Map<String, Object?>;
     return BrowserAutomationRequest(
       requestId: payload.requestId,
       toolName: payload.toolName,
-      parameters: parametersJson.map(
-        (key, value) => MapEntry<String, String>(key, value as String),
-      ),
+      parameters: _parameters(payload.parametersJson),
     );
   }
 
-  static BrowserAutomationRequest? decode(String? responseText) {
-    if (responseText == null || responseText == 'null') {
-      return null;
+  /// The owner consumes text, including JSON strings for fields and arrays.
+  /// Keep literal strings intact and encode typed values exactly once.
+  static Map<String, String> _parameters(String source) {
+    final values = jsonDecode(source);
+    if (values is! Map<String, Object?>) {
+      throw const FormatException('Browser parameters must be a JSON object');
     }
-    final json = jsonDecode(responseText) as Map<String, Object?>;
-    final parametersText = json['parametersJson'] as String;
-    final parametersJson = jsonDecode(parametersText) as Map<String, Object?>;
-    return BrowserAutomationRequest(
-      requestId: json['requestId'] as String,
-      toolName: json['toolName'] as String,
-      parameters: parametersJson.map(
-        (key, value) => MapEntry<String, String>(key, value as String),
-      ),
-    );
+    final result = <String, String>{};
+    for (final entry in values.entries) {
+      final value = entry.value;
+      if (value == null) continue;
+      if (value is num && !value.isFinite) {
+        throw FormatException('Non-finite browser parameter: ${entry.key}');
+      }
+      if (entry.key == 'index' && value is num) {
+        if (value != value.toInt()) {
+          throw const FormatException('Browser tab index must be an integer');
+        }
+        result[entry.key] = value.toInt().toString();
+      } else {
+        result[entry.key] = value is String ? value : jsonEncode(value);
+      }
+    }
+    return result;
+  }
+
+  static BrowserAutomationRequest? decode(String? responseText) {
+    if (responseText == null) return null;
+    final json = jsonDecode(responseText);
+    if (json == null) return null;
+    if (json case {
+      'requestId': String requestId,
+      'toolName': String toolName,
+      'parametersJson': String parameters,
+    }) {
+      return BrowserAutomationRequest(
+        requestId: requestId,
+        toolName: toolName,
+        parameters: _parameters(parameters),
+      );
+    }
+    throw const FormatException('Invalid browser automation request');
   }
 }
 

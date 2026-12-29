@@ -30,7 +30,9 @@ class DeviceSurfaceController extends ChangeNotifier {
       ProxyCoreRuntimeBridge(),
     ),
     FvpLiveVideo Function()? createPresenter,
+    bool useSnapshots = false,
   }) : _windowId = windowId,
+       _useSnapshots = useSnapshots,
        _service = clients.servicesRuntimeDeviceSurfaceService,
        _createPresenter = createPresenter ?? FvpLiveVideo.new;
 
@@ -40,6 +42,9 @@ class DeviceSurfaceController extends ChangeNotifier {
   final GeneratedServicesRuntimeDeviceSurfaceServiceCoreProxy _service;
   final FvpLiveVideo Function() _createPresenter;
   FvpLiveVideo? presenter;
+  bool _useSnapshots;
+  bool get useSnapshots => _useSnapshots;
+  final snapshot = ValueNotifier<ui.Image?>(null);
   final cursor = ValueNotifier<DeviceSurfaceCursor?>(null);
   String cursorMode = 'embedded';
   RuntimeDeviceVideoCursor? _sourceCursor;
@@ -50,6 +55,24 @@ class DeviceSurfaceController extends ChangeNotifier {
   int maxWidth = 2560, maxFps = 60, bandwidthKbps = 12000;
   int _effectiveFps = 60, _effectiveBitrateKbps = 12000;
   int _thermalStatus = 0;
+
+  /// Captures the current native target independently of the live video stream.
+  Future<RuntimeDeviceFrame> captureFrame() => _service.captureDeviceFrame(
+    windowId: windowId,
+    maxWidth: maxWidth,
+    quality: 90,
+    targetNodeId: nodeId,
+  );
+
+  /// Switches between the native video stream and periodic native screenshots.
+  void setSnapshotMode(bool enabled) {
+    if (_disposed || _useSnapshots == enabled) return;
+    _useSnapshots = enabled;
+    _setSnapshot(null);
+    presenter = null;
+    unawaited(stopControl());
+    retry();
+  }
 
   /// Bounds requested FPS by the owning device's capture contract.
   int get frameRateLimit => (capabilities?.maxFps ?? 120).clamp(1, 120);
@@ -145,7 +168,7 @@ class DeviceSurfaceController extends ChangeNotifier {
 
   /// Identifies the owner and capture target consistently in input diagnostics.
   String get _inputTarget =>
-      'node=${nodeId ?? "local"} window=${windowId ?? "desktop"}';
+      'node=${nodeId ?? "local"} window=${windowId?.startsWith('moss-codex:') == true ? "Codex" : windowId ?? "desktop"}';
 
   /// Indicates that the generated input channel is listening for this target.
   bool get controlling => _input?.hasListener == true;
@@ -172,6 +195,7 @@ class DeviceSurfaceController extends ChangeNotifier {
     ++_generation;
     _cancelVideo();
     presenter = null;
+    _setSnapshot(null);
     notifyListeners();
     await stopControl();
     if (_disposed) return false;
@@ -191,6 +215,7 @@ class DeviceSurfaceController extends ChangeNotifier {
     ++_generation;
     _cancelVideo();
     if (_paused) {
+      _setSnapshot(null);
       unawaited(stopControl());
     } else if (error == null) {
       unawaited(_capture());
@@ -241,10 +266,15 @@ class DeviceSurfaceController extends ChangeNotifier {
 
   /// Collects continuously pushed access units with independent, coalesced decoder feedback.
   Future<void> _capture() async {
-    if (_disposed || _paused || switchingWindow || _capturing || error != null)
+    if (_disposed || _paused || switchingWindow || _capturing || error != null) {
       return;
+    }
     _capturing = true;
     final generation = _generation;
+    if (_useSnapshots) {
+      await _captureSnapshots(generation);
+      return;
+    }
     FvpLiveVideo? renderer;
     StreamIterator<RuntimeDeviceVideoEvent>? video;
     StreamController<RuntimeDeviceVideoFeedback>? feedback;
@@ -461,6 +491,80 @@ class DeviceSurfaceController extends ChangeNotifier {
     }
   }
 
+  /// Requests one bounded image at a time while the snapshot viewer is visible.
+  Future<void> _captureSnapshots(int generation) async {
+    bool active() => !_disposed && !_paused && generation == _generation;
+    final firstFrame = Stopwatch()..start();
+    try {
+      capabilities ??= await _service.deviceSurfaceCapabilities(
+        targetNodeId: nodeId,
+      );
+      while (active()) {
+        final frame = await _service.captureDeviceFrame(
+          windowId: windowId,
+          maxWidth: 1280,
+          quality: 76,
+          targetNodeId: nodeId,
+        );
+        if (!active()) return;
+        if (frame.sourceWidth <= 0 || frame.sourceHeight <= 0) {
+          throw StateError('Invalid device screenshot geometry');
+        }
+        final codec = await ui.instantiateImageCodec(frame.data);
+        final ui.Image image;
+        try {
+          image = (await codec.getNextFrame()).image;
+        } finally {
+          codec.dispose();
+        }
+        if (!active()) {
+          image.dispose();
+          return;
+        }
+        final geometryChanged =
+            snapshot.value == null ||
+            sourceWidth != frame.sourceWidth ||
+            sourceHeight != frame.sourceHeight;
+        sourceWidth = frame.sourceWidth;
+        sourceHeight = frame.sourceHeight;
+        _setSnapshot(image);
+        if (firstFrame.isRunning) {
+          firstFrame.stop();
+          ClientLogger.i(
+            'First snapshot $_inputTarget elapsedMs=${firstFrame.elapsedMilliseconds} '
+            'source=${frame.sourceWidth}x${frame.sourceHeight}',
+            tag: 'DeviceSurface',
+          );
+        }
+        if (geometryChanged) notifyListeners();
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      }
+    } catch (failure) {
+      if (active()) {
+        error = failure is CoreLinkError ? failure.message : '$failure';
+        ClientLogger.e(
+          'Snapshot failed $_inputTarget beforeFirstFrame=${firstFrame.isRunning}',
+          tag: 'DeviceSurface',
+          error: failure,
+        );
+        _setSnapshot(null);
+        unawaited(stopControl());
+        notifyListeners();
+      }
+    } finally {
+      _capturing = false;
+      if (!_disposed && !_paused && !switchingWindow && error == null) {
+        unawaited(_capture());
+      }
+    }
+  }
+
+  void _setSnapshot(ui.Image? image) {
+    final previous = snapshot.value;
+    snapshot.value = image;
+    previous?.dispose();
+  }
+
   /// Opens one ordered input stream; the owner Host grants exclusive manual control.
   void startControl() {
     if (_disposed ||
@@ -590,13 +694,13 @@ class DeviceSurfaceController extends ChangeNotifier {
       unawaited(stopControl());
       return;
     }
-    if (_ordered.isNotEmpty) {
+    if (event['type'] == 'release') {
       _inputTimer?.cancel();
       _inputTimer = null;
       _flush();
       return;
     }
-    _inputTimer ??= Timer(const Duration(milliseconds: 8), () {
+    _inputTimer ??= Timer(const Duration(milliseconds: 4), () {
       _inputTimer = null;
       _flush();
     });
@@ -654,6 +758,8 @@ class DeviceSurfaceController extends ChangeNotifier {
     unawaited(stopControl());
     _clearCursor();
     cursor.dispose();
+    snapshot.value?.dispose();
+    snapshot.dispose();
     super.dispose();
   }
 }

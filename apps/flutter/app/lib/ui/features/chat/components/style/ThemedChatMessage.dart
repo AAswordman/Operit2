@@ -7,9 +7,12 @@ import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../../common/ChatMessageIdentity.dart';
 import '../../../../common/ChatResponsePresentation.dart';
 import '../../viewmodel/ChatViewModel.dart';
+import '../../../moss/MossChrome.dart';
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import 'bubble/BubbleStyleChatMessage.dart';
+import 'bubble/BubbleAiMessageComposable.dart';
+import 'bubble/BubbleUserMessageComposable.dart';
 import 'bubble/BubbleSurface.dart';
 import 'common/ChatTimelineMarker.dart';
 import 'cursor/CursorStyleChatMessage.dart';
@@ -20,6 +23,7 @@ import 'cursor/CursorStyleChatMessage.dart';
 /// gain an extra inherited-theme dependency or rebuild on unrelated updates.
 Widget buildThemedChatMessage({
   Key? key,
+  bool moss = false,
   required ThemePreferenceSnapshot snapshot,
   required ColorScheme colorScheme,
   required ChatUiMessage message,
@@ -30,6 +34,7 @@ Widget buildThemedChatMessage({
   ValueChanged<ChatUiMessage>? onEditSummary,
   Widget? switchDetails,
   bool enableDialogs = true,
+  Widget? inlineContent,
 }) {
   if (message.sender == 'switch') {
     return SwitchMessageMarker(
@@ -70,6 +75,7 @@ Widget buildThemedChatMessage({
             padding: EdgeInsets.only(top: index == 0 ? 0 : 8),
             child: _buildMessageBody(
               identityAvatarUri: avatar,
+              moss: moss,
               snapshot: snapshot,
               colorScheme: colorScheme,
               message: responseBubbleMessage(
@@ -82,6 +88,7 @@ Widget buildThemedChatMessage({
               onDeleteMessage: onDeleteMessage,
               onEditSummary: onEditSummary,
               enableDialogs: enableDialogs,
+              inlineContent: index == groups.length - 1 ? inlineContent : null,
             ),
           ),
       ],
@@ -89,6 +96,8 @@ Widget buildThemedChatMessage({
   }
   return _buildMessageBody(
     key: key,
+    moss: moss,
+    inlineContent: inlineContent,
     snapshot: snapshot,
     colorScheme: colorScheme,
     message: message,
@@ -113,7 +122,34 @@ Widget _buildMessageBody({
   Future<void> Function(int timestamp)? onDeleteMessage,
   ValueChanged<ChatUiMessage>? onEditSummary,
   required bool enableDialogs,
+  required bool moss,
+  Widget? inlineContent,
 }) {
+  if (moss) {
+    final palette = MossChrome(colorScheme.brightness == Brightness.dark);
+    if (message.sender == 'user') {
+      return BubbleUserMessageComposable(
+        key: key,
+        moss: true,
+        message: message,
+        backgroundColor: palette.mine,
+        textColor: palette.ink,
+        enableDialogs: enableDialogs,
+      );
+    }
+    if (message.sender == 'ai') {
+      return BubbleAiMessageComposable(
+        key: key,
+        moss: true,
+        message: message,
+        backgroundColor: palette.reply,
+        textColor: palette.ink,
+        splitMarkdownContent: splitMarkdownContent,
+        enableDialogs: enableDialogs,
+        inlineContent: inlineContent,
+      );
+    }
+  }
   // User messages pick their own style; AI, summary and system messages share
   // the AI style.
   final chatStyle = message.sender == 'user'

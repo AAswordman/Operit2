@@ -10,6 +10,8 @@ import '../../../../core/bridge/OperitRuntimeBridge.dart';
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/host/SelectedFileInput.dart';
 import '../../../../core/logging/ClientLogger.dart';
+import '../../../../core/link/CoreLinkRequestId.dart';
+import '../../moss/MossConversation.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'WorkspaceFileModels.dart';
@@ -116,6 +118,7 @@ class ChatViewModel {
   /// Creates a chat model whose selection and observations use the same runtime.
   ChatViewModel({
     this.bridge = const ProxyCoreRuntimeBridge(),
+    this.fixedConversation = false,
     OperitRuntimeBridge? attachmentSourceBridge,
     GeneratedChatRuntimeHolderMainCoreProxy? chat,
   }) : _attachmentSourceClients = GeneratedCoreProxyClients(
@@ -131,6 +134,7 @@ class ChatViewModel {
     required this.bridge,
     required GeneratedChatRuntimeHolderMainCoreProxy chat,
     required GeneratedChatRuntimeHolderMainCoreProxy observationChat,
+    this.fixedConversation = false,
     OperitRuntimeBridge? attachmentSourceBridge,
   }) : _attachmentSourceClients = GeneratedCoreProxyClients(
          attachmentSourceBridge ?? const ProxyCoreRuntimeBridge(),
@@ -140,10 +144,16 @@ class ChatViewModel {
        _observationChat = observationChat;
 
   final OperitRuntimeBridge bridge;
+  final bool fixedConversation;
   final GeneratedCoreProxyClients clients;
   final GeneratedCoreProxyClients _attachmentSourceClients;
   final GeneratedChatRuntimeHolderMainCoreProxy _chat;
   late final GeneratedChatRuntimeHolderMainCoreProxy _observationChat;
+
+  // The embedded slot owns selection and attachments. A fixed conversation
+  // submits and observes its live generation in the main runtime.
+  GeneratedChatRuntimeHolderMainCoreProxy get _execution =>
+      fixedConversation ? _observationChat : _chat;
 
   /// The chat runtime scoped to this view model's window.
   GeneratedChatRuntimeHolderMainCoreProxy get chatCore => _chat;
@@ -232,7 +242,7 @@ class ChatViewModel {
     required String requestId,
     required ChatToolPermissionResult result,
   }) {
-    return _chat.respondChatToolPermission(
+    return _execution.respondChatToolPermission(
       chatId: chatId,
       requestId: requestId,
       result: result.wireName,
@@ -245,6 +255,7 @@ class ChatViewModel {
     ChatUiMessage? replyToMessage,
     String? chatIdOverride,
     List<AttachmentInfo>? attachmentsOverride,
+    String? submissionId,
   }) async {
     debugPrint(
       'Chat send requested chatId=${chatIdOverride ?? 'current'} '
@@ -252,14 +263,45 @@ class ChatViewModel {
     );
     // A queued send carries its own captured attachments; Core consumed those
     // records from the composer when the draft entered the queue.
-    final attachments = attachmentsOverride ?? await _chat.attachments();
-    await _sendTurn(
-      text,
-      chatIdOverride: chatIdOverride,
-      attachments: attachments,
-      replyToMessage: replyToMessage,
-      automatic: false,
-    );
+    final List<AttachmentInfo> attachments;
+    if (fixedConversation) {
+      final chatId = chatIdOverride;
+      if (chatId == null) {
+        throw StateError('A fixed conversation needs its chat ID.');
+      }
+      if (chatId == mossConversationId) {
+        final submitted = attachmentsOverride ?? await _chat.attachments();
+        await _observationChat.submitMossMessage(
+          submissionId: submissionId ?? nextCoreLinkRequestId(prefix: 'moss'),
+          messageText: text,
+          attachments: submitted,
+          replyToMessage: replyToMessage,
+        );
+        if (attachmentsOverride == null && submitted.isNotEmpty) {
+          await _chat.consumeMossAttachments(submitted: submitted);
+        }
+        return;
+      }
+      final (local, captured) = await (
+        clients.serverCoreNodeRouter.localNodeId(),
+        attachmentsOverride == null
+            ? _chat.attachments()
+            : Future.value(attachmentsOverride),
+      ).wait;
+      attachments = captured;
+      await _observationChat.submitRoutedChatMessage(
+        targetNodeId: local,
+        chatId: chatId,
+        messageText: text,
+        attachments: attachments,
+        replyToMessage: replyToMessage,
+        submitHookHandled: true,
+      );
+    } else {
+      attachments = attachmentsOverride ?? await _chat.attachments();
+      await _sendTurn(text, chatIdOverride: chatIdOverride, attachments: attachments,
+          replyToMessage: replyToMessage, automatic: false);
+    }
     debugPrint('Chat send accepted chatId=${chatIdOverride ?? 'current'}');
     if (attachmentsOverride == null && attachments.isNotEmpty) {
       await _chat.clearAttachments();
@@ -343,7 +385,7 @@ class ChatViewModel {
 
   /// Cancels generation for the specified chat without changing the active UI selection.
   Future<void> cancelMessage(String chatId) {
-    return _chat.cancelMessage(chatId: chatId);
+    return _execution.cancelMessage(chatId: chatId);
   }
 
   /// Guides the active turn without cancelling its current model or tool round.
@@ -353,7 +395,7 @@ class ChatViewModel {
     required List<AttachmentInfo> attachments,
     required bool fromQueue,
   }) {
-    return _chat.steerMessage(
+    return _execution.steerMessage(
       chatId: chatId,
       messageText: messageText,
       attachments: attachments,
@@ -367,7 +409,7 @@ class ChatViewModel {
     required String messageText,
     List<AttachmentInfo> attachments = const <AttachmentInfo>[],
   }) {
-    return _chat.enqueuePendingQueueMessage(
+    return _execution.enqueuePendingQueueMessage(
       chatId: chatId,
       messageText: messageText,
       attachments: attachments,
@@ -379,7 +421,7 @@ class ChatViewModel {
     required String chatId,
     required int messageId,
   }) {
-    return _chat.deletePendingQueueMessage(
+    return _execution.deletePendingQueueMessage(
       chatId: chatId,
       messageId: messageId,
     );
@@ -391,7 +433,7 @@ class ChatViewModel {
     required int messageId,
     required bool suppressNextAutoDequeue,
   }) {
-    return _chat.takePendingQueueMessage(
+    return _execution.takePendingQueueMessage(
       chatId: chatId,
       messageId: messageId,
       suppressNextAutoDequeue: suppressNextAutoDequeue,
@@ -400,7 +442,7 @@ class ChatViewModel {
 
   /// Clears the one-shot automatic dequeue suppression for a manually claimed item.
   Future<void> clearPendingQueueAutoDequeueSuppression(String chatId) {
-    return _chat.clearPendingQueueAutoDequeueSuppression(chatId: chatId);
+    return _execution.clearPendingQueueAutoDequeueSuppression(chatId: chatId);
   }
 
   /// Restores a queued message after its submit hook rejects delivery.
@@ -408,7 +450,7 @@ class ChatViewModel {
     required String chatId,
     required core_proxy.PendingQueueMessageItem message,
   }) {
-    return _chat.restorePendingQueueMessage(chatId: chatId, message: message);
+    return _execution.restorePendingQueueMessage(chatId: chatId, message: message);
   }
 
   /// Saves the expanded state for a chat's runtime-owned queue.
@@ -416,7 +458,7 @@ class ChatViewModel {
     required String chatId,
     required bool isExpanded,
   }) {
-    return _chat.setPendingQueueExpanded(
+    return _execution.setPendingQueueExpanded(
       chatId: chatId,
       isExpanded: isExpanded,
     );
@@ -648,7 +690,7 @@ class ChatViewModel {
 
   /// Rolls a chat back to the message identified by timestamp.
   Future<String?> rollbackToMessage(String chatId, int messageTimestamp) {
-    return _chat.rollbackToMessage(
+    return _execution.rollbackToMessage(
       chatId: chatId,
       messageTimestamp: messageTimestamp,
     );
@@ -660,7 +702,7 @@ class ChatViewModel {
     int messageTimestamp,
     String editedContent,
   ) {
-    return _chat.rewindAndResendMessage(
+    return _execution.rewindAndResendMessage(
       chatId: chatId,
       messageTimestamp: messageTimestamp,
       editedContent: editedContent,
@@ -681,7 +723,7 @@ class ChatViewModel {
 
   /// Regenerates one AI message identified by timestamp.
   Future<void> regenerateSingleAiMessage(String chatId, int messageTimestamp) {
-    return _chat.regenerateSingleAiMessage(
+    return _execution.regenerateSingleAiMessage(
       chatId: chatId,
       messageTimestamp: messageTimestamp,
     );
@@ -697,7 +739,7 @@ class ChatViewModel {
 
   /// Manually compacts the requested chat into a summary checkpoint.
   Future<bool> compactChat(String chatId) {
-    return _chat.compactChat(chatId: chatId);
+    return _execution.compactChat(chatId: chatId);
   }
 
   Future<void> loadOlderMessagesForCurrentChat() {

@@ -16,6 +16,23 @@ import 'PairingErrorText.dart';
 
 enum PeerQrMode { scan, show }
 
+String _pairingTrustText(BuildContext context, {required bool enrollment}) {
+  return switch (Localizations.localeOf(context).languageCode) {
+    'zh' =>
+      enrollment
+          ? '配对后会自动配置公网连接。受信任的设备可访问空间允许的功能，包括 Codex 历史和实时窗口。'
+          : '配对的设备可访问空间允许的功能，包括 Codex 历史和实时窗口。请只配对你信任的设备。',
+    'fr' =>
+      enrollment
+          ? 'Le jumelage configure la connexion Internet. Les appareils de confiance peuvent accéder aux fonctions autorisées, dont l’historique et la fenêtre Codex.'
+          : 'Les appareils jumelés peuvent accéder aux fonctions autorisées, dont l’historique et la fenêtre Codex. Jumelez uniquement des appareils de confiance.',
+    _ =>
+      enrollment
+          ? 'Pairing sets up the Internet connection. Trusted devices can use Space features they have access to, including Codex history and its live window.'
+          : 'Paired devices can use Space features they have access to, including Codex history and its live window. Pair only devices you trust.',
+  };
+}
+
 /// Returns a validated, explicitly confirmed code. Pairing remains owned by the caller.
 Future<String?> showPeerQrCodeDialog(
   BuildContext context, {
@@ -361,6 +378,17 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
             color: Theme.of(context).colorScheme.onSurfaceVariant,
           ),
         ),
+        if (!_answering && code != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _pairingTrustText(
+              context,
+              enrollment: code.startsWith('operit://connect/v5/'),
+            ),
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
         const SizedBox(height: 12),
         Wrap(
           alignment: WrapAlignment.center,
@@ -448,16 +476,17 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 16),
-          ...candidate.addresses.map(
-            (address) => Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Text(
-                address,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
+          if (candidate.version != 5)
+            ...candidate.addresses.map(
+              (address) => Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  address,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ),
             ),
-          ),
           const SizedBox(height: 16),
           Text(
             _isOffer(_candidateCode!)
@@ -467,6 +496,14 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
                 : l10n.peerQrConfirmJoinHint,
             textAlign: TextAlign.center,
           ),
+          if (!_isAnswer(_candidateCode!)) ...[
+            const SizedBox(height: 8),
+            Text(
+              _pairingTrustText(context, enrollment: candidate.version == 5),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
           TextButton(
             onPressed: () => setState(() {
               _candidate = null;

@@ -89,6 +89,130 @@ void main() {
   });
 
   testWidgets(
+    'moss opens a native route without replacing the saved sidebar tab',
+    (tester) async {
+      final bridge = _registry()..entries.clear();
+      const workspaceTab = UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB;
+      bridge.preferences[_tabPreference] = workspaceTab;
+      final l10n = lookupAppLocalizations(const Locale('en'));
+      final moss = ScreenRouteRegistry.mainSidebarEntries(l10n).singleWhere(
+        (entry) => entry.entryId == ScreenRouteRegistry.mossEntryId,
+      );
+      final route = ScreenRouteRegistry.hostRouteSpecs(
+        l10n,
+      ).singleWhere((route) => route.routeId == moss.routeId);
+      expect(route.runtime, RouteRuntime.native);
+      final selected = <NavigationEntrySpec>[];
+      var workspaceOpened = false;
+
+      Widget drawer({required bool expanded, String? routeId}) => _nativeDrawer(
+        bridge,
+        expanded: expanded,
+        currentChatId: null,
+        onActivated: () => workspaceOpened = true,
+        navigationEntries: [moss],
+        onNavigationEntrySelected: selected.add,
+        selectedRouteId: routeId,
+      );
+
+      await tester.pumpWidget(drawer(expanded: true));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('moss'));
+      expect(selected, [moss]);
+      expect(bridge.preferences[_tabPreference], workspaceTab);
+
+      await tester.pumpWidget(drawer(expanded: true, routeId: moss.routeId));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('workspace-create-toolbar')).hitTestable(),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('moss-sidebar-main-chat')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('moss-sidebar-browser')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('moss-sidebar-memory')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('moss-sidebar-results')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('moss-sidebar-search')), findsOneWidget);
+      expect(find.byKey(const ValueKey('moss-sidebar-agents')).hitTestable(), findsOneWidget);
+      expect(find.byKey(const ValueKey('moss-sidebar-setup')), findsOneWidget);
+      expect(find.byKey(const ValueKey('moss-sidebar-deployment')), findsOneWidget);
+      expect(find.byKey(const ValueKey('moss-sidebar-extensions')), findsOneWidget);
+      expect(find.byKey(const ValueKey('moss-sidebar-growth')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('moss-sidebar-schedule')).hitTestable(),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('chat-sidebar-workspace-tab')).hitTestable(),
+      );
+      expect(workspaceOpened, isTrue);
+
+      await tester.pumpWidget(drawer(expanded: false, routeId: moss.routeId));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.add_comment_outlined), findsNothing);
+      expect(find.byKey(const ValueKey('moss-rail-results')).hitTestable(), findsOneWidget);
+      expect(find.byKey(const ValueKey('moss-rail-agents')).hitTestable(), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('moss-rail-browser')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('moss-rail-memory')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('moss-rail-extensions')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('moss-rail-schedule')).hitTestable(),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(drawer(expanded: false));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('moss'));
+      expect(selected, [moss, moss]);
+    },
+  );
+
+  testWidgets('MOSS rail opens browser discovery beside the chat', (tester) async {
+    final bridge = _registry()..entries.clear();
+    final expanded = ValueNotifier(false);
+    final route = ValueNotifier(ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.moss));
+    final conversations = ValueNotifier(const DrawerConversationState(loading: false));
+    addTearDown(expanded.dispose);
+    addTearDown(route.dispose);
+    addTearDown(conversations.dispose);
+    await tester.pumpWidget(
+      _tabletSidebar(bridge, expanded, conversations, selectedRoute: route),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('moss-rail-browser')));
+    await tester.pumpAndSettle();
+    expect(expanded.value, isTrue);
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.text('Desktop content'), findsOneWidget);
+    expect(find.byKey(const ValueKey('moss-sidebar-browser-refresh')), findsOneWidget);
+    expect(
+      bridge.calls.where((call) => call.methodName == 'deviceSpaceTopology'),
+      hasLength(1),
+    );
+    await tester.tap(find.byKey(const ValueKey('moss-sidebar-browser')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('moss-sidebar-browser-refresh')), findsNothing);
+    expect(expanded.value, isTrue);
+  });
+
+  testWidgets(
     'desktop conversation panel animates beside a fixed navigation rail',
     (tester) async {
       final bridge = _registry();
@@ -2382,6 +2506,8 @@ Widget _nativeDrawer(
   required VoidCallback onActivated,
   List<core.ChatHistoryListItem> histories = const [],
   List<NavigationEntrySpec> pluginEntries = const [],
+  List<NavigationEntrySpec> navigationEntries = const [],
+  ValueChanged<NavigationEntrySpec>? onNavigationEntrySelected,
   String? selectedRouteId,
 }) => OperitTheme(
   initialThemePreferenceSnapshot:
@@ -2394,7 +2520,7 @@ Widget _nativeDrawer(
       width: 420,
       child: expanded
           ? DrawerContent(
-              navigationEntries: const [],
+              navigationEntries: navigationEntries,
               pluginEntries: pluginEntries,
               selectedRouteId:
                   selectedRouteId ??
@@ -2406,26 +2532,27 @@ Widget _nativeDrawer(
               errorMessage: null,
               loading: false,
               bridge: bridge,
-              onNavigationEntrySelected: (_) {},
+              onNavigationEntrySelected: onNavigationEntrySelected ?? (_) {},
               onConversationActivated: onActivated,
             )
           : CollapsedDrawerContent(
-              navigationEntries: const [
-                NavigationEntrySpec(
+              navigationEntries: [
+                ...navigationEntries,
+                const NavigationEntrySpec(
                   entryId: 'main.ai_chat',
                   routeId: 'native-chat',
                   surface: NavigationSurface.mainSidebarAi,
                   title: 'Chat',
                   icon: Icons.chat,
                 ),
-                NavigationEntrySpec(
+                const NavigationEntrySpec(
                   entryId: 'main.package_manager',
                   routeId: 'native-packages',
                   surface: NavigationSurface.mainSidebarAi,
                   title: 'Packages',
                   icon: Icons.extension,
                 ),
-                NavigationEntrySpec(
+                const NavigationEntrySpec(
                   entryId: 'main.settings',
                   routeId: 'native-settings',
                   surface: NavigationSurface.mainSidebarAi,
@@ -2441,7 +2568,7 @@ Widget _nativeDrawer(
               currentChatId: currentChatId,
               histories: histories,
               bridge: bridge,
-              onNavigationEntrySelected: (_) {},
+              onNavigationEntrySelected: onNavigationEntrySelected ?? (_) {},
               onConversationNavigationPressed: onActivated,
               onConversationActivated: onActivated,
             ),
@@ -2683,6 +2810,12 @@ class _SidebarRegistryBridge extends OperitRuntimeBridge {
     final args = request.args as Map<String, Object?>;
     Object? value;
     switch (request.methodName) {
+      case 'deviceSpaceTopology':
+        value = {
+          'currentDeviceId': 'local',
+          'connections': [],
+          'devices': [],
+        };
       case 'getPreferences':
         final fileName = args['fileName'];
         if (fileName == _preferenceFile) {
@@ -2778,6 +2911,9 @@ class _SidebarRegistryBridge extends OperitRuntimeBridge {
   /// Provides authoritative history snapshots and serialized real Compose action events.
   @override
   Stream<CoreEvent> watchStream(CoreWatchRequest request) {
+    if (request.propertyName == 'mossTasksFlow') {
+      return Stream<CoreEvent>.value(_event(request, const []));
+    }
     if (request.propertyName == 'preferencesFlow') {
       final fileName = (request.args as Map)['fileName'];
       if (fileName == 'chat_replies.preferences.json') {
@@ -3061,22 +3197,26 @@ Widget _tabletSidebar(
         builder: (_, _) => TabletLayout(
           bridge: bridge,
           content: content,
-          navigationEntries: const [
-            NavigationEntrySpec(
+          navigationEntries: [
+            if (selectedRoute?.value == ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.moss))
+              ScreenRouteRegistry.mainSidebarEntries(
+                lookupAppLocalizations(const Locale('en')),
+              ).singleWhere((entry) => entry.entryId == ScreenRouteRegistry.mossEntryId),
+            const NavigationEntrySpec(
               entryId: 'main.ai_chat',
               routeId: 'native-chat',
               surface: NavigationSurface.mainSidebarAi,
               title: 'Chat',
               icon: Icons.chat,
             ),
-            NavigationEntrySpec(
+            const NavigationEntrySpec(
               entryId: 'main.package_manager',
               routeId: 'native-packages',
               surface: NavigationSurface.mainSidebarSystem,
               title: 'Packages',
               icon: Icons.extension,
             ),
-            NavigationEntrySpec(
+            const NavigationEntrySpec(
               entryId: 'main.settings',
               routeId: 'native-settings',
               surface: NavigationSurface.mainSidebarSystem,

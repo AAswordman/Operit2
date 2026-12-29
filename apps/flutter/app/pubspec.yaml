@@ -41,6 +41,7 @@ dependencies:
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
+  collection: ^1.19.1
   crypto: ^3.0.6
   cupertino_icons: ^1.0.8
   flutter_math_fork:
@@ -203,6 +204,8 @@ flutter:
   assets:
     - android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
     - assets/images/operit_avatar.png
+    - assets/images/moss_devices.png
+    - assets/images/moss_tree/
     - assets/images/contributors/
     - assets/model_logos/
     - assets/webview/

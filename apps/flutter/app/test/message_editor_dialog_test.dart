@@ -43,7 +43,9 @@ void main() {
         .toList(growable: false);
     expect(editableTexts, <String>['First paragraph.', 'Second paragraph.']);
 
-    await tester.tap(find.text('更新记忆'));
+    expect(find.text('编辑消息'), findsOneWidget);
+    expect(find.text('更新记忆'), findsNothing);
+    await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
     expect(saved, original);
   });

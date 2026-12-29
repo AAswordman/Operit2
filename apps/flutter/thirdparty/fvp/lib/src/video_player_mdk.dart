@@ -27,6 +27,7 @@ import 'media_info.dart';
 import 'media_source.dart';
 import 'live_video.dart';
 import 'stream_video_source.dart';
+import 'video_only.dart';
 
 import '../mdk.dart' as mdk;
 
@@ -628,6 +629,10 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
       player.setProperty('avio.headers', headers);
     }
     player.media = uri;
+    // Setting media resets track selection. Disable audio before prepare opens
+    // the output device, so pausing a silent loop cannot wait on audio flush.
+    final previewPixels = silentPreviewPixels;
+    if (previewPixels != null) player.activeAudioTracks = const <int>[];
     if (cancellation?.isCancelled ?? false) {
       return _finishCancelledCreate(player);
     }
@@ -721,11 +726,24 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
     // Finish texture allocation before disposal so its result can be released
     // before the native player is deleted.
     try {
+      // A square preview crops the long edge. Scale both axes by the same
+      // factor before allocating the surface and never enlarge the source.
+      var width = _maxWidth;
+      var height = _maxHeight;
+      var fit = _fitMaxSize;
+      if (previewPixels != null &&
+          videoSize != null &&
+          videoSize.shortestSide > previewPixels) {
+        final scale = previewPixels / videoSize.shortestSide;
+        width = (videoSize.width * scale).round();
+        height = (videoSize.height * scale).round();
+        fit = false;
+      }
       tex = await player.updateTexture(
-        width: _maxWidth,
-        height: _maxHeight,
+        width: width,
+        height: height,
         tunnel: _tunnel,
-        fit: _fitMaxSize,
+        fit: fit,
       );
     } catch (error, stackTrace) {
       if (cancellation?.isCancelled ?? false) {

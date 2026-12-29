@@ -1,13 +1,12 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/host/HostInteractionProfile.dart';
+import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
-import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' hide PendingQueueMessageItem;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatInputSection.dart';
 import 'package:operit2/ui/features/chat/components/style/input/classic/ClassicChatInputSection.dart';
@@ -368,7 +367,7 @@ Future<void> _pumpComposer(
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
   final focus = FocusNode();
-  final viewModel = ChatViewModel(bridge: _PendingModelBridge());
+  final viewModel = ChatViewModel(bridge: _KeyboardModelBridge());
   addTearDown(controller.dispose);
   addTearDown(focus.dispose);
   await tester.pumpWidget(
@@ -415,13 +414,23 @@ Future<void> _pumpComposer(
   await tester.pumpAndSettle();
 }
 
-class _PendingModelBridge extends OperitRuntimeBridge {
-  final _binding = Completer<Uint8List>();
-
+class _KeyboardModelBridge extends OperitRuntimeBridge {
   @override
-  Future<Uint8List> callBytes(CoreCallRequest request) {
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
     if (request.methodName == 'getModelBindingForFunction') {
-      return _binding.future;
+      return encodeCoreLink({
+        'Ok': {
+          'providerId': 'provider',
+          'modelId': 'keyboard-test',
+          'followsChat': false,
+        },
+      });
+    }
+    if (request.methodName == 'getToolPkgPublicApiOwners' ||
+        request.methodName == 'createSlotDefinitions' ||
+        request.methodName == 'getProviderProfiles' ||
+        request.methodName == 'getAllModelSummaries') {
+      return encodeCoreLink({'Ok': <Object?>[]});
     }
     throw StateError('Unexpected call: ${request.methodName}');
   }

@@ -7,6 +7,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'style/MessageHeaderMetadata.dart';
+import '../../moss/MossConversation.dart';
+import '../../../theme/OperitTheme.dart';
 
 import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -268,9 +270,10 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
           enabled: !widget.isChatBusy && widget.onRegenerateMessage != null,
         ),
         _menuItem(
-          value: _MessageMenuAction.modifyMemory,
-          icon: Icons.auto_fix_high,
-          label: l10n.chatEditMemory,
+          value: _MessageMenuAction.editMessage,
+          icon: Icons.edit_outlined,
+          label: l10n.chatEditMessage,
+          enabled: widget.onSelectMessageToEdit != null,
         ),
         _menuItem(
           value: _MessageMenuAction.playVoice,
@@ -310,11 +313,12 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
         icon: Icons.summarize,
         label: l10n.chatInsertSummary,
       ),
-      _menuItem(
-        value: _MessageMenuAction.createBranch,
-        icon: Icons.account_tree,
-        label: l10n.chatCreateBranch,
-      ),
+      if (widget.chatId != mossConversationId)
+        _menuItem(
+          value: _MessageMenuAction.createBranch,
+          icon: Icons.account_tree,
+          label: l10n.chatCreateBranch,
+        ),
       _menuItem(
         value: _MessageMenuAction.info,
         icon: Icons.info,
@@ -423,7 +427,7 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
         }
         break;
       case _MessageMenuAction.editAndResend:
-      case _MessageMenuAction.modifyMemory:
+      case _MessageMenuAction.editMessage:
         widget.onSelectMessageToEdit?.call(widget.message);
         break;
       case _MessageMenuAction.rollback:
@@ -623,6 +627,16 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
     final l10n = context.l10n;
     final message = widget.message;
     final anchor = _menuPosition;
+    final moss = widget.chatId == mossConversationId && message.sender == 'ai';
+    final usage = moss
+        ? formatMessageMetadataTooltip(
+            message,
+            OperitTheme.of(context).themePreferenceSnapshot,
+            compactMoss: true,
+            showDetails: true,
+            l10n: l10n,
+          )
+        : '';
     return showDialog<void>(
       context: context,
       builder: (context) {
@@ -633,40 +647,49 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
                 ? const EdgeInsets.symmetric(horizontal: 40, vertical: 24)
                 : EdgeInsets.zero,
             title: Text(l10n.chatMessageInfoDialogTitle),
+            scrollable: moss,
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(l10n.chatMessageSender(message.sender)),
-                Text(l10n.chatMessageTimestamp(message.timestamp.toString())),
-                if (message.roleName.isNotEmpty)
-                  Text(l10n.chatMessageRole(message.roleName)),
-                if (message.modelName.isNotEmpty)
-                  Text(l10n.chatMessageModel(message.modelName)),
-                if (message.provider.isNotEmpty)
-                  Text(l10n.chatMessageProvider(message.provider)),
-                Text(
-                  l10n.chatMessageTokensInput(message.inputTokens.toString()),
-                ),
-                Text(
-                  l10n.chatMessageTokensCached(
-                    message.cachedInputTokens.toString(),
+                if (moss) ...[
+                  if (usage.isNotEmpty) SelectableText(usage),
+                ] else ...[
+                  Text(l10n.chatMessageTimestamp(message.timestamp.toString())),
+                  if (message.roleName.isNotEmpty)
+                    Text(l10n.chatMessageRole(message.roleName)),
+                  if (message.modelName.isNotEmpty)
+                    Text(l10n.chatMessageModel(message.modelName)),
+                  if (message.provider.isNotEmpty)
+                    Text(l10n.chatMessageProvider(message.provider)),
+                  Text(
+                    l10n.chatMessageTokensInput(message.inputTokens.toString()),
                   ),
-                ),
-                Text(l10n.chatMessageCacheHitRate(formatCacheHitRate(message))),
-                Text(
-                  l10n.chatMessageTokensOutput(message.outputTokens.toString()),
-                ),
-                if (formatTokenSpeed(message).isNotEmpty)
-                  Text(l10n.chatMessageTokenSpeed(formatTokenSpeed(message))),
-                Text(
-                  l10n.chatMessageWaitDuration('${message.waitDurationMs}ms'),
-                ),
-                Text(
-                  l10n.chatMessageOutputDuration(
-                    '${message.outputDurationMs}ms',
+                  Text(
+                    l10n.chatMessageTokensCached(
+                      message.cachedInputTokens.toString(),
+                    ),
                   ),
-                ),
+                  Text(
+                    l10n.chatMessageCacheHitRate(formatCacheHitRate(message)),
+                  ),
+                  Text(
+                    l10n.chatMessageTokensOutput(
+                      message.outputTokens.toString(),
+                    ),
+                  ),
+                  if (formatTokenSpeed(message).isNotEmpty)
+                    Text(l10n.chatMessageTokenSpeed(formatTokenSpeed(message))),
+                  Text(
+                    l10n.chatMessageWaitDuration('${message.waitDurationMs}ms'),
+                  ),
+                  Text(
+                    l10n.chatMessageOutputDuration(
+                      '${message.outputDurationMs}ms',
+                    ),
+                  ),
+                ],
               ],
             ),
             actions: <Widget>[
@@ -686,7 +709,7 @@ enum _MessageMenuAction {
   copy,
   favorite,
   editAndResend,
-  modifyMemory,
+  editMessage,
   rollback,
   regenerate,
   deleteVariant,

@@ -15,6 +15,10 @@ import '../../../common/components/ValueListenableSelector.dart';
 import '../../../theme/OperitThemeAssets.dart';
 import '../../../common/interactions/DrawerGestureExclusion.dart';
 import '../../../theme/OperitTheme.dart';
+import '../../moss/MossConversation.dart';
+import '../../moss/MossReplyActivity.dart';
+import '../../moss/MossResultCards.dart';
+import '../../moss/MossSidebar.dart';
 import '../viewmodel/ChatViewModel.dart';
 import '../tts/TtsPlaybackController.dart';
 import '../voice_input/ChatVoiceInputSession.dart';
@@ -162,7 +166,7 @@ class ChatScreenContent extends StatelessWidget {
   final MessageSelectionAction onSelectMessageToEdit;
   final MessageTimestampAction onRegenerateMessage;
   final ValueChanged<ChatUiMessage> onInsertSummary;
-  final MessageTimestampAction onCreateBranch;
+  final MessageTimestampAction? onCreateBranch;
   final ValueChanged<ChatUiMessage> onReplyToMessage;
   final MessageTimestampSelectionAction onToggleMultiSelectMode;
   final MessageTimestampSelectionAction onToggleMessageSelection;
@@ -218,7 +222,10 @@ class ChatScreenContent extends StatelessWidget {
     final themePreferenceSnapshot = OperitTheme.of(
       context,
     ).themePreferenceSnapshot;
-    final inputStyle = themePreferenceSnapshot.inputStyle;
+    final moss = currentChatId == mossConversationId;
+    final inputStyle = moss
+        ? UserPreferencesManager.INPUT_STYLE_AGENT
+        : themePreferenceSnapshot.inputStyle;
     return CallbackShortcuts(
       bindings: {
         if (messageNavigation != null) ...{
@@ -231,7 +238,7 @@ class ChatScreenContent extends StatelessWidget {
       child: Stack(
         alignment: Alignment.topCenter,
         children: <Widget>[
-          if (backgroundUri != null)
+          if (!moss && backgroundUri != null)
             Positioned.fill(
               child: IgnorePointer(
                 child: ThemeAssetImage(
@@ -256,6 +263,7 @@ class ChatScreenContent extends StatelessWidget {
                             child: _buildChatAreaWithStatus(),
                           ),
                         ),
+                        if (!moss)
                         Positioned.fill(
                           child: IgnorePointer(
                             child: NewChatIntroOverlay(
@@ -274,19 +282,28 @@ class ChatScreenContent extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (moss &&
+                    !isPreparingChatSwitch &&
+                    !isMultiSelectMode &&
+                    toolPermissionRequests.isEmpty) ...[
+                  MossActiveBrowser(clients: viewModel.clients),
+                  if (showInput) MossTaskPill(clients: viewModel.clients),
+                ],
                 if (!isPreparingChatSwitch && toolPermissionRequests.isNotEmpty)
                   Align(
                     alignment: Alignment.bottomCenter,
                     child: ConstrainedBox(
                       constraints: BoxConstraints(
                         maxWidth:
-                            themePreferenceSnapshot.bubbleWideLayoutEnabled
+                            !moss &&
+                                themePreferenceSnapshot.bubbleWideLayoutEnabled
                             ? chatWideContentMaxWidth
                             : chatContentMaxWidth,
                       ),
                       child: Padding(
                         padding: EdgeInsets.symmetric(
-                          horizontal: themePreferenceSnapshot.chatInputFloating
+                          horizontal:
+                              moss || themePreferenceSnapshot.chatInputFloating
                               ? 8
                               : 0,
                         ),
@@ -458,6 +475,52 @@ class ChatScreenContent extends StatelessWidget {
 
   /// Only retry and failure transitions affect the transcript, not tool progress.
   Widget _buildChatAreaWithStatus() {
+    if (currentChatId == mossConversationId) {
+      return ValueListenableBuilder<core_proxy.InputProcessingState>(
+        valueListenable: inputProcessingStateListenable,
+        builder: (context, state, _) {
+          final waiting = !state.isProcessing &&
+              !hasNewerDisplayHistory &&
+              !isLoadingDisplayWindow &&
+              toolPermissionRequests.isEmpty &&
+              mossAwaitingRemoteReply(messages, MossReplica.localNodeOf(context));
+          final busy = state.isProcessing || waiting;
+          MossReplica.reportActivity(context, busy);
+          final label = waiting
+              ? mossRemoteReplyLabel(context)
+              : toolPermissionRequests.isEmpty
+              ? mossActivityLabel(context, state)
+              : context.l10n.processingMessage;
+          final showStatus = busy &&
+              !isMultiSelectMode &&
+              !isPreparingChatSwitch &&
+              toolPermissionRequests.isEmpty &&
+              messages.lastOrNull?.contentStream == null;
+          return MossReplyActivity(
+            label: label,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                _buildChatArea(
+                  context,
+                  state.tag == 'Retrying' || state.isError ? state : null,
+                  bottomContentInset: showStatus ? 36 : 0,
+                ),
+                if (showStatus)
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      );
+    }
     return ValueListenableSelector<
       core_proxy.InputProcessingState,
       core_proxy.InputProcessingState?
@@ -471,14 +534,12 @@ class ChatScreenContent extends StatelessWidget {
     );
   }
 
-  /// Builds the scrollable chat area with message-level actions.
-  Widget _buildChatArea(
-    BuildContext context,
-    core_proxy.InputProcessingState? status,
-  ) {
+  Widget _buildChatArea(BuildContext context, core_proxy.InputProcessingState? status, {
+    double bottomContentInset = 0,
+  }) {
     final chatId = currentChatId;
     return ChatArea(
-      messages: messages,
+      messages: chatId == mossConversationId ? mossVisibleMessages(messages) : messages,
       isLoading: loading,
       errorMessage: errorMessage,
       replyStatus:
@@ -537,7 +598,7 @@ class ChatScreenContent extends StatelessWidget {
       selectedMessageTimestamps: selectedMessageTimestamps,
       hasCustomBackground:
           backgroundUri != null && backgroundUri!.trim().isNotEmpty,
-      bottomContentInset: 0,
+      bottomContentInset: bottomContentInset,
     );
   }
 
