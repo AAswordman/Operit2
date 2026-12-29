@@ -79,7 +79,7 @@ function fixture() {
 test('super_admin launches pass strict SDK transport with optional cwd and profileId', async () => {
   for (const method of ['terminal', 'terminal_open']) {
     for (const options of [{}, { cwd: undefined, profileId: undefined },
-      { cwd: '.', profileId: 'deleted' }, { cwd: '../../../项目 A', profileId: 'selected' }]) {
+      { cwd: '.' }, { cwd: '../../../项目 A', profileId: 'selected' }]) {
       const f = fixture();
       const result = await f.tools[method]({ ...options, ...(method === 'terminal' ? { command: 'pwd' } : {}) });
       const observation = f.calls.find(call => call.name === 'terminal_observe').parameters.observation;
@@ -87,10 +87,11 @@ test('super_admin launches pass strict SDK transport with optional cwd and profi
       assert.equal(Object.hasOwn(request, 'cwd'), options.cwd !== undefined);
       assert.equal(request.cwd, options.cwd);
       assert.equal(request.profileId, options.profileId === 'selected' ? 'selected' : 'default');
-      assert.equal(f.intermediate.some(value => typeof value === 'string' && value.includes('Using the default profile')), options.profileId === 'deleted');
+      assert.equal(f.intermediate.some(value => typeof value === 'string' && value.includes('Using the default profile')), false);
       if (method === 'terminal') {
         assert.equal(request.command, 'pwd');
         assert.equal(result.exitCode, 0);
+        assert.equal(result.sessionState, 'closed');
         assert.ok(f.intermediate.includes('ok\n'));
       } else {
         assert.equal(f.sessions.size, 1);
@@ -101,6 +102,10 @@ test('super_admin launches pass strict SDK transport with optional cwd and profi
       assert.equal(f.streams.size, 0);
       assert.equal(f.context.refs, 0);
     }
+    const deleted = fixture();
+    await assert.rejects(deleted.tools[method]({ command: 'pwd', profileId: 'deleted' }), /not registered: deleted/);
+    assert.equal(deleted.calls.some(call => call.name === 'terminal_observe'), false);
+    assert.equal(deleted.sessions.size, 0);
   }
 });
 

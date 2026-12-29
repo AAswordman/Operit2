@@ -33,6 +33,32 @@ test('failed file tools contribute no changes and leave successful changes visib
   assert.equal(page.nodes().some(node => node.type === 'Card'), false);
 });
 
+test('a successful write without a preview preserves the other diffs and their undo order', async () => {
+  const large = toolResult('report.html', null);
+  large.attributes.status = 'success';
+  large.attributes.result_data = JSON.stringify({
+    __type: 'FileApplyResultData',
+    operation: { operation: 'write', path: 'report.html', successful: true, details: 'Content written to report.html' },
+    aiDiffInstructions: '', diffContent: null,
+  });
+  const input = message([toolResult('a.ts', '+first'), large, toolResult('a.ts', '-first\n+second'), toolResult('b.ts', '+other')]);
+  const files = model.reviewForMessage(input);
+  assert.deepEqual(Array.from(files, file => file.path), ['a.ts', 'b.ts']);
+  assert.deepEqual(Array.from(files[0].undoChanges, change => change.diffContent), ['+first', '-first\n+second']);
+  const page = await screen('../src/ui/summary.ui.ts', { message: input, locale: 'en' });
+  assert.ok(page.nodes().some(node => node.props.text === 'Edited 2 files'));
+  await page.update({ message: message([large]), locale: 'en' });
+  assert.equal(page.nodes().some(node => node.type === 'Card'), false);
+});
+
+test('null, omitted and empty typed diffs never take changes from the result text', () => {
+  for (const diff of [null, undefined, '']) {
+    const part = toolResult('report.html', diff);
+    part.content = '<file-diff path="wrong.ts">+wrong</file-diff>';
+    assert.equal(model.reviewForMessage(message([part])).length, 0);
+  }
+});
+
 test('persisted XML envelopes require explicit fileDiff display metadata', () => {
   const part = toolResult('unused', '');
   delete part.attributes.result_data;
@@ -48,6 +74,10 @@ test('invalid typed metadata is not silently reinterpreted as an XML result', ()
   part.content = '<file-diff path="wrong.ts">+wrong</file-diff>';
   part.attributes.result_data = '{"operation":null,"diffContent":"+new"}';
   assert.throws(() => model.reviewForMessage(message([part])), /typed operation/);
+  part.attributes.result_data = '{"operation":{"path":"a.ts"},"diffContent":false}';
+  assert.throws(() => model.reviewForMessage(message([part])), /Invalid typed file diff/);
+  part.attributes.result_data = '{"operation":{"path":42},"diffContent":null}';
+  assert.throws(() => model.reviewForMessage(message([part])), /Invalid typed file diff/);
   part.attributes.result_data = '{';
   assert.throws(() => model.reviewForMessage(message([part])), /JSON/);
 });

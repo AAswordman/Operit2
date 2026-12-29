@@ -141,8 +141,8 @@ type PersistedTerminalOutput = {
                 "targetParameter": "command"
             },
             "description": {
-                "zh": "一次性执行脚本，结束后自动关闭。返回 running 时用 execution_id 调用 package_wait。运行中可用 sessionId 读屏、输入或终止。需要保留状态用 terminal_open。",
-                "en": "Run a script once and close on completion. If running, pass execution_id to package_wait. Use sessionId for screen, input or close while running. Use terminal_open to preserve state."
+                "zh": "执行一次脚本。running 时用 execution_id 调用 package_wait，运行中才可使用 sessionId。最终回执 sessionState=closed 后勿读屏、输入、关闭或重跑。需要持续交互用 terminal_open。",
+                "en": "Run a script once. While running, use execution_id with package_wait. The final sessionState=closed receipt retires sessionId. Do not poll, send input, close again or rerun. Use terminal_open for persistent interaction."
             },
             "parameters": [
                 {
@@ -328,14 +328,10 @@ const superAdmin = (function () {
     /** Resolves the same advertised profile for commands and interactive sessions. */
     async function selectProfile(requested?: string) {
         const info = await Tools.System.terminal.info();
-        const profile = info.profiles.find(entry => entry.id === requested)
-            ?? info.profiles.find(entry => entry.id === info.defaultProfileId);
-        if (!profile) throw new Error(`Terminal profile is not registered: ${info.defaultProfileId}`);
-        const profileId = profile.id;
+        const profileId = requested === undefined ? info.defaultProfileId : requested;
+        const profile = info.profiles.find(entry => entry.id === profileId);
+        if (!profile) throw new Error(`Terminal profile is not registered: ${profileId}`);
         if (!profile.available) throw new Error(`Terminal profile is unavailable: ${profileId}`);
-        if (requested !== undefined && requested !== profileId) {
-            sendIntermediateResult(`Terminal profile ${requested} is no longer registered. Using the default profile ${profileId}.`);
-        }
         const sessionName = `super_admin_default_session_${profileId}_${getChatId()}`;
         return { profileId, sessionName, sessionFamily: `${sessionName}_profile_${profileId}` };
     }
@@ -344,6 +340,7 @@ const superAdmin = (function () {
     async function terminal(params: TerminalParams) {
         let acquiredFamily: string | undefined;
         let activeSession: string | undefined;
+        let completed: Awaited<ReturnType<typeof commandResult>> | undefined;
         const progress = new TerminalProgress();
         /** Publishes only command text; the execution runtime owns identity and delivery order. */
         function emitChunk(chunk: string): void {
@@ -365,8 +362,12 @@ const superAdmin = (function () {
                 command,
             })) {
                 if (event.type === "completed") {
+                    if (!activeSession || activeSession !== event.result.sessionId) {
+                        throw new Error("Completion does not match the active terminal session");
+                    }
                     emitChunk(progress.finish());
-                    return await commandResult(event.result);
+                    completed = await commandResult(event.result);
+                    break;
                 }
                 if (event.type === "chunk") {
                     emitChunk(progress.write(event.chunk, Date.now()));
@@ -380,7 +381,7 @@ const superAdmin = (function () {
                 }
                 sendIntermediateResult({ sessionId: event.sessionId });
             }
-            throw new Error("Terminal stream ended without a completion result");
+            if (!completed) throw new Error("Terminal stream ended without a completion result");
         }
         catch (error) {
             console.error(`[terminal] 错误: ${error.message}`);
@@ -391,14 +392,24 @@ const superAdmin = (function () {
             emitChunk(progress.finish());
             try {
                 if (activeSession !== undefined) {
-                    const result = await close({ sessionId: activeSession });
-                    if (!result.success) throw new Error(result.message);
+                    try {
+                        const result = await close({ sessionId: activeSession });
+                        if (!result.success) throw new Error(result.message);
+                        if (result.sessionId !== activeSession) throw new Error("Close receipt belongs to another session");
+                    } catch (error) {
+                        if (completed) {
+                            throw new Error(`Command exited with code ${completed.exitCode}. Session cleanup failed. Do not rerun the command. ${String(error)}`);
+                        }
+                        throw error;
+                    }
                 }
             } finally {
                 if (activeSession !== undefined) await manageSessions({ action: "release_session", sessionId: activeSession });
                 if (acquiredFamily !== undefined) await manageSessions({ action: "release_family", sessionName: acquiredFamily });
             }
         }
+        // Keep the original ID for correlation. Only a confirmed close retires it.
+        return { ...completed, sessionState: "closed" as const };
     }
 
     /** Lists user-managed profiles and their default without platform assumptions. */

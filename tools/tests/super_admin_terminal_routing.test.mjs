@@ -236,6 +236,7 @@ test('one-shot commands close before returning and do not accumulate across repe
   for (let index = 0; index < 32; index++) {
     const result = await f.tools.terminal({command:`echo ${index}`});
     assert.equal(result.exitCode, 0);
+    assert.equal(result.sessionState, 'closed');
     assert.equal(f.sessions.size, 0);
     assert.equal(f.receipts.get(result.sessionId).output, 'ok\n');
     assert.equal(f.calls.filter(call => call.operation === 'close').length, index + 1);
@@ -274,7 +275,8 @@ test('one-shot completion reports thrown and structured close failures', async (
       if (thrown) throw new Error('Host refused close');
       return {success:false, message:'Host refused close'};
     };
-    await assert.rejects(f.tools.terminal({command:'pwd'}), /Host refused close/);
+    await assert.rejects(f.tools.terminal({command:'pwd'}), /exited with code 0.*Do not rerun.*Host refused close/);
+    assert.equal(f.calls.filter(call => call.operation === 'observe').length, 1);
   }
 });
 
@@ -286,7 +288,7 @@ test('default and explicit profiles select separate same-interpreter sessions', 
   const again = await f.tools.terminal({command:'pwd',profileId:'ubuntu_a'});
   assert.notEqual(a.sessionId,b.sessionId);
   assert.notEqual(a.sessionId,again.sessionId);
-  assert.deepEqual(Object.keys(again).sort(), ['exitCode', 'sessionId']);
+  assert.deepEqual(Object.keys(again).sort(), ['exitCode', 'sessionId', 'sessionState']);
   f.terminalInfo.defaultProfileId = 'ubuntu_b';
   assert.notEqual((await f.tools.terminal({command:'pwd'})).sessionId,b.sessionId);
   assert.deepEqual(f.calls.filter(call => call.operation === 'selectedProfile').map(call => call.profileId),
@@ -351,7 +353,8 @@ test('a running command streams progress and completes without another terminal 
   await f.tools.input({sessionId,input:'answer',control:'enter'});
   f.sessions.get(sessionId).finish();
   const completed = await running;
-  assert.deepEqual(Object.keys(completed).sort(), ['exitCode', 'sessionId']);
+  assert.deepEqual(Object.keys(completed).sort(), ['exitCode', 'sessionId', 'sessionState']);
+  assert.equal(completed.sessionState, 'closed');
   assert.equal(completed.exitCode, 0);
   assert.equal(f.sessions.size, 0);
   assert.equal(f.calls.filter(call => call.operation === 'observe').length, 1);
@@ -371,7 +374,7 @@ test('terminal AI results project execution data instead of forwarding SDK recei
       assert.equal(JSON.stringify(result).includes('PRIVATE_SCRIPT_BODY'), false);
       assert.equal(result.sessionId, first.sessionId);
       assert.deepEqual(Object.keys(result).sort(), result === first
-        ? ['exitCode', ...(output.length > 12000 ? ['output_chars', 'output_saved_to'] : []), 'sessionId']
+        ? ['exitCode', ...(output.length > 12000 ? ['output_chars', 'output_saved_to'] : []), 'sessionId', 'sessionState']
         : ['sessionId']);
       if (result !== first) continue;
       assert.equal(Object.hasOwn(result, 'output'), false);
@@ -482,6 +485,27 @@ test('a stream without completion fails and immediately closes its session', asy
   assert.equal(f.sessions.size, 0);
 });
 
+test('a close acknowledgement must belong to the completed process', async () => {
+  const f = managedFixture();
+  f.context.Tools.System.terminal.close = async () => ({ success:true, sessionId:'other' });
+  await assert.rejects(f.tools.terminal({command:'pwd'}), /Do not rerun.*another session/);
+  assert.equal(f.calls.filter(call => call.operation === 'observe').length, 1);
+});
+
+test('a mismatched completion cannot report that another session was closed', async () => {
+  const f = managedFixture();
+  const original = f.context.Tools.System.terminal.runStream;
+  f.context.Tools.System.terminal.runStream = async function*(request) {
+    for await (const event of original.call(this, request)) {
+      if (event.type === 'completed') event.result.sessionId = 'another-session';
+      yield event;
+    }
+  };
+  await assert.rejects(f.tools.terminal({command:'pwd'}), /does not match/);
+  assert.equal(f.sessions.size, 0);
+  assert.equal(f.calls.find(call => call.operation === 'close').sessionId, f.intermediate[0].sessionId);
+});
+
 /** Preserves process failure codes and host errors while releasing the startup family lease. */
 test('terminal streams preserve exit codes and startup failures', async () => {
   const f = managedFixture();
@@ -495,7 +519,9 @@ test('terminal streams preserve exit codes and startup failures', async () => {
       yield event;
     }
   };
-  assert.equal((await f.tools.terminal({command:'exit 7'})).exitCode, 7);
+  const completed = await f.tools.terminal({command:'exit 7'});
+  assert.equal(completed.exitCode, 7);
+  assert.equal(completed.sessionState, 'closed');
   f.setTime(600000);
   await f.main.onClock();
   assert.equal(f.sessions.size, 0);

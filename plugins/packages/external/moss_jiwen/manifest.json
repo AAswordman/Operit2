@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "toolpkg_id": "com.operit.moss_jiwen",
+  "version": "0.2.0",
+  "api_version": "2.0.1",
+  "moss_inputs": ["user_times"],
+  "main": "main.js",
+  "display_name": {
+    "zh": "积温 · MOSS 重逢",
+    "en": "Jiwen · MOSS Reunion"
+  },
+  "description": {
+    "zh": "仅取得 MOSS 当前身份最近两次有效发言的时间，给本次回应提供语气建议。不会获得消息正文，也不会主动发消息。",
+    "en": "Suggest a reply tone from at most two recent MOSS user timestamps. No transcript or outgoing messages."
+  },
+  "enabled_by_default": false,
+  "installation_scope": "device",
+  "subpackages": [{ "id": "moss_jiwen", "entry": "tools.js" }],
+  "resources": [{ "key": "jiwen_license", "path": "vendor/LICENSE", "mime": "text/plain" }]
+}

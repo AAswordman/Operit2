@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "toolpkg_id": "com.operit.moss_methods",
+  "version": "0.1.0",
+  "api_version": "2.0.1",
+  "moss_inputs": [],
+  "main": "main.js",
+  "display_name": {
+    "zh": "方法簿 · MOSS 离线复盘",
+    "en": "Methods · MOSS replay"
+  },
+  "description": {
+    "zh": "按用途分别比较做法。只记录明确提交的标准、样本、反馈和选择。无需访问聊天记录或模型，不重新执行原任务。",
+    "en": "Compare methods on explicitly supplied historical samples. Separate deliveries, reactions and choices without re-running tools or calling a model."
+  },
+  "enabled_by_default": false,
+  "installation_scope": "device",
+  "subpackages": [
+    {
+      "id": "moss_methods",
+      "entry": "tools.js"
+    }
+  ]
+}

@@ -17,6 +17,7 @@ async function fixture(t, packagePath, output, injectedPath = cleanOnExit) {
   const runtimeRoot = path.join(temp, 'runtime data', 'identities', 'test identity');
   const calls = [];
   const sessions = new Map();
+  let sessionCounter = 0;
   const logs = [];
   const completions = [];
   const intermediate = [];
@@ -61,8 +62,15 @@ async function fixture(t, packagePath, output, injectedPath = cleanOnExit) {
           },
           /** Creates a fixture session with the explicitly requested interpreter. */
           async create(name, type) {
-            if (!sessions.has(name)) sessions.set(name, `session-${sessions.size + 1}`);
+            assert.equal(sessions.has(name), false);
+            sessions.set(name, `session-${++sessionCounter}`);
             return { sessionId: sessions.get(name), platform: 'macos', terminal: 'native', terminalType: type };
+          },
+          async close(sessionId) {
+            const entry = [...sessions].find(([, id]) => id === sessionId);
+            assert.ok(entry);
+            sessions.delete(entry[0]);
+            return { sessionId, success: true };
           },
           /** Returns complete terminal command metadata for the mocked Bash session. */
           exec: async (sessionId) => ({ output, sessionId, platform: 'macos', terminal: 'native', terminalType: 'bash', exitCode: 0, timedOut: false }),
@@ -85,12 +93,14 @@ test('bash short output is streamed once and does not create temporary directori
   const f = await fixture(t, 'plugins/packages/buildin/super_admin/src/tools.ts', 'x'.repeat(12000));
   const result = await f.tools.terminal({ command: 'printf small' });
   assert.equal(Object.hasOwn(result, 'output'), false);
-  assert.equal(f.intermediate.filter(event => event.type === 'chunk').map(event => event.chunk).join('').length, 12000);
+  assert.equal(result.sessionState, 'closed');
+  assert.equal(f.sessions.size, 0);
+  assert.equal(f.intermediate.filter(event => typeof event === 'string').join('').length, 12000);
   assert.deepEqual(f.calls, []);
   assert.deepEqual(f.logs, []);
 });
 
-test('bash large output is readable under the active identity, reusing its session', async (t) => {
+test('bash large output survives release of each one-shot session', async (t) => {
   const output = 'x'.repeat(12001);
   const f = await fixture(t, 'plugins/packages/buildin/super_admin/src/tools.ts', output);
   // The first call creates a missing temp tree; later calls use the existing tree.
@@ -98,13 +108,13 @@ test('bash large output is readable under the active identity, reusing its sessi
     const result = await f.tools.terminal({ command: 'printf large' });
     assert.equal(Object.hasOwn(result, 'output'), false);
     assert.equal(result.output_chars, output.length);
-    assert.equal(result.operit_clean_on_exit_dir, cleanOnExit);
+    assert.equal(result.sessionState, 'closed');
     assert.ok(result.output_saved_to.startsWith(`${cleanOnExit}/terminal_output_`));
     assert.equal(await readFile(f.resolve(result.output_saved_to), 'utf8'), output);
-    assert.equal(result.sessionId, 'session-1');
+    assert.equal(result.sessionId, `session-${i + 1}`);
   }
-  assert.equal(f.sessions.size, 1);
-  assert.equal(f.intermediate.filter(event => event.type === 'chunk').map(event => event.chunk).join(''), output.repeat(5));
+  assert.equal(f.sessions.size, 0);
+  assert.equal(f.intermediate.filter(event => typeof event === 'string').join(''), output.repeat(5));
   assert.equal(f.calls.length, 10);
   assert.deepEqual(f.logs, []);
 });

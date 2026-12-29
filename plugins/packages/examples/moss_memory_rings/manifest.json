@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "toolpkg_id": "com.operit.example.memory_rings",
+  "version": "0.1.0",
+  "api_version": "2.0.1",
+  "main": "dist/main.js",
+  "display_name": { "zh": "记忆年轮", "en": "Memory rings" },
+  "description": {
+    "zh": "一圈颜色展示 MOSS 记忆的分类和最近更新时间。只使用分类统计。",
+    "en": "Visualize MOSS memory counts and update dates using category statistics."
+  },
+  "enabled_by_default": false,
+  "installation_scope": "device"
+}
