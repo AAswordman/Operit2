@@ -215,7 +215,6 @@ class _PendingQueueMessageTile extends StatelessWidget {
                   ? null
                   : () => onSendMessage!(item.id),
             ),
-            const SizedBox(width: 6),
             ThemeComposerIconTarget(
               icon: Icons.close_rounded,
               tooltip: context.l10n.delete,
