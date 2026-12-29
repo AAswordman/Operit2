@@ -183,11 +183,16 @@ class ThemeWorkspaceTopBarButton extends StatelessWidget {
       child: IconButton(
         padding: EdgeInsets.zero,
         onPressed: onPressed,
-        icon: SvgPicture.string(
-          open ? _workspaceOpenSvg : _workspaceClosedSvg,
-          width: 20,
-          height: 20,
-          colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
+        // A label on the SVG itself creates a separate image node.
+        icon: Semantics(
+          label: tooltip,
+          excludeSemantics: true,
+          child: SvgPicture.string(
+            open ? _workspaceOpenSvg : _workspaceClosedSvg,
+            width: 20,
+            height: 20,
+            colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
+          ),
         ),
         tooltip: tooltip,
       ),

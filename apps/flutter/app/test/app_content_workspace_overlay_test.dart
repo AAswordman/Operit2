@@ -37,9 +37,11 @@ void main() {
     final button = find.semantics.byPredicate(
       (node) => node.getSemanticsData().flagsCollection.isButton,
     );
+    expect(button.evaluate().single.label, '打开工作区');
     expect(button.evaluate().single.tooltip, '打开工作区');
     tester.semantics.tap(button);
     await tester.pumpAndSettle();
+    expect(button.evaluate().single.label, '关闭工作区');
     expect(button.evaluate().single.tooltip, '关闭工作区');
     tester.semantics.tap(button);
     await tester.pumpAndSettle();
