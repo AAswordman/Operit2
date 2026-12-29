@@ -334,6 +334,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   final FocusNode _inputFocusNode = FocusNode();
   final _emptyWindow = ChatTranscriptWindow('');
   final _windows = <String, ChatTranscriptWindow>{};
+  // Share one row budget across complete display windows. Never retain a
+  // controller, subscription or widget for an inactive conversation.
+  final _transcripts = <String, List<ChatUiMessage>>{};
+  Set<String> _streamingChats = const {};
   final _liveReplySnapshots = LiveReplySnapshots();
   StreamSubscription<List<String>>? _activeReplies;
   ChatTranscriptWindow get _visibleWindow =>
@@ -506,7 +510,14 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     }
     _watchChatFlows();
     _activeReplies = _viewModel.chatCore.activeStreamingChatIdsFlow().listen(
-      _liveReplySnapshots.retainActive,
+      (ids) {
+        final active = ids.toSet();
+        for (final id in _streamingChats.difference(active)) {
+          _transcripts.remove(id);
+        }
+        _streamingChats = active;
+        _liveReplySnapshots.retainActive(ids);
+      },
       onError: (Object error) => _liveReplySnapshots.clear(),
     );
     _watchToastEvent();
@@ -2345,6 +2356,27 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
   }
 
+  void _rememberTranscript(ChatTranscriptWindow window) {
+    const budget = 512;
+    final rows = window.messages;
+    _transcripts.remove(window.chatId);
+    if (rows.isEmpty ||
+        rows.length > budget ||
+        window.state?.hasNewerDisplayHistory != false) {
+      return;
+    }
+    var count = rows.length;
+    for (final saved in _transcripts.values) {
+      count += saved.length;
+    }
+    while (count > budget) {
+      count -= _transcripts.remove(_transcripts.keys.first)!.length;
+    }
+    _transcripts[window.chatId] = rows.any((row) => row.contentStream != null)
+        ? rows.map(_snapshotMessage).toList(growable: false)
+        : rows;
+  }
+
   void _pruneChatWindows() {
     for (final id in _windows.keys.toList()) {
       if (id == _currentChatId ||
@@ -2368,6 +2400,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         window.retire();
       }
       _windows.clear();
+      _transcripts.clear();
       _liveReplySnapshots.clear();
       _cancelChatSwitchLoading();
       setState(() {
@@ -2592,6 +2625,14 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     }
     _cancelChatSwitchLoading();
     _pendingChatSwitchTargetId = request.chatId;
+    final saved = _transcripts[request.chatId];
+    if (saved != null) {
+      final target = _windows.putIfAbsent(
+        request.chatId,
+        () => ChatTranscriptWindow(request.chatId),
+      );
+      if (target.preview.isEmpty) target.preview = saved;
+    }
     _pruneChatWindows();
     _mutateChatContentData(() {
       _clearChatFlowError();
@@ -2641,8 +2682,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         _currentFileDirectory != state.currentFileDirectory;
     if (chatChanged) {
       _saveCurrentInputDraft();
+      _rememberTranscript(_visibleWindow);
       _visibleWindow.avatarUri = _chatUiContext?.identity?.avatarUri;
       _currentChatId = state.currentChatId;
+      _transcripts.remove(state.currentChatId);
       _visibleWindow.preview = const [];
       _pruneChatWindows();
       _fileSyncPromptedChats.remove(state.currentChatId);
