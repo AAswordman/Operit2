@@ -2433,6 +2433,10 @@ macro_rules! delegate_runtime_storage {
             fn openSqliteDatabase(&self, path: &str) -> $crate::HostResult<Box<dyn $crate::RuntimeSqliteConnection>> {
                 $crate::RuntimeSqliteHost::openSqliteDatabase(&self.$field, path)
             }
+            /// Uses the storage backend that owns the live SQLite database.
+            fn backupSqliteDatabase(&self, source: &str, destination: &str) -> $crate::HostResult<()> {
+                $crate::RuntimeSqliteHost::backupSqliteDatabase(&self.$field, source, destination)
+            }
         }
     };
     ($host:ty, $field:ident, writer) => {
@@ -2660,6 +2664,10 @@ pub trait RuntimeSqliteHost: Send + Sync {
     /// The same storage boundary supplies disk-backed synchronization staging and blobs.
     fn runtimeStorage(&self) -> Option<Arc<dyn RuntimeStorageHost>> { None }
     fn openSqliteDatabase(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>>;
+    /// Writes a consistent standalone snapshot of a live database to private storage.
+    fn backupSqliteDatabase(&self, _source: &str, _destination: &str) -> HostResult<()> {
+        Err(HostError::new("SQLite host does not support online backup"))
+    }
 }
 
 pub trait HostRuntimeEventRegistration: Send + Sync {}

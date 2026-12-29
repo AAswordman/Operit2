@@ -3445,15 +3445,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           onPluginAttachment: (value, expectedChatId) =>
               _handlePluginAttachment(value, expectedChatId, attachmentRequest),
           onAttachFile: () => _runAttachmentAction(_handleAttachFile),
-          onAttachFiles: (paths) {
-            _handleAttachmentPaths(paths).catchError((
-              Object error,
-              StackTrace stackTrace,
-            ) {
-              debugPrint('Failed to attach dropped files: $error\n$stackTrace');
-              return null;
-            });
-          },
+          onAttachFiles: (paths) =>
+              _runAttachmentAction(() => _handleAttachmentPaths(paths)),
           onPasteImages: (images) {
             _handlePastedImages(images).catchError((
               Object error,

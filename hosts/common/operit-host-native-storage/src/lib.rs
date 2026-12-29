@@ -1191,6 +1191,19 @@ impl RuntimeSqliteHost for NativeRuntimeStorageHost {
         }
         openNativeDatabase(&path)
     }
+
+    /// Copies committed pages in batches on a separate reader, including uncheckpointed WAL pages.
+    fn backupSqliteDatabase(&self, source: &str, destination: &str) -> HostResult<()> {
+        let reader = rusqlite::Connection::open_with_flags(
+            self.resolveFile(source)?, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ).map_err(|error| HostError::new(error.to_string()))?;
+        let destination = self.resolveFile(destination)?;
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        reader.backup(rusqlite::DatabaseName::Main, destination, None)
+            .map_err(|error| HostError::new(error.to_string()))
+    }
 }
 
 fn openNativeDatabase(path: &Path) -> HostResult<Box<dyn RuntimeSqliteConnection>> {

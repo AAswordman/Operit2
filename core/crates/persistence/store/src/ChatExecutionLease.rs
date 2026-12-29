@@ -14,7 +14,14 @@ pub(crate) struct ChatExecutionLeases {
 struct ChatExecutionLeaseState {
     nextId: u64,
     active: BTreeMap<String, ActiveExecution>,
-    idleOperation: bool,
+    operation: Option<DatabaseOperation>,
+}
+
+/// Online snapshots allow conversations, while replacement and maintenance require an idle database.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DatabaseOperation {
+    Backup,
+    Idle,
 }
 
 /// Identifies one running generation and the exact message revisions it protects.
@@ -66,19 +73,19 @@ impl ChatExecutionLeases {
         })
     }
 
-    /// Reserves an idle interval atomically with execution admission and other idle operations.
-    pub(crate) fn reserveIdle(&self) -> Result<IdleConversations<'_>, SqliteStoreError> {
+    /// Excludes database replacement during a snapshot while allowing chat admission.
+    pub(crate) fn reserve(&self, operation: DatabaseOperation) -> Result<DatabaseReservation<'_>, SqliteStoreError> {
         self.edit(|state| {
-            if !state.active.is_empty() {
+            if operation == DatabaseOperation::Idle && !state.active.is_empty() {
                 return Err(SqliteStoreError::Message("Stop running conversations before restoring a chat snapshot".into()));
             }
-            if state.idleOperation {
-                return Err(SqliteStoreError::Message("A chat database idle operation is already running".into()));
+            if state.operation.is_some() {
+                return Err(SqliteStoreError::Message("A chat database backup or idle operation is already running".into()));
             }
-            state.idleOperation = true;
+            state.operation = Some(operation);
             Ok(())
         })?;
-        Ok(IdleConversations(self))
+        Ok(DatabaseReservation(self))
     }
 }
 
@@ -88,20 +95,20 @@ impl ChatExecutionLeaseState {
         if self.active.contains_key(chatId) {
             return Err(SqliteStoreError::Message(format!("Conversation is executing: {chatId}")));
         }
-        if self.idleOperation {
+        if self.operation == Some(DatabaseOperation::Idle) {
             return Err(SqliteStoreError::Message("Chat database is reserved for an idle operation".into()));
         }
         Ok(())
     }
 }
 
-/// Releases the idle interval on success, error and unwinding.
-pub(crate) struct IdleConversations<'a>(&'a ChatExecutionLeases);
+/// Releases the operation on success, error and unwinding.
+pub(crate) struct DatabaseReservation<'a>(&'a ChatExecutionLeases);
 
-impl Drop for IdleConversations<'_> {
-    /// Clears only the idle reservation this guard owns.
+impl Drop for DatabaseReservation<'_> {
+    /// Clears only the reservation this guard owns.
     fn drop(&mut self) {
-        self.0.state.rcu(|state| ChatExecutionLeaseState { idleOperation: false, ..(**state).clone() });
+        self.0.state.rcu(|state| ChatExecutionLeaseState { operation: None, ..(**state).clone() });
     }
 }
 
@@ -188,7 +195,7 @@ impl ChatExecutionLease {
 impl SqliteStore {
     /// Keeps a database-wide restore exclusive with execution admission and maintenance.
     pub fn withIdleConversations<T>(&self, action: impl FnOnce() -> Result<T, SqliteStoreError>) -> Result<T, SqliteStoreError> {
-        let _reservation = self.executionLeases.reserveIdle()?;
+        let _reservation = self.executionLeases.reserve(DatabaseOperation::Idle)?;
         action()
     }
 
