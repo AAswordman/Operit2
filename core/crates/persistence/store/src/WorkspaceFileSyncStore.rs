@@ -137,6 +137,18 @@ impl WorkspacePolicy {
         }
     }
 
+    /// Shares the receiver's exact byte accounting with the workspace usage view.
+    fn usage(&mut self, host: &dyn RuntimeStorageHost, root: &str, state: &ScanState) -> HostResult<u128> {
+        if let Some(used) = self.usedBytes { return Ok(used); }
+        let mut used = 0u128;
+        for (path, stamp) in state.files.range(format!("{root}/")..format!("{root}0")) {
+            if isControl(root, path) || path.ends_with(REFERENCE_SUFFIX) || state.references.contains_key(path) { continue; }
+            if self.includes(host, root, path)? { used += stamp.size.max(0) as u128; }
+        }
+        self.usedBytes = Some(used);
+        Ok(used)
+    }
+
     /// Loads the configured root rules at most once in the batch.
     fn rules(&mut self, host: &dyn RuntimeStorageHost, root: &str) -> HostResult<&[Gitignore]> {
         self.rules.get_or_insert_with(|| self.policy.rulesForScan(host, root))
@@ -275,6 +287,35 @@ impl WorkspaceReservation {
     pub fn begin(self) -> WorkspaceInventory {
         WorkspaceInventory { store: self.store, schedule: self.schedule,
             _notices: crate::SyncOperationStore::CommitNotices::begin() }
+    }
+}
+
+/// Current local consumption and incoming files blocked by this root's total limit.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkspaceSyncUsage {
+    pub policy: FileSyncPolicy,
+    pub usedBytes: u64,
+    pub blockedFiles: usize,
+}
+
+impl WorkspaceFileSyncStore {
+    /// Reads the last inventory without scanning directories or fetching peer content.
+    pub fn syncUsage(&self, root: &str) -> Result<WorkspaceSyncUsage, String> {
+        let host = self.host.as_ref();
+        let mut policy = WorkspacePolicy::new(FileSyncPolicy::load(host, root)?);
+        let state = self.load()?;
+        let used = policy.usage(host, root, &state).map_err(|e| e.to_string())?;
+        let mut blocked = 0;
+        for (path, next) in state.deferred.range(format!("{root}/")..format!("{root}0")) {
+            let Some(snapshot) = next else { continue; };
+            if isControl(root, path) || path.ends_with(REFERENCE_SUFFIX) { continue; }
+            let size = snapshot.reference.size as u64;
+            if size > policy.policy.maxFileBytes || !policy.includes(host, root, path).map_err(|e| e.to_string())? { continue; }
+            let previous = state.files.get(path).filter(|_| !state.references.contains_key(path))
+                .map_or(0, |stamp| stamp.size.max(0) as u128);
+            if used - previous + size as u128 > policy.policy.maxTotalBytes as u128 { blocked += 1; }
+        }
+        Ok(WorkspaceSyncUsage { policy: policy.policy, usedBytes: used as u64, blockedFiles: blocked })
     }
 }
 
@@ -1258,22 +1299,7 @@ impl WorkspaceFileSyncStore {
         if control { return Ok(true); }
         let loaded;
         let state = match state { Some(state) => state, None => { loaded = self.load().map_err(HostError::new)?; &loaded } };
-        let used = match policy.usedBytes {
-            Some(used) => used,
-            None => {
-                let mut used = 0u128;
-                for (other, stamp) in state.files.range(format!("{root}/")..format!("{root}0")) {
-                    if isControl(root, other) || other.ends_with(REFERENCE_SUFFIX) || state.references.contains_key(other) { continue; }
-                    match self.scanPolicy(policy.includes(self.host.as_ref(), root, other), other) {
-                        Some(true) => used += stamp.size.max(0) as u128,
-                        Some(false) => {}
-                        None => return Ok(false),
-                    }
-                }
-                policy.usedBytes = Some(used);
-                used
-            }
-        };
+        let Some(used) = self.scanPolicy(policy.usage(self.host.as_ref(), root, state), root) else { return Ok(false); };
         let previous = if state.references.contains_key(path) { 0 } else { state.files.get(path).map_or(0, |stamp| stamp.size.max(0) as u128) };
         let total = (used - previous + snapshot.reference.size as u128).min(u64::MAX as u128);
         Ok(total <= policy.policy.maxTotalBytes as u128)

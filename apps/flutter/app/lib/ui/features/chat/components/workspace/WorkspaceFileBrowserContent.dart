@@ -6,7 +6,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
+    show WorkspaceSyncUsage;
 import 'package:operit2/l10n/AppLocalization.dart';
+import 'WorkspaceSyncBar.dart';
 import '../../viewmodel/WorkspaceFileModels.dart';
 import 'WorkspacePathBar.dart';
 import 'WorkspaceFileIcon.dart';
@@ -27,6 +32,7 @@ class WorkspaceFileBrowserContent extends StatefulWidget {
     this.onWatchDirectory,
     this.rootLabelRelativePath = '',
     this.protectWorkspaceRoots = false,
+    this.clients = const GeneratedCoreProxyClients(ProxyCoreRuntimeBridge()),
     this.onMutateWorkspaceFile,
     this.fileClipboard,
     this.onSelectCurrentDirectory,
@@ -39,6 +45,7 @@ class WorkspaceFileBrowserContent extends StatefulWidget {
   final WorkspaceFileMutation? onMutateWorkspaceFile;
   final WorkspaceFileClipboard? fileClipboard;
   final bool protectWorkspaceRoots;
+  final GeneratedCoreProxyClients clients;
   final String rootLabel;
   final String rootRelativePath;
   final String rootLabelRelativePath;
@@ -67,7 +74,7 @@ class _WorkspaceFileBrowserContentState
   String? _selectionError;
   String? _pathError;
   Future<List<WorkspaceFileEntry>>? _entriesFuture;
-  Future<List<WorkspaceFileEntry>>? _syncRoots;
+  Future<(WorkspaceFileEntry, WorkspaceSyncUsage?)?>? _syncInfo;
 
   @override
   void initState() {
@@ -101,7 +108,9 @@ class _WorkspaceFileBrowserContentState
     }
     if (oldWidget.rootLabel != widget.rootLabel ||
         oldWidget.rootLabelRelativePath != widget.rootLabelRelativePath ||
-        oldWidget.rootRelativePath != widget.rootRelativePath) {
+        oldWidget.rootRelativePath != widget.rootRelativePath ||
+        oldWidget.initiallyExpandedPath != widget.initiallyExpandedPath ||
+        oldWidget.protectWorkspaceRoots != widget.protectWorkspaceRoots) {
       _history.clear();
       _currentPath = widget.rootRelativePath;
       _pathError = null;
@@ -120,26 +129,53 @@ class _WorkspaceFileBrowserContentState
       builder: (context, constraints) => Column(
         children: <Widget>[
           if (widget.protectWorkspaceRoots)
-            FutureBuilder<List<WorkspaceFileEntry>>(
-              future: _syncRoots,
+            FutureBuilder<(WorkspaceFileEntry, WorkspaceSyncUsage?)?>(
+              key: ValueKey((_currentPath, widget.initiallyExpandedPath)),
+              future: _syncInfo,
               builder: (context, snapshot) {
-                final path = _currentPath.isEmpty
-                    ? widget.initiallyExpandedPath
-                    : _currentPath;
-                final root = snapshot.data
-                    ?.where(
-                      (entry) => path.isEmpty
-                          ? entry.syncPolicyValid == false
-                          : path == entry.relativePath ||
-                                path.startsWith('${entry.relativePath}/'),
-                    )
-                    .firstOrNull;
-                if (root != null && root.syncPolicyValid != null) {
-                  return _WorkspaceSyncedFolderNotice(
-                    warning: root.syncPolicyValid! ? null : root.name,
+                if (snapshot.hasError) {
+                  return ListTile(
+                    dense: true,
+                    leading: Icon(
+                      Icons.warning_amber_rounded,
+                      color: theme.colorScheme.error,
+                    ),
+                    title: Text(
+                      snapshot.error.toString(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: IconButton(
+                      tooltip: l10n.retry,
+                      icon: const Icon(Icons.refresh),
+                      onPressed: _filesChanged,
+                    ),
                   );
                 }
-                return const SizedBox.shrink();
+                final info = snapshot.data;
+                if (info == null) return const SizedBox.shrink();
+                final (root, usage) = info;
+                if (usage == null) {
+                  return ListTile(
+                    dense: true,
+                    tileColor: theme.colorScheme.errorContainer,
+                    leading: const Icon(Icons.warning_amber_rounded),
+                    title: Text(l10n.workspaceSyncPolicyWarning(root.name)),
+                  );
+                }
+                return WorkspaceSyncBar(
+                  usage: usage,
+                  folder: root.name,
+                  onSave: (policy) async {
+                    await widget.clients.application
+                        .workspaceService()
+                        .saveWorkspaceSyncPolicy(
+                          path: root.path,
+                          policy: policy,
+                        );
+                    _filesChanged();
+                  },
+                );
               },
             ),
           WorkspacePathBar.editable(
@@ -370,11 +406,36 @@ class _WorkspaceFileBrowserContentState
     entries.ignore();
     _entriesFuture = entries;
     if (widget.protectWorkspaceRoots) {
-      _syncRoots = _currentPath.isEmpty
+      final roots = _currentPath.isEmpty
           ? entries
           : widget.onListWorkspaceFiles('');
-      _syncRoots!.ignore();
+      final path = _currentPath.isEmpty
+          ? widget.initiallyExpandedPath
+          : _currentPath;
+      _syncInfo = _loadSyncInfo(roots, path)..ignore();
     }
+  }
+
+  /// Resolves the selected managed root once per file listing, including nested paths.
+  Future<(WorkspaceFileEntry, WorkspaceSyncUsage?)?> _loadSyncInfo(
+    Future<List<WorkspaceFileEntry>> roots,
+    String path,
+  ) async {
+    final folders = await roots;
+    final root = folders
+        .where(
+          (entry) => path.isEmpty
+              ? entry.syncPolicyValid == false
+              : path == entry.relativePath ||
+                    path.startsWith('${entry.relativePath}/'),
+        )
+        .firstOrNull;
+    if (root == null || root.syncPolicyValid == null) return null;
+    if (!root.syncPolicyValid!) return (root, null);
+    final usage = await widget.clients.application
+        .workspaceService()
+        .workspaceSyncUsage(path: root.path);
+    return (root, usage);
   }
 
   Future<List<WorkspaceFileEntry>> _listTreeDirectory(String path) {
@@ -660,49 +721,6 @@ class _WorkspaceFileMessage extends StatelessWidget {
               textAlign: TextAlign.center,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _WorkspaceSyncedFolderNotice extends StatelessWidget {
-  /// Creates a read-only notice for the synced file browser.
-  const _WorkspaceSyncedFolderNotice({this.warning});
-  final String? warning;
-
-  /// Places the storage guidance above the path and file tree.
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final l10n = context.l10n;
-    final foreground = warning == null
-        ? colors.onSecondaryContainer
-        : colors.onErrorContainer;
-    return ColoredBox(
-      color: warning == null
-          ? colors.secondaryContainer
-          : colors.errorContainer,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Row(
-          children: [
-            Icon(
-              warning == null ? Icons.sync : Icons.warning_amber_rounded,
-              size: 18,
-              color: foreground,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                warning == null
-                    ? l10n.workspaceMountStorageHint
-                    : l10n.workspaceSyncPolicyWarning(warning!),
-                style: theme.textTheme.bodySmall?.copyWith(color: foreground),
               ),
             ),
           ],
