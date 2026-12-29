@@ -14,6 +14,52 @@ pub trait McpInputHandler: Send + Sync {
     async fn respond(&self, server: &str, method: &str, params: &Value) -> Result<Value, String>;
 }
 
+/// Checks the entire round before any prompt or billable model call starts.
+fn input_method<'a>(request: &'a Value, capabilities: &Value) -> Result<&'a str, String> {
+    let method = request["method"].as_str().ok_or("Missing MCP input method")?;
+    let supported = match method {
+        "roots/list" => capabilities["roots"].is_object(),
+        "sampling/createMessage" => capabilities["sampling"].is_object(),
+        "elicitation/create" => {
+            let mode = &request["params"]["mode"];
+            (mode.is_null() || mode == "form") && capabilities["elicitation"]["form"].is_object()
+        }
+        _ => false,
+    };
+    if !supported {
+        return Err(format!("Unadvertised MCP input method: {method}"));
+    }
+    Ok(method)
+}
+
+/// Resolves one batch under the original tool deadline.
+async fn answer_inputs(
+    server: &str,
+    inputs: &serde_json::Map<String, Value>,
+    handler: &dyn McpInputHandler,
+    capabilities: &Value,
+    deadline: &StartupDeadline,
+) -> Result<Value, String> {
+    let mut requests = Vec::with_capacity(inputs.len());
+    for (id, request) in inputs {
+        let method = input_method(request, capabilities)?;
+        requests.push((id, method, &request["params"]));
+    }
+    let mut responses = serde_json::Map::new();
+    for (id, method, params) in requests {
+        let timeout = deadline.scheduler.waitForHostRuntimeDelay(deadline.remainingMs()?);
+        let value = tokio::select! {
+            reply = handler.respond(server, method, params) => reply?,
+            elapsed = timeout => {
+                elapsed.map_err(|error| error.to_string())?;
+                return Err("MCP input timed out".into());
+            }
+        };
+        responses.insert(id.clone(), value);
+    }
+    Ok(Value::Object(responses))
+}
+
 /// Runs one logical call under one deadline, with no retry on transport or tool errors.
 pub(super) async fn call(
     active: &mut ActiveService,
@@ -73,37 +119,8 @@ pub(super) async fn call(
             }
             remaining_inputs -= inputs.len();
             let handler = handler.ok_or("MCP input_required without an interactive client")?;
-            let mut responses = serde_json::Map::new();
-            for (id, request) in inputs {
-                let method = request["method"]
-                    .as_str()
-                    .ok_or("Missing MCP input method")?;
-                let supported = match method {
-                    "roots/list" => capabilities["roots"].is_object(),
-                    "sampling/createMessage" => capabilities["sampling"].is_object(),
-                    "elicitation/create" => {
-                        let mode = &request["params"]["mode"];
-                        (mode.is_null() || mode == "form")
-                            && capabilities["elicitation"]["form"].is_object()
-                    }
-                    _ => false,
-                };
-                if !supported {
-                    return Err(format!("Unadvertised MCP input method: {method}"));
-                }
-                let timeout = deadline
-                    .scheduler
-                    .waitForHostRuntimeDelay(deadline.remainingMs()?);
-                let value = tokio::select! {
-                    reply = handler.respond(server, method, &request["params"]) => reply?,
-                    elapsed = timeout => {
-                        elapsed.map_err(|error| error.to_string())?;
-                        return Err("MCP input timed out".into());
-                    }
-                };
-                responses.insert(id.clone(), value);
-            }
-            params["inputResponses"] = Value::Object(responses);
+            params["inputResponses"] =
+                answer_inputs(server, inputs, handler, &capabilities, &deadline).await?;
         } else if result.get("requestState").is_none() {
             return Err("MCP input_required has neither inputRequests nor requestState".into());
         }

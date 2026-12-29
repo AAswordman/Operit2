@@ -169,8 +169,12 @@ original files on the device.
 After importing or downloading a chat model, open **Run and configure**, set
 CPU threads and (for llama.cpp) context/batch sizes, and run a prompt.
 **Use for chat** saves its runtime settings and selects it for the CHAT function.
-**Release model memory** frees cached weights. Only one LLM is cached at a time;
-inference is serialized and runs off the runtime event loop.
+The device keeps one model and its latest evaluated token sequence in memory.
+GGUF reuses matching prompt tokens and evaluates the last input token for fresh
+logits. MNN reuses its state when the new prompt extends the complete evaluated
+sequence. The reported `inputTokens` includes `cachedInputTokens`.
+**Release model memory** stops pending local inference and frees both the KV cache
+and the model weights. Inference is serialized and runs off the runtime event loop.
 
 Weights, partial downloads, model caches, custom imported manifests, and the
 installation registry belong to this CoreNode. `runtime/models/local/**` and

@@ -13,7 +13,7 @@ class ChatMarkupRegex {
     '^$toolResultTagNameRegexSource\$',
     caseSensitive: false,
   );
-  static final _openingTagNameRegex = RegExp(r'<([A-Za-z][A-Za-z0-9_]*)');
+  static final _openingTagNameRegex = RegExp(r'<([A-Za-z][A-Za-z0-9_-]*)');
 
   static final xmlBlockStartTag = RegExp(
     '<(think|thinking|search|status|$toolResultTagNameRegexSource|'

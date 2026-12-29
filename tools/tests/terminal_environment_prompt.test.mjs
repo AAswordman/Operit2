@@ -20,6 +20,10 @@ test('terminal context follows the current Host and selected profiles without ex
   const event = { eventPayload: { stage: 'after_compose_system_prompt', promptFunctionType: 'CHAT',
     metadata: { workspacePath: '/operitapp/workspaces/project' },
     systemPrompt: 'Coding instructions\n\nHost' } };
+  event.eventPayload.toolsEnabled = false;
+  assert.equal(await main.onEnvironmentPrompt(event), null);
+  assert.equal(calls, 0);
+  event.eventPayload.toolsEnabled = true;
   const first = await main.onEnvironmentPrompt(event);
   assert.match(first.systemPrompt, /^Coding instructions\n\nHost\n\n终端：windows · Project Bash .*profileId=bash/);
   assert.match(first.systemPrompt, /`cwd`.*启动前解析.*命令和脚本里不要照抄 VFS 路径.*`\.\/文件名`.*`pwd`.*`pathlib\.Path\.cwd\(\)`/);

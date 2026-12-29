@@ -286,3 +286,49 @@ async fn tool_round_estimates_use_only_the_selected_protocol_input() {
         }
     }
 }
+
+/// Cached input is already included. Only the replayed parts of a reply cost extra.
+#[tokio::test]
+async fn measured_window_tracks_replayed_input() {
+    use crate::chat::llmprovider::AIService::AIService;
+    use crate::chat::llmprovider::ProviderMediaTestSupport::send_request;
+    use crate::chat::enhance::MultiServiceManager::SharedAIServiceHandle;
+    use crate::chat::enhance::RequestWindow::WindowMeasurement;
+    use crate::chat::llmprovider::RateLimitedAIService::RateLimitedAIService;
+    use operit_model::MessagePart::MessagePart;
+
+    for responses in [false, true] {
+        let route = if responses { "responses" } else { "chat/completions" };
+        let mut provider = DeepseekProvider::new(
+            format!("https://fixture.invalid/{route}"), String::new().into(), "test".into(),
+            "DEEPSEEK".into(), Vec::new(), false, false, false, Vec::new(), true,
+            test_runtime_context(),
+        );
+        let mut history = vec![PromptTurn::new(PromptTurnKind::USER, "test")];
+        let parent = provider.open_ai_parent(responses);
+        parent.apply_reported_usage(&json!({
+            "prompt_tokens": 900000, "prompt_tokens_details": {"cached_tokens": 700000},
+            "completion_tokens": 300,
+        }));
+        let generation = provider.setActiveParent(parent);
+        provider.finishActiveParent(generation);
+        let measured = provider.reported_token_usage().unwrap().totalInputTokens.unwrap();
+        provider.reset_token_counts();
+        let wrapped = RateLimitedAIService::new(Box::new(provider), None, None);
+        let handle: SharedAIServiceHandle = std::sync::Arc::new(tokio::sync::Mutex::new(Box::new(wrapped)));
+        let service = handle.lock().await;
+        let input = service.estimate_input(&send_request(history.clone())).await.unwrap();
+        let measurement = WindowMeasurement::new(&handle, input.clone(), measured);
+        assert_eq!(measurement.size(&handle, &input), 900000);
+        history.push(PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
+            MessagePart::thinking("thought".into(), 0, "abcd".into()),
+            MessagePart::markdown("reply".into(), 1, "efgh".into()),
+        ]));
+        let appended = service.estimate_input(&send_request(history.clone())).await.unwrap();
+        assert_eq!(appended.thinking, 1);
+        assert_eq!(measurement.size(&handle, &appended), 900002);
+        history[0] = PromptTurn::new(PromptTurnKind::USER, "edit");
+        let edited = service.estimate_input(&send_request(history)).await.unwrap();
+        assert_eq!(measurement.size(&handle, &edited), 3);
+    }
+}

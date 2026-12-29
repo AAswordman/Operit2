@@ -10,7 +10,53 @@ import '../market/ArtifactMarketSupport.dart';
 import '../market/MarketFilters.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 
-/// One entry point for sorting, publication period and category selection.
+/// Offers the same platform choices for market search and the offline catalog.
+class MarketPlatformMenu extends StatelessWidget {
+  const MarketPlatformMenu({
+    super.key,
+    required this.platform,
+    required this.onChanged,
+  });
+
+  final String platform;
+  final ValueChanged<String> onChanged;
+
+  /// Keeps platform selection separate from online ranking controls.
+  @override
+  Widget build(BuildContext context) {
+    final options = marketPlatformChoices(context.l10n);
+    return PopupMenuButton<String>(
+      tooltip: context.l10n.marketSupportedPlatforms,
+      initialValue: platform,
+      onSelected: onChanged,
+      itemBuilder: (_) => [
+        for (final option in options.entries)
+          CheckedPopupMenuItem(
+            value: option.key,
+            checked: option.key == platform,
+            child: Text(option.value),
+          ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.devices_rounded, size: 16),
+            const SizedBox(width: 6),
+            Text(
+              options[platform]!,
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+            const Icon(Icons.arrow_drop_down_rounded, size: 18),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Selects ranking, publication period, platform, API and category filters.
 class MarketSortMenu extends StatelessWidget {
   const MarketSortMenu({
     super.key,
@@ -53,13 +99,20 @@ class MarketSortMenu extends StatelessWidget {
       marketSortLabel(filters.sort, l10n),
       marketTimeRangeLabel(filters.timeRange, l10n),
     );
-    final label = filters.v2Only ? '$summary · API v2' : summary;
+    final selectedPlatform = filters.platform.isEmpty
+        ? null
+        : marketPlatformChoices(l10n)[filters.platform];
+    final label = [
+      summary,
+      if (filters.v2Only) 'API v2',
+      ?selectedPlatform,
+    ].join(' · ');
     return compact
         ? IconButton(
             tooltip: label,
             onPressed: open,
             icon: Badge(
-              isLabelVisible: filters.v2Only,
+              isLabelVisible: filters.v2Only || selectedPlatform != null,
               child: const Icon(Icons.sort_rounded, size: 20),
             ),
           )
@@ -79,6 +132,7 @@ class MarketSortMenu extends StatelessWidget {
                     const SizedBox(width: 6),
                     Text(marketSortLabel(filters.sort, l10n)),
                     if (filters.v2Only) const Text(' · API v2'),
+                    if (selectedPlatform != null) Text(' · $selectedPlatform'),
                   ],
                 ),
               ),
@@ -134,6 +188,7 @@ class _MarketFilterPanelState extends State<MarketFilterPanel> {
     String? categoryId,
     bool category = false,
     bool? v2Only,
+    String? platform,
   }) {
     setState(
       () => _draft = MarketFilters(
@@ -141,6 +196,7 @@ class _MarketFilterPanelState extends State<MarketFilterPanel> {
         timeRange: timeRange ?? _draft.timeRange,
         categoryId: category ? categoryId : _draft.categoryId,
         v2Only: v2Only ?? _draft.v2Only,
+        platform: platform ?? _draft.platform,
       ),
     );
   }
@@ -267,7 +323,18 @@ class _MarketFilterPanelState extends State<MarketFilterPanel> {
                         ),
                       ),
                     ),
-                    if (widget.type == null || marketTypeHasApi(widget.type!))
+                    if (widget.type == null ||
+                        marketTypeHasApi(widget.type!)) ...[
+                      section(l10n.marketSupportedPlatforms, [
+                        for (final option in marketPlatformChoices(
+                          l10n,
+                        ).entries)
+                          choice(
+                            option.value,
+                            _draft.platform == option.key,
+                            () => _set(platform: option.key),
+                          ),
+                      ]),
                       section(l10n.marketFilterApiVersion, [
                         choice(
                           l10n.messageLocatorAll,
@@ -280,6 +347,7 @@ class _MarketFilterPanelState extends State<MarketFilterPanel> {
                           () => _set(v2Only: true),
                         ),
                       ]),
+                    ],
                     section(l10n.marketFilterCategory, [
                       choice(
                         l10n.marketFilterAllCategories,

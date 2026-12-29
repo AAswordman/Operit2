@@ -137,6 +137,7 @@ impl OperitApplication {
     /// Creates an application around a supplied host manager and installs shared host defaults.
     #[allow(non_snake_case)]
     pub fn newWithContext(mut hostManager: HostManager) -> Self {
+        operit_util::performance::core_started();
         if let (Some(terminal), Some(storage)) = (hostManager.terminalHost.clone(), hostManager.runtimeStorageHost.clone()) {
             let registry = Arc::new(operit_host_api::ProfileTerminalHost::ProfileTerminalHost::new(terminal, storage));
             hostManager.terminalHost = Some(Arc::new(crate::services::PublishingTerminalHost::RuntimeSessionPublishingTerminalHost::new(registry)));
@@ -682,6 +683,16 @@ impl OperitApplication {
         async move {
             super::ExtensionCatalogSupport::delete_diagnostic(&manager, diagnostic).await
         }
+    }
+
+    /// Cleans up one inactive local copy without uninstalling the shared owner.
+    #[allow(non_snake_case)]
+    pub fn deleteShadowedExtension(&self, kind: String, id: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let store = self.extensionStore();
+        let sqlite = self.hostManager.runtimeSqliteHost.clone();
+        super::ExtensionCatalogSupport::run(self.toolHandler.clone(), "operit-delete-shadowed-extension", move |_| {
+            store.deleteShadowedExtension(&kind, &id, sqlite.ok_or("Extension mutation requires runtime SQLite")?)
+        })
     }
 
     /// Lists explicit installation scopes, including subpackages that inherit their container scope.

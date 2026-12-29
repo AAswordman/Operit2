@@ -703,6 +703,7 @@ Future<void> _mount(
                 width: viewport,
                 height: 1500,
                 child: ChatArea(
+                  isKeyboardVisible: false,
                   messages: [message],
                   isLoading: false,
                   errorMessage: null,

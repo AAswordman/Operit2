@@ -1,4 +1,6 @@
+use super::AIService::InputEstimate;
 use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
+use operit_model::MessagePart::MessagePartKind;
 use super::ApiKeyProvider::KeyGetter;
 use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::ProviderHttp::KeyAuthentication;
@@ -46,6 +48,7 @@ const PROVIDER_TRANSPORT_LOG_TAG: &str = "ProviderTransport";
 
 /// Projects the final Chat or Responses request into the text consumed by the token estimator.
 pub(crate) struct RequestTokenInput {
+    thinking: i64,
     history: Vec<(String, String)>,
     tools: Option<String>,
 }
@@ -77,6 +80,7 @@ impl RequestTokenInput {
         if let Some(instructions) = body["instructions"].as_str().filter(|s| !s.is_empty()) {
             history.push(("system".into(), instructions.to_owned()));
         }
+        let mut thinking = 0;
         let items = &body[if responses { "input" } else { "messages" }];
         for item in items.as_array().expect("provider input is an array") {
             let role = match item["role"].as_str() {
@@ -84,16 +88,35 @@ impl RequestTokenInput {
                 None => item["type"].as_str().expect("Responses records have a type"),
             };
             let mut text = String::new();
-            for key in ["reasoning_content", "summary", "content", "output"] {
-                Self::append_text(&mut text, &item[key]);
+            Self::append_text(&mut text, &item["reasoning_content"]);
+            Self::append_text(&mut text, &item["summary"]);
+            let mut reasoning_end = text.len();
+            Self::append_text(&mut text, &item["content"]);
+            if item["type"] == "reasoning" {
+                reasoning_end = text.len();
             }
+            thinking += ChatUtils::estimate_token_count(&text[..reasoning_end]);
+            Self::append_text(&mut text, &item["output"]);
             if item["type"] == "function_call" { Self::append_function(&mut text, item); }
             if let Some(calls) = item["tool_calls"].as_array() {
                 for call in calls { Self::append_function(&mut text, &call["function"]); }
             }
             history.push((role.to_owned(), text));
         }
-        Self { history, tools: body.get("tools").map(Value::to_string) }
+        Self { history, thinking, tools: body.get("tools").map(Value::to_string) }
+    }
+
+    /// Uses a raw estimate so the shared window applies a server measurement only once.
+    pub(super) fn estimate(body: &Value, responses: bool) -> InputEstimate {
+        let input = Self::from_request(body, responses);
+        let items = &body[if responses { "input" } else { "messages" }];
+        InputEstimate::new(
+            input.count(&mut TokenCacheManager::new(), false),
+            input.thinking,
+            &body["instructions"],
+            &body["tools"],
+            items.as_array().expect("provider input is an array"),
+        )
     }
 
     /// Only requests entering the transport advance the prefix cache.
@@ -705,23 +728,6 @@ impl OpenAIProvider {
         StructuredToolCallBridge::compileHistoryForProvider(chat_history, use_tool_call)
     }
 
-    /// Shares the immutable request prefix across short-lived transports.
-    pub(super) fn token_cache(&self) -> TokenCacheManager {
-        self.state.load().tokenCacheManager.clone()
-    }
-
-    /// Continues counting from the owning provider's last request.
-    pub(super) fn set_token_cache(&self, cache: &TokenCacheManager) {
-        self.state.update(|state| state.tokenCacheManager = cache.clone());
-    }
-
-    /// Estimates a completed input without mutating reported usage or cache history.
-    pub(crate) fn estimate_request(&self, body: &Value) -> i64 {
-        let input = RequestTokenInput::from_request(body, self.use_responses_api);
-        self.state
-            .update(|state| input.count(&mut state.tokenCacheManager, false))
-    }
-
     /// Takes ownership of a message's string content field, restoring any other value untouched.
     fn take_string_content(message: &mut Value) -> Option<String> {
         let object = message.as_object_mut()?;
@@ -1070,7 +1076,11 @@ impl OpenAIProvider {
                         first_output.mark_output();
                     }
                     for event in state.chunks[emitted_before..].iter().cloned() {
-                        if let AiResponseEvent::Text { text, .. } = &event { emitter.emit_chunk(text); }
+                        match &event {
+                            AiResponseEvent::Text { text, .. }
+                            | AiResponseEvent::TextDelta { kind: MessagePartKind::Thinking, text, .. } => emitter.emit_chunk(text),
+                            _ => {}
+                        }
                         output.emit(event);
                     }
                     processed?;
@@ -1440,27 +1450,18 @@ impl OpenAIProvider {
                     }
                 }
             }
-            "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
+            "response.reasoning_text.delta" | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.done" | "response.reasoning_summary_text.done" => {
                 state.reasoningObserved = true;
-                let delta = normalized
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if !delta.is_empty() {
-                    if let Some(key) = responsesReasoningTextKey(normalized) {
-                        state.emittedResponsesReasoningTextKeys.insert(key);
+                let delta = eventType.ends_with(".delta");
+                let field = if delta { "delta" } else { "text" };
+                if let Some(text) = normalized[field].as_str().filter(|text| !text.is_empty() && *text != "null") {
+                    let first = responsesReasoningTextKey(normalized)
+                        .map(|key| state.emittedResponsesReasoningTextKeys.insert(key));
+                    if delta || first != Some(false) {
+                        state.hasModelOutput = true;
+                        OpenAIResponsesPayloadAdapter::push_reasoning(&mut state.chunks, text, first == Some(true));
                     }
-                    self.processContentDelta(delta, "", state);
-                }
-            }
-            "response.reasoning_text.done" | "response.reasoning_summary_text.done" => {
-                state.reasoningObserved = true;
-                let text = normalized.get("text").and_then(Value::as_str).unwrap_or("");
-                let key = responsesReasoningTextKey(normalized);
-                if !text.is_empty()
-                    && key.is_none_or(|key| state.emittedResponsesReasoningTextKeys.insert(key))
-                {
-                    self.processContentDelta(text, "", state);
                 }
             }
             "response.reasoning_summary_part.done" => {
@@ -1547,7 +1548,6 @@ impl OpenAIProvider {
                             outputIndex,
                             state,
                         );
-                        self.closeAssistantReasoning(state);
                         if let Some(metadataTag) = self
                             .create_responses_reasoning_metadata_tag(&Value::Object(item.clone()))?
                         {
@@ -1855,8 +1855,9 @@ impl OpenAIProvider {
             } else {
                 None
             };
-            if key.is_none_or(|key| state.emittedResponsesReasoningTextKeys.insert(key)) {
-                self.processContentDelta(&text, "", state);
+            if text != "null" && key.is_none_or(|key| state.emittedResponsesReasoningTextKeys.insert(key)) {
+                state.hasModelOutput = true;
+                OpenAIResponsesPayloadAdapter::push_reasoning(&mut state.chunks, &text, true);
             }
         }
     }
@@ -2112,20 +2113,20 @@ impl AIService for OpenAIProvider {
         }
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let mut fields = Map::new();
-        self.add_model_input(&mut fields, chat_history, available_tools, false);
-        Ok(self.estimate_request(&Value::Object(fields)))
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let body = self.create_request_body(request)?;
+        let mut input = RequestTokenInput::estimate(&body, self.use_responses_api);
+        if !self.enable_tool_call && (request.preserve_think_in_history || self.preserve_reasoning_content) {
+            input.thinking = request.markup_thinking_tokens();
+        }
+        Ok(input)
     }
 }
 
 impl OpenAIProvider {
     /// Associates subsequent usage with the exact input entering the transport.
-    pub(super) fn begin_request_tokens(&self, body: &Value) {
+    fn begin_request_tokens(&self, body: &Value) {
         let input = RequestTokenInput::from_request(body, self.use_responses_api);
         self.state.update(|state| {
             state.inputTokenCount = input.count(&mut state.tokenCacheManager, true);
@@ -2282,7 +2283,7 @@ impl OpenAIProvider {
         headers: HeaderMap,
         request_body: Value,
         enable_retry: bool,
-        on_non_fatal_error: Option<Arc<dyn Fn(String) + Send + Sync>>,
+        on_non_fatal_error: Option<super::AIService::ProviderNoticeCallback>,
     ) -> Result<Vec<AiResponseEvent>, AiServiceError> {
         let request_body_bytes = serde_json::to_vec(&request_body)
             .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
@@ -2407,15 +2408,15 @@ fn responsesReasoningTextKey(event: &Value) -> Option<String> {
         .get("output_index")
         .and_then(Value::as_i64)
         .unwrap_or(-1);
-    let contentIndex = event
-        .get("content_index")
-        .and_then(Value::as_i64)
-        .unwrap_or(-1);
+    let section = match event.get("summary_index").and_then(Value::as_i64) {
+        Some(index) => format!("summary_{index}"),
+        None => event.get("content_index").and_then(Value::as_i64).unwrap_or(-1).to_string(),
+    };
     if !itemId.is_empty() {
-        return Some(format!("{itemId}_{contentIndex}"));
+        return Some(format!("{itemId}_{section}"));
     }
     if outputIndex >= 0 {
-        return Some(format!("output_{outputIndex}_{contentIndex}"));
+        return Some(format!("output_{outputIndex}_{section}"));
     }
     None
 }

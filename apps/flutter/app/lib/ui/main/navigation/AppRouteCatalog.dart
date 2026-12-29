@@ -134,6 +134,7 @@ class AppRouteCatalog {
       _toolPkgNavSurfaceMainSidebarPlugins =>
         NavigationSurface.mainSidebarPlugins,
       _toolPkgNavSurfaceAppBar => NavigationSurface.appBar,
+      'system_assistant' => NavigationSurface.systemAssistant,
       _ => null,
     };
   }

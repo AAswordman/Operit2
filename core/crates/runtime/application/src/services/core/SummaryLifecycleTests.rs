@@ -120,10 +120,10 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                     autoContinue: scenario == "empty-auto", trigger: None,
                 };
                 if matches!(scenario, "empty" | "empty-auto" | "limit") {
-                    // Manual and automatic requests use dynamic mode, then the next manual one switches back.
-                    let dynamic = scenario != "empty";
+                    // Switch modes on the same runtime and inspect the outbound manual and automatic requests.
+                    let mode = match scenario { "limit" => "detailed", "empty-auto" => "dynamic", _ => "minimal" };
                     preferenceStorage.setPreference(
-                        "user_preferences.preferences.json", "dynamic_context_compression", dynamic.into(),
+                        "user_preferences.preferences.json", "context_compression_mode", mode.into(),
                     ).unwrap();
                     // A new draft on each trigger catches stale runtime snapshots as well as missing overrides.
                     let mut draft = preferences.getSummaryPromptSettings().unwrap().defaults;
@@ -151,7 +151,8 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
                         assert_eq!(directive["role"], "user");
                         assert!(directive["content"].to_string().contains(&serde_json::to_string(&preview).unwrap()));
                         let preservation = FunctionalPrompts::dynamicSummaryPreservationInstruction(false);
-                        assert_eq!(directive["content"].to_string().matches(preservation).count(), usize::from(dynamic), "{scenario}");
+                        assert_eq!(directive["content"].to_string().matches(preservation).count(), usize::from(mode == "dynamic"), "{scenario}");
+                        assert_eq!(directive["content"].to_string().contains("详细保留模式"), mode == "detailed");
                         if limit {
                             chunk(br#"{"error":{"message":"This model's maximum context length is 1048576 tokens. However, you requested 1049578 tokens.","code":"invalid_request_error"}}"#.to_vec());
                         } else {

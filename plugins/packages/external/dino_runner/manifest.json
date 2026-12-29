@@ -1,8 +1,9 @@
 {
   "schema_version": 1,
+  "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.1",
   "toolpkg_id": "com.operit.dino_runner",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "main": "dist/main.js",
   "display_name": {
     "zh": "小恐龙快跑",

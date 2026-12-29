@@ -11,6 +11,7 @@ import '../../../../../core/bridge/OperitRuntimeBridge.dart'
     show ChatWatchInterrupted;
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
+import '../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../common/markdown/MarkdownNodeGrouper.dart';
 import '../../../../common/markdown/MarkdownInlineSpannable.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
@@ -18,6 +19,7 @@ import '../../../../common/markdown/StreamMarkdownRendererState.dart';
 import '../../../../common/markdown/MarkdownSelectionArea.dart';
 import '../ChatRuntimeScope.dart';
 import 'CustomXmlRenderer.dart';
+import 'ThinkToolsXmlNodeGrouper.dart';
 import 'ToolDisplayComponents.dart';
 
 typedef _PartView = ({
@@ -47,6 +49,50 @@ _PackageReceipt _readPackageReceipt(String content) {
   return ordinary;
 }
 
+/// Applies the shared display preference to both chat styles without replacing the live stream.
+Widget buildAssistantMessageContent({
+  required core_proxy.ChatMessage message,
+  required String rendererId,
+  required Color textColor,
+  required Color backgroundColor,
+  required bool showThinkingProcess,
+  required StreamMarkdownRendererState streamState,
+  required MarkdownContentSplitter? splitMarkdownContent,
+  required TextStyle markdownTypography,
+  void Function(String url)? onLinkClick,
+  bool initialThinkingExpanded = false,
+  bool allowExpandedThinkingFullHeight = false,
+  bool forceExpandGroups = false,
+}) => ValueListenableBuilder<ToolDisplayMode>(
+  valueListenable: UserPreferencesManager.toolDisplayMode,
+  builder: (context, mode, _) {
+    return StreamingStructuredMessageRenderer(
+      parts: message.parts,
+      contentStream: message.contentStream,
+      isComplete: message.completedAt > 0,
+      textColor: textColor,
+      backgroundColor: backgroundColor,
+      nodeGrouper: ThinkToolsXmlNodeGrouper(
+        showThinkingProcess: showThinkingProcess,
+        forceExpandGroups: forceExpandGroups,
+        mode: mode,
+        replyDuration: message.completedAt > 0
+            ? Duration(milliseconds: message.outputDurationMs)
+            : null,
+      ),
+      autoExpandFileDiffs: mode != ToolDisplayMode.detailed,
+      streamState: streamState,
+      onLinkClick: onLinkClick,
+      rendererId: rendererId,
+      showThinkingProcess: showThinkingProcess,
+      initialThinkingExpanded: initialThinkingExpanded,
+      allowExpandedThinkingFullHeight: allowExpandedThinkingFullHeight,
+      splitMarkdownContent: splitMarkdownContent,
+      markdownTypography: markdownTypography,
+    );
+  },
+);
+
 /// Renders live and completed assistant parts through one Markdown surface.
 class StreamingStructuredMessageRenderer extends StatefulWidget {
   const StreamingStructuredMessageRenderer({
@@ -62,6 +108,7 @@ class StreamingStructuredMessageRenderer extends StatefulWidget {
     required this.streamState,
     this.rendererId,
     this.onLinkClick,
+    this.autoExpandFileDiffs = true,
     this.initialThinkingExpanded = false,
     this.allowExpandedThinkingFullHeight = false,
     this.splitMarkdownContent,
@@ -79,6 +126,7 @@ class StreamingStructuredMessageRenderer extends StatefulWidget {
   final StreamMarkdownRendererState streamState;
   final String? rendererId;
   final void Function(String url)? onLinkClick;
+  final bool autoExpandFileDiffs;
   final bool initialThinkingExpanded;
   final bool allowExpandedThinkingFullHeight;
   final MarkdownContentSplitter? splitMarkdownContent;
@@ -131,6 +179,8 @@ class _StreamingStructuredMessageRendererState
   final List<_PartView> _presentations = [];
   Timer? _renderTimer;
   bool _layoutDirty = false;
+  bool _receivingSnapshot = false;
+  Set<String> _snapshotParts = const {};
   bool _done = false;
   Object? _error;
 
@@ -204,6 +254,7 @@ class _StreamingStructuredMessageRendererState
     if (oldWidget.textColor != widget.textColor ||
         oldWidget.backgroundColor != widget.backgroundColor ||
         oldWidget.showThinkingProcess != widget.showThinkingProcess ||
+        oldWidget.autoExpandFileDiffs != widget.autoExpandFileDiffs ||
         oldWidget.initialThinkingExpanded != widget.initialThinkingExpanded ||
         oldWidget.allowExpandedThinkingFullHeight !=
             widget.allowExpandedThinkingFullHeight ||
@@ -308,6 +359,8 @@ class _StreamingStructuredMessageRendererState
     _prepared = const {};
     _subscription?.cancel();
     _source = source;
+    _receivingSnapshot = false;
+    _snapshotParts = const {};
     _done = false;
     _error = null;
     // Replay into a separate list so that deltas never duplicate saved text.
@@ -362,6 +415,20 @@ class _StreamingStructuredMessageRendererState
       return;
     }
     switch (transport.eventType) {
+      case 'messageSnapshotStart':
+        _receivingSnapshot = true;
+        return;
+      case 'messageSnapshotEnd':
+        _receivingSnapshot = false;
+        _flushText();
+        _snapshotParts = {for (final part in _parts) part.partId};
+        for (final stream in _markdownStreams.values) {
+          stream.markSnapshotEnd(transport);
+        }
+        _layoutDirty = false;
+        setState(() {});
+        const MarkdownSnapshotLayoutNotification().dispatch(context);
+        return;
       case 'messageEvent':
         final event = core_proxy.AiResponseEvent.fromJson(
           jsonDecode(transport.value!) as Map<String, Object?>,
@@ -467,6 +534,7 @@ class _StreamingStructuredMessageRendererState
 
   /// Rebuilds layout only for structural changes; text frames notify their own mounted surface.
   void _scheduleFrame() {
+    if (_receivingSnapshot) return;
     _renderTimer ??= Timer(markdownStreamRenderInterval, () {
       _renderTimer = null;
       _flushText();
@@ -656,12 +724,14 @@ class _StreamingStructuredMessageRendererState
               );
         return ToolCallRow(
           key: key,
+          autoExpandFileDiffs: widget.autoExpandFileDiffs,
           presentation: presentation,
           isStreaming: view.streaming,
         );
       case core_proxy.MessagePartKind.toolResult:
         return ToolCallRow(
           key: key,
+          autoExpandFileDiffs: widget.autoExpandFileDiffs,
           presentation: ToolPresentation.fromResult(
             part.toolName!,
             part.content,
@@ -746,8 +816,12 @@ class _StreamingStructuredMessageRendererState
   /// Renders every part by kind, matching tool results exclusively by call identity.
   @override
   Widget build(BuildContext context) {
+    // Parent rebuilds must not mount partially replayed parts between batches.
+    if (_receivingSnapshot && !_done && _previewParts.isEmpty) {
+      return const SizedBox.shrink();
+    }
     _flushText();
-    if (_previewParts.isNotEmpty &&
+    if ((!_receivingSnapshot || _done) && _previewParts.isNotEmpty &&
         ((_done && _source != null) || _caughtUp(_previewParts))) {
       _previewParts = const [];
       _partWidgets.clear();
@@ -924,6 +998,7 @@ class _StreamingStructuredMessageRendererState
           scrollPadding: EdgeInsets.zero,
           nodeRenderer: _renderNodeAt,
           animateNewNodes: live && widget.parts.isEmpty,
+          initiallyVisibleKeys: _snapshotParts,
         ),
       ),
     ];

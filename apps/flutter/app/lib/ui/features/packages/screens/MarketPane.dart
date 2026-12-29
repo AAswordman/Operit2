@@ -12,6 +12,7 @@ import '../../settings/components/SettingsControlStyles.dart';
 import '../components/ExtensionAvatar.dart';
 import '../components/ExtensionMotion.dart';
 import '../components/ExtensionNavigation.dart';
+import '../components/MarketSortMenu.dart' show MarketPlatformMenu;
 import '../components/StoreCards.dart';
 import '../components/StoreOfficialExtensionRow.dart';
 import '../components/StoreDetailKit.dart';
@@ -65,6 +66,7 @@ class _MarketPaneState extends State<MarketPane> {
   MarketSnapshot? _searchSnapshot;
   StoreKind? _searchKind;
   bool _searchV2Only = false;
+  String _searchPlatform = '';
   int _searchGeneration = 0;
   bool _searchLoading = false;
   String? _searchError;
@@ -99,6 +101,7 @@ class _MarketPaneState extends State<MarketPane> {
     if (widget.query.trim().isNotEmpty && oldWidget.query.trim().isEmpty) {
       _searchKind = null;
       _searchV2Only = false;
+      _searchPlatform = '';
       unawaited(_loadAllEntries());
     } else if (widget.query.trim().isEmpty &&
         oldWidget.query.trim().isNotEmpty) {
@@ -262,6 +265,7 @@ class _MarketPaneState extends State<MarketPane> {
         timeRange: _kindFilters.timeRange,
         categoryId: _kindFilters.categoryId,
         v2Only: _kindFilters.v2Only,
+        platform: _kindFilters.platform,
         type: kind.marketType,
       );
       bodyKey = 'kind:${kind.id}';
@@ -304,12 +308,13 @@ class _MarketPaneState extends State<MarketPane> {
         _searchKind = value;
         if (value != null && !marketTypeHasApi(value.marketType)) {
           _searchV2Only = false;
+          _searchPlatform = '';
         }
       } else {
         _kind = value;
         if (value != null &&
             !marketTypeHasApi(value.marketType) &&
-            _kindFilters.v2Only) {
+            (_kindFilters.v2Only || _kindFilters.platform.isNotEmpty)) {
           _kindFilters = MarketFilters(
             sort: _kindFilters.sort,
             timeRange: _kindFilters.timeRange,
@@ -351,6 +356,12 @@ class _MarketPaneState extends State<MarketPane> {
                       if (searching &&
                           (kind == null ||
                               marketTypeHasApi(kind.marketType))) ...[
+                        const SizedBox(width: 8),
+                        MarketPlatformMenu(
+                          platform: _searchPlatform,
+                          onChanged: (platform) =>
+                              setState(() => _searchPlatform = platform),
+                        ),
                         const SizedBox(width: 8),
                         StoreFilterChip(
                           label: 'API v2',
@@ -601,22 +612,26 @@ class _MarketPaneState extends State<MarketPane> {
   Widget _buildSearch(BuildContext context, String query) {
     final kind = _searchKind;
     final search = MarketSearch(query);
+    final filters = MarketFilters(
+      v2Only: _searchV2Only,
+      platform: _searchPlatform,
+    );
+    final now = DateTime.now();
 
     /// Matches both catalog and marketplace names for the selected type.
     bool kindMatches(String value) =>
         kind == null || identical(StoreKind.of(value), kind);
     final official = search.official(
       _official.where(
-        (candidate) => !_searchV2Only && kindMatches(candidate.kind),
+        (candidate) =>
+            kindMatches(candidate.kind) && filters.matchesCandidate(candidate),
       ),
     );
     final entries =
         _searchSnapshot?.entries ?? const <core_proxy.MarketEntrySummary>[];
     final market = search.market(
       entries.where(
-        (entry) =>
-            kindMatches(entry.type) &&
-            (!_searchV2Only || marketV2ApiVersion(entry) != null),
+        (entry) => kindMatches(entry.type) && filters.matches(entry, now),
       ),
     );
     return LayoutBuilder(
@@ -634,7 +649,7 @@ class _MarketPaneState extends State<MarketPane> {
         return RefreshIndicator(
           onRefresh: () => _loadAllEntries(refresh: true),
           child: CustomScrollView(
-            key: ValueKey((query, kind, _searchV2Only)),
+            key: ValueKey((query, kind, filters)),
             physics: const AlwaysScrollableScrollPhysics(),
             slivers: <Widget>[
               if (official.isNotEmpty) ...<Widget>[

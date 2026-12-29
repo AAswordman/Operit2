@@ -1,7 +1,8 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.template_try_bundle",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.0",
   "requires": [
     {

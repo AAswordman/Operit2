@@ -96,15 +96,33 @@ impl UserPreferencesManager {
         mut draft: SummaryPromptConfig,
         values: &Preferences,
     ) -> SummaryPromptConfig {
-        let mode = values.get(&stringPreferencesKey(DYNAMIC_COMPRESSION_KEY));
-        if mode.and_then(Value::as_bool) == Some(true) {
-            let guidance = FunctionalPrompts::dynamicSummaryPreservationInstruction(false);
-            draft.globalRules = if draft.globalRules.is_empty() {
-                guidance.into()
-            } else {
-                format!("{guidance}\n\n{}", draft.globalRules)
-            };
+        let legacy = values.get(&stringPreferencesKey(DYNAMIC_COMPRESSION_KEY)).and_then(Value::as_bool);
+        let mode = values.get(&stringPreferencesKey("context_compression_mode")).and_then(Value::as_str);
+        let guidance = match mode {
+            Some("detailed") => "详细保留模式：仅剔除重复、已被替代的错误内容、无关闲聊和无信息量的日志。按原顺序保留所有仍有用的用户要求、更正、已完成和未完成工作、决策依据、文件路径、符号、关键代码片段、命令参数、报错及验证结果。尽量逐字保留技术细节，不能只留下结论，不设固定压缩比例。",
+            Some("minimal") => return draft,
+            Some("dynamic") => FunctionalPrompts::dynamicSummaryPreservationInstruction(false),
+            _ if legacy == Some(true) => FunctionalPrompts::dynamicSummaryPreservationInstruction(false),
+            _ => return draft,
+        };
+        // Do not force a fixed-length recap or overwrite edited section instructions.
+        let defaults = SummaryPromptConfig::current_defaults();
+        for section in &mut draft.sections {
+            if section.id == "progress" && defaults.sections.iter().any(|original|
+                original.id == section.id && original.instruction == section.instruction
+            ) {
+                section.instruction = if mode == Some("detailed") {
+                    "依次记录各阶段的操作、依据、实际结果与更正。合并重复尝试，保留有用的中间结论和可复用的原文。"
+                } else {
+                    "先区分未完成任务和已完成任务。保留当前任务的文件位置、相关原文、依赖和下一步；已完成且不再依赖的过程压缩为结论。"
+                }.into();
+            }
         }
+        draft.globalRules = if draft.globalRules.is_empty() {
+            guidance.into()
+        } else {
+            format!("{guidance}\n\n{}", draft.globalRules)
+        };
         draft
     }
 

@@ -1179,11 +1179,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         stackTrace: stackTrace,
       );
       if (mounted) {
-        _showLocalToast(
-          chatCompactionMessage(context.l10n, error) ??
-              context.l10n.chatCompactionFailed,
-          chatId: chatId,
-        );
+        _showLocalToast(chatCompactionFailure(context.l10n, error), chatId: chatId);
       }
     }
   }
@@ -2673,6 +2669,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         message: chatFlowErrorMessage!,
       );
     } else {
+      _errorMessage = null;
       _loading = state.isLoading;
       _inputProcessingState = state.inputProcessingState;
     }
@@ -2814,8 +2811,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Applies the submit decision before changing the composer or starting a send.
   Future<void> _sendMessageWithHooksInner(_BusyDraftSendMode busyMode) async {
     final text = _messageController.text.trim();
-    final hasAttachments = _attachments.isNotEmpty;
-    if (text.isEmpty && !hasAttachments) {
+    final submittedAttachments = _attachments;
+    if (text.isEmpty && submittedAttachments.isEmpty) {
       return;
     }
     if (text.startsWith('/') && await _tryHandleSubmittedSlashCommand(text)) {
@@ -2828,8 +2825,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       return;
     }
     if (busyMode == _BusyDraftSendMode.guide &&
-        (hasAttachments || _replyToMessage != null)) {
-      _showLocalToast(AppLocalizationContext.current.chatGuidanceTextOnly);
+        _replyToMessage != null) {
+      _showLocalToast(AppLocalizationContext.current.chatGuidanceRemoveReply);
       return;
     }
     if (_currentChatId == null || _currentChatId!.trim().isEmpty) {
@@ -2839,7 +2836,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
     final chatId = _currentChatId!;
     final inputValue = _messageController.value;
-    final submittedAttachments = _attachments;
     final reply = _replyToMessage;
     final decision = await _viewModel.dispatchChatInputSubmitRequested(
       chatId: chatId,
@@ -2887,11 +2883,19 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
     final submittedText = _messageController.text.trim();
     if (busyMode == _BusyDraftSendMode.guide) {
-      if (submittedText.isEmpty) {
+      if (submittedText.isEmpty && submittedAttachments.isEmpty) {
         return;
       }
-      await _viewModel.steerMessage(chatId: chatId, messageText: submittedText);
+      await _viewModel.steerMessage(
+        chatId: chatId,
+        messageText: submittedText,
+        attachments: submittedAttachments,
+        fromQueue: false,
+      );
       _clearSubmittedDraft(chatId, submittedText);
+      if (mounted && _currentChatId == chatId && submittedAttachments.isNotEmpty) {
+        await _refreshAttachments();
+      }
       if (mounted && _currentChatId == chatId) {
         _showLocalToast(context.l10n.chatGuidanceAccepted);
       }
@@ -3235,65 +3239,34 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
   }
 
-  /// Previews the exact persisted message and reports failures before requesting confirmation.
+  /// Previews file changes and runs the requested rewind for the same message.
   Future<void> _showWorkspaceChangeConfirm({
     required WorkspaceChangeConfirmMode mode,
     required String chatId,
     required int messageTimestamp,
     required Future<void> Function() onConfirm,
   }) async {
-    final List<WorkspaceFileChange>? changes;
     try {
-      changes = await _viewModel.previewWorkspaceChangesForMessage(
+      final changes = await _viewModel.previewWorkspaceChangesForMessage(
         chatId,
         messageTimestamp,
       );
+      if (!mounted) return;
+      await WorkspaceChangeConfirmDialog.confirmIfAvailable(
+        context: context,
+        mode: mode,
+        changes: changes,
+        onConfirm: onConfirm,
+      );
     } catch (error, stackTrace) {
       ClientLogger.e(
-        'Failed to preview workspace changes',
+        'Failed to rewind chat history',
         tag: 'AIChatScreen',
         error: error,
         stackTrace: stackTrace,
       );
       if (mounted) _showLocalToast(error.toString());
-      return;
     }
-    if (!mounted) {
-      return;
-    }
-    final workspaceChanges = changes;
-    if (workspaceChanges == null) {
-      await showDialog<void>(
-        context: context,
-        builder: (context) {
-          return AlertDialog(
-            title: Text(
-              mode == WorkspaceChangeConfirmMode.rollback
-                  ? context.l10n.chatCannotRollback
-                  : context.l10n.chatCannotEditAndResend,
-            ),
-            content: Text(context.l10n.chatWorkspaceSnapshotOverwritten),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: Text(context.l10n.settingsRuntimePairingRevokedConfirm),
-              ),
-            ],
-          );
-        },
-      );
-      return;
-    }
-    await showDialog<void>(
-      context: context,
-      builder: (context) {
-        return WorkspaceChangeConfirmDialog(
-          mode: mode,
-          changes: workspaceChanges,
-          onConfirm: onConfirm,
-        );
-      },
-    );
   }
 
   /// Regenerates one AI message identified by its timestamp.
@@ -3322,10 +3295,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       ) {
         debugPrint('Failed to insert summary: $error\n$stackTrace');
         if (mounted) {
-          _showLocalToast(
-            chatCompactionMessage(context.l10n, error) ??
-                context.l10n.chatCompactionFailed,
-          );
+          _showLocalToast(chatCompactionFailure(context.l10n, error));
         }
         return false;
       }),
@@ -3838,15 +3808,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           onPluginAttachment: (value, expectedChatId) =>
               _handlePluginAttachment(value, expectedChatId, attachmentRequest),
           onAttachFile: () => _runAttachmentAction(_handleAttachFile),
-          onAttachFiles: (paths) {
-            _handleAttachmentPaths(paths).catchError((
-              Object error,
-              StackTrace stackTrace,
-            ) {
-              debugPrint('Failed to attach dropped files: $error\n$stackTrace');
-              return null;
-            });
-          },
+          onAttachFiles: (paths) =>
+              _runAttachmentAction(() => _handleAttachmentPaths(paths)),
           onPasteImages: (images) {
             _handlePastedImages(images).catchError((
               Object error,

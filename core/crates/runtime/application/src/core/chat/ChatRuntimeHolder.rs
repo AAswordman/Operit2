@@ -100,11 +100,11 @@ impl ChatRuntimeCoreFactory {
             storageHost: context.runtimeStorageHost.clone().expect("Chat runtime requires storage"),
             sqliteHost: context.runtimeSqliteHost.clone().expect("Chat runtime requires SQLite"),
             filesystem,
+            pendingQueueStore: Arc::new(PendingChatQueueStore::new()),
             runtimeDependencies: Some(ChatRuntimeDependencies {
                 toolHandler,
                 providerRuntimeContext,
             }),
-            pendingQueueStore: Arc::new(PendingChatQueueStore::new()),
         }
     }
 
@@ -117,19 +117,12 @@ impl ChatRuntimeCoreFactory {
                     ChatSelectionMode::LOCAL_ONLY
                 }
             },
-            match slot {
-                ChatRuntimeSlot::MAIN => Some(operit_plugin_sdk::js_sdk::chat::ChatRuntime::Main),
-                ChatRuntimeSlot::FLOATING => {
-                    Some(operit_plugin_sdk::js_sdk::chat::ChatRuntime::Floating)
-                }
-                ChatRuntimeSlot::DETACHED(_) => None,
-            },
+            slot,
             self.filesystem.clone(),
             self.pendingQueueStore.clone(),
             self.storageHost.clone(),
             self.sqliteHost.clone(),
         );
-        core.queueSlot = slot;
         if let Some(runtimeDependencies) = &self.runtimeDependencies {
             core.enhancedAiService = Some(EnhancedAIService::new(
                 runtimeDependencies.toolHandler.clone(),

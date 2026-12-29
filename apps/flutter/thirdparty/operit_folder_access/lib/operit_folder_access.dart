@@ -183,15 +183,18 @@ abstract class OperitFolderAccessPlatform {
     String? name,
   }) async => null;
 
+  /// Keeps the original source path while sharing one leaf name across upload modes.
   Future<SelectedFileInput> fileInput(
     selector.XFile file, {
     String? name,
     String? mimeType,
   }) async {
     final length = await file.length();
-    final source = await fileSource(file, name: name);
+    // XFile.name splits on the host separator, but drops can use either slash.
+    final fileName = name ?? file.name.replaceAll(r'\', '/').split('/').last;
+    final source = await fileSource(file, name: fileName);
     return SelectedFileInput.fromStream(
-      name: name ?? file.name,
+      name: fileName,
       byteLength: length,
       mimeType: mimeType ?? file.mimeType,
       sourceJson: source == null

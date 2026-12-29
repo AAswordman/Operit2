@@ -552,7 +552,7 @@ impl ToolPkgManager {
         let mut suspendedBy = BTreeMap::new();
         for runtime in pending.values().filter(|runtime| !runtime.suspends.is_empty()
             && self.isRequestedToolPkgContainer(&runtime.packageName, enabledPackageNames)) {
-            for target in &runtime.suspends {
+            for target in runtime.suspends.iter().filter(|id| enabled.contains(*id)) {
                 suspendedBy.insert(target.clone(), runtime.packageName.clone());
             }
         }
@@ -609,6 +609,23 @@ impl ToolPkgManager {
                     enabled: enabled.contains(id),
                 });
             }
+        }
+        // A pause propagates only when it explains every outstanding requirement.
+        // Never classify a cycle or a missing dependency as a temporary pause.
+        loop {
+            let paused = pending.values().filter(|runtime| runtime.dependencyIssues.iter()
+                .all(|issue| matches!(issue.code.as_str(), "suspended" | "suspended_by")))
+                .map(|runtime| runtime.packageName.clone()).collect::<BTreeSet<_>>();
+            let mut changed = false;
+            for runtime in pending.values_mut() {
+                for issue in &mut runtime.dependencyIssues {
+                    if issue.code == "unresolved" && paused.contains(&issue.id) {
+                        issue.code = "suspended".into();
+                        changed = true;
+                    }
+                }
+            }
+            if !changed { break; }
         }
         ordered.extend(pending.into_values());
         ordered
@@ -1880,6 +1897,13 @@ mod tests {
         coding.push("coding".into());
         assert_eq!(manager.getEnabledToolPkgContainerRuntimes(&coding).iter()
             .map(|runtime| runtime.packageName.as_str()).collect::<Vec<_>>(), ["coding", "terminal"]);
+        let disabled = manager.resolveToolPkgDependencies(&["coding".into()]);
+        assert!(disabled.iter().find(|r| r.packageName == "characters").unwrap().dependencyIssues.is_empty());
+        let resolved = manager.resolveToolPkgDependencies(&coding);
+        for (name, code) in [("characters", "suspended_by"), ("waifu", "suspended"), ("voice", "suspended")] {
+            let runtime = resolved.iter().find(|r| r.packageName == name).unwrap();
+            assert_eq!(runtime.dependencyIssues[0].code, code);
+        }
         for owner in ["characters", "waifu", "voice"] {
             assert!(!manager.isEnabledToolPkgContainer(owner, &coding));
             assert!(manager.getToolPkgMainScriptInternal(owner, &coding).is_none());

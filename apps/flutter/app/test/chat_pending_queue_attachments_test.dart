@@ -17,7 +17,7 @@ class _QueueBridge extends OperitRuntimeBridge {
   List<core_proxy.AttachmentInfo> coreAttachments =
       <core_proxy.AttachmentInfo>[];
 
-  /// Item returned by the next automatic dequeue, when present.
+  /// Item returned by an explicit queue action, when present.
   core_proxy.PendingQueueMessageItem? nextItem;
 
   List<CoreCallRequest> callsNamed(String methodName) =>
@@ -33,12 +33,14 @@ class _QueueBridge extends OperitRuntimeBridge {
       case 'restorePendingQueueMessage':
       case 'consumeComposerAttachments':
       case 'sendUserMessage':
+      case 'steerMessage':
         value = null;
       case 'withdrawWaitingMessage':
         value = true;
       case 'attachmentsForChat':
         value = coreAttachments.map((item) => item.toJson()).toList();
       case 'takeNextPendingQueueMessageIfReady':
+      case 'takePendingQueueMessage':
         value = nextItem?.toJson();
       case 'dispatchChatInputSubmitRequested':
         value = null;

@@ -1,7 +1,7 @@
 #![allow(non_snake_case)]
 
 use super::FileSelectionService::{selectionPath, selectionStoragePath};
-use operit_host_api::HostManager::HostManager;
+use operit_host_api::HostManager::{defaultHostRuntimeTaskSchedulerHost, HostManager};
 use operit_host_api::{RuntimeSqliteHost, RuntimeStorageHost};
 use operit_store::db::AppDatabase::AppDatabase;
 use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
@@ -99,12 +99,25 @@ impl ChatBackupDirectoryService {
         checked
     }
 
-    /// Freezes a private copy and reopens SQLite before compressing the snapshot.
-    pub fn createBackup(
+    /// Keeps snapshot creation, compression and directory I/O off the request worker.
+    pub async fn createBackup(
         &self,
         directory: String,
         name: String,
     ) -> Result<ChatBackupSnapshot, String> {
+        let service = self.clone();
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeBlockingAsyncTask(
+            "chat-backup",
+            Box::new(move || Box::pin(async move {
+                let _ = sender.send(service.writeBackup(directory, name));
+            })),
+        ).map_err(|error| error.to_string())?;
+        receiver.await.map_err(|error| error.to_string())?
+    }
+
+    /// Compresses a standalone snapshot while the live chat database stays open.
+    fn writeBackup(&self, directory: String, name: String) -> Result<ChatBackupSnapshot, String> {
         validateName(&name)?;
         let info = snapshot(name.clone())?;
         let destination = format!("{}/{}", self.directory(&directory)?, name);
@@ -112,12 +125,9 @@ impl ChatBackupDirectoryService {
             return Err("Backup filename already exists".into());
         }
         let frozen = selectionPath("snapshot.sqlite")?;
-        let path = RuntimeStorePaths::default().sqlite_database_path();
+        let key = selectionStoragePath(&frozen)?;
         let partial = format!("{destination}.{}.part", uuid::Uuid::new_v4().simple());
-        let result = self.database.store().withDatabaseFile(|| {
-            self.files.copyFile(&path.to_string_lossy(), &frozen, false)
-                .map_err(SqliteStoreError::Message)
-        }).map_err(|e| e.to_string()).and_then(|_| {
+        let result = self.database.store().backupTo(&key).map_err(|e| e.to_string()).and_then(|_| {
             let mut encoder = GzEncoder::new(self.output(&partial)?, Compression::fast());
             self.streamFile(&frozen, &mut encoder)?;
             encoder.finish().and_then(|mut writer| writer.flush()).map_err(|e| e.to_string())?;

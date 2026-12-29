@@ -27,7 +27,13 @@ enum TopBarCapsuleIconKind {
 enum ContextVisualMode { segmented, telemetry }
 
 /// Summary detail level for manual and automatic context compaction.
-enum ContextCompressionMode { minimal, dynamicMode }
+enum ContextCompressionMode {
+  minimal,
+  dynamicMode,
+  detailed;
+
+  String get key => this == dynamicMode ? 'dynamic' : name;
+}
 
 /// Display strategy for the single-line dynamic peer node label.
 enum NodeLabelDisplayMode { auto, nameOnly, taskOnly }
@@ -420,6 +426,7 @@ class TopBarCapsuleResolver {
     return switch (state.tag) {
       'Processing' ||
       'Connecting' ||
+      'Retrying' ||
       'Receiving' ||
       'ExecutingTool' ||
       'ToolProgress' ||
@@ -444,6 +451,9 @@ class TopBarCapsuleResolver {
                     (state.toolName.trim()).toString(),
                   )
             : AppLocalizationContext.current.uiTopBarCapsuleModelsCompactLabel2,
+      'Retrying' => AppLocalizationContext.current.chatReplyRetrying(
+        state.attempt,
+      ),
       'Connecting' =>
         AppLocalizationContext
             .current

@@ -354,6 +354,7 @@ class FloatingWindows {
     required Map<String, Object?> payload,
     FloatingWindowOptions options = const FloatingWindowOptions(),
     bool fill = false,
+    bool backgroundBlur = false,
     Duration startupTimeout = const Duration(seconds: 30),
     bool applicationOnly = false,
   }) async {
@@ -399,7 +400,10 @@ class FloatingWindows {
     late final FloatingWindow window;
     if (_android) {
       window = FloatingWindow._(
-        (await channel.invokeMethod<String>('create', {'arguments': encoded}))!,
+        (await channel.invokeMethod<String>('create', {
+          'arguments': encoded,
+          if (backgroundBlur) 'backgroundBlur': true,
+        }))!,
         fill: fill,
       );
     } else {
@@ -650,8 +654,13 @@ class FloatingWindow {
   const FloatingWindow._(this.id, {this.fill = false});
   final String id;
   final bool fill;
+
+  /// Reports the actual host scope of the opened surface.
+  bool get isApplicationWindow => id.startsWith('application:');
+
+  /// Delivers an operation to the owning surface.
   Future<Object?> _command(String method, [Object? arguments]) {
-    if (id.startsWith('application:')) {
+    if (isApplicationWindow) {
       final host = FloatingWindows._applicationHost;
       if (host == null)
         return Future.error(StateError('Application window host was disposed'));

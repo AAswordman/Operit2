@@ -195,10 +195,9 @@ impl LocalModelService {
             serde_json::to_string(&settings).map_err(errorString)?, None).await
     }
 
-    /// Releases cached model weights on this device.
+    /// Stops pending local chat work and releases cached model weights on this device.
     pub async fn unloadChatModel(&self) -> Result<(), String> {
-        self.context.localInferenceHost.as_ref().ok_or("LocalInferenceHost is not configured")?.unloadLocalChat().map_err(errorString)?;
-        Ok(())
+        super::LocalLlmService::unloadLocalLlm(&self.context).await
     }
 
     /// Returns the shared local model and engine registry snapshot.
@@ -630,7 +629,7 @@ impl LocalModelService {
         removeTerminalInstallOperation(&operationId)?;
         let manifest = self.catalogModel(&modelId, &version)?;
         if manifest.kind == operit_local_models::LocalModelManifest::LocalModelKind::Chat {
-            self.context.localInferenceHost.as_ref().ok_or("LocalInferenceHost is not configured")?.unloadLocalChat().map_err(errorString)?;
+            self.unloadChatModel().await?;
         }
         let target = LocalPlatformTarget::current()?;
         let modelInstaller = self.modelInstaller()?;

@@ -482,7 +482,7 @@ void main() {
     final bridge = _DeviceStatsBridge('local');
     Object? savedMode() => bridge
         .preferences
-        .valuesByFile['user_preferences.preferences.json']!['dynamic_context_compression'];
+        .valuesByFile['user_preferences.preferences.json']!['context_compression_mode'];
     ContextUsagePanel panel() => tester.widget(find.byType(ContextUsagePanel));
     await tester.pumpWidget(_app(bridge));
     await tester.pumpAndSettle();
@@ -499,7 +499,7 @@ void main() {
     expect(bridge.compactCalls, 0);
     gate.complete();
     await tester.pumpAndSettle();
-    expect(savedMode(), isTrue);
+    expect(savedMode(), 'dynamic');
     expect(panel().canCompact, isTrue);
     await tester.tap(find.text('压缩'));
     await tester.pumpAndSettle();
@@ -510,9 +510,17 @@ void main() {
     await tester.tap(find.byType(TopBarDynamicCapsule));
     await tester.pumpAndSettle();
     expect(panel().compressionMode, ContextCompressionMode.dynamicMode);
+    await tester.tap(find.text('详细'));
+    await tester.pumpAndSettle();
+    expect(savedMode(), 'detailed');
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TopBarDynamicCapsule));
+    await tester.pumpAndSettle();
+    expect(panel().compressionMode, ContextCompressionMode.detailed);
     await tester.tap(find.text('极简'));
     await tester.pumpAndSettle();
-    expect(savedMode(), isFalse);
+    expect(savedMode(), 'minimal');
     expect(panel().compressionMode, ContextCompressionMode.minimal);
     await tester.pumpWidget(const SizedBox.shrink());
   });

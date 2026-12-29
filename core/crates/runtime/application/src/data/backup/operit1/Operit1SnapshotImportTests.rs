@@ -364,12 +364,9 @@ fn memory_space_import_preserves_fixed_bindings_without_registry_metadata() {
     let (_manager, host) = snapshotImportManager(&root);
     let entry = operit1ObjectBoxEntryForProfile(profile);
     writeArchiveEntryToStorage(host.as_ref(), &parsed, &entry, "runtime/orphan.mdb").unwrap();
-    let mut connection = TestSqliteConnection::open(&fixture.databasePath);
-    let bridge = prepareOperit1RoomImport(&mut connection).unwrap();
-    let references = readOperit1References(&mut connection, bridge).unwrap();
     assert!(buildOperit1PluginMemoryRecords(host.as_ref(), "runtime/orphan.mdb",
         parsed.archive.entries[&entry].uncompressedSize, "shared:orphan", &SnapshotFileImportPlan::new(),
-        &references, "test-node").is_err());
+        &mut Operit1Candidates::new(), "test-node").is_err());
 }
 
 /// Requires registered documents while retaining and validating documents of unregistered live databases.
@@ -671,9 +668,24 @@ fn verifySourceProjection(version: i32, expectedPinned: bool) {
     assert_eq!(archive.workspaces.len(), 1);
     let chat = &archive.chats[0];
     let schema = prepareOperit1RoomImport(&mut connection).unwrap();
-    let references = readOperit1References(&mut connection, schema).unwrap();
+    let mut room = Operit1Room { connection: Box::new(connection), schema, messageKeys: HashMap::new() };
     let message = &chat.messages[0].baseMessage;
-    assert_eq!(references[&chat.id], vec![(message.timestamp, i64::from(message.selectedVariantIndex), message.sender.clone())]);
+    let revisions = room.memoryRevisions(&chat.id, false).unwrap();
+    assert_eq!(revisions, vec![(message.timestamp, i64::from(message.selectedVariantIndex), message.sender.clone())]);
+    assert!(room.messageKeys.is_empty());
+    let candidate = serde_json::json!({
+        "id":1, "chatId":chat.id, "triggerMessageTimestamp":message.timestamp,
+        "createdAt":1, "updatedAt":1, "status":"processing", "attemptCount":0,
+        "lastError":"", "sourceType":"selected_user_message"
+    });
+    let pending = vec![("shared:first".into(), candidate.clone()), ("shared:second".into(), candidate)];
+    let mut records = Vec::new();
+    let mut issues = Vec::new();
+    room.resolveMemoryCandidates(BTreeMap::from([(chat.id.clone(), pending)]), true, &mut records, &mut issues).unwrap();
+    assert!(issues.is_empty());
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].2["record"]["triggerVariantIndex"], message.selectedVariantIndex);
+    assert_eq!(room.messageKeys[&chat.id], vec![("message-1".into(), message.timestamp)]);
     assert_eq!(chat.id, "source-chat");
     assert_eq!(chat.inputTokens, i64::MAX - 1);
     assert_eq!(chat.displayOrder, 14);
@@ -691,7 +703,7 @@ fn verifySourceProjection(version: i32, expectedPinned: bool) {
     }
     assert_eq!(target["group"], "legacy-folder");
     assert!(target["pluginExtensions"].get(crate::data::backup::CharacterPluginMigration::LEGACY_BINDING_NAMESPACE).is_some());
-    let preview = parsed.preview(operit1ChatDatabaseCounts(&mut connection).unwrap()).unwrap();
+    let preview = parsed.preview(operit1ChatDatabaseCounts(room.connection.as_mut()).unwrap()).unwrap();
     assert_eq!((preview.chatCount, preview.messageCount), (1, 1));
     assert_eq!(preview.modelConfig.chatModelId.as_deref(), Some("model"));
     let speech = buildOperit2TtsConfig(&parsed).unwrap().unwrap();
@@ -1641,9 +1653,9 @@ fn archive_binding_migration_cleans_unresolved_references_without_replacing_them
                     serde_json::json!({"recordId":id,"schemaVersion":1}),
                 );
             }
-            resolveOperit1ArchiveBindings(&mut archive, host.clone(), host.clone()).unwrap();
-            assert_eq!(archive, expected);
             let writer = CharacterPluginWriter::open(host.clone(), host.clone()).unwrap();
+            resolveOperit1ArchiveBindings(&mut archive.chats, &writer, &[], &[]).unwrap();
+            assert_eq!(archive, expected);
             let drafts = writer.list("chat_drafts").unwrap();
             match &expected_binding {
                 Some(binding) => {
@@ -1653,7 +1665,11 @@ fn archive_binding_migration_cleans_unresolved_references_without_replacing_them
                 None => assert!(drafts.is_empty()),
             }
             assert!(writer.list("chat_bindings").unwrap().is_empty());
-            publishOperit1ArchiveBindings(&[archive.chats[0].id.clone()], host.clone(), host.clone()).unwrap();
+            let mut issues = Vec::new();
+            if expected_binding.is_some() {
+                writer.publishChatDrafts(&[archive.chats[0].id.clone()], &mut issues).unwrap();
+            }
+            assert!(issues.is_empty());
             assert!(writer.list("chat_drafts").unwrap().is_empty());
             assert_eq!(writer.get("chat_bindings", &archive.chats[0].id).unwrap().map(|entry| entry["value"].clone()), expected_binding);
             assert!(!host.exists(operit_util::RuntimeStorageLayout::CHARACTER_CARDS_PREFERENCES_PATH).unwrap());
@@ -1697,6 +1713,105 @@ fn snapshotReplacingEntry(entry: &str, bytes: &[u8]) -> Arc<SnapshotFixture> {
     Arc::new(SnapshotFixture { bytes: writer.finish().unwrap().into_inner(), databasePath })
 }
 
+/// A conflicting draft in the next batch cannot strand bindings from committed chats.
+#[tokio::test]
+async fn chat_bindings_are_published_before_staging_the_next_batch() {
+    let root = std::env::temp_dir().join(format!("operit1-bindings-{}", Uuid::new_v4()));
+    let (manager, host) = snapshotImportManager(&root);
+    let fixture = completeSnapshotFixture(21);
+    TestSqliteConnection::open(&fixture.databasePath).executeBatch(
+        "DELETE FROM messages; DELETE FROM chats;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<66)
+         INSERT INTO chats(id,title,createdAt,updatedAt,inputTokens,outputTokens,currentWindowSize,displayOrder,locked)
+         SELECT 'chat-'||i,'chat',1720000000000,1720000000001,0,0,0,i,0 FROM n;"
+    );
+    let snapshot = snapshotReplacingEntry(ENTRY_DATABASE, &std::fs::read(&fixture.databasePath).unwrap());
+    let writer = CharacterPluginWriter::open(host.clone(), host).unwrap();
+    writer.stageChatDrafts(vec![("chat-65".into(), serde_json::json!({"selection":"card:other"}))]).unwrap();
+    let result = manager.importSnapshotSource(snapshot, vec!["chats".into()]).await.unwrap();
+    assert_eq!(result.importedChats, 65, "{:?}", result.issues);
+    assert!(result.issues.iter().any(|issue| issue.contains("chat_drafts/chat-65")));
+    assert_eq!(writer.list("chat_bindings").unwrap().len(), 65);
+    assert!(writer.get("chat_bindings", "chat-66").unwrap().is_some());
+    assert_eq!(writer.list("chat_drafts").unwrap().len(), 1);
+    assert!(writer.get("chat_bindings", "chat-65").unwrap().is_none());
+}
+
+/// A trigger that ends the transaction must not let the next row escape into autocommit.
+#[test]
+fn statistics_write_failure_stops_the_page_after_sqlite_rollback() {
+    use operit_store::db::AppDatabase::AppDatabase;
+    let root = std::env::temp_dir().join(format!("operit1-rollback-{}", Uuid::new_v4()));
+    let (manager, host) = snapshotImportManager(&root);
+    let database = AppDatabase::getDatabaseWithStorage(host.clone(), manager.paths).unwrap();
+    database.store().executeBatch(
+        "CREATE TEMP TRIGGER fail_page BEFORE INSERT ON token_usage_records
+         WHEN NEW.requestCount = 2 BEGIN SELECT RAISE(ROLLBACK, 'page write failed'); END;"
+    ).unwrap();
+    let rows = database.store().queryRows(
+        "WITH n(id) AS (VALUES(1),(2),(3)) SELECT id, NULL AS importKey, NULL AS occurredAtMs,
+         'cfg' AS configId, 'provider' AS provider, 'model' AS model, id AS requestCount,
+         NULL AS uncachedInputTokens, NULL AS cachedInputTokens, NULL AS cacheWriteTokens,
+         NULL AS totalInputTokens, NULL AS outputTokens FROM n ORDER BY id", vec![]
+    ).unwrap();
+    let store = UsageStatisticsStore::new(host.clone(), host);
+    let mut issues = Vec::new();
+    let error = store.importTokenPage(TokenImportTable::Usage, &rows, 0, &mut issues).unwrap_err();
+    assert!(error.contains("page write failed"), "{error}");
+    assert!(issues.is_empty());
+    assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
+}
+
+/// Cleanup failures are visible to callers even when opening the staged database failed.
+#[test]
+fn failed_room_cleanup_is_reported_once() {
+    let root = std::env::temp_dir().join(format!("operit1-cleanup-{}", Uuid::new_v4()));
+    let (manager, _) = snapshotImportManager(&root);
+    let parsed = ParsedOperit1Snapshot::fromSource(completeSnapshotFixture(21)).unwrap();
+    let mut room = StagedRoom::new(&manager, &parsed);
+    room.source = Some(Err("invalid database".into()));
+    room.directory = Some(format!("{}/invalid\0", OPERIT1_STAGING.path));
+    let mut issues = Vec::new();
+    room.finish(&mut issues);
+    assert_eq!(issues.len(), 1);
+    assert!(issues[0].starts_with("cleanup/"));
+}
+
+/// Crosses a ledger page, skips a malformed row and updates a key from an earlier page.
+#[tokio::test]
+async fn room_statistics_import_preserves_nullable_values_and_updates_across_pages() {
+    let root = std::env::temp_dir().join(format!("operit1-statistics-{}", Uuid::new_v4()));
+    let (manager, host) = snapshotImportManager(&root);
+    let fixture = completeSnapshotFixture(21);
+    TestSqliteConnection::open(&fixture.databasePath).executeBatch(
+        "CREATE TABLE token_usage_records (id INTEGER PRIMARY KEY, importKey, occurredAtMs,
+            configId, provider, model, requestCount, uncachedInputTokens, cachedInputTokens,
+            cacheWriteTokens, totalInputTokens, outputTokens);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<514)
+         INSERT INTO token_usage_records(id,importKey,configId,provider,model,requestCount)
+         SELECT 2*i, CASE WHEN i=514 THEN 'k1' ELSE 'k'||i END, 'cfg','provider','model',
+            CASE WHEN i=512 THEN NULL ELSE i END FROM n;
+         CREATE TABLE token_stats_models (configId,provider,model,billingMode,currency,
+            inputPricePerMillion,cachedInputPricePerMillion,cacheWritePricePerMillion,
+            outputPricePerMillion,pricePerRequest);
+         INSERT INTO token_stats_models VALUES ('cfg','provider','model',NULL,'USD',1.5,NULL,NULL,NULL,NULL);"
+    );
+    let snapshot = snapshotReplacingEntry(ENTRY_DATABASE, &std::fs::read(&fixture.databasePath).unwrap());
+    let result = manager.importSnapshotSource(snapshot, vec!["chats".into(), "statistics".into()]).await.unwrap();
+    assert_eq!(result.completedSections, ["chats", "statistics"], "{:?}", result.issues);
+    assert_eq!(result.importedTokenUsageRecords, 513);
+    assert_eq!(result.importedTokenStatsModels, 1);
+    assert_eq!(result.issues.len(), 1, "{:?}", result.issues);
+    assert!(result.issues[0].starts_with("statistics/usage/511:"));
+    assert!(host.list(OPERIT1_STAGING.path).unwrap().is_empty());
+    let store = UsageStatisticsStore::new(host.clone(), host);
+    let usage = store.getAllTokenUsageRecords().unwrap();
+    assert_eq!(usage.len(), 512);
+    assert_eq!(usage[0].requestCount, 514);
+    assert_eq!(usage[0].cachedInputTokens, None);
+    assert_eq!(store.getAllTokenStatsModels().unwrap()[0].inputPricePerMillion, Some(1.5));
+}
+
 /// Cross a page boundary with duplicate Room timestamps and verify the persisted message sequence.
 #[tokio::test]
 async fn room_import_streams_duplicate_timestamps_across_pages() {
@@ -1710,7 +1825,7 @@ async fn room_import_streams_duplicate_timestamps_across_pages() {
          SELECT 'm'||i,'source-chat','user','body-'||i,CASE WHEN i=64 THEN 63 ELSE i END,i,'','','' FROM n;"
     );
     let snapshot = snapshotReplacingEntry(ENTRY_DATABASE, &std::fs::read(&fixture.databasePath).unwrap());
-    let result = manager.importSnapshotSource(snapshot, vec!["chats".into()]).await.unwrap();
+    let result = manager.importSnapshotSource(snapshot, vec!["characters".into(), "chats".into()]).await.unwrap();
     assert_eq!(result.importedMessages, 131, "{:?}", result.issues);
     let history = ChatHistoryManager::getInstanceWithStorage(host.clone(), host, manager.paths.clone()).unwrap();
     let rows = history.loadChatMessagesRange("source-chat".into(), "asc".into(), 0, 130).unwrap();

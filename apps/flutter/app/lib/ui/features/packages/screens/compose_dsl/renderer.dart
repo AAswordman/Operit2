@@ -575,7 +575,9 @@ class _ComposeProgramExecutorState extends State<_ComposeProgramExecutor> {
       case 'LazyRow':
         return _lazyList(Axis.horizontal);
       case 'Box':
+      case 'BoxWithConstraints':
         return _ComposeBox(
+          propagateMinConstraints: _bool(props['propagateMinConstraints']),
           alignment: _alignment(props['contentAlignment']),
           nodes: _slotNodes('content', useChildren: true),
           children: _slotChildren(
@@ -591,9 +593,12 @@ class _ComposeProgramExecutorState extends State<_ComposeProgramExecutor> {
         );
       case 'Markdown':
         final colorScheme = Theme.of(context).colorScheme;
-        return StreamMarkdownRenderer(
+        return buildComposeMarkdown(
+          context,
           content: _string(props['text']),
-          isStreaming: false,
+          fontSize: _number(props['fontSize']),
+          enableDialogs: _boolOrDefault(props['enableDialogs'], true),
+          streamTagName: _string(props['streamTagName']).trim(),
           textColor: _color(context, props['color']) ?? colorScheme.onSurface,
           backgroundColor:
               _color(context, props['backgroundColor']) ?? Colors.transparent,
@@ -692,11 +697,22 @@ class _ComposeProgramExecutorState extends State<_ComposeProgramExecutor> {
       case 'MaterialTheme':
         return _slotOrChildren('content');
       case 'Icon':
-        final icon = Icon(
+        Widget icon = Icon(
           _iconData(_string(props['name'])),
+          semanticLabel: props['contentDescription'] as String?,
           size: _number(props['size']),
           color: _color(context, props['tint']),
         );
+        if (_bool(props['spin'])) {
+          final millis = _int(props['spinDurationMs']) ?? 1000;
+          if (millis <= 0) {
+            throw const FormatException('spinDurationMs must be positive');
+          }
+          icon = _SpinningIcon(
+            period: Duration(milliseconds: millis),
+            child: icon,
+          );
+        }
         if (props['turns'] == null) return icon;
         return AnimatedRotation(
           turns: _number(props['turns'])!,
@@ -792,21 +808,10 @@ class _ComposeProgramExecutorState extends State<_ComposeProgramExecutor> {
         return _tabRow(context, type);
       case 'Scaffold':
         return _scaffold(context);
-      case 'BoxWithConstraints':
-        return LayoutBuilder(
-          builder: (context, constraints) => Stack(
-            alignment: _alignment(props['contentAlignment']),
-            children: _slotChildren(
-              'content',
-              useChildren: true,
-              modifierScope: _ComposeDslModifierScope.box,
-            ),
-          ),
-        );
       case 'SelectionContainer':
         return SelectionArea(child: _slotOrChildren('content'));
       case 'DisableSelection':
-        return _slotOrChildren('content');
+        return SelectionContainer.disabled(child: _slotOrChildren('content'));
       case 'ProvideTextStyle':
         return DefaultTextStyle.merge(
           style: _textStyle(context, props) ?? const TextStyle(),

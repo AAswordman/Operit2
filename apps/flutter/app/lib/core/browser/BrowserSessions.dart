@@ -38,7 +38,7 @@ class BrowserSessions {
   StreamController<RuntimeBrowserCommand>? _interactionInput;
   final Queue<_BrowserSurfaceInteraction> _orderedInteractions =
       Queue<_BrowserSurfaceInteraction>();
-  _BrowserSurfaceInteraction? _pendingPointerMoveInteraction;
+  Timer? _motionTimer;
   final _pendingSurfaceFeedback =
       <(String, String), _BrowserSurfaceInteraction>{};
   bool _interactionDraining = false;
@@ -240,32 +240,64 @@ class BrowserSessions {
     return input;
   }
 
-  /// Enqueues one browser interaction with pointer movement compaction.
+  /// Coalesces motion for one short input interval, flushing transitions immediately.
   void _enqueueInteraction(_BrowserSurfaceInteraction interaction) {
     final payload = interaction.payload;
-    if (payload['type'] == 'surfaceFeedback') {
+    final type = payload['type'];
+    if (type == 'surfaceFeedback') {
       _pendingSurfaceFeedback[(
             interaction.sessionId,
             payload['viewerId'] as String,
           )] =
           interaction;
-    } else if (_isPointerMoveInteraction(interaction)) {
-      _pendingPointerMoveInteraction = interaction;
+    } else if (type == 'scroll' || _isPointerMoveInteraction(interaction)) {
+      _enqueueMotion(interaction);
+      _motionTimer ??= Timer(
+        const Duration(milliseconds: 8),
+        _scheduleInteractionDrain,
+      );
+      return;
     } else {
-      if (payload['type'] == 'surfaceStop') {
+      if (type == 'surfaceStop') {
         _pendingSurfaceFeedback.remove((
           interaction.sessionId,
           payload['viewerId'] as String,
         ));
       }
-      _flushPendingPointerMoveInteraction();
       _orderedInteractions.add(interaction);
     }
     _scheduleInteractionDrain();
   }
 
+  /// Combines only adjacent events from the same session and pointer or scroll direction.
+  void _enqueueMotion(_BrowserSurfaceInteraction next) {
+    final last = _orderedInteractions.lastOrNull;
+    final payload = next.payload;
+    if (last != null && last.sessionId == next.sessionId) {
+      final previous = last.payload;
+      if (_isPointerMoveInteraction(next) &&
+          _isPointerMoveInteraction(last) &&
+          previous['pointer'] == payload['pointer']) {
+        _orderedInteractions.removeLast();
+      } else if (previous['type'] == 'scroll' && payload['type'] == 'scroll') {
+        final dx = payload['dx'] as num, dy = payload['dy'] as num;
+        final lastX = previous['dx'] as num, lastY = previous['dy'] as num;
+        if (dx.sign == lastX.sign && dy.sign == lastY.sign) {
+          _orderedInteractions.removeLast();
+          next = _BrowserSurfaceInteraction(
+            sessionId: next.sessionId,
+            payload: {'type': 'scroll', 'dx': lastX + dx, 'dy': lastY + dy},
+          );
+        }
+      }
+    }
+    _orderedInteractions.add(next);
+  }
+
   /// Schedules the browser interaction drain.
   void _scheduleInteractionDrain() {
+    _motionTimer?.cancel();
+    _motionTimer = null;
     if (_interactionDraining || (_interactionInput?.isPaused ?? false)) {
       return;
     }
@@ -311,31 +343,16 @@ class BrowserSessions {
 
   /// Returns whether any browser interaction is waiting to be sent.
   bool get _hasQueuedInteractions =>
-      _orderedInteractions.isNotEmpty ||
-      _pendingPointerMoveInteraction != null ||
-      _pendingSurfaceFeedback.isNotEmpty;
+      _orderedInteractions.isNotEmpty || _pendingSurfaceFeedback.isNotEmpty;
 
-  /// Takes the next browser interaction for transmission.
+  /// Returns decode credits before queued motion can stall the next frame.
   _BrowserSurfaceInteraction? _takeInteraction() {
-    if (_orderedInteractions.isNotEmpty) {
-      return _orderedInteractions.removeFirst();
-    }
     if (_pendingSurfaceFeedback.isNotEmpty) {
       return _pendingSurfaceFeedback.remove(_pendingSurfaceFeedback.keys.first);
     }
-    final interaction = _pendingPointerMoveInteraction;
-    _pendingPointerMoveInteraction = null;
-    return interaction;
-  }
-
-  /// Moves the latest pointer move before the next ordered interaction.
-  void _flushPendingPointerMoveInteraction() {
-    final interaction = _pendingPointerMoveInteraction;
-    if (interaction == null) {
-      return;
-    }
-    _pendingPointerMoveInteraction = null;
-    _orderedInteractions.add(interaction);
+    return _orderedInteractions.isEmpty
+        ? null
+        : _orderedInteractions.removeFirst();
   }
 
   /// Returns whether one browser interaction is a pointer move.

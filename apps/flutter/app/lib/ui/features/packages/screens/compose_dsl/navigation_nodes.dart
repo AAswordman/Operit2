@@ -17,7 +17,8 @@ extension _ComposeNavigationNodes on _ComposeProgramExecutorState {
         .map(_navigationDestination)
         .toList(growable: false);
     final selectedIndex = _selectedIndex(items, props['selectedIndex']);
-    return NavigationBar(
+    final contentColor = _color(context, props['contentColor']);
+    final bar = NavigationBar(
       selectedIndex: selectedIndex,
       backgroundColor: _color(context, props['containerColor']),
       elevation: _number(props['tonalElevation']),
@@ -35,10 +36,24 @@ extension _ComposeNavigationNodes on _ComposeProgramExecutorState {
         }
       },
     );
+    if (contentColor == null) return bar;
+    return NavigationBarTheme(
+      data: NavigationBarTheme.of(context).copyWith(
+        iconTheme: WidgetStatePropertyAll(IconThemeData(color: contentColor)),
+        labelTextStyle: WidgetStatePropertyAll(
+          Theme.of(
+            context,
+          ).textTheme.labelMedium?.copyWith(color: contentColor),
+        ),
+      ),
+      child: bar,
+    );
   }
 
+  /// Maps a destination's interaction state to the native navigation bar.
   NavigationDestination _navigationDestination(_ComposeProgramNode item) {
     return NavigationDestination(
+      enabled: item.props['enabled'] != false,
       icon: _navigationItemIcon(item, selected: false),
       selectedIcon: _hasSlotFrom(item, 'selectedIcon')
           ? _navigationItemIcon(item, selected: true)
@@ -49,6 +64,10 @@ extension _ComposeNavigationNodes on _ComposeProgramExecutorState {
 
   /// Builds navigation rail for the Compose DSL renderer.
   Widget _navigationRail(BuildContext context) {
+    if (node.type == 'WideNavigationRail' ||
+        node.type == 'ModalWideNavigationRail') {
+      return _wideNavigationRail(context);
+    }
     final items = _navigationContentNodes()
         .where(
           (child) =>
@@ -57,46 +76,117 @@ extension _ComposeNavigationNodes on _ComposeProgramExecutorState {
         )
         .toList(growable: false);
     final header = _slotChildren('header');
+    final selected = _selectedIndex(items, props['selectedIndex']);
+    final color = _color(context, props['contentColor']);
+    final icons = color == null ? null : IconThemeData(color: color);
+    final labels = color == null
+        ? null
+        : Theme.of(context).textTheme.labelMedium?.copyWith(color: color);
     return SizedBox(
       height: _navigationRailHeight(items, header),
       child: NavigationRail(
-        selectedIndex: _selectedIndex(items, props['selectedIndex']),
+        selectedIndex: items.isEmpty ? null : selected,
         backgroundColor: _color(context, props['containerColor']),
+        selectedIconTheme: icons,
+        unselectedIconTheme: icons,
+        selectedLabelTextStyle: labels,
+        unselectedLabelTextStyle: labels,
         leading: header.isEmpty
             ? null
             : Column(mainAxisSize: MainAxisSize.min, children: header),
-        labelType: items.any((item) => _bool(item.props['alwaysShowLabel']))
-            ? NavigationRailLabelType.all
-            : NavigationRailLabelType.selected,
-        destinations: items.isEmpty
-            ? const <NavigationRailDestination>[
-                NavigationRailDestination(
-                  icon: Icon(Icons.widgets),
-                  label: Text(''),
+        labelType: NavigationRailLabelType.all,
+        destinations: [
+          for (final (index, item) in items.indexed)
+            NavigationRailDestination(
+              disabled: item.props['enabled'] == false,
+              icon: _navigationItemIcon(item, selected: false),
+              selectedIcon: _hasSlotFrom(item, 'selectedIcon')
+                  ? _navigationItemIcon(item, selected: true)
+                  : null,
+              label: index == selected || _bool(item.props['alwaysShowLabel'])
+                  ? _slotFrom(item, 'label') ??
+                        Text(_string(item.props['label']))
+                  : const SizedBox.shrink(),
+            ),
+        ],
+        onDestinationSelected: (index) =>
+            _invokeAction(items[index].props['onClick']),
+      ),
+    );
+  }
+
+  /// Reads the controlled expansion state from the wide destinations.
+  Widget _wideNavigationRail(BuildContext context) {
+    final expanded = _navigationContentNodes().any(
+      (item) =>
+          item.type == 'WideNavigationRailItem' &&
+          _bool(item.props['railExpanded']),
+    );
+    final modal = node.type == 'ModalWideNavigationRail';
+    if (modal && !expanded && _bool(props['hideOnCollapse'])) {
+      return const SizedBox.shrink();
+    }
+    final header = _optionalSlot('header');
+    return SizedBox(
+      width: expanded ? 256 : 96,
+      child: Material(
+        color: _color(context, props['containerColor']),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (header != null)
+              Padding(
+                padding: EdgeInsets.only(
+                  top: modal && expanded
+                      ? _number(props['expandedHeaderTopPadding']) ?? 0
+                      : 0,
                 ),
-              ]
-            : items
-                  .map(
-                    (item) => NavigationRailDestination(
-                      icon: _navigationItemIcon(item, selected: false),
-                      selectedIcon: _hasSlotFrom(item, 'selectedIcon')
-                          ? _navigationItemIcon(item, selected: true)
-                          : null,
-                      label: Text(
-                        _plainTextFrom(item, 'label') ??
-                            _string(item.props['label']),
-                      ),
-                    ),
-                  )
-                  .toList(growable: false),
-        onDestinationSelected: (index) {
-          if (index >= 0 && index < items.length) {
-            final item = items[index];
-            if (item.props['enabled'] != false) {
-              _invokeAction(item.props['onClick']);
-            }
-          }
-        },
+                child: header,
+              ),
+            Flexible(
+              child: Column(
+                mainAxisAlignment: _mainAxis(props['verticalArrangement']),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: _slotChildren('content', useChildren: true),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Places a collapsed destination's label below its icon.
+  Widget _collapsedRailItem(Widget icon, bool selected) {
+    final colors = Theme.of(context).colorScheme;
+    final enabled = _enabled();
+    final foreground = !enabled
+        ? Theme.of(context).disabledColor
+        : selected
+        ? colors.onSecondaryContainer
+        : colors.onSurfaceVariant;
+    return Semantics(
+      selected: selected,
+      enabled: enabled,
+      button: true,
+      child: Material(
+        color: selected ? colors.secondaryContainer : Colors.transparent,
+        shape: const StadiumBorder(),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: enabled ? () => _invokeAction(props['onClick']) : null,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: _withSlotColor(
+              context,
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [icon, _slotOrText('label')],
+              ),
+              foreground,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -109,9 +199,15 @@ extension _ComposeNavigationNodes on _ComposeProgramExecutorState {
       selected: selected,
       includeBadge: false,
     );
+    if (node.type == 'WideNavigationRailItem' &&
+        !_bool(props['railExpanded'])) {
+      return _collapsedRailItem(leading, selected);
+    }
     return ListTile(
       selected: selected,
-      leading: leading,
+      leading: node.type == 'NavigationDrawerItem' && !_hasSlot('icon')
+          ? null
+          : leading,
       title: _slotOrText('label'),
       trailing: _hasSlot('badge') ? _slotInline('badge') : null,
       enabled: _enabled(),
@@ -222,30 +318,32 @@ extension _ComposeNavigationNodes on _ComposeProgramExecutorState {
 
   /// Builds navigation drawer for the Compose DSL renderer.
   Widget _navigationDrawer(BuildContext context) {
-    final drawer = _slotChildren('drawerContent');
+    final drawer = _optionalSlot('drawerContent');
     final content = _slotOrChildren('content');
-    if (drawer.isEmpty) {
-      return content;
+    if (drawer == null) return content;
+    final width = _number(props['drawerWidth']) ?? 304;
+    if (node.type == 'PermanentNavigationDrawer') {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(width: width, child: drawer),
+          Expanded(child: content),
+        ],
+      );
     }
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        SizedBox(
-          width: _number(props['drawerWidth']) ?? 304,
-          child: drawer.first,
-        ),
-        Expanded(child: content),
-      ],
+    return _ComposeNavigationDrawer(
+      modal: node.type == 'ModalNavigationDrawer',
+      gesturesEnabled: props['gesturesEnabled'] != false,
+      width: width,
+      drawer: drawer,
+      content: content,
     );
   }
 
   /// Builds tab item for the Compose DSL renderer.
   Widget _tabItem(BuildContext context, {required bool leadingIcon}) {
     final selected = _bool(props['selected']);
-    final selectedContentColor = _color(
-      context,
-      props['selectedContentColor'],
-    );
+    final selectedContentColor = _color(context, props['selectedContentColor']);
     final unselectedContentColor = _color(
       context,
       props['unselectedContentColor'],
@@ -390,6 +488,128 @@ extension _ComposeNavigationNodes on _ComposeProgramExecutorState {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Keeps drawer visibility local while DSL updates replace either slot.
+class _ComposeNavigationDrawer extends StatefulWidget {
+  /// Creates a leading drawer that overlays or displaces the main content.
+  const _ComposeNavigationDrawer({
+    required this.modal,
+    required this.gesturesEnabled,
+    required this.width,
+    required this.drawer,
+    required this.content,
+  });
+
+  final bool modal;
+  final bool gesturesEnabled;
+  final double width;
+  final Widget drawer;
+  final Widget content;
+
+  /// Creates the gesture and animation state for this drawer.
+  @override
+  State<_ComposeNavigationDrawer> createState() =>
+      _ComposeNavigationDrawerState();
+}
+
+class _ComposeNavigationDrawerState extends State<_ComposeNavigationDrawer>
+    with SingleTickerProviderStateMixin {
+  late final _position = AnimationController(
+    vsync: this,
+    value: 1,
+    duration: const Duration(milliseconds: 220),
+  );
+
+  /// Releases the drawer ticker.
+  @override
+  void dispose() {
+    _position.dispose();
+    super.dispose();
+  }
+
+  /// Settles a drag using its logical velocity or the visible fraction.
+  void _settle(double velocity) {
+    if (velocity.abs() > 365 ? velocity > 0 : _position.value >= 0.5) {
+      _position.forward();
+    } else {
+      _position.reverse();
+    }
+  }
+
+  /// Keeps the hit region on the visible drawer and the leading screen edge.
+  @override
+  Widget build(BuildContext context) {
+    final direction = Directionality.of(context) == TextDirection.ltr
+        ? 1.0
+        : -1.0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = math.min(widget.width, constraints.maxWidth);
+        return AnimatedBuilder(
+          animation: _position,
+          child: SizedBox(
+            width: width,
+            height: constraints.hasBoundedHeight ? constraints.maxHeight : null,
+            child: Material(child: widget.drawer),
+          ),
+          builder: (context, child) {
+            final sheet = ClipRect(
+              child: Align(
+                alignment: AlignmentDirectional.topEnd,
+                widthFactor: _position.value,
+                child: child,
+              ),
+            );
+            return Stack(
+              fit: StackFit.passthrough,
+              children: [
+                if (widget.modal) ...[
+                  widget.content,
+                  if (!_position.isDismissed)
+                    Positioned.fill(
+                      child: ModalBarrier(
+                        color: Colors.black.withValues(
+                          alpha: 0.32 * _position.value,
+                        ),
+                        dismissible: widget.gesturesEnabled,
+                        onDismiss: () => _position.reverse(),
+                      ),
+                    ),
+                  Align(alignment: AlignmentDirectional.topStart, child: sheet),
+                ] else
+                  Row(
+                    crossAxisAlignment: constraints.hasBoundedHeight
+                        ? CrossAxisAlignment.stretch
+                        : CrossAxisAlignment.start,
+                    children: [
+                      sheet,
+                      Expanded(child: widget.content),
+                    ],
+                  ),
+                if (widget.gesturesEnabled && width > 0)
+                  PositionedDirectional(
+                    start: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: math.max(24, width * _position.value),
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onHorizontalDragUpdate: (drag) {
+                        _position.value += direction * drag.delta.dx / width;
+                      },
+                      onHorizontalDragEnd: (drag) =>
+                          _settle(direction * drag.velocity.pixelsPerSecond.dx),
+                      onHorizontalDragCancel: () => _settle(0),
+                    ),
+                  ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 }

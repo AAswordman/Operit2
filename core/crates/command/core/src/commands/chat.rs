@@ -101,30 +101,26 @@ async fn list_chats(
     Ok(())
 }
 
-/// Shows one chat and its messages.
+/// Reads one chat without changing the main window or its persisted selection.
 async fn show_chat(
-    application: &mut OperitApplication,
+    application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let chatId = args
-        .get(0)
-        .ok_or_else(|| "usage: operit2 chat show <chat-id> [--runtime]".to_string())?
-        .clone();
-    let (pending, history) = {
+        .first()
+        .ok_or_else(|| "usage: operit2 chat show <chat-id> [--runtime]".to_string())?;
+    let history = {
         let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
-        let core = holder.getCore(ChatRuntimeSlot::MAIN);
-        let pending = core.switchChat(chatId.clone());
-        (pending, core.chatHistoryDelegate.clone_for_core())
+        holder.getCore(ChatRuntimeSlot::MAIN).chatHistoryDelegate.clone_for_core()
     };
-    pending.await?;
     let chat = history
         .chatHistoriesFlow()
         .value()
         .into_iter()
-        .find(|chat| chat.id == chatId)
-        .ok_or_else(|| format!("chat not found: {chatId}"))?;
-    let messages = history.chatMessagesSnapshotForChat(chatId);
+        .find(|chat| chat.id == *chatId)
+        .ok_or_else(|| format!("Chat does not exist: {chatId}"))?;
+    let messages = history.latestChatMessagesSnapshot(chatId)?;
     print_chat_history_header(&chat, output);
     for message in &messages {
         print_chat_message(&message, output);
@@ -233,7 +229,7 @@ async fn rollback_chat(
             "Rolled back {chatId} to message {messageTimestamp}"
         ));
     } else {
-        output.push_stdout_line("Rollback not applied: message must exist and be a user message, and its workspace snapshot must still be available (only the latest editing turn is kept; use Git for older changes)");
+        output.push_stdout_line("Rollback not applied: message must exist and be a user message");
     }
     output.setJsonStdout(json!({
         "chatId": chatId,

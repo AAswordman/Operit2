@@ -607,6 +607,7 @@ async fn compose_tool_prompt(
     let build_context = prompt_hooks
         .dispatchToolPromptComposeHooks(PromptHookContext {
             stage: "build_tool_prompt".to_string(),
+            tools_enabled: Some(true),
             chat_id: chat_id.clone(),
             function_type: None,
             prompt_function_type: None,

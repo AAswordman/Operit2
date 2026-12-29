@@ -1,3 +1,4 @@
+import { InputError, uiFeedback } from "./ui-feedback";
 import type { ComposeDslContext, ComposeLazyItems, ComposeNode } from "../../../../types/v201/compose-dsl";
 import { reconcileSidebarCatalog, parseCurrentSidebar, preparedSidebar, sidebarCatalogKey, type CurrentSidebar, type SidebarCatalog, type ConversationSidebarGroup, type ConversationSidebarScope } from "./ui-sidebar";
 import { callMainDomain, encodeSelection } from "./ui-contributions";
@@ -78,7 +79,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
         }
       }
     } catch (failure) {
-      if (catalogKey(current.current) === key) update({ loading: false, context: key, error: String(failure) });
+      if (catalogKey(current.current) === key) update({ loading: false, context: key, error: uiFeedback(failure) });
     }
     }
   }
@@ -91,7 +92,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
   async function run<T>(action: () => Promise<T>): Promise<T | null> {
     assertCurrent(); if (latest.current.busy) throw new Error("A sidebar operation is already running");
     update({ busy: true, error: "" });
-    try { return await action(); } catch (failure) { update({ error: String(failure) }); return null; }
+    try { return await action(); } catch (failure) { update({ error: uiFeedback(failure) }); return null; }
     finally { update({ busy: false }); }
   }
   /** Returns the existing generic action; native navigation remains entirely in the host. */
@@ -123,7 +124,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
       const created = await Tools.Chat.createNew({ setAsCurrentChat: false, input: selection === "" ? null : createChatInput(selection) });
       await Tools.Chat.updateGroup([created.chatId], groupId === null ? null : readGroup(groupId).name);
       return { type: "toolpkg.chat.activate", chatId: created.chatId };
-    } catch (failure) { update({ error: String(failure) }); return null; }
+    } catch (failure) { update({ error: uiFeedback(failure) }); return null; }
     finally { update({ busy: false }); }
   }
   /** Opens only staged native dialog state; it never mutates a group while the dialog is shown. */
@@ -137,9 +138,9 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
     switch (staged.kind) {
       case "chatActions": throw new Error("Choose a conversation action");
       case "renameChat": await Tools.Chat.updateTitle(staged.id, staged.name); break;
-      case "deleteChat": await Tools.Chat.deleteChat(staged.id); break;
+      case "deleteChat": await deleteUnlockedChat(staged.id); break;
       case "create": {
-        const name = staged.name.trim(); if (name === "") throw new Error("分组名称不能为空");
+        const name = staged.name.trim(); if (name === "") throw new InputError(format("requiredField", text("name")));
         const selection = scopeFor(staged.id).ownerSelection;
         const created = await Tools.Chat.createNew({ setAsCurrentChat: false, input: selection === null ? null : createChatInput(selection) });
         await Tools.Chat.updateGroup([created.chatId], name);
@@ -178,11 +179,15 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
   function renameChat(id: string): void { dialog("renameChat", id, chatFor(id).title); }
   /** Stages confirmation only for a conversation deletion requested by swiping. */
   function confirmSwipeDelete(id: string): void { dialog("deleteChat", id, chatFor(id).title); }
+  /** Gives a locked chat a direct action before requesting deletion. */
+  async function deleteUnlockedChat(id: string): Promise<void> {
+    if (chatFor(id).locked) throw new InputError(text("unlockBeforeDeleting"));
+    await Tools.Chat.deleteChat(id);
+  }
   /** Deletes an explicitly selected conversation without another confirmation dialog. */
   async function deleteChat(id: string): Promise<void> {
     await run(async () => {
-      chatFor(id);
-      await Tools.Chat.deleteChat(id);
+      await deleteUnlockedChat(id);
       update({ dialog: null }); await refresh();
     });
   }
@@ -320,7 +325,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
       if (existing !== groupId) await Tools.Chat.updateGroup([chatId], groupId === null ? null : readGroup(groupId).name);
       if (targetId !== undefined) await reorder(chatId, targetId);
       await refresh();
-    } catch (failure) { update({ error: String(failure) }); throw failure; }
+    } catch (failure) { update({ error: uiFeedback(failure) }); throw failure; }
     finally { update({ busy: false }); }
   }
   /** Reorders role-card sections by their persisted selections, leaving groups in their member-driven order. */
@@ -438,7 +443,13 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
       if (chat.parentChatId !== null) body.push(tile(text("promoteToRootConversation"), "VerticalAlignTop", () => promoteToRoot(chat.id)));
       body.push(tile(text("delete"), "DeleteOutline", () => deleteChat(chat.id), true, true));
     }
-    if (staged.progress !== null) body.push(ctx.UI.Text({ key: "sidebar-delete-result", text: (format("deletedConversationS", staged.progress.deletedChatIds.length)) + staged.progress.failedChatIds.map(value => value.chatId + ": " + value.error).join("\n"), fontSize: 11, color: staged.progress.failedChatIds.length === 0 ? colors.onSurface : colors.error }));
+    if (staged.progress) {
+      const { deletedChatIds, failedChatIds } = staged.progress;
+      const result = format("deletedConversationS", deletedChatIds.length);
+      body.push(ctx.UI.Text({ key: "sidebar-delete-result", fontSize: 11,
+        text: failedChatIds.length ? result + format("chatsNotDeleted", failedChatIds.length) : result.trim(),
+        color: failedChatIds.length ? colors.error : colors.onSurface }));
+    }
     if (state.error !== "") body.push(ctx.UI.Text({ text: state.error, color: colors.error, fontSize: 11 }));
     body.push(ctx.UI.Row({ spacing: 8 }, [ctx.UI.TextButton({ text: text("cancel"), enabled: !state.busy, onClick: () => update({ dialog: null }) }),
       ...(staged.progress === null && staged.kind !== "chatActions" ? [ctx.UI.Button({ text: text("confirm"), enabled: !state.busy, onClick: () => run(submit) })] : [])]));

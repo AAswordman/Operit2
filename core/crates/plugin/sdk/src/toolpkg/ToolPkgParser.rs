@@ -629,6 +629,8 @@ pub struct ToolPkgContainerRuntime {
     pub version: String,
     #[serde(rename = "apiVersion")]
     pub apiVersion: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supportedPlatforms: Option<Vec<String>>,
     #[serde(rename = "publicApi", default)]
     pub publicApi: Option<String>,
     #[serde(rename = "publicApis", default)]
@@ -764,6 +766,8 @@ pub struct ToolPkgManifest {
     pub version: String,
     #[serde(rename = "api_version", default = "defaultToolPkgApiVersionText")]
     pub apiVersion: String,
+    #[serde(rename = "supported_platforms", default, skip_serializing_if = "Option::is_none")]
+    pub supportedPlatforms: Option<Vec<String>>,
     /// Names the self-contained TypeScript client distributed to dependent packages.
     #[serde(rename = "public_api", default)]
     pub publicApi: Option<String>,
@@ -1056,6 +1060,7 @@ impl ToolPkgArchiveParser {
         Ok(ToolPkgLoadResult {
             containerPackage: ToolPackage {
                 api_version: apiVersion.to_string(),
+                supported_platforms: manifest.supportedPlatforms.clone(),
                 name: manifest.toolpkgId.clone(), display_name: displayName.clone(),
                 description: description.clone(), author: manifest.author.clone(),
                 enabled_by_default: manifest.enabledByDefault, is_built_in: isBuiltIn,
@@ -1065,6 +1070,7 @@ impl ToolPkgArchiveParser {
             containerRuntime: ToolPkgContainerRuntime {
                 packageName: manifest.toolpkgId, displayName, description,
                 version: manifest.version, apiVersion: apiVersion.to_string(), requires, optionalRequires,
+                supportedPlatforms: manifest.supportedPlatforms,
                 suspends: manifest.suspends,
                 author: manifest.author, sourceType, sourcePath: sourcePath.into(),
                 mainEntry, subpackages, resources, logoResource, manifestExtensions,
@@ -1791,6 +1797,7 @@ impl ToolPkgArchiveParser {
         };
         let containerPackage = ToolPackage {
             api_version: apiVersionText.clone(),
+            supported_platforms: manifest.supportedPlatforms.clone(),
             name: manifest.toolpkgId.clone(),
             description: containerDescription.clone(),
             tools: Vec::new(),
@@ -1807,6 +1814,7 @@ impl ToolPkgArchiveParser {
             description: containerDescription,
             version: manifest.version.clone(),
             apiVersion: apiVersionText,
+            supportedPlatforms: manifest.supportedPlatforms,
             publicApi,
             publicApis: mainRegistration.publicApis.clone(),
             requires,
@@ -3229,6 +3237,7 @@ mod api_compatibility_tests {
             let mut manifest = serde_json::json!({
                 "schema_version": 1,
                 "toolpkg_id": "compat_fixture",
+                "supported_platforms": ["ios", "macos"],
                 "main": "main.js",
                 "subpackages": [{"id": "child", "entry": "sub.js"}]
             });
@@ -3270,6 +3279,7 @@ mod api_compatibility_tests {
             ))
             .expect("supported manifest must load");
             assert_eq!(loaded.containerRuntime.apiVersion, version);
+            assert_eq!(loaded.containerRuntime.supportedPlatforms, Some(vec!["ios".into(), "macos".into()]));
             assert_eq!(loaded.containerPackage.api_version, version);
             assert_eq!(loaded.subpackagePackages[0].api_version, version);
             // The catalog path parses metadata without executing registration.
@@ -3282,6 +3292,7 @@ mod api_compatibility_tests {
             let archive = writer.finish().unwrap().into_inner();
             let catalog = ToolPkgArchiveParser::readToolPkgCatalog(&archive, ToolPkgSourceType::EXTERNAL, "compat_fixture.toolpkg", false).unwrap();
             assert_eq!(catalog.subpackagePackages[0].api_version, version);
+            assert_eq!(catalog.containerRuntime.supportedPlatforms, loaded.containerRuntime.supportedPlatforms);
             let requirements = &loaded.containerRuntime.requires;
             if version.starts_with("2.") {
                 assert!(requirements.is_empty());

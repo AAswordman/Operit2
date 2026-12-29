@@ -383,7 +383,6 @@ class _ChatContextStatsTopBarButtonState
 
   Future<void> _changeCompressionMode(ContextCompressionMode mode) async {
     if (_compressionModeBusy) return;
-    final enabled = mode == ContextCompressionMode.dynamicMode;
     if (_compressionMode == mode) return;
     final previousMode = _compressionMode;
     final generation = _compressionModeReadGeneration;
@@ -393,7 +392,7 @@ class _ChatContextStatsTopBarButtonState
       _compactError = null;
     });
     try {
-      await _preferences.saveDynamicCompression(enabled);
+      await _preferences.saveCompressionMode(mode.key);
       if (!mounted || generation != _compressionModeReadGeneration) return;
       setState(() => _compressionModeSaving = false);
     } catch (error, stack) {
@@ -416,16 +415,16 @@ class _ChatContextStatsTopBarButtonState
   /// Reads the selected mode whenever the context menu is opened.
   Future<void> _loadCompressionMode(int generation) async {
     try {
-      final enabled = await _preferences.loadDynamicCompression();
+      final key = await _preferences.loadCompressionMode();
       if (!mounted ||
           generation != _compressionModeReadGeneration ||
           !_isOpen) {
         return;
       }
       setState(() {
-        _compressionMode = enabled
-            ? ContextCompressionMode.dynamicMode
-            : ContextCompressionMode.minimal;
+        _compressionMode = ContextCompressionMode.values.firstWhere(
+          (mode) => mode.key == key,
+        );
         _compressionModeLoading = false;
       });
     } catch (error, stack) {
@@ -486,9 +485,7 @@ class _ChatContextStatsTopBarButtonState
     } catch (error) {
       if (!mounted || epoch != _requestEpoch) return;
       setState(
-        () => _compactError =
-            chatCompactionMessage(context.l10n, error) ??
-            context.l10n.chatCompactionFailed,
+        () => _compactError = chatCompactionFailure(context.l10n, error),
       );
     } finally {
       if (mounted && epoch == _requestEpoch) {

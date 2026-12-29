@@ -8,16 +8,18 @@ class _ComposeBox extends MultiChildRenderObjectWidget {
   const _ComposeBox({
     required this.nodes,
     required this.alignment,
+    this.propagateMinConstraints = false,
     required super.children,
   });
 
   final List<_ComposeProgramNode> nodes;
   final Alignment alignment;
+  final bool propagateMinConstraints;
 
   /// Creates the Compose-aware stacking layout.
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      _ComposeBoxRenderObject(nodes, alignment);
+      _ComposeBoxRenderObject(nodes, alignment, propagateMinConstraints);
 
   /// Updates layout metadata without changing keyed child identity.
   @override
@@ -27,6 +29,7 @@ class _ComposeBox extends MultiChildRenderObjectWidget {
   ) {
     renderObject.nodes = nodes;
     renderObject.alignment = alignment;
+    renderObject.propagateMinConstraints = propagateMinConstraints;
   }
 }
 
@@ -37,8 +40,11 @@ class _ComposeBoxRenderObject extends RenderBox
         ContainerRenderObjectMixin<RenderBox, _ComposeBoxParentData>,
         RenderBoxContainerDefaultsMixin<RenderBox, _ComposeBoxParentData> {
   /// Stores child layout and drawing metadata supplied by the renderer.
-  _ComposeBoxRenderObject(List<_ComposeProgramNode> nodes, Alignment alignment)
-    : _nodes = nodes,
+  _ComposeBoxRenderObject(
+    List<_ComposeProgramNode> nodes,
+    Alignment alignment,
+    this._propagateMinConstraints,
+  ) : _nodes = nodes,
       _alignmentValue = alignment {
     for (final source in _nodes.map((node) => node.source).toSet()) {
       source.addListener(_nodeChanged);
@@ -86,6 +92,19 @@ class _ComposeBoxRenderObject extends RenderBox
     markNeedsLayout();
   }
 
+  bool _propagateMinConstraints;
+
+  /// Invalidates measurement when the plugin changes minimum size propagation.
+  set propagateMinConstraints(bool value) {
+    if (_propagateMinConstraints == value) return;
+    _propagateMinConstraints = value;
+    markNeedsLayout();
+  }
+
+  /// Uses the same constraints for dry and actual layout of ordinary children.
+  BoxConstraints _childConstraints(BoxConstraints incoming) =>
+      _propagateMinConstraints ? incoming : incoming.loosen();
+
   /// Allocates stacking offsets and sibling links for each child.
   @override
   void setupParentData(RenderBox child) {
@@ -108,7 +127,7 @@ class _ComposeBoxRenderObject extends RenderBox
     var index = 0;
     while (child != null) {
       if (!_matchesParent(index)) {
-        final childSize = child.getDryLayout(constraints.loosen());
+        final childSize = child.getDryLayout(_childConstraints(constraints));
         measured = Size(
           math.max(measured.width, childSize.width),
           math.max(measured.height, childSize.height),
@@ -129,7 +148,7 @@ class _ComposeBoxRenderObject extends RenderBox
     var index = 0;
     while (child != null) {
       if (!_matchesParent(index)) {
-        child.layout(constraints.loosen(), parentUsesSize: true);
+        child.layout(_childConstraints(constraints), parentUsesSize: true);
         measured = Size(
           math.max(measured.width, child.size.width),
           math.max(measured.height, child.size.height),

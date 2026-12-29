@@ -256,6 +256,7 @@ class ChatViewModel {
     );
   }
 
+  /// Sends the captured input and clears only attachments taken from the composer.
   Future<void> sendUserMessage(
     String text, {
     ChatUiMessage? replyToMessage,
@@ -267,7 +268,36 @@ class ChatViewModel {
       'Chat send requested chatId=$chatIdOverride '
       'chars=${text.length}',
     );
-    await _chat.sendUserMessage(
+    await _sendTurn(
+      text,
+      chatIdOverride: chatIdOverride,
+      attachments: attachments,
+      replyToMessage: replyToMessage,
+      automatic: false,
+    );
+    debugPrint('Chat send accepted chatId=$chatIdOverride');
+    if (fromComposer) {
+      await consumeComposerAttachments(chatIdOverride, attachments);
+    }
+  }
+
+  /// Starts a hidden user turn without reading or changing the current draft.
+  Future<void> continueReply(String chatId, String text) => _sendTurn(
+    text,
+    chatIdOverride: chatId,
+    attachments: const [],
+    automatic: true,
+  );
+
+  /// Leaves submit hooks to Core for turns that did not pass through the composer.
+  Future<void> _sendTurn(
+    String text, {
+    required String? chatIdOverride,
+    required List<AttachmentInfo> attachments,
+    required bool automatic,
+    ChatUiMessage? replyToMessage,
+  }) {
+    return _chat.sendUserMessage(
       promptFunctionType: core_proxy.PromptFunctionType.chat,
       participantId: null,
       chatIdOverride: chatIdOverride,
@@ -277,19 +307,15 @@ class ChatViewModel {
       chatModelIdOverride: null,
       attachments: attachments,
       replyToMessage: replyToMessage,
-      turnOptions: const core_proxy.ChatTurnOptions(
+      turnOptions: core_proxy.ChatTurnOptions(
         persistTurn: true,
         notifyReply: null,
-        hideUserMessage: false,
+        hideUserMessage: automatic,
         disableWarning: false,
         continuation: null,
-        chatInputSubmitRequestedHandled: true,
+        chatInputSubmitRequestedHandled: !automatic,
       ),
     );
-    debugPrint('Chat send accepted chatId=$chatIdOverride');
-    if (fromComposer) {
-      await consumeComposerAttachments(chatIdOverride, attachments);
-    }
   }
 
   Future<void> dispatchChatInputChanged({
@@ -339,8 +365,15 @@ class ChatViewModel {
   Future<void> steerMessage({
     required String chatId,
     required String messageText,
+    required List<AttachmentInfo> attachments,
+    required bool fromQueue,
   }) {
-    return _chat.steerMessage(chatId: chatId, messageText: messageText);
+    return _chat.steerMessage(
+      chatId: chatId,
+      messageText: messageText,
+      attachments: attachments,
+      fromQueue: fromQueue,
+    );
   }
 
   /// Waiting drafts retain any text replacement when returned to the queue.

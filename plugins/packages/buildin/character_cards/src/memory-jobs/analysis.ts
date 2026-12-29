@@ -1,3 +1,4 @@
+import { EmbeddingError, LookupUnavailable, MemoryReferenceError } from "./failures";
 import type { CharacterRepository } from "../canonical";
 import type { Memory, MemoryChatMessage, MemoryExtractionResult, MemorySettings } from "../model";
 import { assertNumber, assertObject, assertString, assertStrings, requireName } from "../validation";
@@ -145,7 +146,7 @@ function memoryByTitle(memories: Memory[], title: string): Memory {
     /** Matches the complete authored title without substring inference. */
     memory => memory.title === title,
   );
-  if (matches.length !== 1) throw new Error("Memory title does not identify exactly one record: " + title);
+  if (matches.length !== 1) throw new MemoryReferenceError("Memory title does not identify exactly one record: " + title);
   return matches[0];
 }
 
@@ -182,14 +183,6 @@ function extractionPrompt(candidates: Memory[], memories: Memory[], folders: str
   return prompt + "标注为强制记忆的条目只用于核对，禁止自动改写、合并或重复创建。已存在的内容没有变化时省略该项。\n";
 }
 
-/** Recognizes model-authored reference conflicts that skip one item instead of discarding the whole extraction. */
-function unresolvedReference(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  const message = error.message;
-  return message.startsWith("Memory title does not identify exactly one record: ") || message.startsWith("Memory merge source does not exist: ")
-    || message === "Memory merge requires at least two unique source records" || message.startsWith("Name already exists: ") || message === "Self relationships are not allowed";
-}
-
 /** Creates a no-change report for empty source text or an analysis with no reusable facts. */
 function emptyExtractionResult(ownerKey: string): MemoryExtractionResult {
   return { ownerKey, created: 0, updated: 0, merged: 0, links: 0, profileUpdated: false, skipped: 0 };
@@ -219,7 +212,7 @@ async function applyAnalysis(ownerKey: string, result: Analysis | null, settings
   /** Resolves stored names and explicit model aliases from the same operation-local index. */
   function resolve(title: string): Memory {
     const matches = index.get(title);
-    if (matches === undefined || matches.length !== 1) throw new Error("Memory title does not identify exactly one record: " + title);
+    if (matches === undefined || matches.length !== 1) throw new MemoryReferenceError("Memory title does not identify exactly one record: " + title);
     return matches[0];
   }
   // Background extraction must never rewrite or absorb a constraint maintained by the user or chat tools.
@@ -230,7 +223,7 @@ async function applyAnalysis(ownerKey: string, result: Analysis | null, settings
       contentType: "text/plain", source: "merged_from_memory", credibility: 0.5, importance: 0.5, folderPath: item.folder_path, tags: item.tags });
     for (const title of item.source_titles) index.delete(title);
     index.set(memory.title, [memory]); report.merged += 1;
-  } catch (error) { if (!unresolvedReference(error)) throw error; report.skipped += 1; }
+  } catch (error) { if (!(error instanceof MemoryReferenceError)) throw error; report.skipped += 1; }
   for (const item of result.update) try {
     const original = resolve(item.title);
     if (original.alwaysInject || lowValueText(item.content)) { report.skipped += 1; continue; }
@@ -239,7 +232,7 @@ async function applyAnalysis(ownerKey: string, result: Analysis | null, settings
     if (item.importance !== undefined && item.importance !== null) memory.importance = item.importance;
     if (memory.content.trim() === original.content.trim() && memory.credibility === original.credibility && memory.importance === original.importance) { report.skipped += 1; continue; }
     const saved = await repository.saveMemory(ownerKey, memory); index.set(saved.title, [saved]); report.updated += 1;
-  } catch (error) { if (!unresolvedReference(error)) throw error; report.skipped += 1; }
+  } catch (error) { if (!(error instanceof MemoryReferenceError)) throw error; report.skipped += 1; }
   if (result.main !== null) {
     const item = result.main;
     try {
@@ -252,7 +245,7 @@ async function applyAnalysis(ownerKey: string, result: Analysis | null, settings
         if (original) report.updated += 1; else report.created += 1;
         index.set(saved.title, [saved]);
       }
-    } catch (error) { if (!unresolvedReference(error)) throw error; report.skipped += 1; }
+    } catch (error) { if (!(error instanceof MemoryReferenceError)) throw error; report.skipped += 1; }
   }
   for (const item of result.new) try {
     if (index.has(item.title) || lowValueText(item.content)) { report.skipped += 1; continue; }
@@ -262,11 +255,11 @@ async function applyAnalysis(ownerKey: string, result: Analysis | null, settings
         credibility: 0.5, importance: 0.5, folderPath: item.folder_path, tags: item.tags });
       index.set(saved.title, [saved]); report.created += 1;
     }
-  } catch (error) { if (!unresolvedReference(error)) throw error; report.skipped += 1; }
+  } catch (error) { if (!(error instanceof MemoryReferenceError)) throw error; report.skipped += 1; }
   for (const item of result.links) try {
     await repository.createLink(ownerKey, { sourceMemoryId: resolve(item.source).id, targetMemoryId: resolve(item.target).id,
       type_: item.type, description: item.description, weight: item.weight }); report.links += 1;
-  } catch (error) { if (!unresolvedReference(error)) throw error; report.skipped += 1; }
+  } catch (error) { if (!(error instanceof MemoryReferenceError)) throw error; report.skipped += 1; }
   if (result.profile_markdown !== undefined && result.profile_markdown !== null) {
     await repository.writeUser(ownerKey, result.profile_markdown); report.profileUpdated = true;
   }
@@ -287,7 +280,14 @@ export async function extractMessages(ownerKey: string, messages: MemoryChatMess
   const settings = await repository.readMemorySettings(ownerKey);
   const profile = settings.profileAutoUpdateEnabled && !settings.profileAutoUpdateLocked ? (await repository.readUser(ownerKey)).content : "";
   const query = buildCandidateSearchQuery(history);
-  const candidates = await repository.searchMemories({ ownerKey, query, folderPath: null, relevanceThreshold: MEMORY_SEARCH_THRESHOLD, createdAtStartMs: null, createdAtEndMs: null });
+  let candidates: Memory[];
+  try {
+    candidates = await repository.searchMemories({ ownerKey, query, folderPath: null,
+      relevanceThreshold: MEMORY_SEARCH_THRESHOLD, createdAtStartMs: null, createdAtEndMs: null });
+  } catch (error) {
+    if (error instanceof EmbeddingError && error.reason === "unavailable") throw new LookupUnavailable(error);
+    throw error;
+  }
   const folders = await repository.listMemoryFolders(ownerKey), prompt = extractionPrompt(candidates.slice(0, 15), candidates, folders, settings, profile);
   const response = await Tools.Chat.call({ functionType: "MEMORY", turns: [{ kind: "SYSTEM", content: prompt }, { kind: "USER", content: "对话记录：\n" + history.map(
     /** Retains the real user and assistant sequence in the selected extraction window. */

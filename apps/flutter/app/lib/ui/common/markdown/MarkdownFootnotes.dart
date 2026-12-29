@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../interactions/MessagePressShield.dart';
+import 'MarkdownDialogScope.dart';
 import 'MarkdownNodeGrouper.dart';
 
 /// Definitions belong to one Markdown document, including its nested surfaces.
@@ -71,20 +72,21 @@ class MarkdownFootnoteReference extends StatelessWidget {
     if (scope == null || definition == null) {
       return Text('[^$label]', style: style);
     }
+    final enabled = MarkdownDialogScope.enabledOf(context);
     final fontSize = style.fontSize ?? 14;
     return Transform.translate(
       offset: Offset(0, -fontSize * .3),
       child: MessagePressShieldRegion(
         child: Semantics(
-          button: true,
+          button: enabled,
           label: '[$label]: ${definition.content}',
           child: Tooltip(
             message: definition.content,
             child: MouseRegion(
-              cursor: SystemMouseCursors.click,
+              cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () => scope.open(context, label),
+                onTap: enabled ? () => scope.open(context, label) : null,
                 child: Text(
                   '[$label]',
                   style: style.copyWith(

@@ -677,6 +677,26 @@ impl ExtensionStore {
         Ok(())
     }
 
+    /// Removes only a device copy that is still shadowed by the same space identity.
+    pub fn deleteShadowedExtension(&self, kind: &str, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
+        for operation in ["moves", "deletions"] {
+            let journal = format!("runtime/extensions/device/{operation}/{kind}-{:x}.json", Sha256::digest(id.as_bytes()));
+            if self.storage.exists(&journal).map_err(|e| e.to_string())? {
+                return Err(format!("Extension has an unfinished operation: {kind}:{id}"));
+            }
+        }
+        let records = self.recordsForId(kind, id)?;
+        let [shared, local] = records.as_slice() else {
+            return Err(format!("No shadowed device copy: {kind}:{id}"));
+        };
+        if shared.scope != "space" || local.scope != "device" {
+            return Err(format!("Invalid extension scopes: {kind}:{id}"));
+        }
+        self.remove(local, sqlite)?;
+        notifyCatalogChanged();
+        Ok(())
+    }
+
     /// Deletes one exact installation and publishes a shared tombstone for a space-owned record.
     pub fn delete(&self, kind: &str, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
         let journal = format!(

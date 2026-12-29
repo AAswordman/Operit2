@@ -39,7 +39,7 @@ const form = {
 void main() {
   testWidgets('a validated form returns only entered fields', (tester) async {
     await mount(tester);
-    final reply = RuntimeInputDialog.request(form);
+    final reply = RuntimeInputDialog.request('form', form);
     await tester.pumpAndSettle();
     expect(find.textContaining('planner'), findsOneWidget);
     await tester.enterText(find.byType(TextFormField).first, '0');
@@ -64,7 +64,7 @@ void main() {
       {'type': 'string', 'format': 'password'},
     ]) {
       expect(
-        await RuntimeInputDialog.request({
+        await RuntimeInputDialog.request('input', {
           'kind': 'form',
           'data': {
             'message': 'details',
@@ -82,7 +82,7 @@ void main() {
   for (final action in ['Decline', 'Cancel']) {
     testWidgets('$action never returns partial inputs', (tester) async {
       await mount(tester);
-      final reply = RuntimeInputDialog.request(form);
+      final reply = RuntimeInputDialog.request('form', form);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField).first, '2');
       await tester.tap(find.text(action));
@@ -90,10 +90,28 @@ void main() {
       expect(await reply, {'action': action.toLowerCase()});
     });
   }
+  testWidgets('withdrawal closes only the matching prompt', (tester) async {
+    await mount(tester);
+    final first = RuntimeInputDialog.request('first', form);
+    await tester.pumpAndSettle();
+    final second = RuntimeInputDialog.request('second', {
+      ...form,
+      'server': 'other',
+    });
+    await tester.pumpAndSettle();
+    RuntimeInputDialog.dismiss('first');
+    await tester.pumpAndSettle();
+    expect(await first, {'action': 'cancel'});
+    expect(find.textContaining('other'), findsOneWidget);
+    RuntimeInputDialog.dismissAll();
+    await tester.pumpAndSettle();
+    expect(await second, {'action': 'cancel'});
+    expect(find.byType(AlertDialog), findsNothing);
+  });
   for (final kind in ['roots', 'sampling', 'result']) {
     testWidgets('$kind times out without consent', (tester) async {
       await mount(tester);
-      final reply = RuntimeInputDialog.request({
+      final reply = RuntimeInputDialog.request('input', {
         'kind': kind,
         'server': 'planner',
         'data': {'preview': 'sample'},

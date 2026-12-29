@@ -3,7 +3,7 @@
 use super::GatewayControlClient::{
     ControlStream, GatewayConnector, CONTROL_CONNECT_TIMEOUT, CONTROL_READ_TIMEOUT,
 };
-use super::GatewayLinkTransport::{read_link_frame, write_link_batch, write_link_frame};
+use super::GatewayLinkTransport::{read_link_frame, write_link_batch, write_link_frame, MAX_LINK_FRAME_BYTES};
 use bytes::BytesMut;
 use operit_link::{
     decodeLinkResponseOwned, CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventStream,
@@ -151,12 +151,33 @@ async fn run_rpc(
                 if submission.reply.is_closed() {
                     continue;
                 }
-                let key = request_key(&submission.request)?;
+                let key = match request_key(&submission.request) {
+                    Ok(key) => key,
+                    Err(error) => {
+                        // One malformed request must not tear down the shared carrier.
+                        let _ = submission.reply.send(Err(error));
+                        continue;
+                    }
+                };
                 let mut replies = pending.lock().unwrap();
                 if replies.contains_key(&key) {
                     let _ = submission
                         .reply
                         .send(Err(transport_error("Duplicate in-flight Link correlation")));
+                    continue;
+                }
+                // Oversized payloads fail only their own request: the previous behavior
+                // poisoned the whole connection, so one large WebView export killed every
+                // concurrent call and left the plugin page in a zombie state.
+                if operit_link::codec::encodedLinkSize(&submission.request)
+                    .map(|size| size + 4 > MAX_LINK_FRAME_BYTES)
+                    .unwrap_or(true)
+                {
+                    replies.remove(&key);
+                    let _ = submission.reply.send(Err(CoreLinkError::new(
+                        "GATEWAY_PAYLOAD_TOO_LARGE",
+                        "Gateway Link payload exceeds the frame limit; stream it in chunks",
+                    )));
                     continue;
                 }
                 replies.insert(key, (submission.reply, submission.permit));

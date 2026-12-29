@@ -371,6 +371,7 @@ def main():
     platform = arguments.sdk / "platforms/android-35/android.jar"
     generated = root / "apps/flutter/app/build"
     sources = [fixture / "SmokeActivity.java",
+               root / "apps/flutter/app/android/app/src/main/java/app/operit/AndroidWindowSession.java",
                generated / "windowServer/generated/aidl_source_output_dir/debug/out/app/operit/windowserver/IUiServer.java"]
     if arguments.owner_probe:
         sources = [fixture / "OwnerProbe.java"]

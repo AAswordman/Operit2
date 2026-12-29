@@ -118,7 +118,9 @@ impl SqlChatSyncStore {
                 }
                 tx.execute("INSERT INTO _operit_compaction_progress VALUES(1)",vec![])?;
             }
-            compactHistoricalDeletions(tx)
+            compactHistoricalDeletions(tx)?;
+            crate::Transaction::receipt_index::install(tx.raw(), "sync_sql_operations", "originDeviceId", Some("opId"))?;
+            Ok(())
         })?;
         let root = crate::RuntimeStorageHost::runtimeStoragePath(&paths.sync_dir());
         let files = RuntimeFileSyncStore::new(storageHost.clone(), root.clone());
@@ -140,7 +142,7 @@ impl SqlChatSyncStore {
                 path: operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into(), format: CHAT_SYNC_OPERATION_SCHEMA_VERSION as u32, layout: 1 },
             node: self.originDeviceId.clone(),
             tables: &["chats", "messages", "message_variants", "message_parts", "sync_sql_versions"],
-            revisions: "SELECT opId,createdAt,originDeviceId,sequence FROM sync_sql_operations UNION SELECT id,business_time,origin,sequence FROM _operit_compacted",
+            revisions: "SELECT opId,createdAt,originDeviceId,sequence FROM sync_sql_operations UNION ALL SELECT id,business_time,origin,sequence FROM _operit_compacted",
             cleanup: "",
             migrations: &[CHAT_STRUCTURED_PARTS_MIGRATION],
             restore_schema: None,
@@ -473,19 +475,7 @@ impl SqlChatSyncStore {
 
     /// Reads actual committed operation sequences without inferring missing SQL history.
     pub fn receipt(&self) -> Result<SyncReceipt, SqlChatSyncStoreError> {
-        let mut receipt = SyncReceipt::default();
-        self.store.visitRows(
-            "SELECT originDeviceId,sequence FROM sync_sql_operations UNION SELECT origin,sequence FROM _operit_compacted ORDER BY originDeviceId,sequence",
-            Vec::new(), &mut |row| {
-                receipt.observe(&row.valueAt(0)?.asString()?, row.valueAt(1)?.asI64()?);
-                Ok(())
-            },
-        )?;
-        if let Some((_,origin,sequence)) = crate::Transaction::compaction::initialization_identity(&self.store)? {
-            receipt.observe(&origin,sequence);
-        }
-        crate::Transaction::compaction::observe_coverage(&self.store,&mut receipt)?;
-        Ok(receipt)
+        Ok(crate::Transaction::receipt_index::read(&self.store)?)
     }
 
     /// Inventories retained SQL records using metadata and the same export floors as normal paging.
@@ -610,10 +600,11 @@ impl SqlChatSyncStore {
                     if let Some(files) = transport {
                         return blob::export(&store, &files, operation);
                     }
-                    operation.payload = serde_json::to_value(readPayload(
-                        &mut |sql, params| store.queryRows(sql, params), &operation.opId,
-                    ).map_err(|error|error.to_string())?).map_err(|error|error.to_string())?;
-                    Ok(operation)
+                    let payload = readPayload(&mut |sql, params| store.queryRows(sql, params), &operation.opId)
+                        .map_err(|error| error.to_string())?;
+                    if retired_original(&store, &operation)? { return Ok(None); }
+                    operation.payload = serde_json::to_value(payload).map_err(|error| error.to_string())?;
+                    Ok(Some(operation))
                 }),
             }
         }).collect::<Vec<_>>();
@@ -960,6 +951,14 @@ const PART_ROWS_SQL: &str = r#"
             ORDER BY chatId, messageTimestamp, variantIndex, sequence
             "#;
 
+/// A missing payload is safe to omit only when its exact immutable identity was retired.
+fn retired_original(store: &SqliteStore, op: &SyncOperation) -> Result<bool, String> {
+    let row = store.queryOne("SELECT retired FROM _operit_compacted WHERE id=?1 AND origin=?2 AND sequence=?3",
+        sqliteParams![op.opId, op.originDeviceId, op.sequence]).map_err(|e| e.to_string())?;
+    let row = row.ok_or_else(|| format!("Missing chat operation identity: {}", op.opId))?;
+    Ok(row.get::<_, i64>(0).map_err(|e| e.to_string())? != 0)
+}
+
 mod blob {
     use super::*;
     use crate::Transaction::CanonicalValue;
@@ -980,23 +979,41 @@ mod blob {
         }
     }
 
+    const PART_PAGE_SQL: &str = "SELECT chatId, messageTimestamp, variantIndex, partId, sequence, kind, content,
+        toolCallId, toolName, attributesJson, argumentsJson, providerDataJson, incomplete FROM sync_sql_message_part_rows
+        WHERE opId=?1 AND (chatId,messageTimestamp,variantIndex,sequence)>(?2,?3,?4,?5)
+        ORDER BY chatId,messageTimestamp,variantIndex,sequence LIMIT 128";
+
     struct Parts<'a> { store: &'a SqliteStore, id: &'a str }
 
     impl Serialize for Parts<'_> {
         /// Serializes one indexed outbox row at a time in canonical order.
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             let mut sequence = serializer.serialize_seq(None)?;
-            self.store.visitRows(PART_ROWS_SQL, sqliteParams![self.id], &mut |row| {
-                let part = mapMessagePartEntity(&row).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
-                let value = serde_json::to_value(part).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
-                sequence.serialize_element(&CanonicalValue(&value)).map_err(|error| operit_host_api::HostError::new(error.to_string()))
-            }).map_err(S::Error::custom)?;
+            // Release the chat connection between pages and before encoding or writing any bytes.
+            let mut cursor = None;
+            loop {
+                let (sql, params) = match cursor.take() {
+                    None => (format!("{PART_ROWS_SQL} LIMIT 128"), sqliteParams![self.id]),
+                    Some((chat, time, variant, position)) => (PART_PAGE_SQL.to_owned(),
+                        sqliteParams![self.id, chat, time, variant, position]),
+                };
+                let rows = self.store.queryRows(&sql, params).map_err(S::Error::custom)?;
+                let done = rows.len() < 128;
+                for row in rows {
+                    let part = mapMessagePartEntity(&row).map_err(S::Error::custom)?;
+                    let value = serde_json::to_value(&part).map_err(S::Error::custom)?;
+                    sequence.serialize_element(&CanonicalValue(&value))?;
+                    cursor = Some((part.chatId, part.messageTimestamp, part.variantIndex, part.sequence));
+                }
+                if done { break; }
+            }
             sequence.end()
         }
     }
 
     /// Confirms the original digest before publishing a reconstructed snapshot.
-    pub(super) fn export(store: &SqliteStore, files: &RuntimeFileSyncStore, mut operation: SyncOperation) -> Result<SyncOperation, String> {
+    pub(super) fn export(store: &SqliteStore, files: &RuntimeFileSyncStore, mut operation: SyncOperation) -> Result<Option<SyncOperation>, String> {
         #[derive(Serialize)]
         struct Export<'a> {
             chatRows: CanonicalValue<'a>,
@@ -1006,6 +1023,11 @@ mod blob {
             variantRows: CanonicalValue<'a>,
         }
         let id = &operation.opId;
+        let row = store.queryOne("SELECT fingerprint,retired FROM _operit_compacted WHERE id=?1 AND origin=?2 AND sequence=?3",
+            sqliteParams![id, operation.originDeviceId, operation.sequence]).map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Missing chat snapshot identity: {id}"))?;
+        if row.get::<_, i64>(1).map_err(|e| e.to_string())? != 0 { return Ok(None); }
+        let fingerprint: String = row.get(0).map_err(|e| e.to_string())?;
         let metadata = readMetadata(&mut |sql, params| store.queryRows(sql, params), id).map_err(|error| error.to_string())?;
         let value = serde_json::to_value(metadata).map_err(|error| error.to_string())?;
         let wire = operation.with_payload(Export {
@@ -1013,17 +1035,10 @@ mod blob {
             messageRows: CanonicalValue(&value["messageRows"]), partRows: Parts { store, id },
             variantRows: CanonicalValue(&value["variantRows"]),
         });
-        let (hash, size) = crate::Transaction::serialized_digest(&wire)?;
-        if store.queryOne("SELECT 1 FROM _operit_compacted WHERE id=?1 AND fingerprint=?2 AND retired=0", sqliteParams![id, hash]).map_err(|error| error.to_string())?.is_none() {
-            return Err(format!("Chat snapshot changed during export: {id}"));
-        }
-        operation.payload = if size > 32 * 1024 {
-            let reference = files.storeJsonBlobWithDigest(&wire, hash, size)?;
-            serde_json::json!({"transactionBlob":reference})
-        } else {
-            serde_json::to_value(wire.payload).map_err(|error| error.to_string())?
-        };
-        Ok(operation)
+        let payload = files.capture_original(&fingerprint, &wire)?;
+        if retired_original(store, &operation)? { return Ok(None); }
+        operation.payload = payload.ok_or_else(|| format!("Chat snapshot fingerprint mismatch: {id}"))?;
+        Ok(Some(operation))
     }
 
     /// Decodes metadata while staging the body in the same SQL transaction.

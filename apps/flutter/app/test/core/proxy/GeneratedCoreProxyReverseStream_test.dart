@@ -52,6 +52,43 @@ void main() {
   );
 
   test(
+    'browser feedback bypasses queued scrolling without losing input order',
+    () async {
+      final bridge = _PausedBrowserBridge();
+      final browser = BrowserSessions(
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      await browser.interact('tab', {'type': 'surfaceStart', 'viewerId': 'v'});
+      await bridge.sink.entered.future;
+      for (var i = 0; i < 12; i++) {
+        await browser.interact('tab', {'type': 'scroll', 'dx': 0, 'dy': 2});
+      }
+      await browser.interact('tab', {'type': 'pointer', 'eventType': 'down'});
+      await browser.interact('tab', {'type': 'scroll', 'dx': 0, 'dy': -1});
+      await browser.interact('tab', {
+        'type': 'surfaceFeedback',
+        'viewerId': 'v',
+        'sequence': 3,
+      });
+      bridge.sink.resume.complete();
+      await bridge.sink.second.future;
+      await Future<void>.delayed(Duration.zero);
+      final sent = bridge.sink.items
+          .map((item) => jsonDecode((item as Map)['payloadJson'] as String))
+          .toList();
+      expect(sent.map((item) => item['type']), [
+        'surfaceStart',
+        'surfaceFeedback',
+        'scroll',
+        'pointer',
+        'scroll',
+      ]);
+      expect(sent[2]['dy'], 24);
+      expect(sent.last['dy'], -1);
+    },
+  );
+
+  test(
     'device session clients preserve node targets across call watch and push',
     () async {
       final bridge = _DeviceSessionBridge();

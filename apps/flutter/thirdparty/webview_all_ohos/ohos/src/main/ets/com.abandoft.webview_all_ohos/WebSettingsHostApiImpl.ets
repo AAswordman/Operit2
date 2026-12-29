@@ -8,7 +8,14 @@ export interface WebSettings {
   getJavaScriptCanOpenWindowsAutomatically(): boolean;
   setSupportMultipleWindows(support: boolean): void;
   getSupportMultipleWindows(): boolean;
-  onWindowSettingsChanged(callback: (automatic: boolean, multiple: boolean) => void): () => void;
+  /** Applies a delta to this view and reports keys that have no native effect. */
+  applyBrowserSettings(changes: Map<string, Object | null>): Promise<string[]>;
+  /** Observes attributes while an ArkUI Web component is mounted. */
+  onBrowserSettingsChanged(callback: (commit: boolean) => Promise<void>): () => void;
+  /** Returns the mixed content policy of this view. */
+  getMixedMode(): MixedMode;
+  /** Returns the resource cache policy of this view. */
+  getCacheMode(): CacheMode;
   setBackgroundColor(color: number): void;
   getBackgroundColor(): string;
   setJavaScriptEnabled(flag: boolean): void;

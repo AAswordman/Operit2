@@ -68,10 +68,14 @@ pub struct ExtensionCatalogCandidate {
     pub category: String,
     pub required_scope: Option<String>,
     pub tool_count: usize,
+    #[serde(default)]
+    pub supported_platforms: Vec<String>,
+    #[serde(default)]
+    pub api_version: String,
     pub subpackage_count: usize,
 }
 
-/// A load failure or nonfatal installation warning shown alongside valid rows.
+/// A load failure shown alongside valid rows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionCatalogDiagnostic {
@@ -84,6 +88,13 @@ pub struct ExtensionCatalogDiagnostic {
     pub can_delete: bool,
 }
 
+/// A device installation excluded from loading by its device-space counterpart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShadowedExtension {
+    pub kind: String,
+    pub id: String,
+}
+
 /// The complete local extension catalog used by the redesigned manager UI.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +103,7 @@ pub struct ExtensionCatalogSnapshot {
     pub installed: Vec<ExtensionCatalogEntry>,
     pub bundled_available: Vec<ExtensionCatalogCandidate>,
     pub diagnostics: Vec<ExtensionCatalogDiagnostic>,
+    pub shadowed: Vec<ShadowedExtension>,
 }
 
 /// The result of checking one installed marketplace entry against its latest version.
@@ -165,6 +177,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
     let load_issues = manager
         .getToolPkgLoadIssues()
         .into_iter()
+        .filter(|issue| issue.code != "duplicate_scope")
         .map(|issue| {
             let can_delete = manager.canDeleteToolPkgLoadIssue(&issue)?;
             Ok((issue, can_delete))
@@ -193,6 +206,8 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             required_scope: candidate.requiredInstallationScope.clone(),
             tool_count: candidate.toolCount,
             subpackage_count: candidate.subpackageCount,
+            supported_platforms: candidate.supportedPlatforms.clone(),
+            api_version: candidate.apiVersion.clone(),
         });
     }
 
@@ -214,6 +229,9 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             }
         };
         let enabled = enabled_names.contains(&runtime.packageName);
+        let failures = runtime.dependencyIssues.iter().filter(|issue| {
+            enabled && !matches!(issue.code.as_str(), "suspended" | "suspended_by")
+        }).count();
         installed.push(ExtensionCatalogEntry {
             source: source.into(),
             display_name: runtime.displayName.resolve(false),
@@ -222,11 +240,13 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             authors: runtime.author.clone(),
             category: "ToolPkg".into(),
             activation_state: if enabled { "enabled" } else { "disabled" }.into(),
-            runtime_state: if runtime.dependencyIssues.is_empty() {
-                "ready".into()
+            runtime_state: if failures > 0 {
+                "error"
+            } else if enabled && !runtime.dependencyIssues.is_empty() {
+                "paused"
             } else {
-                "error".into()
-            },
+                "ready"
+            }.into(),
             is_customized: customized_names.contains(&runtime.packageName),
             logo_resource_key: runtime.logoResource.as_ref().map(|resource| resource.key.clone()),
             logo_mime_type: runtime
@@ -243,7 +263,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
                 .filter(|entry| entry.surface == "chat_sidebar_tabs")
                 .map(|entry| entry.id.clone())
                 .collect(),
-            dependency_issue_count: runtime.dependencyIssues.len(),
+            dependency_issue_count: failures,
             ..catalog_entry(
                 &runtime.packageName, "toolpkg", &package_scopes,
                 market_marker, bundled_updates.contains(&runtime.packageName),
@@ -415,19 +435,13 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
         }
     }));
     let store = extension_store(tools);
+    let mut shadowed = Vec::new();
     for kind in ["package", "skill", "mcp", "a2a"] {
         for record in store.selection(kind)?.shadowed {
-            diagnostics.push(ExtensionCatalogDiagnostic {
-                source_path: ExtensionStore::recordPath(kind, &record.id, &record.scope)?,
-                package_id: Some(record.id.clone()),
-                display_name: record.id.clone(),
-                code: "duplicate_scope".into(),
-                message: format!("重复安装：{} 已使用 space 版本，local 版本已跳过，本地数据保留。", record.id),
-                package_kind: kind.into(),
-                can_delete: false,
-            });
+            shadowed.push(ShadowedExtension { kind: record.kind, id: record.id });
         }
     }
+    shadowed.sort_by(|a, b| a.id.cmp(&b.id).then(a.kind.cmp(&b.kind)));
     diagnostics.sort_by_cached_key(|entry| (entry.display_name.to_lowercase(), entry.source_path.clone()));
 
     Ok(ExtensionCatalogSnapshot {
@@ -435,6 +449,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
         installed,
         bundled_available,
         diagnostics,
+        shadowed,
     })
 }
 

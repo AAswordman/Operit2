@@ -18,6 +18,7 @@ import '../components/StoreDetailKit.dart';
 import '../components/StoreVisuals.dart';
 import '../market/ArtifactMarketSupport.dart';
 import '../market/MarketInstallStateStore.dart';
+import '../market/MarketFilters.dart' show marketTypeHasApi;
 import '../market/MarketCommentPager.dart';
 import 'ArtifactProjectNodeTreeDialog.dart';
 import 'ArtifactPublishScreen.dart';
@@ -940,6 +941,9 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
 
   /// Builds the visible marketplace metadata rows for an entry.
   List<StoreInfoItem> _metadataItems(core_proxy.MarketEntrySummary entry) {
+    final platforms = marketPlatformNames(
+      entry.latestVersion?.supportedPlatforms ?? const [],
+    );
     return <StoreInfoItem>[
       StoreInfoItem(
         context.l10n.uiExtensionDetailScreenLabel2,
@@ -957,13 +961,16 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
         context.l10n.uiMarketEntryDetailScreenMetadataItems2,
         entry.latestVersion?.formatVer ?? '',
       ),
-      if (entry.type == 'script' ||
-          entry.type == 'package' ||
-          entry.type == 'toolpkg')
+      if (marketTypeHasApi(entry.type)) ...[
         StoreInfoItem(
           context.l10n.uiArtifactPublishScreenLabelText2,
           entry.latestVersion?.apiVersion ?? '1.0.0',
         ),
+        StoreInfoItem(
+          context.l10n.marketSupportedPlatforms,
+          platforms.isEmpty ? context.l10n.marketPlatformsUndeclared : platforms,
+        ),
+      ],
       StoreInfoItem(
         context.l10n.uiMarketEntryDetailScreenMetadataItems3,
         formatMarketDate(entry.publishedAt ?? entry.createdAt),

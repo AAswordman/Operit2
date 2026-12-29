@@ -178,13 +178,9 @@ export function sidebarViolationsFromSources(readSource) {
   try {
     adaptiveBuild = methodBody(classBody(adaptive.raw, "_AdaptiveMainLayoutState"), "build");
     mainBuild = methodBody(classBody(main.raw, "_OperitMainScreenState"), "build"); drawerBuild = methodBody(classBody(drawer.raw, "_DrawerContentState"), "build");
-    const hostClass = classBody(host.raw, "_ChatSidebarTabHostState");
-    catalog = methodBody(hostClass, "_readCatalog");
-    activation = methodBody(hostClass, "_handleResult");
-    const build = methodBody(hostClass, "build");
-    const surface = invocation(semanticCode(build), "_surface") !== null ? methodBody(hostClass, "_surface") : build;
-    content = invocation(semanticCode(surface), "_content") !== null ? methodBody(hostClass, "_content") : surface;
-    if (invocation(semanticCode(content), "_embedded") !== null) content += methodBody(hostClass, "_embedded");
+    catalog = methodBody(host.raw, "_readCatalog");
+    content = methodBody(host.raw, "_surface") + methodBody(host.raw, "_embedded");
+    activation = methodBody(host.raw, "_handleResult");
   } catch (error) {
     violations.push("Sidebar production rendering/catalog method is missing or ambiguous: " + error.message);
     return violations;
@@ -252,7 +248,7 @@ export function sidebarViolationsFromSources(readSource) {
     violations.push(host.file + ": embedded route input must preserve opaque params and the actual generic chat summary callback");
   }
   if (!/\bwidget\.workspaceBuilder\s*\(\s*context\s*\)/.test(contentCode)) violations.push(host.file + ": the native workspace tab must invoke its supplied workspace builder");
-  if (invocation(activationCode, "chatSidebarActivation") === null || invocation(activationCode, "_readCatalog") === null || invocation(activationCode, "chatHistoryListItemsFlow") === null || !/\bawait\s+widget\s*\.onActivateChat\s*\(\s*chatId\s*\)/.test(activationCode)) {
+  if (invocation(activationCode, "chatSidebarActivation") === null || invocation(activationCode, "_readCatalog") === null || invocation(activationCode, "chatHistoryListItemsFlow") === null || !/\bawait\s+widget\s*\.\s*onActivateChat\s*\(\s*chatId\s*\)/.test(activationCode)) {
     violations.push(host.file + ": activation must validate the protocol, current catalog and chat existence before awaiting the host callback");
   }
   try {
@@ -262,7 +258,10 @@ export function sidebarViolationsFromSources(readSource) {
       const loader = semanticCode(methodBody(host.raw, "_loadCatalog"));
       catalogIsLoaded = invocation(loader, "_readCatalog") !== null;
     }
-    if (!catalogIsLoaded || invocation(contentCode, "ToolPkgUiLauncherScreen") === null) {
+    const hostClass = classBody(host.raw, "_ChatSidebarTabHostState");
+    const buildPath = semanticCode(methodBody(hostClass, "build"));
+    const surfacePath = semanticCode(methodBody(hostClass, "_surface"));
+    if (!catalogIsLoaded || invocation(buildPath, "_surface") === null || invocation(surfacePath, "_embedded") === null) {
       violations.push(host.file + ": catalog and embedded route helpers must be called by the actual host rendering path");
     }
   } catch (error) { violations.push(host.file + ": " + error.message); }

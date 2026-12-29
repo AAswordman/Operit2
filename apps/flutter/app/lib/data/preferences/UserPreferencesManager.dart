@@ -15,6 +15,9 @@ import 'AppLanguage.dart';
 export 'package:operit_ui/operit_ui.dart' show ThemePreferenceSnapshot;
 export 'AppLanguage.dart';
 
+/// Orders the tool display slider from most detailed to most compact.
+enum ToolDisplayMode { detailed, whileRunning, standard, minimal }
+
 class LongPastedTextInputSettings {
   /// Creates the global settings for converting long pasted text to attachments.
   const LongPastedTextInputSettings({
@@ -82,6 +85,9 @@ class UserPreferencesManager {
 
   /// Reflects the committed screen preference in all settings views.
   static final keepScreenOnDuringWork = ValueNotifier<bool>(true);
+
+  /// Shares the committed tool display mode across settings and chat views.
+  static final toolDisplayMode = ValueNotifier(ToolDisplayMode.standard);
 
   /// Keeps message navigation on the right until the user enables the left side.
   static final ValueNotifier<bool> chatScrollNavigatorOnLeft =
@@ -287,28 +293,37 @@ class UserPreferencesManager {
         .distinct(mapEquals);
   }
 
+  static const _compressionKey = 'context_compression_mode';
   static const _dynamicCompressionKey = 'dynamic_context_compression';
   // Share pending saves between menus on the same Core connection only.
   static final _compressionWrites = Expando<Future<void>>();
 
   /// Reads the selected summary mode directly from persisted preferences.
-  Future<bool> loadDynamicCompression() async {
+  Future<String> loadCompressionMode() async {
     await _compressionWrites[_clients.bridge];
-    final values = await _getValues([_dynamicCompressionKey]);
-    return values[_dynamicCompressionKey] == true;
+    final values = await _getValues([_compressionKey, _dynamicCompressionKey]);
+    return switch (values[_compressionKey]) {
+      'detailed' => 'detailed',
+      'dynamic' => 'dynamic',
+      'minimal' => 'minimal',
+      _ => values[_dynamicCompressionKey] == true ? 'dynamic' : 'minimal',
+    };
   }
 
   /// Persists a selected summary mode and verifies the committed value.
-  Future<void> saveDynamicCompression(bool enabled) async {
+  Future<void> saveCompressionMode(String mode) async {
+    if (!const {'minimal', 'dynamic', 'detailed'}.contains(mode)) {
+      throw ArgumentError.value(mode, 'mode');
+    }
     final bridge = _clients.bridge;
     final previous = _compressionWrites[bridge];
     final done = Completer<void>();
     _compressionWrites[bridge] = done.future;
     try {
       await previous;
-      await _setValues({_dynamicCompressionKey: enabled});
-      final savedValues = await _getValues([_dynamicCompressionKey]);
-      if (savedValues[_dynamicCompressionKey] != enabled) {
+      await _setValues({_compressionKey: mode});
+      final savedValues = await _getValues([_compressionKey]);
+      if (savedValues[_compressionKey] != mode) {
         throw StateError('Compression mode preference did not persist');
       }
     } finally {
@@ -354,6 +369,32 @@ class UserPreferencesManager {
   Future<void> saveKeepScreenOnDuringWork(bool enabled) async {
     await _setValues({_keepScreenOnKey: enabled});
     keepScreenOnDuringWork.value = enabled;
+  }
+
+  static const _toolDisplayModeKey = 'tool_display_mode';
+
+  /// Keeps the existing transcript layout for profiles without a saved choice.
+  ToolDisplayMode _decodeToolDisplayMode(Map<String, Object?> values) {
+    final name = values[_toolDisplayModeKey];
+    if (name == null) return ToolDisplayMode.standard;
+    for (final mode in ToolDisplayMode.values) {
+      if (mode.name == name) return mode;
+    }
+    throw FormatException('Invalid tool display mode', name);
+  }
+
+  /// Reads the mode before the first conversation mounts.
+  Future<ToolDisplayMode> loadToolDisplayMode() async =>
+      _decodeToolDisplayMode(await _getValues([_toolDisplayModeKey]));
+
+  /// Observes changes committed by other windows or devices.
+  Stream<ToolDisplayMode> toolDisplayModeFlow() =>
+      preferencesFlow().map(_decodeToolDisplayMode).distinct();
+
+  /// Publishes the selected mode after the shared preference is saved.
+  Future<void> saveToolDisplayMode(ToolDisplayMode mode) async {
+    await _setValues({_toolDisplayModeKey: mode.name});
+    toolDisplayMode.value = mode;
   }
 
   /// Observes the shared message navigator placement preference.

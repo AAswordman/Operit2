@@ -1172,7 +1172,12 @@ impl RuntimeToolSupport {
                 .getServiceBundleForFunction(request.functionType.clone())
                 .map_err(|error| error.to_string())?;
             if let Some(options) = &sampling {
-                options.apply(&mut modelParameters);
+                options.approve(
+                    &hostManager.ownerInteractionScope,
+                    &modelConfig,
+                    &mut modelParameters,
+                    &request.turns,
+                ).await?;
             }
             let providerModel = {
                 let provider = aiService.lock().await;
@@ -1200,7 +1205,7 @@ impl RuntimeToolSupport {
                         on_non_fatal_error: Some(Arc::new(move |error| {
                             providerErrors.set_value(Some(crate::services::core::MessageProcessingDelegate::ChatToastEvent {
                                 chatId: providerChatId.clone(),
-                                message: error,
+                                message: error.to_string(),
                             }));
                         })),
                         on_tool_invocation: None,

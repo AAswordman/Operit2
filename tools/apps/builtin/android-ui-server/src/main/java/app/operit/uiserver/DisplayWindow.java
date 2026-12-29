@@ -241,16 +241,24 @@ final class DisplayWindow implements SurfaceHolder.Callback {
 
     /** Allocates a display whose activity and power state do not depend on the preview's Surface. */
     private void createDisplay() throws Exception {
+        // Shell's trusted-display grant varies across Android releases and vendor builds.
+        boolean trusted = context.checkSelfPermission("android.permission.ADD_TRUSTED_DISPLAY")
+                == PackageManager.PERMISSION_GRANTED;
         int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                 | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-                | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL | TRUSTED;
-        if (Build.VERSION.SDK_INT >= 33) flags |= OWN_DISPLAY_GROUP | ALWAYS_UNLOCKED | TOUCH_FEEDBACK_DISABLED;
-        if (Build.VERSION.SDK_INT >= 34) flags |= OWN_FOCUS;
+                | SUPPORTS_TOUCH | DESTROY_CONTENT_ON_REMOVAL;
+        if (trusted) {
+            flags |= TRUSTED;
+            if (Build.VERSION.SDK_INT >= 33) flags |= OWN_DISPLAY_GROUP | ALWAYS_UNLOCKED | TOUCH_FEEDBACK_DISABLED;
+            if (Build.VERSION.SDK_INT >= 34) flags |= OWN_FOCUS;
+        }
         DisplayManager displays = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
         output = new DisplayOutput(displayWidth, displayHeight, new Handler(Looper.getMainLooper()));
         display = displays.createVirtualDisplay("Operit: " + packageName, displayWidth, displayHeight, density,
                 output.surface(), flags);
         if (display == null) throw new IllegalStateException("Android rejected virtual display creation");
+        // Untrusted displays share the default power group and use Android's IME policy.
+        if (!trusted) return;
         if (Build.VERSION.SDK_INT >= 33) {
             PowerManager power = context.getSystemService(PowerManager.class);
             displayAwake = (PowerManager.WakeLock) PowerManager.class.getMethod("newWakeLock",

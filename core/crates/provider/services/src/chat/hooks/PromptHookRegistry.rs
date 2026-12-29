@@ -15,6 +15,8 @@ pub struct PromptHookContext {
     pub function_type: Option<String>,
     pub prompt_function_type: Option<String>,
     pub use_english: Option<bool>,
+    /// Set by the host once the request's tool policy is known. Hooks cannot mutate it.
+    pub tools_enabled: Option<bool>,
     pub raw_input: Option<String>,
     pub processed_input: Option<String>,
     pub chat_history: Vec<PromptTurn>,
@@ -34,6 +36,7 @@ impl Default for PromptHookContext {
             function_type: None,
             prompt_function_type: None,
             use_english: None,
+            tools_enabled: None,
             raw_input: None,
             processed_input: None,
             chat_history: Vec::new(),

@@ -16,6 +16,7 @@ var OperitComposeWebView = function () {
       executionContextKey: runtime.executionContextKey || ''
     };
     if (legacy) {
+      if (legacy.synchronousInterfaces) descriptor.synchronousInterfaces = true;
       /// Receives the latest host state for the historical synchronous state reader.
       descriptor.onStateSnapshot = function (event) { snapshot = event.state; };
     }

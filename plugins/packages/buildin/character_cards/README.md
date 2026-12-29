@@ -57,6 +57,22 @@ its card references for normal identity remapping during space merges.
 
 ## Avatar storage
 
+The character editor offers five animated frames and accepts transparent GIF,
+WebP or PNG uploads. A 160 px circular portrait sits at the center of a 200 px
+canvas. The inner rim of each built-in frame overlaps the portrait edge, and
+its ornaments fit within the circular chat crop. The editor uses the same 4:5
+portrait-to-frame ratio. Built-in frames use their package-relative resource
+paths in `avatarFrameUri`, so each device opens its own copy of the artwork.
+
+Saving a changed layer writes the composite to `avatarUri`. Animated
+frames produce a looping GIF. Static PNG and WebP frames produce a PNG.
+`avatarSourceUri` retains the original portrait while `avatarFrameUri` is set.
+Clearing the frame restores the source, including the default portrait.
+
+The package build uses Cargo with the `wasm32-unknown-unknown` target to build
+`vendor/avatar` into `resources/avatar.wasm`. Run `node scripts/build-wasm.mjs`
+before running the plugin tests on a fresh checkout.
+
 Selected image bytes are stored under `ToolPkg.getSpaceDataDir()/avatars`, alongside
 the shared character records. The generic Files write/copy path publishes their
 Space file snapshots. Avatar ownership is independent of whether the plugin itself
@@ -388,10 +404,10 @@ information injection package.
 
 Retrieval always honors the owner's persisted search weights from the memory
 settings retrieval tab. Disabling cloud embeddings explicitly selects lexical,
-tag and graph retrieval. Enabling embeddings requires a valid endpoint and model;
-provider errors and an incomplete or stale source-vector index fail the request.
-Changing providers or enabling embeddings on an existing library requires an
-explicit embedding rebuild.
+tag and graph retrieval. Cloud search uses the saved endpoint and model. It repairs
+missing or stale vectors in the selected scope before ranking. Changing the service,
+model or vector dimension can cause the next search to send all in-scope source
+text to the provider. The service may charge for these requests.
 
 ## Owner memory controls
 
@@ -413,9 +429,9 @@ explicit retry assigns candidate work to the requesting device, and a new rebuil
 its requesting device. One owner's failure does not stop independent owners or later intervals.
 The modal polls genuine queue/progress values without replacing editable fields, and stops
 polling on close without cancelling jobs.
-Embedding rebuilds use the saved endpoint/model/key and the existing HTTP capability;
-provider errors stay visible. Rebuilds publish version-checked source pages; already
-committed pages remain committed when a later page fails. The unnecessary
+Automatic repair and explicit rebuilds use the same guarded writes. Each page checks
+source and owner versions. Completed pages survive interruptions. The UI explains
+how to resolve service problems without displaying provider response bodies. The unnecessary
 score-mode selector is omitted while its stored configuration is preserved.
 
 `tests/memory-controls-ui.test.mjs` exercises browser controls through registered
@@ -481,8 +497,9 @@ metadata and vectors, hydrates only the selected results, and reads relationship
 for its ten seeds. Full bodies and character postings are never retained in the search
 index. HTTP batches
 use the owner's saved input batch size (20 by default) and at most four concurrent workers.
-The history rebuild window size is also saved per owner (32 by default, range 8–48). Failed jobs stay
-terminal without automatic retry. Merge removes source
+The history rebuild window size is also saved per owner (32 by default, range 8–48). Older failures have no execution stage. An explicit retry schedules them even below the usual five-item threshold.
+A temporary lookup outage before extraction gets one retry on the next scheduled pass.
+Source and model errors require an explicit retry. Merge removes source
 chunks and internal links that would become self-links under this domain's invariant.
 
 Ordinary reads have explicit bounds: `memory.list` and `memory.graph` default to at most
@@ -538,9 +555,6 @@ requires running the updated application.
 达到阈值时通过已有摘要任务执行一次摘要，不继续生成新回复。取消、发送失败和空计划不触发结束摘要。
 宿主只处理通用历史和摘要策略，群组计划仍由插件负责。
 
-The current vector engine uses SQLite JSON/window queries through the shared host.
-It performs exact scans within the selected scope; it has no ANN/HNSW index and no
-sqlite-vec extension. Query latency still includes the configured provider request.
 Explicit imports use independently atomic batches and may partially commit; USER.md,
 configuration preferences and the memory database have separate transaction boundaries.
 Backups export source records without the retired text cache; importing with embeddings
@@ -552,7 +566,9 @@ row. Opening migrated libraries deletes retired cache rows without loading their
 SQLite 保存同步的源记录及其 embedding，检索不再在 SQL 中展开向量 JSON、计算点积或执行多层排名 CTE。
 插件第一次读取某个 owner 时，以主键范围分页建立词项索引、标题索引、文件夹和时间索引、关系邻接表，以及 USearch WASM 近邻索引。
 运行中的后续查询读取本地变更游标，只更新发生变化的源；普通查询只对候选进行合分，最后按 key 读取结果页。
-文档块复用同一索引和分词规则。检索仅生成当前 query 的临时向量，源 embedding 的缺失、过期或维数变化仍要求显式重建。
+文档块复用同一索引和分词规则。向量有效时只生成当前查询的临时向量。
+启用云端检索后，插件会在检索范围内分批补齐缺失、原文已变或与当前服务、模型、维数不匹配的向量。
+更换服务或模型后，首次检索可能需要发送范围内的全部原文并产生费用。已经修复的记录会保留。
 
 `vendor/usearch` 是本插件拥有的依赖及构建入口，与 `plugins/sdk` 的外部 IPC 客户端无关。
 ANN 是近似检索，文件夹、时间和排除条件传入 WASM 过滤器；候选预算有上限，避免文档大量分块时退化为全库精确扫描。

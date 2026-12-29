@@ -80,6 +80,8 @@ pub struct ToolPackage {
     pub name: String,
     #[serde(default = "crate::toolpkg::ToolPkgApiVersion::defaultToolPkgApiVersionText")]
     pub api_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supported_platforms: Option<Vec<String>>,
     pub description: LocalizedText,
     pub tools: Vec<PackageTool>,
     pub states: Vec<ToolPackageState>,
@@ -97,6 +99,7 @@ impl Default for ToolPackage {
         Self {
             name: String::new(),
             api_version: crate::toolpkg::ToolPkgApiVersion::defaultToolPkgApiVersionText(),
+            supported_platforms: None,
             description: LocalizedText::default(),
             tools: Vec::new(),
             states: Vec::new(),
@@ -161,4 +164,6 @@ pub struct PublishablePackageSource {
     pub isToolPkg: bool,
     pub inferredVersion: Option<String>,
     pub apiVersion: Option<String>,
+    #[serde(default)]
+    pub supportedPlatforms: Vec<String>,
 }

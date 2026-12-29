@@ -275,7 +275,7 @@ fn planned_export_reads_only_the_global_page() {
     let planned = [second.clone(), first.clone(), other.clone()].into_iter().map(|operation| {
         let reads = reads.clone();
         PlannedSyncOperation { sqlInitialization: false, id: operation.opId.clone(), revision: crate::Transaction::Revision::fromOperation(&operation),
-            read: Box::new(move |_| { reads.fetch_add(1,Ordering::SeqCst); Ok(operation) }) }
+            read: Box::new(move |_| { reads.fetch_add(1,Ordering::SeqCst); Ok(Some(operation)) }) }
     }).collect();
     let (page,errors) = readPlannedSyncOperations(planned,2,usize::MAX,Ok).unwrap();
     assert!(errors.is_empty());
@@ -1783,6 +1783,22 @@ fn received_work_survives_restart_and_completion_keeps_sparse_receipts() {
     reopened.completeOperations(&[earlier]).unwrap();
     assert!(reopened.pendingOperations().unwrap().is_empty());
     assert_eq!(reopened.receipt().unwrap(), receipt);
+}
+
+/// A preference initializer may cover originals that were never received in this journal.
+#[test]
+fn sealed_journal_receipts_keep_sparse_remote_history() {
+    let host = Arc::new(MemoryStorageHost::default());
+    let store = SyncOperationStore::new(host.clone(), "sealed-history");
+    let seal = |ids: &[&str]| store.withJournal(|journal| journal.transaction(|tx| {
+        let covered = ids.iter().map(|id| id.to_string()).collect();
+        crate::Transaction::Journal::retire_covered(tx, &[], &covered)
+    })).unwrap();
+    seal(&["peer:edit:1", "peer:edit:3", "legacy-id"]);
+    assert_eq!(store.receipt().unwrap().ranges["peer:edit"], [[1, 1], [3, 3]]);
+    seal(&["peer:edit:2", "peer:edit:3"]);
+    let reopened = SyncOperationStore::new(Arc::new((*host).clone()), "sealed-history");
+    assert_eq!(reopened.receipt().unwrap().ranges["peer:edit"], [[1, 3]]);
 }
 
 /// Requests an unseen older sequence even after a later sequence advanced the local clock.

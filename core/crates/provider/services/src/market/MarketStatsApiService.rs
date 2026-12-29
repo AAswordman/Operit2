@@ -137,6 +137,8 @@ pub struct MarketEntryVersion {
     pub runtime_package_id: Option<String>,
     #[serde(rename = "apiVersion", default)]
     pub api_version: Option<String>,
+    #[serde(rename = "supportedPlatforms", default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_platforms: Vec<String>,
     #[serde(rename = "installConfig", default)]
     pub install_config: Option<String>,
     #[serde(default)]
@@ -847,6 +849,7 @@ impl MarketStatsApiService {
         asset_name: &str,
         sha256: &str,
         api_version: Option<String>,
+        supported_platforms: Option<Vec<String>>,
     ) -> Result<MarketPublishResponse, String> {
         let version_json = market_artifact_version_json(
             version,
@@ -857,6 +860,7 @@ impl MarketStatsApiService {
             project_id,
             runtime_package_id,
             api_version,
+            supported_platforms,
         );
         self.decode_v2(
             "POST",
@@ -991,6 +995,7 @@ impl MarketStatsApiService {
         entry_category_id: Option<String>,
         entry_allow_public_updates: Option<bool>,
         api_version: Option<String>,
+        supported_platforms: Option<Vec<String>>,
     ) -> Result<MarketPublishResponse, String> {
         let body = market_new_version_body(
             Some(market_entry_patch_json(
@@ -1009,6 +1014,7 @@ impl MarketStatsApiService {
                 project_id,
                 runtime_package_id,
                 api_version,
+                supported_platforms,
             ),
             None,
             Some(serde_json::json!({
@@ -1430,6 +1436,7 @@ fn market_artifact_version_json(
     project_id: &str,
     runtime_package_id: &str,
     api_version: Option<String>,
+    supported_platforms: Option<Vec<String>>,
 ) -> serde_json::Value {
     let mut json =
         market_base_version_json(version, format_ver, min_app_ver, max_app_ver, changelog);
@@ -1437,6 +1444,9 @@ fn market_artifact_version_json(
     json["runtimePackageId"] = serde_json::Value::String(runtime_package_id.to_string());
     if let Some(value) = api_version.filter(|value| !value.trim().is_empty()) {
         json["apiVersion"] = serde_json::Value::String(value);
+    }
+    if let Some(platforms) = supported_platforms.filter(|ids| !ids.is_empty()) {
+        json["supportedPlatforms"] = serde_json::json!(platforms);
     }
     json
 }
@@ -1542,6 +1552,19 @@ mod tests {
         HttpStreamOpenedCallback,
     };
     use std::sync::Arc;
+
+    /// Checks the platform contract on both artifact publication and legacy reads.
+    #[test]
+    fn artifact_platforms_round_trip() {
+        for declared in [None, Some(vec!["android".to_owned(), "web".to_owned()])] {
+            let version = super::market_artifact_version_json(
+                "1.0.0", "script", "2.0.0", None, None, "demo", "demo", None, declared.clone(),
+            );
+            assert_eq!(version.get("supportedPlatforms").is_some(), declared.is_some());
+            let parsed: super::MarketEntryVersion = serde_json::from_value(version).unwrap();
+            assert_eq!(parsed.supported_platforms, declared.unwrap_or_default());
+        }
+    }
 
     /// Keeps optional marketplace logos across parsing and proxy serialization.
     #[test]

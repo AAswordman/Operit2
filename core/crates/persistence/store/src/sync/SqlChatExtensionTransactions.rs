@@ -183,6 +183,34 @@ impl SqlChatSyncStore {
         Ok(decodePluginExtensions(&row.get::<_, String>(0)?)?)
     }
 
+    /// Replaces one namespace inside the caller's existing journal transaction.
+    pub(crate) fn setExtensionInTransaction(
+        transaction: &mut SqliteTransaction<'_>,
+        target: &PluginExtensionTarget,
+        owner: &str,
+        value: Option<Value>,
+    ) -> Result<bool, SqliteStoreError> {
+        let (select, update, mut params) = extensionStatements(target)?;
+        let row = transaction.queryOne(select, params.clone())?.ok_or_else(|| {
+            SqliteStoreError::Message(format!("Plugin extension record does not exist: {target:?}"))
+        })?;
+        let mut extensions = decodePluginExtensions(&row.get::<_, String>(0)?)?;
+        if extensions.get(owner) == value.as_ref() {
+            return Ok(false);
+        }
+        match value {
+            Some(value) => extensions.insert(owner.to_owned(), value),
+            None => extensions.remove(owner),
+        };
+        params.push(SqliteValue::Text(encodePluginExtensions(&extensions)?));
+        if transaction.execute(update, params)? != 1 {
+            return Err(SqliteStoreError::Message(
+                "Plugin extension update did not affect exactly one record".to_string(),
+            ));
+        }
+        Ok(true)
+    }
+
     /// Mutates exactly one authenticated namespace and records its full persisted state in the same transaction.
     pub fn mutatePluginExtension(
         &self,
@@ -202,38 +230,10 @@ impl SqlChatSyncStore {
                 ));
             }
         }
-        let (select, update, params) = extensionStatements(target)?;
         let createdAt = currentTimeMillis()?;
         let changed = self.store.withPluginExtensionMutation(target, |transaction| {
-            let row = transaction
-                .queryOne(select, params.clone())?
-                .ok_or_else(|| {
-                    SqliteStoreError::Message(format!(
-                        "Plugin extension record does not exist: {target:?}"
-                    ))
-                })?;
-            let mut extensions = decodePluginExtensions(&row.get::<_, String>(0)?)?;
-            match &value {
-                Some(value) => {
-                    if extensions.get(owner) == Some(value) {
-                        return Ok(false);
-                    }
-                    extensions.insert(owner.to_string(), value.clone());
-                }
-                None => {
-                    if extensions.remove(owner).is_none() {
-                        return Ok(false);
-                    }
-                }
-            }
-            let mut updateParams = params;
-            updateParams.push(operit_host_api::SqliteValue::Text(encodePluginExtensions(
-                &extensions,
-            )?));
-            if transaction.execute(update, updateParams)? != 1 {
-                return Err(SqliteStoreError::Message(
-                    "Plugin extension update did not affect exactly one record".to_string(),
-                ));
+            if !Self::setExtensionInTransaction(transaction, target, owner, value)? {
+                return Ok(false);
             }
             let payload = match target {
                 PluginExtensionTarget::Chat { chatId } => ChatSyncPayload {

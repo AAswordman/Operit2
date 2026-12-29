@@ -565,16 +565,15 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
       tab.markSurfaceStreamReady();
       return;
     }
-    if (event.eventType == 'surfaceFrame' && event.frameData.isNotEmpty) {
-      final metadata = jsonDecode(event.resultJson) as Map<String, Object?>;
+    if (event.eventType == 'surfaceFrame') {
       tab.updateSurfaceFrame(
         WorkspaceBrowserSurfaceFrame(
           data: event.frameData,
           codec: event.frameCodec ?? '',
           width: event.frameWidth ?? 0,
           height: event.frameHeight ?? 0,
-          sequence: metadata['frameId'] as int,
-          viewers: (metadata['viewers'] as List<Object?>).cast<String>(),
+          sequence: event.frameId!,
+          viewers: event.frameViewers,
         ),
       );
       return;

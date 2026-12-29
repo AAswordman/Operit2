@@ -1,37 +1,68 @@
+import { EmbeddingError, embeddingFailure } from "./failures";
 import type { CharacterRepository } from "../canonical";
 import type { MemoryEmbedding, MemorySettings } from "../model";
-import { assertInteger, assertNumber, assertObject, assertString, requireId, requireName } from "../validation";
+import { assertInteger, assertObject, assertString, requireId, requireName } from "../validation";
 
 /** Stores one normalized vector with its exact source input and provider space. */
 export interface SourceEmbedding { space: string; text: string; vector: number[] }
 
-/** Validates one persisted real embedding rather than accepting a placeholder vector. */
-export function assertEmbedding(value: unknown): asserts value is MemoryEmbedding {
-  assertObject(value, "embedding"); requireId(value.id, "embedding id"); requireName(value.endpoint, "embedding endpoint"); requireName(value.model, "embedding model"); assertString(value.text, "embedding text");
-  assertInteger(value.updatedAt, "embedding timestamp", 0);
-  if (!Array.isArray(value.vector) || value.vector.length === 0) throw new Error("Embedding must contain a nonempty vector");
+/** Rejects malformed, zero and unbounded vectors before they enter the ANN index. */
+export function validVector(value: unknown): value is number[] {
+  if (!Array.isArray(value) || value.length === 0) return false;
   let norm = 0;
-  for (const component of value.vector) { assertNumber(component, "embedding component", -Number.MAX_VALUE, Number.MAX_VALUE); norm += component * component; }
-  if (!Number.isFinite(norm) || norm === 0) throw new Error("Embedding vector has an invalid norm");
+  for (const component of value) {
+    if (!Number.isFinite(component)) return false;
+    norm += component * component;
+  }
+  return Number.isFinite(norm) && norm > 0;
 }
 
+/** Validates one persisted real embedding rather than accepting a placeholder vector. */
+export function assertEmbedding(value: unknown): asserts value is MemoryEmbedding {
+  assertObject(value, "embedding");
+  requireId(value.id, "embedding id");
+  requireName(value.endpoint, "embedding endpoint");
+  requireName(value.model, "embedding model");
+  assertString(value.text, "embedding text");
+  assertInteger(value.updatedAt, "embedding timestamp", 0);
+  if (!validVector(value.vector)) throw new Error("Embedding vector has an invalid norm");
+}
 
 /** Identifies a provider and normalization contract independently of API credentials. */
 export function embeddingSpace(settings: MemorySettings): string {
   if (!settings.cloudEmbeddingEnabled) throw new Error("Cloud embedding is disabled");
-  const endpoint = requireName(settings.cloudEmbeddingEndpoint, "embedding endpoint").replace(/\/+$/, "");
-  if (!/^https?:\/\//u.test(endpoint)) throw new Error("Embedding endpoint must be an absolute HTTP URL");
-  return JSON.stringify([endpoint, requireName(settings.cloudEmbeddingModel, "embedding model"), "unit-v1"]);
+  const endpoint = settings.cloudEmbeddingEndpoint.trim().replace(/\/+$/, "");
+  if (!/^https?:\/\/[^/\s]+/u.test(endpoint) || !settings.cloudEmbeddingModel.trim()) throw new EmbeddingError("configuration");
+  return JSON.stringify([endpoint, settings.cloudEmbeddingModel.trim(), "unit-v1"]);
 }
 
 /** Validates finite provider components and normalizes once at the write boundary. */
 function normalize(value: unknown): number[] {
-  if (!Array.isArray(value) || value.length === 0) throw new Error("Embedding must contain a nonempty vector");
-  let norm = 0;
-  for (const component of value) { assertNumber(component, "embedding component", -Number.MAX_VALUE, Number.MAX_VALUE); norm += component * component; }
-  if (!Number.isFinite(norm) || norm === 0) throw new Error("Embedding vector has an invalid norm");
-  const length = Math.sqrt(norm);
+  if (!validVector(value)) throw new Error("Embedding vector has an invalid norm");
+  const length = Math.sqrt(value.reduce((sum, component) => sum + component * component, 0));
   return value.map(/** Normalizes provider components for database dot-product search. */ component => component / length);
+}
+
+/** Validates indexed results without exposing the original response through parser errors. */
+function decodeVectors(content: unknown, count: number): number[][] {
+  try {
+    assertString(content, "embedding response");
+    const payload: unknown = JSON.parse(content);
+    assertObject(payload, "embedding response");
+    if (!Array.isArray(payload.data) || payload.data.length !== count) throw new Error("Embedding response count does not match the request");
+    const vectors: number[][] = [];
+    const seen = new Set<number>();
+    for (const item of payload.data) {
+      assertObject(item, "embedding response item");
+      assertInteger(item.index, "embedding response index", 0);
+      if (item.index >= count || seen.has(item.index)) throw new Error("Embedding response has duplicate or invalid input indices");
+      seen.add(item.index);
+      vectors[item.index] = normalize(item.embedding);
+    }
+    return vectors;
+  } catch {
+    throw new EmbeddingError("response");
+  }
 }
 
 /** Requests indexed batches through the shared HTTP host with four bounded concurrent workers. */
@@ -52,24 +83,17 @@ export async function embedTexts(texts: readonly string[], settings: MemorySetti
         url: endpoint.endsWith("/embeddings") ? endpoint : endpoint + "/embeddings",
         method: "POST", headers, body: JSON.stringify({ input: batch, model, encoding_format: "float" }),
         connect_timeout: 30, read_timeout: 60, follow_redirects: true, ignore_ssl: false, responseType: "text", validateStatus: false,
-      });
-      if (response.statusCode < 200 || response.statusCode >= 300) throw new Error("Embedding request failed: HTTP " + response.statusCode + " " + response.content);
-      assertString(response.content, "embedding response");
-      const payload: unknown = JSON.parse(response.content); assertObject(payload, "embedding response");
-      if (!Array.isArray(payload.data) || payload.data.length !== batch.length) throw new Error("Embedding response count does not match the request");
-      const seen = new Set<number>();
-      for (const item of payload.data) {
-        assertObject(item, "embedding response item"); assertInteger(item.index, "embedding response index", 0);
-        if (item.index >= batch.length || seen.has(item.index)) throw new Error("Embedding response has duplicate or invalid input indices");
-        seen.add(item.index);
-        result[start + item.index] = { space, text: batch[item.index], vector: normalize(item.embedding) };
-      }
+      }).catch(() => { throw new EmbeddingError("unavailable"); });
+      const status = response.statusCode;
+      if (status < 200 || status >= 300) throw new EmbeddingError(embeddingFailure(status), status);
+      const vectors = decodeVectors(response.content, batch.length);
+      batch.forEach((text, index) => { result[start + index] = { space, text, vector: vectors[index] }; });
     }
   }
   const workers = await Promise.allSettled(Array.from({ length: Math.min(4, Math.ceil(texts.length / batchSize)) }, worker));
   for (const worker of workers) if (worker.status === "rejected") throw worker.reason;
   const dimensions = result[0]?.vector.length;
-  for (const embedding of result) if (embedding.vector.length !== dimensions) throw new Error("Embedding batch dimensions do not match");
+  for (const embedding of result) if (embedding.vector.length !== dimensions) throw new EmbeddingError("response");
   return result;
 }
 

@@ -20,6 +20,38 @@ import WebKit
 class WebViewImpl: OperitPlatformWebView {
   let api: PigeonApiProtocolWKWebView
   unowned let registrar: ProxyAPIRegistrar
+  private var originalBrowserSettings: [String: Bool] = [:]
+
+  /// Restores each preference to its value before this view's first override.
+  func applyBrowserSettings(_ changes: [String: Any]) -> [String] {
+    let preferences: WKPreferences = configuration.preferences
+    var unsupported: [String] = []
+    for (key, value) in changes {
+      let property: ReferenceWritableKeyPath<WKPreferences, Bool>
+      switch key {
+      case "javaScriptCanOpenWindowsAutomatically":
+        property = \.javaScriptCanOpenWindowsAutomatically
+      case "safeBrowsingEnabled":
+        property = \.isFraudulentWebsiteWarningEnabled
+      default:
+        unsupported.append(key)
+        continue
+      }
+      if value is NSNull {
+        if let original = originalBrowserSettings.removeValue(forKey: key) {
+          preferences[keyPath: property] = original
+        }
+      } else if let enabled = value as? Bool {
+        if originalBrowserSettings[key] == nil {
+          originalBrowserSettings[key] = preferences[keyPath: property]
+        }
+        preferences[keyPath: property] = enabled
+      } else {
+        unsupported.append(key)
+      }
+    }
+    return unsupported
+  }
 
   init(
     api: PigeonApiProtocolWKWebView, registrar: ProxyAPIRegistrar, frame: CGRect,

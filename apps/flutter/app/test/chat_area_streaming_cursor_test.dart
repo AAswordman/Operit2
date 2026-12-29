@@ -1389,14 +1389,50 @@ void main() {
         expect(pixels, closeTo(bottom, 0.01));
       }
       await tester.pump();
-      final initialOffset = scrollController.offset;
-      streamController
-        ..add(_markdownBlockStart())
-        ..add(
-          _markdownBlockChunk(
-            List.filled(80, 'Continued live output').join('\n'),
+      final placeholderOffset = scrollController.offset;
+      paints.clear();
+
+      /// Sends the semantic text and the Markdown events routed to the same part.
+      void emitText(String text, {bool start = false}) {
+        streamController.add(
+          MarkdownStreamEvent(
+            chatId: 'response',
+            eventType: 'messageEvent',
+            value: jsonEncode({
+              'type': 'text_delta',
+              'data': {'partId': 'chat', 'kind': 'markdown', 'text': text},
+            }),
           ),
         );
+        if (start) streamController.add(_markdownBlockStart());
+        streamController.add(_markdownBlockChunk(text));
+      }
+
+      streamController.add(
+        const MarkdownStreamEvent(
+          chatId: 'response',
+          eventType: 'messageSnapshotStart',
+        ),
+      );
+      emitText(List.filled(40, 'Already generated').join('\n'), start: true);
+      await tester.pump();
+      streamController.add(
+        const MarkdownStreamEvent(
+          chatId: 'response',
+          eventType: 'messageSnapshotEnd',
+        ),
+      );
+      // The part and its buffered Markdown are mounted in separate frames.
+      for (var frame = 0; frame < 4; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(scrollController.position.extentAfter, 0);
+      }
+      for (final (pixels, bottom) in paints) {
+        expect(pixels, closeTo(bottom, 0.01));
+      }
+      final initialOffset = scrollController.offset;
+      expect(initialOffset, greaterThan(placeholderOffset));
+      emitText(List.filled(80, 'Continued live output').join('\n'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pump();
@@ -2072,6 +2108,55 @@ void main() {
       },
     );
   }
+
+  testWidgets('dragging through 200 messages reaches the oldest row', (
+    tester,
+  ) async {
+    final scroll = ScrollController();
+    final autoScroll = ValueNotifier(true);
+    addTearDown(scroll.dispose);
+    addTearDown(autoScroll.dispose);
+    final history = List.generate(200, (index) => _heightTestMessage(index));
+    var first = 180;
+    var requested = false;
+
+    /// Publishes the same 20-row batches and 40-row window as the chat history.
+    Future<void> render() => tester.pumpWidget(
+      _chatArea(
+        messages: history.skip(first).take(40).toList(),
+        isLoading: false,
+        hasOlderDisplayHistory: first > 0,
+        hasNewerDisplayHistory: first + 40 < history.length,
+        scrollController: scroll,
+        autoScrollToBottom: autoScroll,
+        onAutoScrollToBottomChanged: (value) => autoScroll.value = value,
+        onLoadOlderDisplayWindow: () async => requested = true,
+      ),
+    );
+
+    await render();
+    await tester.pumpAndSettle();
+    final viewport = find.byType(CustomScrollView);
+    final drag = await tester.startGesture(tester.getCenter(viewport));
+    for (var step = 0; step < history.length; step++) {
+      await drag.moveBy(const Offset(0, 200));
+      await tester.pump(const Duration(milliseconds: 16));
+      if (requested) {
+        requested = false;
+        first -= 20;
+        await render();
+      }
+      if (first == 0 && scroll.position.extentBefore == 0) break;
+    }
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(first, 0);
+    expect(scroll.position.extentBefore, 0);
+    expect(find.textContaining('Height row 0 line 0'), findsOneWidget);
+    // Let the touch highlights from the original row expire after release.
+    await tester.pump(const Duration(milliseconds: 1600));
+    await tester.pumpWidget(const SizedBox());
+  });
 
   for (final mouseWheel in [false, true]) {
     testWidgets(

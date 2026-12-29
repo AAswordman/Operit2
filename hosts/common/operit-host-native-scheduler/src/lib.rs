@@ -11,6 +11,7 @@ mod runtime_event_scheduler;
 mod runtime_task_scheduler;
 mod task_executor;
 mod task_poll_monitor;
+mod performance;
 mod terminal_command;
 
 #[cfg(feature = "javascript")]

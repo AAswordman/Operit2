@@ -1,7 +1,8 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.super_admin",
-  "version": "1.0.2",
+  "version": "1.0.3",
+  "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.1",
   "main": "dist/main.js",
   "display_name": { "zh": "超级管理员", "en": "Super Admin", "ru": "Системный терминал"},

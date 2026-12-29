@@ -510,17 +510,16 @@ for (const entry of ['popup', 'longPress']) {
   });
 }
 
-test('direct deletion keeps backend lock refusal visible', async () => {
+test('direct deletion explains the lock before contacting the host', async () => {
   const chats = [summary('c1', { locked: true })], calls = [];
   const screen = mount(context(chats), catalog(chats), { chat: {
     deleteChat: async id => { calls.push(id); throw new Error('Locked conversation cannot be deleted'); },
   }});
   const { tree } = await screen.load();
   const result = await screen.dispatch(keyedNode(tree, 'sidebar-chat-menu-c1').props.onSelected, 5);
-  assert.deepEqual(calls, ['c1']);
+  assert.deepEqual(calls, []);
   assert.equal(composeNodes(result.tree, node => node.type === 'Dialog').length, 0);
-  assert.ok(composeNodes(result.tree, node => node.type === 'Text'
-    && node.props.text.includes('Locked conversation cannot be deleted')).length > 0);
+  assert.equal(keyedNode(result.tree, 'sidebar-error').props.text, '请先解锁这条对话，再删除。');
 });
 
 test('plugin menu delegates pin and lock to the real SDK interface, not native business widgets', async () => {

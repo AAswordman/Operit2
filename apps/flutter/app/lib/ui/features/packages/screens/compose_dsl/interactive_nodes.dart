@@ -502,13 +502,22 @@ extension _ComposeInteractiveNodes on _ComposeProgramExecutorState {
 
   /// Builds canvas for the Compose DSL renderer.
   Widget _canvas(BuildContext context) {
-    Widget canvas = CustomPaint(
-      painter: _ComposeCanvasPainter(
-        commands: _canvasCommands(props['commands']),
-        colorScheme: Theme.of(context).colorScheme,
-        textTheme: Theme.of(context).textTheme,
-      ),
-    );
+    final commands = _canvasCommands(props['commands']);
+    final animate =
+        !MediaQuery.disableAnimationsOf(context) &&
+        commands.any(
+          (command) => command['type'] == 'DrawRibbon' && command['speed'] != 0,
+        );
+    final theme = Theme.of(context);
+    Widget canvas = animate
+        ? _AnimatedComposeCanvas(commands: commands)
+        : CustomPaint(
+            painter: _ComposeCanvasPainter(
+              commands: commands,
+              colorScheme: theme.colorScheme,
+              textTheme: theme.textTheme,
+            ),
+          );
     final transform = _stringMap(props['transform']);
     if (transform.isNotEmpty) {
       final pivot = Offset(

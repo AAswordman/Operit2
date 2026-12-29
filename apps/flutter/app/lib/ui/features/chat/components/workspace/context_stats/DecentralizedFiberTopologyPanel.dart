@@ -102,6 +102,7 @@ class _DecentralizedFiberTopologyPanelState
       'ProcessingToolResult' ||
       'Receiving' ||
       'Connecting' ||
+      'Retrying' ||
       'Processing' ||
       'ExecutingPlan' ||
       'Summarizing' => true,
@@ -1165,6 +1166,7 @@ class _DecentralizedFiberTopologyPanelState
         context.l10n.uiDecentralizedFiberTopologyPanelActiveTaskText5,
       'Receiving' =>
         context.l10n.uiDecentralizedFiberTopologyPanelActiveTaskText6,
+      'Retrying' => context.l10n.chatReplyRetrying(state.attempt),
       'Connecting' =>
         context.l10n.uiDecentralizedFiberTopologyPanelActiveTaskText7,
       'ExecutingPlan' =>

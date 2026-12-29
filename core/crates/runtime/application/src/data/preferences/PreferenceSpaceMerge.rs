@@ -375,6 +375,19 @@ mod tests {
         preferences.saveSummaryPrompt(defaults.clone()).unwrap();
         assert_eq!(preferences.getSummaryPromptSettings().unwrap().current, defaults);
         assert!(preferences.summaryPrompt().unwrap().instruction(false).contains(preservation));
+        for mode in ["detailed", "minimal", "dynamic"] {
+            storage.setPreferences("user_preferences.preferences.json", [
+                ("context_compression_mode".into(), json!(mode)),
+            ].into()).unwrap();
+            let actual = preferences.summaryPrompt().unwrap().instruction(false);
+            assert_eq!(actual, preferences.previewSummaryPrompt(defaults.clone()).unwrap());
+            assert_eq!(actual.contains("详细保留模式"), mode == "detailed");
+            assert_eq!(actual.contains("不少于3段"), mode == "minimal");
+            let mut edited = defaults.clone();
+            edited.sections.iter_mut().find(|s| s.id == "progress").unwrap().instruction = "自定义历程".into();
+            assert!(preferences.previewSummaryPrompt(edited).unwrap().contains("自定义历程"));
+            assert_eq!(actual.contains(preservation), mode == "dynamic");
+        }
     }
 
     /// Keeps language persistent per device while accepting historical shared language writes.

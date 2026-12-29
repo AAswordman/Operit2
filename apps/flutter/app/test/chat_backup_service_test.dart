@@ -831,13 +831,24 @@ void main() {
   ) async {
     final storage = _DirectoryStorage();
     final service = ChatBackupService(storage: storage);
-    await showPanel(tester, ChatBackupDirectoryPanel(service: service));
+    await showPanel(
+      tester,
+      ChatBackupDirectoryPanel.onboarding(
+        service: service,
+        onDeferred: () => fail('Choosing a directory must not defer setup'),
+      ),
+    );
+    expect(find.text('稍后设置'), findsOneWidget);
+    expect(find.textContaining('无法访问'), findsNothing);
     await tester.runAsync(() async {
       await tester.tap(find.text('选择备份目录'));
       await Future<void>.delayed(Duration.zero);
     });
     await tester.pumpAndSettle();
     expect(service.directory, isNotNull);
+    expect(find.text(storage.selection!.label), findsOneWidget);
+    expect(find.text('更改备份目录'), findsOneWidget);
+    expect(find.text('稍后设置'), findsNothing);
     expect(storage.lists, isEmpty);
     expect(storage.creates, 0);
     expect(storage.removed, isEmpty);

@@ -325,7 +325,7 @@ impl ConversationService {
                     available_tools: availableTools,
                     preserve_think_in_history: false,
                     enable_retry: true,
-                    on_non_fatal_error: Some(onNonFatalError),
+                    on_non_fatal_error: Some(Arc::new(move |notice| onNonFatalError(notice.to_string()))),
                     on_tool_invocation: None,
                 })
                 .await?
@@ -475,7 +475,7 @@ impl ConversationService {
                     available_tools: Vec::new(),
                     preserve_think_in_history: false,
                     enable_retry: false,
-                    on_non_fatal_error: Some(onNonFatalError),
+                    on_non_fatal_error: Some(Arc::new(move |notice| onNonFatalError(notice.to_string()))),
                     on_tool_invocation: None,
                 })
                 .await?

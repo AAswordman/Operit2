@@ -82,6 +82,7 @@ class _StoreBrowseScreenState extends State<StoreBrowseScreen> {
           sort: _filters.sort,
           timeRange: _filters.timeRange,
           v2Only: _filters.v2Only,
+          platform: _filters.platform,
         ),
       ),
     );
@@ -98,18 +99,21 @@ class StoreMarketListing extends StatefulWidget {
     this.categoryId,
     this.timeRange,
     this.v2Only = false,
+    this.platform = '',
   });
 
   final GeneratedCoreProxyClients clients;
   final MarketSortOption sort;
   final MarketTimeRange? timeRange;
   final bool v2Only;
+  final String platform;
 
   MarketFilters get filters => MarketFilters(
     sort: sort,
     timeRange: timeRange ?? MarketFilters.forSort(sort).timeRange,
     categoryId: categoryId,
     v2Only: v2Only,
+    platform: platform,
   );
   final String? type;
   final String? categoryId;
@@ -200,7 +204,9 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
     });
     try {
       final filters = widget.filters;
-      if (filters.timeRange != MarketTimeRange.all || filters.v2Only) {
+      if (filters.timeRange != MarketTimeRange.all ||
+          filters.v2Only ||
+          filters.platform.isNotEmpty) {
         final items = await loadFilteredMarketEntries(
           _loadPage,
           filters: filters,

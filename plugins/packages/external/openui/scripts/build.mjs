@@ -16,7 +16,7 @@ export async function buildUpstreamReference() {
     define: { "process.env.NODE_ENV": '"production"' },
     stdin: {
       resolveDir: root, sourcefile: "upstream-reference.ts",
-      contents: 'import { createElement } from "react"; import { createRoot } from "react-dom/client"; import { Renderer } from "@openuidev/react-lang"; import { ThemeProvider } from "@openuidev/react-ui"; import { openuiLibrary } from "@openuidev/react-ui/genui-lib"; import { PROMPT_OPTIONS } from "./src/prompt-options"; export { createElement, createRoot, Renderer, ThemeProvider, openuiLibrary }; export const prompt = openuiLibrary.prompt(PROMPT_OPTIONS); export const components = Object.keys(openuiLibrary.components).sort();',
+      contents: 'import { createElement } from "react"; import { createRoot } from "react-dom/client"; import { Renderer } from "@openuidev/react-lang"; import { ThemeProvider } from "@openuidev/react-ui"; import { openuiLibrary } from "@openuidev/react-ui/genui-lib"; import { promptOptions } from "./src/prompt-options"; export { createElement, createRoot, Renderer, ThemeProvider, openuiLibrary }; export const prompt = openuiLibrary.prompt(promptOptions(true)); export const promptWithoutTools = openuiLibrary.prompt(promptOptions(false)); export const components = Object.keys(openuiLibrary.components).sort();',
     },
   });
   if (result.outputFiles.length !== 1) throw new Error("OpenUI reference must produce one script");
@@ -24,16 +24,16 @@ export async function buildUpstreamReference() {
   const dom = new JSDOM("<!doctype html>", { url: "https://openui.operit.local/", runScripts: "outside-only", pretendToBeVisual: true });
   try {
     dom.window.eval(script);
-    const { prompt, components } = dom.window.OpenUiReference;
-    if (typeof prompt !== "string" || prompt.length === 0 || !Array.isArray(components)) throw new Error("Invalid upstream library prompt");
-    return { script, prompt, components: Array.from(components) };
+    const { prompt, promptWithoutTools, components } = dom.window.OpenUiReference;
+    if (typeof prompt !== "string" || !prompt || typeof promptWithoutTools !== "string" || !promptWithoutTools || !Array.isArray(components)) throw new Error("Invalid upstream library prompt");
+    return { script, prompt, promptWithoutTools, components: Array.from(components) };
   } finally {
     dom.window.close();
   }
 }
 
 /** Bundles the readable ToolPkg entry and independent Compose screen for engine compilation. */
-export async function buildPluginScripts(prompt) {
+export async function buildPluginScripts({ prompt, promptWithoutTools }) {
   const shared = { absWorkingDir: root, bundle: true, format: "cjs", platform: "neutral", target: "es2020", write: false, charset: "utf8" };
   const main = await build({
     ...shared, entryPoints: ["src/main.ts"], external: ["./ui/index.ui.js"],
@@ -47,7 +47,9 @@ export async function buildPluginScripts(prompt) {
         );
         builder.onLoad({ filter: /^prompt$/, namespace: "openui" },
           /** Embeds the upstream instructions without a runtime filesystem read. */
-          function loadPrompt() { return { contents: "export default " + JSON.stringify(prompt), loader: "js" }; },
+          function loadPrompt() {
+            return { contents: JSON.stringify({ prompt, promptWithoutTools }), loader: "json" };
+          },
         );
       },
     }],
@@ -82,7 +84,7 @@ async function includeSources(directory, entries) {
 /** Produces the optional ToolPkg and its matching bundled asset only in this worktree. */
 export async function pack() {
   const reference = await buildUpstreamReference();
-  const scripts = await buildPluginScripts(reference.prompt);
+  const scripts = await buildPluginScripts(reference);
   const browser = await buildBrowser();
   const entries = { ...scripts, ...browser };
   for (const file of ["manifest.json", "package.json", "pnpm-lock.yaml", "tsconfig.json", "README.md", "THIRD_PARTY_NOTICES.md"]) {

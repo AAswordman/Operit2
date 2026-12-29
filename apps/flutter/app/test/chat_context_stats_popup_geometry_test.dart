@@ -45,6 +45,9 @@ void main() {
     tester.semantics.tap(button);
     await tester.pumpAndSettle();
     expect(find.text('上下文占用'), findsOneWidget);
+    for (final label in ['极简', '动态', '详细']) {
+      expect(find.text(label), findsOneWidget);
+    }
     // The modal must hide its anchor and expose its own accessible Close button.
     expect(button, findsNothing);
     final close = find.semantics.byLabel(MaterialLocalizations.of(

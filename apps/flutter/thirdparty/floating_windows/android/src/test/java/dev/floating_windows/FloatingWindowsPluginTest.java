@@ -202,6 +202,47 @@ public class FloatingWindowsPluginTest {
         verify(bounds, never()).error(anyString(), any(), any());
     }
 
+    /** Keeps a translucent overlay's real window bounds and engine through a screenshot. */
+    @Test
+    @Config(sdk = 34)
+    public void glassWindowResizesAndReattachesWithoutBlockingOutsideTouches() {
+        var context = RuntimeEnvironment.getApplication();
+        var dialog = new android.app.Dialog(context, android.R.style.Theme_Material_Dialog_NoActionBar);
+        dialog.setContentView(new View(context));
+        ShadowSettings.setCanDrawOverlays(true);
+        ReflectionHelpers.setField(surface, "windowContext", context);
+        ReflectionHelpers.setField(surface, "glass", dialog);
+        WindowManager.LayoutParams initial = ReflectionHelpers.getField(surface, "params");
+        initial.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+        initial.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        MethodChannel.Result result = mock(MethodChannel.Result.class);
+        child.onMethodCall(new MethodCall("configure", Map.of("role", "floating_windows.window", "fill", true)), result);
+        child.onMethodCall(new MethodCall("show", null), result);
+        assertTrue(dialog.isShowing());
+        var bounds = dialog.getWindow().getAttributes();
+        assertEquals(WindowManager.LayoutParams.MATCH_PARENT, bounds.height);
+        assertEquals(1f, bounds.alpha, 0);
+        child.onMethodCall(new MethodCall("update", Map.of("fill", false, "x", 0, "y", 400, "width", 360, "height", 400)), result);
+        assertEquals(400, bounds.y);
+        assertEquals(400, bounds.height);
+        assertEquals(360, bounds.width);
+        assertNotEquals(0, bounds.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+        assertEquals(0, bounds.flags & (WindowManager.LayoutParams.FLAG_DIM_BEHIND | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE));
+        child.onMethodCall(new MethodCall("hide", null), result);
+        assertFalse(dialog.isShowing());
+        child.onMethodCall(new MethodCall("show", null), result);
+        assertTrue(dialog.isShowing());
+        assertEquals(400, dialog.getWindow().getAttributes().y);
+        child.onMethodCall(new MethodCall("update", Map.of("fill", true)), result);
+        assertEquals(0, bounds.y);
+        assertEquals(WindowManager.LayoutParams.MATCH_PARENT, bounds.height);
+        child.onMethodCall(new MethodCall("hide", null), result);
+        verify(result, times(7)).success(null);
+        verify(view, times(2)).attachToFlutterEngine(engine);
+        verify(view, times(2)).detachFromFlutterEngine();
+        verify(engine, never()).destroy();
+    }
+
     /** Fill geometry ignores bars and the controlled application's keyboard. */
     @Test
     public void fillExtendsBeyondInsetsWithoutFocusOrTouchInterception() {

@@ -236,7 +236,8 @@ test("async document ranking uses actual embedding HTTP and preserves original p
   assert.equal(result.memories.length, 1); assert.deepEqual(plain(result.memories[0].chunkIndices), [1]);
   assert.equal(environment.requests.length, 4, "Node and document retrieval share one ephemeral query vector");
   const snapshotId = result.snapshotId, beforeFailure = await state(environment); environment.fail();
-  await assert.rejects(call(environment, "query_memory", { query: "uncached failure", snapshot_id: snapshotId }), /Embedding request failed: HTTP 503 embedding-original/);
+  await assert.rejects(call(environment, "query_memory", { query: "uncached failure", snapshot_id: snapshotId }),
+    error => error.message === "Embedding request failed: HTTP 503");
   assert.deepEqual(await state(environment), beforeFailure, "Rejected search must not mutate source vectors");
 });
 

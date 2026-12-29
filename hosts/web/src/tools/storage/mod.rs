@@ -232,6 +232,13 @@ impl RuntimeSqliteHost for WebRuntimeStorageHost {
             id: js_string(id, "sqlite.open")?,
         }))
     }
+
+    /// Each sql.js commit publishes a complete database image on this worker.
+    fn backupSqliteDatabase(&self, source: &str, destination: &str) -> HostResult<()> {
+        let image = call_storage("readBytes", &[JsValue::from_str(source)])?;
+        call_storage("writeBytes", &[JsValue::from_str(destination), image])?;
+        Ok(())
+    }
 }
 
 struct WebRuntimeSqliteConnection {

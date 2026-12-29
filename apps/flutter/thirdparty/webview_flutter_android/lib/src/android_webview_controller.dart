@@ -472,6 +472,29 @@ class AndroidWebViewController extends PlatformWebViewController {
   int get webViewIdentifier =>
       android_webview.PigeonInstanceManager.instance.getIdentifier(_webView)!;
 
+  bool _hasFileAccessOverride = false;
+
+  /// Applies changed settings to this WebView and reports unsupported keys.
+  @override
+  Future<Set<String>> applyBrowserSettings(Map<String, Object?> changes) async {
+    if (changes.isEmpty) {
+      return <String>{};
+    }
+    final unsupported = await const MethodChannel('operit/webview_theme')
+        .invokeListMethod<String>('applyBrowserSettings', {
+          'viewIdentifier': webViewIdentifier,
+          'changes': changes,
+        });
+    if (unsupported == null) {
+      throw StateError('Android WebView did not return unsupported keys');
+    }
+    if (changes.containsKey('allowFileAccess') &&
+        !unsupported.contains('allowFileAccess')) {
+      _hasFileAccessOverride = changes['allowFileAccess'] != null;
+    }
+    return unsupported.toSet();
+  }
+
   /// Registers native or lifecycle injection according to WebView provider support.
   @override
   Future<String> addUserScript(WebViewUserScript userScript) async {
@@ -537,7 +560,7 @@ class AndroidWebViewController extends PlatformWebViewController {
     switch (params) {
       case final AndroidLoadFileParams params:
         await Future.wait(<Future<void>>[
-          _webView.settings.setAllowFileAccess(true),
+          if (!_hasFileAccessOverride) _webView.settings.setAllowFileAccess(true),
           _webView.loadUrl(params.absoluteFilePath, params.headers),
         ]);
 
@@ -735,6 +758,7 @@ class AndroidWebViewController extends PlatformWebViewController {
   /// Sets the text zoom of the page in percent.
   ///
   /// The default is 100.
+  @override
   Future<void> setTextZoom(int textZoom) =>
       _webView.settings.setTextZoom(textZoom);
 

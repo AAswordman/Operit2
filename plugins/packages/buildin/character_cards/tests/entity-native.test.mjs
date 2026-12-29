@@ -62,7 +62,7 @@ test("native preview reads saved content in one page and expands named configura
   } });
   const before = await plugin.disk.stateBytes(), ui = mount(plugin, "preview", "card", card.id); await ui.load(); const tree = ui.render().tree;
   oneSurface(tree); assert.equal(keyedNode(tree, "entity-preview-body").type, "LazyColumn");
-  assert.equal(keyedNode(tree, "entity-avatar").props.width, 72);
+  assert.equal(keyedNode(tree, "entity-avatar").props.width, 52);
   assert.equal(keyedNode(tree, "entity-preview-name").props.text, "温和的伙伴");
   assert.equal(composeNodes(tree, node => ["PrimaryTabRow", "HorizontalPager", "TextField"].includes(node.type)).length, 0);
   assert.ok(composeNodes(tree, node => node.props.text === "温和可靠").length);
@@ -229,17 +229,17 @@ test("native label editing remains staged until the complete character is saved"
   assert.equal(tag.promptContent, "实际完整标签提示词"); assert.deepEqual(plain(saved.attachedTagIds), [tag.id]);
 });
 
-test("native editor geometry follows main's scaffold field tabs and binding section contracts", async t => {
+test("native editor shares Satin fields, segmented tabs and compact binding rows", async t => {
   const plugin = await environment(t), card = await plugin.api("character.create", { values: { name: "原生角色卡", description: "来自 main 的对照布局", characterSetting: "角色设定正文", openingStatement: "你好。", otherContentChat: "聊天附加正文" } });
   const ui = mount(plugin, "edit", "card", card.id); await ui.load(); const tree = ui.render().tree;
-  const panel = keyedNode(tree, "native-entity-panel"); assert.equal(panel.props.width, 760); assert.equal(panel.props.height, 820);
-  assert.equal(tree.props.shape.cornerRadius, 28); assert.equal(tree.props.containerColor.__colorToken, "surfaceContainerHigh");
+  const panel = keyedNode(tree, "native-entity-panel"); assert.equal(panel.props.width, 560); assert.equal(panel.props.height, 650);
+  assert.equal(tree.props.shape.cornerRadius, 20); assert.equal(tree.props.containerColor.__colorToken, "surface");
   const header = keyedNode(tree, "entity-header").props;
-  assert.deepEqual([header.paddingStart, header.paddingTop, header.paddingEnd, header.paddingBottom], [24, 22, 16, 12]);
+  assert.deepEqual([header.paddingStart, header.paddingTop, header.paddingEnd, header.paddingBottom], [18, 13, 14, 11]);
   const footer = keyedNode(tree, "entity-footer"); assert.equal(footer.type, "FlowRow");
-  assert.deepEqual([footer.props.paddingStart, footer.props.paddingTop, footer.props.paddingEnd, footer.props.paddingBottom], [24, 0, 24, 20]);
+  assert.deepEqual([footer.props.paddingStart, footer.props.paddingTop, footer.props.paddingEnd, footer.props.paddingBottom], [16, 10, 16, 12]);
   assert.equal(footer.props.spacing, 8); assert.equal(footer.props.runSpacing, 8);
-  assert.equal(keyedNode(tree, "entity-tab").type, "PrimaryTabRow"); assert.equal(keyedNode(tree, "entity-pager").type, "HorizontalPager");
+  assert.equal(keyedNode(tree, "entity-tab").type, "Row"); assert.equal(keyedNode(tree, "entity-pager").type, "HorizontalPager");
   for (const i of [0, 1, 2]) {
     const list = keyedNode(tree, "entity-body-" + i);
     assert.equal(list.type, "LazyColumn");
@@ -249,20 +249,21 @@ test("native editor geometry follows main's scaffold field tabs and binding sect
     for (const [index, item] of items.entries()) {
       assert.equal(item.type, "Box");
       assert.deepEqual([item.props.paddingStart, item.props.paddingTop, item.props.paddingEnd, item.props.paddingBottom],
-        [18, index === 0 ? 10 : 0, 18, index === items.length - 1 ? 10 : 0]);
+        [16, index === 0 ? 6 : 0, 16, index === items.length - 1 ? 6 : 0]);
     }
   }
   assert.equal(keyedNode(tree, "entity-field-description").props.maxLines, 1);
-  assert.equal(keyedNode(tree, "entity-field-characterSetting").props.maxLines, 6);
-  assert.equal(keyedNode(tree, "entity-field-openingStatement").props.maxLines, 3);
-  assert.equal(keyedNode(tree, "entity-field-otherContentChat").props.maxLines, 4);
-  for (const [key, lines] of [["characterSetting", 6], ["openingStatement", 3], ["otherContentChat", 4]]) {
+  assert.equal(keyedNode(tree, "entity-field-characterSetting").props.maxLines, 4);
+  assert.equal(keyedNode(tree, "entity-field-openingStatement").props.maxLines, 2);
+  assert.equal(keyedNode(tree, "entity-field-otherContentChat").props.maxLines, 3);
+  for (const [key, lines] of [["characterSetting", 4], ["openingStatement", 2], ["otherContentChat", 3]]) {
     assert.equal(keyedNode(tree, "entity-field-" + key).props.minLines, lines);
   }
   assert.equal(keyedNode(tree, "entity-expand-characterSetting").props.width, 28);
   assert.deepEqual(plain(keyedNode(tree, "entity-expand-characterSetting").props.contentPadding), { horizontal: 0, vertical: 0 });
-  assert.equal(composeNodes(tree, node => node.type === "InputDecorator" && node.props.label === "角色头像").length, 1);
-  assert.equal(composeNodes(tree, node => node.type === "Image" && node.props.key === "entity-edit-avatar")[0].props.width, 44);
+  assert.equal(keyedNode(tree, "entity-field-name").props.decoration.cornerRadius, 11);
+  assert.equal(keyedNode(tree, "entity-avatar-row").type, "Row");
+  assert.equal(composeNodes(tree, node => node.type === "Image" && node.props.key === "entity-edit-avatar")[0].props.width, 60);
   for (const key of ["entity-model", "entity-theme", "entity-tts", "entity-memory", "entity-tool"]) assert.equal(keyedNode(tree, key + "-switch").type, "Switch");
   assert.equal(composeNodes(tree, node => node.type === "HorizontalDivider").length, 0);
   if (process.env.CHARACTER_CARDS_WRITE_NATIVE_FIXTURE === "1") {
@@ -279,7 +280,7 @@ test("expanded native text is staged and native page swipes update the selected 
   assert.equal(keyedNode(ui.render().tree, "entity-field-characterSetting").props.value, "原始正文");
   await click(ui, "entity-expand-characterSetting"); await click(ui, "entity-expanded-input", "onValueChange", "确认展开正文"); await click(ui, "entity-primary");
   assert.equal(keyedNode(ui.render().tree, "entity-field-characterSetting").props.value, "确认展开正文");
-  await click(ui, "entity-pager", "onPageChanged", 2); assert.equal(keyedNode(ui.render().tree, "entity-tab").props.selectedTabIndex, 2);
+  await click(ui, "entity-pager", "onPageChanged", 2); assert.ok(keyedNode(ui.render().tree, "entity-tab-2").props.background);
   await click(ui, "entity-tab-1"); assert.equal(keyedNode(ui.render().tree, "entity-pager").props.currentPage, 1);
   const saved = await click(ui, "entity-primary"); assert.equal(saved.actionResult.type, "toolpkg.presentation.complete");
   assert.equal((await plugin.api("character.get", { id: card.id })).characterSetting, "确认展开正文");
@@ -605,6 +606,106 @@ test("native avatar selection copies picker bytes into shared data independently
   const preview = mount(plugin, "preview", "card", card.id, "avatar-preview"); await preview.load();
   assert.equal(keyedNode(preview.render().tree, "entity-avatar").props.uri, uri);
   assert.deepEqual(await readFile(saved.avatarUri), image);
+});
+
+/** Exercises the picker, live preview, real codec and saved image through the native editor. */
+test("native avatar frame is previewed, saved and cleared independently", async t => {
+  // A transparent ring with red and blue frames lasting 80 and 150 ms.
+  const gif = Buffer.from("R0lGODlhDAAMAIEAAAAAAP8oPAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQJCAAAACwAAAAADAAMAAAIMQABCAQQoGCAgQMNKjwo0CBChwQZPjxYEOHEihYbQsyoMKPGiBwZbowoceFIjRgFBgQAIfkECQ8AAAAsAAAAAAwADACBAAAAKFr/AAAAAAAACDEAAQgEEKBggIEDDSo8KNAgQocEGT48WBDhxIoWG0LMqDCjxogcGW6MKHHhSI0YBQYEADs=", "base64");
+  const plugin = await environment(t, [], {
+    /** Supplies the border as a temporary picker result. */
+    async __operitNativeComposeFilePickerCommand() {
+      return { cancelled: false, files: [{ name: "frame.gif", path: "/tmp/frame.gif", size: gif.length, contentBase64: gif.toString("base64") }] };
+    },
+    /** Executes the actual picker command. */
+    async __operitInvokeHostAsync(command, args) { return command(...args); },
+  });
+  const avatarUri = plugin.disk.directory + "/photo.png";
+  const photo = await readFile(new URL("../resources/operit-avatar.png", import.meta.url));
+  await plugin.disk.files.writeBinary(avatarUri, photo.toString("base64"));
+  const { id } = await plugin.api("character.create", { values: { name: "头像框", avatarUri } });
+  const ui = mount(plugin, "edit", "card", id); await ui.load();
+  await click(ui, "entity-choose-avatar-frame");
+  const portrait = keyedNode(ui.render().tree, "entity-edit-avatar");
+  const [base, frame] = composeNodes(portrait, node => node.type === "Image");
+  assert.equal(base.props.uri, avatarUri);
+  assert.ok(base.props.width < frame.props.width);
+  assert.equal(frame.props.width, portrait.props.width);
+  const transform = { scale: 125, offsetX: 10, offsetY: -5 };
+  for (const [field, value] of Object.entries(transform)) await click(ui, "entity-frame-" + field, "onValueChange", value);
+  const adjusted = keyedNode(ui.render().tree, "entity-edit-avatar");
+  const [photoLayer, frameLayer] = composeNodes(adjusted, node => node.type === "Image");
+  assert.equal(photoLayer.props.width, base.props.width);
+  assert.deepEqual(plain(frameLayer.props.modifier.__modifierOps), [
+    { name: "offset", args: [6, -3] }, { name: "scale", args: [1.25] },
+  ]);
+  assert.equal((await plugin.api("character.get", { id })).avatarFrameUri, null);
+  await click(ui, "entity-primary");
+  const saved = await plugin.api("character.get", { id });
+  assert.equal(saved.avatarSourceUri, avatarUri);
+  assert.equal(saved.avatarFrameUri, frame.props.uri);
+  assert.deepEqual(plain(saved.avatarFrameTransform), transform);
+  assert.deepEqual(await readFile(saved.avatarFrameUri), gif);
+  const rendered = await readFile(saved.avatarUri);
+  assert.equal(rendered.toString("ascii", 0, 6), "GIF89a");
+  assert.equal(rendered.readUInt16LE(6), 200);
+  const delays = [...rendered.toString("latin1").matchAll(/\x21\xf9\x04.[\s\S]{2}.\x00/g)].map(match => rendered.readUInt16LE(match.index + 4));
+  assert.deepEqual(delays, [8, 15]);
+  const renamed = await plugin.api("character.update", { id, changes: { name: "星光" } });
+  assert.equal(renamed.avatarUri, saved.avatarUri);
+  const preview = mount(plugin, "preview", "card", id, "framed"); await preview.load();
+  assert.equal(keyedNode(preview.render().tree, "entity-avatar").props.uri, saved.avatarUri);
+  await click(preview, "entity-primary");
+  for (const [field, value] of Object.entries(transform))
+    assert.equal(keyedNode(preview.render().tree, "entity-frame-" + field).props.value, value);
+  await click(preview, "entity-frame-offsetX", "onValueChange", -15);
+  await click(preview, "entity-primary");
+  const moved = await plugin.api("character.get", { id });
+  assert.equal(moved.avatarSourceUri, avatarUri);
+  assert.equal(moved.avatarFrameUri, saved.avatarFrameUri);
+  assert.notDeepEqual(await readFile(moved.avatarUri), rendered);
+  await click(preview, "entity-primary"); await click(preview, "entity-clear-avatar-frame");
+  assert.equal(keyedNode(preview.render().tree, "entity-edit-avatar").props.uri, avatarUri);
+  await click(preview, "entity-primary");
+  const cleared = await plugin.api("character.get", { id });
+  assert.equal(cleared.avatarUri, avatarUri);
+  assert.deepEqual(plain(cleared.avatarFrameTransform), { scale: 100, offsetX: 0, offsetY: 0 });
+  assert.equal(cleared.avatarFrameUri, null);
+  assert.deepEqual(await readFile(avatarUri), photo);
+});
+
+/** Uses packaged images for try-on and keeps the host's temporary paths out of the saved card. */
+test("native avatar gallery previews each frame and restores the default portrait after removal", async t => {
+  const plugin = await environment(t);
+  const { id } = await plugin.api("character.create", { values: { name: "锦鲤" } });
+  const ui = mount(plugin, "edit", "card", id); await ui.load();
+  const gallery = keyedNode(ui.render().tree, "entity-frame-gallery");
+  assert.equal(composeNodes(gallery, node => node.type === "Image").length, 5);
+  for (const name of ["moon", "sakura", "forest", "pulse", "koi"]) {
+    const key = "entity-frame-" + name;
+    await click(ui, key);
+    const tree = ui.render().tree, preview = keyedNode(tree, "entity-edit-avatar");
+    const [photo, frame] = composeNodes(preview, node => node.type === "Image");
+    assert.equal(photo.props.width / frame.props.width, 160 / 200);
+    assert.equal(path.basename(frame.props.uri), name + ".webp");
+    assert.equal(frame.props.uri, composeNodes(keyedNode(tree, key), node => node.type === "Image")[0].props.path);
+    assert.ok(keyedNode(tree, key).props.background);
+  }
+  assert.ok(!plugin.disk.calls.some(call => call.method === "writeBinary" || call.method === "wasm.load"));
+  assert.equal((await plugin.api("character.get", { id })).avatarFrameUri, null);
+  await click(ui, "entity-primary");
+  const saved = await plugin.api("character.get", { id });
+  assert.equal(saved.avatarFrameUri, "resources/frames/koi.webp");
+  assert.ok(plugin.disk.calls.some(call => call.method === "readBinary" && call.args[0].endsWith("/internal/operit-avatar.png")));
+  assert.equal(saved.avatarSourceUri, null);
+  assert.equal((await readFile(saved.avatarUri)).toString("ascii", 0, 6), "GIF89a");
+  const preview = mount(plugin, "preview", "card", id, "gallery"); await preview.load();
+  await click(preview, "entity-primary");
+  assert.ok(keyedNode(preview.render().tree, "entity-frame-koi").props.background);
+  await click(preview, "entity-clear-avatar-frame"); await click(preview, "entity-primary");
+  const cleared = await plugin.api("character.get", { id });
+  assert.equal(cleared.avatarUri, null);
+  assert.equal(cleared.avatarFrameUri, null);
 });
 
 test("cancelled or invalid avatar selections preserve the saved avatar and do not write files", async t => {

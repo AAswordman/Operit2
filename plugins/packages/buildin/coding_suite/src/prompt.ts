@@ -21,7 +21,7 @@ export async function composeContext(request: { binding: Binding }): Promise<str
 /** Prepends fresh coding instructions to the same system prompt used by character cards. */
 export async function onCodingPrompt(event: ToolPkg.SystemPromptComposeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
     const payload = event.eventPayload;
-    if (payload.stage !== "compose_system_prompt_sections" || payload.promptFunctionType !== "CHAT" || !payload.chatId) return null;
+    if (payload.toolsEnabled === false || payload.stage !== "compose_system_prompt_sections" || payload.promptFunctionType !== "CHAT" || !payload.chatId) return null;
     if (typeof payload.systemPrompt !== "string") throw new Error("Coding Suite requires the composed system prompt");
     if (!payload.metadata?.workspacePath && !payload.metadata?.outputPath) return null;
     const binding = await promptBinding(payload.metadata, payload.chatId);

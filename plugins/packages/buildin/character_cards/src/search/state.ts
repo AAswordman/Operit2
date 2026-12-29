@@ -1,13 +1,13 @@
 import type { CharacterMemoryDatabase } from "../storage/memory";
 import type { Storage } from "../../../../../types/v201/storage";
 import type { Memory, DocumentChunk, MemoryLink, MemorySearchOptions } from "../model";
-import type { SourceEmbedding } from "../memory-jobs/embeddings";
+import { validVector, type SourceEmbedding } from "../memory-jobs/embeddings";
 import { VectorIndex } from "./usearch";
 import { TitleIndex } from "./text-index";
 
 interface Envelope<T> { ownerKey: string; record: T; embedding?: SourceEmbedding | null; embeddingTextValid?: boolean }
-interface Source { identity: string; parent: string; label: bigint; group: string | null; collection: "memories" | "chunks"; version: string; id: string }
-interface Group { index: VectorIndex; sources: Map<bigint, Source>; parents: Map<string, number> }
+export interface Source { identity: string; parent: string; label: bigint; group: string | null; collection: "memories" | "chunks"; version: string; id: string }
+interface Group { index: VectorIndex; sources: Map<bigint, Source> }
 export interface Scope { ids: Set<string>; restricted: boolean }
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const groupKey = (embedding: SourceEmbedding) => JSON.stringify([embedding.space, embedding.vector.length]);
@@ -37,7 +37,7 @@ export class MemoryIndex {
   private readonly ordinaryIds = new Set<string>();
   private readonly dates: { time: number; id: string }[] = [];
   private readonly groups = new Map<string, Group>();
-  private readonly invalid = new Map<string, number>();
+  private readonly invalid = new Set<Source>();
   private nextLabel = 1n;
   private cursor: string | null = null;
   private initialized = false;
@@ -84,12 +84,7 @@ export class MemoryIndex {
     removeFrom(this.units, old.parent, identity);
     if (old.group !== null) {
       const group = this.groups.get(old.group)!; group.index.remove(old.label); group.sources.delete(old.label);
-      const count = group.parents.get(old.parent)! - 1;
-      if (count) group.parents.set(old.parent, count); else group.parents.delete(old.parent);
-    } else {
-      const count = this.invalid.get(old.parent)! - 1;
-      if (count) this.invalid.set(old.parent, count); else this.invalid.delete(old.parent);
-    }
+    } else this.invalid.delete(old);
     this.sources.delete(identity);
   }
   async apply(collection: string, key: string, entry: Storage.Entry<Envelope<Memory | DocumentChunk | MemoryLink>> | null): Promise<void> {
@@ -125,13 +120,13 @@ export class MemoryIndex {
     }
     const expected = collection === "memories" && (record as Memory).isDocumentNode ? (record as Memory).title : record.content;
     const embedding = entry.value.embedding;
-    const valid = embedding != null && (entry.value.embeddingTextValid ?? embedding.text === expected) && embedding.vector.length > 0 && embedding.vector.every(Number.isFinite);
+    const valid = embedding != null && (entry.value.embeddingTextValid ?? embedding.text === expected) && validVector(embedding.vector);
     const source: Source = { identity, parent, label: this.nextLabel++, group: valid ? groupKey(embedding) : null, collection, id, version: entry.version };
     if (valid) {
       let group = this.groups.get(source.group!);
-      if (!group) { group = { index: await VectorIndex.open(embedding.vector.length), sources: new Map(), parents: new Map() }; this.groups.set(source.group!, group); }
-      group.index.add(source.label, embedding.vector); group.sources.set(source.label, source); group.parents.set(parent, (group.parents.get(parent) ?? 0) + 1);
-    } else this.invalid.set(parent, (this.invalid.get(parent) ?? 0) + 1);
+      if (!group) { group = { index: await VectorIndex.open(embedding.vector.length), sources: new Map() }; this.groups.set(source.group!, group); }
+      group.index.add(source.label, embedding.vector); group.sources.set(source.label, source);
+    } else this.invalid.add(source);
     this.sources.set(identity, source); addTo(this.units, parent, identity);
   }
   scope(options: MemorySearchOptions): Scope {
@@ -193,13 +188,21 @@ export class MemoryIndex {
     for (const counts of [keywords, tags]) for (const [id, bits] of counts) { let value = bits, count = 0; while (value) { value = (value & (value - 1)) >>> 0; count++; } counts.set(id, count); }
     return { keywords, tags };
   }
-  validate(query: SourceEmbedding, scope: Scope, parent?: string): void {
-    const relevant = (uuid: string) => parent === undefined ? scope.ids.has(this.parents.get(uuid) ?? "") : uuid === parent;
-    for (const uuid of this.invalid.keys()) if (relevant(uuid)) throw new Error("Memory vector index is incomplete or stale; rebuild memory embeddings");
+  /** Visits only missing vectors and groups outside the query's provider space or dimension. */
+  staleSources(query: SourceEmbedding, scope: Scope, chunksOnly: boolean): Source[] {
+    const stale: Source[] = [];
+    /** Limits repair to the same owners and documents used for ranking. */
+    const collect = (source: Source) => {
+      if (chunksOnly && source.collection !== "chunks") return;
+      const id = this.parentId(source);
+      if (id !== undefined && scope.ids.has(id)) stale.push(source);
+    };
+    this.invalid.forEach(collect);
     const expected = groupKey(query);
-    for (const [name, group] of this.groups) if (name !== expected) {
-      for (const uuid of group.parents.keys()) if (relevant(uuid)) throw new Error("Memory vector provider dimensions changed; rebuild memory embeddings");
+    for (const [name, group] of this.groups) {
+      if (name !== expected) group.sources.forEach(collect);
     }
+    return stale;
   }
   semantic(query: SourceEmbedding, scope: Scope, count: number, excluded: Set<string>, parent?: string): Map<string, number> {
     const result = new Map<string, number>(), group = this.groups.get(groupKey(query)); if (!group) return result;

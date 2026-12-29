@@ -388,6 +388,7 @@ Future<Map<String, Object?>> runChatSwitchStress(
                       ),
                     Expanded(
                       child: ChatArea(
+                        isKeyboardVisible: false,
                         messages: value.$2,
                         currentChatId: value.$1,
                         isLoading: false,

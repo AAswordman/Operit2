@@ -16,6 +16,7 @@ use operit_plugin_sdk::js_sdk::results::{
 use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
 use operit_model::ChatMessage::ChatMessage;
 use operit_providers::chat::EnhancedAIService::{EnhancedAIService, SendMessageCallbacks, SendMessageOptions};
+use operit_providers::chat::llmprovider::AIService::ProviderNotice;
 use crate::core::chat::AIMessageManager::AIMessageManager;
 use crate::services::core::MessageProcessingDelegate::ChatToastEvent;
 use serde::{Deserialize, Serialize};
@@ -35,7 +36,7 @@ struct PreparedReplyCallbacks {
 
 impl SendMessageCallbacks for PreparedReplyCallbacks {
     /// Delivers the provider's original error to the existing chat notice surface.
-    fn onNonFatalError(&self, error: String) {
+    fn onNonFatalError(&self, error: ProviderNotice) {
         self.errors.set_value(Some(ChatToastEvent {
             chatId: Some(self.chatId.clone()),
             message: format!("定时回复生成：{error}"),

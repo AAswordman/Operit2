@@ -1,5 +1,6 @@
 /* METADATA
 {
+    "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
     "api_version": "2.0.0",
     "name": "operit_editor",
     "display_name": {
@@ -17,17 +18,17 @@
             "name": "operit_editor",
             "display": {"label": {"zh": "管理 Operit 配置", "en": "Manage Operit settings"}, "icon": "edit"},
             "description": {
-                "zh": "仅用于平台管理。项目命令优先用 super_admin:terminal，避免 terminal input/screen 轮询。执行 Operit2 平台编辑命令，直接调用 Tools.SoftwareSettings.exec(args)，与系统 execute_cli_command 使用同一执行入口。args=[] 获取实际命令帮助；例如 [\"package\",\"list\"]、[\"package\",\"enable\",\"包名\"]、[\"skill\",\"show\",\"PackageBuilder\"]、[\"prefs\",\"show\"]。先读取真实状态，变更用户配置或删除资源前取得用户确认，修改后重新读取状态核验。不执行 shell 命令或任意脚本片段，不接受自然语言 query。",
-                "en": "For platform administration only. Prefer super_admin:terminal for project commands. Execute Operit2 editing commands via Tools.SoftwareSettings.exec(args), using the same executor as execute_cli_command. Use [] for live help, or e.g. [\"package\",\"list\"], [\"package\",\"enable\",\"name\"], [\"prefs\",\"show\"]. Read state first, obtain user confirmation before mutations or deletion, and verify state afterward. Not a shell or arbitrary script evaluator; natural-language query is not supported."
+                "zh": "项目命令优先用 super_admin:terminal，避免 terminal input/screen 轮询。执行一条 Operit2 平台编辑命令，例如 package list、skill show PackageBuilder 或 prefs show。先读取真实状态，变更用户配置或删除资源前取得用户确认，修改后重新读取状态核验。仅执行 Core 命令，不执行 shell 或脚本。",
+                "en": "Prefer super_admin:terminal for project commands. Run one Operit2 Core command such as package list, skill show PackageBuilder or prefs show. Read state first, obtain user confirmation before changes or deletion, then verify the result. Shell commands and scripts are unsupported."
             },
             "parameters": [
                 {
                     "name": "args",
                     "description": {
-                        "zh": "必填，CLI 字符串参数数组（也接受数组的 JSON 字符串），不含 operit2 可执行文件名。空数组获取帮助，保留每个参数的原始内容，例如 [\"package\",\"exec\",\"包名:工具名\",\"{\\\"name\\\":\\\"世界\\\"}\"]。",
-                        "en": "Required CLI string argument array (a JSON-encoded array is also accepted), without the operit2 executable name. An empty array requests help. Each argument is forwarded unchanged, including JSON tool payloads."
+                        "zh": "命令字符串，省略 operit2。传空字符串查看帮助。用空格分隔参数，含空格的参数可用单引号或双引号包裹。JSON 参数用单引号包裹，例如 package exec 包名:工具名 '{\"name\":\"张 三\"}'。",
+                        "en": "Command string without the operit2 executable. Use an empty string for help. Separate arguments with spaces and use single or double quotes around values containing spaces. Single-quote JSON payloads, e.g. package exec sample:hello '{\"name\":\"Jane Doe\"}'."
                     },
-                    "type": "array",
+                    "type": "string",
                     "required": true
                 }
             ]
@@ -38,37 +39,42 @@
 /// <reference path="../../types/v200/index.d.ts" />
 
 type OperitEditorParams = {
-    args: string[] | string;
+    args: string;
 };
 
-/** Validates structured CLI arguments without splitting or rewriting their contents. */
-function commandArgs(value: unknown): string[] {
-    let args = value;
-    if (typeof args === "string") {
-        try {
-            args = JSON.parse(args);
-        } catch {
-            throw new Error('operit_editor: args 必须是字符串数组或其 JSON 字符串，例如 ["package","list"]。');
+/** Splits a Core command into arguments without invoking a shell or expanding values. */
+function commandArgs(line: string): string[] {
+    const args: string[] = [];
+    let word: string | undefined;
+    let quote = "";
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (!quote && /\s/.test(ch)) {
+            if (word !== undefined) args.push(word);
+            word = undefined;
+            continue;
+        }
+        // Opening a quote starts an argument even when its value is empty.
+        word ??= "";
+        if (ch === quote) {
+            quote = "";
+        } else if (!quote && (ch === "'" || ch === '"')) {
+            quote = ch;
+        } else if (ch === "\\" && quote !== "'" && /["'\\\s]/.test(line[i + 1])) {
+            word += line[++i];
+        } else {
+            word += ch;
         }
     }
-    if (!Array.isArray(args)) {
-        throw new Error('operit_editor: 必须提供 args 字符串数组；用 [] 获取命令帮助，不接受自然语言 query。');
-    }
-    for (let index = 0; index < args.length; index++) {
-        if (typeof args[index] !== "string") {
-            throw new Error(`operit_editor: args[${index}] 必须是字符串。`);
-        }
-    }
+    if (quote) throw new Error("operit_editor: args 中的引号未闭合。");
+    if (word !== undefined) args.push(word);
     return args;
 }
 
-/** Executes the requested command through the host tool and preserves its result or failure. */
+/** Executes one command through the host SDK and preserves its result or failure. */
 async function operit_editor(params: OperitEditorParams) {
-    if (!params || typeof params !== "object" || Array.isArray(params)) {
-        throw new Error('operit_editor: 必须提供参数对象，例如 {"args":["package","list"]}。');
-    }
-    if (Object.prototype.hasOwnProperty.call(params, "query")) {
-        throw new Error('operit_editor: query 已移除；请使用 args 字符串数组执行实际命令，用 [] 获取命令帮助。');
+    if (typeof params?.args !== "string" || "query" in params || params.args.trimStart().startsWith("[")) {
+        throw new Error('operit_editor: 请传入命令字符串，例如 {"args":"package list"}。传入空字符串获取帮助。');
     }
     const args = commandArgs(params.args);
     // Bound interactive snapshots for the model while leaving direct CLI clients intact.

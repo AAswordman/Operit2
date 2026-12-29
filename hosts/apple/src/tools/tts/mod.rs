@@ -104,6 +104,6 @@ impl TtsPlaybackHost for AppleTtsPlaybackHost {
 
     /// Returns the current Apple speech session state.
     async fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
-        self.call("status", None, None)
+        self.call("state", None, None)
     }
 }

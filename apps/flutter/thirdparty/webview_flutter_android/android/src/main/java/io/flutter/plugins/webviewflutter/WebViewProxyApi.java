@@ -34,6 +34,7 @@ public class WebViewProxyApi extends PigeonApiWebView {
   @SuppressLint("ViewConstructor")
   public static class WebViewPlatformView extends WebView implements PlatformView {
     private final WebViewProxyApi api;
+    final WebViewBrowserSettings browserSettings = new WebViewBrowserSettings(this);
 
     private WebViewClient currentWebViewClient;
 

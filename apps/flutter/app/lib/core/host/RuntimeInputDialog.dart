@@ -14,8 +14,23 @@ class RuntimeInputDialog extends StatefulWidget {
   final Map<String, dynamic> requestData;
   static final anchor = GlobalKey();
 
-  /// Dismisses only this route when the owner operation expires.
-  static Future<Map<String, dynamic>> request(Map<String, dynamic> data) async {
+  static final _dialogs = <String, DialogRoute<_Json>>{};
+
+  /// Removes the specific route even if another request is on top of it.
+  static void dismiss(String requestId) {
+    final route = _dialogs.remove(requestId);
+    if (route != null && route.isActive) route.navigator!.removeRoute(route);
+  }
+
+  /// Closes the previous owner's prompts before a new subscription starts.
+  static void dismissAll() {
+    for (final id in _dialogs.keys.toList()) {
+      dismiss(id);
+    }
+  }
+
+  /// Resolves a dismissed or expired request without granting consent.
+  static Future<_Json> request(String requestId, _Json data) async {
     if (data['kind'] == 'form' && !_validForm(data['data'])) {
       return {'action': 'decline'};
     }
@@ -27,13 +42,13 @@ class RuntimeInputDialog extends StatefulWidget {
       barrierDismissible: false,
       builder: (_) => RuntimeInputDialog._(data),
     );
-    final timer = Timer(const Duration(seconds: 110), () {
-      if (route.isActive) navigator.removeRoute(route);
-    });
+    _dialogs[requestId] = route;
+    final timer = Timer(const Duration(seconds: 110), () => dismiss(requestId));
     try {
       return await navigator.push(route) ?? {'action': 'cancel'};
     } finally {
       timer.cancel();
+      _dialogs.remove(requestId);
     }
   }
 

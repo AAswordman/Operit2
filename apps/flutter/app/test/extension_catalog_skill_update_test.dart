@@ -108,6 +108,7 @@ class _SkillUpdateBridge extends OperitRuntimeBridge {
           installed: [skill],
           bundledAvailable: const [],
           diagnostics: const [],
+          shadowed: const [],
         ).toJson();
       case 'checkExtensionCatalogUpdates':
         if (marketOffline) throw StateError('Marketplace offline');

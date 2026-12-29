@@ -325,7 +325,7 @@ fn request(stream: bool, retry: bool, errors: Arc<Mutex<Vec<String>>>) -> SendMe
         available_tools: vec![],
         preserve_think_in_history: false,
         enable_retry: retry,
-        on_non_fatal_error: Some(Arc::new(move |error| errors.lock().unwrap().push(error))),
+        on_non_fatal_error: Some(Arc::new(move |error| errors.lock().unwrap().push(error.to_string()))),
         on_tool_invocation: None,
     }
 }

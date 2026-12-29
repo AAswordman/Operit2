@@ -19,6 +19,39 @@ Widget renderNode(Map<String, Object?> node) => buildComposeDslLayoutForTest(
 
 /// Checks actual Card and Row nesting through both DSL content encodings.
 void main() {
+  for (final type in ['Box', 'BoxWithConstraints']) {
+    testWidgets('$type propagates minimum constraints only when requested', (
+      tester,
+    ) async {
+      for (final propagate in [false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Center(
+              child: SizedBox(
+                width: 140,
+                height: 90,
+                child: renderNode({
+                  'type': type,
+                  'props': {'propagateMinConstraints': propagate},
+                  'children': [
+                    {
+                      'type': 'Box',
+                      'props': {'key': 'child', 'width': 30, 'height': 20},
+                    },
+                  ],
+                }),
+              ),
+            ),
+          ),
+        );
+        expect(
+          tester.getSize(find.byKey(const ValueKey<Object?>('child'))),
+          propagate ? const Size(140, 90) : const Size(30, 20),
+        );
+      }
+    });
+  }
+
   for (final type in ['Card', 'ElevatedCard', 'OutlinedCard']) {
     for (final useSlot in [false, true]) {
       testWidgets('$type in Row with content slot=$useSlot', (tester) async {

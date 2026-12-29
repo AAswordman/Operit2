@@ -92,6 +92,7 @@ impl Drop for PollGuard {
 pub(crate) struct MonitoredFuture<F: Future<Output = ()> + ?Sized> {
     source: Pin<Box<F>>,
     progress: Arc<TaskProgress>,
+    profile: operit_host_api::profile::Span,
 }
 
 impl<F: Future<Output = ()> + ?Sized> Future for MonitoredFuture<F> {
@@ -101,7 +102,13 @@ impl<F: Future<Output = ()> + ?Sized> Future for MonitoredFuture<F> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
         let _guard = this.progress.enter();
-        this.source.as_mut().poll(cx)
+        this.profile.refresh_task(&this.progress.name, this.progress.submitted);
+        let result = {
+            let _entered = this.profile.enter();
+            this.source.as_mut().poll(cx)
+        };
+        if result.is_ready() { this.profile.finish(true); }
+        result
     }
 }
 
@@ -245,10 +252,11 @@ pub(crate) fn monitorTask(
     task: HostRuntimeAsyncTask,
 ) -> HostResult<HostRuntimeAsyncTask> {
     let progress = register(name)?;
+    let profile = operit_host_api::profile::Span::new("task", name, None);
     Ok(Box::new(move || {
         Box::pin(MonitoredFuture {
             source: Box::pin(async move { task().await }),
-            progress,
+            progress, profile,
         })
     }))
 }
@@ -262,6 +270,7 @@ pub(crate) fn monitorFuture<F: Future<Output = ()> + ?Sized>(
     Ok(Box::pin(MonitoredFuture {
         source,
         progress: register(name)?,
+        profile: operit_host_api::profile::Span::new("task", name, None),
     }))
 }
 

@@ -11,6 +11,7 @@ void main() {
     (tester) async {
       var starts = 0, stops = 0;
       final stream = RuntimeBrowserSurfaceStream(
+        setMotion: (_) async {},
         start: () async {
           starts++;
         },
@@ -34,6 +35,7 @@ void main() {
       final sent = <({int sequence, List<String> viewers})>[];
       var starts = 0, stops = 0;
       final stream = RuntimeBrowserSurfaceStream(
+        setMotion: (_) async {},
         start: () async {
           starts++;
         },
@@ -88,6 +90,7 @@ void main() {
   ) async {
     final sent = <int>[];
     final stream = RuntimeBrowserSurfaceStream(
+      setMotion: (_) async {},
       start: () async {},
       stop: () async {},
       publish: (_, sequence, _) async {
@@ -117,6 +120,7 @@ void main() {
     final blocked = Completer<void>();
     final sent = <int>[];
     final stream = RuntimeBrowserSurfaceStream(
+      setMotion: (_) async {},
       start: () async {},
       stop: () async {},
       publish: (_, sequence, _) async {
@@ -138,11 +142,52 @@ void main() {
     await stream.close();
   });
 
+  testWidgets(
+    'motion preserves viewer credits and restores detail when still',
+    (tester) async {
+      final modes = <bool>[];
+      final sent = <int>[];
+      var stops = 0;
+      final stream = RuntimeBrowserSurfaceStream(
+        nowMillis: () => tester.binding.clock.now().millisecondsSinceEpoch,
+        start: () async => modes.add(false),
+        setMotion: (motion) async => modes.add(motion),
+        stop: () async {
+          stops++;
+        },
+        publish: (_, sequence, _) async => sent.add(sequence),
+        reportError: (error, _) async => fail('$error'),
+      );
+      await stream.attach('viewer');
+      final frame = RuntimeBrowserSurfacePacket(Uint8List(100000), 1280, 720);
+      for (var i = 0; i < 3; i++) {
+        stream.offer(frame);
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      expect(modes, [false, true]);
+      expect(stops, 0);
+      stream.offer(frame);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(modes, [false, true]);
+      expect(sent, [1, 2, 3]);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(modes, [false, true, false]);
+      expect(stops, 0);
+      stream.offer(frame);
+      stream.feedback('viewer', 3);
+      await tester.pump();
+      expect(sent, [1, 2, 3, 5]);
+      await stream.close();
+      expect(stops, 1);
+    },
+  );
+
   testWidgets('static abandoned viewers expire and stop capture', (
     tester,
   ) async {
     var stops = 0;
     final stream = RuntimeBrowserSurfaceStream(
+      setMotion: (_) async {},
       start: () async {},
       stop: () async {
         stops++;
@@ -163,6 +208,7 @@ void main() {
     final opened = Completer<void>();
     var stops = 0;
     final stream = RuntimeBrowserSurfaceStream(
+      setMotion: (_) async {},
       start: () => opened.future,
       stop: () async {
         stops++;

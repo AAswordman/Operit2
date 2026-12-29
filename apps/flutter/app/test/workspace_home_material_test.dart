@@ -384,7 +384,13 @@ void main() {
       expect(find.text('session-3'), findsNothing);
       expect(find.text('切换'), findsNothing);
       await tester.tap(find.text('session-0'));
-      await tester.tap(find.byIcon(Icons.close_rounded).first);
+      final close = find.semantics.byLabel('关闭终端会话 session-0');
+      expect(
+        close.evaluate().single.getSemanticsData().flagsCollection.isButton,
+        isTrue,
+      );
+      tester.semantics.tap(close);
+      await tester.pump();
       expect(find.text('4 个终端'), findsNothing);
       expect(find.text('管理全部'), findsOneWidget);
       await tester.tap(find.text('管理全部'));

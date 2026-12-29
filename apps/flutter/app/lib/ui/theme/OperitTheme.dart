@@ -90,6 +90,7 @@ class _OperitThemeState extends State<OperitTheme> {
   StreamSubscription<bool?>? _enterSendsMessageSubscription;
   StreamSubscription<AppLanguage>? _appLanguageSubscription;
   StreamSubscription<bool>? _chatScrollNavigatorOnLeftSubscription;
+  StreamSubscription<ToolDisplayMode>? _toolDisplayModeSubscription;
   late final OperitThemeController _controller = OperitThemeController(
     preferencesManager: widget.preferencesManager,
     onChanged: () {
@@ -215,6 +216,8 @@ class _OperitThemeState extends State<OperitTheme> {
           .loadEnterSendsMessage();
       final chatScrollNavigatorOnLeft = await const UserPreferencesManager()
           .loadChatScrollNavigatorOnLeft();
+      final toolDisplayMode = await widget.preferencesManager
+          .loadToolDisplayMode();
       if (!mounted ||
           generation != _runtimeGeneration ||
           !_runtimeManager.runtimeConfigured) {
@@ -227,6 +230,13 @@ class _OperitThemeState extends State<OperitTheme> {
           .listen((language) {
             if (!mounted || generation != _runtimeGeneration) return;
             UserPreferencesManager.appLanguage.value = language;
+          });
+      UserPreferencesManager.toolDisplayMode.value = toolDisplayMode;
+      _toolDisplayModeSubscription = widget.preferencesManager
+          .toolDisplayModeFlow()
+          .listen((mode) {
+            if (!mounted || generation != _runtimeGeneration) return;
+            UserPreferencesManager.toolDisplayMode.value = mode;
           });
       UserPreferencesManager.chatScrollNavigatorOnLeft.value =
           chatScrollNavigatorOnLeft;
@@ -294,6 +304,8 @@ class _OperitThemeState extends State<OperitTheme> {
     _enterSendsMessageSubscription = null;
     unawaited(_chatScrollNavigatorOnLeftSubscription?.cancel());
     _chatScrollNavigatorOnLeftSubscription = null;
+    unawaited(_toolDisplayModeSubscription?.cancel());
+    _toolDisplayModeSubscription = null;
   }
 
   /// Starts reading Android native runtime stages while Core-backed UI is starting.

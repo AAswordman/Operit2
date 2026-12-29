@@ -12,6 +12,7 @@ enum NavigationSurface {
   mainSidebarSystem,
   toolbox,
   appBar,
+  systemAssistant,
 }
 
 enum NavigationEntryKind { host, plugin }

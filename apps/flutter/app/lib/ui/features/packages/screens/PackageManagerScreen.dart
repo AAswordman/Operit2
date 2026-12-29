@@ -21,6 +21,7 @@ import '../../../main/screens/ScreenRouteRegistry.dart';
 import '../../chat/PendingChatDraftHandler.dart';
 import '../../settings/components/SettingsControlStyles.dart';
 import '../components/ExtensionMotion.dart';
+import '../components/ExtensionScopeControls.dart';
 import '../components/ExtensionTopBar.dart';
 import '../components/PackageTab.dart';
 import '../components/StoreDetailKit.dart';
@@ -56,7 +57,7 @@ class PackageManagerScreen extends StatefulWidget {
 
 enum _AddAction { toolpkg, script, skill, mcp, a2a, create }
 
-enum _MoreAction { add, checkUpdates, environment, refresh }
+enum _MoreAction { add, checkUpdates, copies, environment, refresh }
 
 class _PackageManagerScreenState extends State<PackageManagerScreen>
     with PageActivityMixin<PackageManagerScreen> {
@@ -282,6 +283,15 @@ class _PackageManagerScreenState extends State<PackageManagerScreen>
                   title: Text(l10n.extensionsCheckUpdates),
                 ),
               ),
+              if (_controller.snapshot?.shadowed.isNotEmpty == true)
+                PopupMenuItem<_MoreAction>(
+                  value: _MoreAction.copies,
+                  enabled: !_controller.isBusy('shadowed'),
+                  child: ListTile(
+                    leading: const Icon(Icons.file_copy_outlined),
+                    title: Text(l10n.extensionsManageCopies),
+                  ),
+                ),
               PopupMenuItem<_MoreAction>(
                 value: _MoreAction.environment,
                 child: ListTile(
@@ -355,6 +365,13 @@ class _PackageManagerScreenState extends State<PackageManagerScreen>
       case _MoreAction.checkUpdates:
         _selectTab(PackageTab.extensions);
         await _runAction(_controller.checkUpdates);
+      case _MoreAction.copies:
+        final copies = _controller.snapshot?.shadowed;
+        if (copies == null || copies.isEmpty) return;
+        final selected = await confirmLocalCopyRemoval(context, copies);
+        if (selected != null && mounted) {
+          await _runAction(() => _controller.deleteLocalCopies(selected));
+        }
       case _MoreAction.environment:
         await PackageEnvironmentVariablesDialog.show(
           context: context,

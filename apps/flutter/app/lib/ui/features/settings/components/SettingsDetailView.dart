@@ -12,6 +12,7 @@ import '../global_behavior/GlobalBehaviorSettingsPanel.dart';
 import '../model/ModelSettingsPanel.dart';
 import '../local_models/LocalModelSettingsPanel.dart';
 import '../models/SettingsModels.dart';
+import '../performance/PerformancePanel.dart';
 import '../profile/UserProfileSettingsPanel.dart';
 import '../tools/ToolSettingsPanel.dart';
 import '../workspace/WorkspaceSettingsPanel.dart';
@@ -52,6 +53,7 @@ class SettingsDetailView extends StatelessWidget {
         SettingsCategory.accessLinks => AccessLinksSettingsPanel(
           onOpenProfile: () => onOpenCategory(SettingsCategory.profile),
         ),
+        SettingsCategory.performance => const PerformancePanel(),
         SettingsCategory.about => const AboutOperitScreen(),
       },
     );

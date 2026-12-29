@@ -8,3 +8,4 @@ pub mod ProfileTerminalHost;
 
 /// Shared operation and resource diagnostics.
 pub mod anr;
+pub mod profile;

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
-import 'package:operit2/ui/features/packages/components/storedetailkit.dart';
+import 'package:operit2/ui/features/packages/components/StoreDetailKit.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 void main() {

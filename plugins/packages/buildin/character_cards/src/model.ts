@@ -1,3 +1,4 @@
+import type { MemoryIssue } from "./memory-jobs/failures";
 import type { ComposeDslContext, ComposeNode, ComposeThemeSnapshot } from "../../../../types/v201/compose-dsl";
 
 export interface Definition { id: string; title: string; icon: string; order: number }
@@ -12,6 +13,10 @@ export interface Card {
   otherContentChat: string;
   otherContentVoice: string;
   avatarUri: string | null;
+  /** Keeps the original portrait separately while avatarUri points to a rendered frame. */
+  avatarSourceUri: string | null;
+  avatarFrameUri: string | null;
+  avatarFrameTransform: import("./api").CharacterRecord["avatarFrameTransform"];
   attachedTagIds: string[];
   advancedCustomPrompt: string;
   marks: string;
@@ -175,6 +180,7 @@ export interface MemoryCandidate {
   producerNodeId?: string;
   id: string; chatId: string; triggerMessageTimestamp: number; triggerVariantIndex: number; createdAt: number; updatedAt: number;
   status: string; attemptCount: number; lastError: string; sourceType: string;
+  issue?: MemoryIssue | null;
 }
 export interface MemoryValues {
   title: string;
@@ -332,11 +338,13 @@ export interface MemoryAutoSaveStatus {
   ownerKey: string;
   pendingCandidates: number;
   pendingChats: number;
+  retryPending: boolean;
   processingCandidates: number;
   failedCandidates: number;
   nextRunAtMs: number;
   minutesUntilNextRun: number;
   lastError: string;
+  issue?: MemoryIssue | null;
 }
 
 /** Carries the exact generic chat directory summary, without fabricating absent ChatHistory fields. */
@@ -400,6 +408,7 @@ export interface MemoryRebuildProgress {
   failedWindows: number;
   currentChatTitle: string;
   lastError: string;
+  issue?: MemoryIssue | null;
 }
 
 export type Screen = (ctx: ComposeDslContext) => ComposeNode;

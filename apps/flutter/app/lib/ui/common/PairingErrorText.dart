@@ -15,6 +15,6 @@ class PairingErrorText extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final base = style ?? DefaultTextStyle.of(context).style;
-    return Text(peerErrorText(error, context.l10n), style: base);
+    return Text(pairingErrorText(error, context.l10n), style: base);
   }
 }

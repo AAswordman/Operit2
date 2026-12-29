@@ -15,6 +15,7 @@ const String _composeDslWebViewBridgeHtmlMarker =
 String injectComposeDslWebViewBridgeRuntimeIntoHtml(
   String html, {
   required Map<String, List<String>> javascriptInterfaces,
+  bool synchronousInterfaces = false,
   bool scrollChaining = false,
 }) {
   if (html.contains(_composeDslWebViewBridgeHtmlMarker)) {
@@ -22,6 +23,7 @@ String injectComposeDslWebViewBridgeRuntimeIntoHtml(
   }
   final scriptTag = buildComposeDslWebViewBridgeRuntimeScriptTag(
     javascriptInterfaces: javascriptInterfaces,
+    synchronousInterfaces: synchronousInterfaces,
     scrollChaining: scrollChaining,
   );
   final headClose = RegExp('</head>', caseSensitive: false);
@@ -46,18 +48,21 @@ String injectComposeDslWebViewBridgeRuntimeIntoHtml(
 /// Escapes the generated runtime for use inside an HTML script element.
 String buildComposeDslWebViewBridgeRuntimeScriptTag({
   required Map<String, List<String>> javascriptInterfaces,
+  bool synchronousInterfaces = false,
   bool scrollChaining = false,
 }) {
   final scriptBody = buildComposeDslWebViewBridgeRuntimeScript(
     javascriptInterfaces: javascriptInterfaces,
+    synchronousInterfaces: synchronousInterfaces,
     scrollChaining: scrollChaining,
   ).replaceAll('</script>', '<\\/script>');
   return '<script $_composeDslWebViewBridgeHtmlMarker>$scriptBody</script>';
 }
 
-/// Creates interfaces synchronously while keeping host invocations asynchronous.
+/// Installs the page interfaces with the invocation contract of their controller.
 String buildComposeDslWebViewBridgeRuntimeScript({
   required Map<String, List<String>> javascriptInterfaces,
+  bool synchronousInterfaces = false,
   bool scrollChaining = false,
 }) {
   final interfacesJson = jsonEncode(
@@ -142,11 +147,12 @@ String buildComposeDslWebViewBridgeRuntimeScript({
           return send('listInterfaces', {});
         },
         invoke: function(interfaceName, methodName, argsJson) {
-          return send('invoke', {
-            interfaceName: interfaceName,
-            methodName: methodName,
-            args: argsJson
-          });
+          var payload = { interfaceName: interfaceName, methodName: methodName, args: argsJson };
+          if (!$synchronousInterfaces) return send('invoke', payload);
+          var reply = JSON.parse(window.prompt(hiddenBridgeName, JSON.stringify(payload)));
+          if (!reply) throw new Error('WebView interface call cancelled');
+          if (!reply.success) throw new Error(reply.message);
+          return reply.data;
         },
         dispatchAction: function(actionId, payload) {
           return send('dispatchAction', {

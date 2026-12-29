@@ -5,7 +5,7 @@ import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 /// Projects native parent relationships into ordered branches, including surviving orphan roots.
 class ChatHistoryTree {
   /// Indexes each conversation once and rejects cycles before rendering recursive rows.
-  ChatHistoryTree(List<core.ChatHistoryListItem> histories) {
+  ChatHistoryTree(this.histories) {
     final byId = {for (final chat in histories) chat.id: chat};
     if (byId.length != histories.length) {
       throw StateError('Duplicate conversation id');
@@ -41,6 +41,7 @@ class ChatHistoryTree {
     }
   }
 
+  final List<core.ChatHistoryListItem> histories;
   final roots = <core.ChatHistoryListItem>[];
   final children = <String, List<core.ChatHistoryListItem>>{};
 

@@ -47,13 +47,16 @@ function sourceFixture() {
         final chats = await clients.chatRuntimeHolderMain.chatHistoryListItemsFlow().first;
         await widget.onActivateChat(chatId);
       }
-      Widget _content(tabs) {
+      Widget _surface(context, id) {
         if (workspaceSelected) return widget.workspaceBuilder(context);
+        return _embedded(tab);
+      }
+      Widget _embedded(tab) {
         return ToolPkgUiLauncherScreen(clients: widget.clients, plugin: tab.plugin, initialRouteId: tab.route.routeId,
           embeddedScreenPath: tab.route.screen, showLauncherChrome: false, initialModuleSpec: tab.route.moduleSpec,
           initialState: {'input': tab.entry.params, 'chats': widget.chats.map(chatSidebarSummary).toList()});
       }
-      Widget build(context) { return _content(tabs); }
+      Widget build(context) { return _surface(context, id); }
     }`],
   ]);
 }
@@ -172,7 +175,8 @@ test("sidebar static checker rejects fake embedding launcher chrome discarded pa
     ["'input': tab.entry.params", "'input': {}"],
     ["widget.chats.map(chatSidebarSummary)", "fixtureChatSummaries()"],
     ["return widget.workspaceBuilder(context)", "return fakeWorkspace()"],
-    ["return _content(tabs)", "return fakeContent()"],
+    ["return _surface(context, id)", "return fakeContent()"],
+    ["return _embedded(tab)", "return fakeTab()"],
   ]) assert.notDeepEqual(inspect(replaced(sourceFixture(), paths.host, before, after)), [], "Nonembedded or disconnected content must fail: " + before);
 });
 

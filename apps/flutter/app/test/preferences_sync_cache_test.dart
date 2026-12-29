@@ -35,24 +35,28 @@ void main() {
     final other = UserPreferencesManager(
       clients: GeneratedCoreProxyClients(PreferenceBridge()),
     );
+    bridge.valuesByFile[_userFile]!['dynamic_context_compression'] = true;
+    expect(await reopened.loadCompressionMode(), 'dynamic');
     final gate = Completer<void>();
     bridge.nextPreferenceRead = gate.future;
-    final first = preferences.saveDynamicCompression(true);
-    final second = reopened.saveDynamicCompression(false);
-    final read = preferences.loadDynamicCompression();
+    final first = preferences.saveCompressionMode('dynamic');
+    final second = reopened.saveCompressionMode('minimal');
+    final read = preferences.loadCompressionMode();
     await Future<void>.delayed(Duration.zero);
     expect(bridge.preferenceWrites, 1);
-    expect(await other.loadDynamicCompression(), isFalse);
+    expect(await other.loadCompressionMode(), 'minimal');
     gate.complete();
     await Future.wait([first, second]);
-    expect(await read, isFalse);
+    expect(await read, 'minimal');
     expect(bridge.preferenceWrites, 2);
     bridge.writeError = StateError('offline');
-    await expectLater(reopened.saveDynamicCompression(true), throwsStateError);
-    expect(await preferences.loadDynamicCompression(), isFalse);
+    await expectLater(reopened.saveCompressionMode('dynamic'), throwsStateError);
+    expect(await preferences.loadCompressionMode(), 'minimal');
     bridge.writeError = null;
-    await preferences.saveDynamicCompression(true);
-    expect(await reopened.loadDynamicCompression(), isTrue);
+    await preferences.saveCompressionMode('dynamic');
+    expect(await reopened.loadCompressionMode(), 'dynamic');
+    await reopened.saveCompressionMode('detailed');
+    expect(await preferences.loadCompressionMode(), 'detailed');
   });
 
   test(
@@ -195,6 +199,32 @@ void main() {
 
       await subscription.cancel();
       expect(bridge.activeWatches, 0);
+    },
+  );
+
+  test(
+    'tool display starts in standard and persists each slider mode',
+    () async {
+      final bridge = PreferenceBridge();
+      final preferences = UserPreferencesManager(
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      final mode = UserPreferencesManager.toolDisplayMode;
+      addTearDown(() => mode.value = ToolDisplayMode.standard);
+      expect(await preferences.loadToolDisplayMode(), ToolDisplayMode.standard);
+      final observed = <ToolDisplayMode>[];
+      final subscription = preferences.toolDisplayModeFlow().listen(
+        observed.add,
+      );
+      addTearDown(subscription.cancel);
+      await _drainEvents();
+      for (final choice in ToolDisplayMode.values) {
+        await preferences.saveToolDisplayMode(choice);
+        expect(mode.value, choice);
+        expect(await preferences.loadToolDisplayMode(), choice);
+      }
+      await _drainEvents();
+      expect(observed, [ToolDisplayMode.standard, ...ToolDisplayMode.values]);
     },
   );
 

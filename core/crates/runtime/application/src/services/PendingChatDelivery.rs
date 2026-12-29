@@ -16,6 +16,15 @@ impl PendingChatQueueStore {
         assert!(self.runtime.set(Arc::downgrade(holder)).is_ok());
     }
 
+    /// Only re-arm rejected drafts once another turn has actually started.
+    pub(crate) fn turnStarted(&self, chat: &str) {
+        self.stateFlow.update(|queues| {
+            if let Some(queue) = queues.get_mut(chat) {
+                if !queue.messages.is_empty() { queue.wasBlocked = true; }
+            }
+        });
+    }
+
     /// Manual edits, legacy clients and automatic delivery compete for the same FIFO head.
     pub(super) fn claim(&self, chat: &str, submitting: bool) -> Option<PendingQueueMessageItem> {
         self.edit(chat, |queue| {

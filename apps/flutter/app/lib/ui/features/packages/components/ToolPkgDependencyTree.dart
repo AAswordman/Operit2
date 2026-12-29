@@ -114,6 +114,11 @@ class ToolPkgDependencyTree extends StatelessWidget {
     final satisfied = nodes
         .where((node) => node.state == ToolPkgDependencyState.satisfied)
         .length;
+    final onlyPaused = nodes.every(
+      (node) =>
+          node.state == ToolPkgDependencyState.satisfied ||
+          node.state == ToolPkgDependencyState.paused,
+    );
     Widget summary(bool required) {
       final group = nodes.where((node) => node.required == required);
       final ready = group
@@ -151,6 +156,8 @@ class ToolPkgDependencyTree extends StatelessWidget {
             size: 16,
             color: satisfied == nodes.length
                 ? colorScheme.primary
+                : onlyPaused
+                ? colorScheme.onSurfaceVariant
                 : colorScheme.error,
           ),
           const SizedBox(width: 5),
@@ -284,7 +291,8 @@ class _DependencyTreeRow extends StatelessWidget {
     final satisfied = node.state == ToolPkgDependencyState.satisfied;
     final statusIcon = switch (node.state) {
       ToolPkgDependencyState.satisfied => Icons.check_circle_rounded,
-      ToolPkgDependencyState.disabled => Icons.pause_circle_outline_rounded,
+      ToolPkgDependencyState.disabled ||
+      ToolPkgDependencyState.paused => Icons.pause_circle_outline_rounded,
       ToolPkgDependencyState.missing => Icons.download_for_offline_outlined,
       ToolPkgDependencyState.cycle => Icons.loop_rounded,
       _ => Icons.error_outline_rounded,
@@ -391,7 +399,9 @@ class _DependencyTreeRow extends StatelessWidget {
                   icon: Icon(
                     statusIcon,
                     size: 18,
-                    color: satisfied
+                    color: node.state == ToolPkgDependencyState.paused
+                        ? theme.colorScheme.onSurfaceVariant
+                        : satisfied
                         ? theme.colorScheme.primary
                         : theme.colorScheme.error,
                   ),

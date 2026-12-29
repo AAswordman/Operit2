@@ -119,6 +119,18 @@ class WebViewHostApi {
 
   final _HostChannel _host;
 
+  /// Sends one settings update through the view's existing host channel.
+  Future<Set<String>> applyBrowserSettings(
+    int instanceId,
+    Map<String, Object?> changes,
+  ) async {
+    final unsupported = await _host.invoke<List<Object?>>(
+      'WebView.applyBrowserSettings',
+      <String, Object?>{'instanceId': instanceId, 'changes': changes},
+    );
+    return unsupported!.cast<String>().toSet();
+  }
+
   Future<void> create(int instanceId) {
     return _host.invoke<void>('WebView.create', <String, Object?>{
       'instanceId': instanceId,

@@ -1046,7 +1046,7 @@ async fn core_discovery_returns_only_unpaired_devices_for_all_callers() {
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
     use operit_host_api::HostManager::HostManager;
     use operit_host_api::ServiceDiscovery::{
-        DiscoveredService, DiscoveryCallback, DiscoverySubscription, ServiceDiscoveryHost,
+        DiscoveredService, DiscoveryCallback, DiscoverySnapshot, DiscoverySubscription, ServiceDiscoveryHost,
     };
     use operit_host_api::{HostError, HostResult};
     use operit_link::protocol::LinkDeviceInfo;
@@ -1061,9 +1061,9 @@ async fn core_discovery_returns_only_unpaired_devices_for_all_callers() {
             false
         }
         /// Returns advertisements without granting authentication to any discovered device.
-        fn discover(&self, serviceType: &str, _: u64) -> HostResult<Vec<DiscoveredService>> {
+        fn startDiscovery<'a>(&'a self, serviceType: &'a str) -> HostResult<DiscoverySnapshot<'a>> {
             assert_eq!(serviceType, "_operit-link._tcp.local.");
-            Ok(self.0.clone())
+            Ok(Box::new(|| Ok(self.0.clone())))
         }
         /// Rejects subscriptions outside this test's snapshot discovery contract.
         fn subscribe(
@@ -1255,7 +1255,7 @@ async fn automatic_default_listener_advertises_its_actual_shared_port() {
     use crate::PeerStateStore::{PeerHostPortMode, PeerStateStore};
     use operit_host_api::HostManager::HostManager;
     use operit_host_api::ServiceDiscovery::{
-        DiscoveredService, DiscoveryAdvertisement, DiscoveryCallback, DiscoverySubscription,
+        DiscoveryAdvertisement, DiscoveryCallback, DiscoverySnapshot, DiscoverySubscription,
         ServiceAdvertisement, ServiceDiscoveryHost,
     };
     use operit_host_api::{HostError, HostResult};
@@ -1280,8 +1280,9 @@ async fn automatic_default_listener_advertises_its_actual_shared_port() {
             self.0.lock().unwrap().push(record);
             Ok(Box::new(Advertisement))
         }
-        fn discover(&self, _: &str, _: u64) -> HostResult<Vec<DiscoveredService>> {
-            Ok(vec![])
+        /// Starts the discovery query for this Host.
+        fn startDiscovery<'a>(&'a self, _: &'a str) -> HostResult<DiscoverySnapshot<'a>> {
+            Ok(Box::new(|| Ok(vec![])))
         }
         fn subscribe(
             &self,

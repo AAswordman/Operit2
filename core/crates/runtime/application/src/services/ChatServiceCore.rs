@@ -2,13 +2,13 @@
 mod attachment_task;
 #[path = "PendingChatDelivery.rs"]
 mod pending_delivery;
-use crate::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
 use crate::services::core::MessageProcessingDelegate::ChatToastEvent;
 use attachment_task::ChatAttachmentTask;
 use crate::plugins::toolpkg::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use crate::core::chat::AIMessageManager::AIMessageManager;
 use crate::core::chat::ChatEnvironment;
+use crate::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::FunctionalConfigManager::{FunctionModelBinding, FunctionalConfigManager};
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
@@ -51,6 +51,7 @@ use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatHistoryListItem::ChatHistoryListItem;
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::ChatMessageLocatorPreview::ChatMessageLocatorPreview;
+use operit_model::ChatMessagePresentation::PRESENTATION_EXTENSION;
 use operit_model::ChatTurnOptions::ChatTurnOptions;
 use operit_model::ContextWindowBreakdown::ContextWindowBreakdown;
 use operit_plugin_sdk::js_sdk::results::{JsOptional, MessageSendOutcome, MessageSendResultData};
@@ -250,7 +251,7 @@ pub(crate) struct PendingChatQueueStore {
 }
 
 impl PendingChatQueueStore {
-    /// Creates an empty queue store shared by chat runtime slots.
+    /// Creates storage for a bootstrap Core without an execution runtime.
     pub(crate) fn new() -> Self {
         Self {
             stateFlow: MutableStateFlow::new(HashMap::new()),
@@ -347,7 +348,6 @@ struct ChatUserMessageStarter {
     service: Option<EnhancedAIService>,
     coordinationAvailable: bool,
     delegate: MessageCoordinationDelegate,
-    pendingQueueStore: Arc<PendingChatQueueStore>,
 }
 
 impl ChatUserMessageStarter {
@@ -453,13 +453,6 @@ impl ChatUserMessageStarter {
             ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&self.toolPkgHandlerForPluginHooks()?, context).await?;
         }
         ToolPkgInputMenuToggleBridge::invalidateToggleDefinitions(&self.toolPkgHandlerForPluginHooks()?);
-        if self.service.is_some() && self.coordinationAvailable {
-            self.pendingQueueStore.stateFlow().update(|queues| {
-                if let Some(queue) = queues.get_mut(&hookChatId) {
-                    if !queue.messages.is_empty() { queue.wasBlocked = true; }
-                }
-            });
-        }
         let mut service = self.service.ok_or_else(|| "Chat AI runtime is not initialized".to_string())?;
         if !self.coordinationAvailable { return Err("Chat coordination runtime is not initialized".to_string()); }
         self.delegate.sendUserMessage(&mut service, promptFunctionType, participantId,
@@ -476,13 +469,13 @@ impl ChatServiceCore {
         storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
         sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     ) -> Self {
-        let chatInputRuntime = Some(match selectionMode {
-            ChatSelectionMode::FOLLOW_GLOBAL => operit_plugin_sdk::js_sdk::chat::ChatRuntime::Main,
-            ChatSelectionMode::LOCAL_ONLY => operit_plugin_sdk::js_sdk::chat::ChatRuntime::Floating,
-        });
+        let slot = match selectionMode {
+            ChatSelectionMode::FOLLOW_GLOBAL => ChatRuntimeSlot::MAIN,
+            ChatSelectionMode::LOCAL_ONLY => ChatRuntimeSlot::FLOATING,
+        };
         Self::newWithPendingQueueStore(
             selectionMode,
-            chatInputRuntime,
+            slot,
             filesystem,
             Arc::new(PendingChatQueueStore::new()),
             storageHost,
@@ -493,7 +486,7 @@ impl ChatServiceCore {
     /// Creates a chat service core backed by a queue store shared with sibling runtime slots.
     pub(crate) fn newWithPendingQueueStore(
         selectionMode: ChatSelectionMode,
-        chatInputRuntime: Option<operit_plugin_sdk::js_sdk::chat::ChatRuntime>,
+        slot: ChatRuntimeSlot,
         filesystem: Arc<VisualFileSystem>,
         pendingQueueStore: Arc<PendingChatQueueStore>,
         storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
@@ -504,7 +497,11 @@ impl ChatServiceCore {
             storageHost: storageHost.clone(),
             sqliteHost: sqliteHost.clone(),
             selectionMode: selectionMode.clone(),
-            chatInputRuntime,
+            chatInputRuntime: match slot {
+                ChatRuntimeSlot::MAIN => Some(operit_plugin_sdk::js_sdk::chat::ChatRuntime::Main),
+                ChatRuntimeSlot::FLOATING => Some(operit_plugin_sdk::js_sdk::chat::ChatRuntime::Floating),
+                ChatRuntimeSlot::DETACHED(_) => None,
+            },
             enhancedAiService: None,
             messageProcessingDelegate: MessageProcessingDelegate::new(
                 FunctionalConfigManager::withStorage(storageHost.clone()),
@@ -517,7 +514,7 @@ impl ChatServiceCore {
             additionalOnTurnComplete: None,
             uiBridge: EmptyChatServiceUiBridge,
             attachmentsByChat: HashMap::new(),
-            queueSlot: ChatRuntimeSlot::MAIN,
+            queueSlot: slot,
             pendingQueueStore,
             chatEnhancedAiServicesByChatId: Arc::new(ArcSwap::from_pointee(HashMap::new())),
         };
@@ -896,7 +893,6 @@ impl ChatServiceCore {
         Ok(ChatUserMessageStarter {
             chatId, service, delegate,
             coordinationAvailable: self.messageCoordinationDelegate.is_some(),
-            pendingQueueStore: self.pendingQueueStore.clone(),
         })
     }
 
@@ -957,7 +953,7 @@ impl ChatServiceCore {
             result.error.as_deref(), hasSubmittedInput && result.userMessageTimestamp.is_some(), lastAssistant.as_ref(), notifyReply)
     }
 
-    /// Captures shared chat state before resuming an AI round without retaining Holder.
+    /// Resumes the specified conversation without changing the selected chat.
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn resume(&mut self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         let captured = self.chatHistoryDelegate.requireChatExists(&chatId).map(|()| {
@@ -981,7 +977,6 @@ impl ChatServiceCore {
                     ..operit_providers::chat::EnhancedAIService::SendMessageOptions::new()
                 },
             ).await.map_err(|error| error.to_string())?;
-            delegate.chatHistoryDelegate.openChatHistory(chatId.clone(), false)?;
             if !coordinationAvailable {
                 return Err(format!("resume MessageCoordinationDelegate is not initialized chatId={chatId}"));
             }
@@ -1136,9 +1131,19 @@ impl ChatServiceCore {
     /// Guides the active logical turn without cancelling its current model or tool round.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub fn steerMessage(&mut self, chatId: String, messageText: String) -> Result<(), String> {
+    pub fn steerMessage(
+        &mut self,
+        chatId: String,
+        messageText: String,
+        attachments: Vec<AttachmentInfo>,
+        fromQueue: bool,
+    ) -> Result<(), String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        self.messageProcessingDelegate.steerMessage(chatId, messageText)
+        self.messageProcessingDelegate.steerMessage(&chatId, &messageText, &attachments)?;
+        if !fromQueue {
+            self.consumeSubmittedAttachments(&chatId, &attachments);
+        }
+        Ok(())
     }
 
     /// Admit the complete draft to the live turn, or fall back to ordinary delivery if it just closed.
@@ -1657,7 +1662,11 @@ impl ChatServiceCore {
                 .find(|message| message.timestamp == messageTimestamp)?;
             match editedMessage.sender.as_str() {
                 "ai" => match MessagePartCodec::parseAssistantMarkup(&editedContent) {
-                    Ok(parts) => editedMessage.parts = parts,
+                    Ok(parts) => {
+                        editedMessage.parts = parts;
+                        editedMessage.contentStream = None;
+                        editedMessage.pluginExtensions.remove(PRESENTATION_EXTENSION);
+                    }
                     Err(error) => {
                         AppLogger::e(
                             "ChatServiceCore",
@@ -2268,11 +2277,9 @@ impl ChatServiceCore {
             crate::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::dispatchBeforeHistoryTruncate(&toolHandler, &chatId, messageTimestamp).await?;
             processing.cancelMessageForDestructiveMutation(chatId.clone()).await?;
             if let Some((workspaceChatId, workspacePath)) = workspace {
-                if matches!(WorkspaceBackupManager::getInstance(context)
-                    .restoreWorkspaceForMessage(workspacePath, messageTimestamp, Some(workspaceChatId)),
-                    WorkspaceRewindOutcome::Unavailable) {
-                    return Err("Workspace history snapshot is unavailable".to_string());
-                }
+                // An unavailable file snapshot must not block undo or edit-and-resend.
+                WorkspaceBackupManager::getInstance(context)
+                    .restoreWorkspaceForMessage(workspacePath, messageTimestamp, Some(workspaceChatId));
             }
             history.truncateChatHistoryForChat(chatId, Some(messageTimestamp))?;
             Ok(target)
@@ -4179,7 +4186,7 @@ mod edge_plugin_metadata_tests {
 }
 
 #[cfg(test)]
-mod pending_queue_attachment_tests {
+pub(crate) mod pending_queue_attachment_tests {
     use super::*;
     use futures_util::FutureExt;
     use crate::services::core::MessageProcessingDelegate::ChatExecutionState;
@@ -4222,7 +4229,7 @@ mod pending_queue_attachment_tests {
     }
 
     /// Builds a chat core whose queue store is empty and whose storage hosts are process-wide.
-    fn queueTestCore() -> ChatServiceCore {
+    pub(crate) fn queueTestCore() -> ChatServiceCore {
         let root = std::env::temp_dir().join(format!("operit-queue-attach-{}", uuid::Uuid::new_v4()));
         let runtimeRoot = root.join("runtime");
         let workspaceRoot = root.join("workspaces");
@@ -4329,7 +4336,7 @@ mod pending_queue_attachment_tests {
         assert_eq!(item.text, "look at this");
         assert!(!item.chatInputSubmitRequestedHandled);
         assert_eq!(item.attachments, vec![sampleAttachment()]);
-        assert!(core.takeNextPendingQueueMessageIfReady(chatId).is_none());
+        assert!(core.takeNextPendingQueueMessageIfReady(chatId.clone()).is_none());
     }
 
     #[test]
@@ -4339,11 +4346,8 @@ mod pending_queue_attachment_tests {
         core.enqueuePendingQueueMessage(chatId.clone(), "queued".into(), vec![sampleAttachment()], None);
         let item = core.takeNextPendingQueueMessageIfReady(chatId.clone()).expect("dequeues");
         core.restorePendingQueueMessage(chatId.clone(), item.clone());
-        // Restoring re-inserts the item but leaves the queue disarmed so a rejected
-        // message cannot auto-fire again; the next submit re-arms it (see sendUserMessage).
-        core.pendingQueueStateFlow().update(|queues| {
-            if let Some(queue) = queues.get_mut(&chatId) { queue.wasBlocked = true; }
-        });
+        assert!(core.takeNextPendingQueueMessageIfReady(chatId.clone()).is_none());
+        core.pendingQueueStore.turnStarted(&chatId);
         let restored = core.takeNextPendingQueueMessageIfReady(chatId).expect("re-dequeues");
         assert_eq!(restored, item);
         assert_eq!(restored.attachments, vec![sampleAttachment()]);
@@ -4454,7 +4458,7 @@ mod pending_queue_attachment_tests {
         core.enqueuePendingQueueMessage(chatId.clone(), "queued".into(), vec![submitted.clone()], None);
 
         assert_eq!(core.attachments(), vec![newer.clone()]);
-        let item = core.takeNextPendingQueueMessageIfReady(chatId).expect("dequeues");
+        let item = core.takeNextPendingQueueMessageIfReady(chatId.clone()).expect("dequeues");
         assert_eq!(item.attachments, vec![submitted]);
         // An upload finishing after enqueue also has no delayed Flutter clear to race with.
         let mut later = newer.clone();
@@ -4535,7 +4539,7 @@ mod identity_assembly_tests {
         let filesystem = VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), second.clone()).unwrap();
         let storage: Arc<dyn operit_host_api::RuntimeStorageHost> = second.clone();
         let core = ChatServiceCore::newWithPendingQueueStore(ChatSelectionMode::FOLLOW_GLOBAL,
-            Some(operit_plugin_sdk::js_sdk::chat::ChatRuntime::Main), Arc::new(filesystem),
+            ChatRuntimeSlot::MAIN, Arc::new(filesystem),
             Arc::new(PendingChatQueueStore::new()), storage.clone(), second);
         let coordinator = core.messageCoordinationDelegate.as_ref().unwrap();
         for history in [&core.chatHistoryDelegate, &coordinator.chatHistoryDelegate] {

@@ -8,7 +8,7 @@ use crate::chat::enhance::PromptHookPayload::{
     deserialize_model_parameters, deserialize_tools, serialize_model_parameters, serialize_tools,
 };
 pub use crate::chat::enhance::RequestWindow::calculate_context_window_breakdown;
-use crate::chat::enhance::RequestWindow::PreparedRequestWindow;
+use crate::chat::enhance::RequestWindow::{PreparedRequestWindow, WindowMeasurement};
 use operit_store::PreferencesDataStore::mutableStateFlow;
 use operit_store::PreferencesDataStore::MutableStateFlow;
 use serde_json::{json, Value};
@@ -28,7 +28,8 @@ use crate::chat::enhance::ConversationService::{
 use crate::chat::enhance::MultiServiceManager::{MultiServiceManager, SharedAIServiceHandle};
 use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
 use crate::chat::llmprovider::AIService::{
-    ensure_response_completed, AiServiceError, SendMessageRequest, SharedAiResponseStream, TokenCounts,
+    ensure_response_completed, AiServiceError, InputEstimate, ProviderNotice, ProviderNoticeCallback,
+    SendMessageRequest, SharedAiResponseStream, TokenCounts,
 };
 use crate::chat::llmprovider::ThinkingDialect::RequestThinking;
 use crate::runtime_support::{
@@ -38,6 +39,8 @@ use crate::runtime_support::{
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
+use operit_model::AttachmentInfo::AttachmentInfo;
+use operit_model::ChatMessage::SWITCH_EXTENSION;
 use operit_model::ContextWindowBreakdown::ContextWindowBreakdown;
 use operit_model::FunctionType::FunctionType;
 use operit_model::InputProcessingState::InputProcessingState;
@@ -96,6 +99,7 @@ struct EnhancedAISharedState {
     pub responseRound: i32,
     turn_token_usage: TurnTokenUsage,
     current_request: Option<Arc<RequestTokenUsage>>,
+    window_measurement: Option<WindowMeasurement>,
     pub request_window_estimate: Option<i64>,
     pub request_window_breakdown: Option<ContextWindowBreakdown>,
     pub active_execution_contexts: BTreeMap<i32, MessageExecutionContext>,
@@ -176,12 +180,12 @@ impl EnhancedAISharedState {
 
 pub trait SendMessageCallbacks: Send + Sync {
     /// Commits a device transition against the finalized prompt before the new input is appended.
-    fn onSystemPrompt(&self, _system: &mut String) -> Result<Option<PromptTurn>, String> {
+    fn onSystemPrompt(&self, _system: &mut String, _toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
         Ok(None)
     }
 
-    /// Reports a provider error while its request is being retried.
-    fn onNonFatalError(&self, error: String);
+    /// Reports transport retry attempts and provider warnings separately.
+    fn onNonFatalError(&self, notice: ProviderNotice);
 
     /// Reports that the current request window requires compaction.
     fn onTokenLimitExceeded(&self);
@@ -191,16 +195,16 @@ pub trait SendMessageCallbacks: Send + Sync {
 fn provider_error_callback(
     callback: Option<fn(String)>,
     callbacks: Option<Arc<dyn SendMessageCallbacks + Send + Sync>>,
-) -> Option<Arc<dyn Fn(String) + Send + Sync>> {
+) -> Option<ProviderNoticeCallback> {
     if callback.is_none() && callbacks.is_none() {
         return None;
     }
-    Some(Arc::new(move |error: String| {
+    Some(Arc::new(move |notice| {
         if let Some(callback) = callback {
-            callback(error.clone());
+            callback(notice.to_string());
         }
         if let Some(callbacks) = callbacks.as_ref() {
-            callbacks.onNonFatalError(error);
+            callbacks.onNonFatalError(notice);
         }
     }))
 }
@@ -248,6 +252,13 @@ impl MessageCancellationToken {
     }
 }
 
+/// Keeps each guidance submission intact until the chat commits it to history.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatGuidanceMessage {
+    pub text: String,
+    pub attachments: Vec<AttachmentInfo>,
+}
+
 /// Shares user guidance between the owning chat turn and its provider worker.
 ///
 /// The provider reserves the batch before pausing. Only the outer chat turn
@@ -270,7 +281,7 @@ struct ChatGuidanceInboxState {
 /// The application retains attachments and reply targets in its per-chat queue.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatGuidance {
-    Text(String),
+    Text(ChatGuidanceMessage),
     Waiting(i64),
 }
 
@@ -288,16 +299,16 @@ impl Default for ChatGuidanceInboxState {
 #[allow(non_snake_case)]
 impl ChatGuidanceInbox {
     /// Accepts one nonempty guidance message while the logical turn remains open.
-    pub fn enqueue(&self, message: String) -> Result<(), String> {
-        let message = message.trim().to_string();
-        if message.is_empty() {
+    pub fn enqueue(&self, message: &str, attachments: &[AttachmentInfo]) -> Result<(), String> {
+        let text = message.trim();
+        if text.is_empty() && attachments.is_empty() {
             return Err("Guidance message cannot be empty".to_string());
         }
         self.state.update(|state| {
             if !state.accepting {
                 return Err("The current chat turn is no longer accepting guidance".to_string());
             }
-            state.pending.push_back(ChatGuidance::Text(message.clone()));
+            state.pending.push_back(ChatGuidance::Text(ChatGuidanceMessage { text: text.into(), attachments: attachments.to_vec() }));
             Ok(())
         })
     }
@@ -382,7 +393,6 @@ impl ChatGuidanceInbox {
         self.state.update(|state| {
             if state.pending.is_empty() {
                 state.accepting = false;
-                return Vec::new();
             }
             state.reserved = 0;
             state.pending.drain(..).collect()
@@ -577,6 +587,7 @@ impl MessageExecutionContext {
 #[derive(Default)]
 pub struct HistoryFinalization {
     pinnedSystem: Option<String>,
+    toolsDisabled: bool,
     fileDirectory: Option<String>,
 }
 
@@ -651,6 +662,7 @@ pub enum PromptPreparationPurpose {
 }
 
 pub struct RuntimePromptHistoryHooks {
+    toolsEnabled: bool,
     purpose: PromptPreparationPurpose,
     prompt_hooks: Arc<PromptHookRegistry>,
 }
@@ -681,6 +693,7 @@ impl PromptHistoryHookDispatcher for RuntimePromptHistoryHooks {
                 function_type: None,
                 prompt_function_type: Some(context.prompt_function_type.clone()),
                 use_english: context.use_english,
+                tools_enabled: Some(self.toolsEnabled),
                 raw_input: None,
                 processed_input: Some(context.processed_input.clone()),
                 chat_history: context.chat_history.clone(),
@@ -915,6 +928,34 @@ impl EnhancedAIService {
         self.request_window_estimate_flow.set_value(Some((windowSize, breakdown)));
     }
 
+    /// Uses the transport's projection for every preview, tool round and completed reply.
+    async fn estimate_input_window(
+        &self,
+        service: &SharedAIServiceHandle,
+        request: &mut SendMessageRequest,
+    ) -> Result<(i64, InputEstimate), AiServiceError> {
+        super::llmprovider::ProviderResponse::prepare_history(&mut request.chat_history);
+        let input = {
+            let provider = operit_host_api::tracked_lock!("aiService", service);
+            operit_host_api::anr::observe("context.calculateInputTokens", provider.estimate_input(request)).await?
+        };
+        let size = self.shared_state().window_measurement.as_ref()
+            .map_or(input.tokens, |measurement| measurement.size(service, &input));
+        Ok((size, input))
+    }
+
+    /// Publishes a baseline only after the corresponding response completed successfully.
+    fn record_window_measurement(&self, context: &MessageExecutionContext, request: &RequestTokenUsage) {
+        let Some(measured) = request.measured_input() else { return };
+        let window = context.preparedRequest.as_ref().expect("a sent request has a prepared input");
+        let measurement = WindowMeasurement::new(request.service(), window.input.clone(), measured);
+        self.shared_state.update(|state| {
+            if state.active_execution_contexts.contains_key(&context.executionId) {
+                state.window_measurement = Some(measurement.clone());
+            }
+        });
+    }
+
     pub async fn estimatePreparedRequestWindow(
         &mut self,
         serviceForFunction: SharedAIServiceHandle,
@@ -940,13 +981,26 @@ impl EnhancedAIService {
         availableTools: &[ToolPrompt],
         publishEstimate: bool,
     ) -> Result<(i64, Option<ContextWindowBreakdown>), AiServiceError> {
-        let windowSize = {
-            let service = operit_host_api::tracked_lock!("aiService", serviceForFunction);
-            operit_host_api::anr::observe("context.calculateInputTokens",
-                service.calculate_input_tokens(preparedHistory, availableTools)).await?
+        let request = SendMessageRequest {
+            chat_history: preparedHistory.to_vec(),
+            available_tools: availableTools.to_vec(),
+            ..Default::default()
         };
+        self.preview_window(serviceForFunction, request, publishEstimate).await
+    }
+
+    /// Previews the projected input without replacing the last successful measurement.
+    async fn preview_window(
+        &mut self,
+        service: SharedAIServiceHandle,
+        mut request: SendMessageRequest,
+        publishEstimate: bool,
+    ) -> Result<(i64, Option<ContextWindowBreakdown>), AiServiceError> {
+        let (windowSize, input) = self.estimate_input_window(&service, &mut request).await?;
+        let mut window = PreparedRequestWindow::default();
+        window.input = input;
         let breakdown = operit_host_api::anr::run("context.calculateBreakdown", || {
-            calculate_context_window_breakdown(preparedHistory, availableTools, windowSize)
+            window.preview(&request.chat_history, &request.available_tools, windowSize)
         });
         if publishEstimate {
             self.publishRequestWindowEstimateWithBreakdown(windowSize, breakdown);
@@ -998,6 +1052,17 @@ impl EnhancedAIService {
         Ok(metadata)
     }
 
+    /// Removes automatic device prompts before hooks see tool-free history, preserving user-written handoffs.
+    fn takeDevicePrompt(history: &mut Vec<PromptTurn>, toolsDisabled: bool) -> Option<String> {
+        if toolsDisabled {
+            history.retain(|turn| !turn.metadata.contains_key(SWITCH_EXTENSION));
+            return None;
+        }
+        history.first().is_some_and(|turn| {
+            turn.kind == PromptTurnKind::SYSTEM && turn.metadata.contains_key(SWITCH_EXTENSION)
+        }).then(|| history.remove(0).content)
+    }
+
     /// Applies the committed prefix after hooks, then places a new switch before the current input.
     fn finalizeHistory(
         mut preparedHistory: Vec<PromptTurn>,
@@ -1006,19 +1071,17 @@ impl EnhancedAIService {
         originalCurrentMessage: &str,
         finalizedCurrentMessage: &str,
     ) -> Result<Vec<PromptTurn>, AiServiceError> {
-        let HistoryFinalization { pinnedSystem, fileDirectory } = context;
+        let HistoryFinalization { pinnedSystem, fileDirectory, toolsDisabled } = context;
         let mut switch = None;
         if pinnedSystem.is_some() || callbacks.is_some() {
             let system = preparedHistory
                 .iter_mut()
                 .find(|turn| turn.kind == PromptTurnKind::SYSTEM)
                 .ok_or_else(|| AiServiceError::RequestFailed("Finalized chat has no system prompt".into()))?;
-            switch = match callbacks {
-                Some(callbacks) => {
-                    callbacks.onSystemPrompt(&mut system.content).map_err(AiServiceError::RequestFailed)?
-                }
-                None => None,
-            };
+            if let Some(callbacks) = callbacks {
+                switch = callbacks.onSystemPrompt(&mut system.content, !toolsDisabled)
+                    .map_err(AiServiceError::RequestFailed)?;
+            }
             if let Some(prefix) = pinnedSystem {
                 system.content = prefix;
             }
@@ -1055,9 +1118,8 @@ impl EnhancedAIService {
         purpose: PromptPreparationPurpose,
         runtime: &SendMessageRuntime,
     ) -> Result<(Vec<PromptTurn>, HistoryFinalization), AiServiceError> {
-        let pinnedSystem = chatHistory.first().is_some_and(|turn| {
-            turn.kind == PromptTurnKind::SYSTEM && turn.metadata.contains_key("host.chat.switch")
-        }).then(|| chatHistory.remove(0).content);
+        let toolsDisabled = runtime.permissionMode == AiPermissionMode::Disabled;
+        let pinnedSystem = Self::takeDevicePrompt(&mut chatHistory, toolsDisabled);
         let config = &runtime.modelConfig;
         let useToolCallApi = config.capabilities.toolCall;
         let chatModelHasDirectImage = config.capabilities.directImage;
@@ -1065,10 +1127,11 @@ impl EnhancedAIService {
         let chatModelHasDirectVideo = config.capabilities.directVideo;
 
         let history_hooks = RuntimePromptHistoryHooks {
+            toolsEnabled: !toolsDisabled,
             purpose,
             prompt_hooks: self.provider_runtime_context.prompt_hooks(),
         };
-        let (workspacePath, workspaceFolders) = if runtime.permissionMode == AiPermissionMode::Disabled {
+        let (workspacePath, workspaceFolders) = if toolsDisabled {
             (None, Vec::new())
         } else {
             (workspacePath, workspaceFolders)
@@ -1120,7 +1183,7 @@ impl EnhancedAIService {
                 &system_prompt_composer,
                 runtime.useEnglish,
             )).await.map_err(AiServiceError::RequestFailed)?;
-        Ok((history, HistoryFinalization { pinnedSystem, fileDirectory }))
+        Ok((history, HistoryFinalization { pinnedSystem, fileDirectory, toolsDisabled }))
     }
 
     /// Prepares a text-only assistant reply through the real conversation prompt and accounting pipeline.
@@ -1246,6 +1309,7 @@ impl EnhancedAIService {
         )?);
         let prompt_hooks = self.provider_runtime_context.prompt_hooks();
         let finalized = self.applyPromptFinalizeHooks(PromptHookContext {
+            tools_enabled: Some(runtime.permissionMode != AiPermissionMode::Disabled),
             stage: "before_send_to_model".into(),
             function_type: Some(function_type_name(&FunctionType::CHAT).into()),
             prompt_function_type: Some(prompt_function_type_name(&options.promptFunctionType).into()),
@@ -1381,7 +1445,7 @@ impl EnhancedAIService {
         workspaceFolders: Vec<String>,
         runtime: &SendMessageRuntime,
     ) -> Result<Vec<ToolPrompt>, AiServiceError> {
-        if runtime.textOnly || runtime.permissionMode == AiPermissionMode::Disabled { return Ok(Vec::new()); }
+        if runtime.permissionMode == AiPermissionMode::Disabled { return Ok(Vec::new()); }
         let tools = self.getAvailableToolsForFunction(
             functionType.clone(), chatId.clone(), Some(promptFunctionType.clone()),
             Some(runtime.chatConfiguration.profile.id.clone()), None, None, runtime,
@@ -1475,6 +1539,7 @@ impl EnhancedAIService {
             false,
         )?);
         let context = PromptHookContext {
+            tools_enabled: Some(runtime.permissionMode != AiPermissionMode::Disabled),
             stage: "before_finalize_prompt".into(),
             chat_id: chatId,
             function_type: Some(function_type_name(&FunctionType::CHAT).into()),
@@ -1497,13 +1562,17 @@ impl EnhancedAIService {
         let preparedHistory = Self::finalizeHistory(
             finalized.prepared_history, finalization, None, &message, &processedInput,
         )?;
-        self.estimatePreparedRequestWindowWithBreakdown(
-            runtime.aiService,
-            &preparedHistory,
-            &availableTools,
-            publishEstimate,
-        )
-        .await
+        let request = SendMessageRequest {
+            chat_history: preparedHistory,
+            available_tools: availableTools,
+            model_parameters: deserialize_model_parameters(&finalized.model_parameters)
+                .map_err(AiServiceError::RequestFailed)?,
+            thinking: RequestThinking::for_model(
+                &runtime.modelConfig.thinking, runtime.modelConfig.thinkingLevel, true,
+            ),
+            ..Default::default()
+        };
+        self.preview_window(runtime.aiService, request, publishEstimate).await
     }
 
     pub fn registerExecutionContext(&mut self, context: MessageExecutionContext) {
@@ -1751,9 +1820,12 @@ impl EnhancedAIService {
         let introPrompt = profile.introPrompt.clone();
         let aiName = profile.name.clone();
         let userPreferencesText = profile.userPreferencesText.clone();
-        let permissionMode = self.tool_handler.getToolPermissionSystem()
-            .getAiPermissionMode()
-            .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
+        let permissionMode = if options.textOnly {
+            AiPermissionMode::Disabled
+        } else {
+            self.tool_handler.getToolPermissionSystem().getAiPermissionMode()
+                .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?
+        };
 
         Ok(SendMessageRuntime {
             textOnly: options.textOnly,
@@ -1882,7 +1954,7 @@ impl EnhancedAIService {
         options: &SendMessageOptions,
         runtime: &mut SendMessageRuntime,
         context: &mut MessageExecutionContext,
-    ) -> Result<Option<PreparedRequestWindow>, AiServiceError> {
+    ) -> Result<Option<(PreparedRequestWindow, SendMessageRequest)>, AiServiceError> {
         // System composition and finalization belong to one preparation. Estimates
         // use their own runtime and intentionally do not inherit this identity.
         runtime.promptMetadata.insert("promptPreparationId".to_string(), uuid::Uuid::new_v4().to_string());
@@ -1971,6 +2043,7 @@ impl EnhancedAIService {
             options.isSubTask,
         )?);
         let mut prompt = PromptHookContext {
+            tools_enabled: Some(runtime.permissionMode != AiPermissionMode::Disabled),
             chat_id: options.chatId.clone(),
             function_type: Some(function_type_name(&options.functionType).into()),
             prompt_function_type: Some(prompt_function_type_name(&options.promptFunctionType).into()),
@@ -2005,11 +2078,11 @@ impl EnhancedAIService {
             &options.message,
             prompt.processed_input.as_deref().unwrap_or(&options.message),
         )?;
-        let requestHistory = &context.conversationHistory;
-        let requestWindowSize =
-            operit_host_api::tracked_lock!("aiService", runtime.aiService).calculate_input_tokens(requestHistory, &availableTools).await?;
+        let mut request = options.provider_request(runtime, &context.conversationHistory, &availableTools);
+        let (requestWindowSize, input) = self.estimate_input_window(&runtime.aiService, &mut request).await?;
         let mut window = PreparedRequestWindow::default();
-        window.advance(requestHistory, availableTools);
+        window.input = input;
+        window.advance(&request.chat_history, availableTools);
         self.publishRequestWindowEstimateWithBreakdown(
             requestWindowSize,
             window.breakdown(requestWindowSize),
@@ -2024,7 +2097,15 @@ impl EnhancedAIService {
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
-        Ok(self.isExecutionContextActive(context).then_some(window))
+        Ok(self.isExecutionContextActive(context).then_some((window, request)))
+    }
+
+    /// Marks the first output of each attempt, including a restored streaming request.
+    fn startsAttemptOutput(event: &AiResponseEvent, waiting: &mut bool) -> bool {
+        if matches!(event, AiResponseEvent::Restore(_)) {
+            *waiting = true;
+        }
+        event.has_model_output() && std::mem::take(waiting)
     }
 
     async fn executeSendMessageWithRuntime(
@@ -2040,7 +2121,7 @@ impl EnhancedAIService {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
         }
-        let Some(window) = self.prepareSendRequest(&options, &mut runtime, &mut execContext).await? else {
+        let Some((window, request)) = self.prepareSendRequest(&options, &mut runtime, &mut execContext).await? else {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
         };
@@ -2079,11 +2160,7 @@ impl EnhancedAIService {
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
             ChatGuidanceInbox::modelRequest(options.guidanceInbox.as_ref(), &toolCall,
-                service.send_message(options.provider_request(
-                    &runtime,
-                    &execContext.conversationHistory,
-                    &window.availableTools,
-                ))).await
+                service.send_message(request)).await
         };
         let Some(providerResult) = providerResult else {
             self.pauseModelRequest(&runtime, &turnUsage, &tokenRequest).await;
@@ -2122,13 +2199,12 @@ impl EnhancedAIService {
                 {
                     return;
                 }
-                if isFirstChunk && event.has_model_output() {
+                if Self::startsAttemptOutput(&event, &mut isFirstChunk) {
                     if !options.isSubTask {
                         self.setInputProcessingState(InputProcessingState::Receiving {
                             message: "enhanced_receiving_response".into(),
                         });
                     }
-                    isFirstChunk = false;
                     runtimeSupport.logMessageTiming(
                         "enhanced.sendMessage.firstResponseChunk",
                         requestStartTime.clone(),
@@ -2172,6 +2248,7 @@ impl EnhancedAIService {
             return Err(error);
         }
 
+        self.record_window_measurement(&execContext, &tokenRequest);
         let (inputTokens, cachedInputTokens, outputTokens) =
             (tokens.input, tokens.cached_input, tokens.output);
         AppLogger::i(
@@ -2272,15 +2349,13 @@ impl EnhancedAIService {
         preparedRequest
             .completeHistory(&mut execContext.conversationHistory, || execContext.roundManager.parts());
         let contextWindowStart = runtimeSupport.messageTimingNow();
-        preparedRequest.appendHistory(&execContext.conversationHistory);
-        let completedContextWindow = match runtime
-            .aiService
-            .lock()
-            .await
-            .calculate_input_tokens(&execContext.conversationHistory, &preparedRequest.availableTools)
-            .await
-        {
-            Ok(windowSize) => Some((windowSize, preparedRequest.breakdown(windowSize))),
+        let mut request = options.provider_request(runtime, &execContext.conversationHistory, &preparedRequest.availableTools);
+        let completedContextWindow = match self.estimate_input_window(&runtime.aiService, &mut request).await {
+            Ok((windowSize, input)) => {
+                preparedRequest.input = input;
+                preparedRequest.appendHistory(&request.chat_history);
+                Some((windowSize, preparedRequest.breakdown(windowSize)))
+            }
             Err(error) => {
                 AppLogger::w(TAG, &format!("Completed request window estimate failed: {error}"));
                 None
@@ -2453,20 +2528,17 @@ impl EnhancedAIService {
             )
             .await?;
 
-        let currentChatHistory = &context.conversationHistory;
-        let currentTokens = runtime
-            .aiService
-            .lock()
-            .await
-            .calculate_input_tokens(currentChatHistory, &availableTools)
-            .await?;
+        let mut request = options.provider_request(runtime, &context.conversationHistory, &availableTools);
+        let (currentTokens, input) = self.estimate_input_window(&runtime.aiService, &mut request).await?;
         if !self.isExecutionContextActive(context) {
             return Ok(false);
         }
         let window = context.preparedRequest.as_mut().expect("tool round requires a prepared request");
-        window.advance(currentChatHistory, availableTools);
+        window.input = input;
+        window.advance(&request.chat_history, availableTools);
         self.publishRequestWindowEstimateWithBreakdown(currentTokens, window.breakdown(currentTokens));
-        let availableTools = &context.preparedRequest.as_ref().expect("prepared tool round").availableTools;
+        let currentChatHistory = &request.chat_history;
+        let availableTools = &request.available_tools;
 
         if options.maxTokens > 0 {
             let usageRatio = currentTokens as f64 / options.maxTokens as f64;
@@ -2545,7 +2617,7 @@ impl EnhancedAIService {
                 mask_api_key_fingerprint(&runtime.modelConfig.apiKey),
             );
             ChatGuidanceInbox::modelRequest(options.guidanceInbox.as_ref(), &toolCall,
-                service.send_message(options.provider_request(runtime, currentChatHistory, availableTools))).await
+                service.send_message(request)).await
         };
         let Some(responseResult) = responseResult else {
             self.pauseModelRequest(runtime, &turnUsage, &tokenRequest).await;
@@ -2570,18 +2642,7 @@ impl EnhancedAIService {
             return Ok(false);
         }
 
-        if !options.isSubTask {
-            self.setInputProcessingState(InputProcessingState::Receiving {
-                message: "enhanced_receiving_tool_result".to_string(),
-            });
-        }
-
-        if !self.isExecutionContextActive(context) {
-            tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
-            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
-            return Ok(false);
-        }
-
+        let mut isFirstChunk = true;
         let activeExecutionState = self.shared_state.clone();
         let mut chunkCount = 0usize;
         let mut totalChars = 0usize;
@@ -2592,6 +2653,11 @@ impl EnhancedAIService {
                     || collectionError.is_some()
                 {
                     return;
+                }
+                if !options.isSubTask && Self::startsAttemptOutput(&event, &mut isFirstChunk) {
+                    self.setInputProcessingState(InputProcessingState::Receiving {
+                        message: "enhanced_receiving_tool_result".into(),
+                    });
                 }
                 if event.has_model_output() {
                     tokenRequest.markFirstOutput();
@@ -2619,6 +2685,7 @@ impl EnhancedAIService {
             return Ok(false);
         }
         ensure_response_completed(response.as_ref())?;
+        self.record_window_measurement(context, &tokenRequest);
         AppLogger::v_with_level(
             TAG,
             &format!(
@@ -3193,6 +3260,7 @@ async fn applyToolPromptComposeHooksToAvailableTools(
     let hookContext = ToolExecutionManager::scopeToolRuntimeContext(toolContext,
         prompt_hooks.dispatchToolPromptComposeHooks(PromptHookContext {
         stage: "filter_tool_call_tools".to_string(),
+        tools_enabled: Some(true),
         chat_id: chatId.clone(),
         function_type: Some(function_type_name(&functionType).to_string()),
         prompt_function_type: promptFunctionType
@@ -3393,14 +3461,15 @@ mod provider_error_callback_tests {
 
     impl SendMessageCallbacks for SwitchCallback {
         /// Observes the fully composed target before restoring the previous device prompt.
-        fn onSystemPrompt(&self, system: &mut String) -> Result<Option<PromptTurn>, String> {
+        fn onSystemPrompt(&self, system: &mut String, toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
             assert_eq!(system, "target after hooks");
+            if !toolsEnabled { return Ok(None); }
             *system = "previous device".into();
             Ok(Some(PromptTurn::new(PromptTurnKind::SWITCH, "device delta")))
         }
 
         /// Rejects unrelated error delivery in this prompt-only fixture.
-        fn onNonFatalError(&self, _: String) { panic!("unexpected provider error"); }
+        fn onNonFatalError(&self, _: ProviderNotice) { panic!("unexpected provider error"); }
 
         /// Rejects unrelated compaction in this prompt-only fixture.
         fn onTokenLimitExceeded(&self) { panic!("unexpected compaction"); }
@@ -3458,6 +3527,30 @@ mod provider_error_callback_tests {
         assert_eq!(next["messages"][1]["content"][0]["signature"], "sig");
     }
 
+    /// Old device instructions must not replace the current tool-free system prompt.
+    #[test]
+    fn disabled_tools_preserve_fresh_prompt_across_device_switches() {
+        let mut prefix = PromptTurn::new(PromptTurnKind::SYSTEM, "previous device");
+        let mut delta = PromptTurn::new(PromptTurnKind::SWITCH, "previous terminal");
+        prefix.metadata.insert(SWITCH_EXTENSION.into(), true.into());
+        delta.metadata.insert(SWITCH_EXTENSION.into(), true.into());
+        let handoff = PromptTurn::new(PromptTurnKind::SWITCH, "user handoff");
+        let mut history = vec![prefix, delta, handoff.clone()];
+        let pinnedSystem = EnhancedAIService::takeDevicePrompt(&mut history, true);
+        assert_eq!(history, [handoff.clone()]);
+        history.insert(0, PromptTurn::new(PromptTurnKind::SYSTEM, "target after hooks"));
+        let result = EnhancedAIService::finalizeHistory(
+            history, HistoryFinalization { pinnedSystem, toolsDisabled: true, fileDirectory: None },
+            Some(&SwitchCallback), "question", "question",
+        ).unwrap();
+        assert_eq!(result, [
+            PromptTurn::new(PromptTurnKind::SYSTEM, "target after hooks"),
+            handoff,
+            PromptTurn::new(PromptTurnKind::USER, "question"),
+        ]);
+    }
+
+    /// Keeps normal device replay intact when tools are enabled.
     #[test]
     fn environment_switch_finalizes_prefix_and_current_input_once() {
         for hasCurrentInput in [false, true] {
@@ -3493,8 +3586,8 @@ mod provider_error_callback_tests {
 
     impl SendMessageCallbacks for CallbackEvents {
         /// Retains the complete provider error without altering its text.
-        fn onNonFatalError(&self, error: String) {
-            self.errors.lock().unwrap().push(error);
+        fn onNonFatalError(&self, notice: ProviderNotice) {
+            self.errors.lock().unwrap().push(notice.to_string());
         }
 
         /// Records compaction requests independently from retry failures.
@@ -3508,7 +3601,7 @@ mod provider_error_callback_tests {
     fn retry_error_reaches_chat_callbacks_without_legacy_function() {
         let events = Arc::new(CallbackEvents::default());
         let callback = provider_error_callback(None, Some(events.clone())).unwrap();
-        callback("HTTP 503: no_healthy_account，正在进行第 1 次重试...".to_string());
+        callback(ProviderNotice::Retry { message: "HTTP 503: no_healthy_account".into(), attempt: 1 });
         assert_eq!(
             *events.errors.lock().unwrap(),
             ["HTTP 503: no_healthy_account，正在进行第 1 次重试..."]
@@ -3528,7 +3621,7 @@ mod provider_error_callback_tests {
 
         let events = Arc::new(CallbackEvents::default());
         let callback = provider_error_callback(Some(recordLegacyError), Some(events.clone())).unwrap();
-        callback("HTTP 400: context length exceeded".to_string());
+        callback(ProviderNotice::Warning("HTTP 400: context length exceeded".into()));
         assert_eq!(*LEGACY_ERRORS.lock().unwrap(), ["HTTP 400: context length exceeded"]);
         assert_eq!(*events.errors.lock().unwrap(), ["HTTP 400: context length exceeded"]);
     }
@@ -3536,8 +3629,8 @@ mod provider_error_callback_tests {
 
 #[cfg(test)]
 mod estimate_hook_tests {
-    use super::*;
     use std::sync::Mutex;
+    use super::*;
     use crate::chat::hooks::PromptHookRegistry::{
         PromptEstimateFinalizeHook, PromptEstimateHistoryHook, PromptFinalizeHook,
         PromptHistoryHook, PromptHookFuture, PromptHookMutation,
@@ -3557,6 +3650,7 @@ mod estimate_hook_tests {
                 fn on_event_async<'a>(&'a self, context: &'a PromptHookContext) -> PromptHookFuture<'a> {
                     Box::pin(async move {
                         if context.chat_id.as_deref() != Some("estimate-routing-test") { return Ok(None); }
+                        assert_eq!(context.tools_enabled, Some(false));
                         self.events.lock().unwrap().push(format!("{}:{}", $name, context.stage));
                         if context.metadata.get("fail") == Some(&json!(true)) {
                             return Err("estimate hook failed".into());
@@ -3585,6 +3679,7 @@ mod estimate_hook_tests {
         prompt_hooks.registerPromptFinalizeHook(probe.clone());
         prompt_hooks.registerPromptEstimateFinalizeHook(probe);
         let dispatcher = RuntimePromptHistoryHooks {
+            toolsEnabled: false,
             purpose: PromptPreparationPurpose::Estimate,
             prompt_hooks: prompt_hooks.clone(),
         };
@@ -3598,6 +3693,7 @@ mod estimate_hook_tests {
         history.stage = "after_prepare_history".into();
         history = dispatcher.dispatch_prompt_history_hooks(history).await.unwrap();
         let context = PromptHookContext {
+            tools_enabled: Some(false),
             chat_id: history.chat_id, prepared_history: history.prepared_history,
             processed_input: Some(history.processed_input), ..Default::default()
         };
@@ -4026,7 +4122,7 @@ mod cancellation_tests {
 
 #[cfg(test)]
 mod guidance_tests {
-    use super::{ChatGuidance, ChatGuidanceInbox, EnhancedAISharedState, SendMessageOptions};
+    use super::{ChatGuidanceMessage, AttachmentInfo, ChatGuidance, ChatGuidanceInbox, EnhancedAISharedState, SendMessageOptions};
     use std::sync::atomic::AtomicBool;
 
     #[tokio::test]
@@ -4036,7 +4132,7 @@ mod guidance_tests {
         let mut request = Box::pin(ChatGuidanceInbox::modelRequest(
             Some(&inbox), &tool, std::future::pending::<()>(),
         ));
-        inbox.enqueue("next round".into()).unwrap();
+        inbox.enqueue("next round", &[]).unwrap();
         assert!(futures_util::poll!(&mut request).is_pending());
         assert!(inbox.enqueueWaiting(1));
         assert!(inbox.withdrawWaiting(1));
@@ -4044,7 +4140,7 @@ mod guidance_tests {
         assert!(inbox.enqueueWaiting(2));
         assert!(futures_util::poll!(&mut request).is_ready());
         assert!(!inbox.withdrawWaiting(2));
-        assert_eq!(inbox.drainOrClose(), [ChatGuidance::Text("next round".into()), ChatGuidance::Waiting(2)]);
+        assert_eq!(inbox.drainOrClose(), [ChatGuidance::Text(ChatGuidanceMessage { text: "next round".into(), attachments: vec![] }), ChatGuidance::Waiting(2)]);
     }
 
     #[tokio::test]
@@ -4068,13 +4164,13 @@ mod guidance_tests {
         assert!(inbox.withdrawWaiting(1));
         assert!(!inbox.reserveAtToolBoundary());
         assert!(inbox.enqueueWaiting(2));
-        inbox.enqueue("continue".into()).unwrap();
+        inbox.enqueue("continue", &[]).unwrap();
         assert!(inbox.enqueueWaiting(3));
         assert!(inbox.reserveAtToolBoundary());
         assert!(!inbox.withdrawWaiting(2));
         assert!(inbox.enqueueWaiting(4));
         assert!(inbox.withdrawWaiting(4));
-        assert_eq!(inbox.drainOrClose(), [ChatGuidance::Waiting(2), ChatGuidance::Text("continue".into()), ChatGuidance::Waiting(3)]);
+        assert_eq!(inbox.drainOrClose(), [ChatGuidance::Waiting(2), ChatGuidance::Text(ChatGuidanceMessage { text: "continue".into(), attachments: vec![] }), ChatGuidance::Waiting(3)]);
         assert!(inbox.claimWaitingCommit(2));
         assert!(!inbox.claimWaitingCommit(2));
         assert_eq!(inbox.closeAndClear(), [3]);
@@ -4086,15 +4182,30 @@ mod guidance_tests {
     fn inbox_clones_share_fifo_guidance_with_the_provider_worker() {
         let inbox = ChatGuidanceInbox::default();
         let worker = inbox.clone();
-        inbox.enqueue("first".to_string()).unwrap();
-        worker.enqueue("second".to_string()).unwrap();
+        let image = AttachmentInfo::new("/photo.png".into(), "photo.png".into(), "image/png".into(), 42);
+        inbox.enqueue(" first ", &[]).unwrap();
+        worker.enqueue("second", std::slice::from_ref(&image)).unwrap();
 
         assert!(worker.hasPending());
         assert_eq!(
             worker.drainOrClose(),
-            vec![ChatGuidance::Text("first".into()), ChatGuidance::Text("second".into())]
+            vec![ChatGuidance::Text(ChatGuidanceMessage { text: "first".into(), attachments: vec![] }), ChatGuidance::Text(ChatGuidanceMessage { text: "second".into(), attachments: vec![image] })]
         );
         assert!(inbox.isAccepting());
+        assert!(!inbox.hasPending());
+    }
+
+    /// A long paste can be the entire submission, including during a batch commit.
+    #[test]
+    fn guidance_accepts_inline_attachments_without_text() {
+        let inbox = ChatGuidanceInbox::default();
+        let mut paste = AttachmentInfo::new("pasted_text_1".into(), "paste.txt".into(), "text/plain".into(), 5);
+        paste.content = "hello".into();
+        assert!(inbox.enqueue(" ", &[]).is_err());
+        inbox.enqueue(" ", std::slice::from_ref(&paste)).unwrap();
+        assert_eq!(inbox.drainPending(), vec![ChatGuidance::Text(ChatGuidanceMessage {
+            text: String::new(), attachments: vec![paste],
+        })]);
         assert!(!inbox.hasPending());
     }
 
@@ -4104,17 +4215,17 @@ mod guidance_tests {
 
         assert!(inbox.drainOrClose().is_empty());
         assert!(!inbox.isAccepting());
-        assert!(inbox.enqueue("too late".to_string()).is_err());
+        assert!(inbox.enqueue("too late", &[]).is_err());
     }
 
     #[test]
     fn cancellation_discards_only_uncommitted_guidance() {
         let inbox = ChatGuidanceInbox::default();
-        inbox.enqueue("pending".to_string()).unwrap();
+        inbox.enqueue("pending", &[]).unwrap();
 
         inbox.closeAndClear();
         assert!(!inbox.hasPending());
-        assert!(inbox.enqueue("after cancellation".to_string()).is_err());
+        assert!(inbox.enqueue("after cancellation", &[]).is_err());
     }
 
     #[test]
@@ -4134,7 +4245,7 @@ mod guidance_tests {
             .guidanceInbox
             .as_ref()
             .unwrap()
-            .enqueue("guide the next request".to_string())
+            .enqueue("guide the next request", &[])
             .unwrap();
         assert!(registered.guidanceInbox.as_ref().unwrap().hasPending());
     }

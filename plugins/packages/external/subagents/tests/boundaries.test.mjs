@@ -78,7 +78,7 @@ test("concurrency settings survive repository recreation", async () => {
   });
   const { Repository } = runtime.load("./storage");
   const first = new Repository();
-  assert.equal(await first.loadLimit(), 8);
+  assert.equal(await first.loadLimit(), 64);
   await first.saveLimit(3);
   assert.equal(await new Repository().loadLimit(), 3);
   await first.saveSettings({defaultWaitMs: 10000, allowNested: false, expandPanel: true});

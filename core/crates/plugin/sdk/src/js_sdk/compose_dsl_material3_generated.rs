@@ -197,6 +197,8 @@ pub struct ComposeGeneratedColumnProps {
     pub horizontalAlignment: Option<ComposeAlignment>,
     /// Vertical spacing and placement strategy for child nodes.
     pub verticalArrangement: Option<ComposeArrangement>,
+    /// Called when the user activates the component.
+    pub onClick: Option<Arc<dyn Fn() -> ComposeGeneratedRowPropsOnClickOutput + Send + Sync>>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
 }
@@ -565,6 +567,7 @@ pub struct ComposeGeneratedDismissibleDrawerSheetProps {
     pub drawerTonalElevation: Option<f64>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub drawerContainerColor: Option<ComposeColor>,
 }
 /// Properties configuring a navigation drawer that can be opened, closed, and dismissed with gestures.
 pub struct ComposeGeneratedDismissibleNavigationDrawerProps {
@@ -578,6 +581,7 @@ pub struct ComposeGeneratedDismissibleNavigationDrawerProps {
     pub gesturesEnabled: Option<bool>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub drawerWidth: Option<f64>,
 }
 /// Properties configuring a horizontal separator between adjacent regions of content.
 pub struct ComposeGeneratedDividerProps {
@@ -607,6 +611,7 @@ pub struct ComposeGeneratedDropdownMenuProps {
     pub properties: Option<ComposeGeneratedDropdownMenuPropsProperties>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub tonalElevation: Option<f64>,
 }
 /// Properties configuring an elevated assist action chip with label, optional icons, enabled state, and click handling.
 pub struct ComposeGeneratedElevatedAssistChipProps {
@@ -689,6 +694,7 @@ pub struct ComposeGeneratedElevatedFilterChipProps {
     pub trailingIcon: Option<ComposeChildren>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub selectedContainerColor: Option<ComposeColor>,
 }
 /// Properties configuring an elevated suggestion chip that presents a recommended action.
 pub struct ComposeGeneratedElevatedSuggestionChipProps {
@@ -835,6 +841,7 @@ pub struct ComposeGeneratedFilterChipProps {
     pub trailingIcon: Option<ComposeChildren>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub selectedContainerColor: Option<ComposeColor>,
 }
 /// Properties configuring a floating action button for a prominent screen-level action.
 pub struct ComposeGeneratedFloatingActionButtonProps {
@@ -902,6 +909,9 @@ pub struct ComposeGeneratedInputChipProps {
     pub trailingIcon: Option<ComposeChildren>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub onDelete: Option<Arc<dyn Fn() -> ComposeGeneratedInputChipPropsOnClickOutput + Send + Sync>>,
+    pub onDismiss: Option<Arc<dyn Fn() -> ComposeGeneratedInputChipPropsOnClickOutput + Send + Sync>>,
+    pub selectedContainerColor: Option<ComposeColor>,
 }
 /// Properties configuring a large floating action button for a prominent screen-level action.
 pub struct ComposeGeneratedLargeFloatingActionButtonProps {
@@ -935,6 +945,8 @@ pub struct ComposeGeneratedLeadingIconTabProps {
     pub text: ComposeChildren,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub selectedContentColor: Option<ComposeColor>,
+    pub unselectedContentColor: Option<ComposeColor>,
 }
 /// Properties configuring a Material list row with headline, supporting, overline, leading, and trailing content slots.
 pub struct ComposeGeneratedListItemProps {
@@ -967,6 +979,7 @@ pub struct ComposeGeneratedModalDrawerSheetProps {
     pub drawerTonalElevation: Option<f64>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub drawerContainerColor: Option<ComposeColor>,
 }
 /// Properties configuring a modal navigation drawer with gesture handling and separate drawer and body content.
 pub struct ComposeGeneratedModalNavigationDrawerProps {
@@ -980,6 +993,7 @@ pub struct ComposeGeneratedModalNavigationDrawerProps {
     pub gesturesEnabled: Option<bool>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub drawerWidth: Option<f64>,
 }
 /// Properties configuring a modal wide navigation rail with collapsible header and navigation content.
 pub struct ComposeGeneratedModalWideNavigationRailProps {
@@ -1010,6 +1024,7 @@ pub struct ComposeGeneratedNavigationBarProps {
     pub tonalElevation: Option<f64>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub selectedIndex: Option<f64>,
 }
 /// Properties configuring a selectable destination row within a navigation drawer.
 pub struct ComposeGeneratedNavigationDrawerItemProps {
@@ -1041,6 +1056,7 @@ pub struct ComposeGeneratedNavigationRailProps {
     pub header: Option<ComposeChildren>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub selectedIndex: Option<f64>,
 }
 /// Properties configuring a selectable destination item within a navigation rail.
 pub struct ComposeGeneratedNavigationRailItemProps {
@@ -1151,6 +1167,7 @@ pub struct ComposeGeneratedPermanentDrawerSheetProps {
     pub drawerTonalElevation: Option<f64>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub drawerContainerColor: Option<ComposeColor>,
 }
 /// Properties configuring an always-visible navigation drawer with separate drawer and body content.
 pub struct ComposeGeneratedPermanentNavigationDrawerProps {
@@ -1162,6 +1179,7 @@ pub struct ComposeGeneratedPermanentNavigationDrawerProps {
     pub drawerContent: ComposeChildren,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub drawerWidth: Option<f64>,
 }
 /// Properties configuring a primary tab strip that scrolls when its tabs exceed the available width.
 pub struct ComposeGeneratedPrimaryScrollableTabRowProps {
@@ -1310,6 +1328,8 @@ pub struct ComposeGeneratedShortNavigationBarProps {
     pub contentColor: Option<ComposeColor>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub selectedIndex: Option<f64>,
+    pub tonalElevation: Option<f64>,
 }
 /// Properties configuring a selectable destination item within a compact navigation bar.
 pub struct ComposeGeneratedShortNavigationBarItemProps {
@@ -1328,6 +1348,8 @@ pub struct ComposeGeneratedShortNavigationBarItemProps {
     pub selected: bool,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub selectedIcon: Option<ComposeChildren>,
+    pub badge: Option<ComposeChildren>,
 }
 /// Properties configuring a small floating action button for a prominent screen-level action.
 pub struct ComposeGeneratedSmallFloatingActionButtonProps {
@@ -1361,6 +1383,8 @@ pub struct ComposeGeneratedSnackbarProps {
     pub dismissAction: Option<ComposeChildren>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub actionContentColor: Option<ComposeColor>,
+    pub dismissActionContentColor: Option<ComposeColor>,
 }
 /// Properties configuring a suggestion chip that presents a recommended action.
 pub struct ComposeGeneratedSuggestionChipProps {
@@ -1391,6 +1415,8 @@ pub struct ComposeGeneratedTabProps {
     pub selected: bool,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub selectedContentColor: Option<ComposeColor>,
+    pub unselectedContentColor: Option<ComposeColor>,
 }
 /// Properties configuring a low-emphasis text action button with configurable content, colors, padding, and click handling.
 pub struct ComposeGeneratedTextButtonProps {
@@ -1531,6 +1557,19 @@ pub struct ComposeGeneratedDisableSelectionProps {
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
 }
+/// Named source fields recognized inside an image model.
+pub struct ComposeImageSource {
+    pub url: Option<String>,
+    pub uri: Option<String>,
+    pub path: Option<String>,
+    pub fileUri: Option<String>,
+    pub src: Option<String>,
+}
+/// Image source passed directly or as a structured model.
+pub enum ComposeImageModel {
+    Variant1(String),
+    Variant2(ComposeImageSource),
+}
 /// Properties configuring an image node supporting local, URI, URL, resource, and icon sources with scaling and accessibility controls.
 pub struct ComposeGeneratedImageProps {
     /// Common layout, sizing, semantics, and modifier properties applied to this node.
@@ -1561,6 +1600,10 @@ pub struct ComposeGeneratedImageProps {
     pub url: Option<String>,
     /// Drawing order relative to sibling nodes; larger values render above smaller values.
     pub zIndex: Option<f64>,
+    pub model: Option<ComposeImageModel>,
+    pub data: Option<ComposeImageModel>,
+    pub tint: Option<ComposeColor>,
+    pub size: Option<f64>,
 }
 /// Properties configuring a scope that enables text selection across its child content.
 pub struct ComposeGeneratedSelectionContainerProps {
@@ -1725,6 +1768,7 @@ pub struct ComposeMaterial3GeneratedUiFactoryRegistry {
     pub ShortNavigationBar: ComposeNodeFactory<ComposeGeneratedShortNavigationBarProps>,
     /// Factory used to construct Short Navigation Bar Item nodes from their typed properties.
     pub ShortNavigationBarItem: ComposeNodeFactory<ComposeGeneratedShortNavigationBarItemProps>,
+    pub NavigationBarItem: ComposeNodeFactory<ComposeGeneratedShortNavigationBarItemProps>,
     /// Factory used to construct Small Floating Action Button nodes from their typed properties.
     pub SmallFloatingActionButton:
         ComposeNodeFactory<ComposeGeneratedSmallFloatingActionButtonProps>,
@@ -1754,6 +1798,7 @@ pub struct ComposeMaterial3GeneratedUiFactoryRegistry {
     pub DisableSelection: ComposeNodeFactory<ComposeGeneratedDisableSelectionProps>,
     /// Factory used to construct Image nodes from their typed properties.
     pub Image: ComposeNodeFactory<ComposeGeneratedImageProps>,
+    pub AsyncImage: ComposeNodeFactory<ComposeGeneratedImageProps>,
     /// Factory used to construct Selection Container nodes from their typed properties.
     pub SelectionContainer: ComposeNodeFactory<ComposeGeneratedSelectionContainerProps>,
     /// Factory used to construct Canvas nodes from their typed properties.

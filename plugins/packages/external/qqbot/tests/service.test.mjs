@@ -44,6 +44,11 @@ function fixture(options = {}) {
         decisions.push(request);
         return { text: options.decide ? await options.decide(request) : "SKIP" };
       },
+      /** Models exact-ID lookups against the native chat table. */
+      async listChats({ chat_ids }) {
+        const ids = options.chatExists ? chat_ids.filter(options.chatExists) : chat_ids;
+        return { chats: ids.map(id => ({ id })) };
+      },
       async createNew(request) { created.push(request); return { chatId: `chat-${created.length}`, createdAt: time.Date.now() }; },
       async updateTitle() {}, async updateGroup() {},
       async sendMessage(request) {
@@ -134,6 +139,36 @@ test("automatic replies use independent durable chats and authoritative waifu sn
   assert.deepEqual(plain(history.messages.filter(message => message.direction !== "outgoing").map(message => message.messageId)).sort(), ["one", "three"]);
   assert.notEqual(f.config.bindings["c2c:bob"], f.config.bindings["c2c:alice"]);
   assert.ok(f.config.bindings["c2c:alice"] && f.config.bindings["c2c:bob"]);
+  await f.complete(f.service.receive({ action: "stop" }));
+});
+
+test("a deleted QQ chat is rebound once and the next reply reuses the new chat", async () => {
+  const f = fixture({ initialConfig: { bindings: { "c2c:alice": "deleted" } }, chatExists: id => id !== "deleted" });
+  await f.complete(f.service.receive({ action: "start" }));
+  await f.complete(f.service.receive({ action: "auto_configure", params: { enabled: true, character_selection: "card:chosen" } }));
+  f.socket.frame(c2c("first", "alice"));
+  await f.time.advance(1000);
+  const [session] = (await f.service.channel({ action: "conversations" })).conversations;
+  assert.equal(session.chatId, "chat-1");
+  assert.equal(f.config.bindings["c2c:alice"], session.chatId);
+  assert.equal(f.created[0].input["com.operit.character_cards"].selection, "card:chosen");
+  f.socket.frame(c2c("second", "alice"));
+  await f.time.advance(1000);
+  assert.equal(f.created.length, 1);
+  assert.deepEqual(f.submitted.map(request => request.chatId), ["chat-1", "chat-1"]);
+  assert.deepEqual(f.http.filter(request => request.url.endsWith("/messages")).map(request => request.body.msg_id), ["first", "second"]);
+  await f.complete(f.service.receive({ action: "stop" }));
+});
+
+test("a failed chat lookup leaves the saved QQ binding intact", async () => {
+  const f = fixture({ initialConfig: { bindings: { "c2c:alice": "original" } }, chatExists: () => { throw Error("lookup failed"); } });
+  await f.complete(f.service.channel({ action: "manage", command: "start", autoReply: true }));
+  f.socket.frame(c2c("first", "alice"));
+  await f.time.advance(1000);
+  assert.match(f.config.deliveries[0].error, /lookup failed/);
+  assert.equal(f.config.bindings["c2c:alice"], "original");
+  assert.equal(f.created.length, 0);
+  assert.equal(f.submitted.length, 0);
   await f.complete(f.service.receive({ action: "stop" }));
 });
 
@@ -607,6 +642,19 @@ test("an already bound QQ group chat shows ordinary messages even with auto-repl
   await reopened.complete(reopened.service.receive({ action: "stop" }));
 });
 
+test("silent QQ group messages keep their channel history without reopening a deleted chat", async () => {
+  const f = fixture({ initialConfig: { bindings: { "group:group-a": "deleted" } }, chatExists: id => id !== "deleted" });
+  await f.complete(f.service.receive({ action: "start" }));
+  f.socket.frame(groupMessage("ordinary", "alice", "group-a", false));
+  await f.time.advance(500);
+  assert.equal(f.created.length, 0);
+  assert.equal(f.recorded.length, 0);
+  const [session] = (await f.service.channel({ action: "conversations" })).conversations;
+  const history = await f.service.channel({ action: "history", conversationKey: session.key });
+  assert.equal(history.messages[0].messageId, "ordinary");
+  await f.complete(f.service.receive({ action: "stop" }));
+});
+
 test("a queued QQ group reply can be replaced without losing the older user message", async () => {
   const f = fixture({ initialConfig: { bindings: { "group:group-a": "existing-group-chat" } } });
   await f.complete(f.service.receive({ action: "start" }));
@@ -660,6 +708,21 @@ test("member isolation uses individual model chats and filters history while pre
   await assert.rejects(f.service.receive({action:"chat_context",chatId:root}),/隔离/);
   await f.complete(f.service.receive({action:"stop"}));
 });
+test("QQ member replies replace only the deleted member chat under the existing group", async () => {
+  const f = fixture({ chatExists: id => id !== "chat-2" });
+  await f.complete(f.service.receive({ action: "start" }));
+  await f.complete(f.service.receive({ action: "auto_configure", params: { enabled: true, group_context: "member" } }));
+  f.socket.frame(groupMessage("first", "alice"));
+  await f.time.advance(1000);
+  f.socket.frame(groupMessage("second", "alice"));
+  await f.time.advance(1000);
+  assert.deepEqual(f.submitted.map(request => request.chatId), ["chat-2", "chat-3"]);
+  assert.equal(f.created[2].parentChatId, "chat-1");
+  assert.deepEqual(Object.values(f.config.memberBindings), ["chat-3"]);
+  assert.deepEqual(f.recorded.map(request => request.chatId), ["chat-1", "chat-1"]);
+  await f.complete(f.service.receive({ action: "stop" }));
+});
+
 test("QQ member isolation interrupts the same member while another member keeps generating", async () => {
   const f = fixture({ deferReply: true });
   await f.complete(f.service.receive({ action: "start" }));

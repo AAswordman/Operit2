@@ -116,8 +116,8 @@ test("a provider change during embedding rejects the obsolete write without crea
   release(); await assert.rejects(pending, /record guard failed/u); assert.equal(env.records().length, 0);
 });
 
-/** Proves historical vectors are built explicitly with bounded parallel batch requests. */
-test("explicit rebuild uses concurrent indexed batches and query never builds historical vectors", async t => {
+/** Proves historical sources are repaired in bounded batches and reused. */
+test("search repairs missing vectors in bounded batches and reuses the repaired corpus", async t => {
   const env = await environment(t);
   await env.repository.run(async session => {
     const state = await session.readMemorySpace(ownerKey), now = Date.now();
@@ -126,13 +126,11 @@ test("explicit rebuild uses concurrent indexed batches and query never builds hi
     await session.writeMemorySpace(ownerKey, state);
   });
   await env.enable();
-  await assert.rejects(env.repository.run(session => session.searchMemories(options())), /index is incomplete/u);
-  assert.deepEqual(env.requests.map(request => request.input), [["travel"]]);
   let active = 0, peak = 0;
   env.provider(async texts => { active += 1; peak = Math.max(peak, active); await new Promise(resolve => setTimeout(resolve, 10)); active -= 1; return texts.map(() => [1, 0]); });
   env.requests.length = 0;
-  assert.equal(await env.repository.run(session => session.rebuildMemoryEmbeddings(ownerKey)), 130);
-  assert.deepEqual(env.requests.map(request => request.input.length), [20, 20, 20, 20, 20, 20, 10]); assert.equal(peak, 4);
+  assert.equal((await env.repository.run(session => session.searchMemories(options()))).length, 1);
+  assert.deepEqual(env.requests.map(request => request.input.length), [1, 20, 20, 20, 20, 20, 20, 10]); assert.equal(peak, 4);
   assert.equal(env.records().filter(row => row.value.embedding !== null).length, 130);
   env.requests.length = 0; await env.repository.run(session => session.searchMemories(options())); assert.equal(env.requests.length, 1);
 });
@@ -177,11 +175,16 @@ test("released memory settings gain defaults on read and reject invalid saved va
   }
 });
 
-/** Proves dimension drift is an explicit index error without query-time index mutation. */
-test("provider dimension changes require an explicit rebuild", async t => {
+/** Rejects inconsistent provider responses before replacing a single vector. */
+test("provider dimension changes repair automatically when query and sources agree", async t => {
   const env = await environment(t); await env.enable(); await env.repository.run(session => session.createMemory(ownerKey, values("A")));
-  const before = env.records(); env.provider(async texts => texts.map(() => [1, 0, 0]));
-  await assert.rejects(env.repository.run(session => session.searchMemories(options())), /dimensions changed/u); assert.deepEqual(env.records(), before);
+  const before = env.records();
+  env.provider(async texts => texts.map(value => value === "travel" ? [1, 0, 0] : [1, 0]));
+  await assert.rejects(env.repository.run(session => session.searchMemories(options())), error => error.reason === "response");
+  assert.deepEqual(env.records(), before);
+  env.provider(async texts => texts.map(() => [1, 0, 0]));
+  assert.equal((await env.repository.run(session => session.searchMemories(options())))[0].title, "A");
+  assert.deepEqual(env.records()[0].value.embedding.vector, [1, 0, 0]);
 });
 
 /** Proves a document source, its chunks and its vectors share deletion semantics. */
@@ -194,7 +197,10 @@ test("document imports batch source embeddings and deletion removes every associ
     await session.writeMemorySpace(ownerKey, state);
   });
   assert.equal(env.requests.length, 1); assert.deepEqual(env.requests[0].input, ["north trip", "unrelated"]);
+  env.disk.storage.inspect(sql => sql.prepare("UPDATE records SET value=json_remove(value,'$.embedding') WHERE collection='chunks' AND key=?").run(ownerKey + "/c1"));
+  env.requests.length = 0;
   const hits = await env.repository.run(session => session.searchMemoryChunks(ownerKey, memory.id, "travel", 1)); assert.equal(hits.chunks[0].id, "c1");
+  assert.deepEqual(env.requests.map(request => request.input), [["travel"], ["north trip"]]);
   env.disk.clearCalls(); await env.repository.run(session => session.deleteMemory(ownerKey, memory.id));
   assert.equal(env.records().length, 0); assert.equal(env.records("chunks").length, 0); assert.equal(env.records("embeddings").length, 0);
   const commits = env.disk.calls.filter(call => call.method === "storage.commit"); assert.equal(commits.length, 1); assert.equal(commits[0].args[0].length, 3);
@@ -209,19 +215,39 @@ test("database pagination excludes delivered identities before its result limit"
   assert.equal(result.items.length, 1); assert.equal(result.items[0].id, second.id); assert.equal(result.excludedBySnapshotCount, 1);
 });
 
-/** Rejects stale synchronized source envelopes without repairing them during retrieval. */
-test("changed source text requires rebuilding its persisted vector", async t => {
+/** Concurrent queries share repairs, and valid and out-of-scope records remain untouched. */
+test("search repairs only stale sources in scope once", async t => {
   const env = await environment(t); await env.enable();
-  await env.repository.run(session => session.createMemory(ownerKey, values("A", "north trip")));
-  env.disk.storage.inspect(sql => {
-    sql.prepare("UPDATE records SET value=json_set(value,'$.record.content',?) WHERE collection='memories'").run("changed source");
+  for (const title of ["stale", "valid", "outside"]) {
+    await env.repository.run(session => session.createMemory(ownerKey, { ...values(title), folderPath: title === "outside" ? "other" : "selected" }));
+  }
+  env.disk.storage.inspect(sql => sql.prepare("UPDATE records SET value=json_set(value,'$.record.content','north trip') WHERE collection='memories' AND json_extract(value,'$.record.title')<>'valid'").run());
+  const before = env.records(); env.requests.length = 0;
+  const searches = [1, 2].map(() => env.repository.run(session => session.searchMemories(options("travel", { folderPath: "selected" }))));
+  for (const items of await Promise.all(searches)) assert.equal(items[0].title, "stale");
+  assert.equal(env.requests.filter(request => request.input[0] === "north trip").length, 1);
+  const after = env.records();
+  for (const [index, row] of after.entries()) {
+    if (row.value.record.title === "stale") assert.equal(row.value.embedding.text, "north trip");
+    else assert.deepEqual(row, before[index]);
+  }
+});
+
+/** Protects work edited during a provider request without blocking unrelated retrieval. */
+test("automatic repair cannot overwrite an edit made during the embedding request", async t => {
+  const env = await environment(t);
+  const memory = await env.repository.run(session => session.createMemory(ownerKey, values("A", "old")));
+  await env.enable();
+  env.provider(async texts => {
+    if (texts[0] === "old") {
+      await env.repository.run(session => session.searchMemories(options("travel", { folderPath: "other" })));
+      await env.repository.run(session => session.updateMemory(ownerKey, memory.id, values("A", "new")));
+    }
+    return texts.map(() => [1, 0]);
   });
-  const before = env.records(); env.disk.clearCalls();
-  await assert.rejects(env.repository.run(session => session.searchMemories(options())), /rebuild memory embeddings/u);
-  assert.deepEqual(env.records(), before);
-  assert.equal(env.disk.calls.some(call => call.method === "storage.commit"), false);
-  await env.repository.run(session => session.rebuildMemoryEmbeddings(ownerKey));
-  assert.equal(env.records()[0].value.embedding.text, "changed source");
+  await assert.rejects(env.repository.run(session => session.searchMemories(options())), /version conflict/u);
+  assert.equal(env.records()[0].value.record.content, "new");
+  assert.equal(env.records()[0].value.embedding.text, "new");
 });
 
 /** Shares one ephemeral query vector across node recall and every selected document. */
@@ -280,12 +306,13 @@ test("warm derived indexes track external writers updates and deletions", async 
 });
 
 /** Reconciliation may update content without replacing its originating storage version. */
-test("warm indexes reject stale vectors even when an external reconciliation retains the source version", async t => {
+test("warm indexes repair stale vectors even when an external reconciliation retains the source version", async t => {
   const env = await environment(t); await env.enable();
   await env.repository.run(session => session.createMemory(ownerKey, values("A", "north trip")));
   await env.repository.run(session => session.searchMemoryPage(options()));
   env.disk.storage.inspect(sql => sql.prepare("UPDATE records SET value=json_set(value,'$.record.content',?) WHERE collection='memories'").run("changed source"));
-  await assert.rejects(env.repository.run(session => session.searchMemoryPage(options())), /rebuild memory embeddings/u);
+  assert.equal((await env.repository.run(session => session.searchMemoryPage(options()))).items.length, 0);
+  assert.equal(env.records()[0].value.embedding.text, "changed source");
 });
 
 /** Folder constraints must participate in native ANN search, including a rare scoped neighbor. */

@@ -1,7 +1,7 @@
 /** Describes the default shell and the common directory argument once per chat request. */
 export async function onEnvironmentPrompt(event: ToolPkg.SystemPromptComposeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
     const payload = event.eventPayload;
-    if (payload.stage !== "after_compose_system_prompt" || payload.promptFunctionType !== "CHAT") return null;
+    if (payload.toolsEnabled === false || payload.stage !== "after_compose_system_prompt" || payload.promptFunctionType !== "CHAT") return null;
     const terminal = await Tools.System.terminal.info();
     const profile = terminal.profiles.find(entry => entry.id === terminal.defaultProfileId);
     if (!profile) throw new Error("Default terminal profile is missing from the Host catalog");

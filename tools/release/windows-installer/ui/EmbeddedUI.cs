@@ -16,7 +16,8 @@ namespace Operit.Installer
         private Thread thread;
         private SetupWindow window;
         private Exception startupError;
-        private bool committed;
+        private string productCode;
+        private int? installResult;
         private bool finalizing;
         private SetupDiagnostics diagnostics;
         private long total;
@@ -63,6 +64,7 @@ namespace Operit.Installer
         {
             string folder = ResolveInstallationFolder(session["INSTALLFOLDER"]);
             string version = session["OPERIT_RELEASE_VERSION"];
+            productCode = session["ProductCode"];
             bool installed = session.EvaluateCondition("Installed");
             bool removing = string.Equals(session["REMOVE"], "ALL", StringComparison.OrdinalIgnoreCase);
             var operation = SetupOperationSelection.Resolve(removing,
@@ -125,6 +127,10 @@ namespace Operit.Installer
         public MessageResult ProcessMessage(InstallMessage messageType, Record record,
             MessageButtons buttons, MessageIcon icon, MessageDefaultButton defaultButton)
         {
+            // Upgrades can also report the removal of a related product.
+            if (messageType == InstallMessage.InstallEnd && record != null && record.FieldCount >= 3
+                && string.Equals(record.GetString(2), productCode, StringComparison.OrdinalIgnoreCase))
+                installResult = record.GetInteger(3);
             if (record != null && (messageType == InstallMessage.Info || messageType == InstallMessage.Warning))
                 diagnostics.Write(messageType.ToString(), record.ToString());
             if (messageType == InstallMessage.ActionStart && record != null)
@@ -137,7 +143,6 @@ namespace Operit.Installer
                     finalizing = true;
                     window.Dispatcher.Invoke(new Action(window.BeginFinalization));
                 }
-                if (action == "OperitInstallCompleted") committed = true;
                 string label = null;
                 if (action == "OperitCloseApplications") label = "正在关闭已运行的 Operit2…";
                 if (action == "OperitFinishRemoval") label = "正在清理应用入口及所选用户数据…";
@@ -174,21 +179,20 @@ namespace Operit.Installer
             }
             if (messageType == InstallMessage.Error || messageType == InstallMessage.FatalExit)
             {
-                committed = false;
                 int code = record != null && record.FieldCount >= 1 ? record.GetInteger(1) : 0;
-                diagnostics.AddFailure(code, record == null ? "Windows Installer 报告致命错误，但未提供错误记录。" : record.ToString());
-                window.Dispatcher.Invoke(new Action(window.ShowFailure));
+                string message = record == null ? "Windows Installer 报告致命错误，但未提供错误记录。" : record.ToString();
+                if (diagnostics.RecordMsiError(code, message, messageType == InstallMessage.FatalExit))
+                    window.Dispatcher.Invoke(new Action(window.ShowFailure));
             }
             if (messageType == InstallMessage.FilesInUse || messageType == InstallMessage.RMFilesInUse)
             {
-                committed = false;
                 diagnostics.AddFailure(0, "Operit2 或相关文件正在使用中。请退出 Operit2 的所有窗口、托盘和后台进程后重新运行安装程序。\r\n"
                     + (record == null ? "Windows Installer 未提供占用进程详情。" : record.ToString()), filesInUse: true);
                 window.Dispatcher.Invoke(new Action(window.ShowFailure));
                 return MessageResult.Cancel;
             }
             bool canceled = (bool)window.Dispatcher.Invoke(new Func<bool>(() => window.CancelRequested));
-            return canceled && !committed && !finalizing ? MessageResult.Cancel : MessageResult.OK;
+            return canceled && !installResult.HasValue && !finalizing ? MessageResult.Cancel : MessageResult.OK;
         }
 
         /// <summary>Converts MSI planning and execution ticks into a stable visible progress value.</summary>
@@ -203,8 +207,7 @@ namespace Operit.Installer
         /// <summary>Displays the final transaction result and waits until the user closes the window.</summary>
         public void Shutdown()
         {
-            bool success = committed && !diagnostics.HasErrors;
-            diagnostics.Write("Result", success ? "操作完成" : "操作未完成；用户请求取消：" + window.CancelRequested);
+            bool success = diagnostics.Complete(installResult, window.CancelRequested);
             window.Dispatcher.BeginInvoke(new Action(() => window.Complete(success)));
             thread.Join();
             start.Dispose();

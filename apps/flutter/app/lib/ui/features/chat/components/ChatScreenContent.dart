@@ -16,6 +16,7 @@ import '../../../../data/preferences/UserPreferencesManager.dart';
 import 'ChatCompactionMessage.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
+import '../../../common/components/ValueListenableSelector.dart';
 import '../../../theme/OperitThemeAssets.dart';
 import '../../../common/interactions/DrawerGestureExclusion.dart';
 import '../../../theme/OperitTheme.dart';
@@ -24,6 +25,7 @@ import '../tts/TtsPlaybackController.dart';
 import '../voice_input/ChatVoiceInputSession.dart';
 import 'ChatArea.dart';
 import 'ChatRuntimeScope.dart';
+import 'ChatReplyStatus.dart';
 import 'NewChatIntro.dart';
 import 'ChatLayoutMetrics.dart';
 import 'ChatMultiSelectBar.dart';
@@ -326,15 +328,14 @@ class ChatScreenContent extends StatelessWidget {
                           ignoring: isPreparingChatSwitch,
                           child: _StableChatTranscriptInsets(
                             child: visibleId == null
-                                ? _buildChatArea(context)
+                                ? _buildChatAreaWithStatus()
                                 : KeyedSubtree(
                                     key: ValueKey(visibleId),
                                     child: ChatRuntimeScope(
                                       chatCore: viewModel.chatCore,
                                       chatId: visibleId,
                                       snapshots: liveReplySnapshots,
-                                      child: _buildChatArea(
-                                        context,
+                                      child: _buildChatAreaWithStatus(
                                         visibleWindow,
                                         preview,
                                       ),
@@ -584,20 +585,54 @@ class ChatScreenContent extends StatelessWidget {
     };
   }
 
+  /// Only retry and failure transitions affect the transcript, not tool progress.
+  Widget _buildChatAreaWithStatus([ChatTranscriptWindow? window, bool preview = false]) {
+    return ValueListenableSelector<
+      core_proxy.InputProcessingState,
+      core_proxy.InputProcessingState?
+    >(
+      valueListenable: inputProcessingStateListenable,
+      select: (state) => switch (state.tag) {
+        'Retrying' || 'Error' => state,
+        _ => null,
+      },
+      builder: (context, status) => _buildChatArea(context, status, window, preview),
+    );
+  }
+
   /// Builds the scrollable chat area with message-level actions.
   Widget _buildChatArea(
-    BuildContext context, [
+    BuildContext context, core_proxy.InputProcessingState? status, [
     ChatTranscriptWindow? window,
     bool preview = false,
   ]) {
     final active =
         !preview && (window == null || window.chatId == currentChatId);
+    final chatId = active ? currentChatId : null;
     final background = active ? null : window?.state;
     return ChatArea(
       active: active,
       messages: preview ? previewMessages : messages,
       isLoading: active && loading,
       errorMessage: active ? errorMessage : null,
+      replyStatus:
+          status == null ||
+              chatId == null ||
+              hasNewerDisplayHistory ||
+              errorMessage != null
+          ? null
+          : ChatReplyStatus(
+              key: ValueKey(chatId),
+              message: status.message,
+              attempt: status.tag == 'Retrying' ? status.attempt : null,
+              onContinue:
+                  status.isError && !loading && showInput && !isMultiSelectMode
+                  ? () => viewModel.continueReply(
+                      chatId,
+                      context.l10n.chatContinueReply,
+                    )
+                  : null,
+            ),
       scrollController: window?.scroll ?? scrollController,
       currentChatId: preview ? previewChatId : currentChatId,
       fileDirectory: active ? fileDirectory : background?.currentFileDirectory,

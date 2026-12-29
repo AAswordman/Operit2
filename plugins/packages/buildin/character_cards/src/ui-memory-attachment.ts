@@ -1,3 +1,4 @@
+import { uiFeedback } from "./ui-feedback";
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Memory, Snapshot } from "./model";
 import type { UiPresentation, UiScreenSession } from "./ui-contributions";
@@ -35,7 +36,7 @@ export function renderMemoryAttachment(ctx: ComposeDslContext): ComposeNode {
   async function act(operation: () => Promise<void>): Promise<void> {
     assertOwner(); if (live.current.busy || live.current.finished) return;
     update({ busy: true, error: "" });
-    try { await operation(); assertOwner(); } catch (error) { assertOwner(); update({ error: String(error) }); }
+    try { await operation(); assertOwner(); } catch (error) { assertOwner(); update({ error: uiFeedback(error) }); }
     finally { update({ busy: false }); }
   }
   /** Reads only an existing folder and rejects a changed immutable scope. */

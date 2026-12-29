@@ -227,6 +227,10 @@
     {
       "version": 58,
       "hash": "0a75e32b05b7842e26c30a20e500d589239425c426cbbd10bb870babfb2a07a1"
+    },
+    {
+      "version": 59,
+      "hash": "55f7a803f7601389a01110602be0daa74e4ba17436e12053a100274046968ba1"
     }
   ]
 }
