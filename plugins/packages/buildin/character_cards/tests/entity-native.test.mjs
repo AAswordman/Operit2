@@ -662,6 +662,9 @@ test("native avatar gallery previews each frame and restores the default portrai
   const ui = mount(plugin, "edit", "card", id); await ui.load();
   const gallery = keyedNode(ui.render().tree, "entity-frame-gallery");
   assert.equal(composeNodes(gallery, node => node.type === "Image").length, 5);
+  /** Column drops onClick in the Flutter host, so every gallery target must stay a clickable Row. */
+  for (const name of ["moon", "sakura", "forest", "pulse", "koi"]) assert.equal(keyedNode(gallery, "entity-frame-" + name).type, "Row");
+  assert.equal(composeNodes(gallery, node => node.type === "Column" && node.props.onClick !== undefined).length, 0);
   for (const name of ["moon", "sakura", "forest", "pulse", "koi"]) {
     const key = "entity-frame-" + name;
     await click(ui, key);

@@ -385,14 +385,15 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
   function frameGallery(current: string | null): ComposeNode {
     return ctx.UI.Row({ key: "entity-frame-gallery", fillMaxWidth: true, spacing: 4 }, avatarFrames.map(({ id, label, uri }) => {
       const selected = current === uri;
-      return ctx.UI.Column({ key: "entity-frame-" + id, weight: 1, horizontalAlignment: "center", paddingVertical: 4, spacing: 2,
+      /** Uses a clickable Row because the Flutter host ignores onClick on Column nodes. */
+      return ctx.UI.Row({ key: "entity-frame-" + id, weight: 1, horizontalArrangement: "center", verticalAlignment: "center", paddingVertical: 4,
         ...(selected ? ui.rowStyle(true) : {}),
         ...(enabled ? { onClick: () => changeCard({ avatarFrameUri: uri }) } : {}),
-      }, [
+      }, [ctx.UI.Column({ horizontalAlignment: "center", spacing: 2 }, [
         ctx.UI.Image({ path: state.framePaths[uri], width: 38, height: 38, contentScale: "fit" }),
         ctx.UI.Text({ text: text(label), fontSize: 10.5, maxLines: 1, overflow: "ellipsis",
           fontWeight: selected ? "600" : "500", color: selected ? colors.primary : colors.onSurfaceVariant }),
-      ]);
+      ])]);
     }));
   }
   /** Shares one compact image panel between cards and groups. */
