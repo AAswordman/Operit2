@@ -130,7 +130,7 @@ class _WorkspaceFileBrowserContentState
         children: <Widget>[
           if (widget.protectWorkspaceRoots)
             FutureBuilder<(WorkspaceFileEntry, WorkspaceSyncUsage?)?>(
-              key: ValueKey((_currentPath, widget.initiallyExpandedPath)),
+              key: ValueKey(widget.rootLabel),
               future: _syncInfo,
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
@@ -409,28 +409,18 @@ class _WorkspaceFileBrowserContentState
       final roots = _currentPath.isEmpty
           ? entries
           : widget.onListWorkspaceFiles('');
-      final path = _currentPath.isEmpty
-          ? widget.initiallyExpandedPath
-          : _currentPath;
-      _syncInfo = _loadSyncInfo(roots, path)..ignore();
+      _syncInfo = _loadSyncInfo(roots)..ignore();
     }
   }
 
-  /// Resolves the selected managed root once per file listing, including nested paths.
+  /// Binds usage and settings to the workspace's shared root across all file tabs.
   Future<(WorkspaceFileEntry, WorkspaceSyncUsage?)?> _loadSyncInfo(
     Future<List<WorkspaceFileEntry>> roots,
-    String path,
   ) async {
-    final folders = await roots;
-    final root = folders
-        .where(
-          (entry) => path.isEmpty
-              ? entry.syncPolicyValid == false
-              : path == entry.relativePath ||
-                    path.startsWith('${entry.relativePath}/'),
-        )
+    final root = (await roots)
+        .where((entry) => entry.syncPolicyValid != null)
         .firstOrNull;
-    if (root == null || root.syncPolicyValid == null) return null;
+    if (root == null) return null;
     if (!root.syncPolicyValid!) return (root, null);
     final usage = await widget.clients.application
         .workspaceService()

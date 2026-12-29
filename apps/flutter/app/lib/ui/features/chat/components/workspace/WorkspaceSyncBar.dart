@@ -21,7 +21,7 @@ String _size(int bytes) {
   return '${number.toStringAsFixed(number == number.round() ? 0 : 1)} ${const ['B', 'KiB', 'MiB', 'GiB'][unit]}';
 }
 
-/// Shows the receiving device's quota for the shared folder being browsed.
+/// Shows the workspace sync quota regardless of which folder is open.
 class WorkspaceSyncBar extends StatelessWidget {
   /// Uses the policy and counters from a single Core snapshot.
   const WorkspaceSyncBar({
@@ -127,7 +127,29 @@ class _Meter extends StatelessWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 8,
             children: [
-              Text(preview ? sizes : l10n.workspaceSyncUsage, style: style),
+              if (preview)
+                Text(sizes, style: style)
+              else
+                Tooltip(
+                  message:
+                      '${l10n.workspaceSyncProtectionHint}\n${l10n.workspaceMountStorageHint}',
+                  triggerMode: TooltipTriggerMode.tap,
+                  showDuration: const Duration(seconds: 8),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(l10n.workspaceSyncUsage, style: style),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 14,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ],
+                  ),
+                ),
               if (!preview)
                 Text(sizes, style: style?.copyWith(color: accent))
               else if (!full)
@@ -160,6 +182,11 @@ class _Meter extends StatelessWidget {
       ],
     );
     if (!preview) return meter;
+    final hintStyle = theme.textTheme.bodySmall?.copyWith(
+      fontSize: 11.5,
+      height: 1.45,
+      color: colors.onSurfaceVariant,
+    );
     return SatinSectionCard(
       title: l10n.workspaceSyncUsage,
       icon: Icons.pie_chart_outline_rounded,
@@ -170,7 +197,13 @@ class _Meter extends StatelessWidget {
           fontWeight: FontWeight.bold,
         ),
       ),
-      children: [meter],
+      children: [
+        meter,
+        const SizedBox(height: 10),
+        Text(l10n.workspaceSyncProtectionHint, style: hintStyle),
+        const SizedBox(height: 4),
+        Text(l10n.workspaceMountStorageHint, style: hintStyle),
+      ],
     );
   }
 }

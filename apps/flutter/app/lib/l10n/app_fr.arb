@@ -3086,7 +3086,8 @@
   "workspaceUnmountFolder": "Démonter le dossier",
   "workspaceKeepOneFolder": "Conserver au moins un dossier",
   "workspaceUnmountFolderConfirmation": "Retirer « {folderName} » de cet espace de travail ? Le dossier et ses fichiers seront conservés. Toutes les discussions de cet espace de travail sont concernées.",
-  "workspaceSyncUsage": "Espace synchronisé",
+  "workspaceSyncProtectionHint": "Vous pouvez ajuster la limite de synchronisation. Elle évite que des fichiers trop nombreux ou trop volumineux ne saturent le stockage de votre téléphone.",
+  "workspaceSyncUsage": "Synchronisation de cet espace",
   "workspaceSyncSettings": "Paramètres de synchronisation",
   "workspaceSyncBlocked": "Espace insuffisant pour synchroniser {count} fichiers",
   "workspaceSyncFull": "Limite atteinte. Augmentez le quota.",
@@ -3101,7 +3102,7 @@
   "workspaceSyncInvalidLimit": "Entrez un nombre positif ou nul",
   "workspaceSyncPolicyPath": "Enregistré dans .operit/sync.json pour les appareils partageant cet espace.",
   "workspaceSyncPolicyWarning": "La synchronisation ignorera l’espace de travail « {folder} » car .operit/sync.json est invalide ou illisible. Corrigez le fichier vous-même ou demandez de l’aide à l’IA.",
-  "workspaceMountStorageHint": "Ce dossier synchronisé convient à quelques documents et pièces jointes. Placez les fichiers volumineux et les projets dans un dossier monté.",
+  "workspaceMountStorageHint": "Ce dossier synchronisé convient à quelques documents et pièces jointes. Pour les fichiers volumineux et les projets, nous recommandons un dossier monté.",
   "peerProtocolVersion": "Protocole v{version}",
   "@chatFileDownloadCount": {
     "placeholders": {
