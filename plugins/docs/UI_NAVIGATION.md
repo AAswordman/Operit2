@@ -1,5 +1,15 @@
 # Plugin page navigation
 
+## Memory views
+
+Register a Compose DSL route owned by your package, then call `ToolPkg.registerNavigationEntry` with `surface: "moss_memory_view"`, a stable entry ID and that route. Users select the view from the title of the MOSS memory page. Each device remembers its choice. Only the selected entry mounts. Changing or disabling a view leaves the underlying memory sources untouched.
+
+The initial state includes `locale`, `total`, and `landscape`. Each present category has a positive `count` and a `last` update timestamp in Unix milliseconds. Empty categories are omitted. The host sends no message bodies, note titles, evidence or user identifiers to this surface. The package's independently granted SDK access still applies.
+
+The [Memory Rings walkthrough](../packages/examples/moss_memory_rings/) covers packaging and installation. Its [registration code](../packages/examples/moss_memory_rings/src/main.ts) and [renderer](../packages/examples/moss_memory_rings/src/rings.ui.ts) show how to handle empty data and keep category colors stable when users change the sort order.
+
+## Opening another page
+
 Use the existing Compose context method to open another page:
 
 ```ts

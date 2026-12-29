@@ -26,6 +26,14 @@ We hope to gradually deliver an experience like this: start a task on a phone, l
 
 ## Current Capabilities
 
+### MOSS personal assistant
+
+Open **moss** in the sidebar and choose **This device only** to get started. Ask for a checklist, follow the work in **Tasks** while you keep chatting, and open delivered files in **Results**. Workspace conversations stay separate.
+
+With a second device in your Space, you can query a notebook hosted on your computer from your phone. Choose the computer in the extension settings. The extension target, task routing preferences, and memory synchronization are separate controls.
+
+[Using MOSS](apps/flutter/app/README.md#moss) · [Walkthrough in Chinese](docs/moss-getting-started.md) · [Build a memory view](plugins/docs/UI_NAVIGATION.md#memory-views)
+
 ### Single-node Agent
 
 Each CoreNode can run its own Agent workflow independently. Its capabilities depend on the platform Host, model Provider, and local configuration. The current repository already includes:
@@ -126,7 +134,7 @@ Operit2 uses a capability model that tightens layer by layer from the outside in
 Several principles must be preserved:
 
 - Space membership does not grant other nodes the ability to read local files, use the local terminal, or obtain administrator/root capabilities;
-- API keys, device private keys, pairing keys, sessions, and local platform permissions belong to the node locally by default and are not automatically copied by joining a Space;
+- Full model and speech Provider configurations participate in authorized business replication and may include API keys, key pools, and custom headers. OAuth and pairing state have separate node-local storage policies; encryption at rest and replication scope are distinct properties;
 - `Full` only means that AI capability limits are relaxed; it does not elevate Host privileges or create capabilities that the operating system does not have;
 - An application's internal sandbox fields and UI must not be presented as real operating-system-level isolation boundaries;
 - Before exposing Link or Web Access externally, use a strong token, a restricted listen address, TLS/firewall protection, and redacted logs;

@@ -91,6 +91,14 @@ Rust terminal tests), run
 `.venv/Scripts/python.exe tools/build_scripts/windows_powershell.py --destination <binary-directory>`.
 Rust test executables run from `target/debug/deps`, so stage their runtime there.
 
+## Windows local inference
+
+CMake runs `PatchMnnBuild.cmake` before reading MNN's build rules on each
+configuration. This covers downloads, cached trees and directories supplied
+through `OPERIT_MNN_SOURCE`. The parent project supplies MSVC's `/utf-8` option
+for C and C++. The patch removes MNN's duplicate charset settings to prevent
+compiler error D8016.
+
 ## Windows Bash runtime
 
 Windows App MSI and CLI ZIP packages include Bash and common Unix commands
@@ -377,10 +385,20 @@ package's `bin` directory to the Cargo task's `PATH`; no global PATH change is
 needed for the embedded local inference engines.
 
 Local inference CMake work trees live under `target/local-llm/<build-id>/` at
-the repository root. The build ID hashes the full Cargo `OUT_DIR`, keeping
-targets, profiles and feature configurations isolated without carrying Cargo's
-deep directory prefix into MNN and KleidiAI source/object paths. Shared engines
-still land beside Cargo's bridge artifacts for the existing packaging tasks.
+the repository root. The build ID hashes the full Cargo `OUT_DIR`, the native
+dependency definitions and any local dependency-source overrides. Cargo targets,
+profiles, feature configurations and dependency releases therefore use isolated
+work trees without carrying Cargo's deep directory prefix into MNN and KleidiAI
+source/object paths. In particular, updating an archive cannot reuse objects
+from an older release whose timestamps are newer than the extracted sources.
+Shared engines still land beside Cargo's bridge artifacts for the existing
+packaging tasks.
+
+The build script stages static archives and Windows import libraries under
+`OUT_DIR/native-link` and tracks each linker input and shared runtime.
+A restored Cargo target therefore carries its own native link inputs even
+in a fresh container. Mount `target/local-llm` separately for each target
+family to reuse CMake objects when native inputs change.
 
 rusty_v8 publishes no prebuilt static libraries for Android targets, so the
 crate's default GitHub download fails with a 404. The Android Gradle build
