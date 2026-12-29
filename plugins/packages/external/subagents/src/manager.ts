@@ -3,7 +3,9 @@ import type { ChatSendMessageResultData, ChatMessageInfo } from "../../../../typ
 import type { AgentRepository } from "./storage.js";
 import { ownedForegroundTerminals } from "./terminal-cleanup.js";
 import {
-  DEFAULT_SETTINGS, MAX_ACTIVE_AGENTS, concurrencyLimit, errorText, isActive, parseSettings, requireText, diagnostics,
+  DEFAULT_SETTINGS, MAX_ACTIVE_AGENTS, MODEL_IDLE_TIMEOUT_MS, TOOL_IDLE_TIMEOUT_MS, WATCHDOG_INTERVAL_MS,
+  CANCEL_SETTLE_GRACE_MS, CLOSE_IDLE_TIMEOUT_MS,
+  concurrencyLimit, errorText, isActive, parseSettings, requireText, diagnostics,
   type Agent, type AgentSettings, type AgentSummary, type Capacity, type ParentSnapshot, type Request, type Response, type WaitResult, type TerminalCleanupResult,
 } from "./model.js";
 
@@ -19,6 +21,8 @@ export interface ChatPort {
   cancel(chatId: string): Promise<{ chatId: string; cancelRequested: boolean }>;
   /** Reads the host's structured processing state without inferring completion from message text. */
   isProcessing(chatId: string): Promise<boolean>;
+  /** Reads the latest persisted message/part signature to detect a turn producing no progress. */
+  latestActivity(chatId: string): Promise<{ key: string; kind: string | null }>;
   /** Host atomically checks ownership and idleness before closing. */
   closeIdleTerminal(sessionId: string, sessionName: string): Promise<void>;
 }
@@ -40,6 +44,8 @@ interface Execution {
   settled: boolean;
   failure: unknown | null;
   done: Promise<Agent>;
+  /** Resolves `done` immediately when the watchdog force-settles a hung turn. */
+  forceResolve: (agent: Agent) => void;
 }
 
 /** Retains only live wait subscriptions, each tied to the turns observed when the wait began. */
@@ -259,7 +265,10 @@ export class AgentManager {
     let resolveDone!: (agent: Agent) => void;
     let rejectDone!: (error: unknown) => void;
     const done = new Promise<Agent>((resolve, reject) => { resolveDone = resolve; rejectDone = reject; });
-    const execution: Execution = { agentId: agent.id, runNumber: agent.runNumber, settled: false, failure: null, done };
+    const execution: Execution = {
+      agentId: agent.id, runNumber: agent.runNumber, settled: false, failure: null, done,
+      forceResolve: (finished) => { resolveDone(finished); rejectDone = () => {}; },
+    };
     this.executions.set(agent.id, execution);
     void this.execute(execution).then(resolveDone, rejectDone);
     void done.catch(error => {
@@ -268,7 +277,12 @@ export class AgentManager {
     });
   }
 
-  /** Awaits the original native send while AiChat independently renders its live conversation. */
+  /**
+   * Awaits the original native send under an inactivity watchdog.
+   * A turn that stops producing persisted parts is first cancelled through native Chat; if the
+   * native send still refuses to settle within the grace period, it is forced to `failed` so
+   * capacity, waiters and close/send commands are never held hostage by a hung turn.
+   */
   private async execute(execution: Execution): Promise<Agent> {
     const agent = this.current(execution.agentId);
     const request: Chat.SendRequest = {
@@ -276,10 +290,18 @@ export class AgentManager {
       input: { text: agent.lastInput, attachments: [], replyToMessageTimestamp: null },
       turn: agent.participantId === null ? { kind: "execute" } : { kind: "execute", participantId: agent.participantId },
     };
+    const cancelWatchdog = this.startWatchdog(execution, message => {
+      void this.forceSettle(execution, message).catch(error => this.reportError(error));
+    });
     try {
       let receipt;
-      try { receipt = await this.chat.send(request); }
-      catch (error) { return await this.finishFailure(execution, errorText(error)); }
+      try {
+        receipt = await this.chat.send(request);
+      } catch (error) {
+        if (execution.settled) return this.current(execution.agentId);
+        return await this.finishFailure(execution, errorText(error));
+      }
+      if (execution.settled) return this.current(execution.agentId);
       if (receipt.chatId !== agent.chatId) return await this.finishFailure(execution, "Native completion names a different conversation");
       const outcome = { ...receipt.outcome };
       let status: Agent["status"];
@@ -300,6 +322,7 @@ export class AgentManager {
         try { evidence = diagnostics((await this.chat.revision(agent.chatId, messageTimestamp, variantIndex)).parts); }
         catch (failure) { this.reportError(failure); }
       }
+      if (execution.settled) return this.current(execution.agentId);
       const current = this.current(execution.agentId);
       if (current.runNumber !== execution.runNumber) throw new Error("Subagent turn identity changed during execution");
       const finished: Agent = {
@@ -312,7 +335,75 @@ export class AgentManager {
       return finished;
     } finally {
       execution.settled = true;
+      cancelWatchdog();
     }
+  }
+
+  /**
+   * Polls persisted activity on a removable timer. Live tool calls get a wider budget than
+   * model generation, so a long compile/test command is never mistaken for a stalled stream.
+   * Activity identity covers timestamp, part count, part id, kind and content length, so both
+   * new parts and incremental thinking/text growth refresh the deadline.
+   */
+  private startWatchdog(execution: Execution, onExpired: (message: string) => void): () => void {
+    const chatId = execution.agentId;
+    let lastKey: string | null = null;
+    let lastProgressAt = this.clock.now();
+    let budgetMs = MODEL_IDLE_TIMEOUT_MS;
+    let cancelSentAt: number | null = null;
+    let disposed = false;
+    let runningCheck = false;
+    let cancelTimer: () => void = () => {};
+    const tick = () => {
+      if (disposed || execution.settled) return;
+      cancelTimer = this.clock.schedule(() => {
+        if (disposed || execution.settled || runningCheck) return;
+        runningCheck = true;
+        void (async () => {
+          try {
+            const activity = await this.chat.latestActivity(chatId);
+            if (disposed || execution.settled) return;
+            const now = this.clock.now();
+            if (activity.key !== lastKey) {
+              lastKey = activity.key;
+              lastProgressAt = now;
+              budgetMs = activity.kind === "tool_call" ? TOOL_IDLE_TIMEOUT_MS : MODEL_IDLE_TIMEOUT_MS;
+              return;
+            }
+            if (cancelSentAt !== null) {
+              if (now - cancelSentAt >= CANCEL_SETTLE_GRACE_MS) {
+                onExpired(`Subagent stalled: no new message output for ${Math.round((now - lastProgressAt) / 1000)}s and native cancellation did not finish within ${CANCEL_SETTLE_GRACE_MS / 1000}s`);
+              }
+              return;
+            }
+            if (now - lastProgressAt >= budgetMs) {
+              cancelSentAt = now;
+              this.requestWatchdogCancel(execution);
+            }
+          } catch (error) {
+            this.reportError(error);
+          } finally {
+            runningCheck = false;
+            tick();
+          }
+        })();
+      }, WATCHDOG_INTERVAL_MS);
+    };
+    tick();
+    return () => { disposed = true; cancelTimer(); };
+  }
+
+  /** Asks native Chat to cancel a stalled turn without blocking the watchdog timer. */
+  private requestWatchdogCancel(execution: Execution): void {
+    void Promise.resolve(this.chat.cancel(execution.agentId)).catch(error => this.reportError(error));
+  }
+
+  /** Force-settles a turn that ignored both stream timeouts and native cancellation. */
+  private async forceSettle(execution: Execution, message: string): Promise<void> {
+    if (execution.settled) return;
+    execution.settled = true;
+    const failed = await this.finishFailure(execution, message);
+    execution.forceResolve(failed);
   }
 
   /** Restores visible output for a waited turn from its native revision after a restart. */
@@ -337,15 +428,26 @@ export class AgentManager {
     return failed;
   }
 
-  /** Waits for cancellation admission or settlement of this same turn while the command lock excludes newer turns. */
+  /** Waits for cancellation admission or settlement of this same turn; bounded so hung native cancels never lock a task. */
   private async cancelExecution(execution: Execution): Promise<void> {
+    const startedAt = this.clock.now();
     while (!execution.settled) {
-      const acknowledgement = await this.chat.cancel(execution.agentId);
+      const acknowledgement = await this.withTimeout(
+        Promise.resolve(this.chat.cancel(execution.agentId)),
+        CLOSE_IDLE_TIMEOUT_MS,
+        "Subagent cancellation acknowledgement timed out",
+      );
       if (acknowledgement.chatId !== execution.agentId || typeof acknowledgement.cancelRequested !== "boolean") throw new Error("Invalid native cancellation acknowledgement");
       if (acknowledgement.cancelRequested) break;
+      if (this.clock.now() - startedAt >= CLOSE_IDLE_TIMEOUT_MS) break;
       await this.clock.delay(50);
     }
-    await execution.done;
+    if (execution.settled) return;
+    try {
+      await this.withTimeout(execution.done, CANCEL_SETTLE_GRACE_MS, "Subagent cancellation did not finish within the grace period");
+    } catch (error) {
+      await this.forceSettle(execution, errorText(error));
+    }
   }
 
   /** Interrupts only the owned turn, then creates one new turn after its genuine finalization. */
@@ -416,16 +518,35 @@ export class AgentManager {
       await this.save({ ...this.current(agentId), status: "closing", updatedAt: this.clock.now() });
       await this.cancelExecution(execution);
     }
-    // A runtime restart loses the observation; close still requires the actual host conversation to become idle.
+    // A runtime restart loses the observation; bound idle polling so a stuck isProcessing flag cannot block close forever.
+    const idleDeadline = this.clock.now() + CLOSE_IDLE_TIMEOUT_MS;
     if (await this.chat.isProcessing(agent.chatId)) {
       const acknowledgement = await this.chat.cancel(agent.chatId);
       if (acknowledgement.chatId !== agent.chatId || !acknowledgement.cancelRequested) throw new Error("The active native conversation could not be cancelled by this package");
-      while (await this.chat.isProcessing(agent.chatId)) await this.clock.delay(100);
+      while (await this.chat.isProcessing(agent.chatId)) {
+        if (this.clock.now() >= idleDeadline) break;
+        await this.clock.delay(100);
+      }
+    }
+    const executionNow = this.executions.get(agentId);
+    if (executionNow !== undefined && !executionNow.settled) {
+      await this.forceSettle(executionNow, "Closed by user before native execution finished settling");
     }
     const closed: Agent = { ...this.current(agentId), status: "closed", updatedAt: this.clock.now() };
     await this.save(closed);
     this.publish(closed);
     return closed;
+  }
+
+  /** Bounds a single host read/poll step with a removable timer so hung promises cannot hold command locks. */
+  private withTimeout<T>(work: Promise<T>, milliseconds: number, message: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const cancelTimer = this.clock.schedule(() => reject(new Error(message)), milliseconds);
+      work.then(
+        value => { cancelTimer(); resolve(value); },
+        error => { cancelTimer(); reject(error); },
+      );
+    });
   }
 
   /** Subscribes to the exact current turns and removes every listener and timer when this wait ends. */

@@ -6,6 +6,13 @@ export const CHANNEL = "subagents.control";
 export const SCHEMA_VERSION = 1;
 export const DEFAULT_WAIT_MS = 30_000;
 export const MAX_ACTIVE_AGENTS = 64;
+/** Bounds how long a turn may produce no persisted message/part activity before watchdog recovery. */
+export const MODEL_IDLE_TIMEOUT_MS = 5 * 60_000;
+export const TOOL_IDLE_TIMEOUT_MS = 20 * 60_000;
+export const WATCHDOG_INTERVAL_MS = 20_000;
+export const CANCEL_ACK_TIMEOUT_MS = 10_000;
+export const CANCEL_SETTLE_GRACE_MS = 20_000;
+export const CLOSE_IDLE_TIMEOUT_MS = 15_000;
 
 /** Describes the shared admission limit and the currently reserved execution slots. */
 export interface Capacity { limit: number; active: number; available: number }

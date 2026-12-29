@@ -120,10 +120,10 @@ test("30-second timeout only ends the wait, and the same agent can be waited aga
   const h = harness(); const agent = await h.spawn();
   const first = h.request("wait", { agentIds: [agent.id], timeoutMs: 30_000 });
   await flush();
-  assert.equal(h.clock.timers.size, 1);
+  assert.equal(h.clock.timers.size, 2);
   h.clock.advance(30_000);
   assert.equal((await first).timed_out, true);
-  assert.equal(h.clock.timers.size, 0);
+  assert.equal(h.clock.timers.size, 1);
   assert.equal(h.chat.cancellations.length, 0);
   const second = h.request("wait", { agentIds: [agent.id], timeoutMs: 30_000 });
   await flush();
@@ -143,7 +143,7 @@ test("wait wakes on any selected completion and validates the entire selection f
   await assert.rejects(h.request("wait", { agentIds: [one.id, "foreign"], timeoutMs: 30000 }), /does not belong/);
   await assert.rejects(h.request("wait", { agentIds: [one.id, one.id], timeoutMs: 30000 }), /unique/);
   await assert.rejects(h.request("wait", { agentIds: [one.id], timeoutMs: 30001 }), /30000/);
-  assert.equal(h.clock.timers.size, 0);
+  assert.equal(h.clock.timers.size, 2);
   const waiting = h.request("wait", { agentIds: [one.id, two.id], timeoutMs: 30000 });
   await flush(); h.chat.complete(two.id);
   const result = await waiting;
@@ -182,6 +182,8 @@ test("a pending wait returns its captured turn rather than a later replacement",
   assert.equal(observed.agents[0].runNumber, 1);
   assert.equal(observed.agents[0].status, "cancelled");
   assert.equal(next.runNumber, 2);
+  assert.equal(h.clock.timers.size, 1);
+  h.chat.complete(agent.id); await flush();
   assert.equal(h.clock.timers.size, 0);
 });
 
@@ -419,4 +421,50 @@ test("native membership changes revoke stale manager controls", async () => {
   assert.deepEqual(copy((await h.request("list")).agents), []);
   await assert.rejects(h.request("close", {agentId:agent.id}), /does not belong/);
   assert.equal(h.chat.cancellations.length, 0);
+});
+
+/** A hung model stream is cancelled after idle timeout and force-settled when native send never resolves. */
+test("watchdog cancels and force-settles a hung model turn and releases capacity", async () => {
+  const h = harness(); h.repository.limit = 1;
+  const agent = await h.spawn();
+  h.chat.latest(agent.id).parts = [part("t1", "thinking", "partial thought")];
+  await flush();
+  // Advance past model idle timeout (5 min) in small chunks so async watchdog ticks run.
+  for (let step = 0; step < 16; step++) { h.clock.advance(20_000); await flush(); }
+  assert.ok(h.chat.cancellations.includes(agent.id), "watchdog should request native cancellation");
+  // Native send never settles even after cancellation: grace period (20s) expires and forces failed.
+  for (let step = 0; step < 4; step++) { h.clock.advance(20_000); await flush(); }
+  const record = h.manager.agents.get(agent.id);
+  assert.equal(record.status, "failed");
+  assert.match(record.error, /stalled/i);
+  assert.equal((await h.manager.capacity()).active, 0);
+  // A subsequent turn starts normally on the released slot.
+  const next = await h.spawn();
+  h.chat.complete(next.id); await flush();
+  assert.equal(h.manager.agents.get(next.id).status, "completed");
+});
+
+/** A turn in a long tool call (kind=tool_call) is given the 20-minute tool budget instead of 5-minute model budget. */
+test("watchdog does not kill a long-running tool call at five minutes", async () => {
+  const h = harness();
+  const agent = await h.spawn();
+  h.chat.latest(agent.id).parts = [part("tc1", "tool_call", "compile")];
+  await flush();
+  for (let step = 0; step < 18; step++) { h.clock.advance(20_000); await flush(); }
+  assert.equal(h.chat.cancellations.length, 0);
+  assert.equal(h.manager.agents.get(agent.id).status, "running");
+  h.chat.complete(agent.id); await flush();
+  assert.equal(h.manager.agents.get(agent.id).status, "completed");
+});
+
+/** close_agent never hangs forever when native cancellation acknowledges but the send never settles. */
+test("close agent force-settles a turn that ignores cancellation", async () => {
+  const h = harness();
+  const agent = await h.spawn();
+  const closing = h.request("close", { agentId: agent.id });
+  await flush();
+  for (let step = 0; step < 4; step++) { h.clock.advance(10_000); await flush(); }
+  const result = await closing;
+  assert.equal(result.status, "closed");
+  assert.equal(h.manager.agents.get(agent.id).status, "closed");
 });
