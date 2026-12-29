@@ -74,7 +74,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   }
 
   if (windowLayout === "bubble") return ui.Box({
-    fillMaxSize: true, contentAlignment: "center", backgroundBrush: glass, backgroundShape: circle,
+    fillMaxSize: true, contentAlignment: "center",
     modifier: ctx.Modifier.tapGestures({ onTap: () => assistant.resize("half") }),
   }, [ui.Tooltip({ message: words.half }, orb(ctx, phase, level, "bubble"))]);
 

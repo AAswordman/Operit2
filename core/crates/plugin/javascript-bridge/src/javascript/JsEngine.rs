@@ -2188,6 +2188,31 @@ impl JsEngineState {
                 .map_err(|error| error.to_string())?;
         }
 
+        // V1 java.io needs the result on this stack. Only local, immediately ready file tools qualify.
+        let fileBinding = self.packageBinding.clone();
+        self.runtime.registerHostJavaScriptFunction("__operitNativeCallFileToolSync", Arc::new(move |arguments| {
+            use operit_plugin_sdk::js_sdk::tool_types::BuiltinToolName;
+            use operit_plugin_sdk::javascript::poll_file_call;
+
+            if !fileBinding.load().as_ref().is_some_and(|binding| matches!(binding.context.api_version.as_str(), "1.0.0" | "1.0.1")) {
+                return Err(HostError::new("Synchronous file calls require a V1 ToolPkg"));
+            }
+            let [callId, name, params] = exactHostJavaScriptJsonArguments("__operitNativeCallFileToolSync", arguments)?;
+            let callId = hostJavaScriptStringArgument(callId)?;
+            let name = hostJavaScriptStringArgument(name)?;
+            if !matches!(BuiltinToolName::from_name(&name), Some(BuiltinToolName::FileInfo | BuiltinToolName::ListFiles
+                | BuiltinToolName::ReadFileFull | BuiltinToolName::WriteFile | BuiltinToolName::MakeDirectory
+                | BuiltinToolName::MoveFile | BuiltinToolName::DeleteFile)) {
+                return Err(HostError::new("Expected a java.io file tool"));
+            }
+            let host = CURRENT_ACTIVE_CALL_CONTEXTS.with(|contexts| {
+                contexts.borrow().get(&callId).and_then(|context| context.executionHost.clone())
+            }).ok_or_else(|| HostError::new("File tool requires an active owning call"))?;
+            let request = JsHostOperations::parseToolCallValue("default", &name, params).map_err(HostError::new)?;
+            poll_file_call(host.execute_tool_call(request))
+                .map(JsHostOperations::toolExecutionResultValue).map_err(HostError::new)
+        })).map_err(|error| error.to_string())?;
+
         self.runtime.registerHostJavaScriptBinaryFunction(
             "__operitNativeLoadToolPkgWasm",
             Arc::new(|arguments| {

@@ -186,6 +186,88 @@ void main() {
     );
   }
 
+  /// Exercises the native prompt callback with a pending Compose action.
+  testWidgets('V1 interface returns the action in the prompt reply', (
+    tester,
+  ) async {
+    final platform = _ThemeTestPlatform();
+    WebViewPlatform.instance = platform;
+    const channel = MethodChannel('operit/webview_theme');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final action = Completer<String>();
+    final delivered = <Object?>[];
+    final host = ComposeDslWebViewHostContext(
+      packageName: 'v1',
+      routeInstanceId: 'page',
+      executionContextKey: 'v1-prompt',
+      runtimeOptionsProvider: () => {},
+      onActionResultDelivered: delivered.add,
+      dispatchAction: (id, [args]) {
+        expect(id, 'read');
+        expect(args, ['手记']);
+        return action.future;
+      },
+    );
+    ComposeDslWebViewHostRegistry.registerJavascriptInterface(
+      executionContextKey: host.executionContextKey,
+      controllerKey: 'page',
+      interfaceName: 'Host',
+      methodActionIds: {'load': 'read'},
+    );
+    addTearDown(
+      () => ComposeDslWebViewHostRegistry.clearExecutionContext(
+        host.executionContextKey,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ComposeDslWebView(
+          props: const {
+            'html': '<html><body></body></html>',
+            'controller': {
+              '__composeWebViewController': true,
+              'key': 'page',
+              'synchronousInterfaces': true,
+            },
+          },
+          hostContext: host,
+          onAction: host.dispatchAction,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final prompt = platform.controller.prompt;
+    expect(
+      await prompt(
+        const JavaScriptTextInputDialogRequest(
+          message: 'ordinary',
+          url: 'about:blank',
+          defaultText: 'untouched',
+        ),
+      ),
+      'untouched',
+    );
+    final reply = prompt(
+      JavaScriptTextInputDialogRequest(
+        message: composeDslWebViewInternalBridgeName,
+        url: 'about:blank',
+        defaultText: jsonEncode({
+          'interfaceName': 'Host',
+          'methodName': 'load',
+          'args': '["手记"]',
+        }),
+      ),
+    );
+    const result = '{"success":true}';
+    action.complete(result);
+    expect(jsonDecode((await reply)!), {'success': true, 'data': result});
+    expect(delivered, isEmpty);
+    await tester.pump(Duration.zero);
+    expect(delivered, [result]);
+  });
+
   testWidgets('one Office quote adds exactly one draft attachment', (
     tester,
   ) async {
@@ -1058,11 +1140,15 @@ class _ThemeTestController extends PlatformWebViewController {
     Future<bool> Function(JavaScriptConfirmDialogRequest) callback,
   ) async {}
 
-  /// Accepts native text dialog handling.
+  late Future<String?> Function(JavaScriptTextInputDialogRequest) prompt;
+
+  /// Retains the prompt callback for interface invocation tests.
   @override
   Future<void> setOnJavaScriptTextInputDialog(
     Future<String?> Function(JavaScriptTextInputDialogRequest) callback,
-  ) async {}
+  ) async {
+    prompt = callback;
+  }
 
   final viewportChanges = <(bool, int)>[];
 

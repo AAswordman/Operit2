@@ -1719,7 +1719,7 @@ impl AsyncToolExecutor for FileSystemToolExecutor {
         Ok(spec)
     }
 
-    /// Awaits model work directly while synchronous file APIs stay on Host blocking capacity.
+    /// Runs the same file task inline for synchronous callers or on the Host file queue.
     fn invokeAndStreamAsync<'a>(
         &'a self,
         tool: &'a AITool,
@@ -1734,58 +1734,61 @@ impl AsyncToolExecutor for FileSystemToolExecutor {
         let grepDeadline = (operation == FileSystemToolOperation::GrepCode).then(|| {
             operit_host_api::TimeUtils::currentTimeMillis() + GrepCodeRequest::TIMEOUT_MS as i64
         });
-        let scheduled = scheduler
-            .scheduleHostRuntimeBlockingAsyncTask(
-                "file-tool-invocation",
-                Box::new(move || {
-                    Box::pin(async move {
-                        if grepDeadline.is_some() && sender.is_closed() {
-                            return;
+        let task: operit_host_api::HostRuntimeAsyncTask = Box::new(move || {
+            Box::pin(async move {
+                if grepDeadline.is_some() && sender.is_closed() {
+                    return;
+                }
+                let invocation = async move {
+                    let tool = &request;
+                    let result = match operation {
+                        FileSystemToolOperation::ListFiles => tools.listFiles(tool).await,
+                        FileSystemToolOperation::ReadFile => tools.readFile(tool).await,
+                        FileSystemToolOperation::ReadFilePart => {
+                            tools.readFilePart(tool).await
                         }
-                        let invocation = async move {
-                            let tool = &request;
-                            let result = match operation {
-                                FileSystemToolOperation::ListFiles => tools.listFiles(tool).await,
-                                FileSystemToolOperation::ReadFile => tools.readFile(tool).await,
-                                FileSystemToolOperation::ReadFilePart => {
-                                    tools.readFilePart(tool).await
-                                }
-                                FileSystemToolOperation::ReadFileFull => {
-                                    tools.readFileFull(tool).await
-                                }
-                                FileSystemToolOperation::ReadFileBinary => {
-                                    tools.readFileBinary(tool).await
-                                }
-                                FileSystemToolOperation::WriteFile => tools.writeFile(tool).await,
-                                FileSystemToolOperation::WriteFileBinary => {
-                                    tools.writeFileBinary(tool).await
-                                }
-                                FileSystemToolOperation::DeleteFile => tools.deleteFile(tool).await,
-                                FileSystemToolOperation::FileExists => tools.fileExists(tool).await,
-                                FileSystemToolOperation::MoveFile => tools.moveFile(tool).await,
-                                FileSystemToolOperation::CopyFile => tools.copyFile(tool).await,
-                                FileSystemToolOperation::MakeDirectory => tools.makeDirectory(tool).await,
-                                FileSystemToolOperation::FindFiles => tools.findFiles(tool).await,
-                                FileSystemToolOperation::FileInfo => tools.fileInfo(tool).await,
-                                FileSystemToolOperation::GrepCode => {
-                                    tools.grepCode(tool, grepDeadline.expect("grep has a deadline")).await
-                                }
-                                FileSystemToolOperation::DownloadFile => tools.downloadFile(tool).await,
-                                FileSystemToolOperation::ApplyFile => return tools.applyFile(tool).await,
-                                FileSystemToolOperation::CreateFile => tools.createFile(tool).await,
-                                FileSystemToolOperation::EditFile => tools.editFile(tool).await,
-                                FileSystemToolOperation::ZipFiles => tools.zipFiles(tool).await,
-                                FileSystemToolOperation::UnzipFiles => tools.unzipFiles(tool).await,
-                                FileSystemToolOperation::OpenFile => tools.openFile(tool).await,
-                                FileSystemToolOperation::ShareFile => tools.shareFile(tool).await,
-                            };
-                            vec![result]
-                        };
-                        let results = context.scope(invocation).await;
-                        let _ = sender.send(results);
-                    })
-                }),
-            );
+                        FileSystemToolOperation::ReadFileFull => {
+                            tools.readFileFull(tool).await
+                        }
+                        FileSystemToolOperation::ReadFileBinary => {
+                            tools.readFileBinary(tool).await
+                        }
+                        FileSystemToolOperation::WriteFile => tools.writeFile(tool).await,
+                        FileSystemToolOperation::WriteFileBinary => {
+                            tools.writeFileBinary(tool).await
+                        }
+                        FileSystemToolOperation::DeleteFile => tools.deleteFile(tool).await,
+                        FileSystemToolOperation::FileExists => tools.fileExists(tool).await,
+                        FileSystemToolOperation::MoveFile => tools.moveFile(tool).await,
+                        FileSystemToolOperation::CopyFile => tools.copyFile(tool).await,
+                        FileSystemToolOperation::MakeDirectory => tools.makeDirectory(tool).await,
+                        FileSystemToolOperation::FindFiles => tools.findFiles(tool).await,
+                        FileSystemToolOperation::FileInfo => tools.fileInfo(tool).await,
+                        FileSystemToolOperation::GrepCode => {
+                            tools.grepCode(tool, grepDeadline.expect("grep has a deadline")).await
+                        }
+                        FileSystemToolOperation::DownloadFile => tools.downloadFile(tool).await,
+                        FileSystemToolOperation::ApplyFile => return tools.applyFile(tool).await,
+                        FileSystemToolOperation::CreateFile => tools.createFile(tool).await,
+                        FileSystemToolOperation::EditFile => tools.editFile(tool).await,
+                        FileSystemToolOperation::ZipFiles => tools.zipFiles(tool).await,
+                        FileSystemToolOperation::UnzipFiles => tools.unzipFiles(tool).await,
+                        FileSystemToolOperation::OpenFile => tools.openFile(tool).await,
+                        FileSystemToolOperation::ShareFile => tools.shareFile(tool).await,
+                    };
+                    vec![result]
+                };
+                let results = context.scope(invocation).await;
+                let _ = sender.send(results);
+            })
+        });
+        let scheduled = if operit_plugin_sdk::javascript::is_inline_file_call() {
+            use futures_util::FutureExt;
+            // The JS stack owns this operation. Never leave a pending write on the file queue.
+            task().now_or_never().ok_or_else(|| operit_host_api::HostError::new("File operation requires asynchronous Tools.Files"))
+        } else {
+            scheduler.scheduleHostRuntimeBlockingAsyncTask("file-tool-invocation", task)
+        };
         Box::pin(async move {
             let failure = |error| vec![toolError(tool, String::new(), error)];
             if let Err(error) = scheduled {

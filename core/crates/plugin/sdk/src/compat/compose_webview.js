@@ -15,8 +15,11 @@ function __operitInstallComposeWebViewCompatibility(runtime) {
         .build('ComposeContext.' + name);
     });
     bundle.ctx.createWebViewController = runtime.__operitToolPkgApi.method()
-      .between('1.0.0', '2.0.1', /** Creates the historical void controller for this context. */ function (key) {
-        return OperitComposeWebView.create(bundle, key, true);
+      .since('1.0.0', /** Returns interface results directly to V1 page scripts. */ function (key) {
+        return OperitComposeWebView.create(bundle, key, { synchronousInterfaces: true });
+      })
+      .since('2.0.0', /** Keeps the void controller with Promise-based page methods. */ function (key) {
+        return OperitComposeWebView.create(bundle, key, { synchronousInterfaces: false });
       })
       .since('2.0.1', bundle.ctx.createWebViewController)
       .build('ComposeContext.createWebViewController');
