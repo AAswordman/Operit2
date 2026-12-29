@@ -2219,7 +2219,7 @@ impl OpenAIProvider {
                                             error,
                                         ),
                                     );
-                                    if !enable_retry || matches!(error, AiServiceError::ContextLimit(_))
+                                    if !enable_retry || !super::LlmRetryPolicy::LlmRetryPolicy::should_retry(&error)
                                         || retryCount
                                             > super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS
                                     {
@@ -2321,7 +2321,7 @@ impl OpenAIProvider {
                     }
                     Err(error) => {
                         let errorText = retry_error_text(&error);
-                        if !enable_retry || matches!(error, AiServiceError::ContextLimit(_)) {
+                        if !enable_retry || !super::LlmRetryPolicy::LlmRetryPolicy::should_retry(&error) {
                             return Err(error);
                         }
                         let newRetryCount = retryCount + 1;

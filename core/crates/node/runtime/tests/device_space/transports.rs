@@ -1351,7 +1351,7 @@ async fn automatic_default_listener_advertises_its_actual_shared_port() {
         displayName: "CLI".into(), addresses: peer.pairingAddresses().await.unwrap(),
     };
     let (invitationId, secret) = peer.pairingInvitation(&router.spaceStore.initialize().unwrap().spaceId).unwrap();
-    let code = crate::PeerConnectionCode::encode(&crate::PeerConnectionCode::ConnectionInvitation { info, invitationId, secret }).unwrap();
+    let code = crate::PeerConnectionCode::encode(&crate::PeerConnectionCode::ConnectionInvitation { info, invitationId, secret, relay: None }).unwrap();
     let decoded = crate::PeerConnectionCode::decode(&code, "scanner").unwrap();
     assert!(decoded.info.addresses.contains(&format!("http://192.168.1.44:{}", current.port())));
     assert_eq!(discovery.0.lock().unwrap().len(), 2, "QR generation does not advertise or browse");
@@ -1427,7 +1427,7 @@ async fn qr_pairing_authenticates_invitation_and_auto_approves_on_admin() {
     let spaceId = serverRouter.spaceStore.initialize().unwrap().spaceId;
     let (invitationId, secret) = serverPeer.pairingInvitation(&spaceId).unwrap();
     let codeFor = |info| PeerConnectionCode::encode(&PeerConnectionCode::ConnectionInvitation {
-        info, invitationId: invitationId.clone(), secret: secret.clone(),
+        info, invitationId: invitationId.clone(), secret: secret.clone(), relay: None,
     }).unwrap();
     let result = tokio::time::timeout(Duration::from_secs(25), async {
         let mut timedOut = connectionInfo.clone();
@@ -1450,7 +1450,7 @@ async fn qr_pairing_authenticates_invitation_and_auto_approves_on_admin() {
         let mut direct = connectionInfo.clone();
         direct.addresses = vec![connectionInfo.addresses[3].clone()];
         let invalidSecret = PeerConnectionCode::encode(&PeerConnectionCode::ConnectionInvitation {
-            info: direct.clone(), invitationId: invitationId.clone(),
+            info: direct.clone(), invitationId: invitationId.clone(), relay: None,
             secret: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0; 32]),
         }).unwrap();
         assert!(client.startPairingFromCode(invalidSecret).await.is_err());

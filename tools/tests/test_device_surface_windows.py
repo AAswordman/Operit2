@@ -23,6 +23,8 @@ class TestWindow:
         """Creates a visible isolated target and records its physical input messages."""
         self.events = []
         self.ready = queue.Queue()
+        self.paused = threading.Event()
+        self.resume = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
         self.hwnd = self.ready.get(timeout=5)
@@ -41,6 +43,10 @@ class TestWindow:
             """Records pointer, physical key and Unicode input without forwarding it elsewhere."""
             if message in (0x100, 0x101, 0x102, 0x200, 0x201, 0x202, 0x204, 0x205, 0x20a):
                 self.events.append((message, wparam, lparam))
+            if message == 0x8001:
+                self.paused.set()
+                self.resume.wait(timeout=30)
+                return 0
             if message == 2:
                 user.PostQuitMessage(0)
                 return 0
@@ -75,6 +81,7 @@ class TestWindow:
 
     def close(self):
         """Closes only this test-owned window after releasing provider input."""
+        self.resume.set()
         ctypes.windll.user32.PostMessageW(wintypes.HWND(self.hwnd), 0x10, 0, 0)
         self.thread.join(timeout=5)
 
@@ -128,7 +135,53 @@ class WindowsDeviceSurfaceTests(unittest.TestCase):
             self.assertGreater(frame["sourceHeight"], 0)
             self.assertTrue(base64.b64decode(frame["jpegBase64"]).startswith(b"\xff\xd8\xff"))
         self.assertEqual(replies[2]["result"], {})
-        self.assertIn("unavailable", replies[3]["error"])
+        self.assertIn("unavailable or no longer exists", replies[3]["error"])
+
+    def capture_minimized_window(self, target, *, pause=False):
+        user = ctypes.windll.user32
+        handle = wintypes.HWND(target.hwnd)
+        user.GetForegroundWindow.restype = wintypes.HWND
+        user.ShowWindow(handle, 7)
+        self.assertTrue(user.IsIconic(handle))
+        foreground = user.GetForegroundWindow()
+        if pause:
+            user.PostMessageW(handle, 0x8001, 0, 0)
+            self.assertTrue(target.paused.wait(timeout=5))
+        requests = [
+            {"operation": "surface_worker", "parameters": {}},
+            {"operation": "list_windows", "parameters": {}},
+            {"operation": "capture_surface", "parameters": {
+                "target_window_id": str(target.hwnd), "max_width": 640, "quality": 76,
+            }},
+        ]
+        result = subprocess.run(
+            [self.provider],
+            input="".join(json.dumps(request) + "\n" for request in requests),
+            capture_output=True, text=True, encoding="utf-8", timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        inventory, capture = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+        self.assertNotIn("error", inventory)
+        window = next(item for item in inventory["result"] if item["windowId"] == str(target.hwnd))
+        self.assertTrue(window["isMinimized"])
+        self.assertEqual(user.GetForegroundWindow(), foreground)
+        return capture
+
+    def test_snapshot_restores_minimized_window_without_activation(self):
+        target = TestWindow()
+        self.addCleanup(target.close)
+        capture = self.capture_minimized_window(target)
+        self.assertNotIn("error", capture)
+        self.assertFalse(ctypes.windll.user32.IsIconic(wintypes.HWND(target.hwnd)))
+        frame = capture["result"]
+        self.assertEqual((frame["sourceWidth"], frame["sourceHeight"]), (420, 300))
+        self.assertTrue(base64.b64decode(frame["jpegBase64"]).startswith(b"\xff\xd8\xff"))
+
+    def test_snapshot_reports_stalled_minimized_window(self):
+        target = TestWindow()
+        self.addCleanup(target.close)
+        capture = self.capture_minimized_window(target, pause=True)
+        self.assertIn("still minimized", capture["error"])
 
     def test_hardware_video_and_locked_window_input(self):
         """Checks that the captured window receives input without taking the local pointer."""

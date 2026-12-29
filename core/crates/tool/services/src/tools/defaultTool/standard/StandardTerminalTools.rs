@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
 use operit_host_api::{
     HiddenTerminalCommandOutput, HostError, HostResult, TerminalCloseOutput, TerminalCommandOutput,
@@ -21,12 +22,47 @@ use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use crate::files::RemoteFileGateway::{PeerDirectory, toolRuntimeFileGateway};
 use crate::runtime_support::{QualifiedVfsResolution, RuntimeCoreNodeRouteState};
 
+#[path = "StandardTerminalTools.routing.rs"]
+mod routing;
+pub(crate) use routing::routed_terminal;
+
 const HIDDEN_TERMINAL_TIMEOUT_MS: u64 = 120000;
+
+/// The host owns live sessions. Keep only bounded, host-scoped closure facts,
+/// without retaining commands, outputs, or any replacement session mapping.
+#[derive(Clone, Default)]
+struct ClosedSessions(Arc<Mutex<VecDeque<(String, String)>>>);
+
+impl ClosedSessions {
+    fn record(&self, id: &str, idle: bool, exit: Option<i32>) {
+        let reason = match (idle, exit) {
+            (true, _) => "idle close".to_string(),
+            (false, Some(code)) => format!("closed after command completion, exitCode={code}"),
+            (false, None) => "explicit close".to_string(),
+        };
+        let mut closed = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if closed.len() == 128 { closed.pop_front(); }
+        closed.push_back((id.into(), reason));
+    }
+
+    fn check(&self, id: &str) -> Result<(), String> {
+        let closed = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, reason)) = closed.iter().rev().find(|(key, _)| key == id) {
+            return Err(format!("[session_closed] {id}: {reason}. Do not send input or poll this ID. Open an interactive session only if needed."));
+        }
+        Ok(())
+    }
+
+    fn opened(&self, id: &str) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).retain(|(key, _)| key != id);
+    }
+}
 
 #[derive(Clone)]
 /// Terminal tool facade backed by the host terminal API.
 pub struct StandardTerminalTools {
     pub terminalHost: Option<Arc<dyn TerminalHost>>,
+    closed: ClosedSessions,
     filesystem: Option<VisualFileSystem>,
     storage: Option<Arc<dyn operit_host_api::RuntimeStorageHost>>,
 }
@@ -50,6 +86,27 @@ pub struct TerminalToolExecutor {
 }
 
 impl StandardTerminalTools {
+    pub(crate) fn share_session_history(&mut self, other: &Self) {
+        self.closed = other.closed.clone();
+    }
+
+    pub(crate) fn ensure_not_closed(&self, id: &str) -> Result<(), String> {
+        self.closed.check(id)
+    }
+
+    pub(crate) fn record_close(&self, id: &str, idle: bool, exit: Option<i32>) {
+        self.closed.record(id, idle, exit);
+    }
+
+    /// Host cancellation or closure outside this executor has no known close reason.
+    pub(crate) fn session_error(&self, id: &str, message: String) -> String {
+        if let Err(error) = self.ensure_not_closed(id) { return error; }
+        if message.contains("session is not registered") || message.contains("session does not exist") {
+            return format!("[session_not_registered] {id} is not registered on this node. Verify the session owner and lifecycle. Do not retry this ID here.");
+        }
+        message
+    }
+
     /// Selects the same terminal, interpreter and session family for both launch modes.
     fn selectSession(host: &dyn TerminalHost, name: &str, requestedType: Option<&str>, requestedProfile: Option<&str>) -> HostResult<(String, String, String)> {
         if requestedType.is_some() && requestedProfile.is_some() {
@@ -103,6 +160,27 @@ impl StandardTerminalTools {
         &self, name: &str, requestedType: Option<&str>, requestedProfile: Option<&str>,
         cwd: Option<&str>, command: Option<String>,
     ) -> HostResult<TerminalSessionInfo> {
+        let request = self.sessionRequest(name, requestedType, requestedProfile, cwd, command)?;
+        let session = self.host()?.openTerminalSession(&request)?;
+        self.closed.opened(&session.sessionId);
+        Ok(session)
+    }
+
+    /// Only this operation issues a private name and launches an actual command
+    /// process. Never infer ownership from an existing handle or hidden key.
+    pub(crate) fn openOneShot(&self, command: String) -> HostResult<TerminalSessionInfo> {
+        let name = format!("operit-once-{}", uuid::Uuid::new_v4());
+        let request = self.sessionRequest(&name, None, None, None, Some(command))?;
+        let session = self.host()?.openTerminalSession(&request)?;
+        verify_private_session(&request.sessionName, &session)?;
+        self.closed.opened(&session.sessionId);
+        Ok(session)
+    }
+
+    fn sessionRequest(
+        &self, name: &str, requestedType: Option<&str>, requestedProfile: Option<&str>,
+        cwd: Option<&str>, command: Option<String>,
+    ) -> HostResult<operit_host_api::TerminalSessionRequest> {
         let host = self.host()?;
         let (terminal, terminalType, sessionName) = Self::selectSession(host, name, requestedType, requestedProfile)?;
         let resolve = |address: &str, primary| {
@@ -138,7 +216,7 @@ impl StandardTerminalTools {
         for folder in base.iter().chain(folders).filter(|path| Some(*path) != primary.as_ref()) {
             if let Ok((_, Some(native))) = resolve(folder, false) { mounts.insert(native); }
         }
-        host.openTerminalSession(&operit_host_api::TerminalSessionRequest {
+        Ok(operit_host_api::TerminalSessionRequest {
             sessionName, terminal, terminalType, workingDir, remoteDirectory, workspaceDirectories: mounts.into_iter().collect(), command,
         })
     }
@@ -183,6 +261,7 @@ impl StandardTerminalTools {
             Some(id) => host.createOrGetProfileSession(&sessionName, id)?,
             None => host.createOrGetTypedSession(&sessionName, terminalType)?,
         };
+        self.closed.opened(&session.sessionId);
         if let Some(directory) = directory {
             if let Err(error) =
                 enterTerminalDirectory(host, &session.sessionId, terminalType, &directory)
@@ -198,7 +277,7 @@ impl StandardTerminalTools {
 
     /// Creates terminal tools from an optional host implementation.
     pub fn new(terminalHost: Option<Arc<dyn TerminalHost>>) -> Self {
-        Self { terminalHost, filesystem: None, storage: None }
+        Self { terminalHost, filesystem: None, storage: None, closed: ClosedSessions::default() }
     }
 
     /// Supplies the runtime VFS for the current chat file directory.
@@ -244,6 +323,12 @@ impl StandardTerminalTools {
     #[allow(non_snake_case)]
     /// Returns terminal capabilities exposed by the host.
     pub fn getTerminalInfo(&self, tool: &AITool) -> ToolResult {
+        if let Some(raw) = optionalParameterValue(tool, "check_programs") {
+            return match self.check_programs(&raw) {
+                Ok(result) => toolSuccessData(tool, result),
+                Err(error) => toolError(tool, error),
+            };
+        }
         match self.host().and_then(|host| {
             let data = host.terminalInfo()?;
             let mut result = terminalInfoResultData(&data)?;
@@ -258,11 +343,31 @@ impl StandardTerminalTools {
                     terminal: terminalImplementation(&profile.terminal)?, terminalType: terminalType(&profile.terminalType)?,
                 })
             }).collect::<HostResult<Vec<_>>>()?;
-            Ok(result)
+            Ok((result, settings.schemaVersion, settings.revision))
         }) {
-            Ok(data) => toolSuccessData(tool, ToolResultData::TerminalInfoResultData(data)),
+            Ok((data, schema, revision)) => {
+                let result = if routing::model_request(tool) {
+                    routing::capabilities(data, schema, revision)
+                } else { ToolResultData::TerminalInfoResultData(data) };
+                toolSuccessData(tool, result)
+            }
             Err(error) => toolError(tool, format!("Error getting terminal info: {}", error.message)),
         }
+    }
+
+    // A placement check doesn't enumerate unrelated terminals and profiles.
+    // Project only facts from the session which actually ran the check.
+    fn check_programs(&self, raw: &str) -> Result<ToolResultData, String> {
+        let names = crate::moss_execution::programs(raw)?;
+        let host = self.host().map_err(|e| e.message)?;
+        let check = crate::moss_execution::inspect_programs(host, &names)?;
+        let info = TerminalInfoResultData {
+            defaultProfileId: check.profile, profiles: Vec::new(), types: Vec::new(),
+            platform: check.platform,
+            terminal: terminalImplementation(&check.terminal).map_err(|e| e.message)?,
+            terminalType: terminalType(&check.terminal_type).map_err(|e| e.message)?,
+        };
+        Ok(routing::program_receipt(info, check.schema, check.revision, names, check.present))
     }
 
     #[allow(non_snake_case)]
@@ -271,8 +376,12 @@ impl StandardTerminalTools {
         let sessionName = parameterValue(tool, "session_name");
         let requestedType = optionalParameterValue(tool, "type");
         let requestedProfile = optionalParameterValue(tool, "profile_id");
-        let result = self.availableSelectedSession(&sessionName, requestedType.as_deref(), requestedProfile.as_deref(), &Default::default())
-            .and_then(|session| terminalSessionCreationResultData(&session));
+        let result = match optionalParameterValue(tool, "cwd") {
+            Some(cwd) => self.openSelectedSession(&sessionName, requestedType.as_deref(),
+                requestedProfile.as_deref(), Some(&cwd), None),
+            None => self.availableSelectedSession(&sessionName, requestedType.as_deref(),
+                requestedProfile.as_deref(), &Default::default()),
+        }.and_then(|session| terminalSessionCreationResultData(&session));
         match result {
             Ok(data) => toolSuccessData(tool, ToolResultData::TerminalSessionCreationResultData(data)),
             Err(error) => toolError(tool, format!("Error creating or getting terminal session: {}", error.message)),
@@ -288,8 +397,27 @@ impl StandardTerminalTools {
         match self
             .host()
             .and_then(|host| {
-                let scopedCommand = if let Some(workspace) = self.fileDirectory()? {
-                    let info = host.terminalInfo()?;
+                let info = host.terminalInfo()?;
+                if optionalParameterValue(tool, "type").is_some_and(|kind| kind != info.terminalType) {
+                    return Err(HostError::new(format!(
+                        "[profile_mismatch] Hidden commands use {} on this node. Select a different interpreter with create_terminal_session.", info.terminalType
+                    )));
+                }
+                if let Some(profile) = optionalParameterValue(tool, "profile_id") {
+                    if profile != host.terminalProfileSettings()?.defaultProfileId {
+                        return Err(HostError::new("[profile_mismatch] Hidden commands require the default profile on this node"));
+                    }
+                }
+                let base = self.fileDirectory()?;
+                let workspace = match optionalParameterValue(tool, "cwd") {
+                    Some(cwd) => {
+                        let context = ToolExecutionManager::currentToolRuntimeContext();
+                        let folders = context.as_ref().map_or(&[][..], |context| context.workspaceFolders.as_slice());
+                        Some(self.workspaceCwd(base.as_deref(), folders, &cwd, None)?)
+                    }
+                    None => base,
+                };
+                let scopedCommand = if let Some(workspace) = workspace {
                     let directory = self.resolveFileDirectory(
                         host, &info.terminal, &info.terminalType, &workspace,
                     )?;
@@ -308,7 +436,7 @@ impl StandardTerminalTools {
             })
         {
             Ok(data) => {
-                if data.exitCode == 0 || data.timedOut {
+                if routing::model_request(tool) || data.exitCode == 0 || data.timedOut {
                     match hiddenTerminalCommandResultData(&data) {
                         Ok(data) => toolSuccessData(
                             tool,
@@ -341,6 +469,7 @@ impl StandardTerminalTools {
     /// Sends text or control input to an interactive session.
     pub fn inputInSession(&self, tool: &AITool) -> ToolResult {
         let sessionId = parameterValue(tool, "session_id");
+        if let Err(error) = self.ensure_not_closed(&sessionId) { return toolError(tool, error); }
         let input = optionalParameterValue(tool, "input");
         let control = optionalParameterValue(tool, "control");
         match self
@@ -356,7 +485,7 @@ impl StandardTerminalTools {
                     ),
                 },
             ),
-            Err(error) => toolError(tool, error.message),
+            Err(error) => toolError(tool, self.session_error(&sessionId, error.message)),
         }
     }
 
@@ -364,25 +493,20 @@ impl StandardTerminalTools {
     /// Closes an interactive terminal session.
     pub fn closeSession(&self, tool: &AITool) -> ToolResult {
         let sessionId = parameterValue(tool, "session_id");
+        if let Err(error) = self.ensure_not_closed(&sessionId) { return toolError(tool, error); }
         let idleOnly = optionalParameterValue(tool, "if_idle").as_deref() == Some("true");
         let sessionName = parameterValue(tool, "session_name");
         match self.host().and_then(|host| {
             if idleOnly { host.closeSessionIfIdle(&sessionId, &sessionName) }
             else { host.closeSession(&sessionId) }
         }) {
-            Ok(data) => toolSuccessData(
-                tool,
-                ToolResultData::TerminalSessionCloseResultData(terminalSessionCloseResultData(
-                    &data,
-                )),
-            ),
-            Err(error) => toolError(
-                tool,
-                format!(
-                    "Error closing terminal session {}: {}",
-                    sessionId, error.message
-                ),
-            ),
+            Ok(data) => {
+                if data.success { self.record_close(&sessionId, idleOnly, None); }
+                toolSuccessData(tool, ToolResultData::TerminalSessionCloseResultData(
+                    terminalSessionCloseResultData(&data),
+                ))
+            }
+            Err(error) => toolError(tool, self.session_error(&sessionId, error.message)),
         }
     }
 
@@ -390,6 +514,7 @@ impl StandardTerminalTools {
     /// Reads the current terminal screen for an interactive session.
     pub fn getSessionScreen(&self, tool: &AITool) -> ToolResult {
         let sessionId = parameterValue(tool, "session_id");
+        if let Err(error) = self.ensure_not_closed(&sessionId) { return toolError(tool, error); }
         match self
             .host()
             .and_then(|host| host.getSessionScreen(&sessionId))
@@ -398,10 +523,7 @@ impl StandardTerminalTools {
             Ok(data) => {
                 toolSuccessData(tool, ToolResultData::TerminalSessionScreenResultData(data))
             }
-            Err(error) => toolError(
-                tool,
-                format!("Error getting terminal session screen: {}", error.message),
-            ),
+            Err(error) => toolError(tool, self.session_error(&sessionId, error.message)),
         }
     }
 
@@ -410,6 +532,18 @@ impl StandardTerminalTools {
             operit_host_api::HostError::new("TerminalHost is not registered for this runtime.")
         })
     }
+}
+
+/// A contradictory launch reply gives us no authority to close the returned ID.
+fn verify_private_session(name: &str, session: &TerminalSessionInfo) -> HostResult<()> {
+    if !session.isNewSession || session.sessionName != name || session.sessionId.trim().is_empty()
+        || session.sessionId.trim() != session.sessionId || session.sessionId.contains('\0')
+    {
+        return Err(HostError::new(
+            "[ownership_unconfirmed] No matching fresh command session. Check the outcome before retrying.",
+        ));
+    }
+    Ok(())
 }
 
 impl AsyncToolExecutor for TerminalToolExecutor {
@@ -439,6 +573,21 @@ impl AsyncToolExecutor for TerminalToolExecutor {
             let Some(scheduler) = context.host().getContext().hostRuntimeTaskSchedulerHost else {
                 return vec![toolError(tool, "Runtime task scheduler host is unavailable".into())];
             };
+            if matches!(self.operation, TerminalToolOperation::GetSessionScreen) {
+                if let Some(raw) = optionalParameterValue(tool, "wait_ms") {
+                    let Some(wait) = raw.parse::<u64>().ok().filter(|ms| *ms <= 30_000) else {
+                        return vec![toolError(tool, "wait_ms must be between 0 and 30000".into())];
+                    };
+                    let id = parameterValue(tool, "session_id");
+                    let streams = super::StandardTerminalStreaming::TerminalStreamExecutor::shared(
+                        self.tools.clone(), Some(scheduler),
+                    );
+                    return vec![match streams.observe_one_shot(context, &id, wait).await {
+                        Ok(receipt) => toolSuccessData(tool, routing::observation(receipt)),
+                        Err(error) => toolError(tool, error),
+                    }];
+                }
+            }
             let executor = self.clone();
             let request = tool.clone();
             let context = context.clone();

@@ -97,13 +97,15 @@ set(MNN_VULKAN OFF CACHE BOOL "" FORCE)
 set(MNN_METAL OFF CACHE BOOL "" FORCE)
 set(MNN_WIN_RUNTIME_MT OFF CACHE BOOL "" FORCE)
 set(LLM_SUPPORT_HTTP_RESOURCE OFF CACHE BOOL "" FORCE)
+# Defer add_subdirectory until the same patch has run on fresh downloads,
+# existing caches and sources supplied through OPERIT_MNN_SOURCE.
 FetchContent_Declare(mnn URL https://codeload.github.com/alibaba/MNN/zip/refs/tags/3.6.1
     URL_HASH SHA256=93d60848879e68be554c247afe376657630a30652a7d8ec713e9e7d1bbf69260
-    PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/PatchMnnBuild.cmake)
+    SOURCE_SUBDIR _operit_populate_only)
 FetchContent_MakeAvailable(mnn)
-# Apply idempotently to downloaded, cached and explicitly supplied source trees.
-execute_process(COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/PatchMnnBuild.cmake
-    WORKING_DIRECTORY ${mnn_SOURCE_DIR} COMMAND_ERROR_IS_FATAL ANY)
+execute_process(COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/PatchMnnBuild.cmake"
+    WORKING_DIRECTORY "${mnn_SOURCE_DIR}" COMMAND_ERROR_IS_FATAL ANY)
+add_subdirectory("${mnn_SOURCE_DIR}" "${mnn_BINARY_DIR}")
 endif()
 # Isolate the platform C++ runtime from V8 behind the exported C interface.
 if(WIN32 OR ANDROID OR OHOS)

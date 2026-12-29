@@ -1176,6 +1176,16 @@ pub struct BrowserAutomationResponse {
 }
 
 pub trait BrowserAutomationHost: Send + Sync {
+    /// Opens one user-initiated pairing window on the browser owner.
+    fn begin_extension_pairing(&self) -> HostResult<String> {
+        Err(HostError::new("This browser has no extension bridge"))
+    }
+
+    /// Opens a connection for extension-created tabs on the Windows owner.
+    fn begin_automatic_extension_pairing(&self) -> HostResult<String> {
+        Err(HostError::new("This browser has no automatic extension bridge"))
+    }
+
     fn executeBrowserTool(
         &self,
         request: BrowserAutomationRequest,
@@ -1840,7 +1850,17 @@ pub trait ManagedRuntimeProcess: Send {
     fn kill(&self) -> HostResult<()>;
 }
 
+/// A verified desktop application window. Recheck its owner before every capture or input.
+pub trait AgentDesktopWindow: Send + Sync {
+    fn verified_window_id(&self) -> HostResult<String>;
+    fn open_thread(&self, thread: &str) -> HostResult<()>;
+}
+
 pub trait ManagedRuntimeHost: Send + Sync {
+    /// Bind to an already open, unambiguous official desktop window on this host.
+    fn codex_desktop(&self) -> HostResult<Arc<dyn AgentDesktopWindow>> {
+        Err(HostError::new("Codex desktop integration is unavailable on this host."))
+    }
     /// Opens a VFS capability, translating its location only at the host boundary.
     fn openFilePath(&self, file: &dyn FileSource, action: RuntimePathAction) -> HostResult<()> {
         self.openPath(&file.nativePath()?, action)

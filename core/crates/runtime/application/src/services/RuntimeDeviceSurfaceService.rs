@@ -6,6 +6,11 @@ use operit_host_api::{
 };
 use operit_util::AppLogger::AppLogger;
 use operit_util::stream::ReverseStream::ReverseStream;
+use operit_plugin_sdk::javascript::JsToolCallResultData;
+use operit_tools::tools::MossBrowserTool::{
+    MAX_BROWSER_FRAME_BYTES, MossBrowserCommand, MossBrowserKey, MossBrowserStep,
+};
+use serde_json::json;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Weak, atomic::{AtomicBool, Ordering}};
 use std::collections::{HashMap, VecDeque};
@@ -13,6 +18,13 @@ use operit_util::stream::Stream::{CollectFuture, Stream};
 #[path = "DeviceVideoRate.rs"]
 mod video_rate;
 use video_rate::VideoRate;
+#[path = "AgentSurface.rs"]
+pub(crate) mod agent_surface;
+
+/// The router supplies the authenticated peer before opening a Codex frame or input stream.
+pub fn codexWindowAllowsPeer(key: &str, peer: &str) -> bool {
+    agent_surface::allows_peer(key, peer)
+}
 
 /// Identifies a native window or display:<native display ID>; absence denotes the primary screen.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -117,6 +129,7 @@ pub struct RuntimeDeviceSurfaceCapabilities {
 /// Resolves native capabilities only on the device selected by the route annotation.
 #[derive(Clone)]
 pub struct RuntimeDeviceSurfaceService {
+    browser: Option<Arc<dyn operit_host_api::BrowserAutomationHost>>,
     host: Option<Arc<dyn UiAutomationHost>>,
     scheduler: Option<Arc<dyn HostRuntimeTaskSchedulerHost>>,
 }
@@ -489,9 +502,137 @@ impl RuntimeDeviceSurfaceService {
     /// Constructs a facade without requiring the viewing device to own a UI provider.
     pub fn getInstance(context: &HostManager) -> Self {
         Self {
+            browser: context.managedBrowserHost.clone(),
             host: context.uiAutomationHost.clone(),
             scheduler: context.hostRuntimeTaskSchedulerHost.clone(),
         }
+    }
+
+    /// Runs a bounded batch on one live Chrome window using the existing native input lease.
+    pub(crate) async fn executeMossBrowserWindow(
+        &self,
+        command: MossBrowserCommand,
+    ) -> Result<JsToolCallResultData, String> {
+        command.validate()?;
+        let scheduler = self.scheduler.clone().ok_or("This device has no Host scheduler")?;
+        // Dropping the routed request stops the batch between native operations.
+        let (_caller, mut cancelled) = tokio::sync::oneshot::channel::<()>();
+        self.execute(move |host| async move {
+            let windows = host.list_surface_windows().await.map_err(|error| error.message)?;
+            let browsers = windows.into_iter().filter(|window| {
+                !window.is_minimized && matches!(
+                    window.package_name.trim().to_ascii_lowercase().as_str(),
+                    "chrome" | "google-chrome" | "google-chrome-stable"
+                        | "chromium" | "chromium-browser" | "chrome for testing"
+                )
+            });
+            let browsers = browsers.collect::<Vec<_>>();
+            let MossBrowserCommand::Run { window_id, steps, capture } = command else {
+                let windows = browsers.iter().map(|window| json!({
+                    "window_id": window.window_id,
+                    "title": window.title,
+                    "active": window.is_active,
+                })).collect::<Vec<_>>();
+                return Ok(JsToolCallResultData::Value(json!({"windows": windows})));
+            };
+            let window_id = match window_id {
+                Some(window_id) => {
+                    if !browsers.iter().any(|window| window.window_id == window_id) {
+                        return Err("The selected Chrome or Chromium window is no longer available".into());
+                    }
+                    window_id
+                }
+                None => {
+                    if browsers.is_empty() {
+                        return Err("No Chrome or Chromium window is available on the device".into());
+                    }
+                    let active = browsers.iter().filter(|window| window.is_active).collect::<Vec<_>>();
+                    if active.len() == 1 {
+                        active[0].window_id.clone()
+                    } else if browsers.len() == 1 {
+                        browsers[0].window_id.clone()
+                    } else {
+                        return Err("Specify window_id because the device has multiple Chrome or Chromium windows".into());
+                    }
+                }
+            };
+            let lease = if steps.is_empty() {
+                None
+            } else {
+                require_browser_caller(&mut cancelled)?;
+                let control_id = host.begin_surface_control().await.map_err(|error| error.message)?;
+                Some(ManualControlGuard {
+                    host: host.clone(),
+                    scheduler: scheduler.clone(),
+                    control_id: Some(control_id),
+                })
+            };
+            let execution = async {
+                if let Some(lease) = &lease {
+                    let geometry = if steps.iter().any(|step| matches!(step, MossBrowserStep::Click { .. })) {
+                        let frame = host.capture_surface(Some(&window_id), 320, 20)
+                            .await.map_err(|error| error.message)?;
+                        if frame.source_width == 0 || frame.source_height == 0 {
+                            return Err("The browser window has no usable input dimensions".into());
+                        }
+                        Some((frame.source_width, frame.source_height))
+                    } else {
+                        None
+                    };
+                    let mut index = 0;
+                    while index < steps.len() {
+                        require_browser_caller(&mut cancelled)?;
+                        if let MossBrowserStep::Wait { ms } = &steps[index] {
+                            let action = tokio::select! {
+                                biased;
+                                _ = &mut cancelled => Err("The browser request was cancelled".into()),
+                                result = scheduler.waitForHostRuntimeDelay(u64::from(*ms)) => {
+                                    result.map_err(|error| error.message)
+                                }
+                            };
+                            action.map_err(|error| format!(
+                                "Browser step {} failed after {} completed steps: {error}",
+                                index + 1, index
+                            ))?;
+                            index += 1;
+                            continue;
+                        }
+                        let start = index;
+                        let mut inputs = Vec::new();
+                        while index < steps.len() && !matches!(steps[index], MossBrowserStep::Wait { .. }) {
+                            inputs.extend(browser_step_inputs(&steps[index], geometry)?);
+                            index += 1;
+                        }
+                        host.interact_surface(lease.id(), Some(&window_id), &inputs)
+                            .await
+                            .map_err(|error| format!(
+                                "Browser steps {}-{} failed after {} completed steps: {}",
+                                start + 1, index, start, error.message
+                            ))?;
+                    }
+                }
+                require_browser_caller(&mut cancelled)?;
+                if capture.is_some() {
+                    let frame = host.capture_surface(Some(&window_id), 1280, 82)
+                        .await.map_err(|error| format!(
+                            "Browser screenshot failed after {} completed steps: {}", steps.len(), error.message
+                        ))?;
+                    if frame.bytes.len() > MAX_BROWSER_FRAME_BYTES {
+                        return Err(format!("Browser screenshot exceeds 1 MiB after {} completed steps", steps.len()));
+                    }
+                    return Ok(JsToolCallResultData::Binary(frame.bytes));
+                }
+                Ok(JsToolCallResultData::Value(json!({"completedSteps": steps.len()})))
+            }.await;
+            if let Some(lease) = lease {
+                let release = lease.release().await;
+                return match execution {
+                    Ok(output) => release.map(|()| output),
+                    Err(error) => Err(error),
+                };
+            }
+            execution
+        }).await
     }
 
     /// Runs blocking native work on Host execution capacity, outside the Core chat lock.
@@ -566,17 +707,48 @@ impl RuntimeDeviceSurfaceService {
         quality: u8,
         targetNodeId: Option<String>,
     ) -> impl std::future::Future<Output = Result<RuntimeDeviceFrame, String>> + 'static {
-        let _ = targetNodeId;
         let service = self.clone();
         async move {
             if !(320..=3840).contains(&maxWidth) || !(20..=95).contains(&quality) {
                 return Err("Device frame width must be 320..3840 and JPEG quality 20..95".into());
             }
+            if let Some(tab) = windowId.as_deref().and_then(|id| id.strip_prefix("moss-tab:")) {
+                if tab.is_empty() || tab.len() > 128 || !tab.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                    return Err("Invalid Moss browser target".into());
+                }
+                let host = service.browser.as_ref().ok_or("Chrome is unavailable on this device.")?;
+                let reply = host.executeBrowserTool(operit_host_api::BrowserAutomationRequest {
+                    requestId: uuid::Uuid::new_v4().to_string(),
+                    toolName: "moss_browser".into(),
+                    parametersJson: json!({"kind":"preview","window_id":tab,"steps":[]}).to_string(),
+                }).await.map_err(|error| {
+                    if error.kind == operit_host_api::HostErrorKind::NotFound {
+                        // Existing generated callers receive String errors without Host kinds.
+                        return "MOSS_BROWSER_TAB_CLOSED".into();
+                    }
+                    error.message
+                })?;
+                let value: serde_json::Value = serde_json::from_str(&reply.output).map_err(|e| e.to_string())?;
+                if value["windowId"] != tab { return Err("Browser tab changed.".into()); }
+                let data = operit_tools::tools::MossBrowserTool::decode_frame(
+                    value["jpeg"].as_str().ok_or("Missing browser preview")?)?;
+                let (width, height) = operit_tools::tools::MossBrowserTool::frame_size(&data)?;
+                return Ok(RuntimeDeviceFrame { data, width, height, sourceWidth: width, sourceHeight: height });
+            }
+            let target = agent_surface::Target::resolve(windowId, service.host.as_ref())?;
             service
                 .execute(move |host| async move {
+                    let window_id = target.native_id()?;
                     let frame = host
-                        .capture_surface(windowId.as_deref(), maxWidth, quality).await
-                        .map_err(|e| e.message)?;
+                        .capture_surface(window_id.as_deref(), maxWidth, quality).await
+                        .map_err(|error| {
+                            AppLogger::e(
+                                "DeviceSurface",
+                                &format!("capture.failed target={targetNodeId:?} window={:?} error={}", target.label(), error.message),
+                            );
+                            error.message
+                        })?;
+                    target.ensure_live()?;
                     Ok(RuntimeDeviceFrame {
                         data: frame.bytes,
                         width: frame.width,
@@ -600,6 +772,8 @@ impl RuntimeDeviceSurfaceService {
         let _ = targetNodeId;
         let service = self.clone();
         async move {
+            let target = agent_surface::Target::resolve(windowId, service.host.as_ref())?;
+            let windowId = target.label();
             AppLogger::i("DeviceSurface", &format!("input.open window={windowId:?}"));
             let scheduler = service
                 .scheduler
@@ -630,26 +804,40 @@ impl RuntimeDeviceSurfaceService {
             let mut batch_number = 0u64;
             let mut motion_log = None;
             let result = async {
-                // Validate the selected target before waiting for the first user event.
-                let target = windowId.clone();
-                let control_id = guard.id().to_owned();
-                service
-                    .execute(move |host| async move {
-                        host.interact_surface(&control_id, target.as_deref(), &[UiSurfaceInput::Release]).await
-                            .map_err(|e| e.message)
-                    })
-                    .await?;
-                while let Some(batch) = batches.recv().await {
+                let expired = target.expired();
+                tokio::pin!(expired);
+                loop {
+                    let batch = tokio::select! {
+                        batch = batches.recv() => match batch { Some(data) => data, None => break },
+                        _ = &mut expired => return Err("Codex desktop access ended.".to_string()),
+                    };
                     if batch.len() > 65536 {
                         return Err("Device input batch exceeds 64 KiB".to_string());
                     }
-                    let inputs: Vec<UiSurfaceInput> =
+                    let mut inputs: Vec<UiSurfaceInput> =
                         rmp_serde::from_slice(&batch).map_err(|e| e.to_string())?;
-                    if inputs.len() > 128 {
-                        return Err("Device input batch exceeds 128 events".to_string());
+                    let mut queued_batches = 1u64;
+                    while let Ok(next_batch) = batches.try_recv() {
+                        if next_batch.len() > 65536 {
+                            return Err("Device input batch exceeds 64 KiB".to_string());
+                        }
+                        let next_inputs: Vec<UiSurfaceInput> =
+                            rmp_serde::from_slice(&next_batch).map_err(|e| e.to_string())?;
+                        if inputs.len() + next_inputs.len() > 128 {
+                            return Err("Device input batch exceeds 128 events".to_string());
+                        }
+                        inputs.extend(next_inputs);
+                        queued_batches += 1;
+                    }
+                    if inputs.is_empty() {
+                        continue;
                     }
                     validate_inputs(&inputs)?;
-                    batch_number += 1;
+                    if matches!(&target, agent_surface::Target::Agent(_))
+                        && inputs.iter().any(|i| matches!(i, UiSurfaceInput::Action { .. })) {
+                        return Err("Codex window input requires pointer, scroll, key or text events.".to_string());
+                    }
+                    batch_number += queued_batches;
                     let transitions = inputs.iter().any(|input| {
                         !matches!(input, UiSurfaceInput::Pointer { phase, .. } if phase == "move")
                     });
@@ -659,15 +847,16 @@ impl RuntimeDeviceSurfaceService {
                     if trace {
                         AppLogger::i(
                             "DeviceSurface",
-                            &format!("input.dispatch window={windowId:?} batch={batch_number} events={}", inputs.len()),
+                            &format!("input.dispatch window={windowId:?} batch={batch_number} queued={queued_batches} events={}", inputs.len()),
                         );
                         motion_log = Some(started);
                     }
-                    let target = windowId.clone();
+                    let target = target.clone();
                     let control_id = guard.id().to_owned();
                     service
                         .execute(move |host| async move {
-                            host.interact_surface(&control_id, target.as_deref(), &inputs).await
+                            let native = target.native_id()?;
+                            host.interact_surface(&control_id, native.as_deref(), &inputs).await
                                 .map_err(|e| e.message)
                         })
                         .await?;
@@ -697,6 +886,66 @@ impl RuntimeDeviceSurfaceService {
             result.and(release)
         }
     }
+}
+
+fn require_browser_caller(cancelled: &mut tokio::sync::oneshot::Receiver<()>) -> Result<(), String> {
+    match cancelled.try_recv() {
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty) => Ok(()),
+        _ => Err("The browser request was cancelled".into()),
+    }
+}
+
+fn browser_step_inputs(
+    step: &MossBrowserStep,
+    geometry: Option<(u32, u32)>,
+) -> Result<Vec<UiSurfaceInput>, String> {
+    Ok(match step {
+        MossBrowserStep::Click { x, y } => {
+            let (width, height) = geometry.ok_or("Missing browser window input dimensions")?;
+            ["down", "up"].into_iter().map(|phase| UiSurfaceInput::Pointer {
+                x: (*x * f64::from(width)).floor(),
+                y: (*y * f64::from(height)).floor(),
+                phase: phase.into(),
+                button: 0,
+            }).collect()
+        }
+        MossBrowserStep::Type { text } => vec![UiSurfaceInput::Text { text: text.clone() }],
+        MossBrowserStep::Navigate { url } => {
+            let address_bar = browser_step_inputs(
+                &MossBrowserStep::Key { key: MossBrowserKey::AddressBar },
+                geometry,
+            )?;
+            let select_all = browser_step_inputs(
+                &MossBrowserStep::Key { key: MossBrowserKey::SelectAll },
+                geometry,
+            )?;
+            let enter = browser_step_inputs(
+                &MossBrowserStep::Key { key: MossBrowserKey::Enter },
+                geometry,
+            )?;
+            address_bar
+                .into_iter()
+                .chain(select_all)
+                .chain([UiSurfaceInput::Text { text: url.clone() }])
+                .chain(enter)
+                .collect()
+        }
+        MossBrowserStep::Key { key } => {
+            let (usage, modifier) = match key {
+                MossBrowserKey::Enter => (40, None),
+                MossBrowserKey::Tab => (43, None),
+                MossBrowserKey::Escape => (41, None),
+                MossBrowserKey::Backspace => (42, None),
+                MossBrowserKey::AddressBar => (15, Some(224)),
+                MossBrowserKey::SelectAll => (4, Some(224)),
+            };
+            modifier.into_iter().chain([usage]).map(|usage| UiSurfaceInput::Key { usage, down: true })
+                .chain([usage].into_iter().chain(modifier).map(|usage| UiSurfaceInput::Key { usage, down: false }))
+                .collect()
+        }
+        MossBrowserStep::Open | MossBrowserStep::Snapshot => return Err("This action requires a managed browser".into()),
+        MossBrowserStep::Wait { .. } => return Err("A wait has no native input".into()),
+    })
 }
 
 /// Rejects budgets outside the native resource and bandwidth limits before allocation.
@@ -959,7 +1208,7 @@ mod tests {
             let scheduler = Arc::new(NativeHostRuntimeTaskSchedulerHost::new());
             let (release, gate) = std::sync::mpsc::channel();
             *host.open_release.lock().unwrap() = Some(gate);
-            let service = RuntimeDeviceSurfaceService { host: Some(host.clone()), scheduler: Some(scheduler.clone()) };
+            let service = RuntimeDeviceSurfaceService { browser: None, host: Some(host.clone()), scheduler: Some(scheduler.clone()) };
             let mut stream = service.watchDeviceVideo(None, 640, 30, 2000, None);
             let task = tokio::task::spawn_local(async move { stream.collect(&mut |_| panic!("cancelled open emitted metadata")).await; });
             await_notification(&host.video_open_started, scheduler.as_ref()).await;
@@ -979,7 +1228,7 @@ mod tests {
             use std::sync::atomic::AtomicUsize;
             let host = Arc::new(TestUiHost::default());
             let scheduler = Arc::new(NativeHostRuntimeTaskSchedulerHost::new());
-            let service = RuntimeDeviceSurfaceService { host: Some(host.clone()), scheduler: Some(scheduler.clone()) };
+            let service = RuntimeDeviceSurfaceService { browser: None, host: Some(host.clone()), scheduler: Some(scheduler.clone()) };
             let mut stream = service.watchDeviceVideo(None, 640, 30, 2000, None);
             assert!(!host.video_opened.load(Ordering::SeqCst));
             let (send, mut events) = tokio::sync::mpsc::unbounded_channel();
@@ -1032,6 +1281,7 @@ mod tests {
                 let host = Arc::new(TestUiHost::default());
                 let scheduler = Arc::new(NativeHostRuntimeTaskSchedulerHost::new());
                 let service = RuntimeDeviceSurfaceService {
+                    browser: None,
                     host: Some(host.clone()),
                     scheduler: Some(scheduler.clone()),
                 };

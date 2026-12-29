@@ -451,6 +451,108 @@ async fn a_failed_pass_backs_off_before_retrying_the_full_exchange() {
     assert_eq!(fullPassMarkers(&peers[1]), markersAfterRetry);
 }
 
+/// The receiver has committed, but the caller has no confirmation. A real
+/// disconnect/reconnect must initiate verification without waiting out backoff.
+#[tokio::test]
+async fn reconnect_after_a_lost_apply_response_rechecks_and_then_idles() {
+    let _guard = routeTestGlobalLock().lock().await;
+    installTestRuntimeScheduler();
+    let (routers, _access, peers, _) = gateMesh("sync-reconnect");
+    let observer = idleObserver(&routers[1]);
+    let target = routers[0].localNodeId();
+    peers[1].failNext("syncApplyOperations", true);
+    // Introduce a real original after projection so the business page is not
+    // an empty replay. Both directions run despite the lost response.
+    let (arrived, release) = peers[1].pauseResponse("syncClock");
+    let (result, operation) = tokio::join!(observer.synchronizeOnce(), async {
+        arrived.await.unwrap();
+        let operation = routers[0].networkControlStore.updatePolicy("sync.reconnect".into(), "v1".into()).unwrap();
+        release.send(()).unwrap();
+        operation
+    });
+    assert!(result.is_err());
+    let copies = || routers[1].networkControlStore.currentSpaceOperations().unwrap()
+        .iter().filter(|op| op.opId == operation.opId).count();
+    assert_eq!(copies(), 1);
+    let before = synchronizedMethodCount(&peers[1], "syncApplyOperations");
+    assert!(before > 0);
+    peers[1].disconnectPeer(&target).await.unwrap();
+    observer.synchronizeOnce().await.unwrap();
+    assert_eq!(synchronizedMethodCount(&peers[1], "syncApplyOperations"), before);
+    peers[1].link(&routers[0]);
+    observer.synchronizeOnce().await.unwrap();
+    assert!(synchronizedMethodCount(&peers[1], "syncConsistency") > 0);
+    assert_eq!(copies(), 1);
+    assert!(observer.progressFlow().value().is_empty());
+    let settled = fullPassMarkers(&peers[1]);
+    observer.synchronizeOnce().await.unwrap();
+    assert_eq!(fullPassMarkers(&peers[1]), settled);
+}
+
+#[tokio::test]
+async fn cancelled_forced_pass_rechecks_even_when_clocks_are_unchanged() {
+    let _guard = routeTestGlobalLock().lock().await;
+    installTestRuntimeScheduler();
+    let (routers, _access, peers, _) = gateMesh("sync-cancel");
+    let observer = idleObserver(&routers[1]);
+    observer.synchronizeOnce().await.unwrap();
+    let (arrived, release) = peers[1].pauseResponse("syncClock");
+    let mut request = Box::pin(observer.synchronizeReachablePeer(routers[0].localNodeId(), 512));
+    tokio::select! {
+        result = &mut request => panic!("pass completed before cancellation: {result:?}"),
+        ready = arrived => ready.unwrap(),
+    }
+    drop(request);
+    assert!(release.send(()).is_err());
+    let checks = synchronizedMethodCount(&peers[1], "syncConsistency");
+    observer.synchronizeOnce().await.unwrap();
+    assert!(synchronizedMethodCount(&peers[1], "syncConsistency") > checks);
+    assert!(observer.progressFlow().value().is_empty());
+}
+
+/// Cancel after dispatch while a second pass is queued and another original
+/// has appeared. A missing response cannot authorize a stale snapshot repair.
+#[tokio::test]
+async fn interrupted_apply_and_queued_sync_reconcile_both_originals_once() {
+    let _guard = routeTestGlobalLock().lock().await;
+    installTestRuntimeScheduler();
+    let (routers, _access, peers, _) = gateMesh("sync-interrupted-apply");
+    let observer = idleObserver(&routers[1]);
+    observer.synchronizeOnce().await.unwrap();
+    let target = routers[0].localNodeId();
+    let (clock, resume_clock) = peers[1].pauseResponse("syncClock");
+    let (applied, resume_apply) = peers[1].pauseResponse("syncApplyOperations");
+    let mut first = Box::pin(observer.synchronizeReachablePeer(target.clone(), 512));
+    let writes = async {
+        clock.await.unwrap();
+        let control = &routers[0].networkControlStore;
+        let a = control.updatePolicy("sync.before-interrupt".into(), "a".into()).unwrap();
+        resume_clock.send(()).unwrap();
+        applied.await.unwrap();
+        let b = control.updatePolicy("sync.after-interrupt".into(), "b".into()).unwrap();
+        [a.opId, b.opId]
+    };
+    let ids = tokio::select! {
+        result = &mut first => panic!("unexpected completion: {result:?}"),
+        ids = writes => ids,
+    };
+    let mut queued = Box::pin(observer.synchronizeRequestedPeer(target, 512, false));
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    drop(first);
+    assert!(resume_apply.send(()).is_err());
+    queued.await.unwrap();
+    for router in &routers {
+        let journal = router.networkControlStore.currentSpaceOperations().unwrap();
+        for id in &ids {
+            assert_eq!(journal.iter().filter(|op| &op.opId == id).count(), 1);
+        }
+    }
+    assert_eq!(synchronizedMethodCount(&peers[1], "syncRepairSnapshot"), 0);
+    let settled = fullPassMarkers(&peers[1]);
+    observer.synchronizeOnce().await.unwrap();
+    assert_eq!(fullPassMarkers(&peers[1]), settled);
+}
+
 /// A lost clock probe must arm the failure backoff instead of forcing a full
 /// journal export against a peer whose transport cannot answer probes.
 #[tokio::test]
@@ -748,6 +850,9 @@ async fn applied_remote_progress_does_not_reopen_a_settled_gate() {
 }
 
 
+// Number of independent background passes in which the test writer races repair.
+const BACKGROUND_WRITE_PASSES: usize = 3;
+
 /// Injects snapshot races at the application boundary while using real peer routing and sync gates.
 struct CorrectionRaceApplication {
     inner: GateTestApplicationClient,
@@ -835,6 +940,8 @@ impl operit_link::CoreLinkSharedClient for CorrectionRaceApplication {
                 let mut snapshot = self.snapshot.lock().unwrap();
                 let applied = args["expected"] == snapshot.token().unwrap()
                     && !(self.fault == "repeated-writes" && self.reports.load(std::sync::atomic::Ordering::SeqCst) <= 4)
+                    && !(self.fault == "continuous-writes" && self.reports.load(std::sync::atomic::Ordering::SeqCst)
+                        <= BACKGROUND_WRITE_PASSES)
                     && !(self.fault == "syncRepairSnapshot" && self.faultPending.swap(false, std::sync::atomic::Ordering::SeqCst));
                 if applied {
                     snapshot.data = self.authority.lock().unwrap().data.clone();
@@ -872,7 +979,7 @@ async fn snapshot_changes_finish_in_the_same_pass_and_storage_errors_do_not_retr
     use operit_store::Transaction::{Backend, Data, Owner, Revision, Snapshot};
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    for fault in ["stage", "missing-blob", "syncReadSnapshot", "syncReadCoverage", "manifest", "syncRepairSnapshot", "repeated-writes", "incremental", "hydrate", "pending", "storage", "larger-older"] {
+    for fault in ["stage", "missing-blob", "syncReadSnapshot", "syncReadCoverage", "manifest", "syncRepairSnapshot", "repeated-writes", "continuous-writes", "incremental", "hydrate", "pending", "storage", "larger-older"] {
         let (mut routers, _access, peers, _) = gateMesh(&format!("sync-quiet-{fault}"));
         let snapshots = ["z", "a"].map(|node| {
             let mut data = Data::empty(Owner { backend: Backend::Sql,
@@ -931,6 +1038,15 @@ async fn snapshot_changes_finish_in_the_same_pass_and_storage_errors_do_not_retr
             continue;
         }
         assert!(result.is_ok(), "{fault}: {result:?}");
+        if fault == "continuous-writes" {
+            // A clean background pass defers each stale boundary. Pending work
+            // alone must reopen the peer even without a new clock mutation.
+            for pass in 1..=BACKGROUND_WRITE_PASSES {
+                assert_eq!(synchronizedMethodCount(&peers[1], "syncConsistency"), pass);
+                assert_ne!(snapshots[0].lock().unwrap().data, snapshots[1].lock().unwrap().data);
+                observer.synchronizeOnce().await.unwrap();
+            }
+        }
         if fault == "larger-older" {
             assert_eq!(synchronizedMethodCount(&peers[1], "syncReadSnapshot"), 0, "the newer, smaller remote file must not be exported as authority");
             assert!(synchronizedMethodCount(&peers[1], "syncReadCoverage") > 0, "only its covered history is imported");

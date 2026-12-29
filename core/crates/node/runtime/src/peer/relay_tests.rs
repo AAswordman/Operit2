@@ -74,6 +74,34 @@ async fn relay_pairing_is_end_to_end_single_use_and_reconnects_with_saved_creden
     pairing_scenario(false).await;
 }
 
+/// A scanner can enroll from an authenticated reply without storing the
+/// deployment token or replacing an independent relay configuration.
+#[tokio::test]
+async fn paired_enrollment_stores_only_scoped_access_and_a_local_receiver() {
+    let (caller, _router) = device("caller");
+    let deployment = "private-test-enrollment-deployment";
+    let group = wire::digest("discovery-group", "home");
+    let grant = wire::RelayEnrollment {
+        server: "wss://relay.example.com".into(),
+        accessToken: wire::group_access(deployment, &group),
+        discoveryToken: "home".into(),
+    };
+    assert!(!caller.state.store.relayEnrollmentDisabled().unwrap());
+    caller.saveRelayEnrollment(grant.clone()).await.unwrap();
+    let saved = caller.state.store.relayConfig().unwrap().unwrap();
+    assert_eq!(saved.accessToken, grant.accessToken);
+    assert_ne!(saved.accessToken, deployment);
+    assert_eq!(saved.group().unwrap(), group);
+    assert!(wire::valid_id(&saved.receiverKey));
+    caller.saveRelayEnrollment(grant.clone()).await.unwrap();
+    assert_eq!(caller.state.store.relayConfig().unwrap().unwrap().receiverKey, saved.receiverKey);
+    let other = wire::RelayEnrollment { server: "wss://other.example.com".into(), ..grant };
+    assert_eq!(caller.saveRelayEnrollment(other).await.unwrap_err().code, "RELAY_ENROLLMENT_CONFLICT");
+    caller.configureRelay("", "", "").await.unwrap();
+    assert!(caller.state.store.relayEnrollmentDisabled().unwrap());
+    assert!(caller.state.store.relayConfig().unwrap().is_none());
+}
+
 /// Uses two visual codes to authenticate and reconnect over a native ICE data channel without a relay.
 #[tokio::test]
 async fn visual_ice_pairs_and_reconnects_without_a_relay() {
@@ -377,6 +405,39 @@ async fn paired_lan_device_automatically_reconnects_through_relay_and_back_to_la
         receiver.stop().await.unwrap();
         task.abort();
     }).await.unwrap();
+}
+
+#[tokio::test]
+async fn opening_a_paired_peer_refreshes_the_relay_without_waiting_for_background_discovery() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = format!("ws://{}", listener.local_addr().unwrap());
+    let token = wire::digest("test-registration", "foreground-route");
+    let task = tokio::spawn(
+        axum::serve(listener, operit_relay::Relay::new(token.clone()).unwrap().router()).into_future(),
+    );
+    let (receiver, _receiver_router) = device("receiver");
+    let (caller, _caller_router) = device("caller");
+    pairLocally(&caller, &receiver).await;
+    let original = caller.outbound("receiver").unwrap();
+    receiver.configureRelay(&server, &token, "home").await.unwrap();
+    caller.configureRelay(&server, &token, "home").await.unwrap();
+    receiver.stopAvailabilityWorker().await;
+    caller.stopAvailabilityWorker().await;
+    let lan = receiver.state.listeners.lock().await.remove(&PeerTransport::Tcp).unwrap();
+    lan.close().await;
+    receiver.disconnectPeer("caller").await.unwrap();
+    waitForRoute(|| !caller.hasLiveChannel("receiver")).await;
+    assert!(caller.relayDiscoveryPeers().is_empty());
+
+    caller.connectPeer("receiver").await.unwrap();
+
+    let resumed = caller.outbound("receiver").unwrap();
+    assert_eq!(resumed.transport, "relay");
+    assert_eq!(resumed.sessionId, original.sessionId);
+    assert!(receiver.pairingPrompts().unwrap().is_empty());
+    caller.stop().await.unwrap();
+    receiver.stop().await.unwrap();
+    task.abort();
 }
 
 /// A relay directory's claimed node ID cannot overwrite a pairing without its existing secret.

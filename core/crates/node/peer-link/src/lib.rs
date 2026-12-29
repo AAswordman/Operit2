@@ -161,6 +161,17 @@ pub trait PeerLink: Send + Sync {
         Err("Selected Link does not support relay connections".into())
     }
 
+    /// Dials a relay receiver with a QR grant before the scanner has enrolled.
+    async fn connectRelayInvitation(
+        &self,
+        _host: Arc<HostManager>,
+        _source: PeerEndpoint,
+        _target: PeerEndpoint,
+        _invitation: &relay_protocol::RelayInvitation,
+    ) -> Result<Arc<dyn PeerConnection>, String> {
+        Err("Selected Link does not support relay invitations".into())
+    }
+
     async fn connect(
         &self,
         host: Arc<HostManager>,

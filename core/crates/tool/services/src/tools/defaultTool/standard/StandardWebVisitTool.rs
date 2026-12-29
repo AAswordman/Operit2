@@ -12,8 +12,26 @@ use operit_tools::tools::ToolResultDataClasses::{
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_tools::ToolExecutionManager::{
-    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, AsyncToolExecutor, ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
+    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, AsyncToolExecutor, ToolExecutionManager, ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
 };
+
+#[path = "StandardWebVisitTool.research.rs"]
+mod research;
+#[path = "StandardWebVisitTool.pricing.rs"]
+mod pricing;
+
+/// Only the scheduler can select this path. A public tool argument cannot
+/// mark an interactive browser request as unattended.
+pub fn background_repository_read(request: &WebVisitRequest) -> bool {
+    ToolExecutionManager::background_run().is_some()
+        && !request.includeImageLinks
+        && research::resource(&request.url, &request.headers).is_some()
+}
+
+/// Identifies explicit, public benchmark input for a new research task.
+pub fn is_repository_benchmark_source(url: &str) -> bool {
+    research::resource(url, &[]) == Some(research::Resource::Evidence)
+}
 
 #[derive(Clone)]
 /// Web visit tool backed by a host-provided page fetcher and extractor.
@@ -119,6 +137,29 @@ impl StandardWebVisitTool {
         })
         .await.map(webVisitResultToVisitData)
         .map_err(|error| error.message)
+    }
+
+    async fn benchmark_model_rates(&self, body: &str, user_agent: &str) -> String {
+        let headers = HashMap::new();
+        let requests = pricing::sources(body).into_iter().map(|url| {
+            let headers = &headers;
+            async move {
+                let result = self.visitWebPage(&url, headers, user_agent, false).await;
+                if let Ok(page) = result {
+                    if page.url == url {
+                        let parsed = Url::parse(&url).expect("canonical pricing URL");
+                        if let Some(rates) = pricing::project(parsed.host_str().unwrap_or_default(), parsed.path(), &page.content) {
+                            return serde_json::json!({"source":url,"rates":rates});
+                        }
+                    }
+                }
+                serde_json::json!({"source":url,"status":"standard rates unavailable"})
+            }
+        });
+        let results = futures_util::future::join_all(requests).await;
+        if results.is_empty() { return String::new(); }
+        format!("\nModel pricing evidence (USD per million tokens, uncached, looked up for this task):\n{}",
+            serde_json::Value::Array(results))
     }
 
     #[allow(non_snake_case)]
@@ -261,15 +302,27 @@ impl StandardWebVisitTool {
 
         match self.visitWebPage(&targetUrl, &headers, &userAgent, includeImageLinks).await {
             Ok(resultData) => {
-                let visitKey = uuid::Uuid::new_v4().to_string();
-                let mut stored = resultData.clone();
-                stored.visitKey = Some(visitKey.clone());
+                if rate_limited_payload(&parsedUrl, &resultData.content) {
+                    return toolError(tool, String::new(), "WEB_RATE_LIMITED: API rate limit exceeded".into());
+                }
+                let mut projection = None;
+                if let Some(run) = ToolExecutionManager::background_run().filter(|_|
+                    headers.is_empty() && !includeImageLinks && research::resource(&targetUrl, &[]).is_some()) {
+                    projection = research::project(&resultData.url, &resultData.content);
+                    if let Some(summary) = projection.as_mut().filter(|_| run.fetch_model_rates()
+                        && research::resource(&resultData.url, &[]) == Some(research::Resource::Evidence)
+                        && resultData.url.ends_with("/model_picks.json")) {
+                        summary.push_str(&self.benchmark_model_rates(&resultData.content, &userAgent).await);
+                    }
+                }
+                let mut stored = resultData;
+                stored.visitKey = Some(uuid::Uuid::new_v4().to_string());
                 let stored = match self.persistVisitContentIfNeeded(stored.clone()) {
                     Ok(stored) => stored,
                     Err(_) => stored,
                 };
                 Self::putCachedVisitResult(stored.clone());
-                toolResultFromVisitWebData(tool, stored)
+                toolResultFromVisitWebData(tool, stored, projection)
             }
             Err(error) => toolError(
                 tool,
@@ -278,6 +331,20 @@ impl StandardWebVisitTool {
             ),
         }
     }
+}
+
+/// Some browser hosts expose a rendered JSON document without an HTTP status.
+/// Never classify a page discussing rate limits by matching its prose.
+fn rate_limited_payload(url: &Url, body: &str) -> bool {
+    if body.len() > 16_384 || !body.trim_start().starts_with('{') { return false; }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else { return false; };
+    if value["status"] == 429 || value["status"] == "429" || value["error"]["code"] == 429 {
+        return true;
+    }
+    url.host_str() == Some("api.github.com") && value["message"].as_str().is_some_and(|message| {
+        let message = message.to_ascii_lowercase();
+        message.starts_with("api rate limit exceeded") || message.contains("secondary rate limit")
+    })
 }
 
 #[allow(non_snake_case)]
@@ -302,11 +369,20 @@ fn resolveTargetUrl(url: &str, visitKey: &str, linkNumberStr: &str) -> Result<St
 }
 
 #[allow(non_snake_case)]
-fn toolResultFromVisitWebData(tool: &AITool, result: VisitWebResultData) -> ToolResult {
+fn toolResultFromVisitWebData(tool: &AITool, result: VisitWebResultData, projection: Option<String>) -> ToolResult {
+    let data = match projection {
+        Some(mut summary) => {
+            if let Some(path) = &result.contentSavedTo {
+                summary.push_str(&format!("\nFull visit (VFS text with page header, use read_file or grep_code): {path}"));
+            }
+            ToolResultData::presented(ToolResultData::VisitWebResultData(result), stringResultData(summary))
+        }
+        None => ToolResultData::VisitWebResultData(result),
+    };
     ToolResult {
         toolName: tool.name.clone(),
         success: true,
-        result: ToolResultData::VisitWebResultData(result),
+        result: data,
         error: None,
     }
 }
@@ -406,6 +482,18 @@ mod storage_tests {
     use super::*;
     use operit_host_native_filesystem::PosixFileSystemHost;
     use operit_vfs::VfsPath;
+
+    #[test]
+    fn classify_structured_web_limits_without_matching_articles() {
+        let github = Url::parse("https://api.github.com/search/repositories").unwrap();
+        let article = Url::parse("https://example.com/article").unwrap();
+        let body = r#"{"message":"API rate limit exceeded for a client.","documentation_url":"https://docs.github.com/"}"#;
+        assert!(rate_limited_payload(&github, body));
+        assert!(!rate_limited_payload(&article, body));
+        assert!(rate_limited_payload(&article, r#"{"error":{"code":429}}"#));
+        assert!(!rate_limited_payload(&github, "How to handle HTTP 429 and API rate limit exceeded"));
+        assert!(!rate_limited_payload(&github, r#"{"items":[{"message":"API rate limit exceeded"}]}"#));
+    }
 
     #[test]
     fn long_visit_is_saved_through_vfs_and_readable_by_virtual_path() {

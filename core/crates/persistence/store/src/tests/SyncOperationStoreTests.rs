@@ -2485,6 +2485,55 @@ fn control_projection_observes_independent_journal_appends() {
     assert_eq!(owner.currentState().unwrap().policies.get("external").map(String::as_str), Some("committed"));
 }
 
+#[test]
+fn control_redelivery_ignores_json_object_key_order() {
+    use crate::NetworkControlStore::{NetworkControlCommand, NetworkControlCommandRecord, NetworkControlStore};
+    use operit_host_api::SqliteValue;
+    use sha2::{Digest, Sha256};
+
+    let host = Arc::new(MemoryStorageHost::default());
+    let control = NetworkControlStore::new(host.clone()).unwrap();
+    control.bootstrapCurrentSpace().unwrap();
+    let template = control.admitMember("peer".into()).unwrap();
+    let mut received = controlTestCommand(
+        &template,
+        template.sequence + 1,
+        template.createdAt + 1,
+        NetworkControlCommand::PolicyUpdate {
+            policyId: "test.portable".into(),
+            value: "synced".into(),
+        },
+    );
+    received.payload.sort_all_objects();
+    let store = SyncOperationStore::new(host, "runtime/sync");
+    store.receiveOperations(std::slice::from_ref(&received)).unwrap();
+
+    let record: NetworkControlCommandRecord = serde_json::from_value(received.payload.clone()).unwrap();
+    let retained = serde_json::to_string(
+        &received.with_payload(serde_json::value::to_raw_value(&record).unwrap()),
+    ).unwrap();
+    let retained_fingerprint = format!("{:x}", Sha256::digest(retained.as_bytes()));
+    assert_ne!(retained_fingerprint, crate::Transaction::operation_digest(&received).unwrap());
+    store.withJournal(|journal| journal.transaction(|tx| {
+        tx.execute("UPDATE originals SET original=?1,fingerprint=?2 WHERE id=?3", vec![
+            SqliteValue::Text(retained.clone()),
+            SqliteValue::Text(retained_fingerprint),
+            SqliteValue::Text(received.opId.clone()),
+        ])?;
+        Ok(())
+    })).unwrap();
+
+    control.applyBootstrapOperation(&received).unwrap();
+    store.completeOperations(std::slice::from_ref(&received)).unwrap();
+    assert!(!store.pendingOperationIds().unwrap().contains(&received.opId));
+    assert_eq!(control.currentState().unwrap().policies["test.portable"], "synced");
+
+    let mut conflicting = received;
+    conflicting.payload["command"]["policy_update"]["value"] = json!("changed");
+    let error = control.applyBootstrapOperation(&conflicting).unwrap_err();
+    assert!(error.contains("Conflicting immutable operation"));
+}
+
 /// Verifies change summaries drop progress this device only learned from peers.
 #[test]
 fn authored_clock_retains_only_local_origins() {

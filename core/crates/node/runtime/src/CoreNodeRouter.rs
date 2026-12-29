@@ -13,6 +13,7 @@ use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use operit_store::CoreSpaceStore::{CoreSpace, CoreSpaceRoutePlan, CoreSpaceStore};
 use operit_store::NetworkControlStore::NetworkControlStore;
 use operit_store::PreferencesDataStore::StateFlow;
+use operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID;
 use serde::{Deserialize, Serialize};
 use operit_tools::runtime_support::{CoreNodeToolRuntime, RuntimeCoreNodeRouteState, RuntimeCoreNodeStatus};
 use operit_util::AppLogger::{AppLogger, VERBOSE_LEVEL_5, VERBOSE_LEVEL_6};
@@ -476,9 +477,10 @@ impl CoreNodeRouter {
             format!("Binding owner device profile is missing: {}", binding.nodeId)
         })?;
         let ownerIsLocal = binding.nodeId == self.localNodeId;
+        let activeIsLocal = key == MOSS_CHAT_ID || ownerIsLocal || !ownerReachable;
         Ok(BindingRouteStatus {
-            activeNodeId: if ownerReachable { binding.nodeId.clone() } else { self.localNodeId.clone() },
-            activeIsLocal: ownerIsLocal || !ownerReachable,
+            activeNodeId: if activeIsLocal { self.localNodeId.clone() } else { binding.nodeId.clone() },
+            activeIsLocal,
             ownerNodeId: binding.nodeId,
             ownerPlatform: profile.platform.clone(),
             ownerIsLocal,
@@ -579,6 +581,54 @@ impl CoreNodeRouter {
                 ),
             ])),
         ))
+    }
+
+    /// Ordinary peer calls do not carry the local user's A2A authorization.
+    /// Inspect shared management APIs only when their actual target is A2A.
+    fn require_peer_application_call(request: &CoreCallRequest) -> Result<(), CoreLinkError> {
+        use operit_rslink_runtime::{decode_core_arg, object_args};
+        use operit_runtime::core::application::ExtensionCatalogSupport::ExtensionCatalogDiagnostic;
+        use operit_tools::tools::a2a::A2ARepository::PACKAGE_PREFIX;
+        use operit_tools::tools::packTool::RuntimePackageManager::ToolPkgLoadIssue;
+        use operit_tools::ToolExecutionManager::{AITool, ToolCall};
+
+        let args = || object_args(request.args.clone());
+        let package = |key: &str| -> Result<bool, CoreLinkError> {
+            let name: String = decode_core_arg(&mut args()?, key)?;
+            Ok(name.trim().starts_with(PACKAGE_PREFIX))
+        };
+        let restricted = match request.methodName.as_str() {
+            "importA2AConfig" | "getA2AConfig" | "discoverA2AAgent" | "setA2AEnabled"
+            | "deleteA2A" | "invokeA2A" => true,
+            "executeTool" => {
+                let tool: AITool = decode_core_arg(&mut args()?, "tool")?;
+                return operit_tools::tools::DeviceTools::require_peer_tool(&ToolCall::from(&tool));
+            }
+            "setExtensionScope" | "getExtensionScopes" => {
+                let kind: String = decode_core_arg(&mut args()?, "kind")?;
+                kind == "a2a" || (kind == "package" && request.methodName == "setExtensionScope"
+                    && package("id")?)
+            }
+            "enablePackage" | "disablePackage" | "deletePackage" | "setPackageScope" => {
+                package("packageName")?
+            }
+            "enableToolPkgContainer" | "disableToolPkgContainer" => package("containerPackageName")?,
+            "deleteToolPkgLoadIssue" => {
+                let issue: ToolPkgLoadIssue = decode_core_arg(&mut args()?, "issue")?;
+                issue.packageKind == "a2a"
+            }
+            "deleteExtensionCatalogDiagnostic" => {
+                let diagnostic: ExtensionCatalogDiagnostic = decode_core_arg(&mut args()?, "diagnostic")?;
+                diagnostic.package_kind == "a2a"
+            }
+            _ => false,
+        };
+        if restricted {
+            return Err(CoreLinkError::new(
+                "ROUTE_PERMISSION_DENIED", "A2A connection access belongs to the local client",
+            ));
+        }
+        Ok(())
     }
 
     /// Enforces the declared permission for one routed call request.
@@ -897,7 +947,7 @@ impl CoreNodeRouter {
         originNodeId: String,
     ) -> CoreCallResponse {
         let requestId = request.requestId.clone();
-        let route = match if routeKind == RoutedCoreRequestKind::SpaceRoute {
+        let mut route = match if routeKind == RoutedCoreRequestKind::SpaceRoute {
             self.initialSpaceRouteWithOrigin(targetNodeId, request, originNodeId)
         } else {
             self.initialRouteWithOrigin(targetNodeId, request, originNodeId)
@@ -905,6 +955,18 @@ impl CoreNodeRouter {
             Ok(value) => value,
             Err(error) => return CoreCallResponse::err(requestId, error),
         };
+        match Self::codexWindowKey(&route.payload.methodName, &route.payload.args) {
+            Ok(Some(_)) if route.originNodeId == self.localNodeId => {
+                route.ttl = 0;
+                let target = route.targetNodeId.clone();
+                return match self.connectAuthenticatedPeer(&target).await {
+                    Ok(peer) => peer.call(&target, route).await,
+                    Err(error) => CoreCallResponse::err(requestId, error),
+                };
+            }
+            Err(error) => return CoreCallResponse::err(requestId, error),
+            _ => {}
+        }
         if route.payload.target == NODE_SYNC_TARGET {
             match PeerSyncMethod::named(&route.payload.methodName) {
                 Ok(method @ (PeerSyncMethod::SyncClock | PeerSyncMethod::SyncOperationsSince)) => {
@@ -1155,6 +1217,10 @@ impl CoreNodeRouter {
             };
         }
         let bindingKey = route.bindingKey(&request.args)?;
+        if matches!(crate::resolveRouteArgument(&request.args, route.bindingArgument, false)?, GeneratedCoreRoute::Local) {
+            self.requireRoutePermission(&route, &originNodeId, &self.localNodeId)?;
+            return self.localCore.watchSpace(request).await;
+        }
         let targetNodeId = self
             .routeNodeId(GeneratedCoreRoute::Binding {
                 scope: 0,
@@ -1205,6 +1271,10 @@ impl CoreNodeRouter {
         );
         // Embedded stream IDs belong to the producing Core's process. A local
         // persisted snapshot cannot host a remote generation's physical stream.
+        if matches!(crate::resolveRouteArgument(sourceArgs, route.bindingArgument, route.nodeAddressed)?, GeneratedCoreRoute::Local) {
+            self.requireRoutePermission(&route, &originNodeId, &self.localNodeId)?;
+            return self.localCore.watchSpace(request).await;
+        }
         let binding = self.bindingStore.binding(&bindingKey)?;
         operit_util::AppLogger::AppLogger::trace(
             "CoreNodeRouteTrace",
@@ -1258,7 +1328,14 @@ impl CoreNodeRouter {
         request: CorePushRequest,
         originNodeId: String,
     ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
-        let route = self.initialSpaceRouteWithOrigin(targetNodeId, request, originNodeId)?;
+        let mut route = self.initialSpaceRouteWithOrigin(targetNodeId, request, originNodeId)?;
+        if route.originNodeId == self.localNodeId
+            && Self::codexWindowKey(&route.payload.methodName, &route.payload.args)?.is_some()
+        {
+            route.ttl = 0;
+            let target = route.targetNodeId.clone();
+            return self.connectAuthenticatedPeer(&target).await?.openPush(&target, route).await;
+        }
         self.forwardPush(None, route).await
     }
 
@@ -1894,13 +1971,65 @@ impl CoreNodeRouter {
         self.requireDirectPeer(peer, PairingDirection::Either)
     }
 
+    /// The transport authenticates the previous hop. A relayed origin or
+    /// command field cannot stand in for a human on an administrator device.
+    fn authorize_moss_task(
+        &self, previous: &str, origin: &str, args: &mut CoreValue,
+    ) -> Result<(), CoreLinkError> {
+        use operit_store::NetworkControlStore::NETWORK_DEVICES_VIEW_CAPABILITY;
+        let invalid = || CoreLinkError::new("INVALID_ARGS", "Invalid Moss task command");
+        let CoreValue::Map(mut fields) = args.clone().materialize().map_err(|_| invalid())? else {
+            return Err(invalid());
+        };
+        let mut command: serde_json::Value = operit_link::fromCoreValue(
+            fields.remove("command").ok_or_else(invalid)?
+        ).map_err(|_| invalid())?;
+        let kind = command["kind"].as_str().ok_or_else(invalid)?;
+        let policy = matches!(kind, "execution_policy" | "execution_policy_summary");
+        let privileged = matches!(kind, "set_execution_policy" | "external_agents" | "review" | "decide" | "check_external")
+            || command.pointer("/route/externalAgent").is_some_and(|value| !value.is_null());
+        // Mutation responses include the selected worker's task list.
+        let scoped = matches!(kind, "list" | "cancel" | "remove" | "reply" | "full_answer" | "ask_view"
+            | "create" | "set_enabled" | "run_now" | "pause" | "resume" | "revise" | "append");
+        if kind == "ask" || command.pointer("/route/toolNode").is_some() {
+            return Err(CoreLinkError::new("ROUTE_PERMISSION_DENIED", "仅发起端可以绑定工具设备或发起 ASK。"));
+        }
+        if matches!(kind, "overview" | "usage_diagnostics") {
+            return Err(CoreLinkError::new("ROUTE_PERMISSION_DENIED", "请从本机查看 MOSS 任务总览和诊断。"));
+        }
+        if !policy && !privileged && !scoped { return Ok(()); }
+
+        let (admin, view) = if previous == origin {
+            self.networkControlStore.withCurrentSpaceIdState(|_, access| {
+                let can = |capability| access.nodeHasCapability(previous, capability, Some(&self.localNodeId));
+                Ok::<_, String>((can("*")?, can(NETWORK_DEVICES_VIEW_CAPABILITY)?))
+            }).map_err(CoreLinkError::internal)?.map_err(CoreLinkError::internal)?
+        } else { (false, false) };
+        if admin { return Ok(()); }
+        if privileged || (policy && !view) {
+            return Err(CoreLinkError::new("ROUTE_PERMISSION_DENIED",
+                "请在执行设备或直连的管理员设备上操作。"));
+        }
+        if policy {
+            // Do not pass caller-supplied fields to the read-only projection.
+            command = serde_json::json!({"kind":"execution_policy_summary"});
+        } else {
+            // Only the worker knows the type behind an existing ID. Restrict
+            // it inside the same lock that mutates the selected occurrence.
+            command["_restrictExternal"] = serde_json::Value::Bool(true);
+        }
+        fields.insert("command".into(), operit_link::toCoreValue(command).map_err(|_| invalid())?);
+        *args = CoreValue::Map(fields);
+        Ok(())
+    }
+
     /// Executes or forwards one routed call. previousNodeId must come from runtime authentication,
     /// never from peer endpoint metadata or a request argument.
     #[allow(non_snake_case)]
     pub async fn routedCall(
         &mut self,
         previousNodeId: String,
-        request: RoutedCoreRequest<CoreCallRequest>,
+        mut request: RoutedCoreRequest<CoreCallRequest>,
     ) -> CoreCallResponse {
         let context = format!("Space request {}::{} [{}]", request.payload.target, request.payload.methodName, request.payload.requestId.0);
         let correlation = request.payload.requestId.clone();
@@ -1983,6 +2112,29 @@ impl CoreNodeRouter {
         }
         match self.validateIncomingRoute(&previousNodeId, &request) {
             Ok(true) => {
+                let window = Self::codexWindowKey(&request.payload.methodName, &request.payload.args)
+                    .and_then(|key| match key {
+                        Some(key) => Self::requireCodexWindowPeer(&previousNodeId, &request.originNodeId, &key),
+                        None => Ok(()),
+                    });
+                if let Err(error) = window {
+                    return CoreCallResponse::err(requestId, error);
+                }
+                if let Err(error) = Self::require_peer_application_call(&request.payload) {
+                    return CoreCallResponse::err(requestId, error);
+                }
+                if matches!(request.payload.methodName.as_str(), "manageMossNodeSettings" | "submitMossMessage" | "consumeMossAttachments") {
+                    return CoreCallResponse::err(requestId, CoreLinkError::new(
+                        "ROUTE_PERMISSION_DENIED", "This Moss operation belongs to the local client",
+                    ));
+                }
+                if request.payload.methodName == "manageMossSchedules" {
+                    if let Err(error) = self.authorize_moss_task(
+                        &previousNodeId, &request.originNodeId, &mut request.payload.args,
+                    ) {
+                        return CoreCallResponse::err(requestId, error);
+                    }
+                }
                 if request.payload.target == watch_distribution::ADMISSION_TARGET {
                     let result = self.authorizeWatchJoin(request);
                     return CoreCallResponse { requestId, result };
@@ -2102,6 +2254,10 @@ impl CoreNodeRouter {
         );
         if atTarget {
             if request.payload.target == DEVICE_TOOL_TARGET {
+                operit_tools::tools::DeviceTools::require_peer_device_tool(&request.payload)?;
+                operit_tools::tools::DeviceTools::require_settings_peer(
+                    &request.payload, &previousNodeId, &request.originNodeId,
+                )?;
                 return self.openDeviceToolWatch(request.payload, request.originNodeId, request.routeKind);
             }
             if request.routeKind == RoutedCoreRequestKind::SpaceBinding {
@@ -2146,6 +2302,9 @@ impl CoreNodeRouter {
             return self.forwardPush(Some(&previousNodeId), request).await;
         }
         if self.validateIncomingRoute(&previousNodeId, &request)? {
+            if let Some(key) = Self::codexWindowKey(&request.payload.methodName, &request.payload.args)? {
+                Self::requireCodexWindowPeer(&previousNodeId, &request.originNodeId, &key)?;
+            }
             if request.routeKind == RoutedCoreRequestKind::SpaceBinding {
                 return self
                     .openSpacePushWithOrigin(request.payload, request.originNodeId)
@@ -2510,7 +2669,12 @@ impl CoreRouteRuntime for CoreNodeRouter {
         Box::pin(async move {
             if request.target == CORE_STREAM_TARGET {
                 let route = embeddedStreamSourceRoute(&request)?;
-                let bindingKey = route.bindingKey(embeddedStreamSourceArgs(&request)?)?;
+                let source = embeddedStreamSourceArgs(&request)?;
+                let bindingKey = route.bindingKey(source)?;
+                if matches!(crate::resolveRouteArgument(source, route.bindingArgument, route.nodeAddressed)?, GeneratedCoreRoute::Local) {
+                    router.requireRoutePermission(&route, &router.localNodeId, &router.localNodeId)?;
+                    return Ok(localStream);
+                }
                 let binding = router.bindingStore.binding(&bindingKey)?;
                 if binding.nodeId == router.localNodeId {
                     router.requireRoutePermission(&route, &router.localNodeId, &binding.nodeId)?;
@@ -4101,6 +4265,66 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn peer_cannot_use_local_a2a_application_or_device_tools() {
+        let _guard = routeTestGlobalLock().lock().await;
+        installTestRuntimeScheduler();
+        let mut router = testCoreNodeRouter("owner", "peer", "a2a-guard");
+        let space = router.spaceStore.space().unwrap().spaceId;
+        let service = Arc::new(RecordingDeviceToolService::default());
+        router.bindDeviceToolService(service.clone()).unwrap();
+        for method in ["getA2AConfig", "importA2AConfig", "discoverA2AAgent",
+            "setA2AEnabled", "deleteA2A", "invokeA2A"]
+        {
+            let request = RoutedCoreRequest {
+                spaceId: space.clone(), originNodeId: "peer".into(), targetNodeId: "owner".into(),
+                ttl: 2, routeKind: RoutedCoreRequestKind::Target,
+                payload: CoreCallRequest::new("a2a", "core/application", method, CoreValue::Null),
+            };
+            let result = router.routedCall("peer".into(), request).await;
+            assert_eq!(result.result.unwrap_err().code, "ROUTE_PERMISSION_DENIED");
+        }
+        let request = CoreWatchRequest::new("a2a", DEVICE_TOOL_TARGET, "execute",
+            operit_link::toCoreValue(serde_json::json!({
+                "tool_type":"a2a.notes", "tool_name":"send_message", "parameters":{"message":"test"}
+            })).unwrap());
+        let inbound = RoutedCoreRequest {
+            spaceId: space, originNodeId: "peer".into(), targetNodeId: "owner".into(),
+            ttl: 2, routeKind: RoutedCoreRequestKind::Target, payload: request.clone(),
+        };
+        let rejected = router.routedWatch("peer".into(), inbound).await;
+        assert_eq!(rejected.err().unwrap().code, "ROUTE_PERMISSION_DENIED");
+        assert!(service.requests.lock().unwrap().is_empty());
+        // Same target, but an explicit local call still reaches the injected recording service.
+        drop(CoreLinkSharedClient::watch(&router, request.clone()).await.unwrap());
+        assert_eq!(*service.requests.lock().unwrap(), vec![("owner".to_owned(), request)]);
+    }
+
+    #[test]
+    fn shared_peer_methods_keep_non_a2a_targets_available() {
+        let check = |target: &str, method: &str, args: serde_json::Value| {
+            let args = operit_link::toCoreValue(args).unwrap().freeze().unwrap();
+            CoreNodeRouter::require_peer_application_call(&CoreCallRequest::new("shared", target, method, args))
+        };
+        for (package, denied) in [("a2a.notes", true), ("notes", false)] {
+            let invoke = serde_json::json!({"tool":{"name":"package_proxy","parameters":[
+                {"name":"tool_name","value":format!("{package}:send_message")},
+                {"name":"params","value":"{}"}
+            ]}});
+            for result in [
+                check("core/application.aiToolHandler", "executeTool", invoke),
+                check("core/application.packageManager", "disablePackage", serde_json::json!({"packageName":package})),
+                check("core/application", "setExtensionScope", serde_json::json!({"kind":"package","id":package})),
+            ] {
+                if denied {
+                    assert_eq!(result.unwrap_err().code, "ROUTE_PERMISSION_DENIED");
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn edge_binding_ingress_resolves_to_existing_space_route() {
         let _guard = routeTestGlobalLock().lock().await;
@@ -5517,6 +5741,129 @@ mod tests {
         assert_eq!(target.methodNames(), vec![
             "listTerminalSessions", "listBrowserSessions", "closeTerminalPty", "closeBrowserSession"]);
         link.close();
+    }
+
+    #[tokio::test]
+    async fn moss_task_controls_require_a_direct_administrator_and_filter_peer_views() {
+        use serde_json::json;
+        let _guard = routeTestGlobalLock().lock().await;
+        installTestRuntimeScheduler();
+        let router = testCoreNodeRouter("owner", "reader", MOSS_CHAT_ID);
+        let check = |origin: &str, command: serde_json::Value| -> Result<serde_json::Value, CoreLinkError> {
+            let mut args = operit_link::toCoreValue(json!({
+                "targetNodeId":"owner", "command":command,
+            })).unwrap().freeze().unwrap();
+            router.authorize_moss_task("reader", origin, &mut args)?;
+            let fields: serde_json::Value = operit_link::fromCoreValue(args).unwrap();
+            assert_eq!(fields["targetNodeId"], "owner");
+            Ok(fields["command"].clone())
+        };
+        assert_eq!(check("reader", json!({"kind":"execution_policy", "policy":{"revision":"forged"}})).unwrap(),
+            json!({"kind":"execution_policy_summary"}));
+        let cancel = json!({"kind":"cancel","id":"task","_restrictExternal":false});
+        assert_eq!(check("reader", cancel).unwrap()["_restrictExternal"], true);
+        let run = json!({"kind":"run_now","route":{"platform":"linux"}});
+        assert_eq!(check("reader", run.clone()).unwrap()["route"], run["route"]);
+        assert_eq!(check("reader", run).unwrap()["_restrictExternal"], true);
+        let send = json!({"kind":"run_now","route":{"externalAgent":{"id":"assistant"}}});
+        for command in [json!({"kind":"review"}), json!({"kind":"decide","allow":true}),
+            json!({"kind":"set_execution_policy"}), json!({"kind":"external_agents"}),
+            json!({"kind":"check_external"}), send.clone()] {
+            assert_eq!(check("reader", command).unwrap_err().code, "ROUTE_PERMISSION_DENIED");
+        }
+        router.networkControlStore.setIdentity(operit_store::NetworkControlStore::NetworkControlIdentityAssignment {
+            nodeId: "reader".into(), roleId: "admin".into(),
+        }).unwrap();
+        assert_eq!(check("reader", send.clone()).unwrap(), send);
+        assert_eq!(check("reader", json!({"kind":"usage_diagnostics"})).unwrap_err().code, "ROUTE_PERMISSION_DENIED");
+        assert_eq!(check("owner", json!({"kind":"decide"})).unwrap_err().code, "ROUTE_PERMISSION_DENIED");
+        assert_eq!(check("owner", json!({"kind":"execution_policy"})).unwrap_err().code, "ROUTE_PERMISSION_DENIED");
+    }
+
+    #[tokio::test]
+    async fn moss_settings_panel_cannot_be_invoked_through_a_peer_call() {
+        let _guard = routeTestGlobalLock().lock().await;
+        installTestRuntimeScheduler();
+        let mut router = testCoreNodeRouter("settings-owner", "settings-peer", MOSS_CHAT_ID);
+        for route_kind in [
+            RoutedCoreRequestKind::Target, RoutedCoreRequestKind::SpaceRoute, RoutedCoreRequestKind::SpaceBinding,
+        ] {
+            let request = RoutedCoreRequest {
+                spaceId: router.spaceStore.space().unwrap().spaceId,
+                originNodeId: "settings-peer".into(),
+                targetNodeId: router.localNodeId(),
+                ttl: 3,
+                routeKind: route_kind,
+                payload: CoreCallRequest::new("panel", "core/chatRuntimeHolderMain",
+                    "manageMossNodeSettings", operit_link::toCoreValue(serde_json::json!({
+                        "command":{"kind":"node_settings","action":"inspect","nodeId":"settings-owner"}
+                    })).unwrap()),
+            };
+            let result = router.routedCall("settings-peer".into(), request).await;
+            assert_eq!(result.result.unwrap_err().code, "ROUTE_PERMISSION_DENIED");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn moss_foreground_stays_local_when_the_background_worker_disconnects() {
+        let _guard = routeTestGlobalLock().lock().await;
+        installTestRuntimeScheduler();
+        let router = testCoreNodeRouter("phone", "worker", MOSS_CHAT_ID);
+        let target = TestRoutedCallEndpoint::new();
+        let peer = installTestPeer(&router, "worker".into(), target.clone()).unwrap();
+        for connected in [true, false] {
+            if !connected { peer.close(); }
+            let status = router.bindingRouteStatus(MOSS_CHAT_ID.into()).unwrap();
+            assert_eq!(status.activeNodeId, "phone");
+            assert!(status.activeIsLocal);
+            assert_eq!(status.ownerNodeId, "worker");
+            assert_eq!(status.ownerReachable, connected);
+            for (method, name) in [
+                ("sendUserMessage", "chatIdOverride"), ("chatModelBinding", "chatId"),
+                ("cancelMessage", "chatId"), ("chatMessagesFlow", "chatId"), ("chatStateFlow", "chatId"),
+            ] {
+                let args = CoreValue::Map(BTreeMap::from([(name.into(), CoreValue::String(MOSS_CHAT_ID.into()))]));
+                assert!(!router.shouldRoute(method, &args).unwrap());
+                assert!(!router.shouldRouteWatch(method, &args).unwrap());
+                assert!(!router.shouldUseLocalWatchSource(method, &args).unwrap());
+                let call = CoreCallRequest::new(method, CORE_INTERNAL_TARGET, method, args);
+                assert_eq!(crate::generated_core_call_route(&call).unwrap(), GeneratedCoreRoute::Local);
+            }
+            let task = CoreCallRequest::new("task", CORE_INTERNAL_TARGET, "manageMossSchedules",
+                CoreValue::Map(BTreeMap::from([("targetNodeId".into(), CoreValue::String("worker".into()))])));
+            assert_eq!(crate::generated_core_call_route(&task).unwrap(),
+                GeneratedCoreRoute::Node { nodeId: "worker".into() });
+        }
+        assert_eq!(target.callCount.load(Ordering::SeqCst), 0);
+    }
+
+    /// Explicitly addressed submissions still honor the caller's target.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn routed_chat_submission_addresses_server_even_without_local_binding() {
+        let _guard = routeTestGlobalLock().lock().await;
+        installTestRuntimeScheduler();
+        for client in ["phone-client", "desktop-client"] {
+            let server = "moss-server";
+            let router = testCoreNodeRouter(client, server, "unrelated-chat");
+            let target = TestRoutedCallEndpoint::new();
+            let link = installTestPeer(&router, server.into(), target.clone()).unwrap();
+            let request = CoreCallRequest::new(
+                "moss-submit", "core/chatRuntimeHolderMain", "submitRoutedChatMessage",
+                CoreValue::Map(BTreeMap::from([
+                    ("targetNodeId".into(), CoreValue::String(server.into())),
+                    ("chatId".into(), CoreValue::String("moss-main".into())),
+                    ("messageText".into(), CoreValue::String("run on server".into())),
+                ])),
+            );
+            assert!(router.shouldRoute(&request.methodName, &request.args).unwrap());
+            let response = CoreLinkSharedClient::call(&router, request.clone()).await;
+            assert!(response.result.is_ok(), "{:?}", response.result);
+            assert_eq!(target.methodNames(), vec!["submitRoutedChatMessage"]);
+            link.close();
+            let response = CoreLinkSharedClient::call(&router, request).await;
+            assert!(response.result.is_err(), "offline submissions must fail");
+            assert_eq!(target.callCount.load(Ordering::SeqCst), 1);
+        }
     }
 
     /// Verifies an async annotation wrapper routes public Rust calls to the selected remote Core.

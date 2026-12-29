@@ -99,6 +99,7 @@ pub const JS_TOOL_BINDINGS: &[JsToolBinding] = &[
     JsToolBinding { namespace: "Chat", method: "watchExtensions", target: BuiltinToolName::ChatObserve, strict_arguments: true, facade: JsToolFacade::AsyncIterator, fixed_parameters: &[("op", "open_extensions")] },
     JsToolBinding { namespace: "Chat", method: "getMessageRevision", target: BuiltinToolName::GetChatMessages, strict_arguments: true, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "Chat", method: "getMessages", target: BuiltinToolName::GetChatMessages, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
+    JsToolBinding { namespace: "Chat", method: "mossUserTimes", target: BuiltinToolName::MossUserTimes, strict_arguments: true, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "Chat", method: "getMessagesRange", target: BuiltinToolName::GetChatMessagesRange, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "Chat", method: "call", target: BuiltinToolName::CallChatModel, strict_arguments: false, facade: JsToolFacade::Promise, fixed_parameters: &[] },
     JsToolBinding { namespace: "Chat", method: "callStreaming", target: BuiltinToolName::ChatObserve, strict_arguments: true, facade: JsToolFacade::AsyncIterator, fixed_parameters: &[("op", "open_call")] },

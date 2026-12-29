@@ -282,6 +282,8 @@ Desktop::~Desktop() {
     release();
   } catch (...) {
   }
+  if (display_ && clipboard_window_)
+    XDestroyWindow(display_, clipboard_window_);
   if (display_)
     XCloseDisplay(display_);
 }
@@ -811,6 +813,80 @@ void Desktop::text(const Json &target, const std::string &value, bool replace,
   if (!ok)
     throw std::runtime_error("AT-SPI rejected the new caret position");
 }
+bool Desktop::serve_clipboard_requests() {
+  auto *d = display();
+  bool served_data = false;
+  while (XPending(d)) {
+    XEvent event{};
+    XNextEvent(d, &event);
+    if (event.type != SelectionRequest)
+      continue;
+    const auto &request = event.xselectionrequest;
+    XSelectionEvent response{};
+    response.type = SelectionNotify;
+    response.display = request.display;
+    response.requestor = request.requestor;
+    response.selection = request.selection;
+    response.target = request.target;
+    response.time = request.time;
+    Atom property = request.property == None ? request.target : request.property;
+    if (request.selection != clipboard_atom_ || property == None) {
+      response.property = None;
+    } else if (request.target == targets_atom_) {
+      Atom targets[] = {targets_atom_, utf8_atom_, XA_STRING};
+      XChangeProperty(d, request.requestor, property, XA_ATOM, 32,
+                      PropModeReplace, reinterpret_cast<unsigned char *>(targets),
+                      sizeof(targets) / sizeof(targets[0]));
+      response.property = property;
+    } else if (request.target == utf8_atom_ || request.target == XA_STRING) {
+      XChangeProperty(d, request.requestor, property, request.target, 8,
+                      PropModeReplace,
+                      reinterpret_cast<const unsigned char *>(clipboard_text_.data()),
+                      clipboard_text_.size());
+      response.property = property;
+      served_data = true;
+    } else {
+      response.property = None;
+    }
+    XSendEvent(d, request.requestor, False, 0,
+               reinterpret_cast<XEvent *>(&response));
+  }
+  XFlush(d);
+  return served_data;
+}
+void Desktop::type_text(const std::string &value) {
+  if (value.empty())
+    return;
+  auto *d = display();
+  if (!clipboard_window_) {
+    clipboard_window_ = XCreateSimpleWindow(d, DefaultRootWindow(d), 0, 0, 1, 1,
+                                             0, 0, 0);
+    clipboard_atom_ = XInternAtom(d, "CLIPBOARD", False);
+    targets_atom_ = XInternAtom(d, "TARGETS", False);
+    utf8_atom_ = XInternAtom(d, "UTF8_STRING", False);
+  }
+  clipboard_text_ = value;
+  XSetSelectionOwner(d, clipboard_atom_, clipboard_window_, CurrentTime);
+  if (XGetSelectionOwner(d, clipboard_atom_) != clipboard_window_)
+    throw std::runtime_error("The X11 clipboard could not be acquired");
+  const auto control = evdev(224);
+  const auto paste = evdev(25);
+  XTestFakeKeyEvent(d, control + 8, True, 0);
+  XTestFakeKeyEvent(d, paste + 8, True, 0);
+  XTestFakeKeyEvent(d, paste + 8, False, 0);
+  XTestFakeKeyEvent(d, control + 8, False, 0);
+  XFlush(d);
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(100);
+  while (!serve_clipboard_requests() &&
+         std::chrono::steady_clock::now() < deadline) {
+    pollfd descriptor{ConnectionNumber(d), POLLIN, 0};
+    auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now());
+    poll(&descriptor, 1, static_cast<int>(remaining.count()));
+  }
+  sync(d);
+}
 /// Releases exactly the physical transitions owned by this provider.
 void Desktop::release() {
   if (keys_.empty() && buttons_.empty())
@@ -837,33 +913,70 @@ void Desktop::release() {
 void Desktop::input(const Json &target, const Json &events) {
   if (events.size() == 1 && events[0].at("type") == "release") {
     release();
+    input_window_ = 0;
+    input_browser_ = false;
+    input_target_.clear();
+    input_bounds_valid_ = false;
     return;
   }
-  auto rect = target_bounds(target);
+  Rect rect;
+  Window target_native = 0;
   if (!wayland() && !target.is_null() &&
       target.get<std::string>().rfind("display:", 0) != 0) {
-    auto window = target_window(target), frame = window;
-    for (unsigned depth = 0; depth < 128; ++depth) {
-      Window root, parent, *children = nullptr;
-      unsigned count = 0;
-      if (!XQueryTree(display(), frame, &root, &parent, &children, &count)) {
+    const auto target_id = target.get<std::string>();
+    const bool cached = input_bounds_valid_ && input_target_ == target_id &&
+                        input_window_ != 0;
+    if (cached) {
+      target_native = input_window_;
+      rect = input_bounds_;
+    } else {
+      target_native = target_window(target);
+      rect = geometry(display(), target_native);
+      XClassHint hint{};
+      input_browser_ = false;
+      if (XGetClassHint(display(), target_native, &hint)) {
+        const std::string name = hint.res_class ? hint.res_class : "";
+        input_browser_ = name == "Google-chrome" || name == "Chromium" ||
+                         name == "Google-chrome-stable" || name == "Microsoft-edge";
+        if (hint.res_name)
+          XFree(hint.res_name);
+        if (hint.res_class)
+          XFree(hint.res_class);
+      }
+      input_window_ = target_native;
+      input_target_ = target_id;
+      input_bounds_ = rect;
+      input_bounds_valid_ = true;
+    }
+    if (!cached) {
+      auto frame = target_native;
+      for (unsigned depth = 0; depth < 128; ++depth) {
+        Window root, parent, *children = nullptr;
+        unsigned count = 0;
+        if (!XQueryTree(display(), frame, &root, &parent, &children, &count)) {
+          if (children)
+            XFree(children);
+          sync(display());
+          throw std::runtime_error("The selected input window has ended");
+        }
         if (children)
           XFree(children);
-        sync(display());
-        throw std::runtime_error("The selected input window has ended");
+        if (parent == root || parent == 0)
+          break;
+        frame = parent;
       }
-      if (children)
-        XFree(children);
-      if (parent == root || parent == 0)
-        break;
-      frame = parent;
+      XRaiseWindow(display(), frame);
+      XSetInputFocus(display(), target_native, RevertToParent, CurrentTime);
+      sync(display());
     }
-    XRaiseWindow(display(), frame);
-    XSetInputFocus(display(), window, RevertToParent, CurrentTime);
-    sync(display());
+  } else {
+    rect = target_bounds(target);
+    input_browser_ = false;
+    input_bounds_valid_ = false;
   }
   try {
-    for (const auto &event : events) {
+    for (size_t index = 0; index < events.size(); ++index) {
+      const auto &event = events[index];
       auto type = event.at("type").get<std::string>();
       if (type == "release") {
         release();
@@ -919,12 +1032,21 @@ void Desktop::input(const Json &target, const Json &events) {
               XTestFakeButtonEvent(display(), button, True, 0);
               XTestFakeButtonEvent(display(), button, False, 0);
             }
-      } else if (type == "text")
-        text(target.is_null() ||
-                     target.get<std::string>().rfind("display:", 0) == 0
-                 ? Json(nullptr)
-                 : target,
-             event.at("text"), false, nullptr);
+      } else if (type == "text") {
+        std::string value = event.at("text");
+        while (index + 1 < events.size() &&
+               events[index + 1].at("type") == "text") {
+          value += events[++index].at("text").get<std::string>();
+        }
+        if (wayland())
+          text(target.is_null() ||
+                       target.get<std::string>().rfind("display:", 0) == 0
+                   ? Json(nullptr)
+                   : target,
+               value, false, nullptr);
+        else
+          type_text(value);
+      }
       else if (type == "action") {
         auto p = event.at("action").at("parameters");
         p["window_id"] = target;
@@ -935,6 +1057,9 @@ void Desktop::input(const Json &target, const Json &events) {
       sync(display());
   } catch (...) {
     release();
+    input_window_ = 0;
+    input_target_.clear();
+    input_bounds_valid_ = false;
     throw;
   }
 }
@@ -1136,7 +1261,7 @@ Json Desktop::invoke(const std::string &operation, const Json &p) {
     return screenshot(p.value("window_id", Json(nullptr)), 32768, 100, true);
   if (operation == "interact_surface") {
     input(p.value("target_window_id", Json(nullptr)), p.at("inputs"));
-    return Json::object();
+    return Json{{"browserInput", input_browser_}};
   }
   action(operation, p);
   return Json::object();

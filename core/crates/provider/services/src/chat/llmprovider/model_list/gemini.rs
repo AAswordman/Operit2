@@ -50,6 +50,9 @@ pub(super) fn parse_items(
             .ok_or_else(|| {
                 "Google generation model name must have format models/{model}".to_string()
             })?;
+        if super::super::media_family(model_id, item).is_some() {
+            continue;
+        }
         let mut model = response::parse_item(item, operation)?;
         model.modelId = model_id.to_string();
         models.push(model);

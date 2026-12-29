@@ -154,6 +154,51 @@ async fn managed_grant_scopes_discovery_and_interrupts_existing_connections() {
     assert!(matches!(closed, None | Some(Ok(Message::Close(_))) | Some(Err(_))));
 }
 
+/// A QR can reach its receiver without exposing a deployment or group credential.
+#[tokio::test]
+async fn enrollment_separates_discovery_from_short_lived_qr_dialing() {
+    let server = server().await;
+    let group = wire::digest("discovery-group", "家");
+    let secret = wire::digest("test", "pairing-receiver");
+    let endpoint = wire::digest("receiver", &secret);
+    let enrollment = |token: String| Request::Enrollment {
+        version: wire::VERSION, token, group: group.clone(),
+    };
+    let mut request_grant = request(&server.url, enrollment(TOKEN.into())).await;
+    let Response::Enrollment { token } = response(&mut request_grant).await else { panic!("missing group grant"); };
+    assert_ne!(token, TOKEN);
+    let grant = wire::RelayEnrollment { server: "wss://relay.example.com".into(), accessToken: token, discoveryToken: "家".into() };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let invite = grant.invitation(&endpoint, now + 120);
+    let dial = |token: String, endpoint: String| Request::Dial {
+        version: wire::VERSION, token, group: group.clone(), endpoint,
+    };
+    for command in [
+        enrollment(invite.token.clone()),
+        Request::Discover { version: wire::VERSION, token: invite.token.clone(), group: group.clone() },
+        Request::Discover { version: wire::VERSION, token: grant.accessToken.clone(), group: "0".repeat(64) },
+        dial(invite.token.clone(), "1".repeat(64)),
+        dial(grant.invitation(&endpoint, now).token, endpoint.clone()),
+    ] {
+        let mut socket = request(&server.url, command).await;
+        assert!(matches!(response(&mut socket).await, Response::Error { code } if code == "REGISTRATION_DENIED"));
+    }
+    let mut listener = group_receiver(&server.url, &group, &secret, "Source").await;
+    let mut caller = request(&server.url, dial(invite.token, endpoint)).await;
+    let Response::Incoming { ticket } = response(&mut listener).await else { panic!("missing receiver ticket"); };
+    let mut destination = request(&server.url, Request::Accept {
+        version: wire::VERSION, token: TOKEN.into(), group: group.clone(), ticket,
+    }).await;
+    assert!(matches!(response(&mut caller).await, Response::Ready));
+    assert!(matches!(response(&mut destination).await, Response::Ready));
+    transfer(&mut caller, &mut destination, vec![42]).await;
+    let mut discovery = request(&server.url, Request::Discover {
+        version: wire::VERSION, token: grant.accessToken, group,
+    }).await;
+    assert!(matches!(response(&mut discovery).await, Response::Device { .. }));
+    assert!(matches!(response(&mut discovery).await, Response::Discovered));
+}
+
 /// Registers explicit group metadata while keeping the test receiver secret independent of its token.
 async fn group_receiver(url: &str, group: &str, secret: &str, name: &str) -> Socket {
     let mut socket = request(url, Request::Listen {

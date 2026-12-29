@@ -105,7 +105,7 @@ public static partial class OperitUiInput {
             DisplayFrame(display);
         } else if (id != null) {
             target = SelectedWindow(id);
-            if (IsIconic(target)) throw new InvalidOperationException("The requested window is minimized");
+            PrepareSurfaceWindow(target, operation == "capture_surface");
         }
         if (operation == "capture_surface") return SurfaceFrame(target, p.max_width, p.quality, display);
         ValidateSurfaceWindow(target);

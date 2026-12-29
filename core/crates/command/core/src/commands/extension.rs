@@ -96,7 +96,7 @@ pub async fn run_extension_command(
 ) -> Result<(), String> {
     let command = parse(args)?;
     if command == Command::Help {
-        let lines = [USAGE, "plugin is an alias for package (ToolPkg containers and their subpackages share one scope).", "Moving to space shares content, settings and secrets with the device space.", "Moving to device removes the shared installation from the other devices.", "Changes require --yes; use --json for machine-readable output.", "Aliases: operit2 <plugin|package|skill|mcp> scope <id> [device|space --yes]"];
+        let lines = [USAGE, "operit2 extension moss help  Manage MOSS connectors and list devices in this Space.", "plugin is an alias for package (ToolPkg containers and their subpackages share one scope).", "Moving to space shares content, settings and secrets with the device space.", "Moving to device removes the shared installation from the other devices.", "Changes require --yes; use --json for machine-readable output.", "Aliases: operit2 <plugin|package|skill|mcp> scope <id> [device|space --yes]"];
         for line in lines {
             output.push_stdout_line(line);
         }

@@ -6,11 +6,12 @@ use operit_model::ModelConfigData::{
 use serde_json::Value;
 
 #[path = "model_list/mod.rs"]
-mod model_list;
+pub(super) mod model_list;
 
 use super::ApiKeyProvider::KeyGetter;
 use super::ProviderHttp::execute_with_key_getter;
 use model_list::DiscoveryProtocol;
+use super::MediaGeneration::{MediaModel, media_family};
 
 pub struct ModelListFetcher;
 
@@ -21,17 +22,26 @@ impl ModelListFetcher {
         provider_catalog: &ProviderCatalogEntry,
         getter: KeyGetter,
     ) -> Result<Vec<AvailableProviderModel>, String> {
+        Ok(Self::inventory(provider, provider_catalog, getter).await?.0)
+    }
+
+    /// Split output-only models before reading chat pricing and context metadata.
+    pub async fn inventory(
+        provider: &ProviderProfile,
+        provider_catalog: &ProviderCatalogEntry,
+        getter: KeyGetter,
+    ) -> Result<(Vec<AvailableProviderModel>, Vec<MediaModel>), String> {
         let operation = match provider_catalog
             .operations
             .iter()
             .find(|operation| operation.operationType == "list_models")
         {
             Some(operation) => operation,
-            None => return Ok(Vec::new()),
+            None => return Ok((Vec::new(), Vec::new())),
         };
         let protocol = DiscoveryProtocol::for_provider(&provider.providerType);
         let response = Self::request_json(provider, operation, protocol, getter).await?;
-        protocol.parse_response(&response, operation)
+        protocol.split_inventory(&response, operation)
     }
 
     /// Executes model discovery exclusively through the shared HTTP host.
@@ -53,7 +63,15 @@ impl ModelListFetcher {
                 operation.method
             ));
         }
-        let request = Self::request(provider, operation, protocol)?;
+        let mut request = Self::request(provider, operation, protocol)?;
+        if protocol == DiscoveryProtocol::Bearer {
+            // Magpie exposes these two catalogs on the same discovery request.
+            for name in ["X-Magpie-Drawers", "X-Magpie-Videomakers"] {
+                if !request.headers.iter().any(|(key, _)| key.eq_ignore_ascii_case(name)) {
+                    request.headers.push((name.into(), "1".into()));
+                }
+            }
+        }
         let getter = if operation.requiresApiKey || protocol == DiscoveryProtocol::Gemini {
             getter.required()
         } else {

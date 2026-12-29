@@ -2,7 +2,7 @@
 #![allow(non_snake_case)]
 use crate::core::chat::{ChatRuntimeHolder::ChatRuntimeHolder, ChatRuntimeSlot::ChatRuntimeSlot};
 use operit_host_api::{
-    HostManager::HostManager, RuntimeStorageHost, SystemNotificationActivation,
+    HostError, HostErrorKind, HostManager::HostManager, RuntimeStorageHost, SystemNotificationActivation,
     SystemNotificationRequest, TimeUtils::currentTimeMillis,
 };
 use operit_plugin_sdk::js_sdk::chat::{
@@ -159,7 +159,7 @@ impl PreparedChatDeliveryService {
             .await
             .commitPreparedAssistantMessage(&request.chatId, Self::textMessage(&request.text, request.timestamp))?;
         let error = if request.notify && !duplicate {
-            send(host, &request.chatId, "Operit", &request.text).await.err()
+            send(host, &request.chatId, "Operit", &request.text).await.err().map(|e| e.message)
         } else {
             None
         };
@@ -231,7 +231,11 @@ impl PreparedChatDeliveryService {
                 let configuration = resolveConfiguration(&service, &options).await?;
                 let historyFingerprint = fingerprint(&history)?;
                 let configurationFingerprint = fingerprint(&(&configuration, &configuration.extensionOwner))?;
-                options.chatHistory = AIMessageManager::getMemoryFromMessages(history, &configuration).map_err(|e| e.to_string())?;
+                options.chatHistory = if request.chatId == operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID {
+                    crate::core::chat::MossContext::project(history, &configuration, false, 0)
+                } else {
+                    AIMessageManager::getMemoryFromMessages(history, &configuration)
+                }.map_err(|e| e.to_string())?;
                 options.message = format!("{}\n\nThis is a proactive assistant message prepared for Unix milliseconds {}. Follow the conversation's participant identity and language. The user has not just sent this instruction. Do not claim knowledge of future events. Tools are unavailable; output only the message body.", generation.instruction, request.timestamp);
                 let mut message = service.prepareScheduledReply(options, configuration.clone()).await.map_err(|e| e.to_string())?;
                 AIMessageManager::applyConfigurationIdentity(&mut message, &configuration);
@@ -505,7 +509,8 @@ impl PreparedChatDeliveryService {
                     if !duplicate && !cfg!(target_os = "ios") {
                         entries[index].notificationAttempted = true;
                         Self::save(storage.as_ref(), &entries)?;
-                        entries[index].notificationError = send(host, &request.chatId, &request.title, &entries[index].text()).await.err();
+                        entries[index].notificationError = send(host, &request.chatId, &request.title, &entries[index].text())
+                            .await.err().map(|e| e.message);
                         entries[index].notificationRegistered = entries[index].notificationError.is_none();
                     }
                 }
@@ -549,9 +554,11 @@ fn fingerprint(value: &impl Serialize) -> Result<String, String> {
 }
 
 /// Requires the selected configuration owner to resolve the reply instead of accepting a substituted native profile.
-async fn resolveConfiguration(service: &EnhancedAIService, options: &SendMessageOptions)
+pub(super) async fn resolveConfiguration(service: &EnhancedAIService, options: &SendMessageOptions)
     -> Result<operit_providers::runtime_support::ChatConfigurationResult, String> {
-    let api = crate::services::ProviderRuntimeSupportService::ChatConfigurationApi::ready(&service.tool_handler).await;
+    let api = crate::services::ProviderRuntimeSupportService::ChatConfigurationApi::for_chat(
+        &service.tool_handler, options.chatId.as_deref(),
+    ).await;
     let configuration = service.resolveChatConfigurationForOptions(options).await.map_err(|e| e.to_string())?;
     if configuration.extensionOwner != api.extensionOwner() {
         return Err("The conversation's selected participant could not be resolved; scheduled reply was stopped".into());
@@ -582,11 +589,14 @@ async fn context(
     Ok((history.getRuntimeChatHistory(chatId.into()), options))
 }
 
-/// Sends a prepared reply notification through the asynchronous system host.
-async fn send(host: &HostManager, chatId: &str, title: &str, text: &str) -> Result<(), String> {
+/// Preserve the host classification until the caller selects its retry policy.
+pub(super) async fn send(host: &HostManager, chatId: &str, title: &str, text: &str) -> Result<(), HostError> {
     host.systemOperationHost
         .as_ref()
-        .ok_or("System notification host is unavailable")?
+        .ok_or_else(|| HostError {
+            kind: HostErrorKind::NotFound,
+            message: "System notification host is unavailable".into(),
+        })?
         .sendNotification(SystemNotificationRequest {
             title: title.into(),
             message: text.into(),
@@ -595,7 +605,6 @@ async fn send(host: &HostManager, chatId: &str, title: &str, text: &str) -> Resu
             },
         })
         .await
-        .map_err(|e| e.message)
 }
 #[cfg(any(target_os = "ios", test))]
 fn nativeNotificationId(owner: &str, id: &str) -> String {

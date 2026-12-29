@@ -22,7 +22,7 @@ use std::sync::{
 
 const MAX_OBSERVATIONS: usize = 32;
 const MAX_QUEUED_BYTES: usize = 1024 * 1024;
-const DEFAULT_WAIT_MS: u64 = 20_000;
+pub(super) const DEFAULT_WAIT_MS: u64 = 20_000;
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
@@ -59,6 +59,21 @@ struct Arguments {
     observation: Operation,
 }
 
+/// Only a fresh command process can carry cleanup authority. Existing sessions
+/// never enter either variant, including commands sent to a named hidden shell.
+enum CommandProcess {
+    Retained(operit_host_api::TerminalSessionInfo),
+    OneShot(operit_host_api::TerminalSessionInfo, WorkerPermit),
+}
+
+impl CommandProcess {
+    fn session(&self) -> &operit_host_api::TerminalSessionInfo {
+        match self {
+            Self::Retained(session) | Self::OneShot(session, _) => session,
+        }
+    }
+}
+
 pub(crate) struct TerminalStreamExecutor {
     tools: StandardTerminalTools,
     managedAdmission: Arc<tokio::sync::Mutex<()>>,
@@ -70,6 +85,16 @@ pub(crate) struct TerminalStreamExecutor {
 }
 // A disposed handle still counts until its native command actually stops.
 struct WorkerPermit(Arc<AtomicUsize>);
+
+impl WorkerPermit {
+    fn acquire(workers: &Arc<AtomicUsize>) -> Result<Self, String> {
+        workers.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            (count < MAX_OBSERVATIONS).then_some(count + 1)
+        }).map_err(|_| "Too many terminal observations; close an existing stream")?;
+        Ok(Self(workers.clone()))
+    }
+}
+
 impl Drop for WorkerPermit {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
@@ -96,6 +121,8 @@ fn chunkCost(event: &TerminalExecEvent) -> usize {
 struct Observation {
     owner: String,
     sessionId: String,
+    processOwned: bool,
+    oneShot: bool,
     detached: AtomicBool,
     deadline: Option<u64>,
     metadata: TerminalCommandResultData,
@@ -112,6 +139,11 @@ struct ObservationState {
     result: Option<Result<(), String>>,
 }
 impl TerminalStreamExecutor {
+    /// Only share lifecycle metadata. Each handler keeps its own VFS and authenticated storage.
+    pub(crate) fn bind_session_history(&self, tools: &mut StandardTerminalTools) {
+        tools.share_session_history(&self.tools);
+    }
+
     /// Reserves a safe session generation before starting a public output iterator.
     async fn openStream(
         &self,
@@ -119,22 +151,22 @@ impl TerminalStreamExecutor {
         request: TerminalExecRequest,
     ) -> Result<String, String> {
         let _admission = self.managedAdmission.lock().await;
-        self.requireIdleSession(&request.sessionId)?;
         self.openExecution(owner, request, false, false, None)
     }
 
-    /// Checks the exact original session before starting another command in its immutable host.
-    fn requireIdleSession(&self, sessionId: &str) -> Result<(), String> {
+    /// Read and admit the exact session from a single Host snapshot.
+    fn idle_session(&self, sessionId: &str) -> Result<operit_host_api::TerminalSessionListEntry, String> {
+        self.tools.ensure_not_closed(sessionId)?;
         let host = self.host.as_ref().ok_or("Terminal host is unavailable")?;
         let session = host.listSessions().map_err(|error| error.message)?.into_iter()
-            .find(|session| session.sessionId == sessionId).ok_or("Terminal session does not exist")?;
-        if session.commandRunning { return Err("Terminal session already has a running command".into()); }
+            .find(|session| session.sessionId == sessionId).ok_or_else(|| self.tools.session_error(sessionId, "Terminal session does not exist".into()))?;
+        if session.commandRunning { return Err("[session_busy] Terminal session already has a running command".into()); }
         for value in self.observations.load().values() {
             if value.sessionId == sessionId && value.inner.load().result.is_none() {
-                return Err("Terminal session already has a running command".into());
+                return Err("[session_busy] Terminal session already has a running command".into());
             }
         }
-        Ok(())
+        Ok(session)
     }
 
     /// Reuses admission and observations whenever tool handlers share one terminal host.
@@ -186,7 +218,7 @@ impl TerminalStreamExecutor {
         request: TerminalExecRequest,
         receiptOnly: bool,
         continuous: bool,
-        processSession: Option<operit_host_api::TerminalSessionInfo>,
+        processSession: Option<CommandProcess>,
     ) -> Result<String, String> {
         if request.sessionId.trim().is_empty()
             || request.sessionId.trim() != request.sessionId
@@ -203,14 +235,17 @@ impl TerminalStreamExecutor {
             .as_ref()
             .ok_or("Runtime task scheduler host is unavailable")?;
         let processOwned = processSession.is_some();
-        let session = match processSession {
-            Some(session) => session,
+        let (session, release, reserved) = match processSession {
+            Some(CommandProcess::OneShot(session, permit)) => {
+                let release = (self.tools.clone(), session.sessionId.clone(), session.sessionName.clone());
+                (session, Some(release), Some(permit))
+            }
+            Some(CommandProcess::Retained(session)) => (session, None, None),
             None => {
-                let sessions = host.listSessions().map_err(|error| error.message)?;
-                let session = sessions.iter().find(|session| session.sessionId == request.sessionId)
-                    .ok_or("Terminal session does not exist")?;
-                operit_host_api::TerminalSessionInfo { sessionId: session.sessionId.clone(), sessionName: session.sessionName.clone(),
-                    platform: session.platform.clone(), terminal: session.terminal.clone(), terminalType: session.terminalType.clone(), isNewSession: false }
+                let session = self.idle_session(&request.sessionId)?;
+                (operit_host_api::TerminalSessionInfo { sessionId: session.sessionId, sessionName: session.sessionName,
+                    platform: session.platform, terminal: session.terminal, terminalType: session.terminalType, isNewSession: false },
+                    None, None)
             }
         };
         let terminal = TerminalImplementation::try_from(session.terminal.as_str())?;
@@ -218,6 +253,8 @@ impl TerminalStreamExecutor {
         let observation = Arc::new(Observation {
             owner,
             sessionId: request.sessionId.clone(),
+            processOwned,
+            oneShot: release.is_some(),
             detached: AtomicBool::new(false),
             deadline: if receiptOnly || continuous {
                 None
@@ -257,10 +294,10 @@ impl TerminalStreamExecutor {
             }),
         });
         let handle = uuid::Uuid::new_v4().to_string();
-        self.workers.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-            (count < MAX_OBSERVATIONS).then_some(count + 1)
-        }).map_err(|_| "Too many terminal observations; close an existing stream")?;
-        let permit = WorkerPermit(self.workers.clone());
+        let permit = match reserved {
+            Some(permit) => permit,
+            None => WorkerPermit::acquire(&self.workers)?,
+        };
         let mut accepted = false;
         self.observations.rcu(|current| {
             let mut registry = (**current).clone();
@@ -342,8 +379,10 @@ impl TerminalStreamExecutor {
                     let mut inner = (**current).clone();
                     inner.result = Some(match &result {
                         Ok(receipt) => {
+                            if !receiptOnly && !observation.detached.load(Ordering::Acquire) {
+                                inner.events.push_back(TerminalExecEvent::Completed { result: receipt.clone() });
+                            }
                             inner.receipt = Some(receipt.clone());
-                            inner.events.push_back(TerminalExecEvent::Completed { result: receipt.clone() });
                             Ok(())
                         }
                         Err(error) => Err(error.message.clone()),
@@ -356,8 +395,39 @@ impl TerminalStreamExecutor {
             let scheduler = scheduler.clone();
             let clock = scheduler.clone();
             scheduler.scheduleHostRuntimeCooperativeAsyncTask("terminal-process-observe", Box::new(move || Box::pin(async move {
-                let result = operit_host_api::TerminalCommand::observeTerminalProcess(host, clock,
-                    request.sessionId, onOutput).await.and_then(|code| {
+                let exit = operit_host_api::TerminalCommand::observeTerminalProcess(
+                    host.clone(), clock.clone(), request.sessionId, onOutput,
+                ).await;
+                // The observer owns cleanup across foreground wait expiry. Keep
+                // the observation busy through closure to prevent new admissions.
+                let exit = match release {
+                    Some((tools, id, name)) => {
+                        let code = exit.as_ref().ok().copied();
+                        let closed = operit_host_api::TerminalCommand::runTerminalBlocking(
+                            clock, "terminal-close", move || {
+                                let reply = host.closeSessionIfIdle(&id, &name)?;
+                                confirm_one_shot_close(&id, &reply)?;
+                                tools.record_close(&id, false, code);
+                                Ok(())
+                            },
+                        ).await;
+                        match closed {
+                            Ok(()) => exit,
+                            Err(error) => {
+                                let outcome = match &exit {
+                                    Ok(code) => format!("Command exited with exitCode={code}"),
+                                    Err(error) => format!("Command outcome unknown: {}", error.message),
+                                };
+                                Err(HostError::new(format!(
+                                    "[cleanup_unconfirmed] {outcome}. Could not confirm session closure: {}. Do not rerun.",
+                                    error.message
+                                )))
+                            }
+                        }
+                    }
+                    None => exit,
+                };
+                let result = exit.and_then(|code| {
                     let inner = processObservation.inner.load();
                     let metadata = &processObservation.metadata;
                     Ok(operit_host_api::TerminalCommandOutput { sessionId: metadata.sessionId.clone(), command: metadata.command.clone(),
@@ -401,7 +471,21 @@ impl TerminalStreamExecutor {
             .await
     }
 
-    /// Isolates synchronous session preparation from owner event collection on coordination workers.
+    /// Reuse the managed observer, with release tied exclusively to this launch.
+    async fn runOneShot(
+        &self, owner: String, command: String, waitMs: u64,
+    ) -> Result<TerminalCommandResultData, String> {
+        // Opening a command process already executes the script. Reserve
+        // observation capacity before handing anything to the Host.
+        let permit = WorkerPermit::acquire(&self.workers)?;
+        let handle = self.startProcess(owner.clone(), command, waitMs, true, false, move |tools, command| {
+            Ok(CommandProcess::OneShot(tools.openOneShot(command)?, permit))
+        }).await?;
+        let observation = self.owned(&owner, &handle)?;
+        self.waitManaged(&owner, &observation.sessionId, waitMs).await
+    }
+
+    /// Named SDK commands retain their existing explicit-close contract.
     async fn startNamed(
         &self,
         owner: String,
@@ -414,17 +498,29 @@ impl TerminalStreamExecutor {
         receiptOnly: bool,
         continuous: bool,
     ) -> Result<String, String> {
+        self.startProcess(owner, command, waitMs, receiptOnly, continuous, move |tools, command| {
+            tools.openSelectedSession(&name, terminalType.as_deref(), profileId.as_deref(),
+                cwd.as_deref(), Some(command)).map(CommandProcess::Retained)
+        }).await
+    }
+
+    /// Launch and attach the observer on the same worker, even if the caller detaches.
+    async fn startProcess(
+        &self, owner: String, command: String, waitMs: u64, receiptOnly: bool, continuous: bool,
+        launch: impl FnOnce(&StandardTerminalTools, String) -> HostResult<CommandProcess> + Send + 'static,
+    ) -> Result<String, String> {
         let executor = self.selfRef.upgrade().ok_or("Terminal executor was released")?;
         let context = ToolExecutionManager::currentToolInvocationContext();
         let scheduler = self.scheduler.clone().ok_or("Runtime task scheduler host is unavailable")?;
         operit_host_api::TerminalCommand::runTerminalBlocking(scheduler, "terminal-start", move || {
             let prepare = || {
-                let session = executor.tools.openSelectedSession(&name, terminalType.as_deref(), profileId.as_deref(), cwd.as_deref(), Some(command.clone()))
-                    .map_err(|error| error.message)?;
-                let opened = executor.openExecution(owner, TerminalExecRequest { sessionId: session.sessionId.clone(), command, timeoutMs: Some(waitMs) },
-                    receiptOnly, continuous, Some(session.clone()));
+                let process = launch(&executor.tools, command.clone()).map_err(|error| error.message)?;
+                let id = process.session().sessionId.clone();
+                let opened = executor.openExecution(owner, TerminalExecRequest {
+                    sessionId: id.clone(), command, timeoutMs: Some(waitMs),
+                }, receiptOnly, continuous, Some(process));
                 if opened.is_err() {
-                    executor.host.as_ref().ok_or("Terminal host is unavailable")?.closeSession(&session.sessionId)
+                    executor.host.as_ref().ok_or("Terminal host is unavailable")?.closeSession(&id)
                         .map_err(|error| error.message)?;
                 }
                 opened
@@ -440,12 +536,29 @@ impl TerminalStreamExecutor {
         request: TerminalExecRequest,
     ) -> Result<TerminalCommandResultData, String> {
         let _admission = self.managedAdmission.lock().await;
-        self.requireIdleSession(&request.sessionId)?;
         let sessionId = request.sessionId.clone();
         let waitMs = request.timeoutMs.unwrap_or(DEFAULT_WAIT_MS);
         self.openExecution(owner.clone(), request, true, false, None)?;
         drop(_admission);
         self.waitManaged(&owner, &sessionId, waitMs).await
+    }
+
+    /// A completed private process can already be reaped. The original
+    /// observation still owns its final output and verified exit code.
+    pub(super) async fn observe_one_shot(
+        &self, context: &ToolInvocationContext, id: &str, wait_ms: u64,
+    ) -> Result<TerminalCommandResultData, String> {
+        let owner = one_shot_owner(context)?;
+        self.wait_one_shot(&owner,id,wait_ms).await
+    }
+
+    async fn wait_one_shot(
+        &self, owner: &str, id: &str, wait_ms: u64,
+    ) -> Result<TerminalCommandResultData, String> {
+        let observation = self.observations.load()
+            .values().find(|o| o.oneShot && o.owner == owner && o.sessionId == id)
+            .cloned().ok_or("[session_not_registered] No matching one-shot receipt. Verify the target before resubmitting.")?;
+        self.wait_observation(observation, wait_ms).await
     }
 
     /// Observes the existing command without injecting a second command into its busy PTY.
@@ -462,6 +575,12 @@ impl TerminalStreamExecutor {
             .find(|value| value.owner == owner && value.sessionId == sessionId)
             .cloned()
             .ok_or("No managed terminal command exists for this session")?;
+        self.wait_observation(observation, waitMs).await
+    }
+
+    async fn wait_observation(
+        &self, observation: Arc<Observation>, waitMs: u64,
+    ) -> Result<TerminalCommandResultData, String> {
         let scheduler = self
             .scheduler
             .as_ref()
@@ -668,12 +787,16 @@ pub(crate) struct TerminalCloseExecutor(pub Arc<TerminalStreamExecutor>);
 impl TerminalStreamExecutor {
     async fn closeSession(&self, sessionId: &str, sessionName: &str, idleOnly: bool) -> Result<ToolResultData, String> {
         let _admission = self.managedAdmission.lock().await;
-        if idleOnly {
+        self.tools.ensure_not_closed(sessionId)?;
+        let mut exit = None;
+        {
             let registry = self.observations.load();
             for observation in registry.values().filter(|value| value.sessionId == sessionId) {
-                if observation.inner.load().result.is_none() {
-                    return Err(format!("Error closing terminal session {sessionId}: terminal command is queued or running"));
+                let inner = observation.inner.load();
+                if idleOnly && inner.result.is_none() {
+                    return Err(format!("[session_busy] Error closing terminal session {sessionId}: terminal command is queued or running"));
                 }
+                if observation.processOwned { exit = inner.receipt.as_ref().map(|receipt| receipt.exitCode); }
             }
         }
         let host = self.host.clone().ok_or("Terminal host is unavailable")?;
@@ -682,7 +805,8 @@ impl TerminalStreamExecutor {
         let name = sessionName.to_string();
         let result = operit_host_api::TerminalCommand::runTerminalBlocking(scheduler, "terminal-close", move || {
             if idleOnly { host.closeSessionIfIdle(&id, &name) } else { host.closeSession(&id) }
-        }).await.map_err(|error| format!("Error closing terminal session {sessionId}: {}", error.message))?;
+        }).await.map_err(|error| self.tools.session_error(sessionId, error.message))?;
+        if result.success { self.tools.record_close(sessionId, idleOnly, exit); }
         Ok(ToolResultData::TerminalSessionCloseResultData(
             operit_plugin_sdk::js_sdk::results::TerminalSessionCloseResultData {
                 sessionId: result.sessionId, success: result.success, message: result.message,
@@ -716,6 +840,16 @@ impl SharedToolExecutor for TerminalCloseExecutor {
     }
 }
 
+/// An observation lives on its execution host, but belongs to its authenticated
+/// initiator. Peers cannot collect each other's detached process output.
+fn one_shot_owner(context: &ToolInvocationContext) -> Result<String, String> {
+    let owner = terminalOwner(context)?;
+    Ok(match context.terminal_origin() {
+        Some(origin) => format!("peer/{origin}/{owner}"),
+        None => owner,
+    })
+}
+
 /// Uses the authenticated plugin identity or the host's direct invocation authority.
 fn terminalOwner(context: &ToolInvocationContext) -> Result<String, String> {
     match &context.host().authenticatedExtensionOwner {
@@ -723,6 +857,57 @@ fn terminalOwner(context: &ToolInvocationContext) -> Result<String, String> {
             .requirePluginOwner()
             .map(|owner| format!("plugin:{owner}")),
         None => Ok("host-terminal".to_string()),
+    }
+}
+
+fn confirm_one_shot_close(id: &str, reply: &operit_host_api::TerminalCloseOutput) -> HostResult<()> {
+    if !reply.success || reply.sessionId != id {
+        return Err(HostError::new("Missing or mismatched close receipt"));
+    }
+    Ok(())
+}
+
+/// The legacy markup transport encodes booleans as text. Never select a private
+/// process by command content, a missing ID, or a session/executor name.
+pub(super) fn one_shot_requested(request: &ToolCall) -> Result<bool, String> {
+    use serde_json::Value;
+    let Some(flag) = request.parameters.get("one_shot") else { return Ok(false); };
+    if request.name != "execute_in_terminal_session" {
+        return Err("one_shot is supported only by execute_in_terminal_session".into());
+    }
+    let enabled = match flag {
+        Value::Bool(value) => *value,
+        Value::String(text) if text == "true" => true,
+        Value::String(text) if text == "false" => false,
+        _ => return Err("one_shot must be true or false".into()),
+    };
+    if enabled && request.parameters.contains_key("session_id") {
+        return Err("one_shot requires a fresh process. Omit session_id.".into());
+    }
+    Ok(enabled)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExecArguments {
+    session_id: Option<String>,
+    command: String,
+    timeout_ms: Option<serde_json::Value>,
+    #[serde(rename = "one_shot")]
+    _one_shot: Option<serde::de::IgnoredAny>,
+}
+
+impl ExecArguments {
+    fn parse(request: &ToolCall) -> Result<Self, String> {
+        let once = one_shot_requested(request)?;
+        let args: Self = decodeArguments(request)?;
+        if !once && args.session_id.is_none() {
+            return Err("session_id is required unless one_shot=true".into());
+        }
+        if once && (args.command.trim().is_empty() || args.command.contains('\0')) {
+            return Err("one_shot requires a command without NUL bytes".into());
+        }
+        Ok(args)
     }
 }
 
@@ -737,14 +922,7 @@ impl SharedToolExecutor for TerminalExecutionExecutor {
         context: &'a ToolInvocationContext,
         checkAccess: bool,
     ) -> Result<PreparedToolInvocation<'a>, String> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct ExecArguments {
-            session_id: String,
-            command: String,
-            timeout_ms: Option<serde_json::Value>,
-        }
-        let args: ExecArguments = decodeArguments(request)?;
+        let args = ExecArguments::parse(request)?;
         let waitMs = match args.timeout_ms {
             None => DEFAULT_WAIT_MS,
             Some(serde_json::Value::Number(value)) => value
@@ -755,24 +933,19 @@ impl SharedToolExecutor for TerminalExecutionExecutor {
                 .map_err(|_| "timeout_ms must be a nonnegative integer")?,
             Some(_) => return Err("timeout_ms must be a nonnegative integer".into()),
         };
-        let owner = terminalOwner(context)?;
+        let owner = if args.session_id.is_none() { one_shot_owner(context)? } else { terminalOwner(context)? };
         Ok(prepareInvocation(
             request,
             checkAccess,
             ToolEffect::WRITE,
             async move {
-                Ok(ToolResultData::TerminalCommandResultData(
-                    self.0
-                        .runExisting(
-                            owner,
-                            TerminalExecRequest {
-                                sessionId: args.session_id,
-                                command: args.command,
-                                timeoutMs: Some(waitMs),
-                            },
-                        )
-                        .await?,
-                ))
+                let receipt = match args.session_id {
+                    Some(sessionId) => self.0.runExisting(owner, TerminalExecRequest {
+                        sessionId, command: args.command, timeoutMs: Some(waitMs),
+                    }).await?,
+                    None => self.0.runOneShot(owner, args.command, waitMs).await?,
+                };
+                Ok(ToolResultData::TerminalCommandResultData(receipt))
             },
         ))
     }
@@ -846,6 +1019,52 @@ impl OutputDecoder {
         }
         self.utf8.drain(..used);
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod one_shot_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parse(parameters: serde_json::Value) -> Result<ExecArguments, String> {
+        ExecArguments::parse(&ToolCall {
+            name: "execute_in_terminal_session".into(),
+            parameters: serde_json::from_value(parameters).unwrap(),
+        })
+    }
+
+    #[test]
+    fn one_shot_requires_explicit_opt_in_without_a_session() {
+        for flag in [json!(true), json!("true")] {
+            let args = parse(json!({"command":"pwd", "one_shot":flag, "timeout_ms":0})).unwrap();
+            assert!(args.session_id.is_none());
+        }
+        for invalid in [
+            json!({"command":"pwd"}),
+            json!({"command":"pwd","one_shot":false}),
+            json!({"command":"pwd","one_shot":"yes"}),
+            json!({"command":"pwd","one_shot":null}),
+            json!({"command":"pwd","one_shot":true,"session_id":"live"}),
+            json!({"command":"pwd","one_shot":true,"session_id":null}),
+            json!({"command":"pwd","one_shot":true,"executor_key":"shared"}),
+            json!({"command":"pwd","one_shot":true,"session_name":"user"}),
+            json!({"command":"  ","one_shot":true}),
+        ] {
+            assert!(parse(invalid).is_err());
+        }
+        let existing = parse(json!({"command":"pwd", "session_id":"user"})).unwrap();
+        assert_eq!(existing.session_id.as_deref(), Some("user"));
+    }
+
+    #[test]
+    fn one_shot_rejects_a_missing_or_misdirected_close_receipt() {
+        let reply = |id: &str, success| operit_host_api::TerminalCloseOutput {
+            sessionId: id.into(), success, message: String::new(),
+        };
+        assert!(confirm_one_shot_close("own", &reply("own", true)).is_ok());
+        assert!(confirm_one_shot_close("own", &reply("other", true)).is_err());
+        assert!(confirm_one_shot_close("own", &reply("own", false)).is_err());
     }
 }
 
@@ -970,6 +1189,7 @@ mod tests {
             observation.inner.rcu(|current| {
                 let mut state = (**current).clone();
             state.result = Some(Ok(()));
+            state.receipt = Some(receipt.clone());
             state.events.push_back(TerminalExecEvent::Completed { result: receipt });
                 state
             });
@@ -978,7 +1198,13 @@ mod tests {
         tools.close("owner", &handle).unwrap();
         assert!(host.listSessions().unwrap().iter().any(|session| session.sessionId == observation.sessionId));
         scheduler.jobs.lock().unwrap().clear();
-        host.closeSession(&observation.sessionId).unwrap();
+        tools.closeSession(&observation.sessionId, "", false).await.unwrap();
+        let mut later = StandardTerminalTools::new(Some(host));
+        tools.bind_session_history(&mut later);
+        let reason = later.ensure_not_closed(&observation.sessionId).unwrap_err();
+        assert!(reason.contains("session_closed") && reason.contains("exitCode=0"));
+        // A completed receipt may still be read. This must never re-open its process.
+        assert_eq!(tools.waitManaged("owner", &observation.sessionId, 0).await.unwrap().exitCode, 0);
     }
 
     #[tokio::test]
@@ -1067,6 +1293,55 @@ mod tests {
             )),
         );
         (host, tools, session.sessionId)
+    }
+
+    #[tokio::test]
+    async fn one_shot_keeps_running_after_wait_and_only_releases_its_own_process() {
+        let root = std::env::temp_dir().join(format!("operit-once-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("runtime")).unwrap();
+        let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
+            root.join("runtime"), root.join("workspaces"),
+        ));
+        let host = Arc::new(operit_host_api::ProfileTerminalHost::ProfileTerminalHost::new(
+            Arc::new(NativePtyTerminalHost::default()), storage,
+        ));
+        let scheduler = Arc::new(QueuedScheduler::default());
+        let tools = TerminalStreamExecutor::new(StandardTerminalTools::new(Some(host.clone())), Some(scheduler.clone()));
+        let user = host.createOrGetSession("user").unwrap();
+        let shared = host.createOrGetSession("hidden:default").unwrap();
+        let reservations: Vec<_> = (0..MAX_OBSERVATIONS)
+            .map(|_| WorkerPermit::acquire(&tools.workers).unwrap()).collect();
+        assert!(tools.runOneShot("owner".into(), "printf rejected".into(), 0).await.is_err());
+        assert!(scheduler.jobs.lock().unwrap().is_empty());
+        assert_eq!(host.listSessions().unwrap().len(), 2);
+        drop(reservations);
+        for code in [0, 7] {
+            let command = format!("printf 'only-once'; exit {code}");
+            let pending = tools.runOneShot("owner".into(), command, 0).await.unwrap();
+            assert!(pending.timedOut);
+            assert_ne!(pending.sessionId, user.sessionId);
+            assert_ne!(pending.sessionId, shared.sessionId);
+            assert!(host.listSessions().unwrap().iter().any(|s| s.sessionId == pending.sessionId));
+            let job = scheduler.jobs.lock().unwrap().pop().unwrap();
+            job();
+            let receipt = tools.waitManaged("owner", &pending.sessionId, 8000).await.unwrap();
+            assert!(!receipt.timedOut);
+            let observed = tools.wait_one_shot("owner", &pending.sessionId, 0).await.unwrap();
+            assert_eq!(observed.output,receipt.output);
+            assert_eq!(observed.exitCode,code);
+            assert!(tools.wait_one_shot("other", &pending.sessionId, 0).await.is_err());
+            assert!(tools.wait_one_shot("owner", &shared.sessionId, 0).await.is_err());
+            assert_eq!(receipt.exitCode, code);
+            assert_eq!(receipt.output.matches("only-once").count(), 1);
+            assert!(tools.tools.ensure_not_closed(&pending.sessionId).is_err());
+            assert!(!host.listSessions().unwrap().iter().any(|s| s.sessionId == pending.sessionId));
+            assert_eq!(host.createOrGetSession("user").unwrap().sessionId, user.sessionId);
+            assert_eq!(host.createOrGetSession("hidden:default").unwrap().sessionId, shared.sessionId);
+            assert_eq!(tools.waitManaged("owner", &pending.sessionId, 0).await.unwrap().exitCode, code);
+        }
+        host.closeSession(&user.sessionId).unwrap();
+        host.closeSession(&shared.sessionId).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Checks yielding, session rotation, non-destructive waits and completion against a real PTY.

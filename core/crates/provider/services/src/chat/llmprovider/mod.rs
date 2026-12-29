@@ -43,6 +43,7 @@ pub mod MistralProvider;
 pub mod ModelConfigConnectionTester;
 #[path = "ModelListFetcher.rs"]
 pub mod ModelListFetcher;
+pub mod MediaGeneration;
 #[path = "NousPortalProvider.rs"]
 pub mod NousPortalProvider;
 #[path = "NvidiaAIProvider.rs"]

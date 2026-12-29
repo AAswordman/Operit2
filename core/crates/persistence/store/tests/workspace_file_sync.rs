@@ -1781,3 +1781,80 @@ async fn inventory_contention_yields_and_resumes_on_the_same_executor() {
     drop(held);
     assert_eq!(waiting.await.begin().scan().unwrap(), 0);
 }
+
+#[tokio::test]
+async fn moss_automatic_download_keeps_inputs_and_defers_result_bodies_until_manual_consent() {
+    use operit_store::{ChatOutputStore::ChatOutputStore, repository::ChatHistoryManager::MOSS_CHAT_ID};
+    let source = Node::new();
+    let target = Node::new();
+    let output = ChatOutputStore::new(target.host.clone())
+        .bind(MOSS_CHAT_ID, 1, Some("/operitapp/outputs/result-root")).unwrap();
+    let root = ChatOutputStore::storagePath(&output).unwrap();
+    let result = format!("{root}/result.txt");
+    let input = format!("{root}/.operit/attachments/abc/input.txt");
+    let legacy = format!("runtime/data/chat_attachments/{MOSS_CHAT_ID}");
+    let legacy_file = format!("{legacy}/old.txt");
+    let sibling = format!("{root}-other");
+    source.write(&result, b"remote result");
+    source.write(&input, b"input");
+    source.write(&legacy_file, b"old");
+    source.write(&format!("{sibling}/ordinary.txt"), b"other");
+    source.workspace().inventory().await.scan().unwrap();
+    let operations = source.ops();
+    let store = target.workspace();
+    for op in &operations { store.inventory().await.applyOperation(op, false).unwrap(); }
+    let roots = vec![root.clone(), legacy, sibling];
+    let result_op = operations.iter().find(|op| op.entityId == result).unwrap();
+    let result_only = store.inventory().await.prepareDownload(std::slice::from_ref(&root)).unwrap();
+    assert!(!result_only.requiresActivation);
+    assert_eq!(result_only.fileCount, 1, "only the input attachment is eligible");
+    assert!(!store.wantsBlob(result_op).unwrap());
+    let summary = store.inventory().await.prepareDownload(&roots).unwrap();
+    assert!(!summary.requiresActivation);
+    assert_eq!(summary.fileCount, 3);
+    assert_eq!(store.deferredBlobs().unwrap().len(), 3);
+    for op in &operations {
+        assert_eq!(store.wantsBlob(op).unwrap(), op.entityId != result);
+        let reference = RuntimeFileSyncStore::requiredBlob(op).unwrap().unwrap();
+        let body = RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap();
+        RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&reference, &body).unwrap();
+    }
+    // Even a blob already cached for another request is not automatic consent.
+    store.inventory().await.materializeDeferred().unwrap();
+    assert!(!target.host.exists(&result).unwrap());
+    assert_eq!(target.host.readBytes(&input).unwrap(), b"input");
+    assert_eq!(target.host.readBytes(&legacy_file).unwrap(), b"old");
+    assert_eq!(store.pendingFileCount(&store.automaticRoots(&roots).unwrap()).unwrap(), 0);
+    store.inventory().await.subscribeAutomatically(&roots).unwrap();
+    assert!(!store.wantsBlob(result_op).unwrap(), "attachment confirmation retains the displayed scope");
+    store.inventory().await.subscribe(&[root.clone()]).unwrap();
+    assert!(store.wantsBlob(result_op).unwrap());
+    assert_eq!(store.automaticRoots(&roots).unwrap(), roots);
+    target.workspace().inventory().await.materializeDeferred().unwrap();
+    assert_eq!(target.host.readBytes(&result).unwrap(), b"remote result");
+    assert!(target.workspace().subscribedRoots().unwrap().contains(&root));
+}
+
+#[tokio::test]
+async fn moss_scanner_narrows_proven_automatic_outputs_only_and_preserves_existing_copies() {
+    use operit_store::{ChatOutputStore::ChatOutputStore, repository::ChatHistoryManager::MOSS_CHAT_ID};
+    for legacy in [false, true] {
+        let node = Node::new();
+        let root = "runtime/data/chat_outputs/bound".to_string();
+        let path = format!("{root}/existing.txt");
+        node.write(&path, b"keep");
+        if legacy {
+            node.write("runtime/sync/workspace_subscriptions.json",
+                &serde_json::to_vec(&[&root]).unwrap());
+        }
+        node.workspace().inventory().await.scan().unwrap();
+        assert!(node.workspace().subscribedRoots().unwrap().contains(&root));
+        ChatOutputStore::new(node.host.clone())
+            .bind(MOSS_CHAT_ID, 1, Some("/operitapp/outputs/bound")).unwrap();
+        node.workspace().inventory().await.scan().unwrap();
+        let enabled = node.workspace().subscribedRoots().unwrap();
+        assert_eq!(enabled.contains(&root), legacy);
+        assert_eq!(enabled.contains(&format!("{root}/.operit/attachments")), !legacy);
+        assert_eq!(node.host.readBytes(&path).unwrap(), b"keep");
+    }
+}

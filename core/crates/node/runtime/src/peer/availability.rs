@@ -169,7 +169,14 @@ impl HostRuntimePeerService {
                         match service.publishConnectionTopology() {
                             Ok(true) if topology.is_empty() => {
                                 let publisher = service.clone();
-                                topology.push(Box::pin(async move { publisher.synchronizeConnectionTopology().await }));
+                                topology.push(Box::pin(async move {
+                                    let (topology, enrollment, receiver) = tokio::join!(
+                                        publisher.synchronizeConnectionTopology(),
+                                        publisher.enrollRelayFromPairedPeer(),
+                                        publisher.ensureSavedRelayReceiver(),
+                                    );
+                                    topology.and(enrollment).and(receiver)
+                                }));
                             },
                             Ok(_) => {},
                             Err(failure) => { operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!(
@@ -189,7 +196,7 @@ impl HostRuntimePeerService {
                         peers.sort_by(|left, right| left.nodeId.cmp(&right.nodeId));
                         let split = peers.partition_point(|peer| lastPeer.as_ref().is_some_and(|last| &peer.nodeId <= last));
                         peers.rotate_left(split);
-                        let mut needsDiscovery = service.needsRemoteDiscoveryRefresh();
+                        let mut needsLan = false;
                         for peer in peers {
                             if policyRevokedUntil.contains_key(&peer.nodeId) { continue; }
                             if service.requirePeerConnectionAllowed(&peer.nodeId).is_err() {
@@ -199,7 +206,7 @@ impl HostRuntimePeerService {
                             if !peer.outbound || service.hasLiveChannel(&peer.nodeId) { continue; }
                             if service.requirePeerProtocolAllowed(&peer.nodeId).is_err() { continue; }
                             if service.outbound(&peer.nodeId).ok().and_then(|record| parseTransport(&record.transport).ok())
-                                .is_some_and(isDiscoverableTransport) { needsDiscovery = true; }
+                                .is_some_and(isDiscoverableTransport) { needsLan = true; }
                             if connecting.contains(&peer.nodeId) { continue; }
                             if connecting.len() >= MAX_CONNECTING_PEERS.min(service.state.limits.concurrentProbes) { continue; }
                             let node = peer.nodeId;
@@ -230,12 +237,12 @@ impl HostRuntimePeerService {
                         }
                         // Manual direct-link scans already restart this same browser. Do that
                         // automatically for offline network pairings, with one bounded scan for all peers.
-                        if needsDiscovery && (service.state.host.serviceDiscoveryHost.is_some() || service.needsRemoteDiscoveryRefresh())
+                        if ((needsLan && service.state.host.serviceDiscoveryHost.is_some()) || service.needsRemoteDiscoveryRefresh())
                             && discoveryRefresh.is_empty() && now >= nextDiscoveryRefresh {
                             nextDiscoveryRefresh = now.saturating_add(DISCOVERY_REFRESH_INTERVAL_MS);
                             let retrySubscription = discovery.is_none();
                             discoveryRefresh.push(Box::pin(async move {
-                                service.refreshDiscovery(3_000, retrySubscription).await
+                                service.refreshSources(3_000, retrySubscription, needsLan, true).await
                             }));
                         }
                     }

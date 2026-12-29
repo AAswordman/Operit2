@@ -147,6 +147,9 @@ impl ToolPkgChatResponseHookBridge {
         is_active: Arc<dyn Fn() -> bool + Send + Sync>,
         publish: Arc<dyn Fn(ChatMessage) -> BoxFuture<'static, Result<(), String>> + Send + Sync>,
     ) -> Result<Option<ResponsePresentationSession>, String> {
+        if !super::ToolPkgHookBridgeSupport::accepts_chat_payload(Some(&chat_id)) {
+            return Ok(None);
+        }
         let runtime = RUNTIMES.load()
             .get(&handler.registryKey())
             .cloned()

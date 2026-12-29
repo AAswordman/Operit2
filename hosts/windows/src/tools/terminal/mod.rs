@@ -839,6 +839,12 @@ fn createPtyProcess(powershell: &PowerShellSource, profile: Option<&operit_host_
         let extension = match kind { TerminalKind::Bash => ".sh", TerminalKind::PowerShell => ".ps1" };
         let mut file = tempfile::Builder::new().prefix("operit-command-").suffix(extension).tempfile()?;
         file.write_all(script.as_bytes())?;
+        // PowerShell -File otherwise exits 0 when the last native program
+        // failed. Capture its pipeline status before executing any other
+        // statement. An explicit exit or a later successful command wins.
+        if matches!(kind, TerminalKind::PowerShell) {
+            file.write_all(b"\nif (-not $?) { if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; exit 1 }\n")?;
+        }
         file.flush()?;
         Ok(file.into_temp_path())
     }).transpose()?;
@@ -1672,6 +1678,16 @@ mod tests {
     /// Exercises real ConPTY bytes and idle EOF through producer events only.
     #[test]
     fn pty_events_deliver_final_bytes_and_exit_without_polling() {
+        assert_pty_process("Write-Output 'PTY_EVENT_FINAL_123'; exit 7", 7);
+    }
+
+    #[test]
+    fn powershell_file_reports_native_failure_without_reusing_stale_codes() {
+        assert_pty_process("Write-Output 'PTY_EVENT_FINAL_123'\ncmd.exe /d /c exit 9", 9);
+        assert_pty_process("cmd.exe /d /c exit 9\nWrite-Output 'PTY_EVENT_FINAL_123'", 0);
+    }
+
+    fn assert_pty_process(script: &str, expected: i32) {
         let executable = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
             .join("System32/WindowsPowerShell/v1.0/powershell.exe");
         let host = WindowsTerminalHost::new().configuredTerminal(&operit_host_api::TerminalProfile {
@@ -1685,7 +1701,7 @@ mod tests {
             terminal: TERMINAL.into(),
             terminalType: "powershell".into(),
             workingDir: Some(std::env::current_dir().unwrap().display().to_string()),
-            command: Some("Write-Output 'PTY_EVENT_FINAL_123'; exit 7".into()),
+            command: Some(script.into()),
         }).unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
         let reader = host.clone();
@@ -1707,7 +1723,7 @@ mod tests {
         host.closePtySession(&session.sessionId).unwrap();
         let bytes = received.expect("ConPTY EOF must wake without a timed status poll").unwrap();
         assert!(String::from_utf8_lossy(&bytes).contains("PTY_EVENT_FINAL_123"));
-        assert_eq!(exit.unwrap(), Some(7));
+        assert_eq!(exit.unwrap(), Some(expected));
     }
     use operit_host_api::TerminalHost;
 

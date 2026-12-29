@@ -9,6 +9,23 @@ use operit_host_native_common::GatewayLinkClient::{
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Connects the Chrome native host to the already running desktop identity.
+#[cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))]
+pub(crate) fn chrome_ticket(runtime: &Path, workspace: &Path, identity: String, automatic: bool) -> Result<String, String> {
+    use operit_host_native_common::GatewayControlClient::{management_request, ControlRequest};
+    let response = management_request(&control_endpoint(runtime, workspace), ControlRequest {
+        op: "moss-chrome-ticket".into(),
+        argv: if automatic { vec!["automatic".into()] } else { Vec::new() },
+        identityId: Some(identity),
+    }, &connector()).map_err(|error| format!("请先打开 Operit 桌面端并等待它就绪。{error}"))?;
+    if let Some(error) = response.error {
+        return Err(error);
+    }
+    response.payload.as_ref().filter(|_| response.ok)
+        .and_then(|payload| payload["ticket"].as_str()).map(str::to_owned)
+        .ok_or_else(|| "桌面端未返回有效的浏览器连接信息，请更新 Operit。".into())
+}
+
 /// Starts the bundled gateway against the exact roots selected by the App.
 pub(super) fn connect(
     startup: &BridgeStartup,

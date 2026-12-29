@@ -289,6 +289,10 @@ struct ServiceSnapshot {
     logs: String,
 }
 
+/// Identifies the exact service used to authorize an in-flight tool call without
+/// extending its lifetime or exposing any server configuration.
+pub struct ToolSession(std::sync::Weak<ActiveServiceHandle>);
+
 /// One async lock per service; registry and metadata locks are never held across I/O.
 struct ActiveServiceHandle {
     service: tokio::sync::Mutex<ActiveService>,
@@ -313,6 +317,20 @@ impl ActiveServiceHandle {
     fn snapshot(&self) -> ServiceSnapshot {
         (**self.snapshot.load()).clone()
     }
+    /// A stdio server can exit between two explicit calls. Do not reuse a stale
+    /// ready bit or wait behind an in-flight request just to inspect its status.
+    fn current_snapshot(&self) -> ServiceSnapshot {
+        if let Ok(mut service) = self.service.try_lock() {
+            if service.ready && service.process.as_ref().is_some_and(|process| {
+                !matches!(process.isRunning(), Ok(true))
+            }) {
+                service.ready = false;
+                self.publish(&service);
+            }
+        }
+        self.snapshot()
+    }
+
     fn publish(&self, active: &ActiveService) {
         self.snapshot.store(Arc::new(ServiceSnapshot {
             ready: active.ready,
@@ -528,10 +546,14 @@ impl MCPBridge {
     /// Returns compact runtime information for one MCP service.
     #[allow(non_snake_case)]
     pub fn getServiceInfo(&self, serviceName: &str) -> Option<ServiceInfo> {
-        let state = self.state.load();
-        if !state.services.contains_key(serviceName) && !state.errors.contains_key(serviceName) { return None; }
-        let active = state.active.get(serviceName);
-        let snapshot = active.map(|service| service.snapshot()).unwrap_or_default();
+        let (active, last_error) = {
+            let state = self.state.load();
+            if !state.services.contains_key(serviceName) && !state.errors.contains_key(serviceName) {
+                return None;
+            }
+            (state.active.get(serviceName).cloned(), state.errors.get(serviceName).cloned())
+        };
+        let snapshot = active.as_ref().map(|service| service.current_snapshot()).unwrap_or_default();
         let tools = &snapshot.tools;
         let toolNames = tools
             .iter()
@@ -541,7 +563,7 @@ impl MCPBridge {
             name: serviceName.into(),
             active: active.is_some(),
             ready: snapshot.ready,
-            lastError: state.errors.get(serviceName).cloned(),
+            lastError: last_error,
             toolCount: toolNames.len(),
             toolNames,
         })
@@ -590,7 +612,7 @@ impl MCPBridge {
                 return errorResponse("spawn", -32603, &message);
             }
         };
-        {
+        let existing = {
             let state = self.state.load();
             if !state
                 .services
@@ -599,14 +621,15 @@ impl MCPBridge {
             {
                 return errorResponse("spawn", -32603, "MCP registration changed while connecting");
             }
-            if let Some(active) = state.active.get(name) {
-                let snapshot = active.snapshot();
-                if snapshot.ready {
-                    return successResponse(
-                        "spawn",
-                        json!({"status":"started","name":name,"toolCount":snapshot.tools.len(),"ready":true}),
-                    );
-                }
+            state.active.get(name).cloned()
+        };
+        if let Some(active) = existing {
+            let snapshot = active.current_snapshot();
+            if snapshot.ready && !*active.cancellation.borrow() {
+                return successResponse(
+                    "spawn",
+                    json!({"status":"started","name":name,"toolCount":snapshot.tools.len(),"ready":true}),
+                );
             }
         }
         if let Err(error) = deadline.remainingMs() {
@@ -712,6 +735,28 @@ impl MCPBridge {
     pub fn cacheTools(&self, serviceName: String, tools: Vec<Value>) -> Value {
         self.update(|state| { state.cachedTools.insert(serviceName.clone(), tools.clone()); });
         successResponse("cachetools", json!({ "name": serviceName }))
+    }
+
+    /// A new call requires a ready session. A completed call can finish after EOF,
+    /// but only while the original session remains registered and uncancelled.
+    /// Both checks use the live handle, never the cached discovery list.
+    pub fn active_tool_catalog(
+        &self,
+        name: &str,
+        completed: Option<&ToolSession>,
+    ) -> Option<(ToolSession, Vec<Value>)> {
+        let state = self.state.load();
+        let handle = state.active.get(name)?;
+        if *handle.cancellation.borrow() {
+            return None;
+        }
+        let current = Arc::downgrade(handle);
+        let catalog = handle.current_snapshot();
+        match completed {
+            Some(previous) if !previous.0.ptr_eq(&current) => None,
+            None if !catalog.ready => None,
+            _ => Some((ToolSession(current), catalog.tools.clone())),
+        }
     }
 
     /// Lists tools from an active service or its cached tool metadata.
@@ -1193,6 +1238,32 @@ async fn loadToolPages(
         }
     }
     deadline.remainingMs()?;
+    if active.process.is_some() {
+    // A complete, newline-terminated catalog can arrive before the OS observes
+    // the process exiting. Confirm a round trip *after* the final page, within
+    // the original startup deadline, without invoking a business tool.
+    let ping = nextRequestId(active);
+    let process = active.process.as_ref().ok_or("Local MCP process is not attached")?;
+    if !process.isRunning().map_err(|error| error.to_string())? {
+        return Err("MCP process exited during tool discovery".into());
+    }
+    process
+        .writeLine(&json!({"jsonrpc":"2.0", "id":ping, "method":"ping"}).to_string())
+        .map_err(|error| format!("MCP ping write failed: {error}"))?;
+    let reply = readJsonResponse(active, ping, deadline.remainingMs()?)
+        .await
+        .map_err(|error| format!("MCP ping failed after discovery: {error}"))?;
+    // An RPC error (e.g. method not found) also demonstrates a responsive
+    // transport. No tool capability is inferred from the ping.
+    if !(reply["result"].is_object() ^ reply["error"].is_object()) {
+        return Err("Malformed MCP ping response".into());
+    }
+    deadline.remainingMs()?;
+    let process = active.process.as_ref().ok_or("Local MCP process is not attached")?;
+    if !process.isRunning().map_err(|error| error.to_string())? {
+        return Err("MCP process exited after tool discovery".into());
+    }
+    }
     active.tools = catalog;
     active.ready = true;
     Ok(())
@@ -1487,21 +1558,21 @@ async fn readJsonResponse(
             ));
         }
         let waitMs = remaining?.min(10);
-        let line = active
+        let process = active
             .process
             .as_ref()
-            .ok_or_else(|| "Local MCP process is not attached".to_string())?
-            .readStdoutLine(0)
-            .map_err(|error| error.to_string())?;
+            .ok_or_else(|| "Local MCP process is not attached".to_string())?;
+        // Observing process exit drains the native pipes. Only a read *after*
+        // that boundary can establish that no matching response was delivered.
+        let running = process.isRunning().map_err(|error| error.to_string())?;
+        if !running {
+            active.ready = false;
+        }
+        let line = process.readStdoutLine(0).map_err(|error| error.to_string())?;
         let Some(line) = line else {
-            let process = active
-                .process
-                .as_ref()
-                .ok_or_else(|| "Local MCP process is not attached".to_string())?;
-            if !process.isRunning().map_err(|error| error.to_string())? {
+            if !running {
                 let stderr = process.drainStderr().map_err(|error| error.to_string())?;
                 append_service_log(&mut active.logs, &stderr);
-                active.ready = false;
                 return Err(format!(
                     "MCP process exited before response {targetId}. {stderr}"
                 ));
@@ -1873,6 +1944,122 @@ mod startup_tests {
         .is_err());
         assert!(writes.lock().unwrap().is_empty());
         assert!(!active.ready);
+    }
+
+    #[tokio::test]
+    async fn mcp_process_exit_during_discovery_is_never_ready() {
+        let mut active = activeProcess(ScriptedProcess {
+            responses: Mutex::new(VecDeque::from([
+                Some(json!({"id":1,"result":{}}).to_string()),
+                Some(json!({"id":2,"result":{"tools":[]}}).to_string()),
+            ])),
+            writes: Arc::new(Mutex::new(Vec::new())),
+            running: false,
+        });
+        let deadline = StartupDeadline::new(active.scheduler.clone(), 1000).unwrap();
+        let error = initializeService(&mut active, &deadline).await.unwrap_err();
+        assert_eq!(error, "MCP process exited during tool discovery");
+        assert!(!active.ready);
+    }
+
+    #[tokio::test]
+    async fn mcp_local_discovery_requires_a_live_transport_after_the_last_tools_page() {
+        for (reply, usable) in [
+            (Some(json!({"id":4, "result":{}})), true),
+            (Some(json!({"id":4, "error":{"code":-32601, "message":"Unknown method"}})), true),
+            (Some(json!({"id":4})), false),
+            (Some(json!({"id":3, "result":{}})), false),
+            (None, false),
+        ] {
+            let writes = Arc::new(Mutex::new(Vec::new()));
+            let mut responses = VecDeque::from([
+                Some(json!({"id":1,"result":{}}).to_string()),
+                Some(json!({"id":2,"result":{"tools":[], "nextCursor":"page2"}}).to_string()),
+                Some(json!({"id":3,"result":{"tools":[]}}).to_string()),
+            ]);
+            if let Some(reply) = reply {
+                responses.push_back(Some(reply.to_string()));
+            }
+            let mut active = activeProcess(ScriptedProcess {
+                responses: Mutex::new(responses),
+                writes: writes.clone(),
+                running: true,
+            });
+            let deadline = StartupDeadline::new(active.scheduler.clone(), 1000).unwrap();
+            assert_eq!(initializeService(&mut active, &deadline).await.is_ok(), usable);
+            assert_eq!(active.ready, usable);
+            let requests: Vec<Value> = writes.lock().unwrap().iter()
+                .map(|s| serde_json::from_str(s).unwrap()).collect();
+            assert_eq!(requests.len(), 5);
+            assert_eq!(requests[3]["params"]["cursor"], "page2");
+            assert_eq!(requests[4], json!({"jsonrpc":"2.0", "id":4, "method":"ping"}));
+        }
+    }
+
+    #[test]
+    fn mcp_reports_a_process_exit_between_requests() {
+        let mut active = activeProcess(ScriptedProcess {
+            responses: Mutex::new(VecDeque::new()),
+            writes: Arc::new(Mutex::new(Vec::new())),
+            running: false,
+        });
+        active.ready = true;
+        let handle = ActiveServiceHandle::new(active);
+        assert!(!handle.current_snapshot().ready);
+        assert!(!handle.service.try_lock().unwrap().ready);
+    }
+
+    /// A completed call may be the last line of a process that has already exited.
+    #[tokio::test]
+    async fn mcp_exit_drains_the_matching_response_without_reissuing_the_call() {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let mut active = activeProcess(ScriptedProcess {
+            responses: Mutex::new(VecDeque::from([
+                Some(json!({"method": "notifications/message"}).to_string()),
+                Some(json!({"id": 8, "result":"other"}).to_string()),
+                Some(json!({"id": 7, "result":"tail"}).to_string()),
+            ])),
+            writes: writes.clone(),
+            running: false,
+        });
+        active.ready = true;
+        let reply = readJsonResponse(&mut active, 7, 1000).await.unwrap();
+        assert_eq!(reply["result"], "tail");
+        assert!(!active.ready);
+        assert!(writes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn mcp_completed_response_requires_original_session_even_if_a_replacement_has_the_same_tools() {
+        let bridge = MCPBridge::getInstance(&testOwnerContext());
+        let name = "single-use";
+        let install = || {
+            let mut service = activeProcess(ScriptedProcess {
+                responses: Mutex::new(VecDeque::new()),
+                writes: Arc::new(Mutex::new(Vec::new())),
+                running: true,
+            });
+            service.ready = true;
+            service.tools = vec![json!({"name": "read"})];
+            let handle = Arc::new(ActiveServiceHandle::new(service));
+            bridge.update(|state| state.active.insert(name.into(), handle.clone()));
+            handle
+        };
+        let handle = install();
+        let (started, tools) = bridge.active_tool_catalog(name, None).unwrap();
+        {
+            let mut service = handle.service.try_lock().unwrap();
+            service.ready = false;
+            handle.publish(&service);
+        }
+        assert!(bridge.active_tool_catalog(name, None).is_none());
+        assert_eq!(bridge.active_tool_catalog(name, Some(&started)).unwrap().1, tools);
+        bridge.unspawnMcpService(name);
+        bridge.cacheTools(name.into(), tools.clone());
+        assert!(bridge.active_tool_catalog(name, Some(&started)).is_none());
+        let _replacement = install();
+        assert_eq!(bridge.active_tool_catalog(name, None).unwrap().1, tools);
+        assert!(bridge.active_tool_catalog(name, Some(&started)).is_none());
     }
 
     /// Preserves exit diagnostics and fails immediately after stdout closes.

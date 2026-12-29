@@ -63,8 +63,8 @@ def main() -> int:
         f'Operit2 standalone relay {version}\nTarget: {target}\nProtocol: v3\n\n'
         f'Extract this archive, then run from the extracted directory:\n{quickstart}\n\n'
         'Allow inbound TCP and UDP port 37197. The launcher/installer generates a private\n'
-        'server access token on first use. Configure both devices with the same relay\n'
-        'address, server access token and discovery group token. See README.md.\n'
+        'server access token on first use. Set up WSS and configure one trusted device.\n'
+        'Other devices enroll by scanning its Operit pairing code. See README.md.\n'
         + platform_note,
         encoding='utf-8')
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=REPO_ROOT, text=True).strip()

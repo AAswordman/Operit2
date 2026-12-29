@@ -308,6 +308,538 @@ fn chat_deletion_without_binding_is_durable_and_cannot_be_routed_back() {
     assert!(!manager.bindingStore.contains(CHAT_ID).unwrap());
 }
 
+/// Keeps one synchronized Moss identity without selecting it in the workspace.
+#[test]
+fn moss_opens_locally_without_moving_the_background_worker() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (manager, database, _) = workspaceMetadataFixture("moss-initialization");
+    manager.setCurrentChatId(CHAT_ID.into()).unwrap();
+
+    manager.ensureMossChat("linux-server").unwrap();
+    let initial = manager.bindingStore.binding(MOSS_CHAT_ID).unwrap();
+    let chat = database.chatDao().getChatById(MOSS_CHAT_ID).unwrap().unwrap();
+    assert_eq!(chat.title, "moss");
+    assert_eq!(initial.nodeId, "linux-server");
+
+    manager.ensureMossChat("linux-server").unwrap();
+    manager.ensureMossChat("phone").unwrap();
+    assert_eq!(manager.bindingStore.binding(MOSS_CHAT_ID).unwrap(), initial);
+    assert_eq!(manager.currentChatIdFlow().unwrap().as_deref(), Some(CHAT_ID));
+    for at in [50, 80, 60] {
+        manager.addMessage(MOSS_CHAT_ID.into(), ChatMessage::new_with_markdown_timestamp(
+            "ai".into(), format!("reply {at}"), at,
+        )).unwrap();
+    }
+    assert_eq!(manager.messageTimestampsInRange(MOSS_CHAT_ID, 50, 80, 2).unwrap(), vec![60, 80]);
+    let late = manager.loadMessagesByTimestamp(MOSS_CHAT_ID, &[60]).unwrap();
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0].displayText(), "reply 60");
+}
+
+#[test]
+fn moss_deliveries_use_the_current_variant_and_an_exclusive_cursor() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (manager, _, _) = workspaceMetadataFixture("moss-deliveries");
+    manager.ensureMossChat("phone").unwrap();
+    let reply = |at: i64, name: &str| {
+        let mut message = ChatMessage::new_with_markdown_timestamp("ai".into(), "answer".into(), at);
+        message.pluginExtensions.insert("host.moss.artifacts".into(),
+            serde_json::json!({"items":[{"name":name}]}));
+        message
+    };
+    manager.addMessage(MOSS_CHAT_ID.into(), reply(10, "old")).unwrap();
+    manager.addMessage(MOSS_CHAT_ID.into(), reply(20, "base")).unwrap();
+    manager.addMessageVariant(MOSS_CHAT_ID.into(), 20, reply(20, "chosen")).unwrap();
+    manager.addMessage(CHAT_ID.into(), reply(30, "workspace")).unwrap();
+    manager.addMessage(MOSS_CHAT_ID.into(), ChatMessage::new_with_markdown_timestamp(
+        "ai".into(), "/operitapp/outputs/test/mentioned.md".into(), 40,
+    )).unwrap();
+    let page = manager.mossArtifactPage(None, 1).unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].1[0]["name"], "chosen");
+    let older = manager.mossArtifactPage(Some(page[0].0), 16).unwrap();
+    assert_eq!(older.len(), 1);
+    assert_eq!(older[0].1[0]["name"], "old");
+    manager.selectMessageVariant(MOSS_CHAT_ID.into(), 20, 0).unwrap();
+    assert_eq!(manager.mossArtifactPage(None, 16).unwrap()[0].1[0]["name"], "base");
+}
+
+#[test]
+fn moss_prompt_reads_selected_final_markdown_without_altering_the_journal() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (manager, _, _) = workspaceMetadataFixture("moss-prompt");
+    manager.ensureMossChat("phone").unwrap();
+    for (at, sender, text) in [(10, "user", "old"), (20, "summary", "checkpoint"), (30, "user", "recent")] {
+        manager.addMessage(MOSS_CHAT_ID.into(), ChatMessage::new_with_markdown_timestamp(
+            sender.into(), text.into(), at,
+        )).unwrap();
+    }
+    let message = ChatMessage::new_with_timestamp("ai".into(), vec![
+        MessagePart::markdown("draft".into(), 0, "intermediate".into()),
+        MessagePart::toolCall("call".into(), 1, "x".into(), "visit_web".into(), BTreeMap::new()),
+        MessagePart::toolResult("result".into(), 2, Some("x".into()), "visit_web".into(),
+            "success".into(), "body".repeat(10000)),
+        MessagePart::thinking("thinking".into(), 3, "thought".into()),
+        MessagePart::markdown("answer".into(), 4, "done".into()),
+    ], 40);
+    manager.addMessage(MOSS_CHAT_ID.into(), message).unwrap();
+    let snapshot = manager.loadMossPromptMessages(40, 96).unwrap();
+    assert_eq!(snapshot.iter().map(ChatMessage::displayText).collect::<Vec<_>>(),
+        vec!["checkpoint", "recent", "done"]);
+    assert_eq!(snapshot[2].parts.len(), 1);
+    manager.addMessageVariant(MOSS_CHAT_ID.into(), 40,
+        ChatMessage::new_with_markdown_timestamp("ai".into(), "revised".into(), 40)).unwrap();
+    let updated = manager.loadMossPromptMessages(i64::MAX, 1).unwrap();
+    assert_eq!(updated[1].selectedVariantIndex, 1);
+    assert_eq!(updated[1].displayText(), "revised");
+    assert_eq!(manager.loadChatMessageVariant(MOSS_CHAT_ID, 40, 0).unwrap().parts.len(), 5);
+    manager.selectMessageVariant(MOSS_CHAT_ID.into(), 40, 0).unwrap();
+    let original = manager.loadMossPromptMessages(i64::MAX, 1).unwrap();
+    assert_eq!(original[1].variantCount, 2);
+    assert_eq!(original[1].displayText(), "done");
+    assert_eq!(manager.loadMossPromptMessages(30, 96).unwrap().len(), 2);
+}
+
+mod moss_persistence {
+    use super::*;
+    use crate::SyncOperationStore::{SyncClock, SyncOperation, SyncOperationKnowledge};
+    use crate::sync::SqlChatSyncStore::CHAT_SYNC_DOMAIN;
+    use operit_model::PluginExtensionTarget::PluginExtensionTarget;
+    use serde_json::json;
+
+    const TURN: &str = "host.moss.turn";
+    const SCHEDULE: &str = "host.moss.schedule";
+
+    /// Keep the shared fixture lock across every database close and replica switch.
+    fn fixture(name: &str) -> (std::sync::MutexGuard<'static, ()>, ChatHistoryManager) {
+        let guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let (history, _, _) = workspaceMetadataFixture(name);
+        history.ensureMossChat("linux").unwrap();
+        (guard, history)
+    }
+
+    /// Open the same on-disk identity with fresh Host, DAO and execution state.
+    fn restart(history: ChatHistoryManager) -> ChatHistoryManager {
+        let host = history.storageHost();
+        let fresh = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
+            host.runtimeRootDir().unwrap(), host.workspaceRootDir().unwrap(),
+        ));
+        drop(history);
+        AppDatabase::closeDatabase();
+        ChatHistoryManager::createWithStorage(fresh.clone(), fresh, RuntimeStorePaths::default()).unwrap()
+    }
+
+    fn turn(sender: &str, at: i64, worker: &str, id: &str, status: &str) -> ChatMessage {
+        let mut message = ChatMessage::new_with_markdown_timestamp(sender.into(), format!("{id} {status}"), at);
+        let user_at = if sender == "user" { at } else { at - 1 };
+        message.pluginExtensions.insert(TURN.into(), json!({
+            "id": id, "worker": worker, "userTimestamp": user_at, "status": status,
+        }));
+        message
+    }
+
+    fn add(history: &ChatHistoryManager, message: ChatMessage) -> ChatMessage {
+        history.addMessage(MOSS_CHAT_ID.into(), message).unwrap()
+    }
+
+    fn finish(mut message: ChatMessage, body: &str, at: i64) -> ChatMessage {
+        message.replace_with_markdown(body.into());
+        message.completedAt = at;
+        message.pluginExtensions.get_mut(TURN).unwrap()["status"] = json!("completed");
+        message
+    }
+
+    fn target(at: i64) -> PluginExtensionTarget {
+        PluginExtensionTarget::Message {
+            chatId: MOSS_CHAT_ID.into(), messageTimestamp: at, variantIndex: 0,
+        }
+    }
+
+    fn interrupted(history: &ChatHistoryManager, worker: &str) -> Vec<i64> {
+        history.interruptedMossMessages(worker).unwrap().into_iter().map(|m| m.timestamp).collect()
+    }
+
+    #[test]
+    fn settling_keeps_the_old_revision_protected_without_owning_the_new_foreground() {
+        let (_guard, history) = fixture("moss-settling-leases");
+        let store = history.database.store();
+        let ordinary = history.beginChatExecution(CHAT_ID).unwrap();
+        assert!(ordinary.settleMossTurn().is_err());
+        assert!(history.beginChatExecution(CHAT_ID).is_err());
+        ordinary.release().unwrap();
+
+        let old = history.beginChatExecution(MOSS_CHAT_ID).unwrap();
+        let late_callback = old.clone();
+        old.protectRevision(10, 0).unwrap();
+        add(&history, turn("user", 10, "phone", "first", "accepted"));
+        let mut previous = add(&history, turn("ai", 11, "phone", "first", "streaming"));
+        old.protectRevision(11, 0).unwrap();
+        assert!(history.beginChatExecution(MOSS_CHAT_ID).is_err());
+        old.settleMossTurn().unwrap();
+        assert!(store.withIdleConversations(|| Ok(())).is_err());
+        previous.pluginExtensions.get_mut(TURN).unwrap()["status"] = json!("settling");
+        previous.pluginExtensions.insert("host.moss.receipt".into(), json!({
+            "id":"turn-11", "worker":"phone", "dueAt":10, "status":"running",
+        }));
+        previous.replace_with_markdown("waiting for the active tool".into());
+        history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), previous.clone(), None).unwrap();
+
+        let next = history.beginChatExecution(MOSS_CHAT_ID).unwrap();
+        next.protectRevision(20, 0).unwrap();
+        add(&history, turn("user", 20, "phone", "second", "accepted"));
+        let current = add(&history, turn("ai", 21, "phone", "second", "streaming"));
+        next.protectRevision(21, 0).unwrap();
+        let pending = history.interruptedMossMessages("phone").unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].pluginExtensions[TURN]["status"], "settling");
+        assert_eq!(pending[0].pluginExtensions["host.moss.receipt"]["status"], "running");
+        assert_eq!(pending[1].pluginExtensions[TURN]["status"], "streaming");
+        assert!(old.settleMossTurn().is_err());
+        assert!(old.protectRevision(21, 0).is_err());
+        let edit = |at| history.writePluginExtension("fixture.owner", &target(at), json!({"edited":true}));
+        for at in [10, 11, 20, 21] { assert!(edit(at).is_err()); }
+        let mut published = Vec::new();
+        old.whileActive(|| published.push("old"));
+        next.whileActive(|| published.push("new"));
+        assert_eq!(published, ["new"]);
+
+        previous.pluginExtensions.get_mut("host.moss.receipt").unwrap()["status"] = json!("completed");
+        history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), finish(previous, "first done", 30), None).unwrap();
+        old.release().unwrap();
+        drop(late_callback);
+        drop(old);
+        edit(11).unwrap();
+        assert!(edit(21).is_err());
+        assert_eq!(interrupted(&history, "phone"), [21]);
+        assert!(history.beginChatExecution(MOSS_CHAT_ID).is_err());
+        history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), finish(current, "second done", 40), None).unwrap();
+        drop(next);
+        store.withIdleConversations(|| Ok(())).unwrap();
+
+        let history = restart(history);
+        let rows = history.loadMessagesByTimestamp(MOSS_CHAT_ID, &[10, 11, 20, 21]).unwrap();
+        assert_eq!(rows.iter().map(ChatMessage::displayText).collect::<Vec<_>>(),
+            ["first accepted", "first done", "second accepted", "second done"]);
+        assert_eq!(rows[1].pluginExtensions[TURN]["id"], "first");
+        assert_eq!(rows[1].pluginExtensions["host.moss.receipt"]["status"], "completed");
+        assert_eq!(rows[3].pluginExtensions[TURN]["id"], "second");
+        assert!(interrupted(&history, "phone").is_empty());
+    }
+
+    #[test]
+    fn cancelling_a_new_request_and_releasing_settling_turns_out_of_order_preserves_exact_leases() {
+        let (_guard, history) = fixture("moss-overlapping-leases");
+        add(&history, turn("ai", 11, "phone", "first", "settling"));
+        history.addMessageVariant(MOSS_CHAT_ID.into(), 11,
+            ChatMessage::new_with_markdown_timestamp("ai".into(), "alternate".into(), 11)).unwrap();
+        history.selectMessageVariant(MOSS_CHAT_ID.into(), 11, 0).unwrap();
+        let first = history.beginChatExecution(MOSS_CHAT_ID).unwrap();
+        first.protectRevision(11, 0).unwrap();
+        first.settleMossTurn().unwrap();
+        let second = history.beginChatExecution(MOSS_CHAT_ID).unwrap();
+        add(&history, turn("ai", 21, "phone", "second", "settling"));
+        second.protectRevision(21, 0).unwrap();
+        second.settleMossTurn().unwrap();
+        let cancelled = history.beginChatExecution(MOSS_CHAT_ID).unwrap();
+        drop(cancelled.requestGuard());
+        let edit = |at, variant| history.writePluginExtension("fixture.owner", &PluginExtensionTarget::Message {
+            chatId: MOSS_CHAT_ID.into(), messageTimestamp: at, variantIndex: variant,
+        }, json!({"edited":true}));
+        assert!(edit(11, 0).is_err());
+        assert!(edit(21, 0).is_err());
+        edit(11, 1).unwrap();
+        drop(second);
+        edit(21, 0).unwrap();
+        assert!(edit(11, 0).is_err());
+        assert!(history.database.store().withIdleConversations(|| Ok(())).is_err());
+        drop(first);
+        history.database.store().withIdleConversations(|| Ok(())).unwrap();
+        let history = restart(history);
+        assert!(history.readPluginExtension("fixture.owner", &target(11)).unwrap().is_none());
+        assert_eq!(history.loadChatMessageVariant(MOSS_CHAT_ID, 11, 1).unwrap().pluginExtensions["fixture.owner"],
+            json!({"edited":true}));
+    }
+
+    #[test]
+    fn restart_recovers_only_the_workers_unfinished_selected_base_replies_once() {
+        let (_guard, history) = fixture("moss-worker-recovery");
+        for (at, worker, status) in [
+            (31, "phone", "settling"), (11, "phone", "streaming"), (21, "linux", "streaming"),
+            (41, "phone", "completed"), (51, "phone", "background"), (61, "phone", "failed"),
+            (71, "phone", "cancelled"), (81, "phone", "interrupted"), (91, "phone", "streaming"),
+        ] {
+            add(&history, turn("ai", at, worker, &format!("turn-{at}"), status));
+        }
+        let mut ended = turn("ai", 101, "phone", "already-ended", "settling");
+        ended.completedAt = 102;
+        add(&history, ended);
+        add(&history, turn("user", 110, "phone", "user", "streaming"));
+        history.addMessage(CHAT_ID.into(), turn("ai", 121, "phone", "ordinary", "streaming")).unwrap();
+        history.addMessageVariant(MOSS_CHAT_ID.into(), 91,
+            ChatMessage::new_with_markdown_timestamp("ai".into(), "chosen revision".into(), 91)).unwrap();
+
+        let history = restart(history);
+        assert_eq!(history.bindingStore.binding(MOSS_CHAT_ID).unwrap().nodeId, "linux");
+        assert_eq!(interrupted(&history, "phone"), [11, 31]);
+        assert_eq!(interrupted(&history, "linux"), [21]);
+        assert!(interrupted(&history, "windows").is_empty());
+        for mut reply in history.interruptedMossMessages("phone").unwrap() {
+            reply.completedAt = 200;
+            reply.pluginExtensions.get_mut(TURN).unwrap()["status"] = json!("interrupted");
+            history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), reply, None).unwrap();
+        }
+        let history = restart(history);
+        assert!(interrupted(&history, "phone").is_empty());
+        assert_eq!(interrupted(&history, "linux"), [21]);
+        let rows = history.loadMessagesByTimestamp(MOSS_CHAT_ID, &[11, 31, 91]).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[..2].iter().all(|m| m.completedAt == 200 && m.pluginExtensions[TURN]["status"] == "interrupted"));
+        assert_eq!(rows[2].selectedVariantIndex, 1);
+        assert_eq!(rows[2].displayText(), "chosen revision");
+    }
+
+    #[test]
+    fn submission_lookup_requires_the_exact_native_user_intent_and_worker_after_restart() {
+        let (_guard, history) = fixture("moss-intent-identity");
+        add(&history, turn("user", 10, "phone", "intent-7", "accepted"));
+        add(&history, turn("user", 20, "phone", "intent-70", "accepted"));
+        add(&history, turn("user", 30, "phone-2", "intent-7", "accepted"));
+        add(&history, turn("ai", 31, "phone", "intent-7", "streaming"));
+        let mut unrelated = turn("user", 40, "phone", "different", "accepted");
+        unrelated.pluginExtensions.insert("fixture.owner".into(), json!({"id":"intent-7","worker":"phone"}));
+        add(&history, unrelated);
+        history.addMessage(CHAT_ID.into(), turn("user", 50, "phone", "intent-7", "accepted")).unwrap();
+
+        let history = restart(history);
+        let clock = history.syncClock().unwrap();
+        for (worker, id, expected) in [
+            ("phone", "intent-7", Some(10)), ("phone", "intent-70", Some(20)),
+            ("phone-2", "intent-7", Some(30)), ("phone", "intent", None),
+            ("phone", "Intent-7", None), ("linux", "intent-7", None),
+        ] {
+            assert_eq!(history.mossSubmissionTimestamp(worker, id).unwrap(), expected, "{worker}/{id}");
+        }
+        assert_eq!(history.syncClock().unwrap(), clock);
+    }
+
+    // Foreground completion has a turn receipt. Only task summaries carry an
+    // occurrence receipt, which requires an existing failed result on update.
+    fn final_reply(draft: ChatMessage) -> ChatMessage {
+        let mut reply = finish(draft, "ready", 80);
+        reply.completedExecutionGeneration = 7;
+        reply.inputTokens = 120;
+        reply.cachedInputTokens = 90;
+        reply.outputTokens = 12;
+        reply.pluginExtensions.insert("host.moss.receipt".into(), json!({
+            "id":"turn-11", "worker":"phone", "dueAt":10, "status":"completed", "title":"Report",
+        }));
+        reply.pluginExtensions.insert("host.moss.usage".into(), json!({
+            "turnId":"report", "requestIndex":2, "nodeId":"phone",
+            "turn":{"input":120, "cachedInput":90, "uncachedInput":30, "output":12},
+            "ledger":{"id":"request-2", "originNodeId":"phone", "createdAtMs":79},
+        }));
+        reply.pluginExtensions.insert("host.moss.artifacts".into(), json!({"items":[{"artifactId":"report-1"}]}));
+        reply.pluginExtensions.insert("host.moss.browser".into(), json!({"nodeId":"phone", "tabId":"tab-1"}));
+        reply
+    }
+
+    fn task_result(attempt: u64, succeeded: bool) -> ChatMessage {
+        let mut result = ChatMessage::new_with_markdown_timestamp(
+            "ai".into(), format!("report attempt {attempt}"), 11,
+        );
+        result.completedAt = 80 + attempt as i64;
+        result.pluginExtensions.insert(SCHEDULE.into(), json!({
+            "taskId":"report", "dueAt":10, "worker":"linux", "attempt":attempt,
+            "revision":format!("r{attempt}"), "succeeded":succeeded,
+        }));
+        result
+    }
+
+    #[test]
+    fn task_retry_rejects_stale_attempts_and_other_occurrences_without_writing() {
+        let (_guard, history) = fixture("moss-retry-rejected");
+        add(&history, task_result(2, false));
+        let history = restart(history);
+        let original = history.loadChatMessageVariant(MOSS_CHAT_ID, 11, 0).unwrap();
+        let receipt = history.syncStore.receipt().unwrap();
+        let clock = history.syncClock().unwrap();
+        for (field, value) in [
+            ("attempt", json!(1)), ("attempt", json!(2)), ("worker", json!("phone")),
+            ("taskId", json!("other-report")), ("dueAt", json!(20)),
+        ] {
+            let mut retry = task_result(3, true);
+            retry.pluginExtensions.get_mut(SCHEDULE).unwrap()[field] = value.clone();
+            let result = history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), retry, None);
+            assert!(result.is_err(), "accepted invalid retry {field}={value}");
+            assert_eq!(history.loadChatMessageVariant(MOSS_CHAT_ID, 11, 0).unwrap(), original);
+            assert_eq!(history.syncStore.receipt().unwrap(), receipt);
+            assert_eq!(history.syncClock().unwrap(), clock);
+        }
+        let history = restart(history);
+        assert_eq!(history.loadChatMessageVariant(MOSS_CHAT_ID, 11, 0).unwrap(), original);
+        assert_eq!(history.syncStore.receipt().unwrap(), receipt);
+    }
+
+    #[test]
+    fn task_retry_updates_only_the_failed_base_and_preserves_message_id_selection_and_favorite() {
+        let (_guard, history) = fixture("moss-retry-selected");
+        let mut failed = task_result(1, false);
+        failed.pluginExtensions.insert("host.moss.artifacts".into(), json!({"items":[{"artifactId":"old"}]}));
+        failed.pluginExtensions.insert("host.moss.browser".into(), json!({"tabId":"old"}));
+        failed.pluginExtensions.insert("host.moss.usage".into(), json!({"requestIndex":1}));
+        failed.pluginExtensions.insert("fixture.owner".into(), json!({"keep":true}));
+        add(&history, failed);
+        let original_id = history.messageDao.getMessageByTimestamp(MOSS_CHAT_ID, 11).unwrap().unwrap().messageId;
+        assert!(original_id > 0);
+
+        // The incoming base was prepared before the user picked an earlier alternative.
+        let mut retry = task_result(2, true);
+        retry.pluginExtensions.insert("host.moss.usage".into(), json!({"requestIndex":2}));
+        for text in ["selected by user", "another alternative"] {
+            history.addMessageVariant(MOSS_CHAT_ID.into(), 11,
+                ChatMessage::new_with_markdown_timestamp("ai".into(), text.into(), 11)).unwrap();
+        }
+        history.selectMessageVariant(MOSS_CHAT_ID.into(), 11, 1).unwrap();
+        history.setMessageFavorite(MOSS_CHAT_ID.into(), 11, true).unwrap();
+        let selected = history.loadChatMessagesDescUpTo(MOSS_CHAT_ID.into(), 11, 1).unwrap();
+        assert_eq!(selected[0].displayText(), "selected by user");
+        let history = restart(history);
+        history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), retry.clone(), None).unwrap();
+        assert_eq!(history.loadChatMessagesDescUpTo(MOSS_CHAT_ID.into(), 11, 1).unwrap(), selected);
+
+        let history = restart(history);
+        let row = history.messageDao.getMessageByTimestamp(MOSS_CHAT_ID, 11).unwrap().unwrap();
+        assert_eq!((row.messageId, row.selectedVariantIndex, row.isFavorite), (original_id, 1, true));
+        assert_eq!(history.loadChatMessagesDescUpTo(MOSS_CHAT_ID.into(), 11, 1).unwrap(), selected);
+        let base = history.loadChatMessageVariant(MOSS_CHAT_ID, 11, 0).unwrap();
+        assert_eq!(base.displayText(), retry.displayText());
+        assert_eq!((base.variantCount, base.completedAt), (3, retry.completedAt));
+        let mut expected = retry.pluginExtensions;
+        expected.insert("fixture.owner".into(), json!({"keep":true}));
+        assert_eq!(base.pluginExtensions, expected, "discard stale attempt data and retain independent edits");
+
+        // Even a newer attempt cannot replace an already successful occurrence.
+        let receipt = history.syncStore.receipt().unwrap();
+        assert!(history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), task_result(3, true), None).is_err());
+        assert_eq!(history.loadChatMessageVariant(MOSS_CHAT_ID, 11, 0).unwrap(), base);
+        assert_eq!(history.syncStore.receipt().unwrap(), receipt);
+    }
+
+    fn assert_final(history: &ChatHistoryManager, expected: &ChatMessage) {
+        let rows = history.loadMessagesByTimestamp(MOSS_CHAT_ID, &[expected.timestamp]).unwrap();
+        assert_eq!(rows.len(), 1);
+        let actual = &rows[0];
+        assert_eq!(actual.displayText(), expected.displayText());
+        assert_eq!(actual.pluginExtensions, expected.pluginExtensions);
+        assert_eq!((actual.completedAt, actual.completedExecutionGeneration), (80, 7));
+        assert_eq!((actual.inputTokens, actual.cachedInputTokens, actual.outputTokens), (120, 90, 12));
+        let chat = history.chatDao.getChatById(MOSS_CHAT_ID).unwrap().unwrap();
+        assert_eq!((chat.inputTokens, chat.outputTokens, chat.currentWindowSize), (120, 12, 4096));
+        assert!(interrupted(history, "phone").is_empty());
+    }
+
+    #[test]
+    fn final_commit_merges_native_receipts_with_live_plugin_edits_and_counts_usage_once() {
+        let (_guard, history) = fixture("moss-final-extensions");
+        let mut draft = turn("ai", 11, "phone", "report", "settling");
+        draft.pluginExtensions.insert("fixture.owner".into(), json!({"revision":1}));
+        draft.pluginExtensions.insert("host.moss.receipt".into(), json!({"id":"turn-11","status":"running"}));
+        let draft = add(&history, draft);
+        let reply = final_reply(draft);
+        assert!(history.syncStore.mutatePluginExtension(
+            "fixture.owner", &target(11), Some(json!({"revision":2})),
+        ).unwrap());
+        history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), reply.clone(), Some(4096)).unwrap();
+        let mut expected = reply.clone();
+        expected.pluginExtensions.insert("fixture.owner".into(), json!({"revision":2}));
+        assert_final(&history, &expected);
+
+        let history = restart(history);
+        assert_final(&history, &expected);
+        history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), reply.clone(), None).unwrap();
+        // The native namespace merge is confined to the reserved conversation.
+        history.addMessage(CHAT_ID.into(),
+            ChatMessage::new_with_markdown_timestamp("ai".into(), "ordinary".into(), 11)).unwrap();
+        history.commitAssistantMessageSegment(CHAT_ID.into(), reply, None).unwrap();
+        let history = restart(history);
+        assert_final(&history, &expected);
+        let ordinary = history.loadMessagesByTimestamp(CHAT_ID, &[11]).unwrap();
+        assert_eq!(ordinary[0].displayText(), "ready");
+        assert!(!ordinary[0].pluginExtensions.keys().any(|key| key.starts_with("host.moss.")));
+    }
+
+    #[test]
+    fn failed_final_outbox_write_leaves_a_recoverable_draft_and_no_usage_delta() {
+        let (_guard, history) = fixture("moss-final-rollback");
+        let draft = add(&history, turn("ai", 11, "phone", "report", "settling"));
+        let reply = final_reply(draft.clone());
+        let before = history.chatDao.getChatById(MOSS_CHAT_ID).unwrap().unwrap();
+        let receipt = history.syncStore.receipt().unwrap();
+        history.database.store().executeBatch(
+            "CREATE TRIGGER reject_moss_final BEFORE INSERT ON sync_sql_operations
+             BEGIN SELECT RAISE(ABORT, 'injected final outbox failure'); END;"
+        ).unwrap();
+        let error = history.commitAssistantMessageSegment(
+            MOSS_CHAT_ID.into(), reply.clone(), Some(4096),
+        ).unwrap_err();
+        assert!(error.to_string().contains("injected final outbox failure"), "{error}");
+        history.database.store().executeBatch("DROP TRIGGER reject_moss_final").unwrap();
+
+        let history = restart(history);
+        assert_eq!(history.syncStore.receipt().unwrap(), receipt);
+        assert_eq!(history.chatDao.getChatById(MOSS_CHAT_ID).unwrap().unwrap(), before);
+        assert_eq!(history.interruptedMossMessages("phone").unwrap(), [draft]);
+        history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), reply.clone(), Some(4096)).unwrap();
+        assert_final(&restart(history), &reply);
+    }
+
+    fn exported_reply(history: &ChatHistoryManager) -> SyncOperation {
+        history.syncStore.operationsSince(&SyncClock::empty(), &[CHAT_SYNC_DOMAIN.into()], 16).unwrap()
+            .into_iter().find(|op| op.entityType == "message" && op.entityId == format!("{MOSS_CHAT_ID}:11"))
+            .expect("the selected assistant revision must have a durable sync operation")
+    }
+
+    #[test]
+    fn stale_repair_and_late_stream_operations_cannot_replace_a_restarted_final_reply() {
+        let (_guard, history) = fixture("moss-stale-source");
+        let draft = add(&history, turn("ai", 11, "phone", "report", "streaming"));
+        let stale = history.syncStore.syncSnapshot().unwrap();
+        let expected_token = stale.token().unwrap();
+        let partial = exported_reply(&history);
+        let reply = final_reply(draft);
+        history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), reply.clone(), Some(4096)).unwrap();
+
+        let history = restart(history);
+        let final_op = exported_reply(&history);
+        assert_eq!(partial.originDeviceId, final_op.originDeviceId);
+        assert!(partial.sequence < final_op.sequence);
+        let before = history.syncStore.receipt().unwrap();
+        assert!(!history.syncStore.repairSyncedSnapshot(&expected_token, &stale).unwrap());
+        assert_eq!(history.syncStore.receipt().unwrap(), before);
+        assert_final(&history, &reply);
+        drop(stale);
+        drop(history);
+
+        // Deliver the final operation first on a new replica. The earlier
+        // stream is genuinely unseen, not a duplicate filtered by its ID.
+        let (paths, _, _) = openTestStore("moss-stale-receiver");
+        let replica = ChatHistoryManager::create(paths).unwrap();
+        replica.syncStore.applyOperation(&final_op).unwrap();
+        let replica = restart(replica);
+        assert_final(&replica, &reply);
+        assert!(!replica.syncStore.receipt().unwrap().containsSequence(&partial.originDeviceId, partial.sequence));
+        replica.syncStore.applyOperation(&partial).unwrap();
+        assert_final(&replica, &reply);
+        replica.syncStore.applyOperation(&final_op).unwrap();
+        let replica = restart(replica);
+        let receipt = replica.syncStore.receipt().unwrap();
+        for op in [&partial, &final_op] {
+            assert!(receipt.containsSequence(&op.originDeviceId, op.sequence));
+        }
+        assert_final(&replica, &reply);
+    }
+}
+
 /// Creates one original reply and ordered variants with colliding part identities.
 fn variantFixture(name: &str, alternateCount: i32) -> Arc<AppDatabase> {
     let (_, database, _) = openTestStore(name);
@@ -717,7 +1249,7 @@ fn empty_chat_cleanup_respects_workspace_protection_and_all_message_senders() {
         chat.workspaceId = workspace.map(str::to_string);
         database.chatDao().insertChat(chat).unwrap();
     }
-    for id in ["locked-draft", "pinned-draft", "parent-draft"] {
+    for id in ["locked-draft", "pinned-draft", "parent-draft", MOSS_CHAT_ID] {
         let mut chat = ChatEntity::new(id.into(), "New Chat".into(), 4);
         chat.locked = id == "locked-draft";
         chat.pinned = id == "pinned-draft";

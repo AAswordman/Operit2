@@ -16,6 +16,39 @@ pub struct UiToolExecutor {
 }
 
 impl UiToolExecutor {
+    async fn routed(&self, tool: &AITool, context: &ToolInvocationContext) -> Result<ToolResultData, String> {
+        use operit_plugin_sdk::javascript::{JsDeviceToolAction, JsDeviceToolCall, JsToolCallRequest, JsToolCallResultData};
+        use operit_plugin_sdk::js_sdk::tool_types::BuiltinToolName;
+        let mut call = crate::ToolExecutionManager::ToolCall::from(tool);
+        let Some(selector) = call.parameters.remove("node_id") else { return self.execute(tool).await; };
+        if !context.isAiCall() { return Err("UI routing requires the AI tool permission pipeline.".into()); }
+        let runtime = context.host().runtimeSupport();
+        let routes = runtime.moss_routes()?;
+        let target = crate::files::FileToolRouting::execution_node(&routes,
+            selector.as_str().ok_or("Invalid UI device")?, "ui")?;
+        if target == routes.currentNodeId { return self.execute(&call.toLegacyTool()).await; }
+        let device = JsDeviceToolCall {
+            node_id: target.to_owned(), invocation_id: uuid::Uuid::new_v4().to_string(),
+            action: JsDeviceToolAction::Execute, timeout_ms: 60_000,
+        };
+        device.validate()?;
+        let reply = runtime.executeDeviceTool(JsToolCallRequest {
+            tool_type: "default".into(), tool_name: call.name, parameters: call.parameters, device: Some(device),
+        }).await;
+        if !reply.success { return Err(reply.error.unwrap_or_else(|| "Remote UI operation failed.".into())); }
+        let JsToolCallResultData::Value(data) = reply.data else { return Err("Invalid UI response.".into()); };
+        let result = if tool.name == "list_windows" {
+            if !data["windows"].is_array() { return Err("Invalid UI window list.".into()); }
+            ToolResultData::JsonResultData(JsonResultData { value: data })
+        } else {
+            serde_json::from_value::<ToolResultData>(data).map_err(|e| e.to_string())?
+        };
+        if !BuiltinToolName::from_name(&tool.name).is_some_and(|name| name.accepts_runtime_result(&result)) {
+            return Err("Unexpected UI result from the selected device.".into());
+        }
+        Ok(result)
+    }
+
     /// Validates arguments and dispatches a snapshot or input command.
     async fn execute(&self, tool: &AITool) -> Result<ToolResultData, String> {
         let host = self
@@ -249,8 +282,8 @@ impl AsyncToolExecutor for UiToolExecutor {
         })
     }
     /// Returns a typed result or an explicit provider error through the ordinary pipeline.
-    fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, _: &'a ToolInvocationContext) -> ToolInvocationFuture<'a> {
-        Box::pin(async move { vec![match self.execute(tool).await {
+    fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, context: &'a ToolInvocationContext) -> ToolInvocationFuture<'a> {
+        Box::pin(async move { vec![match self.routed(tool, context).await {
             Ok(result) => ToolResult {
                 toolName: tool.name.clone(),
                 success: true,

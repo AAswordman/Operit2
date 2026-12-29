@@ -99,7 +99,8 @@ impl Relay {
     fn authorize(&self, token: &str, group: &str) -> Result<(), &'static str> {
         if !wire::valid_id(group) { return Err("INVALID_GROUP"); }
         let allowed = match self.access.as_ref() {
-            RelayAccess::Deployment(expected) => constant_time_equal(token.as_bytes(), expected.as_bytes()),
+            RelayAccess::Deployment(expected) => constant_time_equal(token.as_bytes(), expected.as_bytes())
+                || wire::verify_group_access(expected, group, token),
             RelayAccess::Workspaces(directory) => {
                 std::fs::read(directory.join(group)).is_ok_and(|expected| {
                     let digest = wire::digest("workspace-access", token);
@@ -108,6 +109,19 @@ impl Relay {
             }
         };
         allowed.then_some(()).ok_or("REGISTRATION_DENIED")
+    }
+
+    /// A short-lived QR grant may only dial the receiver named in its signed scope.
+    fn authorize_dial(&self, token: &str, group: &str, endpoint: &str) -> Result<(), &'static str> {
+        if wire::is_invitation(token) {
+            if let RelayAccess::Deployment(key) = self.access.as_ref() {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| "REGISTRATION_DENIED")?.as_secs();
+                return wire::verify_invitation(key, group, endpoint, token, now)
+                    .then_some(()).ok_or("REGISTRATION_DENIED");
+            }
+        }
+        self.authorize(token, group)
     }
 
     /// Waits for revocation without affecting the standalone relay's data path.
@@ -146,6 +160,7 @@ impl Relay {
         let action = match &request {
             Ok(Request::Listen { .. }) => "listen",
             Ok(Request::Discover { .. }) => "discover",
+            Ok(Request::Enrollment { .. }) => "enrollment",
             Ok(Request::Dial { .. }) => "dial",
             Ok(Request::DialIce { .. }) => "dialIce",
             Ok(Request::Accept { .. }) => "accept",
@@ -156,6 +171,8 @@ impl Relay {
             Ok(Request::Listen { version: wire::VERSION, token, group, receiver, identity }) =>
                 self.listen(&mut socket, token, group, receiver, identity, &mut tracking).await,
             Ok(Request::Discover { version: wire::VERSION, token, group }) => self.discover(&mut socket, token, group, source).await,
+            Ok(Request::Enrollment { version: wire::VERSION, token, group }) =>
+                self.enrollment(&mut socket, &token, &group).await,
             Ok(Request::Dial { version: wire::VERSION, token, group, endpoint } |
                Request::DialIce { version: wire::VERSION, token, group, endpoint }) => self.dial(&mut socket, token, group, endpoint, ice, &mut tracking).await,
             Ok(Request::Accept { version, token, group, ticket } | Request::AcceptIce { version, token, group, ticket }) => {
@@ -254,10 +271,10 @@ impl Relay {
 
     /// Allocates a one-use accept ticket and bridges two client-initiated data sockets.
     async fn dial(&self, socket: &mut WebSocket, token: String, group: String, endpoint: String, ice: bool, tracking: &mut Tracking) -> Result<(), &'static str> {
-        self.authorize(&token, &group)?;
         if !wire::valid_id(&endpoint) {
             return Err("INVALID_ENDPOINT");
         }
+        self.authorize_dial(&token, &group, &endpoint)?;
         let ticket = uuid::Uuid::new_v4().simple().to_string();
         let (accepted, waiting) = oneshot::channel();
         {
@@ -270,7 +287,7 @@ impl Relay {
             let receiver = registry.receivers.get(&endpoint).ok_or("RECEIVER_OFFLINE")?;
             receiver.incoming.try_send(ticket.clone()).map_err(|_| "RECEIVER_BUSY")?;
             let identity = receiver.identity.clone();
-            registry.pending.insert(ticket.clone(), Pending { endpoint, accepted });
+            registry.pending.insert(ticket.clone(), Pending { endpoint: endpoint.clone(), accepted });
             tracking.id = all.monitor.open(&group, tracking.source, identity.as_ref(), if ice { "dialIce" } else { "dial" });
         }
         let accepted = tokio::time::timeout(IO_TIMEOUT, waiting).await;
@@ -279,7 +296,7 @@ impl Relay {
         }
         let mut peer = accepted.map_err(|_| "CONNECT_TIMEOUT")?.map_err(|_| "RECEIVER_OFFLINE")?;
         // Once either endpoint sees Ready, this is an opaque stream. Never inject a control error.
-        self.authorize(&token, &group)?;
+        self.authorize_dial(&token, &group, &endpoint)?;
         let ready = if ice && peer.ice && matches!(self.access.as_ref(), RelayAccess::Deployment(_)) {
             Response::Negotiate { stunServers: self.stunServers.as_ref().clone() }
         } else {
@@ -318,6 +335,12 @@ impl Relay {
         }
         for device in devices { send(socket, &Response::Device { device }).await?; }
         send(socket, &Response::Discovered).await
+    }
+
+    async fn enrollment(&self, socket: &mut WebSocket, token: &str, group: &str) -> Result<(), &'static str> {
+        self.authorize(token, group)?;
+        let RelayAccess::Deployment(key) = self.access.as_ref() else { return Err("ENROLLMENT_UNAVAILABLE"); };
+        send(socket, &Response::Enrollment { token: wire::group_access(key, group) }).await
     }
 }
 

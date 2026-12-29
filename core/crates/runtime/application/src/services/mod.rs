@@ -8,6 +8,14 @@ pub(crate) mod ChatModelBindingService;
 pub mod ExtensionRuntimeService;
 #[path = "PreparedChatDeliveryService.rs"]
 pub mod PreparedChatDeliveryService;
+pub(crate) mod MossArtifacts;
+pub(crate) mod MossDeployment;
+pub(crate) mod MossExtensions;
+pub(crate) mod MossExtensionTools;
+pub(crate) mod MossScheduleService;
+pub(crate) mod MossMemoryService;
+pub(crate) mod MossAvatar;
+pub(crate) mod MossNodeSettings;
 #[path = "ChatServiceCore.rs"]
 pub mod ChatServiceCore;
 #[path = "CodexOAuthService.rs"]

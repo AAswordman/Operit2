@@ -48,7 +48,7 @@ impl NativeRuntimeStorageWriteSession {
             .take()
             .ok_or_else(|| HostError::new("Runtime storage write session is closed"))?;
         if sync {
-            file.sync_all()?;
+            file.sync_all().map_err(|error| storageIoError("Flush staged file", &self.targetPath, error))?;
         }
         drop(file);
         publishStagedFile(&self.temporaryPath, &self.targetPath, syncDirectory)?;
@@ -77,7 +77,7 @@ impl RuntimeStorageWriteSession for NativeRuntimeStorageWriteSession {
             .file
             .as_mut()
             .ok_or_else(|| HostError::new("Runtime storage write session is closed"))?;
-        file.write_all(chunk)?;
+        file.write_all(chunk).map_err(|error| storageIoError("Write staged file", &self.targetPath, error))?;
         Ok(())
     }
 
@@ -632,7 +632,8 @@ impl NativeRuntimeStorageHost {
                 options.mode(0o600);
             }
         }
-        let file = options.open(storageFsPath(&temporaryPath)?)?;
+        let file = options.open(storageFsPath(&temporaryPath)?)
+            .map_err(|error| storageIoError("Create staged file", &targetPath, error))?;
         Ok(Box::new(NativeRuntimeStorageWriteSession {
             targetPath,
             temporaryPath,
@@ -1046,19 +1047,30 @@ fn atomicReplace(source: &Path, target: &Path) -> HostResult<()> {
 
     let sourcePath = windowsExtendedPath(source)?;
     let targetPath = windowsExtendedPath(target)?;
-    let source = widePath(sourcePath.as_os_str());
-    let target = widePath(targetPath.as_os_str());
-    let result = unsafe {
-        MoveFileExW(
-            source.as_ptr(),
-            target.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if result == 0 {
-        return Err(std::io::Error::last_os_error().into());
+    let sourceWide = widePath(sourcePath.as_os_str());
+    let targetWide = widePath(targetPath.as_os_str());
+    // A short-lived handle on the destination can block replacement. Retry
+    // only the same atomic rename with the same sealed bytes, never the writer.
+    let mut delays = [4, 12, 32, 64].into_iter();
+    loop {
+        let result = unsafe {
+            MoveFileExW(
+                sourceWide.as_ptr(),
+                targetWide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if result != 0 { return Ok(()); }
+        let error = std::io::Error::last_os_error();
+        // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+        if matches!(error.raw_os_error(), Some(5 | 32 | 33)) {
+            if let Some(ms) = delays.next() {
+                std::thread::sleep(Duration::from_millis(ms));
+                continue;
+            }
+        }
+        return Err(storageIoError("Atomically replace storage file", target, error));
     }
-    Ok(())
 }
 
 /// Converts a storage path into the representation required by local file APIs.
@@ -1446,6 +1458,35 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Discovery reads size and time from a single committed directory entry.
+    #[test]
+    fn scan_entries_preserve_microseconds_and_do_not_expose_uncommitted_files() {
+        let root = std::env::temp_dir().join(format!("operit-file-stamps-{}", uuid::Uuid::new_v4()));
+        let host = NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces"));
+        for prefix in ["workspaces/project", "runtime/data/chat_outputs/chat", "runtime/data/chat_attachments/chat"] {
+            let path = format!("{prefix}/note.md");
+            host.writeBytes(&path, b"abc").unwrap();
+            host.setModifiedAt(&path, 1_795_555_555_123_456).unwrap();
+            let before = host.modifiedAt(&path).unwrap();
+            let mut pending = host.createWriteSession(&path).unwrap();
+            pending.writeChunk(b"uncommitted").unwrap();
+            let snapshot = host.listForScan(prefix).unwrap();
+            assert_eq!(snapshot.len(), 1);
+            pending.commit().unwrap();
+            let (observed, modifiedAt) = &snapshot[0];
+            assert!(!observed.isDirectory);
+            assert_eq!(&observed.path, &path);
+            assert_eq!(observed.size, 3);
+            assert_eq!(modifiedAt.as_ref().unwrap(), &before);
+            let now = host.listForScan(prefix).unwrap();
+            assert!(now.len() == 1 && !now[0].0.isDirectory && now[0].0.size == 11);
+            let parent = prefix.rsplit_once('/').unwrap().0;
+            assert!(host.listForScan(parent).unwrap().iter().any(|e|
+                e.0.isDirectory && e.0.path == prefix));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// Attribute-only existence queries preserve ordinary metadata results and managed replacement semantics.
     #[test]
     fn existence_preserves_missing_and_replaced_parent_paths() {
@@ -1649,10 +1690,14 @@ mod tests {
             let entries = host.list(&format!("{prefix}/project")).unwrap();
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].path, format!("{prefix}/project/normal.txt"));
+            let observed = host.listForScan(&format!("{prefix}/project")).unwrap();
+            assert_eq!(observed.len(), 1);
+            assert_eq!(observed[0].path(), entries[0].path);
             assert_eq!(host.list(prefix).unwrap().len(), 1);
             for suffix in ["project/loop", "project/loop/loop", "project/directory-link", "linked-directory"] {
                 let path = format!("{prefix}/{suffix}");
                 assert!(host.list(&path).unwrap().is_empty(), "{path}");
+                assert!(host.listForScan(&path).unwrap().is_empty(), "{path}");
             }
             for suffix in ["project/file-link", "project/directory-link/new.txt", "project/broken-link"] {
                 assert!(host.writeBytes(&format!("{prefix}/{suffix}"), b"overwrite").is_err());
@@ -1963,6 +2008,26 @@ mod tests {
         );
 
         fs::remove_dir_all(root).expect("temporary runtime storage root must be removed");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_atomic_replace_preserves_previous_bytes_and_describes_the_operation() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!("operit-storage-lock-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let original = root.join("schedules.json");
+        let staged = root.join("next.partial");
+        fs::write(&original, b"prior").unwrap();
+        fs::write(&staged, b"next").unwrap();
+        let locked = fs::OpenOptions::new().read(true).share_mode(1).open(&original).unwrap();
+        let err = super::atomicReplace(&staged, &original).unwrap_err();
+        assert!(err.message.contains("Atomically replace storage file"));
+        drop(locked);
+        assert_eq!(fs::read(&original).unwrap(), b"prior");
+        super::atomicReplace(&staged, &original).unwrap();
+        assert_eq!(fs::read(&original).unwrap(), b"next");
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// Verifies staged runtime writes keep the previous file visible until atomic publication.

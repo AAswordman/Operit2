@@ -532,7 +532,7 @@ impl GeminiProvider {
                 Err(AiServiceError::RequestCancelled) => return Err(AiServiceError::RequestCancelled),
                 Err(error) => {
                     let errorText = retry_error_text(&error);
-                    if !request.enable_retry {
+                    if !request.enable_retry || !super::LlmRetryPolicy::LlmRetryPolicy::should_retry(&error) {
                         return Err(error);
                     }
                     let newRetryCount = retryCount + 1;
@@ -594,7 +594,7 @@ impl GeminiProvider {
                     return Err(AiServiceError::RequestCancelled)
                 }
                 Err(error) => {
-                    if !request.enable_retry
+                    if !request.enable_retry || !super::LlmRetryPolicy::LlmRetryPolicy::should_retry(&error)
                         || retry_count >= super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS
                     {
                         return Err(error);

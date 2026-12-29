@@ -86,6 +86,7 @@ pub fn buildToolPkgRegistrationBridgeScript(restrictHostCapabilities: bool) -> S
                 case 'chat_input_menu':
                 case 'chat_input_menu_sections':
                 case 'chat_message_after':
+                case 'moss_memory_view':
                 case 'workspace':
                 case 'workspace_file':
                 case 'workspace_home':
@@ -99,6 +100,7 @@ pub fn buildToolPkgRegistrationBridgeScript(restrictHostCapabilities: bool) -> S
         function isEmbeddedUiSurface(surface) {
             return surface === 'chat_sidebar_tabs' || surface === 'chat_input_menu' ||
                 surface === 'chat_input_menu_sections' || surface === 'chat_message_after' ||
+                surface === 'moss_memory_view' ||
                 surface === 'workspace' || surface === 'workspace_file' || surface === 'workspace_home';
         }
 

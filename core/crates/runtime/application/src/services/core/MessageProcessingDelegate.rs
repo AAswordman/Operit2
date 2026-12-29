@@ -19,6 +19,8 @@ use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager;
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use crate::services::core::ChatHistoryDelegate::ChatHistoryDelegate;
+use crate::services::MossScheduleService::{self as moss_tasks, Foreground};
+use operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID;
 use crate::services::core::TokenStatisticsDelegate::TokenStatisticsDelegate;
 use crate::services::core::MessageCoordinationDelegate::{MessageCoordinationDelegate, SummaryContinuationRequest};
 use crate::services::RuntimeHostInteractionService::{
@@ -64,6 +66,9 @@ use operit_util::AppLogger::AppLogger;
 use operit_util::ChainLogger::{self, MESSAGE_STORE_CHAIN, RECEIVE_CHAIN, SEND_CHAIN};
 use operit_util::MarkdownRenderStream::{MarkdownRenderEventStream, MarkdownStreamEvent};
 
+#[path = "MossTaskFollowUp.rs"]
+mod moss_task_follow_up;
+
 /// Maximum text length used when preparing automatic speech previews.
 pub const AUTO_READ_PREVIEW_MAX: usize = 48;
 
@@ -73,7 +78,7 @@ pub fn coreResponseStreamSource(
     streamKey: String,
     toolHandler: Option<operit_tools::tools::AIToolHandler::AIToolHandler>,
 ) -> Arc<CoreStreamSource> {
-    coreResponseStreamSourceWithProgram(stream, streamKey, toolHandler, Arc::new(CompiledTextTransformProgram::default()))
+    coreResponseStreamSourceWithProgram(stream, streamKey, toolHandler, Arc::new(CompiledTextTransformProgram::default()), false)
 }
 
 /// Shares prepared rules while constructing independent incremental state for every observer.
@@ -82,9 +87,10 @@ fn coreResponseStreamSourceWithProgram(
     streamKey: String,
     toolHandler: Option<operit_tools::tools::AIToolHandler::AIToolHandler>,
     program: Arc<CompiledTextTransformProgram>,
+    answersOnly: bool,
 ) -> Arc<CoreStreamSource> {
     Arc::new(CoreStreamSource::new(move |request| {
-        openCoreResponseStream(stream.clone(), streamKey.clone(), request, toolHandler.clone(), program.clone())
+        openCoreResponseStream(stream.clone(), streamKey.clone(), request, toolHandler.clone(), program.clone(), answersOnly)
     }))
 }
 
@@ -95,6 +101,7 @@ fn openCoreResponseStream(
     request: CoreWatchRequest,
     toolHandler: Option<operit_tools::tools::AIToolHandler::AIToolHandler>,
     program: Arc<CompiledTextTransformProgram>,
+    answersOnly: bool,
 ) -> Result<CoreEventStream, CoreLinkError> {
     let (sender, receiver) = CoreEventStream::channel();
     AppLogger::trace(
@@ -111,7 +118,7 @@ fn openCoreResponseStream(
         .scheduleHostRuntimeAsyncTask(
             "core-runtime-text-markdown",
             Box::new(move || {
-                Box::pin(collectCoreResponseStream(stream, streamKey, request, sender, toolHandler, program))
+                Box::pin(collectCoreResponseStream(stream, streamKey, request, sender, toolHandler, program, answersOnly))
             }),
         )
         .map_err(|error| CoreLinkError::internal(error.to_string()))?;
@@ -186,15 +193,29 @@ impl MessageMarkdownProjection {
     }
 }
 
+/// Filter before both semantic transport and incremental Markdown rendering.
+/// Checkpoints remain paired so a provider retry can still retract partial text.
+fn mossAnswerEvent(event: &AiResponseEvent) -> bool {
+    match event {
+        AiResponseEvent::Part(part) => part.kind == MessagePartKind::Markdown,
+        AiResponseEvent::Text { kind, .. } | AiResponseEvent::TextDelta { kind, .. } =>
+            *kind == MessagePartKind::Markdown,
+        AiResponseEvent::Timing { .. } => false,
+        AiResponseEvent::Checkpoint(_) | AiResponseEvent::Restore(_) | AiResponseEvent::RoundCommitted => true,
+    }
+}
+
 /// Publishes semantic events directly; display transformations operate only on typed text parts.
 async fn collectCoreResponseStream(
     stream: SharedAiResponseStream, streamKey: String, request: CoreWatchRequest,
     sender: tokio::sync::mpsc::UnboundedSender<CoreEvent>, toolHandler: Option<AIToolHandler>,
     program: Arc<CompiledTextTransformProgram>,
+    answersOnly: bool,
 ) {
     let mut markdown = MessageMarkdownProjection::default();
     let mut renderError = None;
     let mut publish = |event: AiResponseEvent| {
+        if answersOnly && !mossAnswerEvent(&event) { return; }
         let mut transport = MarkdownStreamEvent::reset(streamKey.clone(), None);
         transport.eventType = "messageEvent".into();
         transport.value = Some(serde_json::to_string(&event).expect("message event serializes"));
@@ -440,6 +461,7 @@ pub struct ChatRuntime {
     pub cancellationToken: MessageCancellationToken,
     workspaceToolHook: Option<Arc<WorkspaceToolHookRegistration<AIToolHandler>>>,
     pub guidanceInbox: Option<ChatGuidanceInbox>,
+    mossForeground: Option<Arc<Foreground>>,
     pub streamCollectionJob: Option<String>,
     pub stateCollectionJob: Option<String>,
     pub currentTurnOptions: ChatTurnOptions,
@@ -491,6 +513,7 @@ impl ChatRuntime {
             cancellationToken: MessageCancellationToken::default(),
             workspaceToolHook: None,
             guidanceInbox: None,
+            mossForeground: None,
             streamCollectionJob: None,
             stateCollectionJob: None,
             currentTurnOptions: ChatTurnOptions::default(),
@@ -624,6 +647,9 @@ impl TurnCancellationSnapshot {
         aiMessage.cachedInputTokens = tokens.cachedInputTokens;
         aiMessage.parts = self.partialParts;
         MessagePart::settleInterruptedCalls(&mut aiMessage.parts, "本轮生成已取消");
+        if self.chatId == MOSS_CHAT_ID {
+            moss_tasks::decorate_terminal(&mut aiMessage, "cancelled");
+        }
         if let Some(observer) = &self.turnOptions.outputObserver {
             observer.snapshot(aiMessage.timestamp, &aiMessage.parts);
         }
@@ -768,6 +794,9 @@ impl ChatSummaryTasks {
 }
 /// Manages message send state, streaming persistence, cancellation, and UI flows.
 pub struct MessageProcessingDelegate {
+    pub(crate) mossWorkers: Option<moss_tasks::Workers>,
+    pub(crate) mossAdmission: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) mossSubmissionId: Option<String>,
     pub(crate) tokenStatisticsDelegate: TokenStatisticsDelegate,
     pub functionalConfigManager: FunctionalConfigManager,
     pub modelConfigManager: ModelConfigManager,
@@ -801,12 +830,37 @@ pub struct MessageProcessingDelegate {
 /// Bridges enhanced AI callbacks back into processing delegate state flows.
 struct MessageProcessingCallbacks {
     environment: Option<Arc<ChatEnvironment::Submission>>,
+    foreground: Option<Arc<Foreground>>,
+    mossSubmission: Option<(i64, Option<serde_json::Value>)>,
     inputProcessingState: MutableStateFlow<InputProcessingState>,
     nonFatalErrorEventFlow: MutableStateFlow<Option<String>>,
     tokenLimitExceeded: Arc<AtomicBool>,
 }
 
 impl SendMessageCallbacks for MessageProcessingCallbacks {
+    fn on_moss_receipt(&self, receipt: serde_json::Value) {
+        if let Some(turn) = &self.foreground { turn.record_receipt(receipt); }
+    }
+
+    fn moss_user_timestamp(&self) -> Option<i64> {
+        self.foreground.as_ref().map(|turn| turn.user_timestamp)
+    }
+
+    fn moss_request_identity(&self) -> Option<operit_providers::chat::EnhancedAIService::MossRequestIdentity> {
+        self.foreground.as_ref().map(|turn| turn.identity())
+    }
+
+    fn on_moss_tool_boundary(&self, parts: &[MessagePart]) -> Result<(), String> {
+        if let Some(turn) = &self.foreground {
+            turn.checkpoint(parts)?;
+        }
+        Ok(())
+    }
+
+    fn moss_submission(&self) -> Option<(i64, Option<&serde_json::Value>)> {
+        self.mossSubmission.as_ref().map(|(at, result)| (*at, result.as_ref()))
+    }
+
     /// Records the actual finalized device prompt only for persisted executions.
     fn onSystemPrompt(&self, system: &mut String, toolsEnabled: bool) -> Result<Option<PromptTurn>, String> {
         match &self.environment {
@@ -839,6 +893,9 @@ impl MessageProcessingDelegate {
         Self {
             functionalConfigManager,
             modelConfigManager,
+            mossWorkers: None,
+            mossAdmission: Default::default(),
+            mossSubmissionId: None,
             tokenStatisticsDelegate: TokenStatisticsDelegate::default(),
             filesystem: None,
             executionStateByChatIdFlow: mutableStateFlow(HashMap::new()),
@@ -869,6 +926,9 @@ impl MessageProcessingDelegate {
     #[allow(non_snake_case)]
     pub fn clone_for_core(&self) -> Self {
         Self {
+            mossWorkers: self.mossWorkers.clone(),
+            mossAdmission: self.mossAdmission.clone(),
+            mossSubmissionId: self.mossSubmissionId.clone(),
             functionalConfigManager: self.functionalConfigManager.clone(),
             modelConfigManager: self.modelConfigManager.clone(),
             tokenStatisticsDelegate: self.tokenStatisticsDelegate.clone(),
@@ -1084,6 +1144,7 @@ impl MessageProcessingDelegate {
             runtime.currentTurnOptions = turnOptions.clone();
             runtime.requestSentAt = now;
             runtime.requestStartElapsed = now;
+            runtime.mossForeground = None;
             runtime.firstResponseElapsed = None;
             runtime.activeStreamingAiMessage = None;
             runtime.responseStream = None;
@@ -1172,6 +1233,56 @@ impl MessageProcessingDelegate {
         .unwrap_or(false)
     }
 
+    /// Called with the admission guard. Only a live native foreground can
+    /// transfer ownership. Earlier tool results stay on the executing node.
+    pub(crate) fn yieldMossForeground(&mut self, history: &mut ChatHistoryDelegate) -> Result<(), String> {
+        let Some(snapshot) = self.readRuntime(Some(MOSS_CHAT_ID.into()), Clone::clone) else {
+            return Ok(());
+        };
+        let Some(lease) = snapshot.executionLease.as_ref() else { return Ok(()) };
+        let turn = snapshot.mossForeground.as_ref().ok_or("当前操作正在提交，请在完成后重试。")?;
+        if snapshot.isCancelling { return Err("上一轮正在取消。".into()); }
+        let mut message = snapshot.activeStreamingAiMessage.clone().ok_or("上一轮正在准备发送。")?;
+        let inbox = snapshot.guidanceInbox.as_ref().ok_or("当前消息需要先完成引导。")?;
+
+        // The admission guard serializes handoff with completion. Snapshot
+        // updates can retry, so commit the task and deliver its receipt outside.
+        turn.detach(inbox, lease)?;
+        let released = self.withExistingRuntime(Some(MOSS_CHAT_ID.into()), |runtime| {
+            if runtime.activeTurnId != snapshot.activeTurnId { return None; }
+            runtime.activeTurnId = runtime.activeTurnId.checked_add(1).expect("chat turn id must not overflow");
+            runtime.executionLease = None;
+            runtime.activeStreamingAiMessage = None;
+            runtime.responseStream = None;
+            runtime.enhancedAiService = None;
+            runtime.mossForeground = None;
+            runtime.workspaceToolHook = None;
+            runtime.guidanceInbox = None;
+            Some(runtime.receipt.take())
+        }).flatten();
+        let Some(receipt) = released else { return Ok(()) };
+        message.contentStream = None;
+        message.replace_with_markdown("已转入后台，正在等待当前步骤结束。".into());
+        message.pluginExtensions.insert("host.moss.receipt".into(), turn.receipt("running"));
+        if let Some(info) = message.pluginExtensions.get_mut("host.moss.turn") {
+            info["status"] = "settling".into();
+        }
+        self.finishChatExecution(MOSS_CHAT_ID.into(), InputProcessingState::Completed);
+        let committed = history.commitAssistantMessageSegment(MOSS_CHAT_ID.into(), message.clone(), None);
+        if let Some(receipt) = receipt {
+            receipt.deliver(|result| {
+                if let Err(error) = &committed { return Err(error.to_string()); }
+                result.aiResponse = JsOptional::Value(message.displayText());
+                if let MessageSendOutcome::Committed { assistant, .. } = &mut result.outcome {
+                    *assistant = Some(ChatCommittedMessage { messageTimestamp: message.timestamp, variantIndex: 0 });
+                }
+                Ok(result.clone())
+            });
+        }
+        committed?;
+        Ok(())
+    }
+
     /// Ends source execution after its final segment is committed, before route compaction acquires ownership.
     #[allow(non_snake_case)]
     pub(crate) fn releaseExecutionForRoute(&self, chatId: &str, turnId: u64) -> bool {
@@ -1190,6 +1301,7 @@ impl MessageProcessingDelegate {
         let resources = self.withExistingRuntime(Some(chatId), |runtime| {
             if runtime.activeTurnId != turnId || runtime.isCancelling { return None; }
             let resources = runtime.takeTurnResources();
+            runtime.mossForeground = None;
             runtime.sendJob = None;
             runtime.streamCollectionJob = None;
             runtime.stateCollectionJob = None;
@@ -1546,6 +1658,7 @@ impl MessageProcessingDelegate {
             runtime.streamCollectionJob = None;
             runtime.stateCollectionJob = None;
             runtime.activeStreamingAiMessage = None;
+            runtime.mossForeground = None;
             resources
         });
         if let Some(resources) = resources { resources.close(); }
@@ -1562,30 +1675,33 @@ impl MessageProcessingDelegate {
         &self,
         request: BuildUserMessageContentForSendRequest,
     ) -> Result<String, operit_providers::chat::llmprovider::AIService::AiServiceError> {
-        let binding = &request.modelBinding;
-
-        let loadModelConfigStartTime = messageTimingNow();
-        let currentModelConfig = self
-            .modelConfigManager
-            .getResolvedModelConfig(&binding.providerId, &binding.modelId)
-            .map_err(|error| {
-                operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(
-                    error.to_string(),
-                )
-            })?;
-        let enableDirectImageProcessing = currentModelConfig.capabilities.directImage;
-        let enableDirectAudioProcessing = currentModelConfig.capabilities.directAudio;
-        let enableDirectVideoProcessing = currentModelConfig.capabilities.directVideo;
-        logMessageTiming(
-            "delegate.loadModelConfig",
-            loadModelConfigStartTime,
-            Some(format!("chatId={}, modelId={}", request.chatId, binding.modelId)),
-        );
+        // Only attachment tags consume the node identity and direct media
+        // capabilities. Plain Moss text uses the native conversation pipeline.
+        let (localNodeId, enableDirectImageProcessing, enableDirectAudioProcessing, enableDirectVideoProcessing) =
+            if request.chatId == operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID
+                && request.attachments.is_empty() {
+                (None, false, false, false)
+            } else {
+                let binding = &request.modelBinding;
+                let start = messageTimingNow();
+                let config = self.modelConfigManager
+                    .getResolvedModelConfig(&binding.providerId, &binding.modelId)
+                    .map_err(|error| operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(
+                        error.to_string(),
+                    ))?;
+                logMessageTiming("delegate.loadModelConfig", start,
+                    Some(format!("chatId={}, modelId={}", request.chatId, binding.modelId)));
+                let local = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(
+                    self.functionalConfigManager.storageHost(),
+                ).identity().ok().map(|identity| identity.nodeId);
+                let media = &config.capabilities;
+                (local, media.directImage, media.directAudio, media.directVideo)
+            };
 
         let buildUserMessageStartTime = messageTimingNow();
         let finalMessageContent =
             AIMessageManager::buildUserMessageContent(BuildUserMessageContentRequest {
-                localNodeId: operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.functionalConfigManager.storageHost()).identity().ok().map(|identity| identity.nodeId),
+                localNodeId,
                 messageText: request.messageText,
                 proxySenderName: request.proxySenderNameOverride,
                 attachments: request.attachments,
@@ -1795,6 +1911,9 @@ impl MessageProcessingDelegate {
                     runtime.sendJob = None;
                     runtime.streamCollectionJob = None;
                     runtime.stateCollectionJob = None;
+                    if let Some(turn) = runtime.mossForeground.take() {
+                        if result.is_ok() { turn.done(); }
+                    }
                     runtime.currentTurnOptions = ChatTurnOptions::default();
                     runtime.requestSentAt = 0;
                     runtime.requestStartElapsed = 0;
@@ -2079,7 +2198,9 @@ impl MessageProcessingDelegate {
                 && originalMessageText.is_empty()
                 && request.attachments.is_empty())
             ;
-        let isFirstMessage = !request.chatHistoryDelegate.hasUserMessage(chatId.clone());
+        // Moss has a reserved identity and no workspace title to generate.
+        let moss = chatId == MOSS_CHAT_ID;
+        let isFirstMessage = !moss && !request.chatHistoryDelegate.hasUserMessage(chatId.clone());
         let provisionalTitle = if request.turnOptions.persistTurn && isFirstMessage {
             let title = Self::provisionalConversationTitle(&request.attachments);
             request
@@ -2089,7 +2210,13 @@ impl MessageProcessingDelegate {
         } else {
             None
         };
-        let environment = request.turnOptions.persistTurn.then(|| ChatEnvironment::Submission::new(
+        if moss {
+            if let Some(last) = request.chatHistory.last() {
+                ChatMessageTimestampAllocator::observe(last.timestamp);
+            }
+        }
+        // Moss composes the current device's system prompt on each local turn.
+        let environment = (request.turnOptions.persistTurn && !moss).then(|| ChatEnvironment::Submission::new(
             request.chatHistoryDelegate, &chatId, &request.chatHistory, &configuration,
             request.enhancedAiService.tool_handler.getHostEnvironmentDescriptor().displayName,
         )).transpose().map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?.map(Arc::new);
@@ -2112,6 +2239,17 @@ impl MessageProcessingDelegate {
         if let Some(continuation) = &request.turnOptions.continuation {
             userMessage.timestamp = continuation.userMessageTimestamp;
         }
+        let foreground = if moss && request.turnOptions.persistTurn && guidanceInbox.is_some() {
+            self.mossWorkers.clone().map(|workers| {
+                Foreground::new(workers, &request.chatHistoryDelegate.chatHistoryManager,
+                    self.mossSubmissionId.as_deref(), userMessage.timestamp, request.executionLease.clone(),
+                    crate::services::MossScheduleService::Model {
+                        provider_id: configuration.profile.modelBinding.providerId.clone(),
+                        model_id: configuration.profile.modelBinding.modelId.clone(),
+                    })
+            }).transpose().map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?
+        } else { None };
+        let mut originalMossInput = false;
         if shouldAddUserMessageToChat {
         request
             .executionLease
@@ -2126,6 +2264,19 @@ impl MessageProcessingDelegate {
             &request.enhancedAiService.tool_handler, &chatId, userMessage, "before_persist", 0, false,
         ).await.map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?;
         finalMessageContent = userMessage.displayText();
+        originalMossInput = moss && !request.isAutoContinuation && !request.isResume
+            && !request.turnOptions.hideUserMessage && request.attachments.is_empty()
+            && request.replyToMessage.is_none() && request.proxySenderNameOverride.is_none()
+            && request.promptHistoryOverride.is_none() && originalMessageText == finalMessageContent;
+        if let Some(turn) = &foreground {
+            let mut metadata = turn.metadata("accepted");
+            if originalMossInput && self.mossSubmissionId.is_some() {
+                metadata["inputDigest"] = crate::services::MossMemoryService::input_digest(
+                    userMessage.timestamp, &originalMessageText,
+                ).into();
+            }
+            userMessage.pluginExtensions.insert("host.moss.turn".into(), metadata);
+        }
         }
         let mut workspaceToolHookHandler = request.enhancedAiService.tool_handler.clone();
         let workspaceToolHookSession = if let Some(workspacePath) = request
@@ -2169,6 +2320,9 @@ impl MessageProcessingDelegate {
                     ),
                 ],
             );
+            if moss {
+                userMessage.sentAt = self.withRuntime(Some(chatId.clone()), |runtime| runtime.requestSentAt);
+            }
             let committedUser = request.chatHistoryDelegate.commitUserMessage(&chatId, userMessage.clone())
                 .map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?;
             ChainLogger::verbose(
@@ -2220,14 +2374,30 @@ impl MessageProcessingDelegate {
         }
 
         let participantName = configuration.profile.name.clone();
+        // Bind follow-ups to the actual visible record captured before this send.
+        // Never infer a task from an attachment, quoted text or a replayed turn.
+        let mossSubmission = if originalMossInput {
+            if self.mossSubmissionId.is_some() {
+                if let Err(error) = crate::services::MossMemoryService::direct_preference(
+                    request.chatHistoryDelegate.chatHistoryManager.storageHost(),
+                    &originalMessageText,
+                    userMessage.timestamp,
+                ) {
+                    self.nonFatalErrorEventFlow.set_value(Some(format!("MOSS 无法保存偏好。{error}")));
+                }
+            }
+            Some((userMessage.timestamp, moss_task_follow_up::preceding_target(&request.chatHistory)))
+        } else { None };
         let requestMessageContent = finalMessageContent;
-        let summaryContextBase = {
+        let summaryContextBase = if moss {
+            None
+        } else {
             let mut source = request.chatHistory.clone();
             if shouldAddUserMessageToChat && userMessage.displayMode != ChatMessageDisplayMode::HIDDEN_PLACEHOLDER {
                 source.push(userMessage.clone());
             }
             let source = AIMessageManager::getMemoryFromMessages(source, &configuration)?;
-            operit_providers::chat::enhance::ConversationContext::sourceFingerprint(&source)
+            Some(operit_providers::chat::enhance::ConversationContext::sourceFingerprint(&source))
         };
         let assistantMessageTimestamp = ChatMessageTimestampAllocator::next();
         let mut aiMessage = ChatMessage {
@@ -2236,6 +2406,10 @@ impl MessageProcessingDelegate {
             ..ChatMessage::new("ai".to_string())
         };
         AIMessageManager::applyConfigurationIdentity(&mut aiMessage, &configuration);
+        if let Some(turn) = &foreground {
+            aiMessage.pluginExtensions.insert("host.moss.turn".into(), turn.metadata("streaming"));
+            turn.attach(assistantMessageTimestamp);
+        }
         let tokenLimitExceeded = Arc::new(AtomicBool::new(false));
         let tokenUsageThreshold = if request.turnOptions.persistTurn {
             request.tokenUsageThreshold
@@ -2268,6 +2442,8 @@ impl MessageProcessingDelegate {
             disableWarning: request.turnOptions.disableWarning,
             callbacks: Some(Arc::new(MessageProcessingCallbacks {
                 environment: environment.clone(),
+                foreground: foreground.clone(),
+                mossSubmission,
                 inputProcessingState,
                 nonFatalErrorEventFlow: self.nonFatalErrorEventFlow.clone(),
                 tokenLimitExceeded: tokenLimitExceeded.clone(),
@@ -2332,7 +2508,8 @@ impl MessageProcessingDelegate {
             })?;
         let streamKey = format!("chat-message-stream:{}:{}", chatId, aiMessage.timestamp);
         let segmentSource = coreResponseStreamSourceWithProgram(sharedResponseStream.clone(), streamKey,
-            Some(request.enhancedAiService.tool_handler.clone()), Arc::new(displayProgram));
+            Some(request.enhancedAiService.tool_handler.clone()), Arc::new(displayProgram),
+            moss);
         aiMessage.contentStream = Some(CoreStream::fromSourceWithId(
             format!("chat-message-stream:{}:{}", chatId, aiMessage.timestamp),
             segmentSource,
@@ -2348,6 +2525,7 @@ impl MessageProcessingDelegate {
         let turnTokenUsage = request.enhancedAiService.turnTokenUsage();
         self.withExistingRuntime(Some(chatId.clone()), |runtime| {
             if runtime.activeTurnId == turnId && !runtime.isCancelling {
+                runtime.mossForeground = foreground.clone();
                 runtime.activeStreamingAiMessage = Some(aiMessage.clone());
                 runtime.tokenUsage = turnTokenUsage.clone();
             }
@@ -2372,6 +2550,7 @@ impl MessageProcessingDelegate {
         let workerChatHistoryDelegate =
             Arc::new(AsyncMutex::new(request.chatHistoryDelegate.clone_for_core()));
         let workerMessageProcessingDelegate = self.clone_for_core();
+        let admission = self.mossAdmission.clone();
         let presentationSession = if workerTurnOptions.persistTurn {
             let activeDelegate = workerMessageProcessingDelegate.clone_for_core();
             let activeChatId = workerChatId.clone();
@@ -2425,7 +2604,7 @@ impl MessageProcessingDelegate {
             .readRuntime(Some(chatId.clone()), |runtime| {
                 (runtime.requestSentAt, runtime.requestStartElapsed)
             }).ok_or(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestCancelled)?;
-        if userMessageAdded {
+        if userMessageAdded && !moss {
             userMessage.sentAt = workerRequestSentAt;
             request
                 .chatHistoryDelegate
@@ -2506,26 +2685,36 @@ impl MessageProcessingDelegate {
                         let ((), (responseState, firstResponseElapsed, presentationSession)) =
                             futures_util::future::join(read, process).await;
                         workspaceToolHookCleanupGuard.registration.close();
-                        if !completionMessageProcessingDelegate
-                            .isCurrentChatTurn(&completionChatId, completionTurnId)
-                        {
-                            return;
-                        }
+                        // Presentation, plugins and file receipt validation may take time.
+                        // None of them owns the right to block the next Moss submission.
+                        let ownsOrDetached = || foreground.as_ref().is_some_and(|turn| turn.detached())
+                            || completionMessageProcessingDelegate
+                                .isCurrentChatTurn(&completionChatId, completionTurnId);
+                        if !ownsOrDetached() { return; }
                         let finalParts = responseState.parts().to_vec();
-                        let presentationError = match presentationSession {
-                            Some(session) => session.finish(finalParts.clone()).await.err(),
-                            None => None,
+                        let mut presentationError = match presentationSession {
+                            Some(session) if !foreground.as_ref().is_some_and(|turn| turn.detached()) => session.finish(finalParts.clone()).await.err(),
+                            _ => None,
                         };
-                        if !completionMessageProcessingDelegate
-                            .isCurrentChatTurn(&completionChatId, completionTurnId) { return; }
+                        if !ownsOrDetached() { return; }
                         let mut completionChatHistoryDelegate = completionChatHistoryDelegate.lock().await.clone_for_core();
                         let mut workerService = workerService;
                         let tokenSnapshot = workerTokenUsage.snapshot();
+                        let localIdentity = if moss && tokenSnapshot.inputTokens == 0 && tokenSnapshot.outputTokens == 0 {
+                            workerService.getLastTurnModelIdentity().filter(|identity|
+                                identity.providerName == "Operit" && identity.modelName == "MOSS")
+                        } else {
+                            None
+                        };
                         let completedElapsed = messageTimingNow().startedAtMs as i64;
                         let mut finalMessage = {
                             let parts = finalParts;
                             let mut workerAiMessage = (*completionAiMessage.load_full()).clone();
                             workerAiMessage.inputTokens += tokenSnapshot.inputTokens;
+                            if let Some(identity) = localIdentity {
+                                workerAiMessage.provider = identity.providerName;
+                                workerAiMessage.modelName = identity.modelName;
+                            }
                             workerAiMessage.outputTokens += tokenSnapshot.outputTokens;
                             workerAiMessage.cachedInputTokens += tokenSnapshot.cachedInputTokens;
                             if let Some(observer) = &completionTurnOptions.outputObserver {
@@ -2550,10 +2739,15 @@ impl MessageProcessingDelegate {
                             let transformHandler = completionMessageProcessingDelegate
                                 .toolPkgHandler.clone();
                             if let Some(handler) = &transformHandler {
+                                let source = finalMessage.clone();
                                 finalMessage = match ToolPkgMessageTransformBridge::transform(
                                     handler, &completionChatId, finalMessage, "before_persist", 0, false,
                                 ).await {
                                     Ok(message) => message,
+                                    Err(error) if moss => {
+                                        presentationError = Some(error);
+                                        source
+                                    }
                                     Err(error) => {
                                         let delegate = &mut completionMessageProcessingDelegate;
                                         delegate.cleanupRuntimeAfterTurn(completionChatId.clone(), completionTurnId);
@@ -2565,8 +2759,43 @@ impl MessageProcessingDelegate {
                             }
                         }
                         if let Some(submission) = &environment { submission.attachBaseline(&mut finalMessage); }
+                        if moss {
+                            if let Some(turn) = &foreground { turn.attach_receipt(&mut finalMessage); }
+                            moss_tasks::turn_metadata(&mut finalMessage, &workerService);
+                        }
+                        // Wait only for a concurrent admission, never a model response.
+                        // A superseded collector can settle its own message, but may
+                        // not mutate the next turn's stream, usage or work state.
+                        let admissionGuard = if foreground.is_some() {
+                            Some(admission.clone().lock_owned().await)
+                        } else { None };
+                        if let Some(turn) = foreground.as_ref().filter(|turn| turn.detached()) {
+                            drop(admissionGuard);
+                            finalMessage.contentStream = None;
+                            let history = &mut completionChatHistoryDelegate;
+                            if let Err(error) = turn.settle(history, finalMessage,
+                                completionResponseStream.terminal_failure().or(presentationError)) {
+                                AppLogger::e("MossTurn", &format!("handoff failed: {error}"));
+                                completionMessageProcessingDelegate
+                                    .nonFatalErrorEventFlow.set_value(Some(error));
+                            }
+                            return;
+                        }
+                        if !completionMessageProcessingDelegate
+                            .isCurrentChatTurn(&completionChatId, completionTurnId)
+                        {
+                            return;
+                        }
+                        if moss {
+                            if !tokenLimitExceeded.load(Ordering::Acquire)
+                                && !workerGuidanceInbox.as_ref().is_some_and(ChatGuidanceInbox::hasPending)
+                                && completionResponseStream.terminal_failure().is_none() && presentationError.is_none() {
+                                moss_tasks::decorate_terminal(&mut finalMessage, "completed");
+                            }
+                        }
                         if let Some(mut error) = completionResponseStream.terminal_failure().or(presentationError) {
                             MessagePart::settleInterruptedCalls(&mut finalMessage.parts, &error);
+                            if moss { moss_tasks::decorate_terminal(&mut finalMessage, "failed"); }
                             ChainLogger::error(
                                 RECEIVE_CHAIN,
                                 "receive.stream.failed",
@@ -2590,10 +2819,14 @@ impl MessageProcessingDelegate {
                                         completionChatId.clone(), failedMessage.clone(), None,
                                     );
                                 match committed {
-                                    Ok(_) => completionMessageProcessingDelegate
-                                        .recordCommittedAssistant(
-                                            &completionChatId, completionTurnId, &failedMessage, 0,
-                                        ),
+                                    Ok(_) => {
+                                        if let Some(turn) = &foreground { turn.done(); }
+                                        completionMessageProcessingDelegate
+
+                                            .recordCommittedAssistant(
+                                                &completionChatId, completionTurnId, &failedMessage, 0,
+                                            );
+                                    }
                                     Err(commitError) => {
                                         error = format!("{error}; failed to persist assistant response: {commitError}");
                                     }
@@ -2670,26 +2903,29 @@ impl MessageProcessingDelegate {
                             completionMessageProcessingDelegate
                                 .recordCommittedAssistant(&completionChatId, completionTurnId, &completedMessage, 0);
                             // Bind the cached provider prefix only to history that actually committed.
-                            match AIMessageManager::committedConversationContextSource(
-                                workerChatHistoryDelegate.getRuntimeChatHistory(completionChatId.clone()),
-                                &completionContextConfiguration, assistantMessageTimestamp, summaryContextBase,
-                                environment.as_ref().and_then(|submission| submission.committedSwitch()).as_deref(),
-                            ) {
-                                Ok(Some(source)) => workerService.commitConversationContext(
-                                    &completionChatId, &completionContextConfiguration.profile.id, source,
-                                ),
-                                Ok(None) => {
-                                    AppLogger::v_with_level("ChatSummary",
-                                        "History changed while the response was running; its prepared context is not committed",
-                                        operit_util::AppLogger::VERBOSE_LEVEL_2);
-                                }
-                                Err(error) => {
-                                    AppLogger::e("ChatSummary", &format!(
-                                        "Failed to bind completed conversation context: {error}",
-                                    ));
+                            if let Some(summaryContextBase) = summaryContextBase {
+                                match AIMessageManager::committedConversationContextSource(
+                                    workerChatHistoryDelegate.getRuntimeChatHistory(completionChatId.clone()),
+                                    &completionContextConfiguration, assistantMessageTimestamp, summaryContextBase,
+                                    environment.as_ref().and_then(|submission| submission.committedSwitch()).as_deref(),
+                                ) {
+                                    Ok(Some(source)) => workerService.commitConversationContext(
+                                        &completionChatId, &completionContextConfiguration.profile.id, source,
+                                    ),
+                                    Ok(None) => {
+                                        AppLogger::v_with_level("ChatSummary",
+                                            "History changed while the response was running; its prepared context is not committed",
+                                            operit_util::AppLogger::VERBOSE_LEVEL_2);
+                                    }
+                                    Err(error) => {
+                                        AppLogger::e("ChatSummary", &format!(
+                                            "Failed to bind completed conversation context: {error}",
+                                        ));
+                                    }
                                 }
                             }
                         }
+                        if let Some(turn) = &foreground { turn.done(); }
                         let guidanceContinuationTimestamp = if let Some(inbox) = workerGuidanceInbox.as_ref() {
                             let (processingDelegate, executionLease) = {
                                 let delegate = &completionMessageProcessingDelegate;
@@ -2820,6 +3056,7 @@ impl MessageProcessingDelegate {
                         }
                         if !hasRouteChange {
                             if let Some(guidanceTimestamp) = guidanceContinuationTimestamp {
+                                drop(admissionGuard);
                                 let mut delegate = completionMessageProcessingDelegate
                                     .clone_for_core();
                                 let history = completionChatHistoryDelegate
@@ -2848,6 +3085,7 @@ impl MessageProcessingDelegate {
                             }
                         }
                         if !hasRouteChange && tokenLimitExceeded.load(Ordering::Acquire) {
+                            drop(admissionGuard);
                             let mut delegate = completionMessageProcessingDelegate
                                 .clone_for_core();
                             let history = completionChatHistoryDelegate
@@ -3425,7 +3663,7 @@ mod tests {
             let (sender, mut receiver) = CoreEventStream::channel();
             let task = super::collectCoreResponseStream(
                 producer.clone(), "stable-stream".into(), request, sender, None,
-                Arc::new(Default::default()),
+                Arc::new(Default::default()), false,
             );
             tokio::pin!(task);
             assert!(task.as_mut().now_or_never().is_none());
@@ -3490,7 +3728,7 @@ mod tests {
         producer.close();
         let request = CoreWatchRequest { requestId: CoreRequestId("ordering".into()), target: "$core.stream.open".into(), propertyName: "openCoreStream".into(), args: operit_link::CoreValue::emptyMap() };
         let (sender, mut receiver) = CoreEventStream::channel();
-        super::collectCoreResponseStream(producer, "ordering".into(), request, sender, None, Arc::new(Default::default())).await;
+        super::collectCoreResponseStream(producer, "ordering".into(), request, sender, None, Arc::new(Default::default()), false).await;
         let mut received = AiResponseState::default();
         while let Some(event) = receiver.recv().await {
             if let Some(event) = semantic_event(&event) {
@@ -3516,6 +3754,36 @@ mod tests {
             partId: "call".into(), kind: MessagePartKind::ToolCall, text: "<tool name=erase>".into(),
         }).unwrap().is_empty());
         assert!(projection.state.parts().last().unwrap().content.is_empty());
+    }
+
+    #[tokio::test]
+    async fn moss_live_stream_exposes_markdown_without_private_parts() {
+        use operit_link::{CoreEventStream, CoreRequestId, CoreWatchRequest};
+        let producer = super::SharedAiResponseStream::new();
+        producer.emit(AiResponseEvent::Part(MessagePart::new(
+            "thought".into(), 0, MessagePartKind::Thinking, "private reasoning".into())));
+        producer.emit(AiResponseEvent::Part(MessagePart::nativeToolCall(
+            "call".into(), "operation".into(), "read_file".into(), Default::default())));
+        producer.emit(AiResponseEvent::Part(MessagePart::toolResult(
+            "result".into(), 2, Some("operation".into()), "read_file".into(), "success".into(), "raw result".into())));
+        producer.emit(AiResponseEvent::text("Public answer"));
+        producer.close();
+        let request = CoreWatchRequest { requestId: CoreRequestId("moss".into()), target: "$core.stream.open".into(),
+            propertyName: "openCoreStream".into(), args: operit_link::CoreValue::emptyMap() };
+        let (sender, mut receiver) = CoreEventStream::channel();
+        super::collectCoreResponseStream(producer, "moss".into(), request, sender, None, Arc::new(Default::default()), true).await;
+        let mut received = AiResponseState::default();
+        while let Some(event) = receiver.recv().await {
+            if let Some(event) = semantic_event(&event) { received.apply(&event).unwrap(); }
+        }
+        // The reducer retains part-0 as the canonical empty Markdown base.
+        // A tool boundary must keep the new answer's original part identity.
+        assert!(received.parts().iter().all(|part| part.kind == MessagePartKind::Markdown
+            && part.toolName.is_none() && part.arguments.is_none() && part.toolCallId.is_none()));
+        let visible: Vec<_> = received.parts().iter().filter(|part| !part.content.is_empty()).collect();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].content, "Public answer");
+        assert_ne!(visible[0].partId, "part-0");
     }
 
     /// Live text keeps the XML dispatch used before the structured-message refactor.
@@ -3554,7 +3822,7 @@ mod tests {
         producer.close();
         let request = CoreWatchRequest { requestId: CoreRequestId("failed-retry".into()), target: "$core.stream.open".into(), propertyName: "openCoreStream".into(), args: operit_link::CoreValue::emptyMap() };
         let (sender, mut receiver) = CoreEventStream::channel();
-        super::collectCoreResponseStream(producer, "failed-retry".into(), request, sender, None, Arc::new(Default::default())).await;
+        super::collectCoreResponseStream(producer, "failed-retry".into(), request, sender, None, Arc::new(Default::default()), false).await;
         let mut declared = std::collections::HashSet::new();
         let mut resets = 0;
         while let Some(event) = receiver.recv().await {
@@ -3589,7 +3857,7 @@ mod tests {
         producer.close();
         let request = CoreWatchRequest { requestId: CoreRequestId("native".into()), target: "$core.stream.open".into(), propertyName: "openCoreStream".into(), args: CoreValue::emptyMap() };
         let (sender, mut receiver) = CoreEventStream::channel();
-        collectCoreResponseStream(producer, "native".into(), request, sender, None, Arc::new(program)).await;
+        collectCoreResponseStream(producer, "native".into(), request, sender, None, Arc::new(program), false).await;
         let mut state = AiResponseState::default();
         while let Some(event) = receiver.recv().await { if let Some(event) = semantic_event(&event) { state.apply(&event).unwrap(); } }
         assert_eq!(MessagePartCodec::visibleText(state.parts()), "Stable paragraph.\n\nsecond!public!");
@@ -3630,7 +3898,7 @@ mod tests {
             request.clone(),
             sender,
             None,
-            Arc::new(Default::default()),
+            Arc::new(Default::default()), false,
         );
         tokio::pin!(first);
         assert!(first.as_mut().now_or_never().is_none());
@@ -3648,7 +3916,7 @@ mod tests {
             request,
             sender,
             None,
-            Arc::new(Default::default()),
+            Arc::new(Default::default()), false,
         );
         tokio::pin!(second);
         assert!(second.as_mut().now_or_never().is_none());
@@ -3692,7 +3960,7 @@ mod tests {
             args: CoreValue::emptyMap(),
         };
         let (sender, mut receiver) = CoreEventStream::channel();
-        super::collectCoreResponseStream(producer, "response".to_string(), request, sender, None, Arc::new(Default::default())).await;
+        super::collectCoreResponseStream(producer, "response".to_string(), request, sender, None, Arc::new(Default::default()), false).await;
         let mut terminal = 0;
         let mut nested_completed = 0;
         let mut text = String::new();
@@ -3877,6 +4145,8 @@ mod tests {
     fn chat_retry_updates_the_turn_instead_of_toasting() {
         let callbacks = MessageProcessingCallbacks {
             environment: None,
+            foreground: None,
+            mossSubmission: None,
             inputProcessingState: mutableStateFlow(InputProcessingState::Connecting { message: String::new() }),
             nonFatalErrorEventFlow: mutableStateFlow(None),
             tokenLimitExceeded: Arc::new(AtomicBool::new(false)),
@@ -3897,6 +4167,8 @@ mod tests {
         let tokenLimitExceeded = Arc::new(AtomicBool::new(false));
         let callbacks = MessageProcessingCallbacks {
             environment: None,
+            foreground: None,
+            mossSubmission: None,
             inputProcessingState: mutableStateFlow(InputProcessingState::Idle),
             nonFatalErrorEventFlow: mutableStateFlow(None),
             tokenLimitExceeded: tokenLimitExceeded.clone(),

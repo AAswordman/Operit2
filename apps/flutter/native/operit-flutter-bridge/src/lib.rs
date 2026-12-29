@@ -6,6 +6,8 @@ mod BridgeCodec;
 mod BridgeExports;
 mod BridgeRuntime;
 mod BridgeTransport;
+#[cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))]
+mod ChromeNativeHost;
 #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 mod FlutterOwnerCapabilities;
 #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]

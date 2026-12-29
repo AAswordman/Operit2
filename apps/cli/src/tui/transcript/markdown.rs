@@ -1386,7 +1386,7 @@ fn tool_leading_symbol(tool_name: &str) -> &'static str {
         | BuiltinToolName::BrowserFileUpload
         | BuiltinToolName::ReadEnvironmentVariable
         | BuiltinToolName::WriteEnvironmentVariable => "▣",
-        BuiltinToolName::FindChat => "⌕",
+        BuiltinToolName::FindChat | BuiltinToolName::QueryMossExtension => "⌕",
         BuiltinToolName::ExecuteCliCommand
         | BuiltinToolName::GetTerminalInfo
         | BuiltinToolName::ExecuteInTerminalSession
@@ -1524,6 +1524,14 @@ fn tool_leading_symbol(tool_name: &str) -> &'static str {
         | BuiltinToolName::ChatWriteExtension
         | BuiltinToolName::ChatDeleteExtension
         | BuiltinToolName::CallChatModel
+        | BuiltinToolName::MossUserTimes
+        | BuiltinToolName::ManageMossMemory
+        | BuiltinToolName::ManageMossSchedules
+        | BuiltinToolName::MossTaskCheckpoint
+        | BuiltinToolName::OperateMossBrowser
+        | BuiltinToolName::GenerateImage
+        | BuiltinToolName::GenerateVideo
+        | BuiltinToolName::PreviewMossAvatar
         | BuiltinToolName::GetChatMessages
         | BuiltinToolName::GetChatMessagesRange => "→",
     }

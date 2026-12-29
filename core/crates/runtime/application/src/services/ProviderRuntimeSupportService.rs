@@ -25,7 +25,7 @@ use crate::data::preferences::TtsConfigManager::TtsConfigManager;
 use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
 use crate::services::ChatModelBindingService::ChatModelBindingService;
 use crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService;
-use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
+use operit_store::repository::ChatHistoryManager::{ChatHistoryManager, MOSS_CHAT_ID};
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 
 /// Creates runtime-backed services required by provider crates.
@@ -80,6 +80,20 @@ pub struct ChatConfigurationApi {
 }
 
 impl ChatConfigurationApi {
+    /// The reserved assistant owns its identity. Resolve the configured model
+    /// without invoking a workspace participant resolver or loading its state.
+    pub(crate) async fn for_chat(tool_handler: &AIToolHandler, chat_id: Option<&str>) -> Self {
+        if chat_id != Some(MOSS_CHAT_ID) {
+            return Self::ready(tool_handler).await;
+        }
+        Self {
+            toolHandler: tool_handler.clone(),
+            plugin: None,
+            storageHost: tool_handler.getContext().runtimeStorageHost.clone()
+                .expect("Chat configuration requires runtime storage"),
+        }
+    }
+
     /// Loads the optional backend without making plugin readiness a prerequisite for chatting.
     pub async fn ready(toolHandler: &AIToolHandler) -> Self {
         let plugin = async {
@@ -127,6 +141,9 @@ impl ChatConfigurationApi {
         request: &ChatConfigurationRequest,
         decode: fn(Value, &str) -> Result<T, String>,
     ) -> Option<T> {
+        if request.chatId.as_deref() == Some(MOSS_CHAT_ID) {
+            return None;
+        }
         let plugin = self.plugin.as_ref()?;
         let result = async {
             let raw = plugin
@@ -191,7 +208,7 @@ impl ChatConfigurationApi {
         mut request: ChatConfigurationRequest,
     ) -> Result<Vec<ChatConfigurationResult>, String> {
         request.requirePurpose(ChatConfigurationPurpose::Execution)?;
-        if request.participantId.is_some() || self.plugin.is_none() {
+        if request.chatId.as_deref() == Some(MOSS_CHAT_ID) || request.participantId.is_some() || self.plugin.is_none() {
             return Ok(vec![self.resolve(request).await?]);
         }
         let original = request.clone();
@@ -659,7 +676,7 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
                 Box::new(move || {
                     Box::pin(async move {
                         let result = async {
-                            let mut api = ChatConfigurationApi::ready(&tool_handler).await;
+                            let mut api = ChatConfigurationApi::for_chat(&tool_handler, request.chatId.as_deref()).await;
                             api.resolve(request).await
                         }
                         .await;

@@ -183,18 +183,22 @@ impl RuntimeRemoteLinkService {
     pub async fn peerConnectionCode(&self) -> Result<String, CoreLinkError> {
         let peers = self.nodeServices().map_err(CoreLinkError::internal)?.peers();
         let addresses = peers.pairingAddresses().await?;
+        let space = self.spaceStore.initialize().map_err(CoreLinkError::internal)?;
+        let (invitationId, secret, relay) = peers.pairingConnectionInvitation(&space.spaceId).await?;
+        let usesRelay = addresses.iter().all(|address| address.starts_with("relay+"));
         let info = crate::NodeServices::PeerConnectionInfo {
-            version: if peers.relayServer()?.is_empty() {
-                crate::PeerConnectionCode::VERSION
-            } else { crate::PeerConnectionCode::RELAY_VERSION },
+            version: if relay.is_some() {
+                crate::PeerConnectionCode::ENROLLMENT_VERSION
+            } else if usesRelay {
+                crate::PeerConnectionCode::RELAY_VERSION
+            } else { crate::PeerConnectionCode::VERSION },
             nodeId: self.nodeRouter.localNodeId(),
             displayName: self.spaceStore.deviceProfiles().ok()
                 .and_then(|profiles| profiles.get(&self.nodeRouter.localNodeId()).cloned())
                 .map(|profile| profile.displayName).unwrap_or_default(),
             addresses,
         };
-        let (invitationId, secret) = peers.pairingInvitation(&self.spaceStore.initialize().map_err(CoreLinkError::internal)?.spaceId)?;
-        crate::PeerConnectionCode::encode(&crate::PeerConnectionCode::ConnectionInvitation { info, invitationId, secret })
+        crate::PeerConnectionCode::encode(&crate::PeerConnectionCode::ConnectionInvitation { info, invitationId, secret, relay })
     }
 
     /// Parses untrusted input without opening a connection or changing local state.
@@ -244,10 +248,14 @@ impl RuntimeRemoteLinkService {
         let mut errors = Vec::new();
         for address in &info.addresses {
             let transport = crate::PeerConnectionCode::endpointTransport(address)?;
-            let attempt = peers.startQrPairing(crate::NodeServices::PeerEndpoint {
-                nodeId: info.nodeId.clone(), address: address.clone(),
-            }, transport, &invitation.invitationId);
+            let target = crate::NodeServices::PeerEndpoint { nodeId: info.nodeId.clone(), address: address.clone() };
             let result = crate::fault_isolation::link("QR pairing address", async {
+                let attempt = async {
+                    match &invitation.relay {
+                        Some(relay) => peers.startRelayQrPairing(target, &invitation.invitationId, relay.clone()).await,
+                        None => peers.startQrPairing(target, transport, &invitation.invitationId).await,
+                    }
+                };
                 crate::host_time::timeout(std::time::Duration::from_secs(if transport == operit_peer_link::PeerTransport::Relay { 30 } else { 4 }), attempt).await
                     .map_err(|_| operit_link::CoreLinkError::new("PAIRING_TIMEOUT", "Connection timed out"))?
             }).await;
@@ -263,7 +271,10 @@ impl RuntimeRemoteLinkService {
                 },
             }
         }
-        if let Some((_, error)) = errors.iter().find(|(_, error)| PeerProtocol::rejectsConnection(error)) { return Err(error.clone()); }
+        if let Some((_, error)) = errors.iter().find(|(_, error)|
+            PeerProtocol::rejectsConnection(error) || error.code == "RELAY_ENROLLMENT_CONFLICT") {
+            return Err(error.clone());
+        }
         let code = if !errors.is_empty() && errors.iter().all(|(_, error)| matches!(error.code.as_str(), "PAIRING_TIMEOUT" | "PEER_CONNECT_TIMEOUT")) {
             "PAIRING_TIMEOUT"
         } else { "PEER_PAIRING_FAILED" };
@@ -1070,6 +1081,9 @@ impl RuntimeRemoteLinkService {
     /// This only rewrites the Binding. It does not resume an in-progress turn.
     #[allow(non_snake_case)]
     pub fn claimMissingBindingLocal(&self, chatId: String) -> Result<(), String> {
+        if chatId == operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID {
+            return Err("Moss chat already runs locally. Select a worker in Background tasks.".into());
+        }
         if chatId.trim().is_empty() {
             return Err("route claim chat id must not be empty".to_string());
         }
@@ -1124,6 +1138,10 @@ impl RuntimeRemoteLinkService {
         targetNodeId: String,
         resumeContext: Option<CoreRouteResumeContext>,
     ) -> Result<(), String> {
+        let moss = chatId == operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID;
+        if moss && resumeContext.is_some() {
+            return Err("Moss routes tasks and device tools independently of the foreground turn.".into());
+        }
         let routeChangeStartedAt = currentTimeMillis();
         if chatId.trim().is_empty() {
             return Err("route change chat id must not be empty".to_string());
@@ -1156,6 +1174,9 @@ impl RuntimeRemoteLinkService {
         let offlineTakeover = resumeContext.is_none()
             && currentBinding.nodeId != localNodeId
             && !self.nodeRouter.nodeIsReachable(&currentBinding.nodeId)?;
+        if moss && offlineTakeover {
+            return Err("Reconnect the current Moss worker to check its tasks before switching. Local chat remains available.".into());
+        }
         if !offlineTakeover {
             self.callChatCoreLifecycle(
                 &currentBinding.nodeId,
@@ -1588,7 +1609,11 @@ impl crate::NodeSpaceService::NodeSpaceContext for RuntimeRemoteLinkService {
     fn localNodeId(&self) -> String { self.nodeRouter.localNodeId() }
     fn nodeIsReachable(&self, node: &str) -> Result<bool, String> { self.nodeRouter.nodeIsReachable(node) }
     async fn callNode(&self, node: String, request: CoreCallRequest) -> operit_link::CoreCallResponse {
-        let response = self.nodeRouter.callNode(node, request).await;
+        let response = match (request.target.as_str(), request.methodName.as_str()) {
+            (NODE_SPACE_TARGET, "snapshotHeader" | "snapshotControlPage" | "snapshot" | "observeSpaceSnapshot") =>
+                crate::SpacePersistenceSyncService::callSpaceSnapshot(&self.nodeRouter, &node, request).await,
+            _ => self.nodeRouter.callNode(node, request).await,
+        };
         if let Err(error) = &response.result {
             crate::SpacePersistenceSyncService::recordSyncTransportError(error);
         }

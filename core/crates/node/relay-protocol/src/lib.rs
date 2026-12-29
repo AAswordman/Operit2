@@ -1,6 +1,7 @@
 //! Versioned relay control messages. The relay never interprets Operit Link frames.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use hmac::{Hmac, Mac};
 
 pub const VERSION: u32 = 3;
 pub const PATH: &str = "/operit/relay/v3";
@@ -18,6 +19,114 @@ pub struct RelayConfig {
     #[serde(default)]
     pub discoveryToken: String,
     pub receiverKey: String,
+}
+
+/// Group access delivered only after device authentication. Receiver keys stay local.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RelayEnrollment {
+    pub server: String,
+    pub accessToken: String,
+    pub discoveryToken: String,
+}
+
+/// Allows a QR scanner to dial exactly one receiver during the pairing exchange.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayInvitation {
+    pub group: String,
+    pub token: String,
+}
+
+const GROUP_PREFIX: &str = "group1.";
+const INVITE_PREFIX: &str = "pair1.";
+pub const INVITATION_MAX_SECONDS: u64 = 300;
+
+fn mac(key: &str, domain: &'static [u8], fields: &[&str]) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("HMAC accepts all key lengths");
+    mac.update(domain);
+    for field in fields {
+        mac.update(&[0]);
+        mac.update(field.as_bytes());
+    }
+    mac
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn tag(value: &str) -> Option<[u8; 32]> {
+    if !valid_id(value) { return None; }
+    let mut bytes = [0; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[index * 2..][..2], 16).ok()?;
+    }
+    Some(bytes)
+}
+
+pub fn group_access(deployment: &str, group: &str) -> String {
+    let proof = mac(deployment, b"operit-relay-group-v1", &[group]).finalize().into_bytes();
+    format!("{GROUP_PREFIX}{}", hex(&proof))
+}
+
+pub fn verify_group_access(deployment: &str, group: &str, token: &str) -> bool {
+    token.strip_prefix(GROUP_PREFIX).and_then(tag).is_some_and(|proof|
+        mac(deployment, b"operit-relay-group-v1", &[group]).verify_slice(&proof).is_ok())
+}
+
+impl RelayEnrollment {
+    pub fn from_config(config: &RelayConfig, token: String) -> Result<Self, String> {
+        let enrollment = Self { server: config.server.clone(), accessToken: token, discoveryToken: config.discoveryToken.clone() };
+        enrollment.validate()?;
+        Ok(enrollment)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.server.starts_with("wss://") || server_url(&self.server)? != self.server
+            || self.accessToken.strip_prefix(GROUP_PREFIX).and_then(tag).is_none()
+            || !(1..=256).contains(&self.discoveryToken.len())
+        {
+            return Err("Invalid secure relay enrollment".into());
+        }
+        Ok(())
+    }
+
+    pub fn invitation(&self, receiver: &str, expires: u64) -> RelayInvitation {
+        let group = digest("discovery-group", &self.discoveryToken);
+        let expires = expires.to_string();
+        let proof = mac(&self.accessToken, b"operit-relay-pair-v1", &[&group, receiver, &expires])
+            .finalize().into_bytes();
+        let token = format!("{INVITE_PREFIX}{expires}.{}", hex(&proof));
+        RelayInvitation { group, token }
+    }
+}
+
+impl RelayInvitation {
+    pub fn valid(&self) -> bool {
+        valid_id(&self.group) && invitation_parts(&self.token).is_some()
+    }
+}
+
+fn invitation_parts(token: &str) -> Option<(&str, u64, [u8; 32])> {
+    let (expiry, proof) = token.strip_prefix(INVITE_PREFIX)?.split_once('.')?;
+    if expiry.is_empty() || expiry.len() > 12 || !expiry.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some((expiry, expiry.parse().ok()?, tag(proof)?))
+}
+
+pub fn is_invitation(token: &str) -> bool {
+    token.starts_with(INVITE_PREFIX)
+}
+
+/// A pairing-only grant cannot register receivers, accept data tickets or list a group.
+pub fn verify_invitation(deployment: &str, group: &str, receiver: &str, token: &str, now: u64) -> bool {
+    let Some((expiry, seconds, proof)) = invitation_parts(token) else { return false; };
+    if !valid_id(group) || !valid_id(receiver) { return false; }
+    seconds > now && seconds - now <= INVITATION_MAX_SECONDS
+        && mac(&group_access(deployment, group), b"operit-relay-pair-v1", &[group, receiver, expiry])
+            .verify_slice(&proof).is_ok()
 }
 
 impl RelayConfig {
@@ -67,6 +176,7 @@ pub enum Request {
         identity: Option<DeviceIdentity>,
     },
     Discover { version: u32, token: String, group: String },
+    Enrollment { version: u32, token: String, group: String },
     Dial {
         version: u32,
         token: String,
@@ -93,6 +203,7 @@ pub enum Response {
     Negotiate { stunServers: Vec<String> },
     Device { device: DiscoveredDevice },
     Discovered,
+    Enrollment { token: String },
     Error { code: String },
 }
 
@@ -127,10 +238,7 @@ pub fn digest(domain: &str, value: &str) -> String {
     hash.update(domain.as_bytes());
     hash.update([0]);
     hash.update(value.as_bytes());
-    hash.finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex(&hash.finalize())
 }
 
 /// Validates opaque 256-bit identifiers before allocating relay resources.

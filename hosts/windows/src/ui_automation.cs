@@ -155,6 +155,7 @@ public static partial class OperitUiInput {
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr window, int command);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
     [DllImport("user32.dll")] private static extern int GetWindowTextLength(IntPtr window);
@@ -404,6 +405,18 @@ public static partial class OperitUiInput {
         SelectInputDesktop();
         if (SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(INPUT))) != events.Length)
             throw new InvalidOperationException("Windows rejected UI input; check target process privileges and the interactive desktop");
+    }
+    public static void PrepareSurfaceWindow(IntPtr window, bool capture) {
+        const int SW_SHOWNOACTIVATE = 4;
+        if (capture && IsIconic(window)) {
+            if (!ShowWindowAsync(window, SW_SHOWNOACTIVATE) && IsWindow(window))
+                throw new InvalidOperationException("Windows could not restore the minimized window. Restore it on the device and retry.");
+            System.Threading.SpinWait.SpinUntil(() => !IsIconic(window), 1500);
+        }
+        if (!IsWindow(window))
+            throw new InvalidOperationException("The selected window has closed. Select the window again.");
+        if (IsIconic(window))
+            throw new InvalidOperationException("The selected window is still minimized. Restore it on the device and retry.");
     }
     /// Sends a pointer button transition after the caller positions the cursor.
     public static void Mouse(uint flags) {

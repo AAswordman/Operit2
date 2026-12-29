@@ -3,34 +3,27 @@
 # __GLIBCXX_TYPE_INT_N_0 is already defined; GCC 16's libstdc++ additionally
 # provides the __int128 std specializations in strict mode, so both branches
 # fire and every MNN translation unit fails with redefinition errors.
-# Runs inside the fetched MNN source directory (FetchContent PATCH_COMMAND).
+# Run in the MNN source directory before CMake reads its build rules.
 if(NOT EXISTS "CMakeLists.txt")
     message(FATAL_ERROR "PatchMnnBuild must run inside the fetched MNN source directory")
 endif()
-file(READ "CMakeLists.txt" mnnListsContent)
+file(READ "CMakeLists.txt" originalMnnLists)
 set(strictAnsiLine [==[set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D__STRICT_ANSI__")]==])
-string(FIND "${mnnListsContent}" "${strictAnsiLine}" strictAnsiOffset)
-if(strictAnsiOffset EQUAL -1)
-    message(STATUS "MNN CMakeLists has no -D__STRICT_ANSI__ flag; nothing to patch")
-else()
-    string(REPLACE "${strictAnsiLine}" "" mnnListsContent "${mnnListsContent}")
-    file(WRITE "CMakeLists.txt" "${mnnListsContent}")
-    message(STATUS "Removed MNN Linux -D__STRICT_ANSI__ flag")
-endif()
+string(REPLACE "${strictAnsiLine}" "" mnnListsContent "${originalMnnLists}")
 
-# The parent build enables /utf-8. MNN repeats the same option by assigning it
-# to both C and C++ flags, which CMake expands into incompatible
-# /source-charset:utf-8 and /utf-8 arguments under MSVC.
-file(READ "CMakeLists.txt" mnnListsContent)
-string(REPLACE
-    "set(CMAKE_C_FLAGS \"${CMAKE_CXX_FLAGS} /utf-8\")"
-    ""
-    mnnListsContent "${mnnListsContent}")
-string(REPLACE
-    "set(CMAKE_CXX_FLAGS \"${CMAKE_CXX_FLAGS} /utf-8\")"
-    ""
-    mnnListsContent "${mnnListsContent}")
-file(WRITE "CMakeLists.txt" "${mnnListsContent}")
+# The parent supplies /utf-8. MNN 3.6.1 adds a conflicting source charset,
+# and older Operit caches rewrote it to /utf-8. Match the literal flag
+# assignments in both versions so C also keeps its own compiler flags.
+foreach(language IN ITEMS C CXX)
+    foreach(charset IN ITEMS /source-charset:utf-8 /utf-8)
+        string(REPLACE "set(CMAKE_${language}_FLAGS \"\${CMAKE_CXX_FLAGS} ${charset}\")"
+            "" mnnListsContent "${mnnListsContent}")
+    endforeach()
+endforeach()
+if(NOT mnnListsContent STREQUAL originalMnnLists)
+    file(WRITE "CMakeLists.txt" "${mnnListsContent}")
+    message(STATUS "Patched MNN compiler flags")
+endif()
 
 # Include the standard declarations used by MNN's DFlash implementation.
 set(dflashSource "transformers/llm/engine/src/speculative_decoding/dflash.cpp")

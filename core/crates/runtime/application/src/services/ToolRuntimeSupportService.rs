@@ -4,16 +4,21 @@ use arc_swap::ArcSwapOption;
 
 #[path = "compat/v1/ChatArchive.rs"]
 mod v1_chat_archive;
+#[path = "MossTaskRouting.rs"]
+mod moss_task_routing;
+#[path = "MossUsageDiagnostics.rs"]
+mod moss_usage_diagnostics;
 #[path = "McpInputs.rs"]
 mod mcp_inputs;
 use operit_tools::tools::mcp_runtime::plugins::MCPBridge::McpInputHandler;
 
-use operit_host_api::HostEnvironmentDescriptor;
+use operit_host_api::{BrowserAutomationRequest, HostEnvironmentDescriptor};
 use operit_model::FunctionType::FunctionType;
 use operit_model::PromptFunctionType::PromptFunctionType;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ToolPrompt::{SystemToolPromptCategory, ToolParameterSchema, ToolPrompt};
 use operit_plugin_sdk::js_sdk::{results::TtsSpeakResultData, tts::TtsSpeakRequest};
+use operit_plugin_sdk::javascript::JsToolCallResultData;
 use operit_providers::chat::config::FunctionalPrompts::FunctionalPrompts;
 use operit_providers::chat::config::SystemToolPrompts as ProviderToolPrompts;
 use operit_providers::chat::llmprovider::AIService::{ensure_response_completed, SendMessageRequest};
@@ -33,6 +38,7 @@ use operit_tools::tools::skill::SkillManager::SkillManager;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_util::stream::Stream::Stream;
 use tokio::sync::Mutex as AsyncMutex;
+use serde_json::{json, Value};
 
 use crate::services::core::ChatTurnTransport::{
     AdmittedChatTurn, AdmittedChatTurnWork, ChatTurnTransport, SharedChatTurnTransport,
@@ -60,6 +66,9 @@ impl ToolRuntimeSupportService {
             hostManager,
             chatRuntimeHolder,
             preparedChatDelivery: Default::default(),
+            mossWorkers: Default::default(),
+            mossPrograms: Default::default(),
+            avatarMotion: Default::default(),
             chatTurnTransport: Arc::new(ChatTurnTransport::default()),
             runtimeBindings: OnceLock::new(),
             chatProcessingState: OnceLock::new(),
@@ -78,10 +87,28 @@ struct RuntimeToolBindings {
     providerRuntimeContext: ProviderRuntimeContext,
 }
 
+/// Executes Moss browser steps through the target node's managed Chromium CDP host.
+async fn executeMossBrowserCdp(
+    hostManager: &operit_host_api::HostManager::HostManager,
+    command: operit_tools::tools::MossBrowserTool::MossBrowserCommand,
+) -> Result<JsToolCallResultData, String> {
+    let host = hostManager.managedBrowserHost.as_ref().ok_or("Desktop Chrome is unavailable")?;
+    let response = host.executeBrowserTool(BrowserAutomationRequest {
+        requestId: uuid::Uuid::new_v4().to_string(),
+        toolName: "moss_browser".into(),
+        parametersJson: serde_json::to_string(&command).map_err(|e| e.to_string())?,
+    }).await.map_err(|error| error.message)?;
+    let value: Value = serde_json::from_str(&response.output).map_err(|e| e.to_string())?;
+    Ok(JsToolCallResultData::Value(value))
+}
+
 /// Bridges tool-owned interfaces to runtime-owned managers and registries.
 pub struct RuntimeToolSupport {
     coreLinkCommandHandler: OnceLock<operit_tools::runtime_support::CoreLinkCommandHandler>,
     preparedChatDelivery: crate::services::PreparedChatDeliveryService::PreparedChatDeliveryService,
+    pub(crate) mossWorkers: super::MossScheduleService::Workers,
+    mossPrograms: Arc<operit_tools::moss_execution::ProgramCache>,
+    pub(crate) avatarMotion: super::MossAvatar::MotionJobs,
     hostManager: operit_host_api::HostManager::HostManager,
     chatRuntimeHolder: Arc<AsyncMutex<ChatRuntimeHolder>>,
     chatTurnTransport: SharedChatTurnTransport,
@@ -175,6 +202,105 @@ impl RuntimeToolSupport {
         let manager = self.runtimeBindings()?.toolHandler.getOrCreatePackageManager();
         let readiness = manager.load_full().packageRegistryReadiness();
         let scheduler = self.hostManager.hostRuntimeTaskSchedulerHost.clone().ok_or("Scheduled chat scheduler is unavailable")?;
+        let memoryReady = readiness.clone();
+        let memoryTimer = scheduler.clone();
+        let memoryRuntime = Arc::downgrade(self);
+        scheduler.scheduleHostRuntimeAsyncTask("moss-memory-review", Box::new(move || Box::pin(async move {
+            if let Err(error) = memoryReady.wait_until_ready().await {
+                operit_util::AppLogger::AppLogger::e("MossMemory", &error);
+                return;
+            }
+            let mut scan = 0;
+            let mut observed = None;
+            loop {
+                let Some(runtime) = memoryRuntime.upgrade() else { break; };
+                let result = async {
+                    let storage = runtime.hostManager.runtimeStorageHost.clone().ok_or("Missing memory storage")?;
+                    if let Err(error) = super::MossMemoryService::observe_growth(&storage, &mut observed) {
+                        operit_util::AppLogger::AppLogger::w("MossGrowth", &error);
+                    }
+                    super::MossMemoryService::review(storage, runtime.runtimeChatHistoryManager()?, &runtime, &mut scan).await
+                }.await;
+                let interval = match result {
+                    Ok(()) => 15_000,
+                    Err(error) => {
+                        operit_util::AppLogger::AppLogger::w("MossMemory", &error);
+                        120_000
+                    }
+                };
+                drop(runtime);
+                if memoryTimer.waitForHostRuntimeDelay(interval).await.is_err() { break; }
+            }
+        }))).map_err(|error| error.to_string())?;
+        use super::MossScheduleService::Lane;
+        self.start_moss_plans()?;
+        let observer = Arc::downgrade(self);
+        let clock = scheduler.clone();
+        let tasksReady = readiness.clone();
+        let updates = self.mossWorkers.changed.clone();
+        scheduler.scheduleHostRuntimeAsyncTask("moss-task-sync", Box::new(move || Box::pin(async move {
+            if let Err(error) = tasksReady.wait_until_ready().await {
+                operit_util::AppLogger::AppLogger::e("MossTaskSync", &error);
+                return;
+            }
+            let mut retry_after = BTreeMap::new();
+            loop {
+                let Some(runtime) = observer.upgrade() else { break; };
+                if let Err(error) = super::MossScheduleService::observe_tasks(
+                    &runtime.mossWorkers, &runtime.hostManager, runtime.as_ref(), &mut retry_after,
+                ).await {
+                    operit_util::AppLogger::AppLogger::w("MossTaskSync", &error);
+                }
+                drop(runtime);
+                tokio::select! {
+                    _ = updates.notified() => {
+                        // Coalesce a burst of individual tool completions.
+                        if clock.waitForHostRuntimeDelay(150).await.is_err() { break; }
+                    },
+                    delay = clock.waitForHostRuntimeDelay(3000) => if delay.is_err() { break; }
+                }
+            }
+        }))).map_err(|error| error.to_string())?;
+        let lanes = [
+            (Lane::Scheduled, "moss-scheduled-tasks"),
+            (Lane::Publish, "moss-task-summaries"),
+            (Lane::Observation, "moss-observe-terminal"),
+            (Lane::Observation, "moss-observe-terminal"),
+        ].into_iter().chain((0..super::MossScheduleService::MAX_BACKGROUND_WORKERS)
+            .map(|_| (Lane::Background, "moss-background-tasks")));
+        for (lane, name) in lanes {
+            let ready = readiness.clone();
+            let timer = scheduler.clone();
+            let signal = self.mossWorkers.signal(lane).clone();
+            let weak = Arc::downgrade(self);
+            scheduler.scheduleHostRuntimeAsyncTask(name, Box::new(move || Box::pin(async move {
+                if let Err(error) = ready.wait_until_ready().await {
+                    operit_util::AppLogger::AppLogger::e("MossSchedule", &error);
+                    return;
+                }
+                loop {
+                    let Some(runtime) = weak.upgrade() else { break; };
+                    let result = async {
+                        let storage = runtime.hostManager.runtimeStorageHost.clone().ok_or("Moss task storage is unavailable")?;
+                        let bindings = runtime.runtimeBindings()?;
+                        super::MossScheduleService::runNext(
+                            &runtime.mossWorkers, lane, storage, &runtime.chatRuntimeHolder,
+                            || EnhancedAIService::new(bindings.toolHandler.clone(), bindings.providerRuntimeContext.clone()),
+                        ).await
+                    }.await;
+                    if let Err(error) = result {
+                        operit_util::AppLogger::AppLogger::w("MossSchedule", &error);
+                    }
+                    drop(runtime);
+                    tokio::select! {
+                        _ = signal.notified() => {},
+                        delay = timer.waitForHostRuntimeDelay(if matches!(lane, Lane::Background | Lane::Observation) { 60_000 } else { 1_000 }) => {
+                            if delay.is_err() { break; }
+                        }
+                    }
+                }
+            }))).map_err(|error| error.to_string())?;
+        }
         let timer = scheduler.clone();
         let weak = Arc::downgrade(self);
         scheduler.scheduleHostRuntimeAsyncTask("scheduled-chat-messages", Box::new(move || Box::pin(async move {
@@ -252,7 +378,71 @@ impl RuntimeToolSupport {
     }
 }
 
+/// Keep the non-Send Link future on its Host executor. The tool only awaits the reply.
+async fn route_remote_moss_schedule(
+    scheduler: &dyn operit_host_api::HostRuntimeTaskSchedulerHost,
+    router: Arc<dyn operit_link::CoreRouteRuntime>,
+    worker: &str,
+    command: Value,
+) -> Result<Value, String> {
+    use operit_rslink_runtime::{
+        core_route_call_response, decode_core_call_response, to_core_arg_value,
+    };
+
+    let args = to_core_arg_value(json!({"targetNodeId": worker, "command": command}))
+        .map_err(|error| error.to_string())?;
+    let (mut sender, receiver) = tokio::sync::oneshot::channel();
+    scheduler
+        .scheduleHostRuntimeAsyncTask(
+            "moss-schedule-route",
+            Box::new(move || {
+                Box::pin(async move {
+                    let call = core_route_call_response(router.as_ref(), "manageMossSchedules", args);
+                    let response = tokio::select! {
+                        biased;
+                        _ = sender.closed() => return,
+                        response = call => response,
+                    };
+                    let _ = sender.send(decode_core_call_response::<Value>(response));
+                })
+            }),
+        )
+        .map_err(|error| format!("Could not schedule Moss request for {worker}: {error}"))?;
+    let reply = tokio::select! {
+        reply = receiver => reply,
+        _ = scheduler.waitForHostRuntimeDelay(12_000) => {
+            return Err(format!("No receipt from {worker}. Verify the same task ID before retrying."));
+        }
+    };
+    reply
+        .map_err(|_| format!("Moss route to {worker} closed without a response"))?
+        .map_err(|error| format!("Moss background node {worker}: {error}"))
+}
+
 impl ToolRuntimeSupport for RuntimeToolSupport {
+    fn media_generation_enabled(&self, kind: &str) -> bool {
+        use operit_providers::chat::llmprovider::MediaGeneration::MediaKind;
+        let kind = match kind {
+            "generate_image" => MediaKind::Image,
+            "generate_video" => MediaKind::Video,
+            _ => return false,
+        };
+        self.modelConfigManager().generationTarget(kind).is_ok_and(|target| target.is_some())
+    }
+
+    fn generate_chat_media(&self, request: operit_tools::tools::MediaGenerationTool::GenerationRequest)
+        -> futures_util::future::BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async move {
+            super::MossAvatar::chat_media(
+                self.modelConfigManager(), self.runtimeChatHistoryManager()?, request,
+                self.runtimeBindings()?.toolHandler.runtimeSupport(), &self.avatarMotion,
+            ).await
+        })
+    }
+    fn moss_file_receipt(&self, path: &str) -> Result<Option<operit_tools::ToolExecutionManager::MossFileReceipt>, String> {
+        super::MossArtifacts::file_receipt(&self.hostManager, path)
+    }
+
     /// Advertises interactive inputs only while an owner is listening.
     fn mcpInputHandler(&self) -> Option<&dyn McpInputHandler> {
         crate::services::RuntimeHostInteractionService::hasSystemCollector(
@@ -271,6 +461,139 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
             let handler = self.coreLinkCommandHandler.get().ok_or("Core network commands are not initialized")?;
             handler(args, json).await
         })
+    }
+
+    fn moss_extension_routes(&self) -> Result<RuntimeCoreNodeRouteState, String> {
+        self.raw_routes()
+    }
+
+    fn moss_routes(&self) -> Result<RuntimeCoreNodeRouteState, String> {
+        let routes = self.raw_routes()?;
+        let host = self.hostManager.runtimeStorageHost.as_deref().ok_or("Missing MOSS storage.")?;
+        super::MossDeployment::restrict(host, routes)
+    }
+
+    fn moss_tool_directory(&self, need_catalog: bool) -> Result<operit_tools::moss_execution::Directory, String> {
+        let routes = self.moss_routes()?;
+        // Bound tools without a program declaration only need live membership.
+        // Avoid reading every device record and terminal profile on that path.
+        let features = if need_catalog {
+            let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Missing MOSS storage.")?;
+            let mut catalog = super::MossScheduleService::catalog(storage)?;
+            catalog[routes.currentNodeId.as_str()] =
+                super::MossScheduleService::directory_features(&self.hostManager);
+            catalog
+        } else { Value::Null };
+        Ok(operit_tools::moss_execution::Directory {
+            routes, features, cache: self.mossPrograms.clone(),
+        })
+    }
+
+    fn moss_browser_node(&self, state: &RuntimeCoreNodeRouteState) -> Result<String, String> {
+        let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Memory storage is unavailable.")?;
+        super::MossMemoryService::browser_node(storage, state)
+    }
+
+    fn record_moss_browser(&self, node: &str, success: bool, elapsed_ms: i64) {
+        let Some(storage) = self.hostManager.runtimeStorageHost.clone() else { return; };
+        if let Err(error) = super::MossMemoryService::record_browser(storage, node, success, elapsed_ms) {
+            operit_util::AppLogger::AppLogger::w("MossMemory", &error);
+        }
+    }
+
+    fn moss_memory_context(&self, moss: bool, task: bool, query: &str) -> Result<String, String> {
+        let Some(storage) = self.hostManager.runtimeStorageHost.clone() else { return Ok(String::new()); };
+        let history = if moss && !task { Some(self.runtimeChatHistoryManager()?) } else { None };
+        let mut result = super::MossMemoryService::context(storage.clone(), moss, task, query, history)?;
+        if let Some(history) = history {
+            super::MossExtensions::enrich(&mut result, storage.as_ref(), history)?;
+        }
+        Ok(result)
+    }
+
+    fn moss_memory_command(&self, moss: bool, command: Value) -> Result<Value, String> {
+        let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Memory storage is unavailable.")?;
+        super::MossMemoryService::tool(storage, self.runtimeChatHistoryManager()?, moss, command)
+    }
+
+    fn moss_user_times(&self) -> Result<Vec<i64>, String> {
+        let storage = self.hostManager.runtimeStorageHost.as_deref().ok_or("Missing MOSS storage.")?;
+        let modules = super::MossExtensions::modules(storage)?;
+        if !modules.time_anchor { return Err("本机 MOSS 时间感已关闭。".into()); }
+        let times = self.runtimeChatHistoryManager()?.mossPluginUserTimes(modules.time_anchor_since)
+            .map_err(|err|err.to_string())?;
+        let current = super::MossExtensions::modules(storage)?;
+        if !current.time_anchor || current.time_anchor_since != modules.time_anchor_since {
+            return Err("读取期间 MOSS 时间感设置已变化。".into());
+        }
+        Ok(times)
+    }
+
+    fn moss_memory_kinds(&self) -> Result<Vec<&'static str>, String> {
+        let storage = self.hostManager.runtimeStorageHost.as_deref().ok_or("Missing MOSS storage.")?;
+        let modules = super::MossExtensions::modules(storage)?;
+        let mut kinds = Vec::new();
+        if modules.interests { kinds.push("interest"); }
+        if modules.episodes { kinds.push("recall"); }
+        Ok(kinds)
+    }
+
+    fn moss_extension_catalog(&self) -> Result<Vec<String>,String> {
+        let storage = self.hostManager.runtimeStorageHost.as_deref().ok_or("Missing MOSS storage.")?;
+        super::MossExtensions::advertised(storage)
+    }
+
+    fn moss_disabled_tools(&self) -> Result<Vec<&'static str>,String> {
+        let storage = self.hostManager.runtimeStorageHost.as_deref().ok_or("Missing MOSS storage.")?;
+        Ok(super::MossExtensions::modules(storage)?.disabled_tools())
+    }
+
+    fn moss_extension_query(&self, id: String, input: String)
+        -> futures_util::future::BoxFuture<'_, Result<Value,String>> {
+        Box::pin(async move {
+            super::MossExtensions::query(&self.runtimeBindings()?.toolHandler, &id, input).await
+        })
+    }
+
+    fn executeMossBrowserWindow(
+        &self,
+        command: operit_tools::tools::MossBrowserTool::MossBrowserCommand,
+    ) -> ToolRuntimeSupportFuture<'_, Result<operit_plugin_sdk::javascript::JsToolCallResultData, String>> {
+        let service = super::RuntimeDeviceSurfaceService::RuntimeDeviceSurfaceService::getInstance(&self.hostManager);
+        let hostManager = self.hostManager.clone();
+        Box::pin(async move {
+            let storage = self.hostManager.runtimeStorageHost.clone()
+                .ok_or("Browser window automation requires runtime storage")?;
+            let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone())
+                .identity()?.nodeId;
+            let policy = operit_store::NetworkControlStore::NetworkControlStore::new(storage)?;
+            if !policy.nodeHasCapability(&node, "runtime.execute", None)? {
+                return Err("This device has not granted runtime execution access".into());
+            }
+            command.validate()?;
+            if hostManager.managedBrowserHost.is_some() {
+                executeMossBrowserCdp(&hostManager, command).await
+            } else {
+                service.executeMossBrowserWindow(command).await
+            }
+        })
+    }
+
+    fn executeMossNodeSettings<'a>(
+        &'a self, origin: &'a str, command: Value,
+    ) -> ToolRuntimeSupportFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            super::MossNodeSettings::receive(&self.runtimeBindings()?.toolHandler, origin, command).await
+        })
+    }
+
+    fn routeMossScheduleCommand(&self, command: Value)
+        -> futures_util::future::BoxFuture<'_, Result<Value, String>> {
+        Box::pin(self.route_moss_tool(command))
+    }
+
+    fn mossScheduleCommand(&self, command: Value) -> futures_util::future::BoxFuture<'_, Result<Value, String>> {
+        Box::pin(self.receive_moss_command(command))
     }
 
     /// Shares the same identity-bound repository used by chat execution.
@@ -367,9 +690,34 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     fn closeDeviceTransports(&self, owner: &str) {
         if let Some(runtime)=self.deviceToolRuntime.get() {runtime.close_transports(owner);}
     }
+    fn pairedDeviceSession(&self, node: &str) -> Result<String, String> {
+        self.deviceToolRuntime.get().ok_or("Device tool routing is not initialized")?
+            .paired_device_session(node)
+    }
 
     fn executeDeviceTool(&self, request: operit_plugin_sdk::javascript::JsToolCallRequest)
         -> operit_plugin_sdk::javascript::JsExecutionCompletion<operit_plugin_sdk::javascript::JsToolCallResult> {
+        if let Some(device) = request.device.as_ref().filter(|device|
+            device.action != operit_plugin_sdk::javascript::JsDeviceToolAction::Cancel
+                && super::MossDeployment::in_turn()
+        ) {
+            // Only the native, addressed extension query uses the connector's own target scope.
+            let extension = super::MossExtensions::is_extension_request(&request, &device.node_id);
+            let directory = if extension { self.moss_extension_routes() } else { self.moss_routes() };
+            let check = directory.and_then(|routes| {
+                if routes.nodes.iter().any(|node| node.nodeId == device.node_id
+                    && (!extension || node.canExecute || node.nodeId == routes.currentNodeId)) {
+                    Ok(())
+                } else if extension {
+                    Err("The extension device is no longer available in this Space.".to_string())
+                } else {
+                    Err("This device is not selected for MOSS. Review device selection.".to_string())
+                }
+            });
+            if let Err(error) = check {
+                return Box::pin(async move { operit_tools::tools::DeviceTools::failure(error) });
+            }
+        }
         match self.deviceToolRuntime.get() {
             Some(runtime) => runtime.dispatch(request),
             None => Box::pin(async { operit_tools::tools::DeviceTools::failure("Device tool routing is not initialized") }),
@@ -386,11 +734,11 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Reads the current routing state from the installed outer Core proxy.
     #[allow(non_snake_case)]
     fn coreNodeRouteState(&self) -> Result<RuntimeCoreNodeRouteState, String> {
-        let runtime = self
-            .coreNodeToolRuntime
-            .load_full()
-            .ok_or_else(|| "CoreNode routing is not initialized".to_string())?;
-        runtime.coreNodeRouteState()
+        if super::MossDeployment::in_turn() {
+            self.moss_routes()
+        } else {
+            self.raw_routes()
+        }
     }
 
     /// Installs the route change controller supplied by the owning Core application.
@@ -1118,11 +1466,31 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
 }
 
 impl RuntimeToolSupport {
+    pub(super) fn call_model(&self, request: RuntimeChatCallRequest, notify: bool)
+        -> ToolRuntimeSupportFuture<'_, Result<String, String>> {
+        let prepare = self.prepareModelCall(request, None, notify);
+        Box::pin(async move { prepare().await.map(|(_, text)| text) })
+    }
+
+    pub(super) fn raw_routes(&self) -> Result<RuntimeCoreNodeRouteState, String> {
+        let runtime = self
+            .coreNodeToolRuntime
+            .load_full()
+            .ok_or_else(|| "CoreNode routing is not initialized".to_string())?;
+        runtime.coreNodeRouteState()
+    }
+
     /// Captures the originating chat before creating the local provider future on its executor.
     fn prepareFunctionalModel(
         &self,
         request: RuntimeChatCallRequest,
         sampling: Option<mcp_inputs::SamplingOptions>,
+    ) -> impl FnOnce() -> ToolRuntimeSupportFuture<'static, Result<(String, String), String>> + Send + 'static {
+        self.prepareModelCall(request, sampling, true)
+    }
+
+    fn prepareModelCall(
+        &self, request: RuntimeChatCallRequest, sampling: Option<mcp_inputs::SamplingOptions>, notify: bool,
     ) -> impl FnOnce() -> ToolRuntimeSupportFuture<'static, Result<(String, String), String>> + Send + 'static {
         let chatId = operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolRuntimeContext()
             .and_then(|context| context.callerChatId);
@@ -1130,8 +1498,8 @@ impl RuntimeToolSupport {
         let hostManager = self.hostManager.clone();
         let chatRuntimeHolder = self.chatRuntimeHolder.clone();
         move || Box::pin(async move {
-            let modelErrors = operit_host_api::tracked_lock!("chatRuntimeHolder", chatRuntimeHolder)
-                .getCore(ChatRuntimeSlot::MAIN).messageProcessingDelegate.toastEventFlow.clone();
+            let modelErrors = if notify { Some(operit_host_api::tracked_lock!("chatRuntimeHolder", chatRuntimeHolder)
+                .getCore(ChatRuntimeSlot::MAIN).messageProcessingDelegate.toastEventFlow.clone()) } else { None };
             let providerErrors = modelErrors.clone();
             let bindings = bindings?;
             let mut service =
@@ -1172,14 +1540,14 @@ impl RuntimeToolSupport {
                         preserve_think_in_history: true,
                         enable_retry: false,
                         on_non_fatal_error: Some(Arc::new(move |error| {
-                            providerErrors.set_value(Some(error.to_string()));
+                            if let Some(events) = &providerErrors { events.set_value(Some(error.to_string())); }
                         })),
                         on_tool_invocation: None,
                     })
                     .await
                     .map_err(|error| {
                         let message = error.to_string();
-                        modelErrors.set_value(Some(message.clone()));
+                        if let Some(events) = &modelErrors { events.set_value(Some(message.clone())); }
                         message
                     })?
             };
@@ -1207,7 +1575,7 @@ impl RuntimeToolSupport {
             };
             ensure_response_completed(response.as_ref()).map_err(|error| {
                 let message = error.to_string();
-                modelErrors.set_value(Some(message.clone()));
+                if let Some(events) = &modelErrors { events.set_value(Some(message.clone())); }
                 message
             })?;
             let completedAtMs = operit_host_api::TimeUtils::currentTimeMillis();

@@ -1,3 +1,4 @@
+mod notification;
 mod packages;
 use std::collections::BTreeMap;
 use std::fs;
@@ -44,34 +45,9 @@ impl SystemOperationHost for LinuxSystemOperationHost {
     }
 
     fn sendNotification(&self, request: SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
-        Box::pin(operit_host_native_common::runNativeBlockingOperation("system-notification", move || {
-            let title = if request.title.trim().is_empty() {
-                "Notification"
-            } else {
-                &request.title
-            };
-            let output = Command::new("notify-send")
-                .arg(title)
-                .arg(&request.message)
-                .output()
-                .map_err(|error| HostError::new(format!("Failed to send notification: {error}")))?;
-            if output.status.success() {
-                return Ok(());
-            }
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stderr = stderr.trim();
-            if stderr.is_empty() {
-                Err(HostError::new(format!(
-                    "Notification command exited with {status}",
-                    status = output.status
-                )))
-            } else {
-                Err(HostError::new(format!(
-                    "Notification command exited with {status}: {stderr}",
-                    status = output.status
-                )))
-            }
-        }))
+        Box::pin(operit_host_native_common::runNativeBlockingOperation(
+            "system-notification", move || notification::send(request),
+        ))
     }
 
     async fn modifySystemSetting(

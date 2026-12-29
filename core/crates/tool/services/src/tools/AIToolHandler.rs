@@ -45,6 +45,9 @@ use serde_json::{json, Value};
 
 use crate::runtime_support::{ToolRuntimeDependencies, ToolRuntimeSupport};
 
+#[path = "BoundMcpInvocation.rs"]
+mod bound_mcp_invocation;
+
 /// Classifies file-bound invocation failures as policy restrictions or invalid requests.
 #[derive(Debug, PartialEq, Eq)]
 enum WorkspaceBoundaryError {
@@ -865,8 +868,10 @@ impl AIToolHandler {
     /// Runs access validation and asynchronously obtains every required approval.
     async fn executeAccessPreflightAsync(
         &self,
+        request: &ToolCall,
         tool: &AITool,
         accessSpec: ToolAccessSpec,
+        unattended: bool,
     ) -> Result<ToolAccessSpec, ToolResult> {
         let permissionSystem = self.getToolPermissionSystem();
         let chatId = ToolExecutionManager::currentToolRuntimeContext()
@@ -898,6 +903,22 @@ impl AIToolHandler {
             (true, Err(WorkspaceBoundaryError::RequiresApproval(reason))) => Some(reason),
             (true, Ok(())) => None,
         };
+        let requiresNonFileWriteApproval = mode == AiPermissionMode::WorkspaceWrite
+            && accessSpec.effect == ToolEffect::WRITE
+            && matches!(accessSpec.boundary, ToolBoundary::None);
+        if unattended && (policyOverrideReason.is_some() || requiresNonFileWriteApproval) {
+            if let Some(run) = ToolExecutionManager::background_run() {
+                let reason = policyOverrideReason.as_deref()
+                    .unwrap_or("This operation requires approval outside workspace file access.");
+                return match run.request_approval(request, &accessSpec, reason) {
+                    Ok(true) => Ok(accessSpec),
+                    Ok(false) => Err(Self::failedInvocation(tool, "Awaiting your decision in Moss tasks.".into())),
+                    Err(error) => Err(Self::failedInvocation(tool, error)),
+                };
+            }
+            return Err(Self::failedInvocation(tool,
+                "This tool requires interactive approval and was skipped by the scheduled task.".into()));
+        }
         let policyOverrideApproved = if let Some(reason) = policyOverrideReason.as_deref() {
             let approved = permissionSystem
                 .checkSandboxEscapeApprovalAsync(tool, chatId.clone())
@@ -924,11 +945,7 @@ impl AIToolHandler {
             false
         };
 
-        if mode == AiPermissionMode::WorkspaceWrite
-            && accessSpec.effect == ToolEffect::WRITE
-            && matches!(accessSpec.boundary, ToolBoundary::None)
-            && !policyOverrideApproved
-        {
+        if requiresNonFileWriteApproval && !policyOverrideApproved {
             let approved = permissionSystem
                 .checkSandboxEscapeApprovalAsync(tool, chatId.clone())
                 .await
@@ -1069,16 +1086,19 @@ impl AIToolHandler {
         policy: ToolExecutionPolicy,
     ) -> Result<Vec<ToolResult>, String> {
         let context = ToolInvocationContext::capture(self.clone()).withPolicy(&policy);
-        if matches!(policy, ToolExecutionPolicy::Ai) {
+        // The background worker already owns its task. Keep preflight and
+        // completion in its scope, including calls through package_proxy.
+        if matches!(policy, ToolExecutionPolicy::Ai | ToolExecutionPolicy::Unattended)
+            && ToolExecutionManager::background_run().is_none() {
             if let Ok(target) = request.resolveTarget() {
                 if target.name.split_once(':').is_some() {
-                    return self.executePackageInBackground(request, policy, context, target.name).await;
+                    return self.executePackageInBackground(request, policy, context, target.name, None).await;
                 }
             }
         }
         let mut handler = self.clone();
         operit_util::AppLogger::AppLogger::batch_future_file_writes(
-            context.clone().scope(handler.executeInvocationInContext(request, policy, &context)),
+            context.clone().scope(handler.executeInvocationInContext(request, policy, &context, false)),
         ).await
     }
 
@@ -1090,7 +1110,7 @@ impl AIToolHandler {
     /// Transfers package ownership to the Host scheduler before starting a bounded foreground wait.
     async fn executePackageInBackground(
         &self, request: &ToolCall, policy: ToolExecutionPolicy,
-        context: ToolInvocationContext, toolName: String,
+        context: ToolInvocationContext, toolName: String, boundMcpOrigin: Option<&str>,
     ) -> Result<Vec<ToolResult>, String> {
         use crate::PackageExecution::{waitBudget, PACKAGE_CALL_WAIT_MS};
 
@@ -1103,16 +1123,24 @@ impl AIToolHandler {
         let scheduler = self.getContext().hostRuntimeTaskSchedulerHost
             .ok_or("Runtime task scheduler host is unavailable")?;
         let manager = self.packageExecutions();
-        let execution = manager.create(toolName.clone(), &context)?;
+        let execution = match (boundMcpOrigin, context.turnSnapshot()) {
+            (Some(origin), None) => manager.deviceTrial(toolName, origin)?,
+            _ => manager.create(toolName, &context)?,
+        };
+        let boundMcp = boundMcpOrigin.is_some();
         let running = execution.clone();
         let request = request.clone();
         let mut handler = self.clone();
         let task: operit_host_api::HostRuntimeAsyncTask = Box::new(move || Box::pin(async move {
             let output = running.clone().scope(context.clone().scope(async {
                 operit_util::AppLogger::AppLogger::batch_future_file_writes(
-                    handler.executeInvocationInContext(&request, policy, &context),
+                    handler.executeInvocationInContext(&request, policy, &context, boundMcp),
                 ).await
             })).await;
+            // Release the owning permission session before waking a waiter
+            // that may shut down this Core as soon as it sees completion.
+            drop(handler);
+            drop(context);
             running.finish(output);
         }));
         if let Err(error) = scheduler.scheduleHostRuntimeBlockingAsyncTask("package-execution", task) {
@@ -1122,7 +1150,7 @@ impl AIToolHandler {
     }
 
     /// Executes under the native caller context and dispatches lifecycle hooks only for AI requests.
-    async fn executeInvocationInContext(&mut self, request: &ToolCall, policy: ToolExecutionPolicy, context: &ToolInvocationContext) -> Result<Vec<ToolResult>, String> {
+    async fn executeInvocationInContext(&mut self, request: &ToolCall, policy: ToolExecutionPolicy, context: &ToolInvocationContext, boundMcp: bool) -> Result<Vec<ToolResult>, String> {
         let resolved = match request.resolveTarget() {
             Ok(resolved) => resolved,
             Err(error) => {
@@ -1143,6 +1171,34 @@ impl AIToolHandler {
         let legacyTool = request.toLegacyTool();
         let tool = || &legacyTool;
         let isAiInvocation = matches!(policy, ToolExecutionPolicy::Ai);
+        let unattended = matches!(policy, ToolExecutionPolicy::Unattended);
+        let usesAiPermissions = isAiInvocation || unattended;
+        if request.name == "switch_core" && context.turnSnapshot()
+            .and_then(|turn| turn.callerChatId.as_deref())
+            == Some(operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID)
+        {
+            return Ok(vec![Self::failedInvocation(tool(),
+                "Use a device tool or manage_moss_schedules. Moss keeps the foreground turn on this device.".into())]);
+        }
+        if unattended && request.name == crate::runtime_support::MOSS_EXTENSION_TOOL_NAME {
+            return Ok(vec![Self::failedInvocation(tool(),
+                "MOSS extension queries require the foreground conversation.".into())]);
+        }
+        if unattended && request.name == crate::runtime_support::MOSS_MEMORY_TOOL_NAME {
+            return Ok(vec![Self::failedInvocation(tool(),
+                "Unattended tasks receive scoped memory in their instructions.".into())]);
+        }
+        if unattended && request.name == crate::runtime_support::MOSS_SCHEDULE_TOOL_NAME {
+            return Ok(vec![Self::failedInvocation(tool(),
+                "Manage scheduled tasks from the Moss conversation.".into())]);
+        }
+        if unattended && matches!(BuiltinToolName::from_name(&request.name),
+            Some(BuiltinToolName::SendNotification | BuiltinToolName::CreateNewChat |
+                BuiltinToolName::SwitchChat | BuiltinToolName::SwitchCore | BuiltinToolName::SendMessageToAi |
+                BuiltinToolName::SendMessageToAiStreaming)) {
+            return Ok(vec![Self::failedInvocation(tool(),
+                "Scheduled tasks publish their result through the Moss summary.".into())]);
+        }
         let logExecution = if isAiInvocation {
             ChainLogger::info
         } else {
@@ -1168,7 +1224,7 @@ impl AIToolHandler {
         let package = request.name.split_once(':').map(|(package, _)| package);
         let span = operit_host_api::profile::Span::new("tool", &request.name, package);
         let execution = span.track(async {
-            if isAiInvocation
+            if usesAiPermissions
                 && self.getToolPermissionSystem().getAiPermissionMode().map_err(|error| error.to_string())?
                     == AiPermissionMode::Disabled
             {
@@ -1177,32 +1233,42 @@ impl AIToolHandler {
                 )]);
             }
             // Reading admitted executions must not queue behind the package hooks being observed.
-            if isAiInvocation && request.name != "package_wait" {
+            if usesAiPermissions && request.name != "package_wait" {
                 let interception = self.checkToolInterception(tool()).await?;
                 if let AIToolHookDecision::Block(_) = interception {
                     return Ok(vec![Self::toolInterceptionResult(tool(), interception)]);
                 }
             }
-            if !self.getToolExecutorOrActivate(&request.name).await? {
+            let executor = if boundMcp {
+                self.boundMcpExecutor(&request.name)?
+            } else if !self.getToolExecutorOrActivate(&request.name).await? {
                 let package = request.name.split_once(':').map(|(package, _)| package);
                 let names = self.getPublicToolNames().into_iter().filter(|name|
                     package.is_some_and(|package| name.split_once(':').is_some_and(|(candidate, _)| candidate == package))
                 ).collect::<Vec<_>>();
                 let options = if names.is_empty() { String::new() } else { format!(" Registered tools in this package: {}.", names.join(", ")) };
                 return Ok(vec![Self::failedInvocation(tool(), format!("Tool not found: {}.{options} Check the available tool definitions for the exact name and parameters.", request.name))]);
-            }
-            let executor = self.getToolExecutor(&request.name)
-                .ok_or_else(|| format!("Registered executor disappeared: {}", request.name))?;
-            let prepared = match executor.prepare(request, context, isAiInvocation) {
+            } else {
+                self.getToolExecutor(&request.name)
+                    .ok_or_else(|| format!("Registered executor disappeared: {}", request.name))?
+            };
+            let prepared = match executor.prepare(request, context, usesAiPermissions) {
                 Ok(prepared) => prepared,
                 Err(error) => return Ok(vec![Self::failedInvocation(tool(), format!("Invalid tool invocation: {error}"))]),
             };
-            if isAiInvocation {
-                if let Some(access) = prepared.access {
-                    if let Err(denied) = self.executeAccessPreflightAsync(tool(), access).await {
+            if usesAiPermissions {
+                if let Some(access) = prepared.access.clone() {
+                    if let Err(denied) = self.executeAccessPreflightAsync(request, tool(), access, unattended).await {
                         return Ok(vec![denied]);
                     }
                 }
+                if unattended {
+                    if let Some(run) = ToolExecutionManager::background_run() {
+                        run.admit(request, prepared.access.as_ref())?;
+                    }
+                }
+            }
+            if isAiInvocation {
                 self.notifyToolExecutionStarted(tool());
             }
             let collected = prepared.invoke.await;
@@ -2260,6 +2326,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
 
+    include!("MossToolPkgAcceptance.rs");
+
     /// Verifies accepted storage paths resolve to one canonical identity and reject escapes.
     #[test]
     fn directory_paths_resolve_to_canonical_owned_storage() {
@@ -2437,6 +2505,9 @@ mod tests {
         &'a self,
         request: RuntimeChatCallRequest,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> {
+        if self.package_assets.is_some_and(|assets| assets.iter().any(|a| a.name=="moss_margins_fixture.toolpkg")) {
+            return Box::pin(async move { moss_toolpkg_acceptance::reader(request) });
+        }
         assert_eq!(request.functionType, operit_model::FunctionType::FunctionType::AUDIO_RECOGNITION);
         let id = request.turns[1].content.strip_prefix("<link type=\"audio\" id=\"")
             .and_then(|text| text.strip_suffix("\"></link>\n\nUser context:\nTranscribe this"))
@@ -2444,6 +2515,10 @@ mod tests {
         let audio = operit_util::MediaPoolManager::MediaPoolManager::get_media(id).unwrap();
         assert_eq!(audio.mime_type, "audio/mp4");
         Box::pin(async { Ok("<think>internal</think>hello".into()) })
+    }
+    fn moss_user_times(&self) -> Result<Vec<i64>,String> {
+        assert!(self.package_assets.is_some_and(|assets| assets.iter().any(|a| a.name=="moss_jiwen_fixture.toolpkg")));
+        Ok(vec![1_800_000_000_000, 1_799_952_000_000])
     }
     }
 
@@ -3015,8 +3090,8 @@ mod tests {
     }
 
     /// Publishes verified bytes and keeps every externally returned destination virtual.
-    #[test]
-    fn vfs_transfer_publishes_verified_chunks_and_reads_bounded_ranges() {
+    #[tokio::test]
+    async fn vfs_transfer_publishes_verified_chunks_and_reads_bounded_ranges() {
         use base64::{Engine, engine::general_purpose::STANDARD};
         use sha2::{Digest, Sha256};
         let fixture = TransferFixture::new();
@@ -3037,7 +3112,7 @@ mod tests {
         let hash = format!("{:x}", Sha256::digest(b"hello world"));
         let commit = transfer_data(tools.fsTransferCommit(&transfer_call("__fs_transfer_commit", &[
             ("transfer_id", id), ("expected_sha256", &hash),
-        ])));
+        ])).await);
         assert_eq!(commit["path"], destination);
         assert_eq!(commit["size"], 11);
         assert_eq!(commit["sha256"], hash);
@@ -3054,8 +3129,8 @@ mod tests {
     }
 
     /// Failed size and hash checks discard partial sessions without publishing files.
-    #[test]
-    fn vfs_transfer_integrity_failure_discards_the_partial_session() {
+    #[tokio::test]
+    async fn vfs_transfer_integrity_failure_discards_the_partial_session() {
         use base64::{Engine, engine::general_purpose::STANDARD};
         let fixture = TransferFixture::new();
         let tools = &fixture.tools;
@@ -3071,14 +3146,14 @@ mod tests {
             ])));
             let result = tools.fsTransferCommit(&transfer_call("__fs_transfer_commit", &[
                 ("transfer_id", id), ("expected_sha256", "invalid"),
-            ]));
+            ])).await;
             assert!(!result.success);
             assert!(result.error.unwrap().starts_with(reason));
             assert!(!files.fileExists(&destination).unwrap().exists);
             assert!(!files.fileExists(&format!("/operitapp/data/transfers/operit-part-{id}")).unwrap().exists);
             let retry = tools.fsTransferCommit(&transfer_call("__fs_transfer_commit", &[
                 ("transfer_id", id), ("expected_sha256", "invalid"),
-            ]));
+            ])).await;
             assert!(!retry.success);
             assert!(retry.error.unwrap().starts_with("Unknown or finished transfer session"));
         }
@@ -3128,6 +3203,67 @@ mod tests {
             let display = xml.attributes.as_ref().unwrap().get("display")
                 .map(|value| serde_json::from_str::<operit_plugin_sdk::js_sdk::tool_display::ToolDisplayDeclaration>(value).unwrap());
             assert_eq!(display, expected, "{markup}");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn bound_mcp_requires_the_authenticated_device_and_isolates_its_context() {
+        let fixture = PipelineFixture::new();
+        let mut handler = fixture.handler.clone();
+        handler.authenticatedExtensionOwner = None;
+        assert!(handler.boundMcpContext("desktop").is_ok());
+        assert!(handler.boundMcpContext(" phone").is_err());
+        assert!(fixture.handler.boundMcpContext("desktop").is_err());
+        for policy in [ToolExecutionPolicy::Direct, ToolExecutionPolicy::Ai] {
+            let inbound = ToolInvocationContext::capture(handler.clone()).withPolicy(&policy);
+            inbound.clone().scope(async {
+                assert!(handler.boundMcpContext("phone").is_err());
+            }).await;
+            inbound.with_terminal_origin("phone").scope(async {
+                assert!(handler.boundMcpContext("other").is_err());
+                let trial = handler.boundMcpContext("phone").unwrap();
+                assert!(trial.isAiCall());
+                assert!(trial.turnSnapshot().is_none());
+                assert!(trial.terminal_origin().is_none());
+                trial.scope(async {
+                    assert!(handler.boundMcpContext("phone").is_err());
+                }).await;
+            }).await;
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn bound_mcp_preserves_only_the_foreground_moss_turn() {
+        use operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID;
+        let fixture = PipelineFixture::new();
+        let mut handler = fixture.handler.clone();
+        handler.authenticatedExtensionOwner = None;
+        for chat in [MOSS_CHAT_ID, "ordinary-chat"] {
+            let turn = ToolRuntimeContext {
+                callerName: Some("current participant".into()),
+                callerChatId: Some(chat.into()),
+                callerParticipantId: Some("current".into()),
+                workspacePath: None, workspaceFolders: vec![],
+                extensionOwner: "registered-configuration".into(),
+                executionData: serde_json::Map::from_iter([("language".into(), json!("zh"))]),
+            };
+            ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), async {
+                assert!(handler.boundMcpContext("desktop").is_err());
+                for policy in [ToolExecutionPolicy::Direct, ToolExecutionPolicy::Ai] {
+                    let active = ToolInvocationContext::capture(handler.clone()).withPolicy(&policy);
+                    active.scope(async {
+                        let trial = handler.boundMcpContext("desktop");
+                        if chat == MOSS_CHAT_ID && matches!(policy, ToolExecutionPolicy::Ai) {
+                            let admitted = trial.unwrap();
+                            assert!(admitted.isAiCall());
+                            assert_eq!(admitted.turnSnapshot(), Some(&turn));
+                        } else {
+                            assert!(trial.is_err());
+                        }
+                        assert!(fixture.handler.boundMcpContext("desktop").is_err());
+                    }).await;
+                }
+            }).await;
         }
     }
 
@@ -4257,6 +4393,19 @@ mod tests {
             }
         }
         hooks.take();
+        let approvalRequests = Arc::new(AtomicUsize::new(0));
+        let observedApprovals = approvalRequests.clone();
+        permissions.setAsyncPermissionRequester(move |_, _, _| {
+            observedApprovals.fetch_add(1, Ordering::SeqCst);
+            async { crate::tools::ToolPermissionSystem::PermissionRequestResult::DENY }
+        });
+        let unattended = fixture.handler.executeToolInvocation(&request, ToolExecutionPolicy::Unattended).await.unwrap();
+        decoded += 1;
+        assert!(!unattended[0].success);
+        assert_eq!(approvalRequests.load(Ordering::SeqCst), 0);
+        assert_eq!(EXECUTED.load(Ordering::SeqCst), 0);
+        // Unattended calls still pass policy interception without an interactive lifecycle.
+        assert_eq!(hooks.take(), ["intercept"]);
         let allowed = fixture.handler.executeToolInvocation(&request,ToolExecutionPolicy::Direct).await.unwrap();
         assert!(allowed[0].success);
         assert_eq!(DECODED.load(Ordering::SeqCst),decoded + 1);
@@ -4368,7 +4517,8 @@ mod tests {
         let output = first["output"].as_array().into_iter().flatten()
             .chain(progress["output"].as_array().into_iter().flatten()).collect::<Vec<_>>();
         assert_eq!(output.len(), 1);
-        assert_eq!(output[0]["value"], "first");
+        // Only fragments carry offset and value fields. A whole entry stays a string.
+        assert_eq!(output[0], "first");
         release.notify_one();
         let wait = ToolCall { name: "package_wait".into(), parameters: BTreeMap::from([("execution_id".into(), json!(id))]) };
         let completed = hostTimeout(2_000, async {

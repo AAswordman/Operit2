@@ -1,6 +1,6 @@
 //! Provider protocol routing for model discovery.
 
-mod endpoint;
+pub(crate) mod endpoint;
 mod gemini;
 mod request;
 mod response;
@@ -76,6 +76,30 @@ impl DiscoveryProtocol {
             Self::Anthropic => request::anthropic_headers(&custom_headers),
             _ => request::bearer_headers(self, provider, &custom_headers),
         }
+    }
+
+    pub(super) fn split_inventory(
+        self,
+        response: &Value,
+        operation: &ProviderOperationSpec,
+    ) -> Result<(Vec<AvailableProviderModel>, Vec<super::MediaModel>), String> {
+        if matches!(self, Self::Codex | Self::Gemini) {
+            return Ok((self.parse_response(response, operation)?, Vec::new()));
+        }
+        let mut media = Vec::new();
+        let mut chat = Vec::new();
+        for row in response::model_items(response, operation)? {
+            let id = response::model_id(row, operation)?;
+            if let Some(kind) = super::media_family(&id, row) {
+                media.push(super::MediaModel { id, kind });
+            } else {
+                chat.push(response::parse_item(row, operation)?);
+            }
+        }
+        let reserved: std::collections::HashSet<_> = media.iter()
+            .map(|model| model.id.to_ascii_lowercase()).collect();
+        chat.retain(|model| !reserved.contains(&model.modelId.to_ascii_lowercase()));
+        Ok((chat, media))
     }
 
     /// Selects catalog-declared response items and parses them with the discovery protocol.

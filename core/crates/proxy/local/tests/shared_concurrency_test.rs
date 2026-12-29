@@ -51,6 +51,10 @@ impl TestRuntimeStorageHost {
 }
 
 impl RuntimeStorageHost for TestRuntimeStorageHost {
+    fn openWriteSession(&self, path: &str) -> HostResult<Option<Box<dyn operit_host_api::RuntimeStorageWriteSession>>> {
+        self.inner.openWriteSession(path)
+    }
+
     /// Uses the real transaction journal required by preference initialization.
     fn openTransactionDatabase(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
         self.inner.openTransactionDatabase(path)
@@ -123,6 +127,10 @@ impl RuntimeStorageHost for TestRuntimeStorageHost {
 }
 
 impl RuntimeSqliteHost for TestRuntimeStorageHost {
+    fn runtimeStorage(&self) -> Option<Arc<dyn RuntimeStorageHost>> {
+        self.inner.runtimeStorage()
+    }
+
     /// Opens a SQLite database through the native test host.
     fn openSqliteDatabase(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
         self.inner.openSqliteDatabase(path)
@@ -460,6 +468,8 @@ async fn skipped_file_states_recover_without_structured_initialization() {
         let originals = source_journal.skippedOperations().unwrap();
         assert_eq!(originals.len(), 2);
         let target = register_test_runtime_roots();
+        operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(target.clone(), "runtime/sync")
+            .subscribe(&["workspaces/project".into()]).unwrap();
         let journal = SyncOperationStore::new(target.clone(), "runtime/sync");
         journal.receiveOperations(&originals).unwrap();
         target.openTransactionDatabase("runtime/sync/transactions.sqlite").unwrap()
@@ -486,7 +496,27 @@ async fn skipped_file_states_recover_without_structured_initialization() {
         RuntimeFileSyncStore::new(target.clone(), "runtime/sync").writeBlob(&reference, &files.readBlob(&reference).unwrap()).unwrap();
         assert_eq!(app.syncApplyOperations(json!([winner])).await.unwrap()["pending"], 0);
         assert!(journal.skippedOperations().unwrap().is_empty());
-        assert_eq!(target.readBytes(path).unwrap(), b"winner");
+        assert!(!target.exists(path).unwrap());
+        let waiting = app.syncClock().unwrap();
+        assert_eq!(waiting["pending"], 0);
+        assert_eq!(waiting["pendingBlobs"].as_array().unwrap().len(), 1);
+        // A newer complete state must supersede missing older blobs without a blocked recovery intent.
+        files.writeBytes(path, b"winner-v3").unwrap();
+        assert_eq!(discovery.scan().unwrap(), 1);
+        let winner = source_journal.operationsSince(&journal.receipt().unwrap(), &[], 100).unwrap().pop().unwrap();
+        // Deliver through the real application boundary so it can replace the
+        // deferred descriptor before the next download plan is captured.
+        let reference = RuntimeFileSyncStore::requiredBlob(&winner).unwrap().unwrap();
+        assert_eq!(app.syncApplyOperations(json!([winner])).unwrap()["pending"], 0);
+        let changed = app.syncClock().unwrap();
+        assert_eq!(changed["pendingBlobs"].as_array().unwrap().len(), 1);
+        assert_ne!(changed["pendingBlobs"], waiting["pendingBlobs"]);
+        assert!(journal.skippedOperations().unwrap().is_empty());
+        assert!(!target.exists(path).unwrap());
+        RuntimeFileSyncStore::new(target.clone(), "runtime/sync").writeBlob(&reference, &files.readBlob(&reference).unwrap()).unwrap();
+        assert_eq!(app.syncClock().unwrap()["pendingBlobs"], json!([]));
+        assert!(journal.skippedOperations().unwrap().is_empty());
+        assert_eq!(target.readBytes(path).unwrap(), b"winner-v3");
         assert_eq!(source.modifiedAt(path).unwrap(), target.modifiedAt(path).unwrap());
         assert_eq!(app.syncApplyOperations(json!([])).await.unwrap()["applied"], 0);
         assert_eq!(app.syncClock().await.unwrap()["pending"], 0);

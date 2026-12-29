@@ -120,9 +120,19 @@ private:
   Display *display_ = nullptr;
   int preview_pid_ = 0, preview_input_ = -1;
   std::string preview_id_;
+  Window clipboard_window_ = 0;
+  Atom clipboard_atom_ = None, targets_atom_ = None, utf8_atom_ = None;
+  std::string clipboard_text_;
+  Window input_window_ = 0;
+  bool input_browser_ = false;
+  std::string input_target_;
+  Rect input_bounds_;
+  bool input_bounds_valid_ = false;
   std::set<int> keys_, buttons_;
   Display *display();
   void input(const Json &target, const Json &events);
+  void type_text(const std::string &text);
+  bool serve_clipboard_requests();
   void text(const Json &target, const std::string &text, bool replace,
             const Json &resource);
   void action(const std::string &operation, const Json &parameters);

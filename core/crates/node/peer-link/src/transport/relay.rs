@@ -6,7 +6,7 @@ use super::{
 use crate::{PeerConnection, PeerEndpoint, PeerListener, PeerTransport};
 use async_trait::async_trait;
 use operit_host_api::HostManager::HostManager;
-use operit_relay_protocol::{self as wire, RelayConfig, Request, Response};
+use operit_relay_protocol::{self as wire, RelayConfig, RelayInvitation, Request, Response};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch, Mutex};
 #[path = "relay_path.rs"]
@@ -84,6 +84,28 @@ impl ByteConnection for Socket {
     }
 }
 
+/// Requests a group-scoped credential for an existing WSS deployment.
+pub async fn enrollment(host: &HostManager, config: &RelayConfig) -> Result<Option<wire::RelayEnrollment>, String> {
+    if !config.server.starts_with("wss://") {
+        return Ok(None);
+    }
+    let socket = Socket::open(host, &config.server, wire::MAX_CONTROL_BYTES).await?;
+    let response = async {
+        socket.command(&Request::Enrollment {
+            version: wire::VERSION, token: config.accessToken.clone(), group: config.group()?,
+        }).await?;
+        match socket.response().await {
+            Ok(Response::Enrollment { token }) => wire::RelayEnrollment::from_config(config, token).map(Some),
+            // Existing v3 relays explicitly reject the unknown control command.
+            Err(code) if matches!(code.as_str(), "RELAY_INVALID_REQUEST" | "RELAY_ENROLLMENT_UNAVAILABLE") => Ok(None),
+            Err(error) => Err(error),
+            Ok(_) => Err("Unexpected relay enrollment response".into()),
+        }
+    }.await;
+    socket.close().await;
+    response
+}
+
 /// Requests a relay data path, returning only after its receiving endpoint is ready.
 pub(super) async fn connect(
     host: &HostManager,
@@ -96,18 +118,46 @@ pub(super) async fn connect(
     if server != wire::server_url(&config.server)? {
         return Err("Relay endpoint does not match the configured server".into());
     }
-    let socket = Socket::open(host, &server, maximum).await?;
+    dial(host, source, target, maximum, &server, endpoint, &config.accessToken, config.group()?).await
+}
+
+/// Opens a pairing carrier without installing a relay configuration on the scanner.
+pub(super) async fn connect_invitation(
+    host: &HostManager,
+    source: PeerEndpoint,
+    target: PeerEndpoint,
+    maximum: usize,
+    invitation: &RelayInvitation,
+) -> Result<Arc<dyn PeerConnection>, String> {
+    let (server, endpoint) = wire::parse_endpoint(&target.address)?;
+    if !server.starts_with("wss://") || !invitation.valid() {
+        return Err("Invalid secure relay invitation".into());
+    }
+    dial(host, source, target, maximum, &server, endpoint, &invitation.token, invitation.group.clone()).await
+}
+
+async fn dial(
+    host: &HostManager,
+    source: PeerEndpoint,
+    target: PeerEndpoint,
+    maximum: usize,
+    server: &str,
+    endpoint: String,
+    token: &str,
+    group: String,
+) -> Result<Arc<dyn PeerConnection>, String> {
+    let socket = Socket::open(host, server, maximum).await?;
     socket
         .command(&if host.iceHost.is_some() { Request::DialIce {
-            version: wire::VERSION, token: config.accessToken.clone(), group: config.group()?, endpoint,
+            version: wire::VERSION, token: token.into(), group, endpoint,
         } } else { Request::Dial {
             version: wire::VERSION,
-            token: config.accessToken.clone(),
-            group: config.group()?,
+            token: token.into(),
+            group,
             endpoint,
         } })
         .await?;
-    let io = path::choose(host, &server, socket, true).await?;
+    let io = path::choose(host, server, socket, true).await?;
     Ok(FramedPeerConnection::new(
         source,
         target,

@@ -159,6 +159,7 @@ impl ToolPkgMessageTransformBridge {
     pub async fn prepareDisplays(handler: &AIToolHandler, chatId: &str, messages: &[ChatMessage], depths: &[i32], isEdit: bool) -> Result<Vec<CompiledTextTransformProgram>, String> {
         if messages.len() != depths.len() { return Err("Display context count does not match messages".into()); }
         let mut programs = vec![CompiledTextTransformProgram::default(); messages.len()];
+        if !super::ToolPkgHookBridgeSupport::accepts_chat_payload(Some(chatId)) { return Ok(programs); }
         let Some(state) = Self::stateFor(handler) else { return Ok(programs); };
         let revision = state.prepared.load().revision;
         let hooks = state.streamHooks.load().as_ref().clone();
@@ -232,6 +233,7 @@ impl ToolPkgMessageTransformBridge {
         handler: &AIToolHandler, chatId: &str, message: ChatMessage, stage: &str, depth: i32, isEdit: bool,
         program: &CompiledTextTransformProgram,
     ) -> Result<ChatMessage, String> {
+        if !super::ToolPkgHookBridgeSupport::accepts_chat_payload(Some(chatId)) { return Ok(message); }
         let Some(state) = Self::stateFor(handler) else { return Ok(message); };
         let hooks = if stage == "before_persist" {
             state.hooks.load().as_ref().clone()

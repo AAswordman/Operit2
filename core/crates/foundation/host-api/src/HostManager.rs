@@ -158,6 +158,8 @@ pub struct HostManager {
     pub fileSystemHost: Option<Arc<dyn FileSystemHost>>,
     pub webVisitHost: Option<Arc<dyn WebVisitHost>>,
     pub browserAutomationHost: Option<Arc<dyn BrowserAutomationHost>>,
+    /// Managed desktop Chromium stays available when the UI installs a workspace browser.
+    pub managedBrowserHost: Option<Arc<dyn BrowserAutomationHost>>,
     pub browserSessionHost: Option<Arc<dyn BrowserSessionHost>>,
     pub floatingWindowHost: Option<Arc<dyn crate::FloatingWindowHost>>,
     pub composeDslWebViewHost: Option<Arc<dyn ComposeDslWebViewHost>>,
@@ -217,6 +219,7 @@ impl HostManager {
             fileSystemHost: None,
             webVisitHost: None,
             browserAutomationHost: None,
+            managedBrowserHost: None,
             browserSessionHost: None,
             floatingWindowHost: None,
             composeDslWebViewHost: None,
@@ -264,6 +267,7 @@ impl HostManager {
             fileSystemHost: Some(host),
             webVisitHost: None,
             browserAutomationHost: None,
+            managedBrowserHost: None,
             browserSessionHost: None,
             floatingWindowHost: None,
             composeDslWebViewHost: None,
@@ -314,6 +318,7 @@ impl HostManager {
             fileSystemHost: Some(fileSystemHost),
             webVisitHost: Some(webVisitHost),
             browserAutomationHost: None,
+            managedBrowserHost: None,
             browserSessionHost: None,
             floatingWindowHost: None,
             composeDslWebViewHost: None,
@@ -365,6 +370,7 @@ impl HostManager {
             fileSystemHost: Some(fileSystemHost),
             webVisitHost: Some(webVisitHost),
             browserAutomationHost: None,
+            managedBrowserHost: None,
             browserSessionHost: None,
             floatingWindowHost: None,
             composeDslWebViewHost: None,
@@ -427,6 +433,7 @@ impl HostManager {
             fileSystemHost: Some(fileSystemHost),
             webVisitHost: Some(webVisitHost),
             browserAutomationHost: None,
+            managedBrowserHost: None,
             browserSessionHost: None,
             floatingWindowHost: None,
             composeDslWebViewHost: None,
@@ -612,6 +619,13 @@ impl HostManager {
     ) -> Self {
         self.localInferenceHost = Some(localInferenceHost);
         self
+    }
+
+    /// Installs the desktop automation service independently of the UI owner.
+    #[allow(non_snake_case)]
+    pub fn withManagedBrowserHost(mut self, host: Arc<dyn BrowserAutomationHost>) -> Self {
+        self.managedBrowserHost = Some(host.clone());
+        self.withBrowserAutomationHost(host)
     }
 
     /// Adds a browser automation host for web interaction tools.

@@ -159,15 +159,29 @@ async fn executeCall(side: &InboundSide, request: CoreCallRequest, compact: bool
     let id = request.requestId.clone();
     let response = match decodeRouted::<CoreCallRequest>(request.args, |request| &mut request.args) {
         Ok(routed) if routed.payload.requestId == id && routed.payload.target == crate::PeerRouter::SPACE_CONNECTION_TARGET
-            && routed.payload.methodName == "topology" => {
-            let result = (|| {
+            && matches!(routed.payload.methodName.as_str(), "topology" | "relayEnrollment") => {
+            let result = async {
                 if routed.targetNodeId != side.service.state.nodeId || routed.originNodeId != side.peer
                     || routed.ttl != 0 || routed.routeKind != RoutedCoreRequestKind::Target
                     || side.service.router()?.spaceChannelScope(&side.peer)?.as_ref() != Some(&routed.spaceId) {
                     return Err(error("Topology exchange requires a direct admitted Space channel"));
                 }
-                side.service.exchangeConnectionTopology(&side.peer, routed.payload.args)
-            })();
+                if routed.payload.methodName == "relayEnrollment" {
+                    side.service.requireCurrentPairing(&side.peer)?;
+                    let enrollment = match side.service.state.store.relayConfig().map_err(error)? {
+                        Some(config) => side.service.relayEnrollment(&config).await?,
+                        None => None,
+                    };
+                    side.validate()?;
+                    side.service.requireCurrentPairing(&side.peer)?;
+                    if side.service.router()?.spaceChannelScope(&side.peer)?.as_ref() != Some(&routed.spaceId) {
+                        return Err(error("Space changed during relay enrollment"));
+                    }
+                    toCoreValue(enrollment).map_err(|_| error("Cannot encode relay enrollment"))
+                } else {
+                    side.service.exchangeConnectionTopology(&side.peer, routed.payload.args)
+                }
+            }.await;
             CoreCallResponse { requestId: id, result }
         },
         Ok(routed) if routed.payload.requestId == id => match side.service.state.router.upgrade() {

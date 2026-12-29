@@ -80,6 +80,9 @@ impl RuntimePeerService for TestPeerService {
     async fn disconnectPeer(&self, peerNodeId: &str) -> Result<(), CoreLinkError> {
         if peerNodeId != self.targetNodeId { return Err(Self::unsupported()); } self.close(); Ok(())
     }
+    async fn connectPeer(&self, peerNodeId: &str) -> Result<(), CoreLinkError> {
+        self.endpoint(peerNodeId).map(drop)
+    }
     async fn removePairedPeer(&self, _: &str) -> Result<(), CoreLinkError> { Err(Self::unsupported()) }
     fn forgetPairingRecords(&self, _: &[String]) -> Result<(), CoreLinkError> { Err(Self::unsupported()) }
 }
