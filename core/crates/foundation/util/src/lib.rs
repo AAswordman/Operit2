@@ -2,6 +2,7 @@ pub mod AndroidUserPathUtils;
 mod OrderedCallbacks;
 
 pub mod AnrMonitor;
+pub mod performance;
 pub mod AppLogger;
 pub mod ArchiveUtil;
 pub mod AssetCopyUtils;

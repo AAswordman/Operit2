@@ -130,6 +130,22 @@ test('time is persisted as an input attachment and never regenerated at send tim
   }
 });
 
+/** Skips project files and detaches the old destination on a tool-free send. */
+test('disabled tools skip coding prompts and remove the previous summary destination', async () => {
+  const f = fixture(), input = event();
+  await f.send(input);
+  const previous = f.state.settings.bindings;
+  assert.ok(previous['chat-a']);
+  input.eventPayload.toolsEnabled = false;
+  delete input.eventPayload.metadata;
+  assert.equal(await f.send(input), null);
+  assert.deepEqual(f.reads, []);
+  assert.notEqual(f.state.settings.bindings, previous, 'PluginConfig persists top-level assignments');
+  assert.equal(f.state.settings.bindings['chat-a'], undefined);
+  await summary(f);
+  assert.equal(f.state.settings.jobs.length, 0);
+});
+
 test('functional MEMORY calls and unrelated prompt stages do no context reads or writes', async () => {
   const f = fixture();
   const input = event(); input.eventPayload.promptFunctionType = 'MEMORY';

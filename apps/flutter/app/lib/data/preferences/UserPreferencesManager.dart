@@ -15,6 +15,9 @@ import 'AppLanguage.dart';
 export 'package:operit_ui/operit_ui.dart' show ThemePreferenceSnapshot;
 export 'AppLanguage.dart';
 
+/// Orders the tool display slider from most detailed to most compact.
+enum ToolDisplayMode { detailed, whileRunning, standard, minimal }
+
 class LongPastedTextInputSettings {
   /// Creates the global settings for converting long pasted text to attachments.
   const LongPastedTextInputSettings({
@@ -82,6 +85,9 @@ class UserPreferencesManager {
 
   /// Reflects the committed screen preference in all settings views.
   static final keepScreenOnDuringWork = ValueNotifier<bool>(true);
+
+  /// Shares the committed tool display mode across settings and chat views.
+  static final toolDisplayMode = ValueNotifier(ToolDisplayMode.standard);
 
   /// Keeps message navigation on the right until the user enables the left side.
   static final ValueNotifier<bool> chatScrollNavigatorOnLeft =
@@ -322,6 +328,32 @@ class UserPreferencesManager {
   Future<void> saveKeepScreenOnDuringWork(bool enabled) async {
     await _setValues({_keepScreenOnKey: enabled});
     keepScreenOnDuringWork.value = enabled;
+  }
+
+  static const _toolDisplayModeKey = 'tool_display_mode';
+
+  /// Keeps the existing transcript layout for profiles without a saved choice.
+  ToolDisplayMode _decodeToolDisplayMode(Map<String, Object?> values) {
+    final name = values[_toolDisplayModeKey];
+    if (name == null) return ToolDisplayMode.standard;
+    for (final mode in ToolDisplayMode.values) {
+      if (mode.name == name) return mode;
+    }
+    throw FormatException('Invalid tool display mode', name);
+  }
+
+  /// Reads the mode before the first conversation mounts.
+  Future<ToolDisplayMode> loadToolDisplayMode() async =>
+      _decodeToolDisplayMode(await _getValues([_toolDisplayModeKey]));
+
+  /// Observes changes committed by other windows or devices.
+  Stream<ToolDisplayMode> toolDisplayModeFlow() =>
+      preferencesFlow().map(_decodeToolDisplayMode).distinct();
+
+  /// Publishes the selected mode after the shared preference is saved.
+  Future<void> saveToolDisplayMode(ToolDisplayMode mode) async {
+    await _setValues({_toolDisplayModeKey: mode.name});
+    toolDisplayMode.value = mode;
   }
 
   /// Observes the shared message navigator placement preference.

@@ -147,7 +147,7 @@ export async function createPackageArchive(mainScript, toolsScript, htmlDocument
 
 /** Packages one typed character-and-memory provider with the same document exercised by UI tests. */
 export async function buildPackage() {
-  buildWasm();
+  await buildWasm();
   const inputs = await captureBuildInputs();
   if (checkProject("tsconfig.json") !== 0) throw new Error("Main-runtime TypeScript diagnostics must be resolved before packaging");
   if (checkProject("tsconfig.web.json") !== 0) throw new Error("Browser TypeScript diagnostics must be resolved before packaging");

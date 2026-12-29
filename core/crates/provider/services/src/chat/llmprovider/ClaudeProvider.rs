@@ -1,3 +1,4 @@
+use super::AIService::InputEstimate;
 use operit_model::ModelConfigData::AnthropicPromptCachePolicy;
 use operit_model::MessagePartData::MessageProviderData;
 use operit_model::MessagePart::MessagePartKind;
@@ -471,16 +472,13 @@ impl ClaudeProvider {
             .get("tools")
             .filter(|value| value.as_array().is_some_and(|array| !array.is_empty()))
             .map(stable_json_value);
+        if !update_state {
+            return TokenCacheManager::new().calculate_input_tokens(&history, tools.as_deref(), false);
+        }
         self.state.update(|state| {
-            let count = state.tokenCacheManager.calculate_input_tokens(
-                &history,
-                tools.as_deref(),
-                update_state,
-            );
-            if update_state {
-                state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
-                state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
-            }
+            let count = state.tokenCacheManager.calculate_input_tokens(&history, tools.as_deref(), true);
+            state.inputTokenCount = count;
+            state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
             count
         })
     }
@@ -750,13 +748,29 @@ impl AIService for ClaudeProvider {
         Ok(Box::new(output))
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let object = self.build_cache_request_parts(chat_history, available_tools)?;
-        Ok(self.calculate_and_store_input_tokens(&object, false))
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let object = self.build_cache_request_parts(&request.chat_history, &request.available_tools)?;
+        let tokens = self.calculate_and_store_input_tokens(&object, false);
+        let mut body = Value::Object(object);
+        let messages = body["messages"].as_array_mut().expect("Claude input is an array");
+        let mut thinking = 0;
+        for message in messages.iter_mut() {
+            for block in message["content"].as_array_mut().into_iter().flatten() {
+                // Cache markers move as the conversation grows, without changing the prompt.
+                if let Some(fields) = block.as_object_mut() {
+                    fields.remove("cache_control");
+                }
+                if let Some(text) = block["thinking"].as_str() {
+                    thinking += operit_util::ChatUtils::ChatUtils::estimate_token_count(text);
+                }
+            }
+        }
+        if !self.enable_tool_call {
+            thinking = request.markup_thinking_tokens();
+        }
+        Ok(InputEstimate::new(tokens, thinking, &body["system"], &body["tools"],
+            body["messages"].as_array().expect("Claude input is an array")))
     }
 }
 

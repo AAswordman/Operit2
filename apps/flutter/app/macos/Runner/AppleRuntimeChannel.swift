@@ -1035,7 +1035,7 @@ final class AppleRuntimeChannel: NSObject {
       speechSynthesizer.stopSpeaking(at: .immediate)
       stopTtsAudioPlayback()
       result(ttsStatus(details: "apple_tts_stopped"))
-    case "status":
+    case "state":
       result(ttsStatus(details: "apple_tts_status"))
     default:
       result(FlutterError(code: "OWNER_TTS_PLAYBACK_ERROR", message: "unsupported tts command: \(command)", details: nil))

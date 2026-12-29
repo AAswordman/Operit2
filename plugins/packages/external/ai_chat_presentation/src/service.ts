@@ -290,7 +290,7 @@ function startWorker(chatId: string): void {
 }
 export async function inputHook(event: ToolPkg.ChatInputHookEvent): Promise<ToolPkg.ChatInputHookObjectResult | void> {
   const payload = event.eventPayload;
-  if (event.event !== "submit_requested" || !payload.chatId || payload.source === "Sequence" || payload.source === "Tool") return;
+  if (event.event !== "submit_requested" || payload.toolsEnabled === false || !payload.chatId || payload.source === "Sequence" || payload.source === "Tool") return;
   await open();
   const rule = binding(payload.chatId);
   if (!rule?.enabled) return;
@@ -319,7 +319,7 @@ function activeRuleCheck(rule: Rule): void {
   if (!rule.enabled || binding(rule.chatId) !== rule) throw new Error("分段对话配置已变化，请重新发送");
 }
 export async function composePrompt(event: ToolPkg.SystemPromptComposeHookEvent): Promise<ToolPkg.PromptHookObjectResult | void> {
-  if (event.event !== "after_compose_system_prompt") return;
+  if (event.event !== "after_compose_system_prompt" || event.eventPayload.toolsEnabled === false) return;
   const session = [...sessions.values()].find(item => item.task.originalChatId === event.eventPayload.chatId);
   if (!session) return;
   const rule = active(session), prompt = event.eventPayload.systemPrompt;

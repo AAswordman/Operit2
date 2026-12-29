@@ -372,12 +372,22 @@ public static partial class OperitUiInput {
     [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT {
         public ushort key, scan; public uint flags, time; public UIntPtr extra;
     }
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr GetThreadDesktop(uint threadId);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool GetUserObjectInformationW(IntPtr handle, int index, out int value, uint size, IntPtr needed);
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetThreadDesktop(IntPtr desktop);
     [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
     private static IntPtr selectedInputDesktop = IntPtr.Zero;
-    /// Attaches this input thread to the desktop Windows currently routes user input to (including Winlogon).
+    /// Reuse the thread's desktop while it receives input. WinForms windows can make rebinding fail with ERROR_BUSY.
     private static void SelectInputDesktop() {
+        const int UOI_IO = 6;
+        IntPtr current = GetThreadDesktop(GetCurrentThreadId());
+        int active;
+        if (current == IntPtr.Zero || !GetUserObjectInformationW(current, UOI_IO, out active, sizeof(int), IntPtr.Zero))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        if (active != 0) return;
+
         IntPtr input = OpenInputDesktop(0, false, GENERIC_ALL);
         if (input == IntPtr.Zero)
             throw new InvalidOperationException("Windows denied access to the active input desktop (error " + Marshal.GetLastWin32Error() + "); grant administrator authorization for lock screen input");

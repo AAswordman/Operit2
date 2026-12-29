@@ -41,10 +41,10 @@ export function renderGroupAvatar(ctx: ComposeDslContext, portrait: GroupPortrai
   return ctx.UI.Column({ ...props, verticalArrangement: "center", horizontalAlignment: "center", spacing: layout.gap }, layout.rows.map(row => {
     const members = portrait.members.slice(offset, offset += row.count);
     return ctx.UI.Row({ horizontalArrangement: "center", spacing: layout.gap }, members.map(member => {
-      const props = { key: key + ":" + member.id, width: layout.tile, height: layout.tile, contentDescription: member.name };
-      if (member.avatarUri !== null) return ctx.UI.Image({ ...props, uri: member.avatarUri, contentScale: "crop" });
-      if (defaultAvatar !== null) return ctx.UI.Image({ ...props, path: defaultAvatar, contentScale: "crop" });
-      return ctx.UI.Box({ ...props, contentAlignment: "center" }, ctx.UI.Icon({ name: "Person", size: layout.tile * 0.8, tint: ctx.MaterialTheme.colorScheme.onSurfaceVariant }));
+      const props = { key: key + ":" + member.id, width: layout.tile, height: layout.tile };
+      if (member.avatarUri !== null) return ctx.UI.Image({ ...props, contentDescription: member.name, uri: member.avatarUri, contentScale: "crop" });
+      if (defaultAvatar !== null) return ctx.UI.Image({ ...props, contentDescription: member.name, path: defaultAvatar, contentScale: "crop" });
+      return ctx.UI.Box({ ...props, contentAlignment: "center" }, ctx.UI.Icon({ name: "Person", contentDescription: member.name, size: layout.tile * 0.8, tint: ctx.MaterialTheme.colorScheme.onSurfaceVariant }));
     }));
   }));
 }

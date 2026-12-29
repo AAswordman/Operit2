@@ -98,6 +98,6 @@ export async function composePrompt(event: ToolPkg.SystemPromptComposeHookEvent)
     if (categories.length === 0) throw new Error("Emoticons are enabled without any configured images");
     rules.push(`在句末判断情绪，可使用 <emotion>类别</emotion> 输出表情。只允许这些类别：${categories.join(", ")}。例如：很高兴见到你！<emotion>happy</emotion>。没有合适情绪时无需插入。不要输出未定义的类别。`);
   } else rules.push("不要输出 <emotion> 标签。");
-  if (settings.enableSelfie) rules.push(`用户要求自拍时，调用已经提供的绘图工具生成图片，外貌关键词：${settings.selfiePrompt}。按用户要求补充表情、动作、服装和背景。使用 Markdown 图片返回工具实际生成的图片地址。`);
+  if (settings.enableSelfie && payload.toolsEnabled !== false) rules.push(`用户要求自拍时，调用已经提供的绘图工具生成图片，外貌关键词：${settings.selfiePrompt}。按用户要求补充表情、动作、服装和背景。使用 Markdown 图片返回工具实际生成的图片地址。`);
   return { systemPrompt: `${payload.systemPrompt}\n\n[Waifu]\n${rules.join("\n")}` };
 }

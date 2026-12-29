@@ -71,6 +71,7 @@ class _PhoneLayoutState extends State<PhoneLayout>
   static const double _edgeSwipeWidth = 24;
 
   late final AnimationController _drawerProgressController;
+  late final ValueNotifier<bool> _drawerVisible;
   final ValueNotifier<bool> _drawerIsAnimating = ValueNotifier<bool>(false);
   final ValueNotifier<int> _contentActivation = ValueNotifier<int>(0);
   double _currentDrag = 0;
@@ -87,6 +88,8 @@ class _PhoneLayoutState extends State<PhoneLayout>
       vsync: this,
       value: widget.drawerOpenState.value ? 1.0 : 0.0,
     );
+    _drawerVisible = ValueNotifier(widget.drawerOpenState.value);
+    _drawerProgressController.addListener(_syncDrawerVisibility);
     _drawerProgressController.addStatusListener(_handleDrawerAnimationStatus);
     widget.drawerOpenState.addListener(_animateDrawerProgress);
   }
@@ -112,10 +115,18 @@ class _PhoneLayoutState extends State<PhoneLayout>
     _drawerProgressController.removeStatusListener(
       _handleDrawerAnimationStatus,
     );
+    _drawerProgressController.removeListener(_syncDrawerVisibility);
     _drawerProgressController.dispose();
+    _drawerVisible.dispose();
     _drawerIsAnimating.dispose();
     _contentActivation.dispose();
     super.dispose();
+  }
+
+  /// Rebuilds the focus barrier and retained slot only at the visibility boundary.
+  void _syncDrawerVisibility() {
+    _drawerVisible.value =
+        widget.drawerOpenState.value || _drawerProgressController.value > 0.001;
   }
 
   /// Notifies page owners when a drawer motion starts or finishes.
@@ -139,6 +150,8 @@ class _PhoneLayoutState extends State<PhoneLayout>
       _drawerProgressController.value,
       target,
       _drawerProgressController.velocity,
+      // A fractional resting value keeps the entire page transformed and clipped.
+      snapToEnd: true,
     );
     _drawerProgressController.animateWith(simulation);
   }
@@ -250,6 +263,53 @@ class _PhoneLayoutState extends State<PhoneLayout>
     _edgeSwipeStart = null;
   }
 
+  /// Applies the original tilt, scale and rounded shadow to the retained page.
+  Widget _buildPageTransform(BuildContext context, Widget? child) {
+    final progress = _drawerProgressController.value;
+    final effects = widget.enableNavigationAnimation;
+    final scale = effects ? 1.0 - 0.08 * progress : 1.0;
+    final radius = BorderRadius.circular(
+      effects ? (24.0 * progress).clamp(0.0, 30.0) : 0.0,
+    );
+    return Transform.translate(
+      offset: Offset(
+        widget.drawerWidth * (effects ? 0.82 * progress : progress),
+        effects ? 12.0 * progress : 0.0,
+      ),
+      child: Transform(
+        alignment: Alignment.centerLeft,
+        transform: Matrix4.identity()
+          ..rotateY(effects ? -7.0 * progress * math.pi / 180 : 0.0),
+        child: Transform.scale(
+          alignment: Alignment.centerLeft,
+          scale: scale,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              boxShadow: [
+                if (effects && progress > 0.001)
+                  BoxShadow(
+                    blurRadius: 18,
+                    blurStyle: BlurStyle.outer,
+                    color: Colors.black.withValues(alpha: 0.16),
+                  ),
+              ],
+            ),
+            child: ClipRRect(borderRadius: radius, child: child),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Fades the controls independently of the background during spring overshoot.
+  double _drawerOpacity(double progress) {
+    final opacity = widget.enableNavigationAnimation
+        ? 0.72 + 0.28 * progress
+        : 0.8 + 0.2 * progress;
+    return opacity.clamp(0.0, 1.0);
+  }
+
   /// Builds retained content layers and animates their drawer presentation.
   @override
   Widget build(BuildContext context) {
@@ -260,48 +320,62 @@ class _PhoneLayoutState extends State<PhoneLayout>
     ).resolve(Directionality.of(context));
     final layout = MainLayoutScope.maybeOf(context);
     final dock = SidebarDockScope.maybeOf(context);
-    final animatedChild = _PhoneLayoutAnimatedChild(
-      content: RepaintBoundary(
-        child: DrawerMotionScope(
-          isAnimating: _drawerIsAnimating,
-          contentActivation: _contentActivation,
-          child: Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerDown: _handleEdgePointerDown,
-            onPointerMove: _handleEdgePointerMove,
-            onPointerUp: _handleEdgePointerEnd,
-            onPointerCancel: _handleEdgePointerEnd,
-            child: widget.content,
-          ),
+    final content = RepaintBoundary(
+      child: DrawerMotionScope(
+        isAnimating: _drawerIsAnimating,
+        contentActivation: _contentActivation,
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: _handleEdgePointerDown,
+          onPointerMove: _handleEdgePointerMove,
+          onPointerUp: _handleEdgePointerEnd,
+          onPointerCancel: _handleEdgePointerEnd,
+          child: widget.content,
         ),
       ),
-      drawerContent: RepaintBoundary(
-        // Keep drawer controls within the system insets while its background
-        // extends beneath both system bars.
-        child: SafeArea(
-          left: false,
-          right: false,
-          child: ValueListenableBuilder<DrawerConversationState>(
-            valueListenable: widget.drawerConversationState,
-            builder: (context, drawerState, _) {
-              return DrawerContent(
-                bridge: widget.bridge,
-                key: const ValueKey<String>('phoneDrawerContent'),
-                navigationEntries: widget.navigationEntries,
-                pluginEntries: widget.pluginSidebarEntries,
-                selectedRouteId: widget.selectedRouteId,
-                appearance: appearance,
-                histories: drawerState.histories,
-                activeStreamingChatIds: drawerState.activeStreamingChatIds,
-                attention: drawerState.attention,
-                currentChatId: drawerState.currentChatId,
-                errorMessage: drawerState.errorMessage,
-                loading: drawerState.loading,
-                onNavigationEntrySelected: _handleNavigationEntrySelected,
-                onConversationActivated: _handleConversationActivated,
-                onPluginDockDragChanged: _handlePluginDockDragChanged,
-              );
-            },
+    );
+    final drawerShadow = BoxShadow(
+      blurRadius: widget.enableNavigationAnimation ? 16 : 3,
+      blurStyle: BlurStyle.outer,
+      color: Colors.black.withValues(alpha: 0.12),
+    );
+    final drawer = ThemeDesktopSidebarSurface(
+      color: appearance.containerColor,
+      snapshot: OperitTheme.of(context).themePreferenceSnapshot,
+      borderRadius: drawerBorderRadius,
+      child: FadeTransition(
+        opacity: Animation<double>.fromValueListenable(
+          _drawerProgressController,
+          transformer: _drawerOpacity,
+        ),
+        child: RepaintBoundary(
+          // Keep drawer controls within the system insets while its background
+          // extends beneath both system bars.
+          child: SafeArea(
+            left: false,
+            right: false,
+            child: ValueListenableBuilder<DrawerConversationState>(
+              valueListenable: widget.drawerConversationState,
+              builder: (context, drawerState, _) {
+                return DrawerContent(
+                  bridge: widget.bridge,
+                  key: const ValueKey<String>('phoneDrawerContent'),
+                  navigationEntries: widget.navigationEntries,
+                  pluginEntries: widget.pluginSidebarEntries,
+                  selectedRouteId: widget.selectedRouteId,
+                  appearance: appearance,
+                  histories: drawerState.histories,
+                  activeStreamingChatIds: drawerState.activeStreamingChatIds,
+                  attention: drawerState.attention,
+                  currentChatId: drawerState.currentChatId,
+                  errorMessage: drawerState.errorMessage,
+                  loading: drawerState.loading,
+                  onNavigationEntrySelected: _handleNavigationEntrySelected,
+                  onConversationActivated: _handleConversationActivated,
+                  onPluginDockDragChanged: _handlePluginDockDragChanged,
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -325,93 +399,20 @@ class _PhoneLayoutState extends State<PhoneLayout>
                 };
             }),
       },
-      child: AnimatedBuilder(
-        animation: _drawerProgressController,
-        child: animatedChild,
-        builder: (context, child) {
-          final animatedChild = child! as _PhoneLayoutAnimatedChild;
-          final drawerProgress = _drawerProgressController.value;
-          final contentTranslationX = widget.enableNavigationAnimation
-              ? widget.drawerWidth * (0.82 * drawerProgress)
-              : widget.drawerWidth * drawerProgress;
-          final contentTranslationY = widget.enableNavigationAnimation
-              ? 12.0 * drawerProgress
-              : 0.0;
-          final contentScale = widget.enableNavigationAnimation
-              ? 1.0 - (0.08 * drawerProgress)
-              : 1.0;
-          final contentRotationY = widget.enableNavigationAnimation
-              ? -7.0 * drawerProgress
-              : 0.0;
-          final contentCornerRadius = widget.enableNavigationAnimation
-              ? 24.0 * drawerProgress
-              : 0.0;
-          final drawerOffset = -widget.drawerWidth * (1.0 - drawerProgress);
-          // Keep blur kernels stable while the transform layer moves.
-          final contentShadowVisible = drawerProgress > 0.001;
-          final contentShadowBlur = widget.enableNavigationAnimation
-              ? 18.0
-              : 0.0;
-          final sidebarShadowBlur = widget.enableNavigationAnimation
-              ? 16.0
-              : 3.0;
-          final drawerScale = widget.enableNavigationAnimation
-              ? 0.92 + (0.08 * drawerProgress)
-              : 1.0;
-          final drawerContentAlpha = widget.enableNavigationAnimation
-              ? 0.72 + (0.28 * drawerProgress)
-              : 0.8 + (0.2 * drawerProgress);
-          final clampedContentCornerRadius = math.max(
-            0.0,
-            math.min(contentCornerRadius, 30.0),
-          );
-          final clampedDrawerContentAlpha = math.max(
-            0.0,
-            math.min(drawerContentAlpha, 1.0),
-          );
-          final isDrawerOpen =
-              widget.drawerOpenState.value || drawerProgress > 0.001;
-
+      child: ValueListenableBuilder<bool>(
+        valueListenable: _drawerVisible,
+        builder: (context, isDrawerOpen, _) {
           return Stack(
             children: <Widget>[
               Positioned.fill(
-                child: Transform.translate(
-                  offset: Offset(contentTranslationX, contentTranslationY),
-                  child: Transform(
-                    alignment: Alignment.centerLeft,
-                    transform: Matrix4.identity()
-                      ..rotateY(contentRotationY * math.pi / 180),
-                    child: Transform.scale(
-                      alignment: Alignment.centerLeft,
-                      scale: contentScale,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(
-                            clampedContentCornerRadius,
-                          ),
-                          boxShadow: <BoxShadow>[
-                            if (contentShadowVisible && contentShadowBlur > 0)
-                              BoxShadow(
-                                blurRadius: contentShadowBlur,
-                                // Keep the image visible through the page.
-                                blurStyle: BlurStyle.outer,
-                                color: Colors.black.withValues(alpha: 0.16),
-                              ),
-                          ],
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(
-                            clampedContentCornerRadius,
-                          ),
-                          child: ExcludeSemantics(
-                            excluding: isDrawerOpen,
-                            child: ExcludeFocus(
-                              excluding: isDrawerOpen,
-                              child: animatedChild.content,
-                            ),
-                          ),
-                        ),
-                      ),
+                child: AnimatedBuilder(
+                  animation: _drawerProgressController,
+                  builder: _buildPageTransform,
+                  child: ExcludeSemantics(
+                    excluding: isDrawerOpen,
+                    child: ExcludeFocus(
+                      excluding: isDrawerOpen,
+                      child: content,
                     ),
                   ),
                 ),
@@ -450,7 +451,6 @@ class _PhoneLayoutState extends State<PhoneLayout>
                   ),
                 ),
               Positioned(
-                // Preserve the drawer subtree when the dismiss barrier changes.
                 key: const ValueKey<String>('phoneDrawerLayer'),
                 left: 0,
                 top: 0,
@@ -458,42 +458,34 @@ class _PhoneLayoutState extends State<PhoneLayout>
                 width: widget.drawerWidth,
                 child: RetainedPage(
                   active: isDrawerOpen,
-                  child: Transform.translate(
-                    // A fixed Stack slot keeps drag frames in the paint phase.
-                    offset: Offset(drawerOffset, 0),
-                    child: Transform.scale(
-                      alignment: Alignment.centerLeft,
-                      scale: drawerScale,
-                      child: RepaintBoundary(
-                        // Isolate the complete sidebar surface as well as its controls.
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            borderRadius: drawerBorderRadius,
-                            boxShadow: <BoxShadow>[
-                              if (drawerProgress > 0.001)
-                                BoxShadow(
-                                  blurRadius: sidebarShadowBlur,
-                                  // Keep the translucent drawer interior clear.
-                                  blurStyle: BlurStyle.outer,
-                                  color: Colors.black.withValues(alpha: 0.12),
-                                ),
-                            ],
-                          ),
-                          child: ThemeDesktopSidebarSurface(
-                            color: appearance.containerColor,
-                            snapshot: OperitTheme.of(
-                              context,
-                            ).themePreferenceSnapshot,
-                            borderRadius: drawerBorderRadius,
-                            // Fade controls without isolating the backdrop.
-                            child: Opacity(
-                              opacity: clampedDrawerContentAlpha,
-                              child: animatedChild.drawerContent,
+                  // Keep the overlay fixed while its surface moves and fades.
+                  child: AnimatedBuilder(
+                    animation: _drawerProgressController,
+                    child: drawer,
+                    builder: (context, child) {
+                      final progress = _drawerProgressController.value;
+                      return Transform.translate(
+                        offset: Offset(
+                          -widget.drawerWidth * (1.0 - progress),
+                          0,
+                        ),
+                        child: Transform.scale(
+                          alignment: Alignment.centerLeft,
+                          scale: widget.enableNavigationAnimation
+                              ? 0.92 + 0.08 * progress
+                              : 1.0,
+                          child: RepaintBoundary(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                borderRadius: drawerBorderRadius,
+                                boxShadow: [if (progress > 0.001) drawerShadow],
+                              ),
+                              child: child,
                             ),
                           ),
                         ),
-                      ),
-                    ),
+                      );
+                    },
                   ),
                 ),
               ),
@@ -593,21 +585,4 @@ bool _startsInDrawerGestureExcludedRegion(PointerEvent event) {
         entry.target is RenderEditable ||
         DrawerGestureExclusion.containsTarget(entry.target),
   );
-}
-
-class _PhoneLayoutAnimatedChild extends StatelessWidget {
-  /// Retains the drawer and content widgets between presentation frames.
-  const _PhoneLayoutAnimatedChild({
-    required this.content,
-    required this.drawerContent,
-  });
-
-  final Widget content;
-  final Widget drawerContent;
-
-  /// Provides an inert animation child while its retained fields are reused.
-  @override
-  Widget build(BuildContext context) {
-    return const SizedBox.shrink();
-  }
 }

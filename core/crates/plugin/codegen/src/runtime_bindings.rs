@@ -386,6 +386,9 @@ function __operitToolsBuildParameters(namespace, method, overloads, args, fixedP
 /** Sends one mapped request through the existing structured tool transport. */
 function __operitInvokeToolsBinding(namespace, method, toolName, overloads, args, fixedParameters, receiver) {
     var parameters = __operitToolsBuildParameters(namespace, method, overloads, args, fixedParameters);
+    if (namespace === "Files" && receiver && receiver.__operitFileToolCall) {
+        return receiver.__operitFileToolCall(toolName, parameters);
+    }
     if (receiver && receiver.__operitDeviceContext) {
         var device = receiver.__operitDeviceContext;
         return __operitDeviceToolCall(device.nodeId, "default", toolName, parameters, device.options);

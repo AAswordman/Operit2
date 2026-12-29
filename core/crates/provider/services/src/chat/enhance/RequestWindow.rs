@@ -1,3 +1,6 @@
+use std::sync::{Arc, Weak};
+use super::MultiServiceManager::SharedAIServiceHandle;
+use crate::chat::llmprovider::AIService::{AIService, InputEstimate};
 use crate::chat::llmprovider::StructuredToolCallBridge::StructuredToolCallBridge;
 use operit_model::ContextWindowBreakdown::ContextWindowBreakdown;
 use operit_model::MessagePart::{MessagePart, MessagePartKind};
@@ -7,17 +10,50 @@ use operit_model::ToolPrompt::ToolPrompt;
 use operit_util::ChatMarkupRegex::ChatMarkupRegex;
 use operit_util::ChatUtils::ChatUtils;
 
+/// One successful provider input. Its usage already includes cached prompt tokens.
+#[derive(Clone, Debug)]
+pub(in crate::chat) struct WindowMeasurement {
+    service: Weak<tokio::sync::Mutex<Box<dyn AIService>>>,
+    input: InputEstimate,
+    measured: i64,
+}
+
+impl WindowMeasurement {
+    /// Binds the report to the service instance that sent this exact prefix.
+    pub(in crate::chat) fn new(service: &SharedAIServiceHandle, input: InputEstimate, measured: i64) -> Self {
+        Self { service: Arc::downgrade(service), input, measured }
+    }
+
+    /// Only append-only inputs can reuse a measurement. Edits and tool changes invalidate it.
+    pub(in crate::chat) fn size(&self, service: &SharedAIServiceHandle, input: &InputEstimate) -> i64 {
+        if !self.service.ptr_eq(&Arc::downgrade(service)) || !input.prefix.starts_with(&self.input.prefix) {
+            return input.tokens;
+        }
+        self.measured.saturating_add((input.tokens - self.input.tokens).max(0))
+    }
+}
+
 /// Retains the exact tools of the latest actual request. History already lives
 /// in the execution context, so completing the estimate needs no copied prefix.
 #[derive(Clone, Debug, Default)]
 pub(in crate::chat) struct PreparedRequestWindow {
     historyLength: usize,
+    pub(in crate::chat) input: InputEstimate,
     pub(in crate::chat) availableTools: Vec<ToolPrompt>,
     historyCounts: ContextWindowBreakdown,
     schemaTokens: i64,
 }
 
 impl PreparedRequestWindow {
+    /// Counts a one-off preview without retaining the tool declarations.
+    pub(in crate::chat) fn preview(
+        mut self, history: &[PromptTurn], tools: &[ToolPrompt], size: i64,
+    ) -> Option<ContextWindowBreakdown> {
+        self.schemaTokens = schema_tokens(tools);
+        count_history(&mut self.historyCounts, history, !tools.is_empty());
+        self.breakdown(size)
+    }
+
     /// Each execution owns one append-only history after the final prompt hooks.
     pub(in crate::chat) fn advance(&mut self, history: &[PromptTurn], tools: Vec<ToolPrompt>) {
         if self.availableTools.is_empty() != tools.is_empty() {
@@ -45,6 +81,7 @@ impl PreparedRequestWindow {
     pub(in crate::chat) fn breakdown(&self, size: i64) -> Option<ContextWindowBreakdown> {
         let mut counts = self.historyCounts;
         counts.toolTokens += self.schemaTokens;
+        counts.conversationTokens += self.input.thinking;
         (size > 0 && counts != ContextWindowBreakdown::default()).then_some(counts)
     }
 
@@ -72,13 +109,7 @@ pub fn calculate_context_window_breakdown(
     available_tools: &[ToolPrompt],
     total_window_size: i64,
 ) -> Option<ContextWindowBreakdown> {
-    if total_window_size <= 0 {
-        return None;
-    }
-    let mut counts = ContextWindowBreakdown::default();
-    counts.toolTokens = schema_tokens(available_tools);
-    count_history(&mut counts, prepared_history, !available_tools.is_empty());
-    (counts != ContextWindowBreakdown::default()).then_some(counts)
+    PreparedRequestWindow::default().preview(prepared_history, available_tools, total_window_size)
 }
 
 /// Estimates the declarations shared by all turns in a request.
@@ -89,7 +120,11 @@ fn schema_tokens(tools: &[ToolPrompt]) -> i64 {
 }
 
 /// Accumulates semantic payloads without rebuilding a provider request.
-fn count_history(counts: &mut ContextWindowBreakdown, prepared_history: &[PromptTurn], native: bool) {
+fn count_history(
+    counts: &mut ContextWindowBreakdown,
+    prepared_history: &[PromptTurn],
+    native: bool,
+) {
     for turn in prepared_history {
         let mut text = std::borrow::Cow::Borrowed(&turn.content);
         for part in &turn.parts {
@@ -111,6 +146,7 @@ fn count_history(counts: &mut ContextWindowBreakdown, prepared_history: &[Prompt
                     counts.toolResultTokens += ChatUtils::estimate_token_count(payload);
                 }
                 MessagePartKind::Markdown | MessagePartKind::Status => text.to_mut().push_str(&part.content),
+                // The serialized input supplies only the reasoning actually sent.
                 MessagePartKind::Thinking => continue,
             }
         }
@@ -190,6 +226,23 @@ mod context_window_breakdown_tests {
     use super::{calculate_context_window_breakdown, ChatUtils, MessagePart, PreparedRequestWindow};
     use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
     use operit_model::ToolPrompt::ToolPrompt;
+
+    /// The same history can be replayed with or without thinking text.
+    #[test]
+    fn only_replayed_thinking_counts_as_conversation() {
+        let history = [PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
+            MessagePart::thinking("thinking".into(), 0, "abcd".into()),
+            MessagePart::markdown("answer".into(), 1, "efgh".into()),
+        ])];
+        for (thinking, expected) in [(0, 1), (1, 2)] {
+            let mut window = PreparedRequestWindow::default();
+            window.input.thinking = thinking;
+            let preview = window.clone().preview(&history, &[], 2);
+            window.advance(&history, vec![]);
+            assert_eq!(window.breakdown(2), preview);
+            assert_eq!(preview.unwrap().conversationTokens, expected);
+        }
+    }
 
     /// Provider overhead must not change any category estimate.
     #[test]

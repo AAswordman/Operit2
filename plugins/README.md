@@ -12,6 +12,19 @@ scripts and ToolPkg. API `2.0.0` and `2.0.1` releases carry an API v2 marker. Pu
 reads the version from the package metadata; unversioned historical releases
 are displayed as API `1.0.0`.
 
+Use host APIs such as `Tools.Files` and `Tools.Net` for runtime work. Keep
+shell commands and local compilers in the build process unless the plugin
+specifically needs an external executable. Document that dependency.
+
+Set `"supported_platforms": ["android", "web"]` at the root of a ToolPkg
+`manifest.json` or standalone script `METADATA` to preselect tested platforms
+in the publication form. Valid IDs are `android`, `ios`, `ohos` (OpenHarmony),
+`windows`, `macos`, `linux` and `web`. Authors may adjust the list for each
+release. Selecting **All platforms** checks all seven IDs. Clearing one also
+clears the all-platforms selection. The form sends `version.supportedPlatforms` and omits it for
+undeclared releases. The latest approved version earns a proportional
+recommendation boost of up to 50% across the seven platforms.
+
 - `types/`: TypeScript declarations indexed by the ToolPkg API version, with a README for each version.
 - `sdk/`: language clients, native carrier, and runnable SDK examples under `sdk/examples/`.
 - `packages/buildin/`: ToolPkg sources that are packaged as built-in plugins.
@@ -28,9 +41,9 @@ the latest published snapshot synchronously. In `2.0.1` those commands return pr
 
 `packages/external/ai_chat_presentation/` provides optional AI Segmented Chat. Users install it from the marketplace's official extensions shelf, enable the package, and turn it on for individual chats. AI chooses message content and segments while the complete conversation remains in a child chat. It is not installed automatically.
 
-`packages/external/proactive_messages/` provides optional AI proactive messages with per-chat intervals, random delays and trigger probability. It uses the uniform typed `Tools.Chat.scheduleMessage`, `cancelScheduledMessage` and `listScheduledMessages` APIs; persistence, delivery, notifications and iOS resume reconciliation are owned by the host.
+`packages/external/proactive_messages/` provides optional AI proactive messages after user inactivity or at regular intervals, with per-chat follow-up limits, random delays and trigger probability. It uses the uniform typed `Tools.Chat.scheduleMessage`, `cancelScheduledMessage` and `listScheduledMessages` APIs; persistence, delivery, notifications and iOS resume reconciliation are owned by the host.
 
-`packages/external/image_workbench/` provides the optional official Image Workbench, available from "more plugins" and disabled by default. It owns the unified image-generation tools and six internal provider adapters.
+`packages/external/image_workbench/` provides the optional official Image Workbench, available from "more plugins" and disabled by default. It owns the unified image-generation tools and nine provider integrations.
 
 `packages/buildin/docs_editor/` provides the built-in Office documents editor for DOCX, PPTX and PDF. It is disabled by default and can be enabled in the current space.
 

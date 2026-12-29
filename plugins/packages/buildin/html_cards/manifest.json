@@ -2,6 +2,7 @@
   "schema_version": 1,
   "toolpkg_id": "com.operit.html_cards",
   "version": "0.1.0",
+  "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.1",
   "main": "dist/main.js",
   "display_name": {"zh":"HTML 卡片","en":"HTML Cards","ru":"HTML-карточки"},

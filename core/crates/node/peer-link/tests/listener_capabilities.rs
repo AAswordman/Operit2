@@ -36,7 +36,7 @@ impl ServiceDiscoveryHost for DiscoveryFixture {
     /// Rejects advertisement I/O during capability inspection.
     fn advertise(&self, _: ServiceAdvertisement) -> HostResult<Box<dyn DiscoveryAdvertisement>> { panic!("Unexpected advertise") }
     /// Rejects discovery I/O during capability inspection.
-    fn discover(&self, _: &str, _: u64) -> HostResult<Vec<DiscoveredService>> { panic!("Unexpected discover") }
+    fn startDiscovery<'a>(&'a self, _: &'a str) -> HostResult<DiscoverySnapshot<'a>> { panic!("Unexpected discover") }
     /// Rejects subscription I/O during capability inspection.
     fn subscribe(&self, _: &str, _: DiscoveryCallback) -> HostResult<Box<dyn DiscoverySubscription>> { panic!("Unexpected subscribe") }
 }

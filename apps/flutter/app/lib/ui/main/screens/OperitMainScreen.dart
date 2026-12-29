@@ -17,6 +17,7 @@ import '../../common/contributions/ChatSidebarTabHost.dart'
     show ChatSidebarPreparation, ChatSidebarPreparationScope;
 import '../../../core/notifications/NotificationActivationService.dart';
 import '../../../core/host/IncomingAttachmentService.dart';
+import '../../../core/host/RuntimeFloatingWindowController.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../features/chat/components/NewChatIntro.dart';
@@ -127,9 +128,7 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
       routes: () => _navigationModel.routes,
       navigate: _navigateToRoute,
     );
-    NotificationActivationService.instance.installChatHandler(
-      _activateNotificationChat,
-    );
+    NotificationActivationService.instance.installChatHandler(_activateChat);
     _toolPkgCatalogChangeSubscription = ToolPkgCatalogChangeBus.listen(() {
       if (mounted) {
         unawaited(_refreshToolPkgNavigationModel());
@@ -693,6 +692,10 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
               'description': entry.description,
             },
           );
+      if (entry.surface == NavigationSurface.systemAssistant &&
+          RuntimeFloatingWindowController.hasVisibleSystemWindow(ownerPackageName)) {
+        await NotificationActivationService.instance.assistantOverlayShown();
+      }
     } catch (error, stackTrace) {
       debugPrint(
         'ToolPkg navigation action failed: entryId=${entry.entryId}, '
@@ -716,8 +719,19 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
     }, RouteEntrySource.drawer);
   }
 
-  /// Opens the target chat selected by a system notification activation.
-  Future<void> _activateNotificationChat(String chatId) async {
+  /// Reveals the current conversation for assist requests or selects the notified chat.
+  Future<void> _activateChat(String? chatId) async {
+    if (chatId == null) {
+      _activateConversationRoute();
+      // A cold start can deliver the gesture before the initial plugin catalog.
+      await _refreshToolPkgNavigationModel();
+      if (!mounted) return;
+      final assistant = _navigationModel.navigationEntries
+          .where((entry) => entry.surface == NavigationSurface.systemAssistant)
+          .firstOrNull;
+      if (assistant != null) _navigateToNavigationEntry(assistant);
+      return;
+    }
     ChatSelectionTransition.begin(chatId);
     _activateConversationRoute();
     if (!mounted) {
@@ -949,5 +963,6 @@ String _toolPkgNavigationSurfaceName(NavigationSurface surface) {
     NavigationSurface.mainSidebarSystem => 'main_sidebar_system',
     NavigationSurface.toolbox => 'toolbox',
     NavigationSurface.appBar => 'app_bar',
+    NavigationSurface.systemAssistant => 'system_assistant',
   };
 }

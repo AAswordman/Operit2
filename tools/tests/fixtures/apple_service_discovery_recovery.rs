@@ -337,6 +337,16 @@ fn setup(scenarios: &[Scenario]) -> mpsc::Receiver<()> {
 
 const KIND: &str = "_operit-link._tcp.local.";
 
+/// Collects the first test advertisement or reads the browser error at the deadline.
+fn scan(host: &discovery::AppleServiceDiscoveryHost) -> HostResult<Vec<ServiceDiscovery::DiscoveredService>> {
+    use ServiceDiscovery::ServiceDiscoveryHost;
+    let snapshot = host.startDiscovery(KIND)?;
+    let (sender, received) = mpsc::channel();
+    let _subscription = host.subscribe(KIND, Arc::new(move |_| { let _ = sender.send(()); }))?;
+    let _ = received.recv_timeout(Duration::from_millis(100));
+    snapshot()
+}
+
 /// Verifies automatic recovery across both a broken socket and failed reinitialization.
 #[test]
 fn backgroundRecoveryPreservesSubscriptions() {
@@ -358,7 +368,7 @@ fn backgroundRecoveryPreservesSubscriptions() {
     assert_eq!(record.port, 4430);
     assert_eq!(ATTEMPTS.load(Ordering::SeqCst), 3);
     drop(subscription);
-    assert_eq!(host.discover(KIND, 30).unwrap().len(), 1);
+    assert_eq!(scan(&host).unwrap().len(), 1);
     assert!(records.try_recv().is_err());
     drop(host);
     assert_eq!(LIVE.load(Ordering::SeqCst), 0);
@@ -381,7 +391,7 @@ fn manualRefreshAfterClosedConnection() {
         .unwrap();
     EVENTS_ENABLED.store(true, Ordering::SeqCst);
     closed.recv_timeout(Duration::from_secs(1)).unwrap();
-    assert_eq!(host.discover(KIND, 30).unwrap().len(), 1);
+    assert_eq!(scan(&host).unwrap().len(), 1);
     records.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(ATTEMPTS.load(Ordering::SeqCst), 2);
     drop(subscription);
@@ -392,7 +402,6 @@ fn manualRefreshAfterClosedConnection() {
 /// Verifies repeated initialization failures stay visible without killing future scans.
 #[test]
 fn initializationFailureDoesNotPoisonLaterScans() {
-    use ServiceDiscovery::ServiceDiscoveryHost;
     setup(&[
         Scenario::InitFailed,
         Scenario::InitFailed,
@@ -401,14 +410,14 @@ fn initializationFailureDoesNotPoisonLaterScans() {
     EVENTS_ENABLED.store(true, Ordering::SeqCst);
     let host = discovery::AppleServiceDiscoveryHost::default();
     assert_eq!(
-        host.discover(KIND, 10).unwrap_err().to_string(),
+        scan(&host).unwrap_err().to_string(),
         "Bonjour discovery: DNS-SD error -65563"
     );
     assert_eq!(
-        host.discover(KIND, 10).unwrap_err().to_string(),
+        scan(&host).unwrap_err().to_string(),
         "Bonjour discovery: DNS-SD error -65563"
     );
-    assert_eq!(host.discover(KIND, 30).unwrap().len(), 1);
+    assert_eq!(scan(&host).unwrap().len(), 1);
     assert_eq!(ATTEMPTS.load(Ordering::SeqCst), 3);
     drop(host);
     assert_eq!(LIVE.load(Ordering::SeqCst), 0);
@@ -417,12 +426,11 @@ fn initializationFailureDoesNotPoisonLaterScans() {
 /// Verifies a readable daemon error is dispatched before a simultaneous hangup is reported.
 #[test]
 fn permissionErrorSurvivesHangupWithoutRepeatedPrefixes() {
-    use ServiceDiscovery::ServiceDiscoveryHost;
     setup(&[Scenario::Denied, Scenario::Healthy]);
     EVENTS_ENABLED.store(true, Ordering::SeqCst);
     let host = discovery::AppleServiceDiscoveryHost::default();
-    assert_eq!(host.discover(KIND, 30).unwrap_err().to_string(), "Bonjour discovery: local-network access was denied; enable Local Network for Operit2 in system settings");
-    assert_eq!(host.discover(KIND, 30).unwrap().len(), 1);
+    assert_eq!(scan(&host).unwrap_err().to_string(), "Bonjour discovery: local-network access was denied; enable Local Network for Operit2 in system settings");
+    assert_eq!(scan(&host).unwrap().len(), 1);
     drop(host);
     assert_eq!(LIVE.load(Ordering::SeqCst), 0);
 }
@@ -444,7 +452,7 @@ fn callbackFailureDoesNotPoisonLaterScans() {
         .unwrap();
     EVENTS_ENABLED.store(true, Ordering::SeqCst);
     closed.recv_timeout(Duration::from_secs(1)).unwrap();
-    assert_eq!(host.discover(KIND, 30).unwrap().len(), 1);
+    assert_eq!(scan(&host).unwrap().len(), 1);
     records.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(ATTEMPTS.load(Ordering::SeqCst), 2);
     drop(subscription);

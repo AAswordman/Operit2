@@ -478,8 +478,8 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
         const TextStyle(fontSize: 14, height: 20 / 14);
     final hasDraftText = widget.controller.text.trim().isNotEmpty;
     final canSendMessage = hasDraftText || widget.attachments.isNotEmpty;
-    final showCancelAction = processing && !hasDraftText;
-    final showQueueAction = processing && hasDraftText;
+    final showCancelAction = processing && !canSendMessage;
+    final showQueueAction = processing && canSendMessage;
     return Material(
       color: Colors.transparent,
       child: Align(

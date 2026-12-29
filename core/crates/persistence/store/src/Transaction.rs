@@ -40,6 +40,10 @@ impl Serialize for CanonicalValues<'_> {
 #[path = "transaction/Compaction.rs"]
 pub mod compaction;
 
+#[cfg(feature = "sqlite-journal")]
+#[path = "transaction/ReceiptIndex.rs"]
+pub(crate) mod receipt_index;
+
 #[path = "transaction/Checkpoint.rs"]
 mod checkpoint;
 
@@ -1388,9 +1392,15 @@ impl Snapshot {
     /// Binds SQL replacement to current raw rows and exact replay metadata.
     #[cfg(feature = "full")]
     fn sql_token(&self, raw: &sql_state::Summary) -> Result<String> {
-        digest(&("sql-state-v1", &self.node, &self.data.owner, &self.data.revision,
+        self.indexed_token(raw, &compaction::Coverage::from_ids(&self.covered))
+    }
+
+    /// Use identical lossless coverage for a materialized snapshot and a lightweight manifest.
+    #[cfg(feature = "full")]
+    fn indexed_token(&self, raw: &sql_state::Summary, coverage: &compaction::Coverage) -> Result<String> {
+        digest(&("sql-state-v2", &self.node, &self.data.owner, &self.data.revision,
             &self.data.restoration, &self.data.deleted, &self.data.aliases, &self.data.versions,
-            &self.data.additions, raw, &self.covered, self.generation, &self.damage))
+            &self.data.additions, raw, coverage, self.generation, &self.damage))
     }
     /// Compare the materialized file values/tables, independently of replay bookkeeping.
     pub fn content_digest(&self) -> Result<String> {
@@ -1741,12 +1751,12 @@ impl SqlDataset<'_> {
     }
 
     /// Reads replay metadata independently of the synchronized business rows.
-    fn metadata_in(
+    fn baseline_in(
         &self,
         tx: &mut crate::SqliteStore::SqliteTransaction<'_>,
-    ) -> std::result::Result<Snapshot, crate::SqliteStore::SqliteStoreError> {
+    ) -> std::result::Result<(Snapshot, compaction::Coverage), crate::SqliteStore::SqliteStoreError> {
         let mut data = Data::empty(self.owner.clone());
-        let mut covered = BTreeSet::new();
+        let mut covered = compaction::Coverage::default();
         let mut damage = None;
         if let Some(row)=tx.queryOne("SELECT i.operation_id,m.data,i.original FROM _operit_initialization_metadata m LEFT JOIN _operit_transaction_initialization i ON m.id=i.id WHERE m.id=1",vec![])? {
             let metadata:Value=serde_json::from_str(&row.get::<_,String>(1)?).map_err(sql_error)?;
@@ -1762,9 +1772,18 @@ impl SqlDataset<'_> {
                 data.revision=serde_json::from_value(metadata["revision"].clone()).map_err(sql_error)?;
                 data.restoration=serde_json::from_value(metadata["restoration"].clone()).map_err(sql_error)?;
             }
-            compaction::collect_coverage(tx, &mut covered)?;
-            if let Some(id) = row.get::<_,Option<String>>(0)? { covered.insert(id); }
+            covered = compaction::Coverage::read(tx)?;
+            if let Some(id) = row.get::<_,Option<String>>(0)? { covered.insert(&id); }
         }
+        Ok((Snapshot { damage, node: self.node.clone(), data, covered: BTreeSet::new(), generation: 0 }, covered))
+    }
+
+    /// Full exports need every covered original, including those hidden by a restoration.
+    fn metadata_in(&self, tx: &mut crate::SqliteStore::SqliteTransaction<'_>)
+        -> std::result::Result<Snapshot, crate::SqliteStore::SqliteStoreError> {
+        let (mut snapshot, coverage) = self.baseline_in(tx)?;
+        let mut covered = coverage.into_ids();
+        let data = &mut snapshot.data;
         let restorationSuffix = data.restoration.as_ref().map(|baseline| format!(":restore:{}:{}", baseline.createdAt, baseline.originDeviceId));
         tx.visitRows(self.revisions, vec![], &mut |row| {
             let id = row.get::<_, String>(0).map_err(|e|operit_host_api::HostError::new(e.to_string()))?;
@@ -1777,13 +1796,30 @@ impl SqlDataset<'_> {
             covered.insert(id);
             Ok(())
         })?;
-        Ok(Snapshot {
-            damage,
-            node: self.node.clone(),
-            data,
-            covered,
-            generation: 0,
-        })
+        snapshot.covered = covered;
+        Ok(snapshot)
+    }
+
+    /// Only the latest unsealed revision can advance the baseline. Both logs have time indexes.
+    fn manifest_metadata(&self, tx: &mut crate::SqliteStore::SqliteTransaction<'_>)
+        -> std::result::Result<(Snapshot, compaction::Coverage), crate::SqliteStore::SqliteStoreError> {
+        let (mut snapshot, mut coverage) = self.baseline_in(tx)?;
+        let suffix = snapshot.data.restoration.as_ref().map(|r| format!(":restore:{}:{}", r.createdAt, r.originDeviceId));
+        let query = format!("WITH revisions(id,time,author,seq) AS ({})
+            SELECT time,author,seq FROM revisions r
+            WHERE time>=?2 AND author NOT GLOB '~init:*' AND (?1 IS NULL OR substr(author,-length(?1))=?1)
+              AND NOT EXISTS (SELECT 1 FROM _operit_initialization_coverage WHERE id=r.id)
+              AND NOT EXISTS (SELECT 1 FROM _operit_transaction_initialization WHERE operation_id=r.id)
+              AND NOT (r.id=author||':'||seq AND COALESCE((SELECT last>=seq FROM _operit_initialization_coverage_ranges
+                    WHERE origin=author AND first<=seq ORDER BY first DESC LIMIT 1),0))
+            ORDER BY time DESC,author DESC,seq DESC LIMIT 1", self.revisions);
+        let floor = snapshot.data.revision.as_ref().map_or(i64::MIN, |r| r.createdAt);
+        if let Some(row) = tx.queryOne(&query, crate::sqliteParams![suffix, floor])? {
+            let revision = Revision { createdAt: row.get(0)?, originDeviceId: row.get(1)?, sequence: row.get(2)? };
+            snapshot.data.revision = snapshot.data.revision.max(Some(revision));
+        }
+        coverage.include_history(tx)?;
+        Ok((snapshot, coverage))
     }
 
     /// Captures transferable rows only for exports, initialization and replacement.
@@ -1804,24 +1840,35 @@ impl SqlDataset<'_> {
     /// Reads incremental raw and business roots without constructing a transferable snapshot.
     pub fn manifest(&self, validate: fn(&BTreeMap<String, Value>) -> Result<()>) -> Result<Manifest> {
         self.prepare()?;
-        self.store.transaction(|tx| {
-            let schema = sql_state::schema(tx, self.tables).map_err(sql_error)?;
-            let damaged_schema = validate(&schema).is_err() || schema.values().any(|table|
-                table["columns"].as_array().is_none_or(Vec::is_empty) || table["primaryKey"].as_array().is_none_or(Vec::is_empty));
-            let (metadata, raw, content) = if damaged_schema {
-                // A malformed owner still supplies exact CAS evidence so a healthy peer can repair it.
-                let snapshot = self.snapshot_in(tx)?;
-                let raw = sql_state::snapshot(&snapshot, false).map_err(sql_error)?;
-                (snapshot, raw.clone(), raw)
-            } else {
-                let [raw, content] = sql_state::current(tx, &self.owner, self.tables).map_err(sql_error)?;
-                (self.metadata_in(tx)?, raw, content)
+        loop {
+            let ready = self.store.transaction(|tx| self.manifest_step(tx, validate)).map_err(|e| e.to_string())?;
+            if let Some(manifest) = ready { return Ok(manifest); }
+        }
+    }
+
+    /// Keep the final roots, replay history and revision at one durable boundary.
+    fn manifest_step(&self, tx: &mut crate::SqliteStore::SqliteTransaction<'_>, validate: fn(&BTreeMap<String, Value>) -> Result<()>)
+        -> std::result::Result<Option<Manifest>, crate::SqliteStore::SqliteStoreError> {
+        let schema = sql_state::schema(tx, self.tables).map_err(sql_error)?;
+        let damaged_schema = validate(&schema).is_err() || schema.values().any(|table|
+            table["columns"].as_array().is_none_or(Vec::is_empty) || table["primaryKey"].as_array().is_none_or(Vec::is_empty));
+        let (metadata, coverage, raw, content) = if damaged_schema {
+            // A malformed owner still supplies exact CAS evidence so a healthy peer can repair it.
+            let snapshot = self.snapshot_in(tx)?;
+            let raw = sql_state::snapshot(&snapshot, false).map_err(sql_error)?;
+            let coverage = compaction::Coverage::from_ids(&snapshot.covered);
+            (snapshot, coverage, raw.clone(), raw)
+        } else {
+            let Some([raw, content]) = sql_state::manifest_step(tx, &self.owner, self.tables).map_err(sql_error)? else {
+                return Ok(None);
             };
-            let damaged = damaged_schema || metadata.damage.is_some();
-            Ok(Manifest { owner: self.owner.clone(), node: self.node.clone(), revision: metadata.data.revision.clone(),
-                restoration: metadata.data.restoration.clone(), token: metadata.sql_token(&raw).map_err(sql_error)?,
-                digest: content.hash, contentBytes: content.bytes, damaged })
-        }).map_err(|e|e.to_string())
+            let (metadata, coverage) = self.manifest_metadata(tx)?;
+            (metadata, coverage, raw, content)
+        };
+        let damaged = damaged_schema || metadata.damage.is_some();
+        Ok(Some(Manifest { owner: self.owner.clone(), node: self.node.clone(), revision: metadata.data.revision.clone(),
+            restoration: metadata.data.restoration.clone(), token: metadata.indexed_token(&raw, &coverage).map_err(sql_error)?,
+            digest: content.hash, contentBytes: content.bytes, damaged }))
     }
 
     /// Advertise or export chat partitions from the same transaction that checks the CAS token.

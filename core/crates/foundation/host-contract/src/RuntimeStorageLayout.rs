@@ -279,6 +279,11 @@ pub const RUNTIME_MODEL_CONNECTION_TESTS: RuntimeStoragePathDefinition =
         RuntimeStorageOwnership::CoreNode,
     );
 pub const RUNTIME_MODEL_CONNECTION_TESTS_PATH: &str = RUNTIME_MODEL_CONNECTION_TESTS.path;
+/// Keeps the last opt-in profiler heartbeat private to this Core node.
+pub const RUNTIME_PROFILER_HEARTBEAT: RuntimeStoragePathDefinition = RuntimeStoragePathDefinition::exact(
+    "runtime/diagnostics/profiler_heartbeat.json",
+    RuntimeStorageOwnership::CoreNode,
+);
 pub const RUNTIME_CLIENT_LOG: RuntimeStoragePathDefinition = RuntimeStoragePathDefinition::exact(
     "runtime/logs/client.log",
     RuntimeStorageOwnership::CoreNode,
@@ -607,6 +612,7 @@ pub const RUNTIME_STORAGE_PATH_DEFINITIONS: &[RuntimeStoragePathDefinition] = &[
     RuntimeStoragePathDefinition::tree(RUNTIME_LOCAL_MODELS_DIR_PATH, RuntimeStorageOwnership::CoreNode),
     RuntimeStoragePathDefinition::exact(RUNTIME_LOCAL_MODEL_REGISTRY_PATH, RuntimeStorageOwnership::CoreNode),
     RUNTIME_CLIENT_LOG,
+    RUNTIME_PROFILER_HEARTBEAT,
     RUNTIME_SHARE_IMAGE_EXPORTS,
     // Retain ownership for queued operations and legacy data during the non-destructive upgrade.
     RuntimeStoragePathDefinition::tree("runtime/extensions/skills", RuntimeStorageOwnership::Space),

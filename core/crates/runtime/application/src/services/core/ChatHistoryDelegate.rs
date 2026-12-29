@@ -390,6 +390,15 @@ impl ChatHistoryDelegate {
         self.mutableChatMessageFlowForChat(chatId).value()
     }
 
+    /// Reads the newest page for a background caller without creating or moving a display window.
+    pub fn latestChatMessagesSnapshot(&self, chatId: &str) -> Result<Vec<ChatMessage>, String> {
+        let mut messages = self.collectNewestDisplayPages(chatId.to_owned(), None)?;
+        if let Some(previous) = self.openedChatMessageFlowSnapshot(chatId) {
+            preserveLiveMessageStreams(&previous, &mut messages, None);
+        }
+        Ok(messages)
+    }
+
     /// Looks up paging metadata for an already observed chat without loading history.
     fn openedDisplayWindowState(&self, chatId: &str) -> Option<MutableStateFlow<ChatDisplayWindowState>> {
         self

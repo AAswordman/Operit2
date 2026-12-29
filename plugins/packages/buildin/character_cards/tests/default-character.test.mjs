@@ -17,7 +17,7 @@ test("the installation card retains the Operit template and exact packaged avata
   assert.equal(card.openingStatement, ""); assert.equal(card.avatarUri, null);
   assert.deepEqual(plain(card.attachedTagIds), []);
   const resource = await readFile(new URL("../resources/operit-avatar.png", import.meta.url));
-  assert.equal(createHash("sha256").update(resource).digest("hex"), "29d737505e8322e75fdda1bf24b15377208019dd5a7dd60623cecc0b0056fda9");
+  assert.equal(createHash("sha256").update(resource).digest("hex"), "f11578d5bea0896b8f38425f7ae3aa227365265550fde4c151abadb647a79270");
 });
 
 test("initial state installs the template card as an ordinary card", () => {

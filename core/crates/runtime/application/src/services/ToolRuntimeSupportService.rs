@@ -1141,7 +1141,12 @@ impl RuntimeToolSupport {
                 .getServiceBundleForFunction(request.functionType.clone())
                 .map_err(|error| error.to_string())?;
             if let Some(options) = &sampling {
-                options.apply(&mut modelParameters);
+                options.approve(
+                    &hostManager.ownerInteractionScope,
+                    &modelConfig,
+                    &mut modelParameters,
+                    &request.turns,
+                ).await?;
             }
             let providerModel = {
                 let provider = aiService.lock().await;
@@ -1167,7 +1172,7 @@ impl RuntimeToolSupport {
                         preserve_think_in_history: true,
                         enable_retry: false,
                         on_non_fatal_error: Some(Arc::new(move |error| {
-                            providerErrors.set_value(Some(error));
+                            providerErrors.set_value(Some(error.to_string()));
                         })),
                         on_tool_invocation: None,
                     })

@@ -153,6 +153,7 @@ fun PackageToolParameter.toMessagePackValue(): Map<String, Any?> = mapOf(
 data class ToolPackage(
     val name: String,
     val api_version: String,
+    val supported_platforms: List<String>?,
     val description: LocalizedText,
     val tools: List<PackageTool>,
     val states: List<ToolPackageState>,
@@ -169,6 +170,7 @@ fun decodeToolPackage(value: Any?): ToolPackage {
     return ToolPackage(
         name = input["name"] as String as String,
         api_version = input["api_version"] as String as String,
+        supported_platforms = input["supported_platforms"]?.let { (it as List<*>).map { item -> item as String } } as List<String>?,
         description = decodeLocalizedText(input["description"]) as LocalizedText,
         tools = (input["tools"] as List<*>).map { item -> decodePackageTool(item) } as List<PackageTool>,
         states = (input["states"] as List<*>).map { item -> decodeToolPackageState(item) } as List<ToolPackageState>,
@@ -185,6 +187,7 @@ fun decodeToolPackage(value: Any?): ToolPackage {
 fun ToolPackage.toMessagePackValue(): Map<String, Any?> = mapOf(
     "name" to this.name,
     "api_version" to this.api_version,
+    "supported_platforms" to this.supported_platforms?.let { it.map { item -> item } },
     "description" to this.description.toMessagePackValue(),
     "tools" to this.tools.map { item -> item.toMessagePackValue() },
     "states" to this.states.map { item -> item.toMessagePackValue() },
@@ -688,6 +691,7 @@ data class ToolPkgContainerRuntime(
     val description: LocalizedText,
     val version: String,
     val apiVersion: String,
+    val supportedPlatforms: List<String>?,
     val publicApi: String?,
     val publicApis: List<ToolPkgRegisteredFunctionHook>,
     val requires: List<ToolPkgManifestRequirement>,
@@ -751,6 +755,7 @@ fun decodeToolPkgContainerRuntime(value: Any?): ToolPkgContainerRuntime {
         description = decodeLocalizedText(input["description"]) as LocalizedText,
         version = input["version"] as String as String,
         apiVersion = input["apiVersion"] as String as String,
+        supportedPlatforms = input["supportedPlatforms"]?.let { (it as List<*>).map { item -> item as String } } as List<String>?,
         publicApi = input["publicApi"]?.let { it as String } as String?,
         publicApis = (input["publicApis"] as List<*>).map { item -> decodeToolPkgRegisteredFunctionHook(item) } as List<ToolPkgRegisteredFunctionHook>,
         requires = (input["requires"] as List<*>).map { item -> decodeToolPkgManifestRequirement(item) } as List<ToolPkgManifestRequirement>,
@@ -814,6 +819,7 @@ fun ToolPkgContainerRuntime.toMessagePackValue(): Map<String, Any?> = mapOf(
     "description" to this.description.toMessagePackValue(),
     "version" to this.version,
     "apiVersion" to this.apiVersion,
+    "supportedPlatforms" to this.supportedPlatforms?.let { it.map { item -> item } },
     "publicApi" to this.publicApi?.let { it },
     "publicApis" to this.publicApis.map { item -> item.toMessagePackValue() },
     "requires" to this.requires.map { item -> item.toMessagePackValue() },
@@ -1471,6 +1477,8 @@ data class ExtensionCatalogCandidate(
     val category: String,
     val required_scope: String?,
     val tool_count: Int,
+    val supported_platforms: List<String>,
+    val api_version: String,
     val subpackage_count: Int
 )
 
@@ -1486,6 +1494,8 @@ fun decodeExtensionCatalogCandidate(value: Any?): ExtensionCatalogCandidate {
         category = input["category"] as String as String,
         required_scope = input["requiredScope"]?.let { it as String } as String?,
         tool_count = (input["toolCount"] as Number).toInt() as Int,
+        supported_platforms = (input["supportedPlatforms"] as List<*>).map { item -> item as String } as List<String>,
+        api_version = input["apiVersion"] as String as String,
         subpackage_count = (input["subpackageCount"] as Number).toInt() as Int,
     )
 }
@@ -1501,6 +1511,8 @@ fun ExtensionCatalogCandidate.toMessagePackValue(): Map<String, Any?> = mapOf(
     "category" to this.category,
     "requiredScope" to this.required_scope?.let { it },
     "toolCount" to this.tool_count,
+    "supportedPlatforms" to this.supported_platforms.map { item -> item },
+    "apiVersion" to this.api_version,
     "subpackageCount" to this.subpackage_count,
 )
 
@@ -1624,7 +1636,8 @@ data class ExtensionCatalogSnapshot(
     val revision: Int,
     val installed: List<ExtensionCatalogEntry>,
     val bundled_available: List<ExtensionCatalogCandidate>,
-    val diagnostics: List<ExtensionCatalogDiagnostic>
+    val diagnostics: List<ExtensionCatalogDiagnostic>,
+    val shadowed: List<ShadowedExtension>
 )
 
 fun decodeExtensionCatalogSnapshot(value: Any?): ExtensionCatalogSnapshot {
@@ -1634,6 +1647,7 @@ fun decodeExtensionCatalogSnapshot(value: Any?): ExtensionCatalogSnapshot {
         installed = (input["installed"] as List<*>).map { item -> decodeExtensionCatalogEntry(item) } as List<ExtensionCatalogEntry>,
         bundled_available = (input["bundledAvailable"] as List<*>).map { item -> decodeExtensionCatalogCandidate(item) } as List<ExtensionCatalogCandidate>,
         diagnostics = (input["diagnostics"] as List<*>).map { item -> decodeExtensionCatalogDiagnostic(item) } as List<ExtensionCatalogDiagnostic>,
+        shadowed = (input["shadowed"] as List<*>).map { item -> decodeShadowedExtension(item) } as List<ShadowedExtension>,
     )
 }
 
@@ -1643,6 +1657,26 @@ fun ExtensionCatalogSnapshot.toMessagePackValue(): Map<String, Any?> = mapOf(
     "installed" to this.installed.map { item -> item.toMessagePackValue() },
     "bundledAvailable" to this.bundled_available.map { item -> item.toMessagePackValue() },
     "diagnostics" to this.diagnostics.map { item -> item.toMessagePackValue() },
+    "shadowed" to this.shadowed.map { item -> item.toMessagePackValue() },
+)
+
+data class ShadowedExtension(
+    val kind: String,
+    val id: String
+)
+
+fun decodeShadowedExtension(value: Any?): ShadowedExtension {
+    val input = value as Map<*, *>
+    return ShadowedExtension(
+        kind = input["kind"] as String as String,
+        id = input["id"] as String as String,
+    )
+}
+
+/** Encodes a typed SDK model into its Link argument representation. */
+fun ShadowedExtension.toMessagePackValue(): Map<String, Any?> = mapOf(
+    "kind" to this.kind,
+    "id" to this.id,
 )
 
 data class ToolResult(

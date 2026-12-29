@@ -6,7 +6,7 @@ use arc_swap::ArcSwap;
 use thiserror::Error;
 use operit_host_api::anr::{Guard, LockWait};
 
-use crate::ChatExecutionLease::{ChatExecutionLease, ChatExecutionLeases};
+use crate::ChatExecutionLease::{ChatExecutionLease, ChatExecutionLeases, DatabaseOperation};
 use crate::RuntimeStorageHost::runtimeStoragePath;
 
 pub use operit_host_api::{SqliteRow, SqliteValue};
@@ -60,7 +60,7 @@ impl ChatMaintenance {
         let (Some(leases), Some(connection)) = (self.leases.upgrade(), self.connection.upgrade()) else { return Ok(()); };
         let Ok(guard) = connection.try_lock() else { return Ok(()); };
         let mut guard = LockWait::new("sqlite.maintenance", connection.as_ref()).acquired(guard);
-        let Ok(_reservation) = leases.reserveIdle() else { return Ok(()); };
+        let Ok(_reservation) = leases.reserve(DatabaseOperation::Idle) else { return Ok(()); };
         if let Some(db) = guard.as_deref_mut() { crate::SqliteMaintenance::reclaim(db)?; }
         Ok(())
     }
@@ -206,6 +206,12 @@ impl SqliteStore {
     /// Returns the logical database path used to open this store.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Keeps the database file in place without taking the shared connection during a backup.
+    pub fn backupTo(&self, destination: &str) -> Result<(), SqliteStoreError> {
+        let _reservation = self.executionLeases.reserve(DatabaseOperation::Backup)?;
+        Ok(self.sqliteHost.backupSqliteDatabase(&self.storagePath, destination)?)
     }
 
     /// Closes SQLite while copying its file and reopens the same shared connection afterward.

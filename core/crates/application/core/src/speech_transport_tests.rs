@@ -41,7 +41,7 @@ impl HttpHost for SpeechHttp {
     }
     async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         if !request.url.starts_with("https://speech.test/") {
-            return NativeHttpHost::new().executeHttpRequest(request);
+            return NativeHttpHost::new().executeHttpRequest(request).await;
         }
         let stt = request.url.ends_with("/stt");
         let url = request.url.clone();

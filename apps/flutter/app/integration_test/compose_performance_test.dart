@@ -19,6 +19,7 @@ import 'package:operit2/core/host/ComposeWebViewControllerBridge.dart';
 import 'package:operit2/core/host/RuntimeHostInteractionSubscriber.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/ui/common/contributions/ChatSidebarTabCatalog.dart';
 import 'package:operit2/ui/common/contributions/ChatSidebarTabHost.dart';
 import 'package:operit2/ui/features/packages/screens/ToolPkgUiLauncherScreen.dart';
 import 'package:operit2/ui/features/packages/screens/ToolPkgComposeDslWebView.dart';

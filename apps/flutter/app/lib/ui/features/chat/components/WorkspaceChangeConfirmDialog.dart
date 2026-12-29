@@ -20,6 +20,27 @@ class WorkspaceChangeConfirmDialog extends StatefulWidget {
   final List<WorkspaceFileChange> changes;
   final Future<void> Function() onConfirm;
 
+  /// Runs the chat action directly when its file snapshot is no longer available.
+  static Future<void> confirmIfAvailable({
+    required BuildContext context,
+    required WorkspaceChangeConfirmMode mode,
+    required List<WorkspaceFileChange>? changes,
+    required Future<void> Function() onConfirm,
+  }) async {
+    if (changes == null) {
+      await onConfirm();
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (_) => WorkspaceChangeConfirmDialog(
+        mode: mode,
+        changes: changes,
+        onConfirm: onConfirm,
+      ),
+    );
+  }
+
   /// Creates the state that owns the pending mutation and its visible failure.
   @override
   State<WorkspaceChangeConfirmDialog> createState() =>

@@ -1,3 +1,5 @@
+use super::AIService::InputEstimate;
+use super::OpenAIProvider::RequestTokenInput;
 use super::ApiKeyProvider::KeyGetter;
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -141,14 +143,10 @@ impl AIService for KimiProvider {
             .await
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[operit_model::PromptTurn::PromptTurn],
-        available_tools: &[operit_model::ToolPrompt::ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        self.inner
-            .calculate_input_tokens(chat_history, available_tools)
-            .await
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let body = self.create_request_body(request)?;
+        Ok(RequestTokenInput::estimate(&body, false))
     }
 }
 

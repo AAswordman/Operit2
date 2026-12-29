@@ -18,8 +18,7 @@ use operit_util::RuntimeStorageLayout::{
     ANDROID_PERMISSION_PREFERENCES_PATH, API_PREFERENCES_PATH,
     CUSTOM_EMOJI_SETTINGS_PREFERENCES_PATH, DATABASE_BACKUP_SETTINGS_PREFERENCES_PATH,
     DISPLAY_PREFERENCES_PATH, GITHUB_AUTH_PREFERENCES_PATH,
-    OPERIT1_SNAPSHOT_SQLITE_INSPECTION_PATH, OPERIT1_SNAPSHOT_SQLITE_INSPECTION_SHM_PATH,
-    OPERIT1_SNAPSHOT_SQLITE_INSPECTION_WAL_PATH, RUNTIME_IMPORTED_OPERIT1_EXTERNAL_FILES_DIR_PATH,
+    OPERIT1_STAGING, RUNTIME_IMPORTED_OPERIT1_EXTERNAL_FILES_DIR_PATH,
     RUNTIME_IMPORTED_OPERIT1_FILES_DIR_PATH, UI_PREFERENCES_PATH, USER_PREFERENCES_PATH,
     WAIFU_SETTINGS_PREFERENCES_PATH, WAKE_WORD_PREFERENCES_PATH, VFS_WORKSPACE_ROOT, WORKSPACE_DIR_PATH, WORKSPACE_ROOT_PATH_PREFIX,
 };
@@ -70,7 +69,8 @@ use operit_model::TtsConfig::{
     TtsConfig, TtsHttpHeader, TtsHttpResponsePipelineStep, TtsProviderType,
 };
 use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
-use operit_store::repository::UsageStatisticsStore::{TokenStatsModel, UsageStatisticsStore};
+use operit_store::repository::UsageStatisticsStore::{TokenImportTable, UsageStatisticsStore};
+use super::CharacterPluginMigration::CharacterPluginWriter;
 
 const FORMAT_VERSION: i32 = 1;
 const ENTRY_MANIFEST: &str = "manifest.json";
@@ -339,6 +339,63 @@ pub struct Operit1SnapshotImportManager {
     sqliteHost: Arc<dyn RuntimeSqliteHost>,
 }
 
+/// A single validated source shared by the selected Room consumers.
+struct Operit1Room {
+    connection: Box<dyn RuntimeSqliteConnection>,
+    schema: Operit1RoomSchemaVersion,
+    messageKeys: HashMap<String, Vec<(String, i64)>>,
+}
+
+/// Owns a private staging directory, including any sidecars created by SQLite itself.
+struct StagedRoom<'a> {
+    manager: &'a Operit1SnapshotImportManager,
+    parsed: &'a ParsedOperit1Snapshot,
+    directory: Option<String>,
+    source: Option<Result<Operit1Room, String>>,
+}
+
+impl<'a> StagedRoom<'a> {
+    /// Defers extraction until a selected section actually needs Room.
+    fn new(manager: &'a Operit1SnapshotImportManager, parsed: &'a ParsedOperit1Snapshot) -> Self {
+        Self {
+            manager, parsed,
+            directory: None,
+            source: None,
+        }
+    }
+
+    /// Reuses the same open result even if the source is damaged.
+    fn get(&mut self) -> Result<&mut Operit1Room, String> {
+        let directory = self.directory.get_or_insert_with(|| format!("{}/{}", OPERIT1_STAGING.path, Uuid::new_v4()));
+        self.source.get_or_insert_with(|| self.manager.openRoom(self.parsed, directory))
+            .as_mut().map_err(|error| error.clone())
+    }
+
+    /// Closes the connection before removing the database and all its sidecars.
+    fn cleanup(&mut self) -> Result<(), String> {
+        let Some(directory) = self.directory.take() else { return Ok(()) };
+        drop(self.source.take());
+        self.manager.storageHost.delete(&directory, true)
+            .map_err(|error| format!("cleanup/{directory}: {error}"))
+    }
+
+    /// Reports cleanup separately, without discarding successful imports or preview counts.
+    fn finish(mut self, issues: &mut Vec<String>) {
+        if let Err(error) = self.cleanup() {
+            issues.push(error);
+        }
+    }
+}
+
+impl Drop for StagedRoom<'_> {
+    /// Releases the private staging directory on early exits without a result object.
+    fn drop(&mut self) {
+        if let Err(error) = self.cleanup() {
+            AppLogger::w("Operit1SnapshotImport", &error);
+        }
+    }
+}
+
 impl Operit1SnapshotImportManager {
     /// Creates an importer targeting one runtime owner's portable storage hosts.
     pub fn new(
@@ -363,7 +420,12 @@ impl Operit1SnapshotImportManager {
     ) -> Result<Operit1SnapshotPreview, String> {
         let result = (|| {
             let mut parsed = ParsedOperit1Snapshot::fromSource(source)?;
-            let databaseCounts = match self.databaseCounts(&parsed) {
+            let mut room = StagedRoom::new(self, &parsed);
+            let counts = room.get().and_then(|db| operit1ChatDatabaseCounts(db.connection.as_mut()));
+            let mut issues = Vec::new();
+            room.finish(&mut issues);
+            parsed.archive.issues.extend(issues);
+            let databaseCounts = match counts {
                 Ok(counts) => counts,
                 Err(error) => { parsed.archive.issues.push(format!("chats: {error}")); (0, 0) }
             };
@@ -434,6 +496,8 @@ impl Operit1SnapshotImportManager {
         let parsed = ParsedOperit1Snapshot::fromSource(source)?;
         let plan = SnapshotFileImportPlan::forSnapshot(&parsed);
         let mut result = Operit1SnapshotImportResult { issues: parsed.archive.issues.clone(), ..Default::default() };
+        let mut room = StagedRoom::new(self, &parsed);
+        let importChats = sections.iter().any(|section| section == "chats");
         for (index, section) in SECTIONS.iter().enumerate() {
             if !sections.iter().any(|selected| selected == section) { continue; }
             publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::stage(
@@ -453,21 +517,21 @@ impl Operit1SnapshotImportManager {
                         result.importedWorkspaceFiles = files.importedWorkspaceFiles;
                     }
                     "characters" => {
-                        let mut references = Operit1References::new();
-                        if parsed.archive.hasEntry(ENTRY_DATABASE) {
-                            match self.withStagedOperit1ChatDatabase(&parsed, |connection, schema| {
-                                AppLogger::trace_detail("Operit1SnapshotImport", "reading memory message references");
-                                readOperit1References(connection, schema)
-                            }) {
-                                Ok(archive) => references = archive,
-                                Err(error) => result.issues.push(format!("characters/chat_references: {error}")),
-                            }
-                        }
-                        (result.importedMemories, result.importedMemoryLinks) = self.importCharactersAndMemory(&parsed, &plan, &references)?;
+                        (result.importedMemories, result.importedMemoryLinks) = self.importCharactersAndMemory(
+                            &parsed, &plan, &mut room, importChats, &mut result.issues,
+                        )?;
                         crate::data::preferences::BuiltinPluginPreferences::enableImportedCharacters(self.storageHost.clone())?;
                     }
-                    "chats" => (result.importedChats, result.importedMessages) = self.importChatDatabase(&parsed, &plan, &mut result.issues)?,
-                    "statistics" => (result.importedTokenUsageRecords, result.importedTokenStatsModels) = self.importTokenStatistics(&parsed, &mut result.issues)?,
+                    "chats" => {
+                        (result.importedChats, result.importedMessages) = self.importChatDatabase(
+                            room.get()?, &plan, &mut result.issues,
+                        )?;
+                    }
+                    "statistics" => {
+                        (result.importedTokenUsageRecords, result.importedTokenStatsModels) = self.importTokenStatistics(
+                            room.get()?, &mut result.issues,
+                        )?;
+                    }
                     _ => unreachable!(),
                 }
                 Ok(())
@@ -477,6 +541,7 @@ impl Operit1SnapshotImportManager {
                 Err(error) => result.issues.push(format!("{section}: {error}（本部分可能已有内容写入，请核对结果）")),
             }
         }
+        room.finish(&mut result.issues);
         publishOperit1SnapshotImportProgress(Operit1SnapshotImportProgress::completed(&result));
         Ok(result)
     }
@@ -685,49 +750,70 @@ impl Operit1SnapshotImportManager {
     /// Imports Operit1 chats while reporting parsed messages and persisted chats.
     fn importChatDatabase(
         &self,
-        parsed: &ParsedOperit1Snapshot,
+        room: &mut Operit1Room,
         fileImportPlan: &SnapshotFileImportPlan,
         issues: &mut Vec<String>,
     ) -> Result<(i32, i32), String> {
-        self.withStagedOperit1ChatDatabase(parsed, |connection, sourceSchema| {
-            let (totalChatCount, totalMessageCount) = operit1ChatDatabaseCounts(connection)?;
-            let mut parsedMessageCount = 0usize;
-            let mut parsedMessageProgressThrottle = Operit1SnapshotProgressThrottle::new();
-            let mut onMessageParsed = |parsedChatCount: usize| {
-                parsedMessageCount += 1;
-                if parsedMessageProgressThrottle
-                    .shouldPublish(parsedMessageCount, totalMessageCount as usize)
-                {
-                    publishOperit1SnapshotCountedProgress(
-                        "chats",
-                        "迁移聊天记录",
-                        format!(
-                            "正在解析聊天：{parsedChatCount}/{totalChatCount} 个会话，{parsedMessageCount}/{totalMessageCount} 条消息。"
-                        ),
-                        5.0 / 7.0,
-                        0.79,
-                        parsedMessageCount,
-                        totalMessageCount as usize,
-                    );
+        let connection = room.connection.as_mut();
+        let (totalChatCount, totalMessageCount) = operit1ChatDatabaseCounts(connection)?;
+        let mut parsedMessageCount = 0usize;
+        let mut parsedMessageProgressThrottle = Operit1SnapshotProgressThrottle::new();
+        let mut onMessageParsed = |parsedChatCount: usize| {
+            parsedMessageCount += 1;
+            if parsedMessageProgressThrottle
+                .shouldPublish(parsedMessageCount, totalMessageCount as usize)
+            {
+                publishOperit1SnapshotCountedProgress(
+                    "chats",
+                    "迁移聊天记录",
+                    format!(
+                        "正在解析聊天：{parsedChatCount}/{totalChatCount} 个会话，{parsedMessageCount}/{totalMessageCount} 条消息。"
+                    ),
+                    5.0 / 7.0,
+                    0.79,
+                    parsedMessageCount,
+                    totalMessageCount as usize,
+                );
+            }
+        };
+        let manager = ChatHistoryManager::getInstanceWithStorage(self.storageHost.clone(), self.sqliteHost.clone(), self.paths.clone())
+            .map_err(|error| error.to_string())?;
+        let mut archive = readOperit1ChatMetadata(room.schema, connection, fileImportPlan, issues)?;
+        let writer = CharacterPluginWriter::open(self.sqliteHost.clone(), self.storageHost.clone())?;
+        let cards = operit1RoleCatalog(&writer, "cards")?;
+        let groups = operit1RoleCatalog(&writer, "groups")?;
+        for workspace in archive.workspaces {
+            manager.upsertWorkspace(workspace).map_err(|error| error.to_string())?;
+        }
+        const BINDING_BATCH_SIZE: usize = 64;
+        let mut chatCount = 0;
+        let mut messageCount = 0;
+        let mut position = 0;
+        for batch in archive.chats.chunks_mut(BINDING_BATCH_SIZE) {
+            let conflicts = match resolveOperit1ArchiveBindings(batch, &writer, &cards, &groups) {
+                Ok(conflicts) => conflicts,
+                Err(error) => {
+                    let first = position + 1;
+                    position += batch.len();
+                    issues.push(format!("chats/{first}-{position}/drafts: {error}"));
+                    continue;
                 }
             };
-            let manager = ChatHistoryManager::getInstanceWithStorage(self.storageHost.clone(), self.sqliteHost.clone(), self.paths.clone())
-                .map_err(|error| error.to_string())?;
-            let mut archive = readOperit1ChatMetadata(sourceSchema, connection, fileImportPlan, issues)?;
-            let cards = resolveOperit1ArchiveBindings(&mut archive, self.sqliteHost.clone(), self.storageHost.clone())?;
-            for workspace in archive.workspaces {
-                manager.upsertWorkspace(workspace).map_err(|error| error.to_string())?;
-            }
-            let mut chatCount = 0;
-            let mut messageCount = 0;
-            for (index, chat) in archive.chats.into_iter().enumerate() {
+            let mut bindings = Vec::new();
+            for chat in batch {
+                position += 1;
+                let keys = room.messageKeys.remove(&chat.id);
+                if conflicts.contains(&chat.id) {
+                    issues.push(format!("chats/{}/bindings: Import would replace chat_drafts/{}", chat.id, chat.id));
+                    continue;
+                }
                 let mut written = 0;
-                let result = manager.importArchivedChatStream(&chat, |write| {
-                    streamOperit1Messages(connection, sourceSchema, &chat.id, |mut message| {
+                let result = manager.importArchivedChatStream(chat, |write| {
+                    streamOperit1Messages(connection, room.schema, &chat.id, keys, |mut message| {
                         adoptOperit1Authors(&mut message, &cards)?;
                         write(message)?;
                         written += 1;
-                        onMessageParsed(index + 1);
+                        onMessageParsed(position);
                         Ok(())
                     })
                 });
@@ -735,109 +821,71 @@ impl Operit1SnapshotImportManager {
                     issues.push(format!("chats/{}: {error}", chat.id));
                     continue;
                 }
+                if chat.pluginExtensions.contains_key(super::CharacterPluginMigration::PLUGIN_ID) {
+                    bindings.push(chat.id.clone());
+                }
                 chatCount += 1;
                 messageCount += written;
-                if let Err(error) = publishOperit1ArchiveBindings(std::slice::from_ref(&chat.id), self.sqliteHost.clone(), self.storageHost.clone()) {
-                    issues.push(format!("chats/{}/bindings: {error}", chat.id));
-                }
             }
-            Ok((chatCount, messageCount))
-        })
+            if let Err(error) = writer.publishChatDrafts(&bindings, issues) {
+                issues.push(format!("chats/bindings: {error}（本批 {} 个绑定保留为草稿）", bindings.len()));
+            }
+        }
+        Ok((chatCount, messageCount))
     }
 
-    #[allow(non_snake_case)]
-    /// Imports the OP1 v21 token ledger and pricing identities without deriving usage from chats.
-    fn importTokenStatistics(&self, parsed: &ParsedOperit1Snapshot, issues: &mut Vec<String>) -> Result<(i32, i32), String> {
-        self.withStagedOperit1ChatDatabase(parsed, |connection, sourceSchema| {
-            if sourceSchema != Operit1RoomSchemaVersion::V21 {
-                return Ok((0, 0));
-            }
-            let usageRows = connection
-                .query(
-                    r#"
-                    SELECT importKey, occurredAtMs, configId, provider, model, requestCount,
-                        uncachedInputTokens, cachedInputTokens, cacheWriteTokens,
-                        totalInputTokens, outputTokens
-                    FROM token_usage_records
-                    ORDER BY id ASC
-                    "#,
-                    Vec::new(),
-                )
-                .map_err(|error| error.to_string())?;
-            let pricingRows = connection
-                .query(
-                    r#"
-                    SELECT configId, provider, model, billingMode, currency,
-                        inputPricePerMillion, cachedInputPricePerMillion,
-                        cacheWritePricePerMillion, outputPricePerMillion, pricePerRequest
-                    FROM token_stats_models
-                    ORDER BY provider ASC, model ASC, configId ASC
-                    "#,
-                    Vec::new(),
-                )
-                .map_err(|error| error.to_string())?;
-            let statisticsStore = UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone());
-            let mut usageCount = 0;
-            let mut pricingCount = 0;
-            for (index, row) in usageRows.iter().enumerate() {
-                let outcome = (|| statisticsStore.recordTokenUsage(
-                    sqliteRowOptionalString(row, 0, "token_usage_records.importKey")?,
-                    sqliteRowOptionalI64(row, 1, "token_usage_records.occurredAtMs")?,
-                    sqliteRowString(row, 2, "token_usage_records.configId")?,
-                    sqliteRowString(row, 3, "token_usage_records.provider")?,
-                    sqliteRowString(row, 4, "token_usage_records.model")?,
-                    sqliteRowI64(row, 5, "token_usage_records.requestCount")?,
-                    sqliteRowOptionalI64(row, 6, "token_usage_records.uncachedInputTokens")?,
-                    sqliteRowOptionalI64(row, 7, "token_usage_records.cachedInputTokens")?,
-                    sqliteRowOptionalI64(row, 8, "token_usage_records.cacheWriteTokens")?,
-                    sqliteRowOptionalI64(row, 9, "token_usage_records.totalInputTokens")?,
-                    sqliteRowOptionalI64(row, 10, "token_usage_records.outputTokens")?,
-                ))();
-                match outcome {
-                    Ok(_) => usageCount += 1,
-                    Err(error) => issues.push(format!("statistics/usage/{index}: {error}")),
+    /// Reads bounded keyset pages and reports progress only after each target transaction commits.
+    fn importTokenStatistics(
+        &self,
+        room: &mut Operit1Room,
+        issues: &mut Vec<String>,
+    ) -> Result<(i32, i32), String> {
+        if room.schema != Operit1RoomSchemaVersion::V21 {
+            return Ok((0, 0));
+        }
+        let connection = room.connection.as_mut();
+        let usage = queryCount(connection, "SELECT COUNT(*) FROM token_usage_records")?;
+        let pricing = queryCount(connection, "SELECT COUNT(*) FROM token_stats_models")?;
+        let total = usage as usize + pricing as usize;
+        let store = UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone());
+        let mut throttle = Operit1SnapshotProgressThrottle::new();
+        let mut processed = 0;
+        let mut import = |sql: &str, count: i32, table: TokenImportTable| {
+            let mut first = 0;
+            let mut next = i64::MIN;
+            let mut written = 0;
+            while first < count as usize {
+                let rows = connection.query(sql, vec![SqliteValue::Integer(next)])
+                    .map_err(|error| error.to_string())?;
+                let last = rows.last().ok_or("Room statistics count changed during import")?;
+                let id = sqliteRowI64(last, 0, "statistics.rowId")?;
+                written += store.importTokenPage(table, &rows, first, issues)?;
+                first += rows.len();
+                processed += rows.len();
+                if throttle.shouldPublish(processed, total) {
+                    publishOperit1SnapshotCountedProgress(
+                        "statistics", "迁移用量统计", format!("已处理 {processed}/{total} 条统计和计价记录"),
+                        6.0 / 7.0, 1.0, processed, total,
+                    );
                 }
+                let Some(cursor) = id.checked_add(1) else { break };
+                next = cursor;
             }
-            for (index, row) in pricingRows.iter().enumerate() {
-                let outcome = (|| statisticsStore.upsertTokenStatsModel(TokenStatsModel {
-                    configId: sqliteRowString(row, 0, "token_stats_models.configId")?,
-                    provider: sqliteRowString(row, 1, "token_stats_models.provider")?,
-                    model: sqliteRowString(row, 2, "token_stats_models.model")?,
-                    billingMode: sqliteRowOptionalString(row, 3, "token_stats_models.billingMode")?,
-                    currency: sqliteRowOptionalString(row, 4, "token_stats_models.currency")?,
-                    inputPricePerMillion: sqliteRowOptionalF64(
-                        row,
-                        5,
-                        "token_stats_models.inputPricePerMillion",
-                    )?,
-                    cachedInputPricePerMillion: sqliteRowOptionalF64(
-                        row,
-                        6,
-                        "token_stats_models.cachedInputPricePerMillion",
-                    )?,
-                    cacheWritePricePerMillion: sqliteRowOptionalF64(
-                        row,
-                        7,
-                        "token_stats_models.cacheWritePricePerMillion",
-                    )?,
-                    outputPricePerMillion: sqliteRowOptionalF64(
-                        row,
-                        8,
-                        "token_stats_models.outputPricePerMillion",
-                    )?,
-                    pricePerRequest: sqliteRowOptionalF64(
-                        row,
-                        9,
-                        "token_stats_models.pricePerRequest",
-                    )?,
-                }))();
-                match outcome {
-                    Ok(_) => pricingCount += 1,
-                    Err(error) => issues.push(format!("statistics/pricing/{index}: {error}")),
-                }
-            }
-            Ok((usageCount, pricingCount))
-        })
+            Ok::<_, String>(written)
+        };
+        let records = import(
+            "SELECT id, importKey, occurredAtMs, configId, provider, model, requestCount,
+                uncachedInputTokens, cachedInputTokens, cacheWriteTokens, totalInputTokens, outputTokens
+             FROM token_usage_records WHERE id >= ?1 ORDER BY id LIMIT 512",
+            usage, TokenImportTable::Usage,
+        )?;
+        let models = import(
+            "SELECT rowid, configId, provider, model, billingMode, currency, inputPricePerMillion,
+                cachedInputPricePerMillion, cacheWritePricePerMillion, outputPricePerMillion, pricePerRequest
+             FROM token_stats_models WHERE rowid >= ?1 ORDER BY rowid LIMIT 512",
+            pricing, TokenImportTable::Pricing,
+        )?;
+        Ok((records, models))
     }
 
     #[allow(non_snake_case)]
@@ -881,84 +929,18 @@ impl Operit1SnapshotImportManager {
         Ok(imported)
     }
 
-    /// Stages one snapshot entry for an operation and removes it after that operation completes.
-    fn withStagedArchiveEntry<T>(
-        &self,
-        parsed: &ParsedOperit1Snapshot,
-        entryName: &str,
-        storagePath: &str,
-        operation: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
-        writeArchiveEntryToStorage(
-            self.storageWriteHost.as_ref(),
-            parsed,
-            entryName,
-            storagePath,
-        )?;
-        let result = operation();
-        self.storageHost
-            .delete(storagePath, false)
-            .map_err(|error| error.to_string())?;
-        result
-    }
-
-    /// Stages one SQLite sidecar entry when that sidecar exists in the snapshot.
-    fn withStagedSqliteSidecarEntry<T>(
-        &self,
-        parsed: &ParsedOperit1Snapshot,
-        entryName: &str,
-        storagePath: &str,
-        operation: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
-        if parsed.archive.hasEntry(entryName) {
-            return self.withStagedArchiveEntry(parsed, entryName, storagePath, operation);
+    /// Extracts the database and its optional sidecars under this import's private directory.
+    fn openRoom(&self, parsed: &ParsedOperit1Snapshot, directory: &str) -> Result<Operit1Room, String> {
+        let path = format!("{directory}/source.sqlite");
+        writeArchiveEntryToStorage(self.storageWriteHost.as_ref(), parsed, ENTRY_DATABASE, &path)?;
+        for (entry, suffix) in [(ENTRY_DATABASE_WAL, "-wal"), (ENTRY_DATABASE_SHM, "-shm")] {
+            if parsed.archive.hasEntry(entry) {
+                writeArchiveEntryToStorage(self.storageWriteHost.as_ref(), parsed, entry, &format!("{path}{suffix}"))?;
+            }
         }
-        operation()
-    }
-
-    /// Stages, validates, opens, and removes the Operit1 chat database for one operation.
-    fn withStagedOperit1ChatDatabase<T>(
-        &self,
-        parsed: &ParsedOperit1Snapshot,
-        operation: impl FnOnce(
-            &mut dyn RuntimeSqliteConnection,
-            Operit1RoomSchemaVersion,
-        ) -> Result<T, String>,
-    ) -> Result<T, String> {
-        self.withStagedArchiveEntry(
-            parsed,
-            ENTRY_DATABASE,
-            OPERIT1_SNAPSHOT_SQLITE_INSPECTION_PATH,
-            || {
-                self.withStagedSqliteSidecarEntry(
-                    parsed,
-                    ENTRY_DATABASE_WAL,
-                    OPERIT1_SNAPSHOT_SQLITE_INSPECTION_WAL_PATH,
-                    || {
-                        self.withStagedSqliteSidecarEntry(
-                            parsed,
-                            ENTRY_DATABASE_SHM,
-                            OPERIT1_SNAPSHOT_SQLITE_INSPECTION_SHM_PATH,
-                            || {
-                                let mut connection = self
-                                    .sqliteHost
-                                    .openSqliteDatabase(OPERIT1_SNAPSHOT_SQLITE_INSPECTION_PATH)
-                                    .map_err(|error| error.to_string())?;
-                                let sourceSchema = prepareOperit1RoomImport(connection.as_mut())?;
-                                operation(connection.as_mut(), sourceSchema)
-                            },
-                        )
-                    },
-                )
-            },
-        )
-    }
-
-    /// Counts chat and message rows through the runtime owner's SQLite host.
-    fn databaseCounts(&self, parsed: &ParsedOperit1Snapshot) -> Result<(i32, i32), String> {
-        self.withStagedOperit1ChatDatabase(parsed, |connection, _| {
-            operit1ChatDatabaseCounts(connection)
-        })
+        let mut connection = self.sqliteHost.openSqliteDatabase(&path).map_err(|error| error.to_string())?;
+        let schema = prepareOperit1RoomImport(connection.as_mut())?;
+        Ok(Operit1Room { connection, schema, messageKeys: HashMap::new() })
     }
 }
 

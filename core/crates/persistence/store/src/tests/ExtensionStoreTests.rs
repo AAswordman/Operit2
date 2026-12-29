@@ -720,6 +720,34 @@ fn record_selection_ignores_backups() {
     assert_eq!(storage.readBytes(&backup).unwrap(), bytes);
 }
 
+/// Rejects single owners and cleans up only the local files of a duplicate.
+#[test]
+fn delete_shadowed_extension_preserves_space_owner() {
+    let storage = host();
+    let store = ExtensionStore::new(storage.clone());
+    let sqlite = Arc::new(crate::transaction_test_host::TransactionJournalHost::default());
+    register_package_owner(&store, "demo", &["demo"]);
+    let local = ExtensionStore::configPathForScope("demo", "device").unwrap() + "/settings.json";
+    let data = ExtensionStore::localDataPath("demo").unwrap() + "/cards.json";
+    storage.writeBytes(&data, b"cards").unwrap();
+    let space = ExtensionStore::configPathForScope("demo", "space").unwrap() + "/settings.json";
+    storage.writeBytes(&local, b"local").unwrap();
+    assert!(store.deleteShadowedExtension("package", "demo", sqlite.clone()).is_err());
+    assert_eq!(storage.readBytes(&local).unwrap(), b"local");
+    let mut shared = store.record("package", "demo").unwrap();
+    shared.scope = "space".into();
+    shared.settings["installationScope"] = json!("space");
+    store.write(&shared).unwrap();
+    storage.writeBytes(&space, b"shared").unwrap();
+    store.deleteShadowedExtension("package", "demo", sqlite.clone()).unwrap();
+    assert!(!storage.exists(&local).unwrap());
+    assert!(store.selection("package").unwrap().shadowed.is_empty());
+    assert!(store.deleteShadowedExtension("package", "demo", sqlite).is_err());
+    assert_eq!(store.record("package", "demo").unwrap().scope, "space");
+    assert_eq!(storage.readBytes(&space).unwrap(), b"shared");
+    assert_eq!(storage.readBytes(&data).unwrap(), b"cards");
+}
+
 /// Reports both paths and the actual identity through scans and direct lookups.
 #[test]
 fn record_path_mismatch_reports_paths_and_identity() {

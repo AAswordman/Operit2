@@ -417,6 +417,7 @@ class TopBarCapsuleResolver {
     return switch (state.tag) {
       'Processing' ||
       'Connecting' ||
+      'Retrying' ||
       'Receiving' ||
       'ExecutingTool' ||
       'ToolProgress' ||
@@ -441,6 +442,9 @@ class TopBarCapsuleResolver {
                     (state.toolName.trim()).toString(),
                   )
             : AppLocalizationContext.current.uiTopBarCapsuleModelsCompactLabel2,
+      'Retrying' => AppLocalizationContext.current.chatReplyRetrying(
+        state.attempt,
+      ),
       'Connecting' =>
         AppLocalizationContext
             .current

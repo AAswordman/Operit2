@@ -5799,6 +5799,9 @@ mod tests {
             ))
             .expect("real live embedded ChatMessage stream must reopen through CoreNodeRouter");
         // Late observers receive the semantic snapshot before live deltas.
+        let start = receiveEvent(&mut openedStream).await;
+        let start: MarkdownStreamEvent = operit_link::fromCoreValue(start.value).unwrap();
+        assert_eq!(start.eventType, "messageSnapshotStart");
         let replay = receiveEvent(&mut openedStream).await;
         assert_eq!(replay.kind, CoreEventKind::Changed);
         let replayEvent: MarkdownStreamEvent = operit_link::fromCoreValue(replay.value).unwrap();
@@ -5806,8 +5809,15 @@ mod tests {
         assert_eq!(replayEvent.eventType, "messageEvent");
         let replay: AiResponseEvent = serde_json::from_str(replayEvent.value.as_deref().unwrap()).unwrap();
         assert!(matches!(replay, AiResponseEvent::Part(part) if part.partId == "part-0" && part.content == "already streaming before joining"));
-        // Emit only after replay arrived, so this verifies a live subscription,
-        // not just buffered chunks collected after an already-completed turn.
+        let mut sawMarkdown = false;
+        loop {
+            let event = receiveEvent(&mut openedStream).await;
+            let event: MarkdownStreamEvent = operit_link::fromCoreValue(event.value).unwrap();
+            if event.eventType == "messageSnapshotEnd" { break; }
+            sawMarkdown |= event.eventType == "markdownInlineChunk";
+        }
+        assert!(sawMarkdown, "the snapshot must include the projected text");
+        // The snapshot must finish even when the producer is idle.
         liveStream.emit(AiResponseEvent::Text { kind: operit_model::MessagePart::MessagePartKind::Markdown,
             text: "hello after live open".to_string() });
         liveStream.close();
@@ -6090,6 +6100,28 @@ mod tests {
         peerHandle.close();
     }
 
+    /// Provides the owner interaction scope used by each chat state's permission stream.
+    async fn installChatStateService(
+        router: &CoreNodeRouter,
+        holder: &Arc<tokio::sync::Mutex<ChatRuntimeHolder>>,
+    ) {
+        use operit_host_api::HostManager::HostManager;
+        use operit_host_native_common::NativeHostJavaScriptRuntimeHost;
+        use operit_runtime::core::application::OperitApplication::OperitApplication;
+
+        let app = OperitApplication::newWithContext(HostManager {
+            runtimeStorageHost: Some(router.localCore.runtimeStorageHost()),
+            runtimeSqliteHost: Some(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()),
+            fileSystemHost: Some(Arc::new(TestFileSystemHost)),
+            hostJavaScriptRuntimeHost: Some(Arc::new(NativeHostJavaScriptRuntimeHost::new())),
+            ..HostManager::default()
+        });
+        let service = app.chatRuntimeHolder.lock().await.getCore(ChatRuntimeSlot::MAIN)
+            .enhancedAiService.clone();
+        holder.lock().await.getCore(ChatRuntimeSlot::MAIN).enhancedAiService = service;
+    }
+
+    /// Verifies that the client observes retries, resumed output and completion from the owner.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rust_internal_chat_state_flow_routes_between_real_core_node_routers() {
         let _globalGuard = routeTestGlobalLock().lock().await;
@@ -6110,6 +6142,7 @@ mod tests {
             &targetNodeId,
             joinedSpace.clone(),
         );
+        installChatStateService(&localRouter, &localHolder).await;
         let (targetRouter, targetHolder) = testCoreNodeRouterInJoinedSpace(
             &targetNodeId,
             &localNodeId,
@@ -6117,6 +6150,7 @@ mod tests {
             &targetNodeId,
             joinedSpace,
         );
+        installChatStateService(&targetRouter, &targetHolder).await;
         // 注入服务与连接上线是两件事：先安装离线服务，再测试同一服务的晚到连接。
         let endpoint = TestCoreNodeRouterEndpoint::new(targetRouter);
         let peers = TestPeerService::new(localNodeId.clone(), targetNodeId.clone(), endpoint.clone());
@@ -6135,19 +6169,19 @@ mod tests {
                 }
             )
         }).await.expect("the first snapshot must survive failed opening attempts");
-        let selectedState = InputProcessingState::Receiving {
-            message: "receiving_from_target_core".to_string(),
-        };
-        {
-            let mut holder = targetHolder.lock().await;
-            holder
-                .getCore(ChatRuntimeSlot::MAIN)
-                .messageProcessingDelegate
-                .setInputProcessingStateForChat(chatId.clone(), selectedState.clone());
+        for selectedState in [
+            InputProcessingState::Retrying { attempt: 2, message: "HTTP 503".into() },
+            InputProcessingState::Receiving { message: "receiving_from_target_core".into() },
+        ] {
+            {
+                let mut holder = targetHolder.lock().await;
+                holder.getCore(ChatRuntimeSlot::MAIN).messageProcessingDelegate
+                    .setInputProcessingStateForChat(chatId.clone(), selectedState.clone());
+            }
+            let state = waitForRoutedChatState(&routedFlow, &selectedState).await;
+            assert_eq!(state.currentChatId, chatId);
+            assert!(!state.isLoading);
         }
-        let state = waitForRoutedChatState(&routedFlow, &selectedState).await;
-        assert_eq!(state.currentChatId, chatId);
-        assert!(!state.isLoading);
         {
             let mut holder = targetHolder.lock().await;
             holder.getCore(ChatRuntimeSlot::MAIN).messageProcessingDelegate

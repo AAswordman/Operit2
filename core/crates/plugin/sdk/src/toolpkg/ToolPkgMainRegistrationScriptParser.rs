@@ -918,7 +918,7 @@ mod tests {
             &[invalid.to_string()], TOOLPKG_REGISTRATION_NAVIGATION_ENTRY, "sample",
         ).unwrap_err();
         assert_eq!(error, format!("{TOOLPKG_REGISTRATION_NAVIGATION_ENTRY}[0].action is unsupported for chat_attachments"));
-        for surface in ["toolbox", "main_sidebar_plugins", "app_bar"] {
+        for surface in ["toolbox", "main_sidebar_plugins", "app_bar", "system_assistant"] {
             let valid = serde_json::json!({ "id": "entry", "surface": surface, "action": { "function": "existingAction" } });
             let entries = parseRegisteredItems::<ToolPkgRegisteredNavigationEntry>(
                 &[valid.to_string()], TOOLPKG_REGISTRATION_NAVIGATION_ENTRY, "sample",

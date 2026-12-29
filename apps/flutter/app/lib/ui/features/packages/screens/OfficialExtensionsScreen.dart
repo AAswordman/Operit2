@@ -8,6 +8,8 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../common/components/PageActivityMixin.dart';
 import '../components/ExtensionTopBar.dart';
+import '../components/MarketSortMenu.dart' show MarketPlatformMenu;
+import '../market/MarketFilters.dart' show marketPlatformMatches;
 import '../components/StoreOfficialExtensionRow.dart';
 import '../components/StoreDetailKit.dart';
 import '../components/StoreVisuals.dart';
@@ -36,6 +38,7 @@ class _OfficialExtensionsScreenState extends State<OfficialExtensionsScreen>
 
   // Retain candidates as they are installed so rows keep their place.
   final List<core_proxy.ExtensionCatalogCandidate> _candidates = [];
+  String _platform = '';
 
   @override
   void initState() {
@@ -74,6 +77,12 @@ class _OfficialExtensionsScreenState extends State<OfficialExtensionsScreen>
         _candidates.add(candidate);
       }
     }
+    final candidates = _candidates
+        .where(
+          (candidate) =>
+              marketPlatformMatches(_platform, candidate.supportedPlatforms),
+        )
+        .toList(growable: false);
     return ExtensionTopBar(
       child: Material(
         type: MaterialType.transparency,
@@ -86,13 +95,18 @@ class _OfficialExtensionsScreenState extends State<OfficialExtensionsScreen>
               bottom: 40,
             );
             return CustomScrollView(
+              key: ValueKey(_platform),
               slivers: <Widget>[
                 SliverPadding(
                   padding: padding.copyWith(bottom: 0),
                   sliver: SliverToBoxAdapter(
                     child: StoreSectionHeader(
                       title: context.l10n.uiMarketPaneTitle,
-                      count: _candidates.length,
+                      count: candidates.length,
+                      trailing: MarketPlatformMenu(
+                        platform: _platform,
+                        onChanged: (value) => setState(() => _platform = value),
+                      ),
                       subtitle: context.l10n.uiMarketPaneSubtitle,
                     ),
                   ),
@@ -121,7 +135,7 @@ class _OfficialExtensionsScreenState extends State<OfficialExtensionsScreen>
                       ),
                     ),
                   )
-                else if (_candidates.isEmpty)
+                else if (candidates.isEmpty)
                   SliverFillRemaining(
                     hasScrollBody: false,
                     child: Center(
@@ -140,10 +154,10 @@ class _OfficialExtensionsScreenState extends State<OfficialExtensionsScreen>
                       ),
                       delegate: SliverChildBuilderDelegate(
                         (context, index) => StoreOfficialExtensionRow(
-                          candidate: _candidates[index],
+                          candidate: candidates[index],
                           controller: _controller,
                         ),
-                        childCount: _candidates.length,
+                        childCount: candidates.length,
                       ),
                     ),
                   ),

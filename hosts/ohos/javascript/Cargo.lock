@@ -274,6 +274,7 @@ dependencies = [
  "operit-host-api",
  "serde_json",
  "tokio",
+ "windows-sys",
 ]
 
 [[package]]

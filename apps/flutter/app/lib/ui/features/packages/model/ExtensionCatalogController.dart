@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../data/preferences/UserPreferencesManager.dart';
-import '../../../common/contributions/ChatSidebarTabHost.dart';
+import '../../../common/contributions/ChatSidebarTabCatalog.dart';
 import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../market/MarketInstallStateStore.dart';
 import '../utils/MCPCommandRunner.dart';
@@ -527,6 +527,20 @@ class ExtensionCatalogController extends ChangeNotifier {
       _checkingUpdates = false;
       notifyListeners();
     }
+  }
+
+  /// Removes only the confirmed device copies and refreshes once, even on failure.
+  Future<void> deleteLocalCopies(
+    Iterable<core_proxy.ShadowedExtension> copies,
+  ) {
+    return _mutate('shadowed', () async {
+      for (final copy in copies) {
+        await clients.application.deleteShadowedExtension(
+          kind: copy.kind,
+          id: copy.id,
+        );
+      }
+    }, reloadPluginCode: false);
   }
 
   Future<void> deleteDiagnostic(

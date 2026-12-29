@@ -11,22 +11,41 @@ import 'package:operit2/ui/features/settings/appearance/BubbleImageAdjustEditor.
 
 /// Checks live draft rendering, compact controls, and the source nine-slice grid.
 void main() {
-  testWidgets('editor preserves valid slice markers near image edges', (
+  test('nine-patch import checks marker bounds before applying the theme', () {
+    expect(bubbleRepeatRangeFromMarkers([5, 94], 100), (0.05, 0.95));
+    expect(bubbleRepeatRangeFromMarkers([5], 100), (0.05, 0.05 + 0.01));
+    expect(
+      () => bubbleRepeatRangeFromMarkers([50], 200),
+      throwsFormatException,
+    );
+    expect(
+      () => bubbleRepeatRangeFromMarkers([4, 94], 100),
+      throwsFormatException,
+    );
+    expect(
+      () => bubbleRepeatRangeFromMarkers([5, 95], 100),
+      throwsFormatException,
+    );
+  });
+
+  testWidgets('editor keeps both repeat ranges within theme limits', (
     tester,
   ) async {
     final sourceImage = _sourceImage();
     addTearDown(sourceImage.dispose);
+    late BubbleImageStyle draft;
     await tester.pumpWidget(
       _editor(
         sourceImage,
+        onChanged: (value) => draft = value,
         initialStyle: const BubbleImageStyle(
           imagePath: 'source.png',
           renderMode:
               ThemePreferenceDefaults.BUBBLE_IMAGE_RENDER_MODE_NINE_PATCH,
-          repeatXStartRatio: 0.01,
-          repeatXEndRatio: 0.99,
-          repeatYStartRatio: 0.02,
-          repeatYEndRatio: 0.98,
+          repeatXStartRatio: 0.05,
+          repeatXEndRatio: 0.95,
+          repeatYStartRatio: 0.06,
+          repeatYEndRatio: 0.94,
         ),
       ),
     );
@@ -35,11 +54,29 @@ void main() {
     await tester.pumpAndSettle();
 
     final sliders = tester.widgetList<Slider>(find.byType(Slider)).toList();
-    expect(sliders, hasLength(4));
-    expect(sliders[0].value, closeTo(0.01, 0.0001));
-    expect(sliders[1].value, closeTo(0.99, 0.0001));
-    expect(sliders[2].value, closeTo(0.02, 0.0001));
-    expect(sliders[3].value, closeTo(0.98, 0.0001));
+    expect(sliders.map((slider) => slider.value), [0.05, 0.95, 0.06, 0.94]);
+    for (final index in [0, 2]) {
+      final start = sliders[index];
+      final end = sliders[index + 1];
+      expect(start.min, 0.05);
+      expect(start.max, 0.90);
+      expect(end.min, start.value + 0.01);
+      expect(end.max, 0.95);
+      end.onChanged!(end.min);
+    }
+    await tester.pump();
+    expect(draft.repeatXEndRatio, draft.repeatXStartRatio + 0.01);
+    expect(draft.repeatYEndRatio, draft.repeatYStartRatio + 0.01);
+
+    for (final index in [0, 2]) {
+      final start = tester.widget<Slider>(find.byType(Slider).at(index));
+      start.onChanged!(start.max);
+    }
+    await tester.pump();
+    expect(draft.repeatXStartRatio, 0.90);
+    expect(draft.repeatYStartRatio, 0.90);
+    expect(draft.repeatXEndRatio, 0.91);
+    expect(draft.repeatYEndRatio, 0.91);
     expect(tester.takeException(), isNull);
   });
 

@@ -92,6 +92,15 @@ test('the tmp process owns direct Surfaces and preserves full native event strea
   assert.match(java, /setShouldShowIme/);
 });
 
+test('hosted displays request trust, an independent power group and local IME only with the shell grant', () => {
+  const window = source(payload + 'src/main/java/app/operit/uiserver/DisplayWindow.java');
+  const create = window.slice(window.indexOf('private void createDisplay()'), window.indexOf('public void surfaceCreated'));
+  assert.match(create, /trusted = context\.checkSelfPermission\("android\.permission\.ADD_TRUSTED_DISPLAY"\)\s*== PackageManager\.PERMISSION_GRANTED/);
+  assert.match(create, /VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY\s*\| SUPPORTS_TOUCH \| DESTROY_CONTENT_ON_REMOVAL;/);
+  assert.match(create, /if \(trusted\) \{[^}]*flags \|= TRUSTED;[^}]*OWN_DISPLAY_GROUP[^}]*OWN_FOCUS;/);
+  assert.match(create, /createVirtualDisplay\([\s\S]*if \(!trusted\) return;[\s\S]*newWakeLock[\s\S]*setDisplayImePolicy[\s\S]*setShouldShowIme/);
+});
+
 test('hosted output survives preview destruction without CPU pixel transport or display replacement', () => {
   const window = source(payload + 'src/main/java/app/operit/uiserver/DisplayWindow.java');
   const output = source(payload + 'src/main/java/app/operit/uiserver/DisplayOutput.java');
@@ -150,7 +159,11 @@ test('nonce, caller identity and Binder death bind all windows to one live owner
   const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
   assert.match(client, /intent\.getStringExtra\("nonce"\) != nonce/);
   assert.match(client, /Manifest\.permission\.DUMP/);
-  assert.match(client, /endpoint\.attach\(owner, windowSession\.asBinder\(\)\)/);
+  assert.match(client, /endpoint\.attach\(owner, AndroidWindowSession\.forServer\(endpoint\.asBinder\(\)\)\)/);
+  const session = source('apps/flutter/app/android/app/src/main/java/app/operit/AndroidWindowSession.java');
+  assert.match(session, /Build\.VERSION\.SDK_INT == Build\.VERSION_CODES\.R/);
+  assert.match(session, /Binder\.getCallingUid\(\) != 2000 \|\| !server\.isBinderAlive\(\)/);
+  assert.match(session, /session\.transact\(code, data, reply, flags\)/);
   assert.match(main, /Binder\.getCallingUid\(\) != ownerUid/);
   assert.match(main, /token\.linkToDeath\(death, 0\)/);
   assert.match(main, /DeathRecipient death = \(\) -> main\.post\(this::shutdown\)/);
@@ -291,8 +304,8 @@ test('shell input preserves exact displays, native hover and physical state with
   const nativeTarget = shell.slice(shell.indexOf('private Target target('), shell.indexOf('private Target semanticTarget('));
   assert.match(nativeTarget, /return new Target\(display,/);
   assert.match(shell, /captureDisplay\.invoke\(manager, target\.display, null, listener\)/);
-  assert.match(shell, /"mirrorDisplay", int\.class, surfaceType/);
-  assert.match(shell, /"captureLayers", surfaceType, Rect\.class, float\.class/);
+  assert.match(shell, /getDisplay\(target\.display\)[\s\S]*ShellDisplayMirror\.projectLayerStack\(screen, reader\.getSurface\(\), Surface\.ROTATION_0, bounds, bounds\)/);
+  assert.doesNotMatch(shell, /getMethod\("(?:mirrorDisplay|captureLayers)"/);
   assert.match(shell, /node\.isPassword\(\) \? JSONObject\.NULL/);
 });
 

@@ -29,7 +29,7 @@ export async function composeContext(request: { binding: Binding }): Promise<str
 /** Prepends fresh coding instructions to the same system prompt used by character cards. */
 export async function onCodingPrompt(event: ToolPkg.SystemPromptComposeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
     const payload = event.eventPayload;
-    if (payload.stage !== "compose_system_prompt_sections" || payload.promptFunctionType !== "CHAT" || !payload.chatId) return null;
+    if (payload.toolsEnabled === false || payload.stage !== "compose_system_prompt_sections" || payload.promptFunctionType !== "CHAT" || !payload.chatId) return null;
     if (typeof payload.systemPrompt !== "string") throw new Error("Coding Suite requires the composed system prompt");
     const binding = promptBinding(payload.metadata);
     const content = await ToolPkg.ipc.call<{ binding: Binding }, string>("coding.context", { binding }, { targetRuntime: "main" });
@@ -40,18 +40,21 @@ export async function onCodingPrompt(event: ToolPkg.SystemPromptComposeHookEvent
 export async function onCodingBinding(event: ToolPkg.PromptFinalizeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
     const payload = event.eventPayload;
     if (payload.stage !== "before_send_to_model" || payload.promptFunctionType !== "CHAT" || !payload.chatId) return null;
-    await ToolPkg.ipc.call("coding.binding", { chatId: payload.chatId, binding: promptBinding(payload.metadata) }, { targetRuntime: "main" });
+    const binding = payload.toolsEnabled === false ? null : promptBinding(payload.metadata);
+    await ToolPkg.ipc.call("coding.binding", { chatId: payload.chatId, binding }, { targetRuntime: "main" });
     return null;
 }
 
-/** Persists the executing conversation's authoritative destination in the main runtime. */
-export async function recordBinding(request: { chatId: string; binding: Binding }): Promise<void> {
+/** Clears the previous destination on tool-free sends so later summaries cannot reach an old project. */
+export async function recordBinding({ chatId, binding }: { chatId: string; binding: Binding | null }): Promise<void> {
     const settings = await config();
-    const previous = settings.bindings[request.chatId];
-    if (previous?.base !== request.binding.base || previous?.workspace !== request.binding.workspace) {
-        settings.bindings = { ...settings.bindings, [request.chatId]: request.binding };
-        await PluginConfig.flush(settings);
-    }
+    const previous = settings.bindings[chatId];
+    if (previous?.base === binding?.base && previous?.workspace === binding?.workspace) return;
+    const bindings = { ...settings.bindings };
+    if (binding === null) delete bindings[chatId];
+    else bindings[chatId] = binding;
+    settings.bindings = bindings;
+    await PluginConfig.flush(settings);
 }
 
 /** Resolves coding context from the same Host-owned roots used by file tools. */

@@ -24,6 +24,25 @@ pub mod TerminalControl;
 pub mod TerminalProfiles;
 pub use TerminalProfiles::{TerminalDistribution, TerminalDistributionInstance, TerminalDistributionStorage, TerminalInstallProgress, TerminalInstallProgressCallback, TerminalProfile, TerminalProfileSettings, TerminalProfileSupport};
 pub mod TimeUtils;
+
+/// Host counters are cumulative. An absent counter is not a zero measurement.
+#[derive(Default, Debug, Serialize)]
+pub struct HostProcessSample {
+    pub pid: Option<u32>,
+    pub cpuUs: Option<u64>,
+    pub rssBytes: Option<u64>,
+    pub wasmBytes: Option<u64>,
+    pub threads: Vec<HostThreadSample>,
+}
+
+/// One thread observed in the runtime process, with cumulative execution time.
+#[derive(Debug, Serialize)]
+pub struct HostThreadSample {
+    pub tid: u64,
+    pub name: Option<String>,
+    pub state: String,
+    pub cpuUs: Option<u64>,
+}
 pub mod JavaScriptExecutionInterrupt;
 pub use JavaScriptExecutionInterrupt::{
     HostJavaScriptExecutionInterrupt, HostJavaScriptInterruptController,
@@ -906,6 +925,15 @@ fn androidOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
             isRequired: true,
             status: HostRequirementStatus::Missing,
             action: HostRequirementAction::OpenSystemSettings,
+        },
+        HostOnboardingRequirement {
+            id: "android.defaultAssistant".to_string(),
+            title: "默认数字助理".to_string(),
+            description: "用手机的助理手势或按键打开 Operit 当前对话。启用语音助理插件后，可直接进入全屏语音界面。".to_string(),
+            capabilityIds: vec![],
+            isRequired: false,
+            status: HostRequirementStatus::Missing,
+            action: HostRequirementAction::HostManaged,
         },
         HostOnboardingRequirement {
             id: "android.accessibility".to_string(),
@@ -2405,6 +2433,10 @@ macro_rules! delegate_runtime_storage {
             fn openSqliteDatabase(&self, path: &str) -> $crate::HostResult<Box<dyn $crate::RuntimeSqliteConnection>> {
                 $crate::RuntimeSqliteHost::openSqliteDatabase(&self.$field, path)
             }
+            /// Uses the storage backend that owns the live SQLite database.
+            fn backupSqliteDatabase(&self, source: &str, destination: &str) -> $crate::HostResult<()> {
+                $crate::RuntimeSqliteHost::backupSqliteDatabase(&self.$field, source, destination)
+            }
         }
     };
     ($host:ty, $field:ident, writer) => {
@@ -2632,6 +2664,10 @@ pub trait RuntimeSqliteHost: Send + Sync {
     /// The same storage boundary supplies disk-backed synchronization staging and blobs.
     fn runtimeStorage(&self) -> Option<Arc<dyn RuntimeStorageHost>> { None }
     fn openSqliteDatabase(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>>;
+    /// Writes a consistent standalone snapshot of a live database to private storage.
+    fn backupSqliteDatabase(&self, _source: &str, _destination: &str) -> HostResult<()> {
+        Err(HostError::new("SQLite host does not support online backup"))
+    }
 }
 
 pub trait HostRuntimeEventRegistration: Send + Sync {}
@@ -2924,6 +2960,19 @@ pub trait HostJavaScriptRuntimeHost: Send + Sync {
 }
 
 pub trait HostRuntimeTaskSchedulerHost: Send + Sync {
+    /// Returns counters for this runtime process and optionally its live threads.
+    fn performanceSample(&self, _threads: bool) -> HostResult<HostProcessSample> {
+        Err(HostError::new("Process counters unavailable on this host"))
+    }
+
+    /// Supplies the same thread identifier as the host's thread snapshot.
+    fn performanceThreadId(&self) -> Option<u64> { None }
+
+    /// Measures short operations on the scheduler clock.
+    fn performanceMicros(&self) -> HostResult<u64> {
+        self.monotonicTimeMillis().map(|ms| ms * 1000)
+    }
+
     /// Reads monotonic milliseconds from this Host's timer clock, independent of wall-clock changes.
     /// Readings must remain comparable across tasks using the same scheduler instance.
     fn monotonicTimeMillis(&self) -> HostResult<u64>;
@@ -3598,8 +3647,17 @@ pub struct LocalTtsInferenceHostResponse {
 }
 
 #[async_trait]
-pub trait LocalInferenceHost: Send + Sync {    /// Generates chat text using a model capability resolved by the platform host.
-    fn generateLocalChat(&self, _engine: &str, _model: &dyn FileSource, _request: &str, _settings: &str, _onToken: Option<Box<dyn Fn(bool, &str) + Send>>) -> HostResult<String> {
+pub trait LocalInferenceHost: Send + Sync {
+    /// Generates chat text and observes cancellation even before the first output token.
+    fn generateLocalChat(
+        &self,
+        _engine: &str,
+        _model: &dyn FileSource,
+        _request: &str,
+        _settings: &str,
+        _onToken: Option<Box<dyn Fn(bool, &str) + Send>>,
+        _cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> HostResult<String> {
         Err(HostError::new("Local chat inference is unavailable on this host"))
     }
     /// Releases the native model cache on its owning host.
@@ -4014,11 +4072,16 @@ mod tests {
         assert_eq!(raw, structured);
     }
 
-    /// Verifies that Android privilege and accessibility choices remain optional.
+    /// Verifies that Android assistant, privilege and accessibility choices remain optional.
     #[test]
     fn androidPrivilegeOnboardingRequirementsAreOptional() {
         let descriptor = HostEnvironmentDescriptor::android();
-        for id in ["android.shizuku", "android.root", "android.accessibility"] {
+        for id in [
+            "android.defaultAssistant",
+            "android.shizuku",
+            "android.root",
+            "android.accessibility",
+        ] {
             let requirement = descriptor
                 .onboardingRequirements
                 .iter()

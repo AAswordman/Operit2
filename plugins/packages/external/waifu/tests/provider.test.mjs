@@ -58,13 +58,16 @@ test("explicit custom categories resolve without using bundled resources", async
 
 test("prompt rules are confined to the active chat and retain its configured settings snapshot", async () => {
   const p = provider(), initial = await p.call("settings.get", { profile: "default" });
-  await p.call("settings.set", { profile: "default", settings: { ...initial, enableSelfie: true, selfiePrompt: "silver hair", enableEmoticons: true } });
+  await p.call("settings.set", { profile: "default", settings: { ...initial, customPrompt: "stay in character", enableSelfie: true, selfiePrompt: "silver hair", enableEmoticons: true } });
   const session = await open(p);
   await p.call("settings.set", { profile: "default", settings: { ...initial, customPrompt: "changed" } });
   const event = { event: "after_compose_system_prompt", eventPayload: { chatId: "chat", systemPrompt: "role prompt" } };
   const result = await p.service.composePrompt(event);
   assert.match(result.systemPrompt, /^role prompt/); assert.match(result.systemPrompt, /silver hair/); assert.match(result.systemPrompt, /<emotion>/);
   assert.doesNotMatch(result.systemPrompt, /changed/);
+  const disabled = await p.service.composePrompt({ ...event, eventPayload: { ...event.eventPayload, toolsEnabled: false } });
+  assert.match(disabled.systemPrompt, /^role prompt[\s\S]*stay in character[\s\S]*<emotion>/);
+  assert.doesNotMatch(disabled.systemPrompt, /silver hair|绘图工具/);
   assert.equal(await p.service.composePrompt({ ...event, eventPayload: { ...event.eventPayload, chatId: "other" } }), undefined);
   await p.call("session.close", { sessionId: session.sessionId });
   assert.equal(await p.service.composePrompt(event), undefined);

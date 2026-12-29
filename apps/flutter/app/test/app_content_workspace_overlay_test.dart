@@ -37,9 +37,11 @@ void main() {
     final button = find.semantics.byPredicate(
       (node) => node.getSemanticsData().flagsCollection.isButton,
     );
+    expect(button.evaluate().single.label, '打开工作区');
     expect(button.evaluate().single.tooltip, '打开工作区');
     tester.semantics.tap(button);
     await tester.pumpAndSettle();
+    expect(button.evaluate().single.label, '关闭工作区');
     expect(button.evaluate().single.tooltip, '关闭工作区');
     tester.semantics.tap(button);
     await tester.pumpAndSettle();
@@ -61,6 +63,13 @@ void main() {
       final entry = RouteEntry(instanceId: 'chat', routeId: 'ai_chat');
       final router = AppRouterState(entry);
       final open = ValueNotifier<bool>(false);
+      topBar.setActions((_) => [
+        WorkspaceTopBarButton(
+          open: false,
+          hasBoundWorkspace: true,
+          onPressed: () => open.value = true,
+        ),
+      ]);
       addTearDown(layout.dispose);
       addTearDown(topBar.dispose);
       addTearDown(router.dispose);
@@ -128,8 +137,11 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(tester.state(find.byType(TextField)), same(chat));
+      final workspaceButton = find.byType(WorkspaceTopBarButton);
+      final endGap = width - tester.getRect(workspaceButton).right;
+      expect(endGap, width >= 600 ? 8 : 0);
       for (var cycle = 0; cycle < 2; cycle++) {
-        open.value = true;
+        await tester.tap(workspaceButton);
         await tester.pumpAndSettle();
         final surface = tester.getRect(
           find.byKey(const ValueKey('workspace-surface')),

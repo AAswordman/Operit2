@@ -206,6 +206,30 @@ impl JsEnvironmentOwner {
     }
 }
 
+thread_local! {
+    static INLINE_FILE_CALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tells the file executor to keep this poll on the calling JavaScript worker.
+pub fn is_inline_file_call() -> bool {
+    INLINE_FILE_CALL.get()
+}
+
+/// Polls a synchronous file request in its caller's scope without waiting or queuing a detached write.
+pub fn poll_file_call(mut call: JsExecutionCompletion<JsToolCallResult>) -> Result<JsToolCallResult, String> {
+    use std::task::{Context, Poll, Waker};
+    struct Restore(bool);
+    impl Drop for Restore {
+        /// Restores the enclosing poll even if the executor unwinds.
+        fn drop(&mut self) { INLINE_FILE_CALL.set(self.0); }
+    }
+    let _scope = Restore(INLINE_FILE_CALL.replace(true));
+    match call.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(result) => Ok(result),
+        Poll::Pending => Err("This file operation requires asynchronous Tools.Files".into()),
+    }
+}
+
 /// Defines the fixed Rust execution contract required by package JavaScript.
 pub trait JsExecutionHost: Send + Sync {
     /// Imports an archive through the authenticated v1 chat history migrator bridge.

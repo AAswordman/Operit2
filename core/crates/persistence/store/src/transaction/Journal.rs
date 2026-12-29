@@ -109,7 +109,9 @@ impl Journal {
                     vec![text(origin), SqliteValue::Integer(sequence)])?;
             }
         }
-        Ok(Self(connection))
+        let mut journal = Self(connection);
+        journal.transaction(|tx| Ok(super::receipt_index::install(tx, "originals", "origin", None)?))?;
+        Ok(journal)
     }
 
     /// Let the next ordinary commit checkpoint remaining frames at the normal threshold.
@@ -499,16 +501,10 @@ impl Journal {
 
     pub(crate) fn receipt(&mut self) -> Result<SyncReceipt, Error> {
         let mut receipt = SyncReceipt::default();
-        self.0.visitRows("SELECT origin,first,last FROM legacy_receipts", vec![], &mut |row| {
+        self.0.visitRows("SELECT origin,first,last FROM legacy_receipts
+            UNION ALL SELECT origin,first,last FROM _operit_receipt_ranges
+            UNION ALL SELECT origin,first,last FROM _operit_initialization_coverage_ranges", vec![], &mut |row| {
             receipt.observeRange(&row.valueAt(0)?.asString()?, row.valueAt(1)?.asI64()?, row.valueAt(2)?.asI64()?);
-            Ok(())
-        })?;
-        self.0.visitRows("SELECT origin,sequence FROM originals UNION SELECT origin,sequence FROM _operit_compacted ORDER BY origin,sequence", vec![], &mut |row| {
-            receipt.observe(&row.valueAt(0)?.asString()?, row.valueAt(1)?.asI64()?);
-            Ok(())
-        })?;
-        self.0.visitRows("SELECT id FROM _operit_initialization_coverage", vec![], &mut |row| {
-            super::compaction::observe_id(&mut receipt,&row.valueAt(0)?.asString()?);
             Ok(())
         })?;
         Ok(receipt)
@@ -739,9 +735,13 @@ impl Journal {
     }
 
     pub(crate) fn retire_covered(tx: &mut dyn RuntimeSqliteTransaction, paths: &[String], covered: &std::collections::BTreeSet<String>) -> Result<(),Error> {
+        let mut sealed = SyncReceipt::default();
         for id in covered {
-            tx.execute("INSERT OR IGNORE INTO _operit_initialization_coverage VALUES(?1)",vec![text(id)])?;
+            if tx.execute("INSERT OR IGNORE INTO _operit_initialization_coverage VALUES(?1)", vec![text(id)])? != 0 {
+                super::compaction::observe_id(&mut sealed, id);
+            }
         }
+        super::receipt_index::extend_journal_coverage(tx, sealed)?;
         for path in paths {
             let ids = tx.query("SELECT id FROM originals WHERE target=?1 AND domain='preferences'",vec![text(path)])?.into_iter()
                 .map(|row|row.valueAt(0)?.asString()).collect::<Result<Vec<_>,_>>()?;

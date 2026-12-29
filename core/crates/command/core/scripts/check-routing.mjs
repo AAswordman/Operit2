@@ -153,7 +153,7 @@ const coreRoutes = new Map([
   ["Skill", /skill::run_skill_command\(application, args, output\)/],
   ["Mcp", /mcp::run_mcp_command\(application, args, output\)/],
   ["Market", /market::run_market_command\(application, args, output\)/],
-  ["Host", /host::run_host_command\(application\.hostManager\.clone\(\), args, output\)/],
+  ["Host", /host::run_host_command\(application, args, output\)/],
   ["Log", /log::run_log_command\(args, output\)/],
   ["LocalModels", /local_models::run_local_models_command\(application, args, output\)/],
   ["Prefs", /prefs::run_prefs_command\(application\.hostManager\.clone\(\), args, output\)/],

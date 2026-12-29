@@ -364,14 +364,15 @@ pub struct PlannedSyncOperation {
     pub id: String,
     pub revision: crate::Transaction::Revision,
     pub sqlInitialization: bool,
-    pub read: Box<dyn FnOnce(&[String]) -> Result<SyncOperation, String>>,
+    /// None means the durable ledger proves that a newer transaction covered this original.
+    pub read: Box<dyn FnOnce(&[String]) -> Result<Option<SyncOperation>, String>>,
 }
 
 impl PlannedSyncOperation {
     /// Uses the same selection contract for an already available original.
     pub fn ready(operation: SyncOperation) -> Self {
         Self { id: operation.opId.clone(), revision: crate::Transaction::Revision::fromOperation(&operation),
-            sqlInitialization: operation.isSqlInitialization(), read: Box::new(move |_| Ok(operation)) }
+            sqlInitialization: operation.isSqlInitialization(), read: Box::new(move |_| Ok(Some(operation))) }
     }
 }
 
@@ -433,19 +434,23 @@ pub fn readPlannedSyncOperations(planned: Vec<PlannedSyncOperation>, limit: usiz
         let batch: Vec<_> = selected.by_ref().take(BODY_BATCH).collect();
         let ids = batch.iter().map(|(entry, _, _)| entry.id.clone()).collect::<Vec<_>>();
         'selected: for (index, (entry, duplicates, _)) in batch.into_iter().enumerate() {
-            let PlannedSyncOperation { id, revision, sqlInitialization, read } = entry;
-            let operation = match read(&ids[index..]) {
-                Ok(operation) => operation,
-                Err(error) => { errors.push(format!("export id={id}: {error}")); continue; },
-            };
-            crate::Transaction::verify_original(&id, &(&id, revision, sqlInitialization),
-                &(&operation.opId, crate::Transaction::Revision::fromOperation(&operation), operation.isSqlInitialization()))?;
-            for duplicate in duplicates {
-                match (duplicate.read)(&ids[index..]) {
-                    Ok(other) => crate::Transaction::verify_original(&id, &operation, &other)?,
-                    Err(error) => { errors.push(format!("export id={id}: {error}")); continue 'selected; },
+            let id = &ids[index];
+            let mut original = None;
+            for candidate in std::iter::once(entry).chain(duplicates) {
+                let operation = match (candidate.read)(&ids[index..]) {
+                    Ok(Some(operation)) => operation,
+                    Ok(None) => continue,
+                    Err(error) => { errors.push(format!("export id={id}: {error}")); continue 'selected; }
+                };
+                crate::Transaction::verify_original(id, &(id, candidate.revision, candidate.sqlInitialization),
+                    &(&operation.opId, crate::Transaction::Revision::fromOperation(&operation), operation.isSqlInitialization()))?;
+                if let Some(previous) = &original {
+                    crate::Transaction::verify_original(id, previous, &operation)?;
+                } else {
+                    original = Some(operation);
                 }
             }
+            let Some(operation) = original else { continue; };
             let operation = prepare(operation)?;
             let mut measured = SerializedByteCount::default();
             serde_json::to_writer(&mut measured, &operation).map_err(|error| error.to_string())?;
@@ -2522,7 +2527,7 @@ impl SyncOperationStore {
                     let store = self.clone();
                     let bodies = bodies.clone();
                     PlannedSyncOperation { id: record.op_id.clone(), revision: order, sqlInitialization: journalSqlInitialization(&record),
-                        read: Box::new(move |ids| bodies.borrow_mut().read(&store, &record.op_id, ids)) }
+                        read: Box::new(move |ids| bodies.borrow_mut().read(&store, &record.op_id, ids).map(Some)) }
                 },
             };
             page.push(entry);

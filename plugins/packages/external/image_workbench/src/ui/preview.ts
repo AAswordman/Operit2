@@ -18,7 +18,7 @@ function thumbnail(ctx: ComposeDslContext, key: string, media: ComposeNode, capt
 }
 
 /** Starts only once the task has supplied its aspect and stops at the terminal snapshot. */
-export function useProgress(ctx: ComposeDslContext, job: GenerationJob | null): ComposeNode[] {
+export function useProgress(ctx: ComposeDslContext, job: GenerationJob | null, workbench = false): ComposeNode[] {
   const { UI } = ctx;
   const sky = ctx.useMemo('night-sky', () => job ? nightSky(job.ratio) : '', [job?.ratio]);
   const [now, setNow] = ctx.useState('render-clock-time', Date.now());
@@ -32,7 +32,7 @@ export function useProgress(ctx: ComposeDslContext, job: GenerationJob | null): 
   const elapsed = Math.max(0, now - job.created_at);
   const percent = Math.min(96, Math.floor(4 + 93 * (1 - Math.exp(-elapsed / 42000))));
   const label = text(job.operation === 'edit' ? 'revising' : job.operation === 'video' ? 'generatingVideo' : 'rendering');
-  const loading = UI.Box({ key: 'image-loading-thumbnail', modifier: frame(ctx, job.ratio), contentAlignment: 'center', backgroundColor: '#0E1931' }, [
+  const loading = UI.Box({ key: 'image-loading-thumbnail', modifier: workbench ? ctx.Modifier.widthIn(0, 620).heightIn(0, 420).aspectRatio(job.ratio).clip(corners) : frame(ctx, job.ratio), contentAlignment: 'center', backgroundColor: '#0E1931' }, [
     UI.Svg({ source: sky, fillMaxSize: true }),
     UI.Canvas({ commands: twinkles(elapsed), fillMaxSize: true }),
     UI.Tooltip({ message: `${text('estimated')} ${percent}%` },
@@ -42,10 +42,20 @@ export function useProgress(ctx: ComposeDslContext, job: GenerationJob | null): 
   return [thumbnail(ctx, job.id, loading, label)];
 }
 
-/** Uses the job frame for live replacements and intrinsic thumbnails for independent gallery assets. */
-export function previews(ctx: ComposeDslContext, record: GenerationResult, open: (uri: string) => void, ratio?: number): ComposeNode[] {
-  return record.assets.map(asset => record.kind === 'video' ? ctx.UI.Markdown({ text: asset.markdown }) :
-    thumbnail(ctx, asset.uri, ctx.UI.Image({ uri: asset.uri, contentScale: 'crop', contentDescription: record.prompt,
-      modifier: (ratio === undefined ? ctx.Modifier.widthIn(0, 240).heightIn(0, 140).clip(corners) : frame(ctx, ratio)).clickable(() => open(asset.uri)),
-    }), text('tapToEdit')));
+/** Keeps inline previews compact and fits the entire artwork inside the workbench. */
+export function previews(ctx: ComposeDslContext, record: GenerationResult, open: (uri: string) => void, target: number | 'workbench' | 'gallery'): ComposeNode[] {
+  const { UI, Modifier: modifiers } = ctx;
+  return record.assets.map(asset => {
+    if (record.kind === 'video') return UI.Markdown({ text: asset.markdown });
+    const props = { uri: asset.uri, contentDescription: record.prompt };
+    if (typeof target === 'number') {
+      return thumbnail(ctx, asset.uri, UI.Image({ ...props, contentScale: 'crop',
+        modifier: frame(ctx, target).clickable(() => open(asset.uri)),
+      }), text('tapToEdit'));
+    }
+    return UI.Box({ key: asset.uri, fillMaxWidth: true, contentAlignment: 'center',
+      modifier: modifiers.aspectRatio(target === 'gallery' ? 1.5 : 1.2).clip(corners)
+        .background(ctx.MaterialTheme.colorScheme.surfaceContainerLow).clickable(() => open(asset.uri)),
+    }, UI.Image({ ...props, fillMaxSize: true, contentScale: 'fit' }));
+  });
 }

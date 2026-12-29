@@ -19,4 +19,5 @@
     <string name="ocr_cannot_read_image">Не удалось прочитать файл изображения: %1$s</string>
     <string name="ocr_cannot_decode_bitmap_from_uri">Не удалось декодировать изображение по URI</string>
     <string name="ocr_cannot_open_uri_stream">Не удалось открыть поток чтения по URI</string>
+    <string name="overlay_microphone">Микрофон включён в плавающем окне</string>
 </resources>

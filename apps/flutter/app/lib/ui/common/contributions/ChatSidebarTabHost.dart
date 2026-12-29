@@ -19,11 +19,8 @@ import '../components/M3LoadingIndicator.dart';
 import '../components/RetainedPage.dart';
 import '../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../theme/OperitTheme.dart';
+import 'ChatSidebarTabCatalog.dart';
 import 'ChatWaitTrace.dart';
-
-/// Produces an unambiguous package-and-entry namespace without decoding plugin input.
-String chatSidebarTabIdentity(String packageName, String entryId) =>
-    jsonEncode(<String>[packageName, entryId]);
 
 /// Encodes only the locked generic metadata accepted by embedded sidebar tabs.
 Map<String, Object?> chatSidebarSummary(core_proxy.ChatHistoryListItem chat) =>
@@ -93,25 +90,9 @@ bool _sidebarValueEquals(Object? left, Object? right) {
   return left == right;
 }
 
-/// Retains a real registration together with its exact owning Compose route.
-class _SidebarTab {
-  /// Creates catalog state without interpreting any registration parameters.
-  const _SidebarTab({
-    required this.entry,
-    required this.route,
-    required this.plugin,
-  });
-
-  final core_proxy.ToolPkgNavigationEntry entry;
-  final core_proxy.ToolPkgUiRoute route;
-  final core_proxy.ToolPkgContainerRuntime plugin;
-
-  /// Namespaces tab selection independently of the plugin's chosen route ID.
-  String get id =>
-      chatSidebarTabIdentity(entry.containerPackageName, entry.entryId);
-
+extension on ChatSidebarTab {
   /// Compares registration values rather than newly decoded proxy DTO identities.
-  bool hasSameRegistration(_SidebarTab other) =>
+  bool hasSameRegistration(ChatSidebarTab other) =>
       _sidebarValueEquals(entry.toJson(), other.entry.toJson()) &&
       _sidebarValueEquals(route.toJson(), other.route.toJson()) &&
       _sidebarValueEquals(plugin.toJson(), other.plugin.toJson());
@@ -159,12 +140,12 @@ class ChatSidebarTabHost extends StatefulWidget {
 }
 
 class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
-  List<_SidebarTab> _tabs = const [];
+  List<ChatSidebarTab> _tabs = const [];
   Object? _catalogError;
   bool _catalogLoading = true;
   StreamSubscription<String>? _preferenceSubscription;
   StreamSubscription<ToolPkgCatalogChange>? _catalogSubscription;
-  String? _selectedId;
+  String? _preferredId;
   String? _language;
   Object? _preferenceError;
   Object? _actionError;
@@ -208,7 +189,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.clients.bridge != widget.clients.bridge) {
       unawaited(_preferenceSubscription?.cancel());
-      _selectedId = null;
+      _preferredId = null;
       _watchSelection();
       _reloadCatalog();
     }
@@ -230,10 +211,9 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
       (tabId) {
         if (!mounted) return;
         setState(() {
-          _selectedId = tabId;
+          _preferredId = tabId;
           _preferenceError = null;
           _actionError = null;
-          _reconcileSelection();
         });
       },
       onError: (Object error, StackTrace stackTrace) {
@@ -242,62 +222,13 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
     );
   }
 
-  /// Resolves every enabled registration against an exact package-owned route.
-  Future<List<_SidebarTab>> _readCatalog({String? chatId}) async {
-    final manager = widget.clients.application.packageManager();
-    final results = await Future.wait<Object>(<Future<Object>>[
-      manager
-          .getToolPkgNavigationEntries(useEnglish: _language == 'en')
-          .traceChatWait('sidebar.getToolPkgNavigationEntries', chatId),
-      manager
-          .getToolPkgUiRoutes(
-            runtime: 'compose_dsl',
-            useEnglish: _language == 'en',
-          )
-          .traceChatWait('sidebar.getToolPkgUiRoutes', chatId),
-    ]);
-    final entries = results[0] as List<core_proxy.ToolPkgNavigationEntry>;
-    final routes = results[1] as List<core_proxy.ToolPkgUiRoute>;
-    final ids = <String>{};
-    final tabs = <_SidebarTab>[];
-    for (final entry in entries) {
-      if (entry.surface != 'chat_sidebar_tabs') {
-        continue;
-      }
-      final id = chatSidebarTabIdentity(
-        entry.containerPackageName,
-        entry.entryId,
+  /// Reads the live sidebar catalog in this host's display language.
+  Future<List<ChatSidebarTab>> _readCatalog({String? chatId}) =>
+      loadChatSidebarTabs(
+        clients: widget.clients,
+        useEnglish: _language == 'en',
+        chatId: chatId,
       );
-      if (entry.containerPackageName.trim().isEmpty ||
-          entry.entryId.trim().isEmpty ||
-          !ids.add(id)) {
-        throw StateError('Invalid or duplicate sidebar tab registration: $id');
-      }
-      final plugin = await manager.getToolPkgContainerRuntime(
-        containerPackageName: entry.containerPackageName,
-      );
-      if (plugin == null) continue;
-      final matches = routes.where(
-        (route) =>
-            route.containerPackageName == entry.containerPackageName &&
-            route.routeId == entry.routeId,
-      );
-      if (matches.length != 1 ||
-          matches.single.runtime != 'compose_dsl' ||
-          matches.single.routeId.trim().isEmpty ||
-          matches.single.screen.trim().isEmpty ||
-          entry.action != null) {
-        throw StateError(
-          'Sidebar tab requires one exact registered Compose route: $id',
-        );
-      }
-      tabs.add(
-        _SidebarTab(entry: entry, route: matches.single, plugin: plugin),
-      );
-    }
-    tabs.sort((left, right) => left.entry.order.compareTo(right.entry.order));
-    return List<_SidebarTab>.unmodifiable(tabs);
-  }
 
   /// Revalidates catalog notifications while keeping unchanged tab sessions mounted.
   void _refreshCatalog() {
@@ -341,7 +272,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
         _tabs = tabs;
         _catalogError = null;
         _catalogLoading = false;
-        _reconcileSelection();
+        if (_selectedId != _preferredId) _actionError = null;
       });
     } catch (error) {
       if (!mounted || generation != _catalogGeneration) return;
@@ -354,37 +285,30 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
     }
   }
 
-  /// Returns unavailable plugin selections to the workspace after catalog validation.
-  void _reconcileSelection() {
-    final selected = _selectedId;
-    if (selected == null ||
+  /// Resolves the shared choice against this host's catalog without changing it for peers.
+  String? get _selectedId {
+    final preferred = _preferredId;
+    if (preferred == null ||
         _catalogLoading ||
         _catalogError != null ||
-        selected == UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB ||
-        _tabs.any((tab) => tab.id == selected)) {
-      return;
+        preferred == UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB ||
+        _tabs.any((tab) => tab.id == preferred)) {
+      return preferred;
     }
-    _selectedId = UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB;
-    _actionError = null;
-    unawaited(_selectTab(_selectedId!));
+    return UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB;
   }
 
-  /// Persists a tab choice through the shared preference backend.
+  /// Only the preference stream applies selections, since save replies can arrive late.
   Future<void> _selectTab(String id) async {
     try {
       await _preferences.saveChatSidebarTab(id);
-      if (!mounted || _selectedId == id) return;
-      setState(() {
-        _selectedId = id;
-        _reconcileSelection();
-      });
     } catch (error) {
       if (mounted) setState(() => _preferenceError = error);
     }
   }
 
   /// Checks fresh route and chat existence before invoking the real host switch chain.
-  Future<void> _handleResult(Object? raw, _SidebarTab tab) async {
+  Future<void> _handleResult(Object? raw, ChatSidebarTab tab) async {
     var acquiredActivation = false;
     try {
       final windowChatId = chatSidebarWindowRequest(raw);
@@ -403,7 +327,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
       }
       _activating = true;
       acquiredActivation = true;
-      final List<_SidebarTab> catalog;
+      final List<ChatSidebarTab> catalog;
       try {
         catalog = await _readCatalog(chatId: chatId);
       } catch (_) {
@@ -467,7 +391,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
   );
 
   /// Keeps plugin execution intact while the sidebar composes its sliver content.
-  Widget _embedded(_SidebarTab tab) {
+  Widget _embedded(ChatSidebarTab tab) {
     final prepared = ChatSidebarPreparationScope.maybeOf(
       context,
     )?.read(tab.id, widget.chats);
@@ -511,7 +435,8 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
         label: context.l10n.uiChatSidebarTabHostLabel,
       ),
     ];
-    final selected = entries.indexWhere((entry) => entry.id == _selectedId);
+    final selectedId = _selectedId;
+    final selected = entries.indexWhere((entry) => entry.id == selectedId);
     return SizedBox(
       key: const ValueKey('chat-sidebar-segmented-switch'),
       width: entries.length * 49.0,
@@ -551,7 +476,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
                         for (final entry in entries)
                           Expanded(
                             child: Semantics(
-                              selected: entry.id == _selectedId,
+                              selected: entry.id == selectedId,
                               button: true,
                               child: InkWell(
                                 key:
@@ -563,7 +488,7 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
                                       )
                                     : ValueKey('chat-sidebar-tab:${entry.id}'),
                                 borderRadius: BorderRadius.circular(10),
-                                onTap: entry.id == _selectedId
+                                onTap: entry.id == _preferredId
                                     ? null
                                     : () => unawaited(_selectTab(entry.id)),
                                 child: Center(
@@ -574,10 +499,10 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
                                     style: TextStyle(
                                       fontSize: 10.5,
                                       letterSpacing: -0.2,
-                                      fontWeight: entry.id == _selectedId
+                                      fontWeight: entry.id == selectedId
                                           ? OperitFontWeight.bold
                                           : OperitFontWeight.regular,
-                                      color: entry.id == _selectedId
+                                      color: entry.id == selectedId
                                           ? scheme.onSecondaryContainer
                                           : scheme.onSurfaceVariant,
                                     ),

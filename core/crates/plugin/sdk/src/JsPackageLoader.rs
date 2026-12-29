@@ -101,6 +101,8 @@ impl JsPackageLoader {
         Ok(ToolPackage {
             name,
             api_version: Self::parse_api_version_with_default(&object, default_api_version)?,
+            supported_platforms: object.get("supported_platforms")
+                .map(|ids| string_list_field(Some(ids))),
             description: localized_text_field(object.get("description")),
             tools,
             states,
@@ -485,6 +487,10 @@ mod tests {
 
     #[test]
     fn script_package_api_versions_are_validated_and_default_to_v1() {
+        let declared = JsPackageLoader::parse_metadata(
+            r#"{name: demo, supported_platforms: ["android", "web"]}"#, "",
+        ).unwrap();
+        assert_eq!(declared.supported_platforms, Some(vec!["android".into(), "web".into()]));
         for (declaration, expected) in [
             ("", "1.0.0"),
             (r#", api_version: "1.0.0""#, "1.0.0"),
@@ -495,6 +501,7 @@ mod tests {
             let source = format!("/* METADATA {{name: versioned{declaration}, tools: [{{name: run}}]}} */ exports.run = function() {{}};");
             let package = JsPackageLoader::parse(&source).unwrap();
             assert_eq!(package.api_version, expected);
+            assert!(package.supported_platforms.is_none());
             assert_eq!(package.tools[0].script, source);
             let restored: crate::package::ToolPackage = serde_json::from_value(serde_json::to_value(&package).unwrap()).unwrap();
             assert_eq!(restored.api_version, expected);

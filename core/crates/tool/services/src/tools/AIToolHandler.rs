@@ -1165,7 +1165,9 @@ impl AIToolHandler {
             &[("tool", request.name.clone()), ("policy", format!("{policy:?}"))],
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
-        let execution = async {
+        let package = request.name.split_once(':').map(|(package, _)| package);
+        let span = operit_host_api::profile::Span::new("tool", &request.name, package);
+        let execution = span.track(async {
             if isAiInvocation
                 && self.getToolPermissionSystem().getAiPermissionMode().map_err(|error| error.to_string())?
                     == AiPermissionMode::Disabled
@@ -1217,7 +1219,7 @@ impl AIToolHandler {
                 return Err(format!("Tool executor returned no results: {}", request.name));
             }
             Ok(collected)
-        }.await;
+        }, |result| result.as_ref().is_ok_and(|items| items.iter().all(|item| item.success))).await;
         match &execution {
             Ok(results) => {
                 if isAiInvocation {
@@ -1904,7 +1906,7 @@ impl JsExecutionHost for AIToolHandler {
                 .ok_or("Floating windows require an authenticated plugin engine")?;
             let mut request = payload.as_object().cloned().ok_or("Expected a window request object")?;
             let operation = request.get("operation").and_then(|value| value.as_str()).ok_or("Missing floating window operation")?;
-            if !matches!(operation, "capabilities" | "requestPermission" | "set" | "open" | "update" | "show" | "hide" | "close" | "list" | "record" | "recordingLevel" | "recordingHasSpeech" | "finishRecording" | "cancelRecording" | "captureCameraFrame" | "setFullscreen") {
+            if !matches!(operation, "capabilities" | "requestPermission" | "set" | "open" | "update" | "show" | "hide" | "close" | "list" | "record" | "recordingLevel" | "recordingHasSpeech" | "finishRecording" | "cancelRecording" | "captureCameraFrame" | "setFullscreen" | "setBottomHalf" | "setBubble") {
                 return Err("Unknown floating window operation".into());
             }
             {
@@ -2780,10 +2782,11 @@ mod tests {
             received = log.localClock().unwrap();
             assert_eq!(target.modifiedAt(ARCHIVE).unwrap(), modified);
             RuntimePackageManager::reloadRegistry(Arc::clone(&manager)).await.unwrap();
-            let mut manager = manager.load_full();
-            assert_eq!(manager.getToolPkgContainerRuntime(ID).unwrap().version, version);
-            assert_eq!(manager.getBundledExternalPackageCandidates().iter()
-                .any(|candidate| candidate.packageName == ID), available, "installed {version}");
+            RuntimePackageManager::edit(&manager, |manager| {
+                assert_eq!(manager.getToolPkgContainerRuntime(ID).unwrap().version, version);
+                assert_eq!(manager.getBundledExternalPackageCandidates().iter()
+                    .any(|candidate| candidate.packageName == ID), available, "installed {version}");
+            }).await;
         }
     }
 

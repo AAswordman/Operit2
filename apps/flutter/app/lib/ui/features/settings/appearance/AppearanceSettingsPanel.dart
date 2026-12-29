@@ -3916,8 +3916,8 @@ Future<_NinePatchBubbleAutoParams> _parseNinePatchBubbleParams(
       leftMarkers.add(y);
     }
   }
-  final xRange = _buildNinePatchRange(topMarkers, innerWidth);
-  final yRange = _buildNinePatchRange(leftMarkers, innerHeight);
+  final xRange = bubbleRepeatRangeFromMarkers(topMarkers, innerWidth);
+  final yRange = bubbleRepeatRangeFromMarkers(leftMarkers, innerHeight);
 
   return _NinePatchBubbleAutoParams(
     cropLeftRatio: (1 / width).clamp(0.0, 0.45),
@@ -3939,16 +3939,6 @@ bool _isNinePatchMarker(ByteData bytes, int width, int x, int y) {
   final blue = bytes.getUint8(offset + 2);
   final alpha = bytes.getUint8(offset + 3);
   return alpha >= 0x80 && red < 32 && green < 32 && blue < 32;
-}
-
-/// Converts marked pixel positions into normalized stretch bounds.
-(double, double) _buildNinePatchRange(List<int> marked, int innerSize) {
-  if (marked.isEmpty || innerSize <= 0) {
-    throw StateError('nine-patch bubble image is missing stretch markers');
-  }
-  final start = (marked.first / innerSize).clamp(0.0, 1.0);
-  final endExclusive = ((marked.last + 1) / innerSize).clamp(0.0, 1.0);
-  return (start, endExclusive);
 }
 
 /// Opens a source-first image editor and saves only the accepted draft.

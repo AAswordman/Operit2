@@ -1,3 +1,4 @@
+import { memoryIssue, type MemoryFailure } from "./memory-jobs/failures";
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Definition, Request, RequestOutput } from "./model";
 import type { DomainOperation, DomainOutput } from "./api";
@@ -36,10 +37,16 @@ export function register(definition: Definition, screen: (ctx: ComposeDslContext
 }
 
 /** Validates the finite UI envelope before delegating to the shared plugin service. */
-export async function receiveUiRequest(value: unknown): Promise<RequestOutput> {
+export async function receiveUiRequest(value: unknown): Promise<RequestOutput | MemoryFailure> {
   const request = record(value, "character-memory.request");
   if (typeof request.action !== "string" || request.action.trim() === "") throw new Error("character-memory.request.action must be a nonblank string");
-  return dispatch(request as Request);
+  try {
+    return await dispatch(request as Request);
+  } catch (error) {
+    const issue = memoryIssue(error);
+    if (issue === null) throw error;
+    return { memoryIssue: issue };
+  }
 }
 
 /** Validates memory-tool and UI domain IPC using the service's exact operation/input contract. */
@@ -50,7 +57,7 @@ export async function receiveDomainRequest(value: unknown): Promise<DomainOutput
 
 /** Declares the UI operation channel without initializing the business store or migration. */
 export function registerUiRequestChannel(): void {
-  ToolPkg.ipc.on<Request, RequestOutput>("character-memory.request", receiveUiRequest);
+  ToolPkg.ipc.on<Request, RequestOutput | MemoryFailure>("character-memory.request", receiveUiRequest);
   ToolPkg.ipc.on<DomainMessage, DomainOutput<DomainOperation>>("character-memory.domain", receiveDomainRequest);
   ToolPkg.ipc.on<InitializationRecoveryRequest, InitializationInspection>("character-memory.initialization", receiveInitializationRecovery);
 }

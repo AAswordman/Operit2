@@ -900,22 +900,24 @@ void main() {
         drawerOpen.value = true;
         await tester.pump();
         await tester.pump(const Duration(seconds: 1));
-        final element = tester.element(indicator);
-        expect(TickerMode.valuesOf(element).enabled, isTrue);
+        // The same running chat appears in recents and in its workspace.
+        final elements = tester.elementList(indicator).toList();
+        expect(elements, hasLength(2));
+        for (final element in elements) {
+          expect(TickerMode.valuesOf(element).enabled, isTrue);
+        }
         expect(tester.binding.transientCallbackCount, greaterThan(0));
 
         drawerOpen.value = false;
         await tester.pumpAndSettle();
-        expect(
-          tester.element(
-            find.byKey(
-              const ValueKey<String>('conversation-running-indicator'),
-              skipOffstage: false,
-            ),
-          ),
-          same(element),
+        final retained = find.byKey(
+          const ValueKey<String>('conversation-running-indicator'),
+          skipOffstage: false,
         );
-        expect(TickerMode.valuesOf(element).enabled, isFalse);
+        expect(tester.elementList(retained), orderedEquals(elements));
+        for (final element in elements) {
+          expect(TickerMode.valuesOf(element).enabled, isFalse);
+        }
         expect(tester.binding.transientCallbackCount, 0);
         await tester.pumpWidget(const SizedBox.shrink());
       },

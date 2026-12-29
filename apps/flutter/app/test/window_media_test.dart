@@ -199,6 +199,75 @@ void main() {
     },
   );
 
+  /// Checks native layout without replacing the active voice UI.
+  testWidgets(
+    'bottom half leaves the upper display free and restores fullscreen',
+    (tester) async {
+      tester.view.display.size = const Size(1080, 2400);
+      tester.view.display.devicePixelRatio = 3;
+      addTearDown(tester.view.display.resetSize);
+      addTearDown(tester.view.display.resetDevicePixelRatio);
+      final frame = GlobalKey<FloatingWindowFrameState>();
+      final updates = <Map>[];
+      final launch = FloatingWindowLaunch(
+        payload: const {},
+        options: const FloatingWindowOptions(),
+        fill: true,
+        onWindowCommand: (method, arguments) async {
+          if (method != 'update') {
+            throw StateError('Unexpected command $method');
+          }
+          updates.add(arguments as Map);
+          return null;
+        },
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: FloatingWindowFrame(
+            key: frame,
+            launch: launch,
+            builder: (_, _, _) => const Text('active'),
+          ),
+        ),
+      );
+      final child = tester.element(find.text('active'));
+      await frame.currentState!.setLayout(FloatingWindowLayout.bottomHalf);
+      await tester.pump();
+      expect(updates.single, {
+        'fill': false,
+        'x': 0,
+        'y': 400,
+        'width': 360,
+        'height': 400,
+        'draggable': false,
+      });
+      await frame.currentState!.setLayout(FloatingWindowLayout.bubble);
+      await tester.pump();
+      expect(updates.last, {
+        'fill': false,
+        'x': 288,
+        'y': 660,
+        'width': 60,
+        'height': 60,
+        'draggable': true,
+      });
+      tester.view.display.size = const Size(2400, 1080);
+      await tester.pumpAndSettle();
+      expect(updates.last['x'], 728);
+      expect(updates.last['y'], 220);
+      expect(updates.last['width'], 60);
+      await frame.currentState!.setLayout(FloatingWindowLayout.bottomHalf);
+      await tester.pump();
+      expect(updates.last['draggable'], isFalse);
+      expect(updates.last['width'], 800);
+      expect(updates.last['y'], 180);
+      await frame.currentState!.setLayout(FloatingWindowLayout.fullscreen);
+      await tester.pump();
+      expect(updates.last, {'fill': true, 'draggable': false});
+      expect(tester.element(find.text('active')), same(child));
+    },
+  );
+
   testWidgets('fullscreen commands serialize and propagate platform failures', (
     tester,
   ) async {
@@ -230,15 +299,15 @@ void main() {
         ),
       ),
     );
-    final enter = key.currentState!.setFullscreen(true);
-    final restore = key.currentState!.setFullscreen(false);
+    final enter = key.currentState!.setLayout(FloatingWindowLayout.fullscreen);
+    final restore = key.currentState!.setLayout(FloatingWindowLayout.floating);
     await tester.pumpAndSettle();
     await Future.wait([enter, restore]);
     expect(updates, [true, false]);
     expect(find.text('false'), findsOneWidget);
     fail = true;
     final failed = expectLater(
-      key.currentState!.setFullscreen(true),
+      key.currentState!.setLayout(FloatingWindowLayout.fullscreen),
       throwsStateError,
     );
     await tester.pumpAndSettle();

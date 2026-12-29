@@ -4,7 +4,7 @@ use operit_host_api::HostRuntimeTaskSchedulerHost;
 pub struct LlmRetryPolicy;
 
 impl LlmRetryPolicy {
-    pub const MAX_RETRY_ATTEMPTS: i32 = 5;
+    pub const MAX_RETRY_ATTEMPTS: i32 = 10;
     const RETRY_BASE_DELAY_MS: i64 = 1000;
 
     /// Calculates the exponential retry delay for an attempt.

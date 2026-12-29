@@ -11,7 +11,7 @@ import 'package:operit2/ui/features/chat/components/WorkspaceChangeConfirmDialog
 Future<void> _openDialog(
   WidgetTester tester, {
   required WorkspaceChangeConfirmMode mode,
-  required List<WorkspaceFileChange> changes,
+  required List<WorkspaceFileChange>? changes,
   required Future<void> Function() onConfirm,
 }) async {
   await tester.pumpWidget(
@@ -22,13 +22,11 @@ Future<void> _openDialog(
       home: Scaffold(
         body: Builder(
           builder: (context) => TextButton(
-            onPressed: () => showDialog<void>(
+            onPressed: () => WorkspaceChangeConfirmDialog.confirmIfAvailable(
               context: context,
-              builder: (_) => WorkspaceChangeConfirmDialog(
-                mode: mode,
-                changes: changes,
-                onConfirm: onConfirm,
-              ),
+              mode: mode,
+              changes: changes,
+              onConfirm: onConfirm,
             ),
             child: const Text('Open dialog'),
           ),
@@ -44,6 +42,23 @@ Future<void> _openDialog(
 void main() {
   setUpAll(ClientLogger.initialize);
   for (final mode in WorkspaceChangeConfirmMode.values) {
+    testWidgets('${mode.name} continues once without a snapshot or a dialog', (
+      tester,
+    ) async {
+      var actions = 0;
+      await _openDialog(
+        tester,
+        mode: mode,
+        changes: null,
+        onConfirm: () async {
+          actions++;
+        },
+      );
+
+      expect(actions, 1);
+      expect(find.byType(AlertDialog), findsNothing);
+    });
+
     for (final size in <Size>[const Size(1200, 900), const Size(360, 640)]) {
       testWidgets('${mode.name} lays out and scrolls at $size', (tester) async {
         await tester.binding.setSurfaceSize(size);

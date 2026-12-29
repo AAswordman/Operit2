@@ -1,4 +1,5 @@
 #![allow(non_snake_case)]
+#![recursion_limit = "256"]
 
 extern crate self as operit_proxy_local;
 

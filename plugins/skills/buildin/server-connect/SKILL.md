@@ -24,9 +24,9 @@ default_visible: true
 
 ## 本机能力与 SSH
 
-本机命令使用应用默认启用的内置平台编辑器包：调用 `use_package({"package_name":"operit_editor"})`，再通过 `operit_editor:operit_editor({"args":[...]})` 执行参数数组。它调用现有 `Tools.SoftwareSettings.exec(args)`，进入当前 Core 的共享命令处理器；不在手机终端另起 CLI 或另一份 Core。下文所有“本机 Core 命令”均通过这个工具执行。
+本机命令使用默认启用的内置平台编辑器包。调用 `use_package({"package_name":"operit_editor"})` 后，通过 `operit_editor:operit_editor({"args":"--json host show"})` 传入一条命令字符串。下文所有本机 Core 命令都作为 `args` 字符串传给该工具，由当前 Core 执行，不在手机终端另起 CLI 或另一份 Core。
 
-1. 读取 `args: ["--json","host","show"]`、`["--json","link","space","show"]`、`["--json","link","space","topology"]` 和 `["--json","link","peers"]`。保存本机节点 ID、空间 ID、Core 版本；操作期间保持当前会话运行在本机。
+1. 依次读取 `--json host show`、`--json link space show`、`--json link space topology` 和 `--json link peers`。保存本机节点 ID、空间 ID、Core 版本；操作期间保持当前会话运行在本机。
 2. 加载 `use_package({"package_name":"super_admin"})`，按返回的工具定义调用 `list_terminals`，选择可用的 `profileId`，再用 `terminal_open` 创建持久交互终端。`terminal` 用于执行后关闭的一次性脚本，不用它代替持久 Shell。所有工具参数名以当前定义为准；`package_proxy` 的 `timeout_ms` 是顶层等待预算，不放进工具参数。检查 `ssh`、`scp` 是否可用；手机的终端发行版缺少客户端时，通过该发行版的包管理器安装 OpenSSH 客户端。没有可用终端时报告具体缺少的运行时或配置，不自行改写用户的默认终端设置。
 3. 在这个终端通过 `input` 输入 `ssh -p <端口> <用户>@<地址>`，使用同一会话的 `input` 响应密码提示，用 `get_screen` 读取屏幕确认已进入远端。`input` 使用 `sessionId`，`input` 文本配合 `control:"enter"` 原子提交一行；多行脚本使用完整文本及结尾换行。首次连接时先比较 SSH 显示的指纹与可信指纹，匹配后才输入 `yes`；没有可信指纹时询问用户。不得使用 `StrictHostKeyChecking=no`、`accept-new` 或批处理探测来绕过核对。SSH 地址、用户名、路径必须正确做 shell 转义，不能把用户输入直接当命令。网络或认证失败时报告真实错误，不反复试密码。
 
@@ -38,7 +38,7 @@ default_visible: true
 
 Linux x86_64 / aarch64 新安装使用随 Skill 附带的 `scripts/download_cli.py`：
 
-1. 用 `["--json","skill","show","server-connect"]` 获取真实 Skill 目录。通过 VFS 读取脚本，再通过已认证的 SSH 会话写入远端临时目录，或使用 `scp` 传送。VFS 路径不是本地 shell 原生路径，不直接传给 `scp`。脚本只使用 Python 3 标准库。
+1. 用 `--json skill show server-connect` 获取真实 Skill 目录。通过 VFS 读取脚本，再通过已认证的 SSH 会话写入远端临时目录，或使用 `scp` 传送。VFS 路径不是本地 shell 原生路径，不直接传给 `scp`。脚本只使用 Python 3 标准库。
 2. 在远端执行 `python3 <脚本> --version <本机Core版本> --output <新的暂存目录>/operit2`。脚本自动匹配服务器架构，从官方 `AAswordman/Operit2` 的同版本 Release 下载 CLI，按 GitHub Release API 记录的大小和 SHA-256 校验后只写出可执行文件。**不要使用 GitHub 的 latest 接口**，预览版可能不是 latest。脚本不会覆盖已有文件，也不会安装或启动服务。
 3. 用 `<暂存目录>/operit2 cli --json version` 检查二进制。正式 `cli install --source <二进制>` 要求同目录具备该发行版的完整运行时；当前 Linux 安装器要求 `operit-linux-ui/`，而附带下载器仅提取可执行文件，因此缺该目录时如实报告安装阻塞，不能创建空目录冒充运行时。取得完整发行包后执行安装，使用返回的真实路径。缺少 Python、网络访问失败、对应 Release 尚未发布或缺少 CLI 资产、命令能力缺失、二进制依赖不满足时，说明阻塞点，不宣称安装成功，不下载其他版本代替。其他服务器系统按官方对应发布包处理，不运行 Linux 脚本。
 4. 在同一 SSH 会话保存实际二进制路径 `OPERIT`，一次提交 `"$OPERIT" gateway start`、`"$OPERIT" gateway status --json`、`"$OPERIT" cli --json link host show`、`"$OPERIT" cli --json link space topology`、`"$OPERIT" cli --json link space show`。后续命令均使用这个账户和同一个配置环境。新安装需要固定端口时，用 `link host set <完整配置JSON>` 修改读取出的配置，只更改用户授权的监听地址、传输和端口策略。默认沿用可用 HTTP / WS 监听的实际端口。
@@ -53,20 +53,20 @@ Linux x86_64 / aarch64 新安装使用随 Skill 附带的 `scripts/download_cli.
 
 域名示例：`https://operit.example.com:443/link`、`ws://operit.example.com:37195/link`、`tcp://operit.example.com:37195`；IPv6 字面量示例：`tcp://[2001:db8::10]:37195`。域名本身不加方括号。HTTPS/WSS 必须有可用的 TLS 服务，不能只更换 scheme。反向代理的公网端口和路径应使用用户的真实配置，不能拿服务器内部监听端口替换它。监听地址与远端连接入口分开处理，监听使用服务器本地可绑定的地址，不能把动态域名填进监听配置当作公网绑定地址。
 
-已配对服务器从 IP 切换到域名，或用户更新其动态 IP 时，本机执行 `["--json","link","endpoint-set","<服务器节点ID>","<新端点>"]`，保留原配对和空间身份，再执行 `link connect <服务器节点ID>` 核验。`endpoint-set` 成功只表示地址已保存；已经在线的连接继续使用原通道，后续新建连接使用域名并由 Host 解析当前 DNS。没有域名或 DDNS 的动态 IP 服务器需在地址改变后更新端点，不能承诺自动获知新公网 IP。对连接状态有疑问时读取实际节点状态，不以地址保存成功代替连通性证明。
+已配对服务器从 IP 切换到域名，或用户更新其动态 IP 时，本机执行 `--json link endpoint-set <服务器节点ID> <新端点>`，保留原配对和空间身份，再执行 `link connect <服务器节点ID>` 核验。`endpoint-set` 成功只表示地址已保存；已经在线的连接继续使用原通道，后续新建连接使用域名并由 Host 解析当前 DNS。没有域名或 DDNS 的动态 IP 服务器需在地址改变后更新端点，不能承诺自动获知新公网 IP。对连接状态有疑问时读取实际节点状态，不以地址保存成功代替连通性证明。
 
 已配对的目标先核对现有记录，不重复配对。新配对使用以下步骤：
 
-1. 本机 Core 命令 `["--json","link","pair-start","<服务器节点ID>","<可达端点>"]` 返回 `pairingId` 与 `peerNodeId`，核对目标 ID。
-2. 在已认证的 SSH 会话执行 `operit2 cli --json link prompts`，只读取本次 `pairingId` 且 `peerNodeId` 等于本机节点 ID 的记录。把其 `confirmationCode` 传给本机 `["--json","link","pair-finish","<pairingId>","<confirmationCode>"]`。无需用户抄验证码。
-3. 本机执行 `["--json","link","connect","<服务器节点ID>"]`，建立这条配对的已认证常驻连接。下一批远端命令合并 `link peers` 与下节的 `link space join`，核对真实节点 ID 和配对记录。配对完成不等于这条通信连接已经就绪，必须先连接再让入站侧的服务器申请入空间。已有配对同样先执行此连接命令。配对失败时取消本次尚待确认的事务 `link pair-cancel <pairingId>`，保留错误信息；不删除其他配对、不盲目重复发起。
+1. 本机 Core 命令 `--json link pair-start <服务器节点ID> <可达端点>` 返回 `pairingId` 与 `peerNodeId`，核对目标 ID。
+2. 在已认证的 SSH 会话执行 `operit2 cli --json link prompts`，只读取本次 `pairingId` 且 `peerNodeId` 等于本机节点 ID 的记录。把其 `confirmationCode` 传给本机 `--json link pair-finish <pairingId> <confirmationCode>`。无需用户抄验证码。
+3. 本机执行 `--json link connect <服务器节点ID>`，建立这条配对的已认证常驻连接。下一批远端命令合并 `link peers` 与下节的 `link space join`，核对真实节点 ID 和配对记录。配对完成不等于这条通信连接已经就绪，必须先连接再让入站侧的服务器申请入空间。已有配对同样先执行此连接命令。配对失败时取消本次尚待确认的事务 `link pair-cancel <pairingId>`，保留错误信息；不删除其他配对、不盲目重复发起。
 
 ## 让服务器加入当前设备空间
 
 方向必须是**服务器加入本机已有空间**，不能为了省事把手机迁入服务器的新空间。两端已经在同一空间时跳过申请。
 
 1. SSH 执行 `operit2 cli --json link space join <本机节点ID>`，保存返回的 `requestId`、`assignmentVersion` 和 `reviewerDeviceId`。
-2. 本机 `["--json","link","space","requests","incoming"]` 查询该申请，核对申请者为服务器节点、目标空间及审批版本。只有本机确为审批人且 `canApprove=true`，才调用 `["--json","link","space","approve","<requestId>","<assignmentVersion>"]`。用户要求安装并配对该服务器已包含对本次加入的同意。审批分配给其他设备时报告需要谁审批，不提升权限或修改角色绕过审批。
+2. 本机 `--json link space requests incoming` 查询该申请，核对申请者为服务器节点、目标空间及审批版本。只有本机确为审批人且 `canApprove=true`，才调用 `--json link space approve <requestId> <assignmentVersion>`。用户要求安装并配对该服务器已包含对本次加入的同意。审批分配给其他设备时报告需要谁审批，不提升权限或修改角色绕过审批。
 3. SSH 执行 `operit2 cli --json link space refresh <requestId>`。在有界等待内查询同一个申请，直到 JSON 中 `status=joined`；拒绝、取消、过期或超时立即报告对应状态，不创建重复申请。
 4. 远端同一批命令读取 `link space show` 和 `gateway status --json`，本机 `link space show` 验证 `spaceId` 一致且包含两个节点；本机 `list_core_nodes` 验证服务器 `reachable=true`、`canExecute=true`。清理本次临时脚本，在原 SSH 会话输入 `exit`，看到本机 Shell 后调用 `super_admin:close({"sessionId":"<本次会话>"})`，同时关闭 SCP 使用的额外会话。最后再调用一次本机 `list_core_nodes`，确认所有 SSH 会话关闭后服务器仍可达，不重新登录 SSH 证明 SSH 已退出。需要时通过现有设备工具调用在服务器执行一个只读命令，返回实际节点 ID 作为可用性证据。
 

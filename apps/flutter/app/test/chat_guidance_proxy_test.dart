@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
+    as core_proxy;
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 
 void main() {
@@ -12,9 +14,12 @@ void main() {
     () async {
       final bridge = _GuidanceBridge(encodeCoreLink({'Ok': null}));
 
-      await ChatViewModel(
-        bridge: bridge,
-      ).steerMessage(chatId: 'chat-a', messageText: 'Use a narrower plan');
+      await ChatViewModel(bridge: bridge).steerMessage(
+        chatId: 'chat-a',
+        messageText: 'Use a narrower plan',
+        attachments: const [],
+        fromQueue: false,
+      );
 
       expect(bridge.requests, hasLength(1));
       final request = bridge.requests.single;
@@ -24,9 +29,38 @@ void main() {
       expect(request.args, <String, Object?>{
         'chatId': 'chat-a',
         'messageText': 'Use a narrower plan',
+        'attachments': <Object?>[],
+        'fromQueue': false,
       });
     },
   );
+
+  test('a pasted attachment can guide the turn without typed text', () async {
+    final bridge = _GuidanceBridge(encodeCoreLink({'Ok': null}));
+    final paste = core_proxy.AttachmentInfo(
+      filePath: 'pasted_text_1',
+      vfsPath: null,
+      nodeId: null,
+      fileName: 'paste.txt',
+      mimeType: 'text/plain',
+      fileSize: 5,
+      content: 'a < b',
+    );
+    await ChatViewModel(bridge: bridge).steerMessage(
+      chatId: 'chat-a',
+      messageText: '',
+      attachments: [paste],
+      fromQueue: false,
+    );
+    final request = bridge.requests.single;
+    expect(request.methodName, 'steerMessage');
+    expect(request.args, <String, Object?>{
+      'chatId': 'chat-a',
+      'messageText': '',
+      'attachments': [paste.toJson()],
+      'fromQueue': false,
+    });
+  });
 
   test(
     'guidance propagates a closed-turn error without another send',
@@ -36,9 +70,12 @@ void main() {
       );
 
       await expectLater(
-        ChatViewModel(
-          bridge: bridge,
-        ).steerMessage(chatId: 'chat-a', messageText: 'Too late'),
+        ChatViewModel(bridge: bridge).steerMessage(
+          chatId: 'chat-a',
+          messageText: 'Too late',
+          attachments: const [],
+          fromQueue: false,
+        ),
         throwsA(
           isA<CoreLinkError>()
               .having((error) => error.code, 'code', 'TURN_CLOSED')

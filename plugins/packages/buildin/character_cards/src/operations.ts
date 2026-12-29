@@ -15,6 +15,7 @@ import { decodeCharacterImport, decodeGroupImport, encodeCharacterExport } from 
 import { readThemeChoices } from "./selection-application";
 import { independentConfigurations } from "./selection-settings";
 import { uuid } from "./identity";
+import { avatarSource, prepareAvatar } from "./character-avatar";
 import { readAvatarImport, saveAvatar } from "./image-source";
 import { autoCategorizeMemory, updateChatMemory } from "./memory-jobs/analysis";
 import { rebuildMemoryEmbeddings } from "./memory-jobs/embeddings";
@@ -255,13 +256,14 @@ export async function saveCharacter(
 
   assertBoolean(create, "角色新建标识");
   let value = normalizedCharacter(readCharacter(card));
+  let original: Card | undefined;
   let validateMemoryBinding = create;
   if (create) {
     assertCharacterModelBinding(value);
     value = { ...value, id: "", createdAt: 0, updatedAt: 0 };
   } else {
     const id = requireId(value.id, "角色卡标识");
-    const original = await host.getCharacter(id);
+    original = await host.getCharacter(id);
 
     if (!sameCharacterModelBinding(original, value)) assertCharacterModelBinding(value);
     validateMemoryBinding = original.memoryBindingMode !== value.memoryBindingMode || original.sharedMemoryId !== value.sharedMemoryId;
@@ -298,6 +300,7 @@ export async function saveCharacter(
     );
   for (const mount of value.sharedMemoryMounts)
     findRecord(stores, mount.sharedMemoryId, "共享记忆库");
+  await prepareAvatar(value, original);
   value = { ...value, attachedTagIds: await commitTagChanges(plan, host) };
   const saved = create
     ? await host.createCharacter(value)
@@ -1137,11 +1140,11 @@ export function executeDomain<K extends RepositoryDomainOperation>(operation: K,
 /** Imports through one canonical path and copies PNG bytes before publishing the avatar reference. */
 async function importCharacter(input: DomainInput<"character.import">, host: CharacterRepository): Promise<Card> {
   const plan = decodeCharacterImport(input.content, input.format, await host.listTags());
-  const card = await saveCharacter(plan.card, true, plan.tagChanges, host);
   if (input.avatarBase64 !== undefined) {
     const contentBase64 = input.avatarBase64, padding = contentBase64.endsWith("==") ? 2 : contentBase64.endsWith("=") ? 1 : 0;
-    const avatarUri = await saveAvatar(readAvatarImport({ contentBase64, size: contentBase64.length / 4 * 3 - padding }));
-    return host.updateCharacter({ ...card, avatarUri });
+    plan.card.avatarUri = await saveAvatar(readAvatarImport({ contentBase64, size: contentBase64.length / 4 * 3 - padding }));
+  } else {
+    plan.card.avatarUri = avatarSource(plan.card);
   }
-  return card;
+  return saveCharacter(plan.card, true, plan.tagChanges, host);
 }

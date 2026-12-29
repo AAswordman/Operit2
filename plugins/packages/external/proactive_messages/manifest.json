@@ -1,11 +1,12 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.proactive_messages",
-  "version": "0.1.3",
+  "version": "0.2.0",
+  "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.0",
   "main": "dist/main.js",
   "display_name": { "zh": "AI 主动消息", "en": "AI Proactive Messages", "ru": "Инициативные сообщения ИИ"},
-  "description": { "zh": "按对话设置主动消息、固定或随机间隔及触发概率。在前台准备消息，iOS 提前安排系统定时通知。", "en": "Prepare proactive chat messages in the foreground with intervals, optional random delays and probability; pre-schedule iOS notifications.", "ru": "Подготавливает сообщения, пока приложение активно: по интервалу, с вероятностью или случайной задержкой. В iOS уведомления можно запланировать заранее."},
+  "description": { "zh": "让 AI 在你一段时间没发消息后主动联系，或按固定间隔发送。每个对话可单独设置等待时间、未回复上限和触发概率。", "en": "Let AI reach out after inactivity or at regular intervals. Set the wait, follow-up limit and probability for each chat.", "ru": "ИИ может написать после паузы в переписке или через заданные интервалы. Для каждого чата задаются время ожидания, лимит сообщений без ответа и вероятность."},
   "installation_scope": "device",
   "enabled_by_default": false,
   "subpackages": []

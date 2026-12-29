@@ -11,6 +11,7 @@ import '../../../../data/preferences/UserPreferencesManager.dart';
 import 'ChatCompactionMessage.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
+import '../../../common/components/ValueListenableSelector.dart';
 import '../../../theme/OperitThemeAssets.dart';
 import '../../../common/interactions/DrawerGestureExclusion.dart';
 import '../../../theme/OperitTheme.dart';
@@ -18,6 +19,7 @@ import '../viewmodel/ChatViewModel.dart';
 import '../tts/TtsPlaybackController.dart';
 import '../voice_input/ChatVoiceInputSession.dart';
 import 'ChatArea.dart';
+import 'ChatReplyStatus.dart';
 import 'NewChatIntro.dart';
 import 'ChatLayoutMetrics.dart';
 import 'ChatMultiSelectBar.dart';
@@ -251,7 +253,7 @@ class ChatScreenContent extends StatelessWidget {
                           ignoring: isPreparingChatSwitch,
                           child: Opacity(
                             opacity: isPreparingChatSwitch ? 0 : 1,
-                            child: _buildChatArea(context),
+                            child: _buildChatAreaWithStatus(),
                           ),
                         ),
                         Positioned.fill(
@@ -454,12 +456,49 @@ class ChatScreenContent extends StatelessWidget {
     };
   }
 
+  /// Only retry and failure transitions affect the transcript, not tool progress.
+  Widget _buildChatAreaWithStatus() {
+    return ValueListenableSelector<
+      core_proxy.InputProcessingState,
+      core_proxy.InputProcessingState?
+    >(
+      valueListenable: inputProcessingStateListenable,
+      select: (state) => switch (state.tag) {
+        'Retrying' || 'Error' => state,
+        _ => null,
+      },
+      builder: _buildChatArea,
+    );
+  }
+
   /// Builds the scrollable chat area with message-level actions.
-  Widget _buildChatArea(BuildContext context) {
+  Widget _buildChatArea(
+    BuildContext context,
+    core_proxy.InputProcessingState? status,
+  ) {
+    final chatId = currentChatId;
     return ChatArea(
       messages: messages,
       isLoading: loading,
       errorMessage: errorMessage,
+      replyStatus:
+          status == null ||
+              chatId == null ||
+              hasNewerDisplayHistory ||
+              errorMessage != null
+          ? null
+          : ChatReplyStatus(
+              key: ValueKey(chatId),
+              message: status.message,
+              attempt: status.tag == 'Retrying' ? status.attempt : null,
+              onContinue:
+                  status.isError && !loading && showInput && !isMultiSelectMode
+                  ? () => viewModel.continueReply(
+                      chatId,
+                      context.l10n.chatContinueReply,
+                    )
+                  : null,
+            ),
       scrollController: scrollController,
       currentChatId: currentChatId,
       fileDirectory: fileDirectory,

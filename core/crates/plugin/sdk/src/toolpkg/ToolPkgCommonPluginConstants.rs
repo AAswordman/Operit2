@@ -95,6 +95,8 @@ pub const TOOLPKG_REGISTRATION_MANIFEST_EXTENSION: &str = "ToolPkg.registerManif
 pub const TOOLPKG_NAV_SURFACE_TOOLBOX: &str = "toolbox";
 pub const TOOLPKG_NAV_SURFACE_MAIN_SIDEBAR_PLUGINS: &str = "main_sidebar_plugins";
 pub const TOOLPKG_NAV_SURFACE_APP_BAR: &str = "app_bar";
+/// Receives the system assistant gesture in the foreground application.
+pub const TOOLPKG_NAV_SURFACE_SYSTEM_ASSISTANT: &str = "system_assistant";
 /// Names the existing navigation registry surface rendered in the chat attachment menu.
 pub const TOOLPKG_NAV_SURFACE_CHAT_ATTACHMENTS: &str = "chat_attachments";
 /// Names real plugin-owned UI routes embedded as tabs beside the built-in workspace tab.
@@ -134,6 +136,7 @@ pub(crate) fn requireToolPkgNavigationSurface(surface: &str) -> Result<(), Strin
         TOOLPKG_NAV_SURFACE_TOOLBOX
         | TOOLPKG_NAV_SURFACE_MAIN_SIDEBAR_PLUGINS
         | TOOLPKG_NAV_SURFACE_APP_BAR
+        | TOOLPKG_NAV_SURFACE_SYSTEM_ASSISTANT
         | TOOLPKG_NAV_SURFACE_CHAT_ATTACHMENTS
         | TOOLPKG_NAV_SURFACE_CHAT_SIDEBAR_TABS
         | TOOLPKG_NAV_SURFACE_CHAT_INPUT_MENU

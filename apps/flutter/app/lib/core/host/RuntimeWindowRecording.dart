@@ -4,10 +4,14 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show MethodChannel;
+
 import 'LocalSpeechRecorder.dart';
 
 /// Holds one bounded microphone capture until it is finished or cancelled.
 class RuntimeWindowRecording {
+  static const _host = MethodChannel('operit/runtime');
+  final bool _foregroundMicrophone;
   final _recorder = LocalSpeechRecorder();
   final _result = Completer<RecordedAudio?>();
   final int _maxDurationMs;
@@ -40,12 +44,11 @@ class RuntimeWindowRecording {
     this._maxDurationMs,
     this._silenceMs, {
     bool echoCancellation = false,
+    bool foregroundMicrophone = false,
     void Function(Uint8List bytes)? onChunk,
-  }) : _onChunk = onChunk {
-    _started = _recorder.start(
-      onChunk: _observe,
-      echoCancellation: echoCancellation,
-    );
+  }) : _onChunk = onChunk,
+       _foregroundMicrophone = foregroundMicrophone {
+    _started = _start(echoCancellation);
     unawaited(
       _started.then<void>((_) {
         if (_ending != null) return;
@@ -53,6 +56,23 @@ class RuntimeWindowRecording {
           unawaited(finish(discard: _silenceMs != null && !_heardSpeech));
         });
       }, onError: (Object _, StackTrace stack) => finish()),
+    );
+  }
+
+  /// Acquires foreground microphone access before opening the audio stream.
+  Future<void> _start(bool echoCancellation) async {
+    if (_foregroundMicrophone) {
+      await _host
+          .invokeMethod<void>('beginOverlayMicrophone')
+          .timeout(const Duration(seconds: 45));
+      if (_ending != null) {
+        _discard = true;
+        return;
+      }
+    }
+    await _recorder.start(
+      onChunk: _observe,
+      echoCancellation: echoCancellation,
     );
   }
 
@@ -79,7 +99,13 @@ class RuntimeWindowRecording {
         await _started;
         if (!_discard) audio = await _recorder.stop(skipSamples: _skipSamples);
       } finally {
-        await _recorder.dispose();
+        try {
+          await _recorder.dispose();
+        } finally {
+          if (_foregroundMicrophone) {
+            await _host.invokeMethod<void>('endOverlayMicrophone');
+          }
+        }
       }
       _result.complete(_discard ? null : audio);
     } catch (error, stack) {

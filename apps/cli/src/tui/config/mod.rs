@@ -794,7 +794,7 @@ impl ConfigUi {
                         ConfirmAction::DeleteProvider { provider_id } => {
                             let _ = core
                                 .preferences_model_config_manager()
-                                .deleteProvider(&provider_id).await
+                                .deleteProvider(&provider_id)
                                 .await;
                             self.refresh_providers(core).await;
                         }
@@ -1466,7 +1466,7 @@ impl ConfigUi {
                 .map_err(|error| error.to_string())?;
             let draft = form.draft_profile(Some(profile))?;
             manager
-                .updateProviderProfile(draft).await
+                .updateProviderProfile(draft)
                 .await
                 .map_err(|error| error.to_string())
         } else {

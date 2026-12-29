@@ -317,6 +317,39 @@ test('Java wrappers dispatch structured values and do not probe alternative memb
   assert.throws(() => vm.runInContext('Java.callStatic("Example", "run", {value:7})', context), /static call is unsupported/);
 });
 
+/** Checks that synchronous Java calls and public Files calls share the generated request mapping. */
+test('V1 Java files use the same Files tools and keep the V2 Java proxy intact', async () => {
+  const requests = [];
+  const { context, openCall } = runtime({
+    /** Records the public Promise-based Files request. */
+    __operitNativeCallToolStructured(type, name, params) {
+      assert.equal(type, 'default');
+      requests.push([name, params]);
+      return { success: true, data: { path: params.source, successful: true } };
+    },
+  });
+  context.__operitNativeCallFileToolSync = context.__operitHostPromiseRegistry.syncBinding((owner, name, params) => {
+    assert.equal(owner, 'legacy');
+    requests.push([name, params]);
+    return { success: false, message: 'move denied' };
+  });
+  openCall('legacy', '1.0.0');
+  const File = context.Java.type('java.io.File');
+  const source = '/storage/emulated/0/notes/a.tmp';
+  const target = '/storage/emulated/0/notes/a.txt';
+  const file = new File(source);
+  assert.equal(file.renameTo(new File(target)), false);
+  const moved = context.Tools.Files.move(source, target);
+  assert.equal(typeof moved.then, 'function');
+  assert.equal((await moved).path, source);
+  assert.deepEqual(structuredClone(requests), Array(2).fill(['move_file', {
+    source: '/sdcard/notes/a.tmp', destination: '/sdcard/notes/a.txt',
+  }]));
+  openCall('current', '2.0.1');
+  assert.equal(context.Java.type('java.io.File').className, 'java.io.File');
+  assert.throws(() => file.exists(), /java\.io\.File has no implementation for ToolPkg API 2\.0\.1/);
+});
+
 /** Checks the controller signatures on both sides of the API 2.0.1 boundary. */
 test('Compose WebView and file picker have no callback-ID or JSON-text bridge', async () => {
   const commands = [];
@@ -352,6 +385,7 @@ test('Compose WebView and file picker have no callback-ID or JSON-text bridge', 
   await assert.rejects(web.loadUrl(''), /requires a non-empty url/);
   vm.runInContext('JSON.parse = JSON.stringify = function() { throw Error("JSON transport used"); };', context);
   assert.equal(web.toJSON().onStateSnapshot, undefined);
+  assert.equal(web.toJSON().synchronousInterfaces, undefined);
   assert.equal((await web.getState()).title, 'current');
   await web.loadUrl('https://example.test');
   assert.equal(await web.evaluateJavascript('1'), '{"literal":true}');
@@ -369,6 +403,7 @@ test('Compose WebView and file picker have no callback-ID or JSON-text bridge', 
     const legacy = legacyCompose.createWebViewController('web');
     assert.throws(() => legacy.loadUrl(''), /requires a non-empty url/);
     assert.equal(legacy.getState(), null);
+    assert.equal(legacy.toJSON().synchronousInterfaces, version === '2.0.0' ? undefined : true);
     legacy.toJSON().onStateSnapshot({state: {title: 'published'}});
     assert.equal(legacy.getState().title, 'published');
     assert.equal(legacy.loadUrl('https://example.test'), undefined);

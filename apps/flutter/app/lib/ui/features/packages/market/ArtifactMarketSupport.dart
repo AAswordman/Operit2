@@ -4,6 +4,25 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 
+/// Platform IDs shared by plugin metadata and the market version API.
+const marketPlatformLabels = <String, String>{
+  'android': 'Android',
+  'ios': 'iOS',
+  'ohos': 'OpenHarmony',
+  'windows': 'Windows',
+  'macos': 'macOS',
+  'linux': 'Linux',
+  'web': 'Web',
+};
+
+/// Selects each recognized platform once in the same order as the publish form.
+Set<String> marketPlatformIds(Iterable<String> ids) =>
+    marketPlatformLabels.keys.where(ids.contains).toSet();
+
+/// Formats only the platforms declared by this release.
+String marketPlatformNames(Iterable<String> ids) =>
+    marketPlatformIds(ids).map((id) => marketPlatformLabels[id]!).join(' · ');
+
 /// Minimum client version recorded for every marketplace publication.
 const String marketMinimumAppVersion = '2.0.0';
 

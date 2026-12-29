@@ -100,6 +100,50 @@ void main() {
     },
   );
 
+  test(
+    'platform filtering uses the latest declaration and combines with API v2',
+    () {
+      const hosts = [
+        'android',
+        'ios',
+        'ohos',
+        'windows',
+        'macos',
+        'linux',
+        'web',
+      ];
+      final old = MarketEntrySummary.fromJson({
+        'type': 'script',
+        'versions': [
+          {'supportedPlatforms': hosts},
+        ],
+      });
+      final partial = MarketEntrySummary.fromJson({
+        'type': 'package',
+        'latestVersion': {
+          'apiVersion': '2.0.1',
+          'supportedPlatforms': ['android', 'ios'],
+        },
+      });
+      final universal = MarketEntrySummary.fromJson({
+        'type': 'package',
+        'latestVersion': {'apiVersion': '1.0.0', 'supportedPlatforms': hosts},
+      });
+      const android = MarketFilters(platform: 'android');
+      const all = MarketFilters(platform: 'all');
+      const modern = MarketFilters(platform: 'android', v2Only: true);
+      expect(const MarketFilters().matches(old, _now), isTrue);
+      expect(android.matches(old, _now), isFalse);
+      expect(android.matches(universal, _now), isTrue);
+      expect(all.matches(universal, _now), isTrue);
+      expect(all.matches(partial, _now), isFalse);
+      expect(modern.matches(partial, _now), isTrue);
+      expect(modern.matches(universal, _now), isFalse);
+      expect(modern.withSort(MarketSortOption.likes).platform, 'android');
+      expect(all, isNot(android));
+    },
+  );
+
   test('rankings default to a month and updated defaults to all time', () {
     for (final sort in [MarketSortOption.likes, MarketSortOption.downloads]) {
       expect(MarketFilters.forSort(sort).timeRange, MarketTimeRange.month);
@@ -225,6 +269,8 @@ void main() {
       isTrue,
     );
     await tester.tap(find.text('最近一周'));
+    await tester.ensureVisible(find.text('Android'));
+    await tester.tap(find.text('Android'));
     await tester.ensureVisible(find.text('API v2'));
     await tester.tap(find.text('API v2'));
     await tester.ensureVisible(find.text('开发工具'));
@@ -235,6 +281,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(filters.timeRange, MarketTimeRange.week);
     expect(filters.categoryId, 'dev_code');
+    expect(filters.platform, 'android');
     expect(filters.v2Only, isTrue);
     await tester.tap(find.byIcon(Icons.sort_rounded));
     await tester.pumpAndSettle();
@@ -255,7 +302,7 @@ void main() {
   });
 
   testWidgets(
-    'all-time API filtering finds later pages and reuses the loaded scope',
+    'all-time platform and API filtering finds later pages and reuses the loaded scope',
     (tester) async {
       final bridge = _FilterBridge()
         ..pages = {
@@ -264,14 +311,17 @@ void main() {
             MarketEntrySummary.fromJson({
               ..._entry('Modern').toJson(),
               'type': 'script',
-              'latestVersion': {'apiVersion': '2.0.1'},
+              'latestVersion': {
+                'apiVersion': '2.0.1',
+                'supportedPlatforms': ['web'],
+              },
             }),
           ],
         };
       final clients = GeneratedCoreProxyClients(bridge);
 
       /// Rebuilds the same listing with a different local API filter.
-      Widget listing(bool v2Only) => OperitTheme(
+      Widget listing(bool v2Only, {String platform = ''}) => OperitTheme(
         initialThemePreferenceSnapshot:
             UserPreferencesManager.defaultThemePreferenceSnapshot,
         initialThemeIsReady: false,
@@ -283,12 +333,17 @@ void main() {
             type: 'script',
             sort: MarketSortOption.updated,
             v2Only: v2Only,
+            platform: platform,
           ),
         ),
       );
       await tester.pumpWidget(listing(false));
       await tester.pumpAndSettle();
       expect(find.text('Legacy'), findsOneWidget);
+      await tester.pumpWidget(listing(false, platform: 'web'));
+      await tester.pumpAndSettle();
+      expect(find.text('Legacy'), findsNothing);
+      expect(find.text('Modern'), findsOneWidget);
       await tester.pumpWidget(listing(true));
       await tester.pumpAndSettle();
       expect(find.text('Legacy'), findsNothing);

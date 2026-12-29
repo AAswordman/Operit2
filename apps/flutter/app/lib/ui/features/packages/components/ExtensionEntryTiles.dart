@@ -29,6 +29,12 @@ import 'StoreVisuals.dart';
       restatesSwitch: true,
     );
   }
+  if (entry.runtimeState == 'paused') {
+    return (
+      label: AppLocalizationContext.current.extensionDependencySuspendedBy,
+      restatesSwitch: false,
+    );
+  }
   if (entry.runtimeState.startsWith('error:')) {
     return (
       label: AppLocalizationContext.current.uiExtensionEntryTilesLabel3,

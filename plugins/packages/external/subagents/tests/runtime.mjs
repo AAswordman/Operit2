@@ -130,7 +130,7 @@ export class TestChat {
 export class TestRepository {
   records = new Map();
   writes = [];
-  limit = 8;
+  limit = 64;
   settings = { defaultWaitMs: 30000, allowNested: true, expandPanel: false };
   async loadLimit() { return this.limit; }
   async saveLimit(limit) { this.limit = limit; }

@@ -67,6 +67,25 @@ void main() {
   });
 
   test(
+    'dropped paths send only the leaf name and retain the source path',
+    () async {
+      for (final path in [
+        r'D:\Downloads\diagnostics.zip',
+        'D:/Downloads/diagnostics.zip',
+      ]) {
+        final input = await SelectedFileInput.fromXFile(
+          RangeOnlyFile(196788, path: path),
+        );
+        expect(input.name, 'diagnostics.zip');
+        final source = jsonDecode(input.sourceJson!);
+        expect(source['name'], input.name);
+        expect(source['root'], path);
+        await input.close();
+      }
+    },
+  );
+
+  test(
     'Windows native sources retain their exact path without an eager read',
     () async {
       final source = RangeOnlyFile(143388128, path: r'D:\Downloads\large.apk');

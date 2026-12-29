@@ -1,6 +1,6 @@
 # 生图工作台
 
-官方额外插件 `com.operit.image_workbench` 将原先六个独立绘图包收为内部适配器。
+官方额外插件 `com.operit.image_workbench` 提供九个生图供应商入口。
 在“更多插件”中添加并启用后，侧边栏和工具箱均可打开原生 Compose 工作台，
 界面与 AI 调用同一个公共工具。插件随应用附带，默认不启用。
 
@@ -15,7 +15,7 @@
 <image-workbench id="返回的任务ID"></image-workbench>
 ```
 
-横图、竖图请按服务能力传 `size` 或 `aspect_ratio`。生成时的星空画布与成图共用任务比例，
+横图、竖图请按服务能力传 `size` 或 `aspect_ratio`。聊天中生成时的星空画布与成图共用任务比例，
 宽度上限 240dp、高度上限 140dp，窄屏等比缩小。编辑时未指定尺寸则按原图比例预留。
 若服务返回的比例不同，仅在缩略图中居中裁切，点击后可查看完整原图并圈选编辑。
 画布中央的百分比按任务创建时间估算，最多显示 96%，不代表服务端真实进度。悬停或长按数字可查看估算提示。
@@ -33,7 +33,7 @@
 ## 统一工具
 
 - `image_workbench:list_methods`：列出生图方式、默认模型、支持的选项与密钥配置状态，不返回密钥。
-- `image_workbench:generate_image`：通过 `provider` 选择 `openai`、`qwen`、`zhipu`、`xai`、`minimax`、`nanobanana`，省略时使用保存的默认服务。
+- `image_workbench:generate_image`：通过 `provider` 选择 下方表格中的服务，省略时使用保存的默认服务。
 - `image_workbench:edit_image`：OpenAI 兼容图片编辑，使用 `image` 原图 VFS 路径、可选 `mask` 透明 PNG 路径和 `prompt` 修改要求，可指定 `model`、`size`、`file_name`。
 - `image_workbench:get_generation`：按任务 ID 立即读取当前状态，完成后包含结果。
 - `image_workbench:wait_generation`：按任务 ID 异步等待，`timeout_ms` 为 0–120000，默认 30000；超时返回当前状态，不取消、不重提。
@@ -63,11 +63,29 @@ OpenAI 兼容响应支持 `b64_json`、`url` 或同时返回两个字段。同�
 
 ## 配置
 
-首次打开工作台时直接选择服务并填写 API Key；自定义接口和模型在折叠项中配置。
-保存时设置默认服务和图片模型，聊天工具调用无需重复填写这些参数。
-配置保存在统一的 `image_workbench`
-环境变量命名空间，原独立包命名空间中的配置需要在这里重新保存。各方式分别配置，
-使用一种方式无需填写其他方式的密钥。支持自定义地址的方式可配置对应接口地址。
+在创作页用模型下拉框切换已保存的模型。齿轮打开模型设置，左侧选择供应商，右侧配置 API 地址和密钥。窄屏点供应商进入详情。每家服务独立保存一组连接和多个模型，切换供应商可保留未保存的草稿。
+
+点「添加模型」可选预设、输入完整模型 ID 或从支持列表接口的服务拉取。拉取只发起 GET，不提交生图任务。OpenAI 兼容服务、Google 和 xAI 的列表可能包含非生图模型。OpenRouter 和硅基流动使用图片模型列表。不同地区和账号可用的模型有所不同。
+
+- 「保存并使用」保存正在编辑的供应商连接和模型列表，下次打开工作台仍使用所选模型。聊天默认绑定不变。修改同一供应商的地址或密钥也会影响使用该连接的聊天请求。
+- 「保存并设为默认」同时更新聊天省略 `provider` 和 `model` 时使用的模型。
+- 配置沿用 `image_workbench` 命名空间的服务密钥、地址、`IMAGE_PROVIDER` 和各家 `*_IMAGE_MODEL`。`IMAGE_MODEL_LIBRARY` 只保存已添加的模型 ID。插件不读取主程序聊天供应商的密钥。
+
+## 供应商与请求格式
+
+| 服务 ID | 生图请求 | 参数与返回值 |
+| --- | --- | --- |
+| [openai](https://developers.openai.com/api/docs/guides/image-generation/) | `/v1/images/generations` | `size`、`n`、`quality`，保存 `data` 里的全部图片 |
+| [gemini](https://ai.google.dev/api/generate-content) | `/v1beta/models/{model}:generateContent` | `x-goog-api-key`、`contents`、`imageConfig`，直接传本地参考图，读取 `inlineData` |
+| [openrouter](https://openrouter.ai/docs/guides/overview/multimodal/image-generation) | `/api/v1/images` | `aspect_ratio`、`resolution`、`input_references`，选项取决于具体模型。根地址保留 `/api` |
+| [qwen](https://help.aliyun.com/zh/model-studio/qwen-image-api) | 百炼 `/api/v1/services/aigc/` | Image 2.0 系列用 `multimodal-generation/generation` 同步请求，旧版 `qwen-image-plus` 走 `text2image/image-synthesis` 异步任务 |
+| [siliconflow](https://docs.siliconflow.com/en/api-reference/images/images-generations) | `/v1/images/generations` | `image_size`、`batch_size`、`seed`，下载 `images[].url`。根据账号所在区域填写地址 |
+| [xai](https://docs.x.ai/developers/model-capabilities/images/generation) | `/v1/images/generations` | Grok Imagine 采用 `aspect_ratio`、`resolution`、`quality`、`n` |
+| zhipu | `/api/paas/v4/images/generations` | `size` 和图片 URL |
+| minimax | `/v1/image_generation` | 像素宽高或比例、`subject_reference` |
+| nanobanana | Grsai `/v1/draw/nano-banana` | 使用原 Grsai 密钥和任务轮询，Google 直连选 `gemini` |
+
+各家模型对参数、尺寸和图片数量有各自的限制。模型列表用于选择 ID，服务端决定实际可用性。工作台的 Google 和 OpenRouter 本地参考图直接发送给所选供应商。
 
 图片编辑当前使用 OpenAI 兼容 `/v1/images/edits` 的 multipart 接口，需要配置 OpenAI
 API Key；其他服务生成的图片也能用此接口编辑。原图及蒙版通过 Host HTTP 直接上传到

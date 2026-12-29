@@ -8,6 +8,7 @@ import 'dart:collection';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
@@ -101,6 +102,100 @@ void main() {
     }
     await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('restores an active reply and animates only subsequent output', (
+    tester,
+  ) async {
+    final source = StreamController<MarkdownStreamEvent>();
+    addTearDown(source.close);
+    await tester.pumpWidget(
+      _messagePartApp(
+        const [],
+        contentStream: source.stream,
+        nodeGrouper: const ThinkToolsXmlNodeGrouper(showThinkingProcess: true),
+      ),
+    );
+    const text = 'Already visible';
+    final call = _activityPart(MessagePartKind.toolCall);
+    source
+      ..add(_markdownEvent('messageSnapshotStart'))
+      ..add(_semanticEvent('part', call.toJson()));
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(find.byType(AnimatedOpacity), findsNothing);
+    source.add(
+      _semanticEvent('text_delta', {
+        'partId': 'answer',
+        'kind': 'markdown',
+        'text': text,
+      }),
+    );
+    for (final event in await splitMarkdownEventFixture(text)) {
+      if (event.eventType == 'completed' ||
+          event.eventType == 'markdownBlockEnd') {
+        continue;
+      }
+      source.add(
+        MarkdownStreamEvent.fromJson({...event.toJson(), 'chatId': 'answer'}),
+      );
+    }
+    source.add(_markdownEvent('messageSnapshotEnd'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    final groups = find.byType(AnimatedOpacity);
+    final groupFade = find.descendant(
+      of: groups,
+      matching: find.byType(FadeTransition),
+    );
+    expect(tester.widget<FadeTransition>(groupFade).opacity.value, 1);
+    final reveal = find.byType(MarkdownTextReveal);
+    expect(
+      tester.widget<MarkdownTextReveal>(reveal).animation.value,
+      text.length,
+    );
+    expect(find.byType(StreamingCursor), findsOneWidget);
+
+    const suffix = ' and more';
+    source
+      ..add(
+        _semanticEvent('text_delta', {
+          'partId': 'answer',
+          'kind': 'markdown',
+          'text': suffix,
+        }),
+      )
+      ..add(
+        const MarkdownStreamEvent(
+          chatId: 'answer',
+          eventType: 'markdownBlockChunk',
+          blockId: 1,
+          value: suffix,
+        ),
+      );
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    final animation = tester.widget<MarkdownTextReveal>(reveal).animation;
+    expect(animation.value, text.length);
+    await tester.pump(markdownStreamRenderInterval);
+    expect(animation.value, text.length + suffix.length);
+
+    source.add(
+      _semanticEvent('part', {
+        ...call.toJson(),
+        'partId': 'new-call',
+        'toolCallId': 'call-2',
+        'sequence': 2,
+      }),
+    );
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(tester.widgetList<AnimatedOpacity>(groups).map((w) => w.opacity), [
+      1,
+      0,
+    ]);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('replays producer timing after execution ends offscreen', (
@@ -1547,6 +1642,161 @@ void main() {
     expect(find.byType(CompactToolDisplay), findsNothing);
   });
 
+  testWidgets(
+    'live expansion keeps rows mounted between calls until the answer starts',
+    (tester) async {
+      final mode = UserPreferencesManager.toolDisplayMode;
+      addTearDown(() => mode.value = ToolDisplayMode.standard);
+      final source = StreamController<MarkdownStreamEvent>();
+      addTearDown(source.close);
+      await tester.pumpWidget(_toolDisplayApp(const [], stream: source.stream));
+
+      /// Publishes a real tool part and advances the renderer and disclosure frames.
+      Future<void> publish(MessagePart part) async {
+        source.add(_semanticEvent('part', part.toJson()));
+        await tester.pump();
+        await tester.pump(markdownStreamRenderInterval);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+      }
+
+      final call = _activityPart(MessagePartKind.toolCall);
+      await publish(call);
+      expect(find.byType(ToolCallRow), findsNothing);
+      mode.value = ToolDisplayMode.whileRunning;
+      await tester.pump();
+      expect(find.byType(ToolCallRow), findsOneWidget);
+      final rows = find.byType(ToolCallRow);
+      final firstRow = tester.state(rows.first);
+      await publish(_toolResult);
+      expect(tester.state(rows.first), same(firstRow));
+      expect(tester.widget<ToolCallRow>(rows.first).isStreaming, isFalse);
+      expect(find.textContaining('Executing'), findsOneWidget);
+      await publish(
+        MessagePart.fromJson({
+          ...call.toJson(),
+          'partId': 'next',
+          'toolCallId': 'call-2',
+          'sequence': 3,
+        }),
+      );
+      expect(rows, findsNWidgets(2));
+      expect(tester.state(rows.first), same(firstRow));
+      mode.value = ToolDisplayMode.standard;
+      await tester.pump();
+      expect(rows, findsNothing);
+      mode.value = ToolDisplayMode.whileRunning;
+      await tester.pump();
+      await publish(
+        MessagePart.fromJson({
+          ..._toolResult.toJson(),
+          'partId': 'receipt-2',
+          'toolCallId': 'call-2',
+          'sequence': 4,
+        }),
+      );
+      expect(rows, findsNWidgets(2));
+      await publish(
+        MessagePart.fromJson({
+          ..._activityPart(MessagePartKind.markdown).toJson(),
+          'partId': 'answer',
+          'sequence': 5,
+        }),
+      );
+      expect(rows, findsNothing);
+      expect(find.textContaining('Completed'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'one transcript switches between linear, flat and time-only activity',
+    (tester) async {
+      final mode = UserPreferencesManager.toolDisplayMode;
+      addTearDown(() => mode.value = ToolDisplayMode.standard);
+      final intro = _activityPart(MessagePartKind.markdown);
+      await tester.pumpWidget(
+        _toolDisplayApp([
+          intro,
+          MessagePart.fromJson({
+            ..._activityPart(MessagePartKind.toolCall).toJson(),
+            'partId': 'call',
+            'sequence': 1,
+            'arguments': ToolCallArguments(
+              values: {'path': ToolArgumentValue.string(text: 'test.md')},
+            ).toJson(),
+          }),
+          _toolResult,
+          const MessagePart(
+            partId: 'edit',
+            sequence: 3,
+            kind: MessagePartKind.toolCall,
+            toolName: 'apply_file',
+            toolCallId: 'call-2',
+            content: '',
+            arguments: ToolCallArguments(values: {}),
+            attributes: {
+              'display': '{"label":{"en":"Edit"},"resultRenderer":"fileDiff"}',
+            },
+          ),
+          const MessagePart(
+            partId: 'edit-result',
+            sequence: 4,
+            kind: MessagePartKind.toolResult,
+            toolName: 'apply_file',
+            toolCallId: 'call-2',
+            content:
+                '<file-diff path="test.md" details="updated">+line</file-diff>',
+            attributes: {},
+          ),
+          MessagePart.fromJson({
+            ...intro.toJson(),
+            'partId': 'final',
+            'sequence': 5,
+            'content': 'Final reply',
+          }),
+        ]),
+      );
+      await tester.pumpAndSettle();
+      final before = find.text('planning', findRichText: true);
+      final answer = find.text('Final reply', findRichText: true);
+      expect(before, findsOneWidget);
+      expect(answer, findsOneWidget);
+      expect(find.byType(ToolCallRow), findsNothing);
+      mode.value = ToolDisplayMode.detailed;
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.keyboard_arrow_right), findsNothing);
+      expect(find.byType(ToolCallRow), findsNWidgets(2));
+      expect(find.text('read_file'), findsOneWidget);
+      expect(find.text('Edit'), findsOneWidget);
+      expect(find.byType(ToolInlineDetailSurface), findsNothing);
+      expect(find.byType(FileDiffDisplay), findsNothing);
+      await tester.tap(find.text('read_file'));
+      await tester.pumpAndSettle();
+      expect(find.text('tool output'), findsOneWidget);
+      expect(find.textContaining('path: test.md'), findsNothing);
+      final parameters = tester.widget<ToolInlineDetailSurface>(
+        find.byType(ToolInlineDetailSurface).first,
+      );
+      await tester.tap(find.text(parameters.title));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('path: test.md'), findsOneWidget);
+      expect(find.byType(FileDiffDisplay), findsNothing);
+      mode.value = ToolDisplayMode.minimal;
+      await tester.pumpAndSettle();
+      expect(find.text('42s'), findsOneWidget);
+      expect(find.textContaining('Completed'), findsNothing);
+      expect(before, findsNothing);
+      expect(find.byType(ToolCallRow), findsNothing);
+      expect(answer, findsOneWidget);
+      await tester.tap(find.text('42s'));
+      await tester.pumpAndSettle();
+      expect(before, findsOneWidget);
+      expect(find.byType(ToolCallRow), findsNWidgets(2));
+      expect(answer, findsOneWidget);
+    },
+  );
+
   testWidgets('keeps persisted Markdown between execution groups in order', (
     tester,
   ) async {
@@ -1660,6 +1910,59 @@ void main() {
     );
   });
 }
+
+const _toolResult = MessagePart(
+  partId: 'receipt',
+  sequence: 2,
+  kind: MessagePartKind.toolResult,
+  content: 'tool output',
+  toolCallId: 'call-1',
+  toolName: 'read_file',
+  attributes: {},
+);
+
+/// Uses the same preference binding as both chat styles for live and persisted replies.
+Widget _toolDisplayApp(
+  List<MessagePart> parts, {
+  Stream<MarkdownStreamEvent>? stream,
+}) => MaterialApp(
+  localizationsDelegates: AppLocalizations.localizationsDelegates,
+  supportedLocales: AppLocalizations.supportedLocales,
+  home: Scaffold(
+    body: SingleChildScrollView(
+      child: buildAssistantMessageContent(
+        message: ChatMessage(
+          sender: 'ai',
+          parts: parts,
+          timestamp: 1000,
+          roleName: '',
+          pluginExtensions: const {},
+          selectedVariantIndex: 0,
+          variantCount: 1,
+          provider: '',
+          modelName: '',
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedInputTokens: 0,
+          sentAt: 1000,
+          outputDurationMs: stream == null ? 42000 : 0,
+          waitDurationMs: 0,
+          completedAt: stream == null ? 43000 : 0,
+          displayMode: ChatMessageDisplayMode.normal,
+          isFavorite: false,
+          contentStream: stream,
+        ),
+        rendererId: 'tool-display',
+        textColor: Colors.black,
+        backgroundColor: Colors.white,
+        showThinkingProcess: true,
+        streamState: StreamMarkdownRendererState(),
+        splitMarkdownContent: _splitMarkdownContent,
+        markdownTypography: const TextStyle(),
+      ),
+    ),
+  ),
+);
 
 /// Wraps structured parts in the localized Material test surface.
 Widget _messagePartApp(

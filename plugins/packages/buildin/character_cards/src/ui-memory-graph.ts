@@ -4,7 +4,7 @@ import type { MemoryGraph } from "./model";
 export interface MemoryGraphDisplay { data: { graph: MemoryGraph; items: { uuid: string }[] }; selected: string | null; selectedEdge: string | null; theme: ComposeThemeSnapshot }
 
 /** Hosts only the graph canvas; all persistence, forms and navigation stay in DSL. */
-export function renderMemoryGraph(ctx: ComposeDslContext, key: string, display: MemoryGraphDisplay, labels: { loading: string; zoomIn: string; zoomOut: string; fit: string }, select: (kind: "memory" | "edge", id: string) => void, fail: (error: string) => void): ComposeNode {
+export function renderMemoryGraph(ctx: ComposeDslContext, key: string, display: MemoryGraphDisplay, labels: { loading: string; zoomIn: string; zoomOut: string; fit: string }, select: (kind: "memory" | "edge", id: string) => void, fail: () => void): ComposeNode {
   const controller = ctx.createWebViewController(key + ":controller");
   const [path, setPath] = ctx.useState(key + ":path", "");
   // The canvas needs identities and geometry, never complete memory bodies.
@@ -36,17 +36,17 @@ export function renderMemoryGraph(ctx: ComposeDslContext, key: string, display: 
       });
       const resource = await ToolPkg.readResource("character_memory_html", "character-memory.html");
       if (active.current) setPath(resource);
-    } catch (error) { fail(String(error)); }
+    } catch { fail(); }
   }
   ctx.useEffect(key + ":projection", () => {
-    if (ready.current) void controller.evaluateJavascript("window.updateMemoryGraph(" + JSON.stringify(projection) + ");").catch(error => fail(String(error)));
+    if (ready.current) void controller.evaluateJavascript("window.updateMemoryGraph(" + JSON.stringify(projection) + ");").catch(fail);
     return () => {};
   }, [JSON.stringify(projection)]);
   /** Sends canvas-only camera commands from native toolbar buttons. */
   async function camera(command: "in" | "out" | "fit"): Promise<void> {
     if (!ready.current) return;
     try { await controller.evaluateJavascript("window.memoryGraphCamera(" + JSON.stringify(command) + ");"); }
-    catch (error) { fail(String(error)); }
+    catch { fail(); }
   }
   return ctx.UI.Box({ key: "memory-graph-display", fillMaxSize: true }, [
 

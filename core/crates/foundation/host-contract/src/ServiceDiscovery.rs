@@ -17,6 +17,9 @@ pub struct DiscoveredService {
 /// Receives resolved advertisements from the host's shared discovery browser.
 pub type DiscoveryCallback = Arc<dyn Fn(DiscoveredService) + Send + Sync>;
 
+/// Reads the active browser once after the caller's asynchronous collection interval.
+pub type DiscoverySnapshot<'a> = Box<dyn FnOnce() -> HostResult<Vec<DiscoveredService>> + Send + 'a>;
+
 /// Keeps one announcement listener registered until its owner releases it.
 pub trait DiscoverySubscription: Send + Sync {}
 /// 删除/停止监听时释放广播，与浏览器订阅分开拥有资源。
@@ -40,8 +43,8 @@ pub trait ServiceDiscoveryHost: Send + Sync {
     fn advertise(&self, _service: ServiceAdvertisement) -> HostResult<Box<dyn DiscoveryAdvertisement>> {
         Err(crate::HostError::new("Service advertisement is not supported by this Host"))
     }
-    /// Collects a snapshot after listening for the requested discovery interval.
-    fn discover(&self, serviceType: &str, timeoutMs: u64) -> HostResult<Vec<DiscoveredService>>;
+    /// Starts a fresh query and returns its snapshot reader as soon as the query is admitted.
+    fn startDiscovery<'a>(&'a self, serviceType: &'a str) -> HostResult<DiscoverySnapshot<'a>>;
 
     /// Registers a listener on the shared browser for one service type.
     fn subscribe(

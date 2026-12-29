@@ -30,9 +30,7 @@ public final class SmokeActivity extends Activity {
             worker.execute(() -> {
                 try {
                     if (server.getProtocolVersion() != 4) throw new IllegalStateException("Wrong server protocol");
-                    android.os.IInterface session = (android.os.IInterface) Class.forName("android.view.WindowManagerGlobal")
-                            .getMethod("getWindowSession").invoke(null);
-                    server.attach(owner, session.asBinder());
+                    server.attach(owner, app.operit.AndroidWindowSession.forServer(server.asBinder()));
                     try (java.io.FileOutputStream output = openFileOutput("ready", MODE_PRIVATE)) {
                         output.write("ready".getBytes(StandardCharsets.UTF_8));
                     }
@@ -79,7 +77,11 @@ public final class SmokeActivity extends Activity {
                 if (tree) {
                     ParcelFileDescriptor pipe = server.executeAutomation(request);
                     try (ParcelFileDescriptor.AutoCloseInputStream stream = new ParcelFileDescriptor.AutoCloseInputStream(pipe)) {
-                        result = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+                        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                        byte[] chunk = new byte[8192];
+                        int count;
+                        while ((count = stream.read(chunk)) != -1) bytes.write(chunk, 0, count);
+                        result = bytes.toString("UTF-8");
                     }
                 } else result = server.execute(request);
                 try (java.io.FileOutputStream output = openFileOutput("result-" + sequence + ".json", MODE_PRIVATE)) {

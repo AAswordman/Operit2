@@ -20,12 +20,14 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/common/contributions/ChatSidebarTabCatalog.dart';
 import 'package:operit2/ui/common/contributions/ChatSidebarTabHost.dart';
 import 'package:operit2/ui/features/packages/screens/ToolPkgUiLauncherScreen.dart';
 import 'package:operit2/ui/features/chat/components/NewChatIntro.dart';
 import 'package:operit2/ui/main/components/CollapsedDrawerContent.dart';
 import 'package:operit2/ui/main/components/DrawerContent.dart';
 import 'package:operit2/ui/main/components/DrawerConversationState.dart';
+import 'package:operit2/ui/main/components/SidebarChatCreation.dart';
 import 'package:operit2/ui/main/layout/TabletLayout.dart';
 import 'package:operit2/ui/main/layout/NavigationSidebarState.dart';
 import 'package:operit2/ui/main/components/NavigationDrawerAppearance.dart';
@@ -1481,11 +1483,79 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a sidebar missing the selected tab cannot interrupt another chat switch',
+    (tester) async {
+      final bridge = _registry(chats: [_chat('chat-a'), _chat('chat-b')]);
+      final activated = <String>[];
+      final primary = Expanded(
+        child: _host(bridge, chats: bridge.chats, onActivate: activated.add),
+      );
+      await tester.pumpWidget(
+        Row(textDirection: TextDirection.ltr, children: [primary]),
+      );
+      await tester.pumpAndSettle();
+      await _openFirstTab(tester);
+      final session = tester.state(find.byType(ToolPkgUiLauncherScreen));
+      final pending = Completer<void>();
+      bridge.nextHistoryRead = pending.future;
+      _launcher(tester).onActionResult!({
+        'type': 'toolpkg.chat.activate',
+        'chatId': 'chat-b',
+      });
+      await tester.pumpAndSettle();
+      expect(bridge.historyReads, 1);
+
+      // The second host reads a different catalog but shares the same preferences.
+      bridge.entries.clear();
+      await tester.pumpWidget(
+        Row(
+          textDirection: TextDirection.ltr,
+          children: [
+            primary,
+            Expanded(child: _host(bridge)),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(activated, ['chat-b']);
+      expect(tester.state(find.byType(ToolPkgUiLauncherScreen)), same(session));
+      expect(find.byKey(_workspaceKey), findsOneWidget);
+      expect(
+        bridge.preferences[_tabPreference],
+        chatSidebarTabIdentity('owner.first', 'history'),
+      );
+    },
+  );
+
+  testWidgets('a late workspace save cannot undo a newer tab selection', (
+    tester,
+  ) async {
+    final bridge = _registry();
+    await tester.pumpWidget(_host(bridge));
+    await tester.pumpAndSettle();
+    await _openFirstTab(tester);
+    final pending = Completer<void>();
+    bridge.nextPreferenceResponse = pending.future;
+    await tester.tap(find.byKey(const ValueKey('chat-sidebar-workspace-tab')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(_workspaceKey), findsOneWidget);
+    await _openFirstTab(tester);
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(_workspaceKey), findsNothing);
+    expect(_launcher(tester).plugin.packageName, 'owner.first');
+  });
+
   for (final phase in ['startup', 'catalog refresh', 'preference change']) {
-    testWidgets('disabled tab returns to workspace: $phase', (tester) async {
+    testWidgets('unavailable tab only changes the local view: $phase', (
+      tester,
+    ) async {
       final bridge = _registry();
       final savedId = chatSidebarTabIdentity('owner.first', 'history');
-      if (phase != 'startup') {
+      if (phase == 'catalog refresh') {
         await tester.pumpWidget(_host(bridge));
         await tester.pumpAndSettle();
         await _openFirstTab(tester);
@@ -1493,20 +1563,25 @@ void main() {
       bridge.entries.removeWhere(
         (entry) => entry.containerPackageName == 'owner.first',
       );
-      if (phase == 'startup') {
-        bridge.preferences[_tabPreference] = savedId;
-        await tester.pumpWidget(_host(bridge));
-      } else {
+      if (phase == 'startup') bridge.preferences[_tabPreference] = savedId;
+      if (phase == 'catalog refresh') {
         ToolPkgCatalogChangeBus.notifyCatalogChanged(reloadPluginCode: false);
-        await tester.pumpAndSettle();
-        if (phase == 'preference change') {
-          bridge.commitPreferences({_tabPreference: savedId});
-        }
+      } else {
+        await tester.pumpWidget(_host(bridge));
       }
       await tester.pumpAndSettle();
-      expect(bridge.preferences[_tabPreference], 'workspace');
+      if (phase == 'preference change') {
+        bridge.commitPreferences({_tabPreference: savedId});
+        await tester.pumpAndSettle();
+      }
+      expect(bridge.preferences[_tabPreference], savedId);
       expect(find.byKey(_workspaceKey), findsOneWidget);
       expect(find.textContaining('Bad state:'), findsNothing);
+
+      bridge.entries.add(_entry('owner.first'));
+      ToolPkgCatalogChangeBus.notifyCatalogChanged(reloadPluginCode: false);
+      await tester.pumpAndSettle();
+      expect(_launcher(tester).plugin.packageName, 'owner.first');
     });
   }
 
@@ -1527,7 +1602,10 @@ void main() {
       expect(activated, isEmpty);
       expect(find.byType(ToolPkgUiLauncherScreen), findsNothing);
       expect(find.byKey(_workspaceKey), findsOneWidget);
-      expect(bridge.preferences[_tabPreference], 'workspace');
+      expect(
+        bridge.preferences[_tabPreference],
+        chatSidebarTabIdentity('owner.first', 'history'),
+      );
     },
   );
 
@@ -2178,8 +2256,41 @@ void main() {
     expect(newChatIntroArmed.value, isTrue);
   });
 
+  test('new chat checks the selected plugin runtime and owning route', () async {
+    final bridge = _registry();
+    final tabId = chatSidebarTabIdentity('owner.first', 'history');
+    bridge.preferences[_tabPreference] = tabId;
+
+    /// Resolves the destination for the same chat as local registrations change.
+    Future<({String? workspaceId, String? groupName})> location() =>
+        sidebarNewChatLocation(
+          clients: GeneratedCoreProxyClients(bridge),
+          histories: bridge.chats,
+          currentChatId: 'chat-a',
+        );
+
+    bridge.disabledOwners.add('owner.first');
+    expect(await location(), (workspaceId: 'workspace-a', groupName: null));
+    expect(bridge.preferences[_tabPreference], tabId);
+
+    bridge.disabledOwners.remove('owner.first');
+    bridge.routes.removeWhere(
+      (route) => route.containerPackageName == 'owner.first',
+    );
+    await expectLater(
+      location(),
+      throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          contains('one exact registered Compose route'),
+        ),
+      ),
+    );
+  });
+
   testWidgets(
-    'collapsed creation respects committed plugin and workspace tab changes',
+    'collapsed creation respects the available tab and committed changes',
     (tester) async {
       final bridge = _registry();
       bridge.preferences[_tabPreference] = chatSidebarTabIdentity(
@@ -2198,6 +2309,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.add_comment_outlined));
       await tester.pumpAndSettle();
+      final tab = bridge.entries.removeAt(0);
+      await tester.tap(find.byIcon(Icons.add_comment_outlined));
+      await tester.pumpAndSettle();
+      bridge.entries.insert(0, tab);
       bridge.commitPreferences({
         _tabPreference: UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB,
       });
@@ -2206,11 +2321,15 @@ void main() {
       final requests = bridge.calls
           .where((call) => call.methodName == 'createNewChat')
           .toList();
-      expect(requests, hasLength(2));
-      expect((requests[0].args as Map)['workspaceId'], isNull);
-      expect((requests[1].args as Map)['workspaceId'], 'workspace-a');
-      expect((requests[0].args as Map)['setAsCurrentChat'], isTrue);
-      expect((requests[1].args as Map)['setAsCurrentChat'], isTrue);
+      expect(requests.map((call) => (call.args as Map)['workspaceId']), [
+        null,
+        'workspace-a',
+        'workspace-a',
+      ]);
+      expect(
+        requests.map((call) => (call.args as Map)['setAsCurrentChat']),
+        everyElement(isTrue),
+      );
       expect(
         bridge.calls.where((call) => call.methodName == 'updateChatGroups'),
         isEmpty,
@@ -2521,6 +2640,7 @@ class _SidebarRegistryBridge extends OperitRuntimeBridge {
   final Map<CoreWatchRequest, StreamController<CoreEvent>> _preferenceWatches =
       {};
   Future<void>? nextHistoryRead;
+  Future<void>? nextPreferenceResponse;
   Future<void>? nextActionRead;
   Future<void>? nextCatalogRead;
   Object? createError;
@@ -2596,6 +2716,10 @@ class _SidebarRegistryBridge extends OperitRuntimeBridge {
           ...preferences,
           ...(args['values'] as Map).cast<String, String>(),
         });
+        if (nextPreferenceResponse case final Future<void> pending) {
+          nextPreferenceResponse = null;
+          await pending;
+        }
         value = null;
       case 'listWorkspaces':
         value = _workspaceValues();

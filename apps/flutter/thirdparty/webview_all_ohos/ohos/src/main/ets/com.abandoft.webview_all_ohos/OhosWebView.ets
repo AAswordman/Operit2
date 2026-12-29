@@ -9,8 +9,8 @@ export declare class Params {
   platformView: PlatformView;
 }
 
-/** Completes a native script-list update only after the ArkUI frame is committed. */
-class DocumentStartScriptCommit extends FrameCallback {
+/** Completes a native Web attribute update only after the ArkUI frame is committed. */
+class WebAttributeCommit extends FrameCallback {
   private settled: boolean = false;
   private complete: () => void;
   private fail: (error: Error) => void;
@@ -33,7 +33,7 @@ class DocumentStartScriptCommit extends FrameCallback {
   cancel(): void {
     if (this.settled) return;
     this.settled = true;
-    this.fail(new Error('WebView detached before document-start scripts were committed'));
+    this.fail(new Error('WebView detached before Web attributes were committed'));
   }
 }
 
@@ -48,20 +48,25 @@ export struct OhosWebView {
   @State textZoomRatio: number = this.webView.getWebSettings().getTextZoom();
   @State automaticWindows: boolean = this.webView.getWebSettings().getJavaScriptCanOpenWindowsAutomatically();
   @State multipleWindows: boolean = this.webView.getWebSettings().getSupportMultipleWindows();
+  @State domStorage: boolean = this.webView.getWebSettings().getDomStorageEnabled();
+  @State mediaGesture: boolean = this.webView.getWebSettings().getMediaPlaybackRequiresUserGesture();
+  @State overviewMode: boolean = this.webView.getWebSettings().getLoadWithOverviewMode();
+  @State fileAccess: boolean = this.webView.getWebSettings().getAllowFileAccess();
+  @State mixedMode: MixedMode = this.webView.getWebSettings().getMixedMode();
+  @State cacheMode: CacheMode = this.webView.getWebSettings().getCacheMode();
   @State disposed: boolean = false;
   @State documentStartScripts: Array<ScriptItem> = [];
-  private scriptCommits: Set<DocumentStartScriptCommit> = new Set();
-  private removeWindowSettingsListener?: () => void;
+  private attributeCommits: Set<WebAttributeCommit> = new Set();
+  private removeBrowserSettingsListener?: () => void;
 
   /** Binds deterministic script registration to this native Web component. */
   aboutToAppear(): void {
-    const settings = this.webView.getWebSettings();
-    this.automaticWindows = settings.getJavaScriptCanOpenWindowsAutomatically();
-    this.multipleWindows = settings.getSupportMultipleWindows();
-    this.removeWindowSettingsListener = settings.onWindowSettingsChanged((automatic: boolean, multiple: boolean): void => {
-      this.automaticWindows = automatic;
-      this.multipleWindows = multiple;
-    });
+    this.updateBrowserSettings();
+    this.removeBrowserSettingsListener = this.webView.getWebSettings().onBrowserSettingsChanged(
+      (commit: boolean): Promise<void> => {
+        this.updateBrowserSettings();
+        return commit ? this.commitAttributes() : Promise.resolve();
+      });
     this.documentStartScripts = this.webView.getDocumentStartScripts();
     this.webView.bindDocumentStartScriptHost((scripts: Array<ScriptItem>): Promise<void> => this.commitDocumentStartScripts(scripts));
     this.webView.getWebSettings().onTextZoomChanged((ratio: number) => {
@@ -69,23 +74,42 @@ export struct OhosWebView {
     });
     this.webView.setOnDisposeCallback(() => {
       this.disposed = true;
-      this.cancelScriptCommits();
+      this.cancelAttributeCommits();
     });
+  }
+
+  /** Reflects the current instance's settings in ArkUI's reactive attributes. */
+  private updateBrowserSettings(): void {
+    const settings = this.webView.getWebSettings();
+    this.automaticWindows = settings.getJavaScriptCanOpenWindowsAutomatically();
+    this.multipleWindows = settings.getSupportMultipleWindows();
+    this.domStorage = settings.getDomStorageEnabled();
+    this.mediaGesture = settings.getMediaPlaybackRequiresUserGesture();
+    this.overviewMode = settings.getLoadWithOverviewMode();
+    this.fileAccess = settings.getAllowFileAccess();
+    this.mixedMode = settings.getMixedMode();
+    this.cacheMode = settings.getCacheMode();
   }
 
   /** Commits a new native script list before the channel permits navigation. */
   private commitDocumentStartScripts(scripts: Array<ScriptItem>): Promise<void> {
     if (this.disposed) return Promise.reject(new Error('WebView is disposed'));
     this.documentStartScripts = scripts;
+    return this.commitAttributes();
+  }
+
+  /** Acknowledges native attributes before subsequent navigation can start. */
+  private commitAttributes(): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error('WebView is disposed'));
     return new Promise((resolve, reject) => {
-      const commit = new DocumentStartScriptCommit((): void => {
-        this.scriptCommits.delete(commit);
+      const commit = new WebAttributeCommit((): void => {
+        this.attributeCommits.delete(commit);
         resolve();
       }, (error: Error): void => {
-        this.scriptCommits.delete(commit);
+        this.attributeCommits.delete(commit);
         reject(error);
       });
-      this.scriptCommits.add(commit);
+      this.attributeCommits.add(commit);
       this.getUIContext().postFrameCallback(commit);
     });
   }
@@ -93,16 +117,16 @@ export struct OhosWebView {
   /** Rejects pending frame acknowledgements when the component disappears. */
   aboutToDisappear(): void {
     this.webView.onControllerDetached();
-    this.removeWindowSettingsListener?.();
-    this.removeWindowSettingsListener = undefined;
+    this.removeBrowserSettingsListener?.();
+    this.removeBrowserSettingsListener = undefined;
     this.webView.unbindDocumentStartScriptHost();
-    this.cancelScriptCommits();
+    this.cancelAttributeCommits();
   }
 
   /** Cancels all in-flight registrations without reporting false success. */
-  private cancelScriptCommits(): void {
-    this.scriptCommits.forEach((commit: DocumentStartScriptCommit): void => commit.cancel());
-    this.scriptCommits.clear();
+  private cancelAttributeCommits(): void {
+    this.attributeCommits.forEach((commit: WebAttributeCommit): void => commit.cancel());
+    this.attributeCommits.clear();
   }
 
   /** Applies the registered scripts through ArkWeb's document-start attribute. */
@@ -114,19 +138,20 @@ export struct OhosWebView {
           .forceDarkAccess(false)
           .keyboardAvoidMode(WebKeyboardAvoidMode.RESIZE_VISUAL)
           .backgroundColor(this.webView.getWebSettings().getBackgroundColor())
-          .domStorageAccess(this.webView.getWebSettings().getDomStorageEnabled())
+          .domStorageAccess(this.domStorage)
           .allowWindowOpenMethod(this.automaticWindows)
           .multiWindowAccess(this.multipleWindows)
           .javaScriptAccess(this.webView.getWebSettings().getJavaScriptEnabled())
           .runJavaScriptOnDocumentStart(this.documentStartScripts)
-          .mediaPlayGestureAccess(this.webView.getWebSettings().getMediaPlaybackRequiresUserGesture())
+          .mediaPlayGestureAccess(this.mediaGesture)
           .zoomAccess(this.webView.getWebSettings().getSupportZoom())
-          .overviewModeAccess(this.webView.getWebSettings().getLoadWithOverviewMode())
+          .overviewModeAccess(this.overviewMode)
           .wideViewModeAccess(this.webView.getWebSettings().getUseWideViewPort())
           .metaViewport(this.webView.getWebSettings().getUseWideViewPort())
-          .fileAccess(this.webView.getWebSettings().getAllowFileAccess())
+          .fileAccess(this.fileAccess)
           .textZoomRatio(this.textZoomRatio)
-          .mixedMode(MixedMode.All)
+          .mixedMode(this.mixedMode)
+          .cacheMode(this.cacheMode)
           .onControllerAttached(this.webView.onControllerAttached)
           .onDownloadStart(this.webView.onDownloadStart)
           .onPageBegin(this.webView.onPageBegin)

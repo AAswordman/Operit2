@@ -141,6 +141,7 @@ export function encodePackageToolParameter(value: PackageToolParameter): Record<
 export interface ToolPackage {
   readonly name: string;
   readonly api_version: string;
+  readonly supported_platforms: Array<string> | null;
   readonly description: LocalizedText;
   readonly tools: Array<PackageTool>;
   readonly states: Array<ToolPackageState>;
@@ -157,6 +158,7 @@ export function decodeToolPackage(value: unknown): ToolPackage {
   return {
     name: input['name'] as string,
     api_version: input['api_version'] as string,
+    supported_platforms: input['supported_platforms'] == null ? null : (input['supported_platforms'] as unknown[]).map((item) => item) as Array<string> | null,
     description: decodeLocalizedText(input['description']) as LocalizedText,
     tools: (input['tools'] as unknown[]).map((item) => decodePackageTool(item)) as Array<PackageTool>,
     states: (input['states'] as unknown[]).map((item) => decodeToolPackageState(item)) as Array<ToolPackageState>,
@@ -174,6 +176,7 @@ export function encodeToolPackage(value: ToolPackage): Record<string, unknown> {
   return {
     'name': value.name,
     'api_version': value.api_version,
+    'supported_platforms': value.supported_platforms === null ? null : value.supported_platforms.map(item => item),
     'description': encodeLocalizedText(value.description),
     'tools': value.tools.map(item => encodePackageTool(item)),
     'states': value.states.map(item => encodeToolPackageState(item)),
@@ -708,6 +711,7 @@ export interface ToolPkgContainerRuntime {
   readonly description: LocalizedText;
   readonly version: string;
   readonly apiVersion: string;
+  readonly supportedPlatforms: Array<string> | null;
   readonly publicApi: string | null;
   readonly publicApis: Array<ToolPkgRegisteredFunctionHook>;
   readonly requires: Array<ToolPkgManifestRequirement>;
@@ -771,6 +775,7 @@ export function decodeToolPkgContainerRuntime(value: unknown): ToolPkgContainerR
     description: decodeLocalizedText(input['description']) as LocalizedText,
     version: input['version'] as string,
     apiVersion: input['apiVersion'] as string,
+    supportedPlatforms: input['supportedPlatforms'] == null ? null : (input['supportedPlatforms'] as unknown[]).map((item) => item) as Array<string> | null,
     publicApi: input['publicApi'] == null ? null : input['publicApi'] as string | null,
     publicApis: (input['publicApis'] as unknown[]).map((item) => decodeToolPkgRegisteredFunctionHook(item)) as Array<ToolPkgRegisteredFunctionHook>,
     requires: (input['requires'] as unknown[]).map((item) => decodeToolPkgManifestRequirement(item)) as Array<ToolPkgManifestRequirement>,
@@ -835,6 +840,7 @@ export function encodeToolPkgContainerRuntime(value: ToolPkgContainerRuntime): R
     'description': encodeLocalizedText(value.description),
     'version': value.version,
     'apiVersion': value.apiVersion,
+    'supportedPlatforms': value.supportedPlatforms === null ? null : value.supportedPlatforms.map(item => item),
     'publicApi': value.publicApi === null ? null : value.publicApi,
     'publicApis': value.publicApis.map(item => encodeToolPkgRegisteredFunctionHook(item)),
     'requires': value.requires.map(item => encodeToolPkgManifestRequirement(item)),
@@ -1531,6 +1537,8 @@ export interface ExtensionCatalogCandidate {
   readonly category: string;
   readonly required_scope: string | null;
   readonly tool_count: number;
+  readonly supported_platforms: Array<string>;
+  readonly api_version: string;
   readonly subpackage_count: number;
 }
 
@@ -1546,6 +1554,8 @@ export function decodeExtensionCatalogCandidate(value: unknown): ExtensionCatalo
     category: input['category'] as string,
     required_scope: input['requiredScope'] == null ? null : input['requiredScope'] as string | null,
     tool_count: input['toolCount'] as number,
+    supported_platforms: (input['supportedPlatforms'] as unknown[]).map((item) => item) as Array<string>,
+    api_version: input['apiVersion'] as string,
     subpackage_count: input['subpackageCount'] as number,
   };
 }
@@ -1562,6 +1572,8 @@ export function encodeExtensionCatalogCandidate(value: ExtensionCatalogCandidate
     'category': value.category,
     'requiredScope': value.required_scope === null ? null : value.required_scope,
     'toolCount': value.tool_count,
+    'supportedPlatforms': value.supported_platforms.map(item => item),
+    'apiVersion': value.api_version,
     'subpackageCount': value.subpackage_count,
   };
 }
@@ -1691,6 +1703,7 @@ export interface ExtensionCatalogSnapshot {
   readonly installed: Array<ExtensionCatalogEntry>;
   readonly bundled_available: Array<ExtensionCatalogCandidate>;
   readonly diagnostics: Array<ExtensionCatalogDiagnostic>;
+  readonly shadowed: Array<ShadowedExtension>;
 }
 
 export function decodeExtensionCatalogSnapshot(value: unknown): ExtensionCatalogSnapshot {
@@ -1700,6 +1713,7 @@ export function decodeExtensionCatalogSnapshot(value: unknown): ExtensionCatalog
     installed: (input['installed'] as unknown[]).map((item) => decodeExtensionCatalogEntry(item)) as Array<ExtensionCatalogEntry>,
     bundled_available: (input['bundledAvailable'] as unknown[]).map((item) => decodeExtensionCatalogCandidate(item)) as Array<ExtensionCatalogCandidate>,
     diagnostics: (input['diagnostics'] as unknown[]).map((item) => decodeExtensionCatalogDiagnostic(item)) as Array<ExtensionCatalogDiagnostic>,
+    shadowed: (input['shadowed'] as unknown[]).map((item) => decodeShadowedExtension(item)) as Array<ShadowedExtension>,
   };
 }
 
@@ -1710,6 +1724,28 @@ export function encodeExtensionCatalogSnapshot(value: ExtensionCatalogSnapshot):
     'installed': value.installed.map(item => encodeExtensionCatalogEntry(item)),
     'bundledAvailable': value.bundled_available.map(item => encodeExtensionCatalogCandidate(item)),
     'diagnostics': value.diagnostics.map(item => encodeExtensionCatalogDiagnostic(item)),
+    'shadowed': value.shadowed.map(item => encodeShadowedExtension(item)),
+  };
+}
+
+export interface ShadowedExtension {
+  readonly kind: string;
+  readonly id: string;
+}
+
+export function decodeShadowedExtension(value: unknown): ShadowedExtension {
+  const input = value as Record<string, unknown>;
+  return {
+    kind: input['kind'] as string,
+    id: input['id'] as string,
+  };
+}
+
+/** Encodes a typed SDK model into its Link argument representation. */
+export function encodeShadowedExtension(value: ShadowedExtension): Record<string, unknown> {
+  return {
+    'kind': value.kind,
+    'id': value.id,
   };
 }
 

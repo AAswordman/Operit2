@@ -260,33 +260,98 @@ void main() {
     },
   );
 
-  testWidgets('Box onClick handles tab labels and padding once per tap', (
+  testWidgets('Icon spin repeats at its period and stops on update', (
     tester,
   ) async {
     final events = <(String, Object?)>[];
-    const labels = ['自动提取', '检索', '历史重建'];
     await mount(
       tester,
-      node('Row', {'fillMaxWidth': true}, [
-        for (final label in labels)
-          node('Box', {
-            'weight': 1,
-            'contentAlignment': 'center',
-            'paddingVertical': 8,
-            'onClick': action(label),
-          }, [text(label)]),
-      ]),
+      node('Icon', {'name': 'Refresh', 'spin': true, 'spinDurationMs': 800}),
       events,
     );
-    await tester.tap(find.text('检索'));
-    await tester.pump();
-    final history = tester.getRect(find.text('历史重建'));
-    await tester.tapAt(history.topCenter - const Offset(0, 4));
-    await tester.pump();
-    await tester.tap(find.text('自动提取'));
-    await tester.pump();
-    expect(events.map((event) => event.$1), ['检索', '历史重建', '自动提取']);
+    final turns = tester
+        .widget<RotationTransition>(
+          find.ancestor(
+            of: find.byType(Icon),
+            matching: find.byType(RotationTransition),
+          ),
+        )
+        .turns;
+    await tester.pump(const Duration(milliseconds: 1000));
+    expect(turns.value, closeTo(0.25, 0.001));
+    await mount(
+      tester,
+      node('Icon', {'name': 'Refresh', 'spin': false}),
+      events,
+    );
+    expect(
+      find.ancestor(
+        of: find.byType(Icon),
+        matching: find.byType(RotationTransition),
+      ),
+      findsNothing,
+    );
   });
+
+  testWidgets('DisableSelection excludes just its own subtree', (tester) async {
+    await mount(
+      tester,
+      node('SelectionContainer', {}, [
+        node('Column', {}, [
+          text('included'),
+          node('DisableSelection', {}, [text('excluded')]),
+        ]),
+      ]),
+      [],
+    );
+    expect(
+      SelectionContainer.maybeOf(tester.element(find.text('included'))),
+      isNotNull,
+    );
+    expect(
+      SelectionContainer.maybeOf(tester.element(find.text('excluded'))),
+      isNull,
+    );
+  });
+
+  for (final type in ['Box', 'Column']) {
+    testWidgets('$type onClick handles tab labels and padding once per tap', (
+      tester,
+    ) async {
+      final events = <(String, Object?)>[];
+      const labels = ['自动提取', '检索', '历史重建'];
+      await mount(
+        tester,
+        node(
+          'Row',
+          {'fillMaxWidth': true},
+          [
+            for (final label in labels)
+              node(
+                type,
+                {
+                  'weight': 1,
+                  if (type == 'Box') 'contentAlignment': 'center',
+                  if (type == 'Column') 'horizontalAlignment': 'center',
+                  'paddingVertical': 8,
+                  'onClick': action(label),
+                },
+                [text(label)],
+              ),
+          ],
+        ),
+        events,
+      );
+      await tester.tap(find.text('检索'));
+      await tester.pump();
+      final history = tester.getRect(find.text('历史重建'));
+      await tester.tapAt(history.topCenter - const Offset(0, 4));
+      await tester.pump();
+      await tester.tap(find.text('自动提取'));
+      await tester.pump();
+      expect(events.map((event) => event.$1), ['检索', '历史重建', '自动提取']);
+    });
+  }
 
   testWidgets(
     'combinedClickable exposes tap and opens its menu by long press or secondary click',

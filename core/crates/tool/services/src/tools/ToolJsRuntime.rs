@@ -257,7 +257,8 @@ pub async fn invokeToolPkgIpc(
         phases: Vec::new(),
     };
     let identity = enabled.then(|| (request.package_target.clone(), request.channel.clone()));
-    let result = invokeToolPkgIpcMeasured(toolHandler, request, &mut timing).await;
+    let span = operit_host_api::profile::Span::new("ipc", &request.channel, Some(&request.package_target));
+    let result = span.track(invokeToolPkgIpcMeasured(toolHandler, request, &mut timing), Result::is_ok).await;
     if let Some((package, channel)) = identity {
         timing.mark("finishMs")?;
         let phases = timing.phases.iter()

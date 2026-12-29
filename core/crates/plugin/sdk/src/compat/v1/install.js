@@ -245,6 +245,115 @@ function __operitInstallV1SharedPreferences(runtime, api) {
     java.getApplicationContext = function() { return wrap(applicationContext.apply(java, arguments)); };
 }
 
+/** Exposes the V1 java.io text classes without allocating native object handles.
+ * @param {Record<string, any>} runtime
+ * @param {any} api
+ */
+function __operitInstallV1JavaFiles(runtime, api) {
+    var java = runtime.Java;
+    if (!java) return;
+    var originalType = java.type;
+    /** Runs a generated Files request on the owning V1 call, including for retained objects.
+     * @param {string} name @param {Record<string, unknown>} parameters
+     */
+    function invoke(name, parameters) {
+        return runtime.__operitNativeCallFileToolSync(api.currentCallId(), name, parameters);
+    }
+    // Keep the public Files namespace Promise-based. Only this receiver consumes the immediate tool envelope.
+    var receiver = Object.assign({}, runtime.Tools.Files, {
+        __operitFileToolCall: api.method().between('1.0.0', '2.0.0', invoke).build('java.io.File'),
+    });
+    /** @type {Record<string, Function>} */
+    var files = __operitV1FileRequests(receiver);
+    /** Propagates I/O errors for operations whose Java contract requires a value or throws.
+     * @param {{success: boolean, message: string, data: any}} result
+     */
+    function data(result) {
+        if (!result.success) throw new Error(result.message);
+        return result.data;
+    }
+    class File {
+        /** Preserves the Android spelling for callers. @param {string} path */
+        constructor(path) { this.path = path.replace(/\/+$/, ''); }
+        /** Returns the original absolute path. */
+        getAbsolutePath() { return this.path; }
+        /** Returns the final path component. */
+        getName() { return this.path.slice(this.path.lastIndexOf('/') + 1); }
+        /** Creates a reference to the enclosing directory. */
+        getParentFile() { return new File(this.path.slice(0, this.path.lastIndexOf('/'))); }
+        /** Tests existence without opening the file. */
+        exists() { return data(files.info(this.path)).exists; }
+        /** Reads the host's permission flag. */
+        canRead() { return data(files.info(this.path)).permissions.startsWith('r'); }
+        /** Returns the byte count. */
+        length() { return data(files.info(this.path)).size; }
+        /** Converts the VFS timestamp to Java milliseconds. */
+        lastModified() { return Number(data(files.info(this.path)).lastModified) * 1000; }
+        /** Distinguishes directories from regular files. */
+        isDirectory() { return data(files.info(this.path)).fileType === 'directory'; }
+        /** Keeps child paths in the caller's namespace. */
+        listFiles() {
+            return data(files.list(this.path)).entries.map(/** @param {{name: string}} entry */ entry => new File(this.path + '/' + entry.name));
+        }
+        /** Creates only the final directory, preserving exclusive creation. */
+        mkdir() { return files.mkdir(this.path, false).success; }
+        /** Creates missing ancestors. */
+        mkdirs() { return !this.exists() && files.mkdir(this.path, true).success; }
+        /** Moves a file in the same environment. @param {File} target */
+        renameTo(target) { return files.move(this.path, target.path).success; }
+        /** Removes one file or empty directory. */
+        delete() { return files.deleteFile(this.path, false).success; }
+    }
+    class FileReader {
+        /** Reads one text snapshot for the buffered reader. @param {File|string} file */
+        constructor(file) {
+            const text = data(files.read(file instanceof File ? file.path : file)).content;
+            this.lines = text.split(/\r\n?|\n/);
+            if (this.lines[this.lines.length - 1] === '') this.lines.pop();
+        }
+        /** Releases the snapshot. */
+        close() { this.lines.length = 0; }
+    }
+    class BufferedReader {
+        /** Starts at the first unread line. @param {FileReader} reader */
+        constructor(reader) { this.reader = reader; this.index = 0; }
+        /** Preserves blank lines and returns null at EOF. */
+        readLine() { return this.index < this.reader.lines.length ? this.reader.lines[this.index++] : null; }
+        /** Closes the underlying reader. */
+        close() { this.reader.close(); }
+    }
+    class FileWriter {
+        /** Opens a text writer for replacement or append. @param {File|string} file */
+        constructor(file, append = false) {
+            this.path = file instanceof File ? file.path : file;
+            this.append = append;
+            this.text = '';
+        }
+        /** Buffers text until the next flush. @param {string} text */
+        write(text) { this.text += text; }
+        /** Publishes only new text after the first write. */
+        flush() {
+            if (this.append && !this.text) return;
+            data(files.write(this.path, this.text, this.append));
+            this.append = true;
+            this.text = '';
+        }
+        /** Publishes pending text on close. */
+        close() { this.flush(); }
+    }
+    /** Selects only the implemented V1 classes. @param {string} name */
+    function type(name) {
+        switch (name) {
+            case 'java.io.File': return File;
+            case 'java.io.FileReader': return FileReader;
+            case 'java.io.BufferedReader': return BufferedReader;
+            case 'java.io.FileWriter': return FileWriter;
+            default: return originalType.call(java, name);
+        }
+    }
+    java.type = api.method().between('1.0.0', '2.0.0', type).since('2.0.0', originalType).build('Java.type');
+}
+
 /**
  * Preserves the v1 boolean dialog contract over the canonical action interface.
  * @param {typeof import('../../../../../../../plugins/types/v201/network').Net.browserDialog} current
@@ -273,6 +382,7 @@ function installV1Adapters(runtime) {
     var Tools = runtime.Tools;
     var api = runtime.__operitToolPkgApi;
     __operitInstallV1SharedPreferences(runtime, api);
+    __operitInstallV1JavaFiles(runtime, api);
     var legacyBrowserDialog = api.method()
         .between('1.0.0', '2.0.0', __operitCreateV1BrowserDialog(Tools.Net.browserDialog))
         .build('Tools.Net.browserHandleDialog');

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { readFile, stat } from "node:fs/promises";
+import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
 import { createDiskHarness } from "./disk-files.mjs";
 import { fixture } from "./fixtures.mjs";
 import { openPlugin } from "./plugin-entry-harness.mjs";
@@ -59,8 +59,9 @@ export async function selectorEnvironment(t, configurationSettings = {}, runtime
   } };
   const plugin = openPlugin({ ...disk, composeModules, globals: { ...disk.globals, ...runtimeGlobals, Tools: tools, ToolPkg: { ...disk.globals.ToolPkg,
     /** Resolves and verifies one actually declared plugin resource on disk, never a fabricated avatar capability. */
-    async readResource(key, name) {
-      assert.ok(["character_default_avatar", "character_memory_html"].includes(key));
+    async readResource(key, name, internal = false) {
+      const isFrame = key.startsWith("avatar_frame_");
+      assert.ok(isFrame || key === "character_default_avatar" || key === "character_memory_html");
       const manifest = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url), "utf8"));
       const found = manifest.resources.filter(
         /** Requires an exact registered resource key instead of guessing a directory or source. */
@@ -68,7 +69,15 @@ export async function selectorEnvironment(t, configurationSettings = {}, runtime
       );
       assert.equal(found.length, 1); assert.equal(found[0].path.split("/").pop(), name);
       if (key === "character_default_avatar") assert.equal(found[0].mime, "image/png");
-      const file = fileURLToPath(new URL("../" + found[0].path, import.meta.url)); assert.ok((await stat(file)).size > 0); return file;
+      if (isFrame) assert.equal(found[0].mime, "image/webp");
+      const file = fileURLToPath(new URL("../" + found[0].path, import.meta.url));
+      assert.ok((await stat(file)).size > 0);
+      if (key === "character_memory_html") return file;
+      const directory = disk.directory + (internal ? "/local/internal" : "/local");
+      if (internal) await mkdir(directory, { recursive: true });
+      const extracted = directory + "/" + name;
+      await copyFile(file, extracted);
+      return extracted;
     },
   } } });
   assert.equal(disk.calls.length, 0); assert.deepEqual(calls, []); assert.deepEqual(directoryCalls, []);
