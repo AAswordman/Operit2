@@ -221,6 +221,9 @@ test('ordinary launch and window selection share the existing public abstraction
   assert.match(host, /result\.put\("windowId", targetId\)/);
   assert.match(host, /operation == "get_page_info" && targetId != null\) selectedWindowId = targetId/);
   assert.match(host, /overlay\.remove\("displayId"\)/);
+  assert.match(host, /hosted\.values\.any \{ it\.getString\("windowId"\) == selectedWindowId \} -> "selected"/);
+  assert.match(host, /!uiServer\.isAuthorized\(\) -> "unavailable"/);
+  assert.match(host, /\.put\("virtualDisplay", virtualDisplay\)/);
   const service = source('tools/apps/builtin/android-accessibility/src/main/kotlin/app/operit/accessibility/UiAccessibilityService.kt');
   assert.match(service, /it\.isActive && displayIdOf\(it\) == displayId/);
   assert.match(service, /builder\.setDisplayId\(displayId\)/);

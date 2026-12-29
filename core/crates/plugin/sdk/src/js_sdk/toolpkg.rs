@@ -667,6 +667,8 @@ pub struct ToolPkgInputMenuToggleDefinitionResult {
     pub description: Option<String>,
     /// Provides the icon name displayed by the host UI.
     pub icon: Option<String>,
+    /// Refreshes this hook when the open input menu reads its cached state.
+    pub refreshOnRead: Option<bool>,
     /// Sets the current checked state of an input-menu toggle.
     pub isChecked: Option<bool>,
     /// Selects the chat input menu section containing this toggle.

@@ -48,9 +48,9 @@ impl UiToolExecutor {
             if !tool.parameters.is_empty() {
                 return Err("list_windows accepts no parameters".into());
             }
-            let windows = host.list_windows().await.map_err(|error| error.message)?;
+            let inventory = host.window_inventory().await.map_err(|error| error.message)?;
             return Ok(ToolResultData::JsonResultData(JsonResultData {
-                value: serde_json::json!({"windows": windows}),
+                value: serde_json::json!(inventory),
             }));
         }
         if tool.name == "get_page_info" {
