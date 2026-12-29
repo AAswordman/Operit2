@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'MarkdownCodeTypeface.dart';
+import 'MarkdownDialogScope.dart';
 import 'MarkdownFootnotes.dart';
 import 'MarkdownImageRenderer.dart';
 import 'MarkdownLatexBlock.dart';
@@ -178,7 +179,7 @@ InlineSpan _inlineSpan(
   return TextSpan(
     text: node.type == MarkdownNodeType.htmlBreak ? '\n' : node.content,
     style: style,
-    recognizer: linkUrl == null
+    recognizer: linkUrl == null || !MarkdownDialogScope.enabledOf(context)
         ? null
         : gestures.recognizerFor(
             linkUrl,

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/logging/ClientLogger.dart';
 import '../interactions/MessagePressShield.dart';
+import 'MarkdownDialogScope.dart';
 import 'MarkdownImageRenderer.dart';
 import 'MarkdownLink.dart';
 import 'MarkdownFileScope.dart';
@@ -188,6 +189,9 @@ class _MarkdownAudioRendererState extends State<_MarkdownAudioPlayer> {
     final maxSeconds = _duration.inMilliseconds <= 0
         ? 1.0
         : _duration.inMilliseconds.toDouble();
+    final openLink = MarkdownDialogScope.enabledOf(context)
+        ? () => activateMarkdownLink(audioUrl, null)
+        : null;
     final currentSeconds = _position.inMilliseconds
         .clamp(0, maxSeconds.toInt())
         .toDouble();
@@ -211,9 +215,7 @@ class _MarkdownAudioRendererState extends State<_MarkdownAudioPlayer> {
                 children: <Widget>[
                   MessagePressShieldRegion(
                     child: IconButton(
-                      onPressed: _failed
-                          ? () => activateMarkdownLink(audioUrl, null)
-                          : _togglePlayback,
+                      onPressed: _failed ? openLink : _togglePlayback,
                       icon: Icon(
                         _failed
                             ? Icons.music_off

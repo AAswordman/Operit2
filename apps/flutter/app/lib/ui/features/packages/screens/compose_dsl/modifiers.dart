@@ -589,7 +589,7 @@ Widget _withDirectModifierProps(
     current = Padding(padding: padding, child: current);
   }
   // Keep the full padded target interactive and its ink above the background.
-  if ((nodeType == 'Row' || nodeType == 'Box') &&
+  if ((nodeType == 'Row' || nodeType == 'Column' || nodeType == 'Box') &&
       _actionId(props['onClick']) != null) {
     final clipArgs =
         _modifierOpByToken(props['modifier'], 'clip')?['args']

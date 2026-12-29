@@ -557,8 +557,6 @@ pub struct ComposeDslContextUIIntersection {
     pub member_1: ComposeUiFactoryRegistry,
     /// Factories generated for Material 3 components.
     pub member_2: ComposeMaterial3GeneratedUiFactoryRegistry,
-    /// Additional host-registered component factories keyed by element name.
-    pub member_3: BTreeMap<String, ComposeNodeFactory<BTreeMap<String, serde_json::Value>>>,
 }
 /// Stable mutable reference retained across renders for a keyed screen instance.
 pub struct ComposeDslContextMethodsUseRefReturn<T> {
@@ -2378,6 +2376,17 @@ pub struct ColumnProps {
     pub horizontalAlignment: Option<ComposeAlignment>,
     /// Main-axis distribution of children within the column height.
     pub verticalArrangement: Option<ComposeArrangement>,
+    /// Optional click action for the column as one interactive target.
+    pub onClick: Option<Arc<dyn Fn() -> RowPropsOnClickOutput + Send + Sync>>,
+    pub shape: Option<ComposeShape>,
+}
+/// Horizontal space requested by a row.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ComposeMainAxisSize {
+    #[serde(rename = "min")]
+    Min,
+    #[serde(rename = "max")]
+    Max,
 }
 /// Properties for laying out child nodes horizontally.
 pub struct RowProps {
@@ -2391,6 +2400,9 @@ pub struct RowProps {
     pub verticalAlignment: Option<ComposeAlignment>,
     /// Optional click action for the row as one interactive target.
     pub onClick: Option<Arc<dyn Fn() -> RowPropsOnClickOutput + Send + Sync>>,
+    pub mainAxisAlignment: Option<ComposeArrangement>,
+    pub shape: Option<ComposeShape>,
+    pub mainAxisSize: Option<ComposeMainAxisSize>,
 }
 /// Properties for laying out child nodes horizontally across multiple lines.
 pub struct FlowRowProps {
@@ -2459,6 +2471,7 @@ pub struct BoxProps {
     pub contentAlignment: Option<ComposeAlignment>,
     /// Optional click action for the entire box, including padding.
     pub onClick: Option<Arc<dyn Fn() -> RowPropsOnClickOutput + Send + Sync>>,
+    pub shape: Option<ComposeShape>,
 }
 /// Animated pointer with its hotspot at the native action coordinates.
 pub struct AutomationCursorProps {
@@ -2539,6 +2552,7 @@ pub struct TextProps {
     pub textAlign: Option<String>,
     /// Share of remaining main-axis space when placed in a row or column.
     pub weight: Option<f64>,
+    pub textBackgroundColor: Option<ComposeColor>,
 }
 /// One native inline text run, retaining typography and color within one layout.
 pub struct ComposeTextRun {
@@ -2661,6 +2675,80 @@ pub struct CodeEditorProps {
     pub content: Option<ComposeChildren>,
 }
 
+/// One entry in a native popup menu.
+pub struct ComposePopupMenuItem {
+    pub label: String,
+    pub icon: Option<String>,
+    pub danger: Option<bool>,
+    pub dividerBefore: Option<bool>,
+}
+/// Native popup menu anchored to the supplied child.
+pub struct PopupMenuProps {
+    pub base_compose_common_props: ComposeCommonProps,
+    pub items: Vec<ComposePopupMenuItem>,
+    pub tooltip: Option<String>,
+    pub enabled: Option<bool>,
+    pub menuMinWidth: Option<f64>,
+    pub menuMaxWidth: Option<f64>,
+    pub onSelected: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    pub content: Option<ComposeChildren>,
+}
+/// Tracks hover state for descendants and paints the hovered background.
+pub struct HoverRegionProps {
+    pub base_compose_common_props: ComposeCommonProps,
+    pub hoverBackground: Option<ComposeColor>,
+    pub shape: Option<ComposeShape>,
+    pub content: Option<ComposeChildren>,
+}
+/// Shows its child on hover or while explicitly visible.
+pub struct HoverOnlyProps {
+    pub base_compose_common_props: ComposeCommonProps,
+    pub alwaysVisible: Option<bool>,
+    pub content: Option<ComposeChildren>,
+}
+/// Animated activity indicator with selected and resting states.
+pub struct ActivityDotsProps {
+    pub base_compose_common_props: ComposeCommonProps,
+    pub running: Option<bool>,
+    pub selected: Option<bool>,
+    pub restingColor: Option<ComposeColor>,
+    pub activeColor: Option<ComposeColor>,
+}
+/// Horizontal rule interpolating between two colors.
+pub struct GradientRuleProps {
+    pub base_compose_common_props: ComposeCommonProps,
+    pub startColor: Option<ComposeColor>,
+    pub endColor: Option<ComposeColor>,
+}
+/// One selectable value with an optional display label.
+pub struct ComposeSelectionOption {
+    pub value: String,
+    pub label: Option<String>,
+}
+/// A plain value or a labeled option.
+pub enum ComposeSelectionEntry {
+    Variant1(String),
+    Variant2(ComposeSelectionOption),
+}
+/// Single selection shared by segmented and dropdown controls.
+pub struct SegmentedControlProps {
+    pub base_compose_common_props: ComposeCommonProps,
+    pub options: Vec<ComposeSelectionEntry>,
+    pub value: String,
+    pub enabled: Option<bool>,
+    pub onValueChange: Option<Arc<dyn Fn(String) + Send + Sync>>,
+}
+/// Dropdown selector with a field label.
+pub struct SelectProps {
+    pub base_segmented_control_props: SegmentedControlProps,
+    pub label: Option<String>,
+}
+/// Table with cells addressed by column header.
+pub struct TableProps {
+    pub base_compose_common_props: ComposeCommonProps,
+    pub headers: Vec<String>,
+    pub rows: Vec<BTreeMap<String, ToolPkgJsonValue>>,
+}
 /// A native popup whose anchor and menu items are supplied by the plugin.
 pub struct MenuAnchorProps {
     /// Shared node layout, identity and lifecycle.
@@ -2816,6 +2904,9 @@ pub struct TextFieldProps {
     pub isPassword: Option<bool>,
     /// Typography and foreground overrides for the entered value.
     pub style: Option<ComposeTextFieldStyle>,
+    pub enabled: Option<bool>,
+    pub keyboardType: Option<String>,
+    pub keyboardAction: Option<String>,
 }
 /// Completion of a generic interaction callback, including asynchronous plugin work.
 pub enum ComposeInteractionOutput {
@@ -2957,6 +3048,8 @@ pub struct ButtonProps {
     pub containerColor: Option<ComposeColor>,
     /// Optional outline drawn around the button shape.
     pub border: Option<ComposeBorder>,
+    pub disabledContentColor: Option<ComposeColor>,
+    pub disabledContainerColor: Option<ComposeColor>,
 }
 /// Host popup menu with a labeled anchor and indexed selection callback.
 pub struct DropdownMenuProps {
@@ -2996,6 +3089,7 @@ pub struct IconButtonProps {
     pub onClick: Arc<dyn Fn() -> IconButtonPropsOnClickOutput + Send + Sync>,
     /// Outline used for interaction feedback and clipping.
     pub shape: Option<ComposeShape>,
+    pub name: Option<String>,
 }
 /// Global surface layer whose material treatment follows the host theme settings.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -3037,6 +3131,7 @@ pub struct CardProps {
     pub border: Option<ComposeBorder>,
     /// Shadow elevation separating the card from its background.
     pub elevation: Option<f64>,
+    pub contentPadding: Option<ComposePadding>,
 }
 /// Material surface that supplies container color, content color, and shape.
 pub struct SurfaceProps {
@@ -3054,6 +3149,12 @@ pub struct SurfaceProps {
     pub alpha: Option<f64>,
     /// Optional action that turns the surface into an interactive target.
     pub onClick: Option<Arc<dyn Fn() -> SurfacePropsOnClickOutput + Send + Sync>>,
+    pub contentPadding: Option<ComposePadding>,
+    pub border: Option<ComposeBorder>,
+    pub enabled: Option<bool>,
+    pub color: Option<ComposeColor>,
+    pub shadowElevation: Option<f64>,
+    pub tonalElevation: Option<f64>,
 }
 /// Properties for rendering and optionally animating a Material icon.
 pub struct IconProps {
@@ -3130,6 +3231,10 @@ pub struct LazyColumnProps {
     pub content: Option<ComposeChildren>,
     /// Vertical gap between adjacent list children.
     pub spacing: Option<f64>,
+    pub autoScrollToEnd: Option<bool>,
+    pub horizontalAlignment: Option<ComposeAlignment>,
+    pub reverseLayout: Option<bool>,
+    pub verticalArrangement: Option<ComposeArrangement>,
 }
 /// Properties for a horizontal determinate or indeterminate progress indicator.
 pub struct LinearProgressIndicatorProps {
@@ -3137,6 +3242,8 @@ pub struct LinearProgressIndicatorProps {
     pub base_compose_common_props: ComposeCommonProps,
     /// Determinate completion fraction; omission selects indeterminate animation.
     pub progress: Option<f64>,
+    pub trackColor: Option<ComposeColor>,
+    pub color: Option<ComposeColor>,
 }
 /// Appearance of an indeterminate circular progress indicator.
 pub struct CircularProgressIndicatorProps {
@@ -3146,6 +3253,8 @@ pub struct CircularProgressIndicatorProps {
     pub strokeWidth: Option<f64>,
     /// Color used to paint the animated arc.
     pub color: Option<ComposeColor>,
+    pub progress: Option<f64>,
+    pub trackColor: Option<ComposeColor>,
 }
 /// Host slot where queued snackbar messages are presented.
 pub struct SnackbarHostProps {
@@ -3179,6 +3288,7 @@ pub struct AdaptiveSidePanelProps {
     pub minContentWidth: Option<f64>,
     /// Viewport width at which the panel switches to overlay mode.
     pub breakpoint: Option<f64>,
+    pub defaultWidthFraction: Option<f64>,
 }
 /// Drawing commands, viewport transform, and gesture callbacks for a canvas node.
 pub struct CanvasProps {
@@ -3219,7 +3329,7 @@ pub struct WebViewProps {
     pub javaScriptCanOpenWindowsAutomatically: Option<bool>,
     /// Whether the WebView handles requests for additional browser windows.
     pub supportMultipleWindows: Option<bool>,
-    /// Whether pages may read resources through file URLs.
+    /// Whether pages may read resources through file URLs. Defaults to true.
     pub allowFileAccess: Option<bool>,
     /// Whether pages may access platform content-provider URLs.
     pub allowContentAccess: Option<bool>,
@@ -3461,6 +3571,15 @@ pub struct AlertDialogProps {
 }
 /// Core component factories available through `ComposeDslContext::UI`.
 pub struct ComposeUiFactoryRegistry {
+    pub Table: ComposeNodeFactory<TableProps>,
+    pub Select: ComposeNodeFactory<SelectProps>,
+    pub SegmentedControl: ComposeNodeFactory<SegmentedControlProps>,
+    pub OutlinedTextField: ComposeNodeFactory<TextFieldProps>,
+    pub GradientRule: ComposeNodeFactory<GradientRuleProps>,
+    pub ActivityDots: ComposeNodeFactory<ActivityDotsProps>,
+    pub HoverOnly: ComposeNodeFactory<HoverOnlyProps>,
+    pub HoverRegion: ComposeNodeFactory<HoverRegionProps>,
+    pub PopupMenu: ComposeNodeFactory<PopupMenuProps>,
     /// Creates a floating media surface using the host camera and window controls.
     pub MediaStage: ComposeNodeFactory<MediaStageProps>,
     /// Paints a click-through automation pointer with host-driven motion.

@@ -12,6 +12,7 @@ import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../interactions/MessagePressShield.dart';
 import 'EnhancedCodeBlock.dart';
 import 'EnhancedTableBlock.dart';
+import 'MarkdownDialogScope.dart';
 import 'MarkdownNodeGrouper.dart';
 import 'MarkdownSelectionArea.dart';
 import 'MarkdownTextReveal.dart';
@@ -47,6 +48,63 @@ class MarkdownLayoutNotification extends Notification {
   final bool isPending;
 }
 
+/// Associates Compose text revisions with their owning XML block, including rollback.
+class _MarkdownXmlScope extends InheritedWidget {
+  /// Exposes the block identity without sharing streams across sibling messages.
+  const _MarkdownXmlScope({required this.node, required super.child});
+
+  final MarkdownNodeStable node;
+
+  /// Rebinds a tagged surface when the block changes or finishes streaming.
+  @override
+  bool updateShouldNotify(_MarkdownXmlScope oldWidget) =>
+      node.xmlTagName != oldWidget.node.xmlTagName ||
+      node.liveXmlSource != oldWidget.node.liveXmlSource;
+}
+
+/// Renders the plugin's Markdown source with a local text scale and dialog policy.
+Widget buildComposeMarkdown(
+  BuildContext context, {
+  required String content,
+  required String streamTagName,
+  required bool enableDialogs,
+  required double? fontSize,
+  required Color textColor,
+  required Color backgroundColor,
+  required MarkdownContentSplitter splitMarkdownContent,
+}) {
+  final owner = context
+      .dependOnInheritedWidgetOfExactType<_MarkdownXmlScope>()
+      ?.node;
+  final live =
+      streamTagName.isNotEmpty &&
+      (owner == null ||
+          (owner.xmlTagName == streamTagName && owner.liveXmlSource != null));
+  final theme = Theme.of(context);
+  final textTheme = theme.textTheme;
+  return MarkdownDialogScope(
+    enabled: enableDialogs && MarkdownDialogScope.enabledOf(context),
+    child: Theme(
+      data: fontSize == null
+          ? theme
+          : theme.copyWith(
+              textTheme: textTheme.apply(
+                fontSizeFactor: fontSize / textTheme.bodyMedium!.fontSize!,
+              ),
+            ),
+      child: StreamMarkdownRenderer(
+        key: live ? ValueKey((streamTagName, owner?.liveXmlSource)) : null,
+        content: content,
+        streamTagName: live ? streamTagName : null,
+        isStreaming: live,
+        textColor: textColor,
+        backgroundColor: backgroundColor,
+        splitMarkdownContent: splitMarkdownContent,
+      ),
+    ),
+  );
+}
+
 class StreamMarkdownRenderer extends StatefulWidget {
   const StreamMarkdownRenderer({
     super.key,
@@ -57,6 +115,7 @@ class StreamMarkdownRenderer extends StatefulWidget {
     this.nodeGrouper = const NoopMarkdownNodeGrouper(),
     this.mergeRender = const NoopMarkdownNodeMergeRender(),
     this.contentStream,
+    this.streamTagName,
     this.rendererId,
     this.state,
     this.onLinkClick,
@@ -80,6 +139,9 @@ class StreamMarkdownRenderer extends StatefulWidget {
   final MarkdownNodeGrouper nodeGrouper;
   final MarkdownNodeMergeRender mergeRender;
   final Stream<Object>? contentStream;
+
+  /// A plugin delivers the cumulative Markdown body on each tagged revision.
+  final String? streamTagName;
   final String? rendererId;
   final StreamMarkdownRendererState? state;
   final void Function(String url)? onLinkClick;
@@ -156,6 +218,8 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
 
   /// Computes the stable identity used to preserve one renderer state.
   String _computeRendererId() {
+    final tag = widget.streamTagName;
+    if (tag != null) return 'compose-markdown-$tag';
     final explicitRendererId = widget.rendererId;
     if (explicitRendererId != null) {
       return explicitRendererId;
@@ -182,7 +246,9 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
     _staticNodesMicros = 0;
     _staticCacheHit = false;
     if (stream == null) {
-      final cachedNodes = _staticMarkdownNodeCache.get(widget.content);
+      final cachedNodes = widget.streamTagName == null
+          ? _staticMarkdownNodeCache.get(widget.content)
+          : null;
       if (cachedNodes != null) {
         _staticCacheHit = true;
         _rendererState.reset();
@@ -200,7 +266,7 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
         _notifyContentReady(generation);
         return;
       }
-      _loadStaticContent(sanitizeUtf16(widget.content), generation).catchError((
+      _loadSnapshot(sanitizeUtf16(widget.content), generation).catchError((
         Object error,
         StackTrace stackTrace,
       ) {
@@ -216,7 +282,8 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
     _subscribe(stream);
   }
 
-  Future<void> _loadStaticContent(String content, int generation) async {
+  /// Parses one complete source revision and discards superseded parser results.
+  Future<void> _loadSnapshot(String content, int generation) async {
     final events = await widget.splitMarkdownContent(content);
     if (!mounted || generation != _startGeneration) {
       return;
@@ -224,14 +291,23 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
     _staticSplitMicros = _staticPreparation!.elapsedMicroseconds;
     // Keep the live tree visible until the persisted source has been parsed.
     _rendererState.reset();
+    // Core completes each split. Only the owner can end a tagged stream.
+    final tagged = widget.streamTagName != null;
     for (final event in events) {
+      if (tagged &&
+          event.eventType == 'completed' &&
+          event.parentBlockId == null) {
+        continue;
+      }
       _applyMarkdownEvent(event);
     }
     _rendererState.eventBuilder.complete();
-    _streamDone = true;
+    _streamDone = !tagged;
     _rendererState.streamParsingCompletedSuccessfully = true;
-    _synchronizeRenderNodes(isStreaming: false);
-    _staticMarkdownNodeCache.put(content, _rendererState.renderNodes);
+    _synchronizeRenderNodes(isStreaming: tagged);
+    if (!tagged) {
+      _staticMarkdownNodeCache.put(content, _rendererState.renderNodes);
+    }
     _staticNodesMicros =
         _staticPreparation!.elapsedMicroseconds - _staticSplitMicros;
     for (var index = 0; index < _rendererState.renderNodes.length; index++) {
@@ -676,7 +752,7 @@ class _MarkdownNodeColumnState extends State<MarkdownNodeColumn> {
       if (renderer != null) return renderer(index);
       final node = widget.nodes[index];
       if (node.type == MarkdownNodeType.xmlBlock) {
-        return renderXmlContent(
+        final xml = renderXmlContent(
           xmlContent: node.content,
           xmlAttributes: node.xmlAttributes,
           xmlIsClosed: node.xmlIsClosed,
@@ -685,6 +761,15 @@ class _MarkdownNodeColumnState extends State<MarkdownNodeColumn> {
           textColor: widget.textColor,
           xmlStream: widget.xmlNodeStreams[index],
           xmlMarkdownEventStream: widget.xmlMarkdownEventStreams[index],
+        );
+        return _MarkdownXmlScope(
+          node: node,
+          // Embedded renderers own their dialogs and may cache their controls.
+          child: Builder(
+            builder: (context) => MarkdownDialogScope.enabledOf(context)
+                ? xml
+                : ExcludeFocus(child: IgnorePointer(child: xml)),
+          ),
         );
       }
       return CanvasMarkdownNodeRenderer(

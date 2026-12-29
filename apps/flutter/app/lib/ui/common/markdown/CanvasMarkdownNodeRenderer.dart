@@ -576,6 +576,7 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
 
   InlineSpan? _span;
   List<_MarkdownTextParagraph> _paragraphs = const [];
+  bool? _spanDialogsEnabled;
   bool? _spanSplitParagraphs;
   bool? _spanTracksReveal;
   List<MarkdownNodeStable>? _spanNodes;
@@ -594,7 +595,9 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final dialogsEnabled = MarkdownDialogScope.enabledOf(context);
     if (_span == null ||
+        _spanDialogsEnabled != dialogsEnabled ||
         !identical(_spanNodes, widget.children) ||
         _spanText != widget.text ||
         _spanStyle != widget.style ||
@@ -620,6 +623,7 @@ class _MarkdownRichTextState extends State<_MarkdownRichText> {
           splitParagraphs: widget.splitParagraphs,
           trackRevealOffsets: widget.animation != null,
         );
+        _spanDialogsEnabled = dialogsEnabled;
         _spanSplitParagraphs = widget.splitParagraphs;
         _spanTracksReveal = widget.animation != null;
         _spanNodes = widget.children;
