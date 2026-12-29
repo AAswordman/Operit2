@@ -37,20 +37,35 @@ export async function recall({ binding, input }: { binding: Binding; input: stri
 async function finalize(event: ToolPkg.PromptFinalizeHookEvent | ToolPkg.PromptEstimateFinalizeHookEvent, send: boolean): Promise<ToolPkg.PromptHookObjectResult | null> {
     const p = event.eventPayload;
     if (p.stage !== "before_send_to_model" || p.promptFunctionType !== "CHAT" || !p.chatId) return null;
-    if (!p.metadata?.workspacePath && !p.metadata?.outputPath) {
-        if (send) await ToolPkg.ipc.call("coding.unbind", { chatId: p.chatId }, {targetRuntime: "main"});
-        return null;
+    const scoped = p.metadata?.workspacePath || p.metadata?.outputPath;
+    const binding = scoped ? await promptBinding(p.metadata, p.chatId) : null;
+    if (send) {
+        if (binding) await ToolPkg.ipc.call("coding.binding", { chatId: p.chatId, binding }, { targetRuntime: "main" });
+        else await ToolPkg.ipc.call("coding.unbind", { chatId: p.chatId }, { targetRuntime: "main" });
     }
-    const binding = await promptBinding(p.metadata, p.chatId);
-    if (send) await ToolPkg.ipc.call("coding.binding", { chatId: p.chatId, binding }, { targetRuntime: "main" });
     const turns = p.preparedHistory?.slice();
     if (!turns) return null;
     const i = turns.findIndex(t => t.kind === "SYSTEM");
-    if (i < 0 || turns[i].content.includes("<coding_project_memory_index>")) return null;
-    const input = (p.rawInput?.trim() || [...turns].reverse().find(t => t.kind === "USER")?.content || "").split("<attachment")[0].slice(0, 1200);
+    if (i < 0) return null;
+    const system = turns[i].content.replace(/(?:\n\n)?<coding_project_memory_index>[\s\S]*?<\/coding_project_memory_index>/g, "");
+    if (!binding) {
+        if (system === turns[i].content) return null;
+        turns[i] = { ...turns[i], content: system };
+        return { preparedHistory: turns };
+    }
+    const latest = p.rawInput?.trim() || p.processedInput?.trim()
+        || [...turns].reverse().find(turn => turn.kind === "USER")?.content || "";
+    // A short continuation after compaction can carry no task words of its own.
+    let input = latest.replace(/<attachment\b[^>]*>[\s\S]*?<\/attachment>/gi, "").trim();
+    if (/^(?:继续(?:任务|工作)?|接着做|继续执行|continue|resume)?[。！! ]*$/i.test(input)) {
+        input = [...turns].reverse().find(turn => turn.kind === "SUMMARY" ||
+            (turn.kind === "USER" && turn.content.trim() !== latest.trim()))?.content.slice(0, 600) ?? "";
+    }
+    if (input.length > 1200) input = input.slice(-600) + "\n" + input.slice(0, 600);
     const section = await ToolPkg.ipc.call<{binding: Binding; input: string}, string>("coding.recall", {binding, input}, {targetRuntime: "main"});
-    if (!section) return null;
-    turns[i] = {...turns[i], content: [turns[i].content, section].join(String.fromCharCode(10, 10))};
+    const content = section ? system + "\n\n" + section : system;
+    if (content === turns[i].content) return null;
+    turns[i] = { ...turns[i], content };
     return { preparedHistory: turns };
 }
 export function onCodingBinding(event: ToolPkg.PromptFinalizeHookEvent) { return finalize(event, true); }

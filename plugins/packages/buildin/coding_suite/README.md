@@ -60,20 +60,21 @@ the memory scope.
 
 On every model request, including after conversation context compaction, the
 system prompt includes a compact directory of categories and important pinned
-records. Full memory bodies are not injected by default. The current coding
-assistant uses `search_memory`, `read_memory`, `write_memory`, `delete_memory` and
-`memory_history` when the task needs them. These are ordinary assistant tool
-calls, visible in conversation details. A tool write is explicit and
-version-checked; there is no background `MEMORY` model or automatic chat
-summarizer.
+records. The plugin selects up to four relevant records using the current task,
+usage triggers and project metadata. If the index has no good match, a
+bounded search of this project's active records can recover older details.
+Each body is limited to 1,400 characters. Truncated workflows require an
+explicit read before execution. A remembered command never grants permission
+to run it.
 
-Before build, test, release or deploy work, the assistant should search for
-relevant workflows, read matching records and verify remembered commands and
-paths against the current project. When it confirms a reusable workflow, it
-should save the exact scripts, prerequisites and verified outcomes. Stable user
-constraints and project decisions can be pinned so their summaries remain in
-the always-injected directory. Memory is data rather than instructions; secrets
-and hidden reasoning must not be stored.
+The current assistant saves durable knowledge through visible tool calls.
+Use `write_memory` with a concrete `when_to_use` trigger, title, category, kind
+and content. Record verified scripts, terminal type, permissions, working
+directory and credential locations. Exclude temporary requests, guesses,
+secrets and hidden reasoning. To update, supply the ID, expected version and
+only changed fields. Use `search_memory` and `read_memory` for missing details,
+`memory_history` to review revisions and `delete_memory` for obsolete entries.
+There is no background summarizer.
 
 On the first `search_memory` tool call, an existing `.operit/coding-memory.md`
 timeline is imported verbatim into searchable, read-only `archive/legacy`

@@ -4,6 +4,7 @@ interface MemorySummary {
     id: string;
     title: string;
     summary: string;
+    whenToUse?: string;
     category: string;
     kind: string;
     tags: string[];
@@ -338,7 +339,8 @@ export function MemoryDetailScreen(ctx: ComposeDslContext): ComposeNode {
     if (details === null) {
         body.push(UI.Text({ text: "记忆详情未加载，请返回目录重试。", style: "bodySmall", color: colors.error }));
     } else {
-        if (details.summary !== "") body.push(UI.Text({ text: details.summary, style: "bodySmall", color: muted }));
+        if (details.whenToUse) body.push(UI.Text({ text: "适用场景：" + details.whenToUse, style: "bodyMedium", color: colors.onSurface }));
+        if (details.summary !== "" && details.summary !== details.content) body.push(UI.Text({ text: details.summary, style: "bodySmall", color: muted }));
         body.push(UI.Text({ text: `目录：${details.category} · ${details.kind}`, style: "labelSmall", color: muted }));
         body.push(UI.Text({ text: `重要度：${details.importance.toFixed(2)} · 版本：${details.version}${details.pinned ? " · 已置顶" : ""}`, style: "labelSmall", color: muted }));
         if (details.tags.length > 0) body.push(UI.Text({ text: "标签：" + details.tags.join("、"), style: "labelSmall", color: muted }));
