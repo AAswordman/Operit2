@@ -87,6 +87,9 @@ class ThemeTopBarChrome extends StatelessWidget {
   /// Keeps adjacent workspace and plugin actions evenly sized.
   static const Size actionSize = Size(36, 48);
 
+  /// Insets the last icon by 4 dp without shrinking its tap target.
+  static const trailingIconPadding = EdgeInsetsDirectional.only(end: 8);
+
   final Widget title;
   final IconData? navigationIcon;
   final String? navigationTooltip;
@@ -153,8 +156,10 @@ class ThemeWorkspaceTopBarButton extends StatelessWidget {
     required this.hasBoundWorkspace,
     required this.onPressed,
     required this.tooltip,
+    this.iconPadding = EdgeInsets.zero,
   });
 
+  final EdgeInsetsGeometry iconPadding;
   final bool open;
   final bool hasBoundWorkspace;
   final VoidCallback onPressed;
@@ -173,7 +178,7 @@ class ThemeWorkspaceTopBarButton extends StatelessWidget {
   <path d="M15 3h3a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3h-3V3z" fill="currentColor"/>
 </svg>''';
 
-  /// Centers the workspace icon without adding space before the next action.
+  /// Keeps the full button tappable when the trailing icon is inset.
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -181,7 +186,7 @@ class ThemeWorkspaceTopBarButton extends StatelessWidget {
     return SizedBox.fromSize(
       size: ThemeTopBarChrome.actionSize,
       child: IconButton(
-        padding: EdgeInsets.zero,
+        padding: iconPadding,
         onPressed: onPressed,
         // A label on the SVG itself creates a separate image node.
         icon: Semantics(
