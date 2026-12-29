@@ -145,7 +145,7 @@
   "chatGuideCurrentTurn": "Orienter la conversation en cours",
   "chatGuideCurrentTurnDescription": "Appliquer lors d'une requête ultérieure au modèle sans interrompre ce tour",
   "chatWaitForTool": "Envoyer après les outils",
-  "chatWaitForToolDescription": "Envoyer immédiatement ou attendre la fin des outils en cours (par défaut)",
+  "chatWaitForToolDescription": "Envoyer immédiatement ou attendre la fin des outils en cours",
   "chatWaitingWithdrawHint": "En attente · Maintenir pour remettre dans la file",
   "chatGuidanceAccepted": "Instruction ajoutée pour une requête ultérieure au modèle",
   "chatGuidanceTextOnly": "Les instructions ne prennent en charge que le texte. Retirez d'abord les pièces jointes et la cible de réponse.",

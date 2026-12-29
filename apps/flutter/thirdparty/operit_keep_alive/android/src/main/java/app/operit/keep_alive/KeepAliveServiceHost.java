@@ -53,6 +53,9 @@ public final class KeepAliveServiceHost {
             if (snapshot.getInt("schemaVersion") != 1) throw new IllegalArgumentException("Unsupported work schema");
             if (workSnapshot != null && snapshot.getLong("revision") <= new org.json.JSONObject(workSnapshot).getLong("revision")) return;
             workSnapshot = encoded;
+            // Reuse the service-owned, non-reference-counted lock. Never
+            // allocate a second lock or extend the service lifecycle here.
+            if (cpuLock != null && !cpuLock.isHeld()) cpuLock.acquire();
             if (workOverlay != null) workOverlay.update(snapshot);
             if (workPresenter != null) workPresenter.update(encoded);
         } catch (org.json.JSONException error) {
@@ -177,7 +180,7 @@ public final class KeepAliveServiceHost {
         if (workOverlay != null) workOverlay.close();
         workOverlay = null;
         if (cpuLock != null) {
-            cpuLock.release();
+            if (cpuLock.isHeld()) cpuLock.release();
             cpuLock = null;
         }
         if (workPresenter != null) workPresenter.close();

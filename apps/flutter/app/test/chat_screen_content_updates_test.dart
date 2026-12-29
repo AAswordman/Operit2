@@ -24,7 +24,7 @@ import 'support/composer_metadata_bridge.dart';
 void main() {
   setUp(ClientLogger.initialize);
   testWidgets(
-    'switching chats retains live output and isolates background updates',
+    'switching releases hidden pages and reads the latest snapshot on return',
     (tester) async {
       final model = _SwitchingModel();
       var opens = 0;
@@ -69,27 +69,24 @@ void main() {
       await select('b');
       expect(renderer, findsNothing);
       expect(area().currentChatId, 'b');
-      expect(area().scrollController, same(historyScroll));
-      expect(area().hasNewerDisplayHistory, isTrue);
-      expect(area().autoScrollToBottomListenable.value, isFalse);
-      model.windows['a']!.add((messages: [_message(0), live], state: null));
+      expect(area().scrollController, isNot(same(historyScroll)));
+      expect(first.mounted, isFalse);
+      expect(output.hasListener, isFalse);
+      expect(model.windows['a']!.hasListener, isFalse);
+      model.latest['a'] = [_message(0), live];
       await tester.pump();
       expect(area().messages, isEmpty);
       await select('a');
       expect(area().messages, hasLength(2));
-      expect(tester.state(renderer), same(first));
-      expect(opens, 1);
+      expect(opens, 2);
       await select('c');
       await select('d');
-      expect(model.windows['b']!.hasListener, isFalse);
-      expect(model.windows['a']!.hasListener, isTrue);
-      expect(first.mounted, isTrue);
-      expect(opens, 1);
-      model.windows['a']!.add((messages: [_message(2)], state: null));
+      expect(model.windows.values.where((w) => w.hasListener), hasLength(1));
+      model.latest['a'] = [_message(2)];
       await select('a');
       expect(area().messages.single.timestamp, 2);
       expect(output.hasListener, isFalse);
-      expect(model.opens, ['b', 'a', 'c', 'd']);
+      expect(model.opens, ['b', 'a', 'b', 'a', 'c', 'd', 'a']);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       expect(model.windows.values.any((w) => w.hasListener), isFalse);
@@ -237,15 +234,20 @@ class _SwitchingModel extends ChatViewModel {
   final selection = StreamController<String?>();
   final windows = <String, StreamController<ChatWindowUpdate>>{};
   final opens = <String>[];
+  final latest = <String, List<ChatMessage>>{};
 
   @override
   Stream<String?> watchCurrentChatId() => selection.stream;
 
   @override
-  Stream<ChatWindowUpdate> watchChatWindow(String chatId, {Stopwatch? timer}) {
+  Stream<ChatWindowUpdate> watchChatWindow(String chatId, {
+    Stopwatch? timer,
+    void Function(List<ChatMessage>)? onFirstMessages,
+  }) {
     opens.add(chatId);
+    unawaited(windows[chatId]?.close());
     final stream = windows[chatId] = StreamController<ChatWindowUpdate>();
-    stream.add((messages: [], state: stateFor(chatId)));
+    stream.add((messages: latest[chatId] ?? [], state: stateFor(chatId)));
     return stream.stream;
   }
 

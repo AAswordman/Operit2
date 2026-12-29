@@ -16,7 +16,6 @@ import '../../../../data/preferences/UserPreferencesManager.dart';
 import 'ChatCompactionMessage.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
-import '../../../common/components/RetainedPage.dart';
 import '../../../theme/OperitThemeAssets.dart';
 import '../../../common/interactions/DrawerGestureExclusion.dart';
 import '../../../theme/OperitTheme.dart';
@@ -44,11 +43,11 @@ class ChatTranscriptWindow {
   ChatTranscriptWindow(this.chatId);
 
   final String chatId;
-  int lastUsed = 0;
   final scroll = ScrollController();
   final follow = ValueNotifier(true);
   StreamSubscription<ChatWindowUpdate>? subscription;
   List<ChatUiMessage> messages = const [];
+  List<ChatUiMessage> preview = const [];
   core_proxy.ChatState? state;
   String? avatarUri;
   bool _controllersDisposed = false;
@@ -67,17 +66,12 @@ class ChatTranscriptWindow {
     );
   }
 
-  bool get running =>
-      state?.isLoading == true ||
-      state?.inputProcessingState.isProcessing == true ||
-      messages.lastOrNull?.contentStream != null;
-
   void dispose() {
     _cancelSubscription();
     _disposeControllers();
   }
 
-  /// Waits for the retained page to leave the tree before disposing its scroll.
+  /// Release controllers once the previous transcript leaves the tree.
   void retire() {
     _cancelSubscription();
     WidgetsBinding.instance.addPostFrameCallback((_) => _disposeControllers());
@@ -97,6 +91,9 @@ class ChatScreenContent extends StatelessWidget {
     super.key,
     required this.messagesListenable,
     this.transcriptWindows = const [],
+    this.previewChatId,
+    this.liveReplySnapshots,
+    this.previewMessages = const [],
     required this.loading,
     required this.errorMessage,
     required this.messageController,
@@ -156,7 +153,6 @@ class ChatScreenContent extends StatelessWidget {
     required this.onDeletePendingQueueMessage,
     required this.onEditPendingQueueMessage,
     required this.onSendPendingQueueMessage,
-    this.onGuidePendingQueueMessage,
     required this.attachments,
     required this.onAttachImage,
     required this.onTakePhoto,
@@ -186,6 +182,9 @@ class ChatScreenContent extends StatelessWidget {
   final bool showInput;
   final ValueListenable<List<ChatUiMessage>> messagesListenable;
   final List<ChatTranscriptWindow> transcriptWindows;
+  final String? previewChatId;
+  final LiveReplySnapshots? liveReplySnapshots;
+  final List<ChatUiMessage> previewMessages;
 
   /// Reads the latest transcript for actions without rebuilding the composer.
   List<ChatUiMessage> get messages => messagesListenable.value;
@@ -255,7 +254,6 @@ class ChatScreenContent extends StatelessWidget {
   final ValueChanged<int> onDeletePendingQueueMessage;
   final ValueChanged<int> onEditPendingQueueMessage;
   final ValueChanged<int> onSendPendingQueueMessage;
-  final ValueChanged<int>? onGuidePendingQueueMessage;
   final List<AttachmentInfo> attachments;
   final VoidCallback onAttachImage;
   final VoidCallback? onTakePhoto;
@@ -285,6 +283,15 @@ class ChatScreenContent extends StatelessWidget {
       context,
     ).themePreferenceSnapshot;
     final inputStyle = themePreferenceSnapshot.inputStyle;
+    // A cached transcript may be shown before Core confirms the composer target.
+    final preview =
+        isPreparingChatSwitch &&
+        previewChatId != null &&
+        previewMessages.isNotEmpty;
+    final visibleId = preview ? previewChatId : currentChatId;
+    final visibleWindow = transcriptWindows
+        .where((window) => window.chatId == visibleId)
+        .firstOrNull;
     return CallbackShortcuts(
       bindings: {
         if (messageNavigation != null) ...{
@@ -318,32 +325,20 @@ class ChatScreenContent extends StatelessWidget {
                         IgnorePointer(
                           ignoring: isPreparingChatSwitch,
                           child: _StableChatTranscriptInsets(
-                            child: transcriptWindows.isEmpty
+                            child: visibleId == null
                                 ? _buildChatArea(context)
-                                : Stack(
-                                    fit: StackFit.expand,
-                                    children: [
-                                      // Key the direct stack children so evicting an earlier
-                                      // window cannot remount another chat's stream renderer.
-                                      for (final window in transcriptWindows)
-                                        Offstage(
-                                          key: ObjectKey(window),
-                                          offstage:
-                                              window.chatId != currentChatId,
-                                          child: RetainedPage(
-                                            active:
-                                                window.chatId == currentChatId,
-                                            child: ChatRuntimeScope(
-                                              chatCore: viewModel.chatCore,
-                                              chatId: window.chatId,
-                                              child: _buildChatArea(
-                                                context,
-                                                window,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                    ],
+                                : KeyedSubtree(
+                                    key: ValueKey(visibleId),
+                                    child: ChatRuntimeScope(
+                                      chatCore: viewModel.chatCore,
+                                      chatId: visibleId,
+                                      snapshots: liveReplySnapshots,
+                                      child: _buildChatArea(
+                                        context,
+                                        visibleWindow,
+                                        preview,
+                                      ),
+                                    ),
                                   ),
                           ),
                         ),
@@ -352,6 +347,7 @@ class ChatScreenContent extends StatelessWidget {
                             child: NewChatIntroOverlay(
                               currentChatId: currentChatId,
                               isChatEmpty:
+                                  !preview &&
                                   !loading &&
                                   messages.isEmpty &&
                                   errorMessage == null,
@@ -359,7 +355,9 @@ class ChatScreenContent extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (showChatSwitchLoading && messages.isEmpty)
+                        if (showChatSwitchLoading &&
+                            !preview &&
+                            messages.isEmpty)
                           const Positioned.fill(
                             child: IgnorePointer(
                               child: M3LoadingPane(
@@ -525,7 +523,6 @@ class ChatScreenContent extends StatelessWidget {
         onDeletePendingQueueMessage: onDeletePendingQueueMessage,
         onEditPendingQueueMessage: onEditPendingQueueMessage,
         onSendPendingQueueMessage: onSendPendingQueueMessage,
-        onGuidePendingQueueMessage: onGuidePendingQueueMessage,
         attachments: attachments,
         onAttachImage: onAttachImage,
         onTakePhoto: onTakePhoto,
@@ -566,7 +563,6 @@ class ChatScreenContent extends StatelessWidget {
         onDeletePendingQueueMessage: onDeletePendingQueueMessage,
         onEditPendingQueueMessage: onEditPendingQueueMessage,
         onSendPendingQueueMessage: onSendPendingQueueMessage,
-        onGuidePendingQueueMessage: onGuidePendingQueueMessage,
         attachments: attachments,
         onAttachImage: onAttachImage,
         onTakePhoto: onTakePhoto,
@@ -589,29 +585,31 @@ class ChatScreenContent extends StatelessWidget {
   }
 
   /// Builds the scrollable chat area with message-level actions.
-  Widget _buildChatArea(BuildContext context, [ChatTranscriptWindow? window]) {
-    final active = window == null || window.chatId == currentChatId;
-    final background = active ? null : window.state!;
+  Widget _buildChatArea(
+    BuildContext context, [
+    ChatTranscriptWindow? window,
+    bool preview = false,
+  ]) {
+    final active =
+        !preview && (window == null || window.chatId == currentChatId);
+    final background = active ? null : window?.state;
     return ChatArea(
       active: active,
-      messages: active ? messages : window.messages,
-      isLoading: background?.isLoading ?? loading,
+      messages: preview ? previewMessages : messages,
+      isLoading: active && loading,
       errorMessage: active ? errorMessage : null,
       scrollController: window?.scroll ?? scrollController,
-      currentChatId: window?.chatId ?? currentChatId,
+      currentChatId: preview ? previewChatId : currentChatId,
       fileDirectory: active ? fileDirectory : background?.currentFileDirectory,
-      identityAvatarUri: active ? chatIdentity?.avatarUri : window.avatarUri,
+      identityAvatarUri: active ? chatIdentity?.avatarUri : window?.avatarUri,
       onIdentityTap: active ? onIdentityTap : null,
       clients: viewModel.clients,
       packageManager: viewModel.clients.application.packageManager(),
       autoScrollToBottomListenable:
           window?.follow ?? autoScrollToBottomListenable,
-      hasOlderDisplayHistory:
-          background?.hasOlderDisplayHistory ?? hasOlderDisplayHistory,
-      hasNewerDisplayHistory:
-          background?.hasNewerDisplayHistory ?? hasNewerDisplayHistory,
-      isLoadingDisplayWindow:
-          background?.isLoadingDisplayWindow ?? isLoadingDisplayWindow,
+      hasOlderDisplayHistory: active && hasOlderDisplayHistory,
+      hasNewerDisplayHistory: active && hasNewerDisplayHistory,
+      isLoadingDisplayWindow: active && isLoadingDisplayWindow,
       messageNavigation: active ? messageNavigation : null,
       loadLocatorEntries: loadLocatorEntries,
       onRevealMessageForLocator: onRevealMessageForLocator,

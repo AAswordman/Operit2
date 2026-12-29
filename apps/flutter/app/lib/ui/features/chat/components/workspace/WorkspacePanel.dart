@@ -1392,7 +1392,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   Widget _buildTabContent(WorkspaceTab tab, {int paneIndex = 0}) {
     return WorkspaceTabContent(
       tab: tab,
-      pluginHostState: {
+      pluginHostState: tab.kind != WorkspaceTabKind.plugin ? const {} : {
         ..._session.pluginHostState,
         'workspaceId': _workspaceOverviewChatScope?.chats.firstOrNull?.workspaceId,
         'workspaceFolders': [

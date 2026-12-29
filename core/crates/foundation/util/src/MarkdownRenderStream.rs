@@ -1123,6 +1123,16 @@ mod tests {
     }
 
     #[test]
+    fn tilde_fence_only_closes_on_a_matching_run() {
+        let source = "  ~~~~md\n```\n~~~\n## literal\n~~~~~\n\n## outside\n";
+        let blocks = block_bodies(&MarkdownRenderEventStream::fromContent(source.into()));
+        assert!(blocks.iter().any(|(kind, text)| kind.as_deref() == Some("CodeBlock")
+            && text.contains("## literal") && !text.contains("outside")));
+        assert!(blocks.iter().any(|(kind, text)| kind.as_deref() == Some("Header")
+            && text.contains("outside")));
+    }
+
+    #[test]
     fn fenced_blocks_keep_short_or_invalid_closing_lines_literal() {
         for literal in ["```", "```` x", "```` `", "    ````", "```` \t x"] {
             let source =

@@ -169,6 +169,7 @@ class ChatViewModel {
   Stream<ChatWindowUpdate> watchChatWindow(
     String chatId, {
     Stopwatch? timer,
+    void Function(List<ChatUiMessage>)? onFirstMessages,
   }) => Stream.multi((controller) {
     List<ChatUiMessage>? messages;
     core_proxy.ChatState? state;
@@ -183,29 +184,45 @@ class ChatViewModel {
       state = null;
     }
 
-    final window = watchMessages(chatId).listen((value) {
-      if (!ready && messages == null && timer != null) {
-        ClientLogger.v(
-          'chat_switch.messages_received chatId=$chatId elapsedMs=${timer.elapsedMilliseconds} count=${value.length}',
-          tag: 'ChatSwitchTrace',
-          verboseLevel: VerboseLevel.level2,
-        );
-      }
-      messages = value;
-      publish();
-    }, onError: controller.addError);
-    final execution = watchChatState(chatId).listen((value) {
-      if (value.currentChatId != chatId) return;
-      if (!ready && state == null && timer != null) {
-        ClientLogger.v(
-          'chat_switch.state_received chatId=$chatId elapsedMs=${timer.elapsedMilliseconds}',
-          tag: 'ChatSwitchTrace',
-          verboseLevel: VerboseLevel.level2,
-        );
-      }
-      state = value;
-      publish();
-    }, onError: controller.addError);
+    // A half-closed pair can never deliver a complete window again.
+    void watchEnded() {
+      if (!controller.isClosed) controller.close();
+    }
+
+    final window = watchMessages(chatId).listen(
+      (value) {
+        if (!ready && messages == null && timer != null) {
+          ClientLogger.v(
+            'chat_switch.messages_received chatId=$chatId elapsedMs=${timer.elapsedMilliseconds} count=${value.length}',
+            tag: 'ChatSwitchTrace',
+            verboseLevel: VerboseLevel.level2,
+          );
+        }
+        if (!ready && state == null && value.isNotEmpty) {
+          onFirstMessages?.call(value);
+        }
+        messages = value;
+        publish();
+      },
+      onError: controller.addError,
+      onDone: watchEnded,
+    );
+    final execution = watchChatState(chatId).listen(
+      (value) {
+        if (value.currentChatId != chatId) return;
+        if (!ready && state == null && timer != null) {
+          ClientLogger.v(
+            'chat_switch.state_received chatId=$chatId elapsedMs=${timer.elapsedMilliseconds}',
+            tag: 'ChatSwitchTrace',
+            verboseLevel: VerboseLevel.level2,
+          );
+        }
+        state = value;
+        publish();
+      },
+      onError: controller.addError,
+      onDone: watchEnded,
+    );
     controller.onCancel = () =>
         Future.wait([window.cancel(), execution.cancel()]);
   });
@@ -571,8 +588,16 @@ class ChatViewModel {
   }
 
   /// Splits Markdown with the runtime surface that owns this chat.
+  // Preview and confirmed rows can request identical Markdown in the same frame.
+  final _parsing = <String, Future<List<ChatResponseStreamEvent>>>{};
+
   Future<List<ChatResponseStreamEvent>> splitMarkdownContent(String content) {
-    return _chat.splitMarkdownContent(content: content);
+    return _parsing.putIfAbsent(
+      content,
+      () => _chat.splitMarkdownContent(content: content).whenComplete(() {
+        _parsing.remove(content);
+      }),
+    );
   }
 
   Stream<core_proxy.ChatToastEvent?> watchToastEvent() {

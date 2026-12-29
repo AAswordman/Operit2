@@ -16,6 +16,37 @@ import 'support/markdown_event_fixture.dart';
 
 /// Checks package presentation for both stored parts and live receipts.
 void main() {
+  test('proxy rendering accepts the same legacy selector as Core', () {
+    final (name, args) = structuredToolTarget(
+      'package_proxy',
+      ToolCallArguments(
+        values: {
+          'params': ToolArgumentValue.string(
+            text: jsonEncode({
+              'tool_name': 'super_admin:terminal',
+              'params': {
+                'command': 'pwd',
+                'options': [1, true, null],
+              },
+            }),
+          ),
+        },
+      ),
+    );
+    expect(name, 'super_admin:terminal');
+    expect(args!.values['command']!.text, 'pwd');
+    expect(args.values['options']!.items.length, 3);
+  });
+
+  testWidgets('missing tool results never claim success', (tester) async {
+    await tester.pumpWidget(
+      _messageApp([_proxyCall(incomplete: true, includeParams: false)]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.check), findsNothing);
+    expect(find.byIcon(Icons.help_outline_rounded), findsOneWidget);
+  });
+
   testWidgets('attaches repeated and implicit waits to their own proxy', (
     tester,
   ) async {

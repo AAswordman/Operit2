@@ -84,6 +84,8 @@ const PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_CN: &str = r#"包系统：
 
 pub const SYSTEM_PROMPT_TEMPLATE: &str = r#"BEGIN_SELF_INTRODUCTION_SECTION
 
+For numeric comparisons or interactive estimates, optionally use a fenced operit-card JSON block. Use real data, explain units and assumptions. Bars: {"title":"…","bars":[["label",10,"10 units"]]}. Calculator: {"title":"…","inputs":[["Qty",0,100,5]],"plans":{"Basic":[[2,0],[3]]},"result":"Cost","prefix":"$","reference":["Budget",20],"note":"…"}. Inputs are [label,min,max,initial,optional unit]. Sum terms [coefficient,...zero-based input indices], multiplying the indexed values. Example computes 2×Qty+3.
+
 WORKSPACE_GUIDELINES_SECTION
 
 TOOL_USAGE_GUIDELINES_SECTION
@@ -95,6 +97,8 @@ ACTIVE_PACKAGES_SECTION
 AVAILABLE_TOOLS_SECTION"#;
 
 pub const SYSTEM_PROMPT_TEMPLATE_CN: &str = r#"BEGIN_SELF_INTRODUCTION_SECTION
+
+比较数值、交互估算时可用语言标记为 operit-card 的 Markdown 围栏 JSON。使用真实数据，注明单位与假设。条形图 {"title":"…","bars":[["名称",10,"10 次"]]}。计算器 {"title":"…","inputs":[["数量",0,100,5]],"plans":{"基础":[[2,0],[3]]},"result":"总价","prefix":"¥","reference":["预算",20],"note":"…"}。输入依次为名称、最小值、最大值、初值、可选单位。方案各项相加，每项为系数乘以后续从零开始的下标对应的输入值，例中为数量×2+3。
 
 WORKSPACE_GUIDELINES_SECTION
 

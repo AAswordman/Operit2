@@ -167,7 +167,7 @@ Widget _buildMessageBody({
     systemTextColor: colors.systemTextColor,
     userSurfaceStyle: snapshot.surfaceStyleFor(ThemeSurfaceRegion.userBubble),
     aiSurfaceStyle: snapshot.surfaceStyleFor(ThemeSurfaceRegion.aiBubble),
-    userBubbleImageStyle: _userBubbleImageStyle(snapshot),
+    userBubbleImageStyle: userBubbleImageStyle(snapshot),
     aiBubbleImageStyle: _aiBubbleImageStyle(snapshot),
     bubbleUserRoundedCornersEnabled: snapshot.bubbleUserRoundedCornersEnabled,
     bubbleAiRoundedCornersEnabled: snapshot.bubbleAiRoundedCornersEnabled,
@@ -234,7 +234,7 @@ ChatMessageThemeColors resolveChatMessageThemeColors(
 }
 
 /// Builds user bubble image settings from the active theme snapshot.
-BubbleImageStyle? _userBubbleImageStyle(ThemePreferenceSnapshot snapshot) {
+BubbleImageStyle? userBubbleImageStyle(ThemePreferenceSnapshot snapshot) {
   final imagePath = snapshot.bubbleUserImageUri;
   if (!snapshot.bubbleUserUseImage || imagePath == null || imagePath.isEmpty) {
     return null;

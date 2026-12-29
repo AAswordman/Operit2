@@ -150,7 +150,7 @@
   "chatGuideCurrentTurn": "Guide current conversation",
   "chatGuideCurrentTurnDescription": "Apply in a later model request without interrupting this turn",
   "chatWaitForTool": "Send after tools",
-  "chatWaitForToolDescription": "Send now, or wait for running tools to finish (default)",
+  "chatWaitForToolDescription": "Send now, or wait for running tools to finish",
   "chatWaitingWithdrawHint": "Waiting · Hold to move to the queue",
   "chatGuidanceAccepted": "Guidance added for a later model request",
   "chatGuidanceTextOnly": "Guidance supports text only. Remove attachments and the reply target first.",

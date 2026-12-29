@@ -17,6 +17,7 @@ enum FenceLinePhase {
 pub struct StreamMarkdownFencedCodeBlockPlugin {
     include_fences: bool,
     state: PluginState,
+    fence: char,
     opening_fence_len: usize,
     line_fence_len: usize,
     line_indent: usize,
@@ -28,6 +29,7 @@ impl StreamMarkdownFencedCodeBlockPlugin {
         Self {
             include_fences,
             state: PluginState::Idle,
+            fence: '`',
             opening_fence_len: 0,
             line_fence_len: 0,
             line_indent: 0,
@@ -60,7 +62,7 @@ impl StreamMarkdownFencedCodeBlockPlugin {
                 self.line_indent += 1;
                 return self.include_fences;
             }
-            FenceLinePhase::Indent | FenceLinePhase::Marker if c == '`' => {
+            FenceLinePhase::Indent | FenceLinePhase::Marker if c == self.fence => {
                 self.phase = FenceLinePhase::Marker;
                 self.line_fence_len += 1;
                 return self.include_fences;
@@ -115,12 +117,15 @@ impl StreamPlugin for StreamMarkdownFencedCodeBlockPlugin {
             FenceLinePhase::Indent if c == ' ' && self.line_indent < 3 => {
                 self.line_indent += 1;
             }
-            FenceLinePhase::Indent | FenceLinePhase::Marker if c == '`' => {
+            FenceLinePhase::Indent | FenceLinePhase::Marker
+                if matches!(c, '`' | '~') && (self.line_fence_len == 0 || self.fence == c) =>
+            {
+                self.fence = c;
                 self.phase = FenceLinePhase::Marker;
                 self.line_fence_len += 1;
             }
             FenceLinePhase::Marker | FenceLinePhase::Info
-                if self.line_fence_len >= 3 && c != '`' =>
+                if self.line_fence_len >= 3 && (self.fence == '~' || c != '`') =>
             {
                 self.phase = FenceLinePhase::Info;
             }

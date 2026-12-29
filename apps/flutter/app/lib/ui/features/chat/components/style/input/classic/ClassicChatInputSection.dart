@@ -55,7 +55,6 @@ class ClassicChatInputSection extends StatefulWidget {
     this.onDeletePendingQueueMessage,
     this.onEditPendingQueueMessage,
     this.onSendPendingQueueMessage,
-    this.onGuidePendingQueueMessage,
     this.attachments = const <AttachmentInfo>[],
     this.onRemoveAttachment,
     this.onPreviewAttachment,
@@ -96,7 +95,6 @@ class ClassicChatInputSection extends StatefulWidget {
   final ValueChanged<int>? onDeletePendingQueueMessage;
   final ValueChanged<int>? onEditPendingQueueMessage;
   final ValueChanged<int>? onSendPendingQueueMessage;
-  final ValueChanged<int>? onGuidePendingQueueMessage;
   final List<AttachmentInfo> attachments;
   final ValueChanged<String>? onRemoveAttachment;
   final ValueChanged<AttachmentInfo>? onPreviewAttachment;
@@ -508,8 +506,6 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
                   onDeleteMessage: widget.onDeletePendingQueueMessage,
                   onEditMessage: widget.onEditPendingQueueMessage,
                   onSendMessage: widget.onSendPendingQueueMessage,
-                  onGuideMessage: widget.onGuidePendingQueueMessage,
-                  canGuide: processing,
                 ),
               ChatMentionSuggestionPopup(
                 panel: widget.mentionSuggestionPanel,
@@ -855,9 +851,7 @@ class _ClassicInputBody extends StatelessWidget {
               tooltip: showCancelAction
                   ? l10n.cancel
                   : showQueueAction
-                  ? (onWaitForToolMessage == null
-                        ? l10n.chatQueueAddMessage
-                        : l10n.chatWaitForTool)
+                  ? l10n.chatQueueAddMessage
                   : showMissingHost
                   ? l10n.chatRouteClaimHostPrompt
                   : (canSendMessage ? l10n.send : ''),
@@ -865,7 +859,7 @@ class _ClassicInputBody extends StatelessWidget {
                 if (showCancelAction) {
                   onCancelMessage();
                 } else if (showQueueAction) {
-                  (onWaitForToolMessage ?? onQueueMessage)();
+                  onQueueMessage();
                 } else if (showMissingHost || canSendMessage) {
                   onSendMessage();
                 } else {

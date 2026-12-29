@@ -2210,6 +2210,12 @@ _AgentModelSelectorData? _updateCachedThinkingSettings(
   return updated;
 }
 
+/// Popup opening already refreshes cached data. Avoid repeating that work on switches.
+bool hasAgentModelSelectorData(
+  GeneratedCoreProxyClients clients,
+  String? chatId,
+) => _cachedAgentModelSelectorData(clients, chatId) != null;
+
 /// Preloads model selector data for [chatId] so opening the popup renders immediately.
 void prewarmAgentModelSelectorData(
   GeneratedCoreProxyClients clients,

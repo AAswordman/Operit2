@@ -292,16 +292,21 @@ class _ChatAreaState extends State<ChatArea>
     if (!_initialLayoutOriginChosen && widget.messages.isNotEmpty) {
       _initialLayoutOriginChosen = true;
       if (_layoutAnchorTimestamp == null &&
-          _ownsBottomScroll() &&
+          // A read-only preview must start at the same end as the live view.
+          widget.autoScrollToBottomListenable.value &&
+          !widget.hasNewerDisplayHistory &&
+          !widget.isLoadingDisplayWindow &&
           widget.messages.length > 1) {
         _layoutAnchorTimestamp = widget.messages.last.timestamp;
         _layoutAnchorAtBottom = true;
       }
       _layoutAnchorTimestamp ??= widget.messages.first.timestamp;
     }
-    final anchorIndex = widget.messages.indexWhere(
-      (message) => message.timestamp == _layoutAnchorTimestamp,
-    );
+    final anchorIndex = widget.messages.lastOrNull?.timestamp == _layoutAnchorTimestamp
+        ? widget.messages.length - 1
+        : widget.messages.indexWhere(
+            (message) => message.timestamp == _layoutAnchorTimestamp,
+          );
     final centerIndex = anchorIndex < 0 ? 0 : anchorIndex;
     _layoutOriginTopPadding = centerIndex == 0 ? 16 : 0;
     if (centerIndex == 0) _leadingScrollExtent = 0;
@@ -327,13 +332,8 @@ class _ChatAreaState extends State<ChatArea>
                 child: CustomScrollView(
                   key: _scrollLayoutKey,
                   controller: _layoutScrollController,
-                  // Projection and Markdown parsing both cross the async bridge.
-                  // Prepare one screen on either side before bubbles become visible,
-                  // with a cap so tall desktop windows do not mount whole histories.
-                  cacheExtent: math.min(
-                    MediaQuery.sizeOf(context).height,
-                    1200,
-                  ),
+                  // Keep nearby rows ready for a fast scroll.
+                  cacheExtent: math.min(MediaQuery.sizeOf(context).height, 1200.0),
                   // Chat history should stop hard at its boundaries. The
                   // platform default can use bouncing physics, which lets the
                   // transcript move past the bottom and snap back on release.
@@ -1194,8 +1194,11 @@ class _ChatAreaState extends State<ChatArea>
         widget.messages.lastOrNull?.timestamp;
     final messagesChanged = chatChanged || firstChanged || lastChanged ||
         oldWidget.messages.length != widget.messages.length;
-    final timestamps = widget.messages.map((message) => message.timestamp).toSet();
-    if (_layoutAnchorTimestamp != null && !timestamps.contains(_layoutAnchorTimestamp)) {
+    final timestamps = identical(oldWidget.messages, widget.messages) && !chatChanged
+        ? null
+        : widget.messages.map((message) => message.timestamp).toSet();
+    if (timestamps != null && _layoutAnchorTimestamp != null &&
+        !timestamps.contains(_layoutAnchorTimestamp)) {
       _rebaseWindow(timestamps);
     }
     if (firstChanged) _requestedOlderBoundary = null;
@@ -1213,6 +1216,7 @@ class _ChatAreaState extends State<ChatArea>
       _scheduleHistoryLoad(_historyLoadDirection);
       _scheduleMessageAnchorCollection();
     }
+    if (timestamps == null) return;
     if (messagesChanged && widget.messages.isNotEmpty) {
       // Keep only measurements from this window and the immediately previous one.
       final previous = oldWidget.messages.map((message) => message.timestamp).toSet();

@@ -1,4 +1,5 @@
 import 'dart:ui' as ui;
+import 'package:operit2/ui/features/chat/components/style/bubble/BubbleSurface.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,34 +14,54 @@ import 'package:operit2/ui/features/chat/components/style/input/common/ChatWaiti
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 void main() {
-  testWidgets('grey waiting messages withdraw only the long-pressed item', (
+  testWidgets('faded user bubbles withdraw only the long-pressed item', (
     tester,
   ) async {
     final withdrawn = <int>[];
     await tester.pumpWidget(
-      MaterialApp(
-        locale: const Locale('zh'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(
-          body: ChatWaitingMessages(
-            messages: const [
-              PendingQueueMessageItem(id: 7, text: 'first'),
-              PendingQueueMessageItem(id: 9, text: 'second'),
-            ],
-            onWithdraw: withdrawn.add,
+      OperitTheme(
+        initialThemePreferenceSnapshot:
+            UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: MaterialApp(
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: ChatWaitingMessages(
+              messages: const [
+                PendingQueueMessageItem(id: 7, text: 'first'),
+                PendingQueueMessageItem(id: 9, text: 'second'),
+              ],
+              onWithdraw: withdrawn.add,
+            ),
           ),
         ),
       ),
     );
-    expect(find.textContaining('长按撤回'), findsNWidgets(2));
-    expect(
-      tester.widget<Text>(find.text('second')).style?.color,
-      Colors.grey.shade700,
+    expect(find.textContaining('长按撤回'), findsNothing);
+    final surface = find.ancestor(
+      of: find.text('second', findRichText: true),
+      matching: find.byType(BubbleSurface),
     );
-    await tester.tap(find.text('second'));
+    final scheme = Theme.of(tester.element(surface)).colorScheme;
+    expect(
+      tester.widget<BubbleSurface>(surface).color,
+      scheme.primaryContainer,
+    );
+    expect(
+      tester
+          .widget<Opacity>(
+            find.ancestor(of: surface, matching: find.byType(Opacity)).first,
+          )
+          .opacity,
+      .65,
+    );
+    await tester.tap(find.byKey(const ValueKey('chat.waiting.9')));
     expect(withdrawn, isEmpty);
-    await tester.longPress(find.text('first'));
+    await tester.longPress(find.byKey(const ValueKey('chat.waiting.7')));
     expect(withdrawn, [7]);
   });
 
@@ -169,7 +190,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('queued message exposes guide, wait, and withdraw actions', (
+  testWidgets('queued message keeps edit, send and delete without fork', (
     tester,
   ) async {
     final actions = <String>[];
@@ -190,11 +211,9 @@ void main() {
               ),
             ],
             expanded: true,
-            canGuide: true,
             onExpandedChange: (_) {},
             onDeleteMessage: (id) => actions.add('delete:$id'),
             onEditMessage: (id) => actions.add('edit:$id'),
-            onGuideMessage: (id) => actions.add('guide:$id'),
             onSendMessage: (id) => actions.add('send:$id'),
           ),
         ),
@@ -202,10 +221,13 @@ void main() {
     );
 
     await tester.tap(find.byIcon(Icons.edit_note_rounded));
-    await tester.tap(find.byIcon(Icons.call_split_rounded));
+    expect(find.byIcon(Icons.call_split_rounded), findsNothing);
+    final send = find.byIcon(Icons.arrow_upward_rounded);
+    final close = find.byIcon(Icons.close_rounded);
+    expect(tester.getCenter(close).dx - tester.getCenter(send).dx, 46);
     await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
     await tester.tap(find.byIcon(Icons.close_rounded));
-    expect(actions, <String>['edit:7', 'guide:7', 'send:7', 'delete:7']);
+    expect(actions, <String>['edit:7', 'send:7', 'delete:7']);
     expect(tester.takeException(), isNull);
   });
 

@@ -121,17 +121,21 @@ class WorkspaceSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Semantic conversation context forwarded opaquely to independently owned plugin pages.
-  Map<String, Object?> _pluginHostState = const {};
+  // Serialize the window only if a plugin actually requests this revision.
+  Map<String, Object?>? _pluginHostState;
+  Map<String, Object?> Function()? _readPluginState;
 
-  /// Exposes the latest opaque conversation context to all mounted plugin tabs.
-  Map<String, Object?> get pluginHostState => _pluginHostState;
+  Map<String, Object?> get pluginHostState =>
+      _pluginHostState ??= Map.unmodifiable(_readPluginState?.call() ?? const {});
 
-  /// Updates live plugin input independently of the navigation that opened a tab.
-  set pluginHostState(Map<String, Object?> value) {
-    _pluginHostState = Map<String, Object?>.unmodifiable(value);
+  void updatePluginState(Map<String, Object?> Function()? read) {
+    _readPluginState = read;
+    _pluginHostState = null;
     notifyListeners();
   }
+
+  /// A retained workspace must never read a later chat through the old screen.
+  void detachPluginState() => _readPluginState = null;
 
   /// Opens or updates a plugin-owned page without duplicating a docked sidebar view.
   void openPluginPage(PluginWorkspacePresentation presentation) {

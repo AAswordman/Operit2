@@ -129,7 +129,7 @@
   "chatGuideCurrentTurn": "引导当前对话",
   "chatGuideCurrentTurnDescription": "不打断当前任务，在后续模型请求中生效",
   "chatWaitForTool": "等待发送",
-  "chatWaitForToolDescription": "立即发送；有工具正在运行时，等工具执行完毕再发送（默认）",
+  "chatWaitForToolDescription": "立即发送；有工具正在运行时，等工具执行完毕再发送",
   "chatWaitingWithdrawHint": "等待发送 · 长按撤回到待发送列表",
   "chatGuidanceAccepted": "已添加引导，将在后续模型请求中生效",
   "chatGuidanceTextOnly": "引导仅支持文本，请先移除附件和回复目标。",

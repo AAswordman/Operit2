@@ -208,13 +208,51 @@ ToolDisplayDeclaration? toolDisplayFromAttributes(
   core_proxy.ToolCallArguments? arguments,
 ) {
   if (name != 'package_proxy') return (name, arguments);
-  final target = arguments?.values['tool_name'];
-  final payload = arguments?.values['params'];
-  if (target?.tag != 'string' || target!.text.trim().isEmpty) {
+  final outer = arguments?.values;
+  final payload = outer?['params'];
+  var params = payload?.fields;
+  if (payload?.tag == 'string') {
+    try {
+      final decoded = jsonDecode(payload!.text);
+      if (decoded is Map<String, dynamic>) params = _proxyObject(decoded);
+    } on FormatException {
+      // Partial and malformed payloads must not break the rest of the reply.
+    }
+  }
+  // Mirror ToolCall.resolveTarget without changing the actual invocation.
+  var target = outer?['tool_name'];
+  if (target == null &&
+      params != null &&
+      params.values.containsKey('tool_name')) {
+    final values = Map.of(params.values);
+    target = values.remove('tool_name');
+    params =
+        (values.length == 1 ? values['params']?.fields : null) ??
+        core_proxy.ToolCallArguments(values: values);
+  }
+  if (target == null || target.tag != 'string' || target.text.trim().isEmpty) {
     return (name, null);
   }
-  return (target.text, payload?.tag == 'object' ? payload!.fields : null);
+  return (target.text, params);
 }
+
+core_proxy.ToolCallArguments _proxyObject(Map<String, dynamic> object) =>
+    core_proxy.ToolCallArguments(
+      values: object.map((key, value) => MapEntry(key, _proxyValue(value))),
+    );
+
+core_proxy.ToolArgumentValue _proxyValue(Object? value) => switch (value) {
+  String text => core_proxy.ToolArgumentValue.string(text: text),
+  bool flag => core_proxy.ToolArgumentValue.boolean(enabled: flag),
+  num n => core_proxy.ToolArgumentValue.number(number: n),
+  List items => core_proxy.ToolArgumentValue.array(
+    items: items.map(_proxyValue).toList(),
+  ),
+  Map<String, dynamic> fields => core_proxy.ToolArgumentValue.object(
+    fields: _proxyObject(fields),
+  ),
+  _ => core_proxy.ToolArgumentValue.nullValue(),
+};
 
 class ToolPresentation {
   const ToolPresentation({
@@ -495,6 +533,8 @@ class _ToolCallRowState extends State<ToolCallRow>
         presentation.toolName;
     final status = widget.isStreaming
         ? l10n.toolRunning
+        : presentation.isSuccess == null
+        ? presentation.detailsStatus ?? l10n.toolDetailsUnavailable
         : presentation.isSuccess == false
         ? l10n.failed
         : l10n.completed;
@@ -582,9 +622,11 @@ class _ToolCallRowState extends State<ToolCallRow>
                       child: Tooltip(
                         message: status,
                         child: Icon(
-                          presentation.isSuccess == false
-                              ? Icons.error_outline
-                              : Icons.check,
+                          switch (presentation.isSuccess) {
+                            true => Icons.check,
+                            false => Icons.error_outline,
+                            null => Icons.help_outline_rounded,
+                          },
                           size: 14,
                           color: color,
                         ),

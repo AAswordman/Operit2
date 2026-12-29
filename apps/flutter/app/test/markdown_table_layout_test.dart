@@ -17,6 +17,26 @@ import 'support/semantic_markdown_fixture.dart';
 
 /// Verifies table sizing with indivisible math and wrapping prose.
 void main() {
+  testWidgets('pipes inside code and escaped separators stay in one cell', (
+    tester,
+  ) async {
+    final parsed = <String>[];
+    await _pumpTable(
+      tester,
+      r"""| A | B |
+| :--- | ---: |
+| a\|b | `x|y` |
+| --- | --- |
+| ``a`|b`` | c\|""",
+      split: (text) {
+        parsed.add(text);
+        return _splitCell(text);
+      },
+    );
+    expect(parsed, containsAll(['a|b', '`x|y`', '---', '``a`|b``', 'c|']));
+    expect(tester.widget<Table>(find.byType(Table)).children.length, 4);
+  });
+
   testWidgets('table renders image blocks as previewable thumbnails', (
     tester,
   ) async {
@@ -160,10 +180,8 @@ void main() {
       final viewport = tester.getRect(scrollbar);
       final tableRect = tester.getRect(find.byType(Table));
       final blockRect = tester.getRect(find.byType(EnhancedTableBlock));
-      final headerRect = tester.getRect(find.text(headers.first));
-      expect(copyRect.top, greaterThan(viewport.top));
-      expect(copyRect.center.dy, closeTo(headerRect.center.dy, 4));
-      expect(copyRect.right, lessThan(viewport.right));
+      expect(copyRect.top, greaterThanOrEqualTo(viewport.bottom));
+      expect(copyRect.right, lessThanOrEqualTo(blockRect.right));
       expect(viewport.right, closeTo(blockRect.right - tableBorderWidth, 0.01));
       expect(viewport.bottom - 8, greaterThanOrEqualTo(tableRect.bottom));
       final gesture = await tester.startGesture(
@@ -183,7 +201,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         tester.getRect(find.text(headers.last)).right,
-        lessThan(copyRect.left),
+        lessThanOrEqualTo(viewport.right),
       );
       expect(tester.takeException(), isNull);
     },
@@ -229,68 +247,64 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets(
-    'table parsing and shape changes survive page sleep and wake',
-    (tester) async {
-      final semantics = tester.ensureSemantics();
-      final ready = Completer<void>();
-      Future<List<MarkdownStreamEvent>> split(String source) async {
-        await ready.future;
-        return _splitCell(source);
-      }
+  testWidgets('table parsing and shape changes survive page sleep and wake', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final ready = Completer<void>();
+    Future<List<MarkdownStreamEvent>> split(String source) async {
+      await ready.future;
+      return _splitCell(source);
+    }
 
-      await _pumpTable(tester, '| A | B |', retained: true, split: split);
+    await _pumpTable(tester, '| A | B |', retained: true, split: split);
+    await _pumpTable(
+      tester,
+      '| A | B |',
+      retained: true,
+      active: false,
+      split: split,
+    );
+    ready.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    for (var cycle = 0; cycle < 3; cycle++) {
       await _pumpTable(
         tester,
-        '| A | B |',
+        '| A | B | C |\n|---|---|---|\n| one | two | three |',
         retained: true,
-        active: false,
-        split: split,
       );
-      ready.complete();
-      await tester.pumpAndSettle();
+      expect(find.text('three', findRichText: true), findsOneWidget);
       expect(tester.takeException(), isNull);
-      for (var cycle = 0; cycle < 3; cycle++) {
-        await _pumpTable(
-          tester,
-          '| A | B | C |\n|---|---|---|\n| one | two | three |',
-          retained: true,
-        );
-        expect(find.text('three', findRichText: true), findsOneWidget);
-        expect(tester.takeException(), isNull);
-        await _pumpTable(tester, '| A |', retained: true, active: false);
-        expect(tester.takeException(), isNull);
-      }
-      await tester.pumpWidget(const SizedBox.shrink());
+      await _pumpTable(tester, '| A |', retained: true, active: false);
       expect(tester.takeException(), isNull);
-      semantics.dispose();
-    },
-    variant: TargetPlatformVariant.desktop(),
-  );
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+    semantics.dispose();
+  }, variant: TargetPlatformVariant.desktop());
 
   for (final retained in [false, true]) {
-    testWidgets(
-      'streaming table changes shape with retained=$retained',
-      (tester) async {
-        const sources = [
-          '| A |',
-          '| A | B |',
-          '| A | B |\n|---|---|\n| one | two |',
-          '| A | B |\n|---|---|\n| ${r'$\frac{x_i^2+y_i^2}{1+z_i^2}$'} | a longer table value that changes column widths |',
-          '| A | B |\n|---|---|\n| short | ${r'$x$'} |',
-          '| A | B | C |\n|---|---|---|\n| one | two | three |',
-          '| A | B |\n|---|---|\n| one | two |',
-          '| A |\n|---|\n| one |',
-          '| A |',
-        ];
-        for (final source in sources) {
-          await _pumpTable(tester, source, retained: retained);
-          expect(tester.takeException(), isNull);
-          expect(find.text('A', findRichText: true), findsOneWidget);
-        }
-      },
-      variant: TargetPlatformVariant.all(),
-    );
+    testWidgets('streaming table changes shape with retained=$retained', (
+      tester,
+    ) async {
+      const sources = [
+        '| A |',
+        '| A | B |',
+        '| A | B |\n|---|---|\n| one | two |',
+        '| A | B |\n|---|---|\n| ${r'$\frac{x_i^2+y_i^2}{1+z_i^2}$'} | a longer table value that changes column widths |',
+        '| A | B |\n|---|---|\n| short | ${r'$x$'} |',
+        '| A | B | C |\n|---|---|---|\n| one | two | three |',
+        '| A | B |\n|---|---|\n| one | two |',
+        '| A |\n|---|\n| one |',
+        '| A |',
+      ];
+      for (final source in sources) {
+        await _pumpTable(tester, source, retained: retained);
+        expect(tester.takeException(), isNull);
+        expect(find.text('A', findRichText: true), findsOneWidget);
+      }
+    }, variant: TargetPlatformVariant.all());
   }
 
   testWidgets('does not reuse empty cell results for incoming table content', (

@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
@@ -50,6 +51,7 @@ class _PositionPeakController extends ScrollController {
 
 /// Verifies transcript rendering and scroll ownership across asynchronous updates.
 void main() {
+  setUpAll(ClientLogger.initialize);
   for (final style in ['bubble', 'cursor']) {
     testWidgets('$style switch marker edits and deletes its own instruction', (
       tester,
@@ -2569,10 +2571,17 @@ void main() {
       );
       await tester.pumpAndSettle();
       if (entry == 'live switch') {
-        for (final event in await _splitMarkdownContent(
-          '$entry conversation response 79',
-        )) {
-          live.add(event);
+        final part = messages.last.parts.single;
+        live.add(MarkdownStreamEvent(
+          chatId: 'long-chat',
+          eventType: 'messageEvent',
+          value: jsonEncode(AiResponseEvent.partValue(value: part).toJson()),
+        ));
+        for (final event in await _splitMarkdownContent(part.content)) {
+          live.add(MarkdownStreamEvent.fromJson({
+            ...event.toJson(),
+            'chatId': part.partId,
+          }));
         }
         await tester.pumpAndSettle();
       }
@@ -3726,6 +3735,7 @@ Widget _chatArea({
   final owner = bridge ?? _testChatBridge();
   final clients = GeneratedCoreProxyClients(owner);
   final chatArea = ChatArea(
+    isKeyboardVisible: false,
     messages:
         messages ??
         (message == null ? const <ChatUiMessage>[] : <ChatUiMessage>[message]),

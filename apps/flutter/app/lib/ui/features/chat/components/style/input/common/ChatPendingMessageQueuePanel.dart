@@ -17,8 +17,6 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
     required this.onDeleteMessage,
     required this.onEditMessage,
     required this.onSendMessage,
-    this.onGuideMessage,
-    this.canGuide = false,
   });
 
   final List<PendingQueueMessageItem> queuedMessages;
@@ -27,8 +25,6 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
   final ValueChanged<int>? onDeleteMessage;
   final ValueChanged<int>? onEditMessage;
   final ValueChanged<int>? onSendMessage;
-  final ValueChanged<int>? onGuideMessage;
-  final bool canGuide;
 
   @override
   Widget build(BuildContext context) {
@@ -70,12 +66,6 @@ class ChatPendingMessageQueuePanel extends StatelessWidget {
                       onDeleteMessage: onDeleteMessage,
                       onEditMessage: onEditMessage,
                       onSendMessage: onSendMessage,
-                      onGuideMessage:
-                          canGuide &&
-                              item.attachments.isEmpty &&
-                              item.replyToMessage == null
-                          ? onGuideMessage
-                          : null,
                     );
                   },
                 ),
@@ -162,14 +152,12 @@ class _PendingQueueMessageTile extends StatelessWidget {
     required this.onDeleteMessage,
     required this.onEditMessage,
     required this.onSendMessage,
-    this.onGuideMessage,
   });
 
   final PendingQueueMessageItem item;
   final ValueChanged<int>? onDeleteMessage;
   final ValueChanged<int>? onEditMessage;
   final ValueChanged<int>? onSendMessage;
-  final ValueChanged<int>? onGuideMessage;
 
   @override
   Widget build(BuildContext context) {
@@ -217,31 +205,23 @@ class _PendingQueueMessageTile extends StatelessWidget {
               ),
               const SizedBox(width: 2),
             ],
-            if (onGuideMessage != null)
-              ThemeComposerIconTarget(
-                icon: Icons.call_split_rounded,
-                tooltip: context.l10n.chatGuideCurrentTurn,
-                color: textColor,
-                size: 16,
-                targetSize: 32,
-                onTap: () => onGuideMessage!(item.id),
-              ),
             ThemeComposerIconTarget(
               icon: Icons.arrow_upward_rounded,
               tooltip: context.l10n.chatWaitForTool,
               color: textColor,
-              size: 16,
-              targetSize: 32,
+              size: 20,
+              targetSize: 40,
               onTap: onSendMessage == null
                   ? null
                   : () => onSendMessage!(item.id),
             ),
+            const SizedBox(width: 6),
             ThemeComposerIconTarget(
               icon: Icons.close_rounded,
               tooltip: context.l10n.delete,
               color: textColor,
-              size: 16,
-              targetSize: 32,
+              size: 20,
+              targetSize: 40,
               onTap: onDeleteMessage == null
                   ? null
                   : () => onDeleteMessage!(item.id),

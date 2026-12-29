@@ -65,7 +65,6 @@ class AgentChatInputSection extends StatefulWidget {
     this.onDeletePendingQueueMessage,
     this.onEditPendingQueueMessage,
     this.onSendPendingQueueMessage,
-    this.onGuidePendingQueueMessage,
     this.attachments = const <AttachmentInfo>[],
     this.onRemoveAttachment,
     this.onPreviewAttachment,
@@ -108,7 +107,6 @@ class AgentChatInputSection extends StatefulWidget {
   final ValueChanged<int>? onDeletePendingQueueMessage;
   final ValueChanged<int>? onEditPendingQueueMessage;
   final ValueChanged<int>? onSendPendingQueueMessage;
-  final ValueChanged<int>? onGuidePendingQueueMessage;
   final List<AttachmentInfo> attachments;
   final ValueChanged<String>? onRemoveAttachment;
   final ValueChanged<AttachmentInfo>? onPreviewAttachment;
@@ -172,10 +170,20 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   List<core_proxy.ProviderProfile> _modelProfiles = const [];
   bool _draggingFiles = false;
   bool _inputExpanded = false;
-  String _modelLabel =
-      AppLocalizationContext.current.uiAgentChatInputSectionMessage;
+  // Scope display metadata to this runtime. Sending still resolves the actual binding.
+  static final _labels = Expando<Map<String, (String, String, String)>>();
+  Map<String, (String, String, String)> get _chatLabels =>
+      _labels[widget.viewModel.clients.bridge] ??= {};
+  late String _modelLabel;
   String _modelProviderTypeId = '';
   String _modelProviderName = '';
+
+  void _restoreModelLabel() {
+    final saved = _chatLabels[widget.currentChatId];
+    _modelLabel = saved?.$1 ?? AppLocalizationContext.current.model;
+    _modelProviderTypeId = saved?.$2 ?? '';
+    _modelProviderName = saved?.$3 ?? '';
+  }
 
   /// Starts input listeners and observes viewport metric changes.
   @override
@@ -183,6 +191,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.controller.addListener(_handleInputChanged);
+    _restoreModelLabel();
     _watchCurrentModelLabel();
     PluginHotReload.revision.addListener(_requestModelRefresh);
   }
@@ -197,14 +206,13 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
       _modelRefreshContext++;
       _modelResolved = false;
       _modelRefreshRunning = false;
-      _modelLabel = context.l10n.uiAgentChatInputSectionMessage;
-      _modelProviderTypeId = '';
-      _modelProviderName = '';
+      _restoreModelLabel();
       _inputMenuContextGeneration++;
       _removePopupImmediately(_inputMenuPopup, rebuild: false);
       _removePopupImmediately(_modelPopup, rebuild: false);
       _removePopupImmediately(_attachmentPopup, rebuild: false);
       if (oldWidget.viewModel != widget.viewModel) {
+        _modelProfiles = const [];
         _modelBindingSubscription?.cancel();
         _chatModelSubscription?.cancel();
         _modelProfilesSubscription?.cancel();
@@ -544,13 +552,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
       final pending = ToolPkgChatUiCatalog(
         clients: clients,
       ).loadModelSelection(chatId: chatId);
-      if (_modelPopup.entry == null) {
-        prewarmAgentModelSelectorData(
-          clients,
-          chatId,
-          forceRefresh: true,
-          selection: pending,
-        );
+      if (_modelPopup.entry == null &&
+          !hasAgentModelSelectorData(clients, chatId)) {
+        prewarmAgentModelSelectorData(clients, chatId, selection: pending);
       }
       final selection = await pending;
       if (!mounted || generation != _modelLabelGeneration) return;
@@ -563,25 +567,36 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
           break;
         }
       }
-      setState(() {
-        _modelResolved = true;
-        _modelLabel = selection.labelUsing(
-          (modelId) => modelDisplayName(
-            modelId,
-            listedName: listedNameInProfiles(
-              _modelProfiles,
-              providerId: binding?.providerId ?? '',
-              modelId: binding?.modelId ?? '',
-            ),
+      _modelResolved = true;
+      final label = selection.labelUsing(
+        (modelId) => modelDisplayName(
+          modelId,
+          listedName: listedNameInProfiles(
+            _modelProfiles,
+            providerId: binding?.providerId ?? '',
+            modelId: binding?.modelId ?? '',
           ),
-        );
-        _modelProviderTypeId = boundProvider?.providerTypeId ?? '';
-        _modelProviderName = boundProvider?.name ?? '';
+        ),
+      );
+      final type = boundProvider?.providerTypeId ?? '';
+      final name = boundProvider?.name ?? '';
+      if (chatId != null) _chatLabels[chatId] = (label, type, name);
+      if ((_modelLabel, _modelProviderTypeId, _modelProviderName) ==
+          (label, type, name))
+        return;
+      setState(() {
+        _modelLabel = label;
+        _modelProviderTypeId = type;
+        _modelProviderName = name;
       });
     } catch (error, stackTrace) {
       if (!mounted || generation != _modelLabelGeneration) return;
+      _modelResolved = false;
+      if (_chatLabels.containsKey(widget.currentChatId)) {
+        _logModelLabelError(error, stackTrace);
+        return;
+      }
       setState(() {
-        _modelResolved = false;
         _modelLabel =
             context.l10n.uiAgentChatInputSectionRefreshCurrentModelLabel;
         _modelProviderTypeId = '';
@@ -784,8 +799,6 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
                   onDeleteMessage: widget.onDeletePendingQueueMessage,
                   onEditMessage: widget.onEditPendingQueueMessage,
                   onSendMessage: widget.onSendPendingQueueMessage,
-                  onGuideMessage: widget.onGuidePendingQueueMessage,
-                  canGuide: processing,
                 ),
               ChatMentionSuggestionPopup(
                 panel: widget.mentionSuggestionPanel,
@@ -847,8 +860,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
                       onSendMessage: widget.onSendMessage,
                       onQueueMessage: widget.onQueueMessage,
                       onGuideMessage: widget.onGuideMessage,
-                      onWaitForToolMessage:
-                          widget.onWaitForToolMessage,
+                      onWaitForToolMessage: widget.onWaitForToolMessage,
                       onCancelMessage: widget.onCancelMessage,
                       voiceInput: widget.voiceInput,
                       inputExpanded: _inputExpanded,
@@ -1204,9 +1216,7 @@ class _InputBody extends StatelessWidget {
               tooltip: showCancelAction
                   ? l10n.cancel
                   : showQueueAction
-                  ? (onWaitForToolMessage == null
-                        ? l10n.chatQueueAddMessage
-                        : l10n.chatWaitForTool)
+                  ? l10n.chatQueueAddMessage
                   : showMissingHost
                   ? l10n.chatRouteClaimHostPrompt
                   : (canSendMessage ? l10n.send : ''),
@@ -1214,7 +1224,7 @@ class _InputBody extends StatelessWidget {
                 if (showCancelAction) {
                   onCancelMessage();
                 } else if (showQueueAction) {
-                  (onWaitForToolMessage ?? onQueueMessage)();
+                  onQueueMessage();
                 } else if (showMissingHost || canSendMessage) {
                   onSendMessage();
                 } else {

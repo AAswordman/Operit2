@@ -20,7 +20,7 @@ void main() {
   setUp(ClientLogger.initialize);
   for (final agent in [false, true]) {
     testWidgets(
-      '${agent ? 'agent' : 'classic'} sends at the tool boundary by default and keeps explicit queueing',
+      '${agent ? 'agent' : 'classic'} queues by default and keeps explicit tool waiting',
       (tester) async {
         final controller = TextEditingController(text: 'next input');
         final focus = FocusNode();
@@ -49,12 +49,12 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('chat.send')));
         await tester.pumpAndSettle();
-        expect(actions, ['wait']);
+        expect(actions, ['queue']);
         await tester.tap(find.byKey(const ValueKey('chat.send-options')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('chat.send-option.queue')));
+        await tester.tap(find.byKey(const ValueKey('chat.send-option.wait-for-tool')));
         await tester.pumpAndSettle();
-        expect(actions, ['wait', 'queue']);
+        expect(actions, ['queue', 'wait']);
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );

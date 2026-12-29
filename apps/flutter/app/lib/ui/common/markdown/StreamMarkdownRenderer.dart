@@ -11,6 +11,7 @@ import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../interactions/MessagePressShield.dart';
 import 'EnhancedCodeBlock.dart';
+import 'MarkdownDataCard.dart';
 import 'EnhancedTableBlock.dart';
 import 'MarkdownNodeGrouper.dart';
 import 'MarkdownSelectionArea.dart';
@@ -29,6 +30,20 @@ part 'CanvasMarkdownNodeRenderer.dart';
 
 typedef MarkdownContentSplitter =
     Future<List<core_proxy.MarkdownStreamEvent>> Function(String content);
+
+/// Cache hits are synchronous so a complete reply can paint in its first frame.
+FutureOr<List<MarkdownNodeStable>> prepareReplyMarkdown(
+  String content,
+  MarkdownContentSplitter split,
+) {
+  final cached = _staticMarkdownNodeCache.get(content);
+  if (cached != null) return cached;
+  return split(sanitizeUtf16(content)).then((events) {
+    final nodes = markdownNodesFromEvents(events);
+    _staticMarkdownNodeCache.put(content, nodes);
+    return nodes;
+  });
+}
 
 /// Reports whether a Markdown surface is preparing its first content layout.
 class MarkdownLayoutNotification extends Notification {
@@ -59,6 +74,7 @@ class StreamMarkdownRenderer extends StatefulWidget {
     this.initialThinkingExpanded = false,
     this.allowExpandedThinkingFullHeight = false,
     this.selectionRoot = true,
+    this.preparedNodes,
     this.onContentReady,
     this.onStreamDone,
     this.onStreamError,
@@ -82,6 +98,7 @@ class StreamMarkdownRenderer extends StatefulWidget {
   final bool initialThinkingExpanded;
   final bool allowExpandedThinkingFullHeight;
   final bool selectionRoot;
+  final List<MarkdownNodeStable>? preparedNodes;
   final VoidCallback? onContentReady;
   final VoidCallback? onStreamDone;
   final VoidCallback? onStreamError;
@@ -135,6 +152,7 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
         widget.contentStream == null && oldWidget.content != widget.content;
     if (nextRendererId != _rendererId ||
         stateChanged ||
+        widget.preparedNodes != oldWidget.preparedNodes ||
         streamChanged ||
         staticContentChanged) {
       _rendererId = nextRendererId;
@@ -144,7 +162,8 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
         _rendererState.streamParsingCompletedSuccessfully) {
       _notifyContentReady(_startGeneration);
     }
-    if (oldWidget.isStreaming != widget.isStreaming) {
+    if (oldWidget.isStreaming != widget.isStreaming &&
+        widget.contentStream != null) {
       _synchronizeRenderNodes(isStreaming: !_streamDone);
     }
   }
@@ -177,7 +196,8 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
     _staticNodesMicros = 0;
     _staticCacheHit = false;
     if (stream == null) {
-      final cachedNodes = _staticMarkdownNodeCache.get(widget.content);
+      final cachedNodes =
+          widget.preparedNodes ?? _staticMarkdownNodeCache.get(widget.content);
       if (cachedNodes != null) {
         _staticCacheHit = true;
         _rendererState.reset();
@@ -206,8 +226,20 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
       return;
     }
 
+    // Keep the parsed snapshot visible until the first replay frame.
+    final initial =
+        _staticMarkdownNodeCache.get(widget.content) ??
+        (_rendererState.renderNodes.isEmpty
+            ? null
+            : List<MarkdownNodeStable>.of(_rendererState.renderNodes));
     _rendererState.reset();
-    _synchronizeRenderNodes(isStreaming: true);
+    if (initial != null) {
+      _rendererState.renderNodes.addAll(initial);
+      for (var i = 0; i < initial.length; i++) {
+        _rendererState.nodeAnimationStates[_nodeKeyForIndex(_rendererId, i)] =
+            true;
+      }
+    }
     _subscribe(stream);
   }
 
@@ -460,12 +492,13 @@ const double _markdownParagraphBottomPadding = 6;
 const double _markdownListItemBottomPadding = 2;
 const int _markdownViewportWidgetCacheLimit = 128;
 final _StaticMarkdownNodeCache _staticMarkdownNodeCache =
-    _StaticMarkdownNodeCache(maxEntries: 48);
+    _StaticMarkdownNodeCache(maxEntries: 192);
 
 class _StaticMarkdownNodeCache {
   _StaticMarkdownNodeCache({required this.maxEntries});
 
   final int maxEntries;
+  int _characters = 0;
   final LinkedHashMap<String, List<MarkdownNodeStable>> _items =
       LinkedHashMap<String, List<MarkdownNodeStable>>();
 
@@ -479,10 +512,13 @@ class _StaticMarkdownNodeCache {
   }
 
   void put(String content, List<MarkdownNodeStable> nodes) {
-    _items.remove(content);
+    if (content.length > 128 * 1024) return;
+    if (_items.remove(content) == null) _characters += content.length;
     _items[content] = List<MarkdownNodeStable>.unmodifiable(nodes);
-    while (_items.length > maxEntries) {
-      _items.remove(_items.keys.first);
+    while (_items.length > maxEntries || _characters > 512 * 1024) {
+      final oldest = _items.keys.first;
+      _characters -= oldest.length;
+      _items.remove(oldest);
     }
   }
 }

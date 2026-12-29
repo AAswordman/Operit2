@@ -10,6 +10,21 @@ import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileOpene
 
 /// Covers local workspace switching, retained drafts, and asynchronous ownership.
 void main() {
+  test('plugin state projects only the latest window once on demand', () {
+    final session = WorkspaceSession();
+    addTearDown(session.dispose);
+    var reads = 0;
+    session.updatePluginState(() => throw StateError('stale'));
+    session.updatePluginState(() => {'revision': ++reads});
+    expect(reads, 0);
+    expect(session.pluginHostState['revision'], 1);
+    expect(session.pluginHostState['revision'], 1);
+    session.updatePluginState(() => throw StateError('detached'));
+    session.detachPluginState();
+    expect(session.pluginHostState, isEmpty);
+  });
+
+
   test(
     'large files offer details without decoding, while media stays seekable',
     () async {
