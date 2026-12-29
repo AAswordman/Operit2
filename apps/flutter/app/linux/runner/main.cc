@@ -1,5 +1,7 @@
 #include "my_application.h"
+#include "operit_app_identity.h"
 
+#include <dlfcn.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -13,12 +15,22 @@ namespace {
 constexpr const char* const kOperitCliSubcommands[] = {"gateway", "tui",
                                                        "cli",     "daemon",
                                                        "rescue", "install", "uninstall"};
+constexpr char kMossChromeOrigin[] =
+    "chrome-extension://ajelpdgfflpbdelhcaijbdbilmiffkmi/";
 
 }  // namespace
 
 /// Dispatches console commands before creating any Flutter application state.
 int main(int argc, char** argv) {
   if (argc > 1) {
+    if (std::strcmp(argv[1], kMossChromeOrigin) == 0) {
+      if (!g_setenv("OPERIT_DEBUG_VARIANT", OPERIT_DEBUG_ENV_VALUE, TRUE)) return 1;
+      void* library = dlopen("liboperit_flutter_bridge.so", RTLD_NOW | RTLD_LOCAL);
+      if (!library) return 1;
+      const auto run = reinterpret_cast<int (*)()>(
+          dlsym(library, "operit_moss_chrome_native_main"));
+      return run ? run() : 1;
+    }
     for (const char* subcommand : kOperitCliSubcommands) {
       if (std::strcmp(argv[1], subcommand) != 0) {
         continue;

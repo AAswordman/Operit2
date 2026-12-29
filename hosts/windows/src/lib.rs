@@ -65,6 +65,7 @@ pub fn createRuntimeHostManager(
     .withUiAutomationHost(Arc::new(ui_automation::ScriptUiAutomationHost::from_command(
         provider_command.clone(),
     ).with_window_previews(provider_command).with_surface_video(Arc::new(move |_| ui_provider::video_command(&video_directory)))))
+    .withManagedBrowserHost(Arc::new(WindowsBrowserAutomationHost::new()))
     .withHostSecretStore(hostSecretStore)
     .withWebSocketHost(Arc::new(WindowsHttpHost::new()))
     .withHttpServerHost(Arc::new(operit_host_native_common::NativeHttpServerHost))

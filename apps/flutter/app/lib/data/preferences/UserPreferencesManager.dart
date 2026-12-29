@@ -93,6 +93,9 @@ class UserPreferencesManager {
   static final ValueNotifier<bool> chatScrollNavigatorOnLeft =
       ValueNotifier<bool>(false);
 
+  /// Collapse reply activity only when explicitly requested.
+  static final ValueNotifier<bool> minimalChatActivity = ValueNotifier(false);
+
   static final ValueNotifier<LongPastedTextInputSettings>
   longPastedTextInputSettings = ValueNotifier<LongPastedTextInputSettings>(
     const LongPastedTextInputSettings(
@@ -283,6 +286,7 @@ class UserPreferencesManager {
   static const String _KEY_ENTER_SENDS_MESSAGE = 'enter_sends_message';
   static const String _KEY_CHAT_SCROLL_NAVIGATOR_ON_LEFT =
       'chat_scroll_navigator_on_left';
+  static const String _KEY_MINIMAL_CHAT_ACTIVITY = 'minimal_chat_activity';
   static const String _KEY_LONG_PASTED_TEXT_INPUT_THRESHOLD =
       'long_pasted_text_input_threshold';
 
@@ -385,6 +389,23 @@ class UserPreferencesManager {
       _KEY_CHAT_SCROLL_NAVIGATOR_ON_LEFT: enabled,
     });
     chatScrollNavigatorOnLeft.value = enabled;
+  }
+
+  /// An unset choice retains the normal streaming layout.
+  bool _minimalActivityFrom(Map<String, Object?> values) {
+    final value = values[_KEY_MINIMAL_CHAT_ACTIVITY];
+    return value == null ? false : _decodeBool(value);
+  }
+
+  Future<bool> loadMinimalChatActivity() async =>
+      _minimalActivityFrom(await _getValues([_KEY_MINIMAL_CHAT_ACTIVITY]));
+
+  Stream<bool> minimalChatActivityFlow() =>
+      preferencesFlow().map(_minimalActivityFrom).distinct();
+
+  Future<void> saveMinimalChatActivity(bool enabled) async {
+    await _setValues({_KEY_MINIMAL_CHAT_ACTIVITY: enabled});
+    minimalChatActivity.value = enabled;
   }
 
   /// Observes and validates the global long-paste settings from the shared store.

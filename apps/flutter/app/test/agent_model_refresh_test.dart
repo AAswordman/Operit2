@@ -13,6 +13,7 @@ import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatInputSection.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentModelSelectorPopup.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
+import 'package:operit2/ui/features/moss/MossConversation.dart';
 import 'package:operit2/ui/main/navigation/ToolPkgCatalogChangeBus.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
@@ -70,7 +71,7 @@ void main() {
     addTearDown(focus.dispose);
 
     /// Retains the same composer state while changing its conversation.
-    Future<void> mount(String chatId) => tester.pumpWidget(
+    Future<void> mount(String? chatId) => tester.pumpWidget(
       OperitTheme(
         initialThemePreferenceSnapshot:
             UserPreferencesManager.defaultThemePreferenceSnapshot,
@@ -128,7 +129,7 @@ void main() {
     expect(find.text('Updated Model'), findsWidgets);
     expect(find.text('Current Model'), findsNothing);
 
-    await mount('next');
+    await mount(workspaceChatId('next'));
     await tester.pumpAndSettle();
     expect(bridge.bindings.length, 4);
     expect(find.text('Loading...'), findsOneWidget);
@@ -137,6 +138,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Next Model'), findsWidgets);
     expect(find.text('Loading...'), findsNothing);
+
+    // A stale Moss selection must use the empty workspace's default model.
+    await mount(workspaceChatId(mossConversationId));
+    await tester.pumpAndSettle();
+    expect(bridge.chats, isNot(contains(mossConversationId)));
+    expect(find.text('Default Model'), findsWidgets);
+    expect(find.text('Next Model'), findsNothing);
     expect(tester.takeException(), isNull);
 
     await mount('remote');
@@ -169,6 +177,15 @@ class _ModelBridge extends OperitRuntimeBridge {
   /// Returns a controllable binding and the valid empty configuration-owner catalog.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'getModelBindingForFunction') {
+      return encodeCoreLink({
+        'Ok': {
+          'providerId': 'provider',
+          'modelId': 'default-model',
+          'followsChat': false,
+        },
+      });
+    }
     if (request.methodName == 'chatModelBinding') {
       chats.add((request.args as Map)['chatId'] as String);
       final pending = Completer<Uint8List>();

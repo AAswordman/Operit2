@@ -25,6 +25,16 @@ pub(crate) fn schema() -> PreferenceMergeSchema {
     PreferenceMergeSchema {
         stores: vec![
             PreferenceMergeStore::values(
+                operit_util::RuntimeStorageLayout::MOSS_TASKS_PREFERENCES_PATH,
+                false,
+                |storage, _| crate::services::MossScheduleService::task_store(storage),
+            ),
+            PreferenceMergeStore::values(
+                operit_util::RuntimeStorageLayout::MOSS_MEMORY_PREFERENCES_PATH,
+                false,
+                |storage, _| crate::services::MossMemoryService::store(storage),
+            ),
+            PreferenceMergeStore::values(
                 operit_util::RuntimeStorageLayout::CHAT_REPLIES_PREFERENCES_PATH,
                 false,
                 |storage, path| operit_store::PreferencesDataStore::PreferencesDataStore::newWithStorage(storage, path)
@@ -299,6 +309,70 @@ mod tests {
             assert_eq!(self.root.parent().unwrap(), std::env::temp_dir());
             std::fs::remove_dir_all(&self.root).unwrap();
         }
+    }
+
+    #[test]
+    fn moss_task_snapshot_replays_progress_and_removal() {
+        use crate::services::MossScheduleService::task_store;
+        use operit_store::SyncOperationStore::SyncOperationStore;
+        let worker = Fixture::new();
+        let phone = Fixture::new();
+        let source = task_store(worker.host.clone());
+        let replica = task_store(phone.host.clone());
+        let journal = SyncOperationStore::new(worker.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+        let replay = || {
+            let operations = journal.preferenceHistory().unwrap();
+            let results = applyIndependentOperations(phone.host.clone(), &schema(), &[], &operations, |_, _| true);
+            assert!(results.iter().all(|outcome| outcome.result.is_ok()));
+        };
+        let key = stringPreferencesKey("worker/linux/reports");
+        let view = json!({"worker":"linux","id":"reports","status":"waiting_login","stage":"Open site",
+            "dueAt":77, "completedSteps":2, "snapshot":true});
+        source.edit(|data| data.set(&key, view.clone())).unwrap();
+        replay();
+        assert_eq!(replica.data().unwrap().get(&key), Some(&view));
+        source.edit(|data| data.remove(&key)).unwrap();
+        replay();
+        assert!(!replica.data().unwrap().contains(&key));
+    }
+
+    #[test]
+    fn moss_memory_edits_and_removals_replay_on_another_device() {
+        use crate::services::MossMemoryService;
+        use operit_store::SyncOperationStore::SyncOperationStore;
+
+        let server = Fixture::new();
+        let phone = Fixture::new();
+        let source = MossMemoryService::store(server.host.clone());
+        let replica = MossMemoryService::store(phone.host.clone());
+        let journal = SyncOperationStore::new(server.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+        let replay = || {
+            let incoming = journal.preferenceHistory().unwrap();
+            assert!(!incoming.is_empty());
+            let outcomes = applyIndependentOperations(phone.host.clone(), &schema(), &[], &incoming, |_, _| true);
+            assert!(outcomes.iter().all(|outcome| outcome.result.is_ok()));
+        };
+        let key = stringPreferencesKey("entry/experiences/browser");
+        let state = stringPreferencesKey("state");
+        let entry = json!({
+            "path": "experiences/browser", "text": "Group navigation and capture",
+            "version": 1, "updatedAt": 100, "shared": true, "confirmed": true,
+            "source": "user", "evidence": [], "history": []
+        });
+        source.edit(|data| {
+            data.set(&state, json!({"revision": 1, "sharing": true}));
+            data.set(&key, entry.clone());
+        }).unwrap();
+        replay();
+        assert_eq!(replica.data().unwrap().get(&key), Some(&entry));
+        source.edit(|data| {
+            data.remove(&key);
+            data.set(&state, json!({"revision": 2, "sharing": false}));
+        }).unwrap();
+        replay();
+        let snapshot = replica.data().unwrap();
+        assert!(!snapshot.contains(&key));
+        assert_eq!(snapshot.get(&state).unwrap()["sharing"], false);
     }
 
     /// Checks sparse storage, production rendering, invalid drafts and reset on a real host.
@@ -1326,7 +1400,7 @@ mod tests {
 
 /// Supplies a stable host secret interface for legacy encrypted owner fixtures.
 #[cfg(test)]
-fn installTestHostSecrets() {
+pub(crate) fn installTestHostSecrets() {
     struct TestSecrets;
     impl operit_host_api::HostSecretStore for TestSecrets {
         fn readSecret(&self, key: &str) -> operit_host_api::HostResult<Option<Vec<u8>>> {

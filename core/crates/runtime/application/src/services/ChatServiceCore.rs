@@ -39,6 +39,7 @@ use crate::ui::features::chat::webview::workspace::WorkspaceUtils;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
+use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_link::{
     CoreEvent, CoreEventKind, CoreEventStream, CoreStream, CoreStreamSource, CoreValue,
@@ -64,9 +65,10 @@ use operit_providers::runtime_support::{
     ChatConfigurationDisplayResult, ChatConfigurationPurpose, ChatConfigurationRequest,
     ChatConfigurationResult, ProviderRuntimeSupport,
 };
-use operit_store::repository::ChatHistoryManager::ChatImportResult;
+use operit_store::repository::ChatHistoryManager::{ChatImportResult, MOSS_CHAT_ID};
 use operit_store::repository::UsageStatisticsStore::UsageStatisticsStore;
 use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
+use operit_store::CoreNodeBindingStore::CoreNodeBindingStore;
 use operit_store::PreferencesDataStore::{
     combine2, combine4, combine5, mutableStateFlow, MutableStateFlow, StateFlow,
 };
@@ -437,6 +439,35 @@ impl ChatUserMessageStarter {
         ToolPkgInputMenuToggleBridge::invalidateToggleDefinitions(&self.toolPkgHandlerForPluginHooks()?);
         let mut service = self.service.ok_or_else(|| "Chat AI runtime is not initialized".to_string())?;
         if !self.coordinationAvailable { return Err("Chat coordination runtime is not initialized".to_string()); }
+        let is_moss = hookChatId == MOSS_CHAT_ID && turnOptions.persistTurn
+            && turnOptions.continuation.is_none() && turnOptions.nativeExecutionId.is_none()
+            && admittedLease.is_none() && !turnOptions.hideUserMessage;
+        // Serialize only admission and final persistence. Provider and tool
+        // waits all happen after the stream has been handed to its collector.
+        let _admission = if is_moss {
+            let processing = &mut self.delegate.messageProcessingDelegate;
+            let guard = processing.mossAdmission.clone().lock_owned().await;
+            let history = &mut self.delegate.chatHistoryDelegate;
+            if let Some(id) = &processing.mossSubmissionId {
+                let node = CoreNodeIdentityStore::new(history.chatHistoryManager.storageHost()).identity()?.nodeId;
+                if let Some(at) = history.chatHistoryManager.mossSubmissionTimestamp(&node, id)
+                    .map_err(|e| e.to_string())?
+                {
+                    AppLogger::i("MossTurn", &format!("duplicate submission ignored timestamp={at}"));
+                    return Ok(ChatTurnSubmission::Handled(MessageSendResultData {
+                        chatId: hookChatId, message: messageText, aiResponse: JsOptional::Null,
+                        receivedAt: JsOptional::Null, sentAt: at,
+                        outcome: MessageSendOutcome::Committed {
+                            status: operit_plugin_sdk::js_sdk::results::MessageSendStatus::Completed,
+                            userMessageTimestamp: Some(at), assistant: None,
+                        },
+                    }));
+                }
+            }
+            ChatModelBindingService::read(&history.chatHistoryManager, MOSS_CHAT_ID)?;
+            processing.yieldMossForeground(history)?;
+            Some(guard)
+        } else { None };
         self.delegate.sendUserMessage(&mut service, promptFunctionType, participantId,
             Some(hookChatId), messageText, proxySenderNameOverride, chatProviderIdOverride,
             chatModelIdOverride, attachments, replyToMessage, turnOptions, admittedLease).await
@@ -813,6 +844,107 @@ impl ChatServiceCore {
         async move { pending.await.map(|_| ()) }
     }
 
+    /// Accepts a turn on its explicit executor and leaves observation to the chat's flows.
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn submitRoutedChatMessage(
+        &mut self,
+        targetNodeId: String,
+        chatId: String,
+        messageText: String,
+        attachments: Vec<AttachmentInfo>,
+        replyToMessage: Option<ChatMessage>,
+        submitHookHandled: bool,
+    ) -> Result<(), String> {
+        if chatId == MOSS_CHAT_ID {
+            self.requireLocalNode(&targetNodeId)?;
+        } else {
+            self.requireLocalChatExecutor(&chatId, &targetNodeId)?;
+        }
+        if messageText.trim().is_empty() && attachments.is_empty() {
+            return Err("An asynchronous chat turn needs a message or attachment".into());
+        }
+        let turnOptions = ChatTurnOptions {
+            chatInputSubmitRequestedHandled: submitHookHandled,
+            ..ChatTurnOptions::default()
+        };
+        let starter = self.captureUserMessageStarter(Some(chatId.clone()), &turnOptions, None)?;
+        if chatId == MOSS_CHAT_ID {
+            let mut observer = starter.delegate.messageProcessingDelegate.clone_for_core();
+            return defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
+                "moss-routed-submit", Box::new(move || Box::pin(async move {
+                    if let Err(error) = starter.start(PromptFunctionType::CHAT, None, messageText,
+                        None, None, None, attachments, replyToMessage, turnOptions, None).await {
+                        observer.showToast(error);
+                    }
+                })),
+            ).map_err(|error| error.to_string());
+        }
+        let lease = ChatModelBindingService::beginExecution(
+            &self.chatHistoryDelegate.chatHistoryManager,
+            &chatId,
+        )?;
+        let admission = lease.clone();
+        let workerAdmission = lease.clone();
+        let mut observer = starter.delegate.messageProcessingDelegate.clone_for_core();
+        self.messageProcessingDelegate.setInputProcessingStateForChat(
+            chatId.clone(),
+            InputProcessingState::Processing {
+                message: "message_processing".into(),
+            },
+        );
+        let workerChatId = chatId.clone();
+        let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
+            "routed-chat-submit",
+            Box::new(move || {
+                Box::pin(async move {
+                    let result = starter.start(
+                        PromptFunctionType::CHAT, None, messageText, None, None, None,
+                        attachments, replyToMessage, turnOptions, Some(lease),
+                    ).await;
+                    let state = match result {
+                        Ok(ChatTurnSubmission::Pending(_)) => return,
+                        Ok(ChatTurnSubmission::Handled(_)) => InputProcessingState::Idle,
+                        Err(message) => InputProcessingState::Error { message },
+                    };
+                    workerAdmission.whileActive(|| {
+                        observer.setInputProcessingStateForChat(workerChatId, state);
+                    });
+                })
+            }),
+        );
+        if let Err(error) = scheduled {
+            let message = error.to_string();
+            self.messageProcessingDelegate.setInputProcessingStateForChat(
+                chatId,
+                InputProcessingState::Error { message: message.clone() },
+            );
+            return Err(message);
+        }
+        drop(admission);
+        AppLogger::i("RoutedChat", &format!("submit.admitted chatId={chatId} nodeId={targetNodeId}"));
+        Ok(())
+    }
+
+    fn requireLocalNode(&self, targetNodeId: &str) -> Result<(), String> {
+        let local = CoreNodeIdentityStore::new(self.runtimeStorageHost()).identity()?.nodeId;
+        if targetNodeId != local {
+            return Err(format!("Chat execution requires CoreNode {targetNodeId}"));
+        }
+        Ok(())
+    }
+
+    /// Verifies ownership on the receiving Core even if the caller's Binding changed in flight.
+    fn requireLocalChatExecutor(
+        &self, chatId: &str, targetNodeId: &str,
+    ) -> Result<(), String> {
+        self.requireLocalNode(targetNodeId)?;
+        let owner = CoreNodeBindingStore::new(self.runtimeStorageHost())?.binding(chatId)?.nodeId;
+        if owner != targetNodeId {
+            return Err(format!("Chat execution belongs to CoreNode {owner}"));
+        }
+        Ok(())
+    }
+
     /// Receives bounded UTF-8 chunks, then enters the existing turn pipeline.
     /// An explicit empty commit chunk plus EOF is required; an interrupted
     /// upload must never turn its received prefix into a chat message.
@@ -874,7 +1006,13 @@ impl ChatServiceCore {
         }
         if chatIdOverride.is_none() { self.initializeChatHistory()?; }
         let chatId = self.inputChatId(chatIdOverride)?;
-        let service = self.newEnhancedAiServiceForChat(&chatId);
+        let service = if chatId == MOSS_CHAT_ID && turnOptions.continuation.is_none() {
+            self.enhancedAiService.as_ref().map(|base| {
+                EnhancedAIService::new(base.tool_handler.clone(), base.provider_runtime_context.clone())
+            })
+        } else {
+            self.newEnhancedAiServiceForChat(&chatId)
+        };
         let delegate = MessageCoordinationDelegate::forBackgroundWork(
             self.chatHistoryDelegate.clone_for_core(), self.messageProcessingDelegate.clone_for_core());
         Ok(ChatUserMessageStarter {
@@ -1061,6 +1199,9 @@ impl ChatServiceCore {
     #[operit_route_macros::before_change_route]
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn beforeChangeRoute(&mut self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        if chatId == MOSS_CHAT_ID {
+            return std::future::ready(super::MossScheduleService::checkWorkerChange(self.runtimeStorageHost().as_ref()));
+        }
         AppLogger::i(
             "ChatServiceCore",
             &format!("route change preparing chatId={chatId}"),
@@ -1360,6 +1501,112 @@ impl ChatServiceCore {
         async move { manager.ensureRoutedChat(chatId).map_err(|error| error.to_string()) }
     }
 
+    /// Opens the local Moss replica without waiting for any background worker.
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn ensureMossConversation(&mut self, targetNodeId: String) -> Result<String, String> {
+        self.requireLocalNode(&targetNodeId)?;
+        self.chatHistoryDelegate.chatHistoryManager.ensureMossChat(&targetNodeId)
+            .map_err(|error| error.to_string())?;
+        self.chatHistoryDelegate.chatHistoryManager.fileDirectoryForChat(MOSS_CHAT_ID)
+            .map_err(|error| error.to_string())?;
+        if let Some(workers) = &self.messageProcessingDelegate.mossWorkers {
+            super::MossScheduleService::recover_foreground(workers, &mut self.chatHistoryDelegate, &targetNodeId)?;
+        }
+        super::MossMemoryService::initialize(self.runtimeStorageHost(), &self.chatHistoryDelegate.chatHistoryManager)?;
+        Ok(MOSS_CHAT_ID.into())
+    }
+
+    /// Local composer admission. A replay carries its original ID and can be
+    /// acknowledged from storage, even after the process has restarted.
+    pub fn submitMossMessage(
+        &mut self, submissionId: String, messageText: String,
+        attachments: Vec<AttachmentInfo>, replyToMessage: Option<ChatMessage>,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let options = ChatTurnOptions { chatInputSubmitRequestedHandled: true, ..Default::default() };
+        let starter = self.captureUserMessageStarter(Some(MOSS_CHAT_ID.into()), &options, None);
+        async move {
+            if submissionId.is_empty() || submissionId.len() > 80
+                || !submissionId.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || (messageText.trim().is_empty() && attachments.is_empty())
+            {
+                return Err("消息为空或发送标识无效。".into());
+            }
+            let mut starter = starter?;
+            starter.delegate.messageProcessingDelegate.mossSubmissionId = Some(submissionId);
+            starter.start(PromptFunctionType::CHAT, None, messageText, None, None, None,
+                attachments, replyToMessage, options, None).await?;
+            Ok(())
+        }
+    }
+
+    /// Only consume the exact attachment records accepted by the local turn.
+    pub fn consumeMossAttachments(&mut self, submitted: Vec<AttachmentInfo>) {
+        if self.chatHistoryDelegate.currentChatIdFlow.value().as_deref() == Some(MOSS_CHAT_ID) {
+            self.attachments.update(|items| items.retain(|item| !submitted.contains(item)));
+        }
+    }
+
+    pub fn mossTasksFlow(&self) -> StateFlow<serde_json::Value> {
+        super::MossScheduleService::task_flow(self.runtimeStorageHost())
+    }
+
+    /// A local settings panel sends each operation to the authenticated device
+    /// tool route. A forwarded peer request cannot impersonate this entry point.
+    pub fn manageMossNodeSettings(
+        &self, command: serde_json::Value,
+    ) -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        let handler = self.runtimeToolHandler();
+        let local = CoreNodeIdentityStore::new(self.runtimeStorageHost()).identity();
+        async move {
+            super::MossNodeSettings::handle(&handler, &local?.nodeId, command).await
+        }
+    }
+
+    /// Routes task controls to the same owner and cancellation tokens used by the Moss tool.
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn manageMossSchedules(&self, targetNodeId: String, command: serde_json::Value)
+        -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        let admission = self.requireLocalNode(&targetNodeId)
+            .and_then(|_| self.chatHistoryDelegate.requireChatExists(MOSS_CHAT_ID));
+        let storage = self.runtimeStorageHost();
+        let support = self.enhancedAiService.as_ref().map(|s| s.tool_handler.runtimeSupport());
+        async move {
+            admission?;
+            if command["kind"] == "active_browser" {
+                return super::MossScheduleService::active_browser(storage);
+            }
+            support.ok_or("Moss tasks require an initialized AI runtime")?.mossScheduleCommand(command).await
+        }
+    }
+
+    /// A local command is independent of whether the user has opened a MOSS
+    /// chat. Remote node settings and tool calls must use their own admission.
+    pub fn manageLocalMossMemoryCommand(&self, node: &str, command: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.requireLocalNode(node)?;
+        if operit_link::coreForceLocal()
+            || operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolInvocationContext().is_some()
+            || operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolRuntimeContext()
+                .is_some_and(|turn| !turn.isStandaloneCli()) {
+            return Err("请从当前设备的本机 CLI 操作 MOSS 记忆。".into());
+        }
+        super::MossMemoryService::scoped_command(
+            self.runtimeStorageHost(), &self.chatHistoryDelegate.chatHistoryManager, command, true,
+        )
+    }
+
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn manageMossMemory(&self, targetNodeId: String, command: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.requireLocalNode(&targetNodeId)?;
+        self.chatHistoryDelegate.requireChatExists(MOSS_CHAT_ID)?;
+        if command["kind"] == "browser_devices" {
+            let routes = self.runtimeToolHandler().runtimeSupport().moss_routes()?;
+            return Ok(super::MossMemoryService::browser_devices(&routes));
+        }
+        super::MossMemoryService::manage(
+            self.runtimeStorageHost(), &self.chatHistoryDelegate.chatHistoryManager, command,
+        )
+    }
+
     /// Captures shared history and token state before awaiting creation hooks.
     pub fn createNewChat(
         &mut self,
@@ -1457,7 +1704,7 @@ impl ChatServiceCore {
         });
         async move {
             let (service, history) = captured?;
-            let mut api=ChatConfigurationApi::ready(&service.tool_handler).await;
+            let mut api=ChatConfigurationApi::for_chat(&service.tool_handler, Some(&chatId)).await;
             let support=service.provider_runtime_context.support();
             let configuration=api.resolveDisplay(ChatConfigurationRequest {
                 purpose: ChatConfigurationPurpose::Display,
@@ -3761,7 +4008,12 @@ mod chat_deletion_tests {
         setDefaultRuntimeStorageHost(host.clone());
         setDefaultRuntimeSqliteHost(host.clone());
         let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
-        for (id, timestamp) in [("deleted-chat", 30), ("live-chat", 20), ("older-chat", 10)] {
+        for (id, timestamp) in [
+            (MOSS_CHAT_ID, 40),
+            ("deleted-chat", 30),
+            ("live-chat", 20),
+            ("older-chat", 10),
+        ] {
             let mut chat = ChatEntity::new(id.into(), id.into(), timestamp);
             chat.pinned = id == "older-chat";
             chat.displayOrder = -timestamp * 100;
@@ -3769,6 +4021,14 @@ mod chat_deletion_tests {
         }
         let filesystem = VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), host).unwrap();
         let mut core = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, Arc::new(filesystem), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
+        // An older client selected Moss after deletion. Its history remains available to its slot.
+        let manager = core.chatHistoryDelegate.chatHistoryManager.clone();
+        manager.setCurrentChatId(MOSS_CHAT_ID.into()).unwrap();
+        core.chatHistoryDelegate.initialize().unwrap();
+        assert!(core.chatHistoryDelegate.currentChatIdFlow.value().is_none());
+        assert!(manager.currentChatIdFlow().unwrap().is_none());
+        assert_eq!(manager.mostRecentChatId().unwrap().as_deref(), Some(MOSS_CHAT_ID));
+
         core.chatHistoryDelegate.openChatHistory("deleted-chat".into(), true).unwrap();
         let deletedFlow = core.chatHistoryDelegate.chatMessageFlowForChat("deleted-chat".into());
         core.chatHistoryDelegate.chatMessageFlowsByChatId.load()["deleted-chat"].set_value(vec![
@@ -3873,7 +4133,7 @@ mod chat_deletion_tests {
         assert_eq!(local.currentChatIdFlow.value().as_deref(), Some("older-chat"));
         assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("older-chat"));
 
-        // Removing the final chat leaves an empty selection in both runtimes.
+        // Removing the last workspace chat leaves both selections empty even with Moss present.
         assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap()).unwrap().deleteChat("older-chat").unwrap());
         core.applySynchronizedChatDeletion("older-chat".into()).await.unwrap();
         local.clearDeletedChatState("older-chat".into()).unwrap();
@@ -3881,6 +4141,11 @@ mod chat_deletion_tests {
         assert!(core.chatHistoryDelegate.currentChatMessagesSnapshot().is_empty());
         assert!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().is_none());
         assert!(local.currentChatIdFlow.value().is_none());
+
+        local.openChatHistory(MOSS_CHAT_ID.into(), false).unwrap();
+        assert_eq!(local.currentChatIdFlow.value().as_deref(), Some(MOSS_CHAT_ID));
+        assert!(manager.currentChatIdFlow().unwrap().is_none());
+        assert!(core.chatHistoryDelegate.currentChatIdFlow.value().is_none());
 
         // Reuse the same native fixture: the production history manager is process-wide.
         // A completed source turn must hand its lease to the route lifecycle.

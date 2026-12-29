@@ -272,9 +272,18 @@ void FvpPlugin::HandleMethodCall(
       const auto width = (UINT)args[flutter::EncodableValue("width")].LongValue();
       const auto height = (UINT)args[flutter::EncodableValue("height")].LongValue();
 
-      MS_WARN(D3D11CreateDevice(adapter_.Get(), adapter_ ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &dev_, nullptr, &ctx_));
+      const auto handle = args[flutter::EncodableValue("player")].LongValue();
+      const bool directVideo = fvp::live::exists(handle);
+      // Only the live Media Foundation decoder needs D3D11 video interfaces.
+      // MDK draws decoded files into a BGRA render target, including on WARP.
+      const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT |
+                         (directVideo ? D3D11_CREATE_DEVICE_VIDEO_SUPPORT : 0u);
+      MS_WARN(D3D11CreateDevice(adapter_.Get(),
+          adapter_ ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE,
+          nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &dev_, nullptr, &ctx_));
       if (!dev_) {
-          result->Error("device", "create device failed");
+          result->Error("device", directVideo ? "Cannot create a Direct3D video decoder device"
+                                              : "Cannot create a Direct3D playback surface");
           return;
       }
       ComPtr<ID3D10Multithread> mt;
@@ -301,9 +310,8 @@ void FvpPlugin::HandleMethodCall(
           return;
       }
 
-      const auto handle = args[flutter::EncodableValue("player")].LongValue();
       auto player = make_shared<TexturePlayer>(handle, tex, texture_registrar_);
-      if (fvp::live::exists(handle)) {
+      if (directVideo) {
           const auto weak = weak_ptr<TexturePlayer>(player);
           auto decoder = make_unique<fvp::live::MfDecoder>(handle, dev_.Get(), width, height,
               [weak, registrar = texture_registrar_](IMFSample* sample) {

@@ -72,6 +72,13 @@ String peerErrorText(
     'PAIRING_QR_UNAVAILABLE' ||
     'PAIRING_NO_ADDRESS' => l10n.peerReceiverUnavailable,
     'RELAY_UNAVAILABLE' => l10n.peerRelayUnavailable,
+    'RELAY_ENROLLMENT_CONFLICT' => switch (l10n.localeName.split('_').first) {
+      'zh' => '本机已连接另一个中继组。请先在连接设置中确认要使用的中继。',
+      'fr' =>
+        'Cet appareil utilise déjà un autre groupe de relais. Vérifiez le relais dans les paramètres de connexion.',
+      _ =>
+        'This device already uses another relay group. Review the relay in Connection settings.',
+    },
     'PEER_SECURITY' => l10n.peerSecurityFailed,
     'PEER_ROUTER_CLOSED' ||
     'PEER_SERVICE_UNAVAILABLE' => l10n.peerServiceUnavailable,

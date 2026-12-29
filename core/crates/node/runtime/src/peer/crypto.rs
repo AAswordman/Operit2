@@ -672,11 +672,9 @@ impl MultiplexedChannel {
         }
         let key = requestKey(&request)?;
         let (sender, mut receiver) = mpsc::unbounded_channel();
-        self.registerReply(&key, sender)?;
-        if let Err(error) = self.send(PeerMessage::Request(request)).await {
-            self.takeReply(&key);
-            return Err(error);
-        }
+        self.registerReply(&key, sender.clone())?;
+        let _registration = PendingReply { routes: &self.routes, key, sender };
+        self.send(PeerMessage::Request(request)).await?;
         receiver.recv().await.ok_or_else(|| error("Multiplexed response sender closed"))??
             .decodeWith(decodeLinkResponse)
     }
@@ -1050,3 +1048,23 @@ mod scheduler_tests;
 #[cfg(test)]
 #[path = "crypto_fragment_tests.rs"]
 mod fragment_tests;
+
+/// A cancelled or timed-out wait must not remove a newer use of the same key.
+struct PendingReply<'a> {
+    routes: &'a ArcSwap<ChannelRoutes>,
+    key: String,
+    sender: ReplySender,
+}
+
+impl Drop for PendingReply<'_> {
+    fn drop(&mut self) {
+        self.routes.rcu(|routes| {
+            if !routes.pending.get(&self.key).is_some_and(|s| s.same_channel(&self.sender)) {
+                return routes.clone();
+            }
+            let mut next = (**routes).clone();
+            next.pending.remove(&self.key);
+            Arc::new(next)
+        });
+    }
+}

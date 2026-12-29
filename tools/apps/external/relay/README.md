@@ -121,16 +121,28 @@ for peer addresses and run `sample_traffic()` once for the traffic chart.
 
 Give authorized users **one server access token**, `OPERIT_RELAY_TOKEN`, for registration, discovery, dialing and accepting tickets. It does not grant administration. Remove the retired `OPERIT_RELAY_TOKENS` setting when upgrading.
 
-Each device has three fields in **Connection settings → Relay**:
+Set up **Connection settings → Relay** on one trusted device:
 
 - Relay address: the deployment's reachable WS(S) origin.
 - Server access token: provided by the deployment operator; saved privately.
 - Discovery group token: any user-chosen nonempty value, up to 256 UTF-8 bytes.
-  Enter exactly the same value on devices that should discover each other.
 
-Anyone with server access who chooses the same discovery value (even `home` or `家里`) joins that group without operator configuration or a restart. This grants neither device pairing nor Space permissions.
+On another device, use Operit's **Add device → Scan code** and confirm the trusted device.
+With WSS and an enrollment-capable relay, the scanner can reach the showing device even before
+it has any relay settings. After the normal Operit pairing succeeds, it saves the relay group
+and its own receiver key automatically. Existing paired devices that are active in the same
+Space also enroll over their authenticated link when a peer already has relay access. A
+disconnected device with no working path can scan a freshly generated code from the configured
+device, which renews that pairing. Existing relay configurations for a different group are
+protected from replacement.
 
-Clients send a domain-separated SHA-256 group ID. Addresses and QRs contain neither token. The settings API restores the editable group value but never returns the server credential; a blank access field preserves it for the same server.
+Clients send the SHA-256 group identifier, and the relay checks scoped credentials using
+HMAC-SHA-256. The QR grant only dials its specified receiver for up to five minutes.
+The group-scoped credential is delivered on the authenticated pairing channel. The
+deployment access token and receiver keys stay on their own devices. Group access
+confers relay connectivity. Operit independently checks the pairing and Space policy
+for application traffic. The settings API restores the editable group value, and a
+blank access field preserves the saved credential for the same server.
 
 Registration creates a group until its last receiver leaves; queries allocate none. Up to 256 live groups share process socket and bandwidth budgets. Device IDs, receiver ownership, addresses and one-use tickets are isolated per group.
 

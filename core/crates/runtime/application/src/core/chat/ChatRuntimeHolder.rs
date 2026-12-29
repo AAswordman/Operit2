@@ -71,6 +71,7 @@ pub struct ChatRuntimeCoreFactory {
     filesystem: Arc<VisualFileSystem>,
     runtimeDependencies: Option<ChatRuntimeDependencies>,
     pendingQueueStore: Arc<PendingChatQueueStore>,
+    mossWorkers: Option<crate::services::MossScheduleService::Workers>,
 }
 
 impl ChatRuntimeCoreFactory {
@@ -85,6 +86,7 @@ impl ChatRuntimeCoreFactory {
             sqliteHost,
             filesystem,
             runtimeDependencies: None,
+            mossWorkers: None,
             pendingQueueStore: Arc::new(PendingChatQueueStore::new()),
         }
     }
@@ -101,6 +103,7 @@ impl ChatRuntimeCoreFactory {
             storageHost: context.runtimeStorageHost.clone().expect("Chat runtime requires storage"),
             sqliteHost: context.runtimeSqliteHost.clone().expect("Chat runtime requires SQLite"),
             filesystem,
+            mossWorkers: None,
             pendingQueueStore: Arc::new(PendingChatQueueStore::withRuntime(
                 holder, context.hostRuntimeTaskSchedulerHost.clone(),
             )),
@@ -127,6 +130,7 @@ impl ChatRuntimeCoreFactory {
             self.sqliteHost.clone(),
         );
         if let Some(runtimeDependencies) = &self.runtimeDependencies {
+            core.messageProcessingDelegate.mossWorkers = self.mossWorkers.clone();
             core.enhancedAiService = Some(EnhancedAIService::new(
                 runtimeDependencies.toolHandler.clone(),
                 runtimeDependencies.providerRuntimeContext.clone(),
@@ -155,6 +159,17 @@ pub struct ChatRuntimeHolder {
 }
 
 impl ChatRuntimeHolder {
+    /// Share the very same registry as the task panel and background workers.
+    pub(crate) fn bindMossWorkers(&mut self, workers: crate::services::MossScheduleService::Workers) {
+        self.coreFactory.mossWorkers = Some(workers.clone());
+        for core in self.cores.values_mut() {
+            core.messageProcessingDelegate.mossWorkers = Some(workers.clone());
+            if let Some(coordinator) = &mut core.messageCoordinationDelegate {
+                coordinator.messageProcessingDelegate.mossWorkers = Some(workers.clone());
+            }
+        }
+    }
+
     /// Commits a prepared reply once and publishes its canonical record to every open runtime slot.
     #[allow(non_snake_case)]
     pub(crate) fn commitPreparedAssistantMessage(

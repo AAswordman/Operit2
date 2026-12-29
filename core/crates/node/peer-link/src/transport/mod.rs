@@ -97,6 +97,16 @@ impl PeerLink for HostPeerLink {
         HostPeerLink::connectRelay(self, host, source, target, config).await
     }
 
+    async fn connectRelayInvitation(
+        &self,
+        host: Arc<HostManager>,
+        source: PeerEndpoint,
+        target: PeerEndpoint,
+        invitation: &crate::relay_protocol::RelayInvitation,
+    ) -> Result<Arc<dyn PeerConnection>, String> {
+        relay::connect_invitation(&host, source, target, self.maxMessageBytes, invitation).await
+    }
+
     async fn connect(
         &self,
         host: Arc<HostManager>,

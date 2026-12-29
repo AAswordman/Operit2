@@ -23,17 +23,17 @@ tokio::task_local! {
     static CURRENT_EXECUTION: Arc<PackageExecution>;
 }
 
-/// Identifies the authenticated conversation that owns an execution and its output.
+/// A device trial has no chat configuration and never enters package_wait.
 #[derive(Clone, PartialEq, Eq)]
-struct ExecutionOwner {
-    extensionOwner: String,
-    chatId: Option<String>,
+enum ExecutionOwner {
+    Conversation { extensionOwner: String, chatId: Option<String> },
+    Device(String),
 }
 
 impl ExecutionOwner {
     /// Captures ownership independently of mutable package arguments.
     fn fromTurn(turn: &ToolRuntimeContext) -> Self {
-        Self { extensionOwner: turn.extensionOwner.clone(), chatId: turn.callerChatId.clone() }
+        Self::Conversation { extensionOwner: turn.extensionOwner.clone(), chatId: turn.callerChatId.clone() }
     }
 }
 
@@ -63,16 +63,28 @@ struct ExecutionState {
 }
 
 impl PackageExecutionManager {
+    fn allocate(&self, toolName: String, owner: ExecutionOwner) -> Arc<PackageExecution> {
+        Arc::new(PackageExecution {
+            id: format!("package_{}", uuid::Uuid::new_v4().simple()),
+            toolName, owner,
+            completed: self.completed.clone(),
+            state: ArcSwap::from_pointee(ExecutionState::default()),
+        })
+    }
+
+    /// The caller and the running job hold the only references. No model
+    /// can enumerate a device trial or use an execution ID to collect it.
+    pub(crate) fn deviceTrial(&self, toolName: String, origin: &str) -> Result<Arc<PackageExecution>, String> {
+        if origin.is_empty() || origin.trim() != origin {
+            return Err("A device trial requires an exact authenticated origin.".into());
+        }
+        Ok(self.allocate(toolName, ExecutionOwner::Device(origin.into())))
+    }
+
     /// Registers one task before scheduling it so even immediately completed output is observable.
     pub fn create(&self, toolName: String, context: &ToolInvocationContext) -> Result<Arc<PackageExecution>, String> {
         let turn = context.turnSnapshot().ok_or("Package execution requires an authenticated AI turn")?;
-        let execution = Arc::new(PackageExecution {
-            id: format!("package_{}", uuid::Uuid::new_v4().simple()),
-            toolName,
-            owner: ExecutionOwner::fromTurn(turn),
-            completed: self.completed.clone(),
-            state: ArcSwap::from_pointee(ExecutionState::default()),
-        });
+        let execution = self.allocate(toolName, ExecutionOwner::fromTurn(turn));
         self.executions.rcu(|current| {
             let mut executions = (**current).clone();
             executions.insert(execution.id.clone(), execution.clone());
@@ -191,7 +203,7 @@ mod tests {
 
     /// Creates one authenticated scope without consulting runtime storage or package metadata.
     fn owner(chat: &str) -> ExecutionOwner {
-        ExecutionOwner { extensionOwner: "config".into(), chatId: Some(chat.into()) }
+        ExecutionOwner::Conversation { extensionOwner: "config".into(), chatId: Some(chat.into()) }
     }
 
     /// Registers a controlled execution while using the production receipt and wait implementation.
@@ -253,9 +265,24 @@ mod tests {
         execution(&manager, "one", "chat-a");
         assert!(manager.selectOwned(&owner("chat-b"), None).unwrap().is_empty());
         assert!(manager.selectOwned(&owner("chat-b"), Some("one")).is_err());
-        let mut foreign = owner("chat-a");
-        foreign.extensionOwner = "another-config".into();
+        let foreign = ExecutionOwner::Conversation { extensionOwner: "another-config".into(), chatId: Some("chat-a".into()) };
         assert!(manager.selectOwned(&foreign, Some("one")).is_err());
+    }
+
+    #[test]
+    fn device_trials_are_not_addressable_from_a_model_turn() {
+        let manager = PackageExecutionManager::default();
+        let trial = |origin| manager.deviceTrial("library:moss_recall".into(), origin);
+        assert!(trial("").is_err());
+        assert!(trial(" phone").is_err());
+        let a = trial("phone").unwrap();
+        let b = trial("desktop").unwrap();
+        assert!(a.owner != b.owner);
+        assert!(manager.selectOwned(&owner("phone"), Some(&a.id)).is_err());
+        assert!(manager.selectOwned(&a.owner, None).unwrap().is_empty());
+        a.finish(result());
+        assert!(a.receipt(false).success);
+        assert!(manager.executions.load().is_empty());
     }
 
     /// Lists exact recoverable IDs without exposing executions from another conversation or owner.
@@ -268,7 +295,7 @@ mod tests {
         done.receipt(true);
         execution(&manager, "foreign_chat", "chat-b");
         let foreign = Arc::new(PackageExecution {
-            owner: ExecutionOwner { extensionOwner: "other".into(), ..owner("chat-a") },
+            owner: ExecutionOwner::Conversation { extensionOwner: "other".into(), chatId: Some("chat-a".into()) },
             id: "foreign_owner".into(), toolName: "fixture:slow".into(), completed: manager.completed.clone(),
             state: ArcSwap::from_pointee(ExecutionState::default()),
         });

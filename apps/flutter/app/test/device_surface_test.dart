@@ -1221,6 +1221,72 @@ void main() {
     expect(geometry.toSource(const Offset(-50, 100), clamp: true), Offset.zero);
   });
 
+  test('portrait focus crops the sides and pans within the source window', () {
+    const viewport = Size(360, 640);
+    const source = Size(1600, 1000);
+    final focused = DeviceSurfaceGeometry(
+      viewport: viewport,
+      source: source,
+      fill: true,
+    );
+    expect(focused.rect, const Rect.fromLTWH(-332, 0, 1024, 640));
+    expect(focused.toSource(const Offset(180, 320)), const Offset(800, 500));
+    final panned = DeviceSurfaceGeometry(
+      viewport: viewport,
+      source: source,
+      fill: true,
+      pan: const Offset(1000, 1000),
+    );
+    expect(panned.rect.topLeft, Offset.zero);
+    expect(panned.toSource(const Offset(64, 320)), const Offset(100, 500));
+    final full = DeviceSurfaceGeometry(viewport: viewport, source: source);
+    expect(full.toSource(const Offset(180, 20)), isNull);
+    expect(
+      full.toSource(full.toViewer(const Offset(800, 500))),
+      const Offset(800, 500),
+    );
+  });
+
+  testWidgets('snapshot viewer discards a frame received after hiding', (
+    tester,
+  ) async {
+    final bridge = _DeviceBridge();
+    final controller = DeviceSurfaceController(
+      nodeId: 'linux-server',
+      windowId: 'x11:42',
+      clients: GeneratedCoreProxyClients(bridge),
+      useSnapshots: true,
+    );
+    controller.setActive(true);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(bridge.watches, isEmpty);
+    expect(bridge.calls.map((request) => request.methodName), [
+      'deviceSurfaceCapabilities',
+      'captureDeviceFrame',
+    ]);
+    final capture = bridge.calls.last.args as Map;
+    expect(capture['targetNodeId'], 'linux-server');
+    expect(capture['windowId'], 'x11:42');
+    controller.setActive(false);
+    bridge.frame.complete(
+      encodeCoreLink({
+        'Ok': {
+          'data': Uint8List(0),
+          'width': 1280,
+          'height': 800,
+          'sourceWidth': 1280,
+          'sourceHeight': 800,
+        },
+      }),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(controller.snapshot.value, isNull);
+    expect(controller.error, isNull);
+    expect(bridge.calls, hasLength(2));
+    controller.dispose();
+  });
+
   testWidgets(
     'a pending native open stays bound to its device and closes when hidden',
     (tester) async {

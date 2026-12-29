@@ -7,20 +7,37 @@ use operit_peer_link::PeerTransport;
 
 pub const VERSION: u32 = 2;
 pub const RELAY_VERSION: u32 = 3;
+pub const ENROLLMENT_VERSION: u32 = 5;
 const PREFIX: &str = "operit://connect/v2/";
 const RELAY_PREFIX: &str = "operit://connect/v3/";
+const ENROLLMENT_PREFIX: &str = "operit://connect/v5/";
 const MAX_CODE_BYTES: usize = 4096;
 const MAX_ADDRESSES: usize = 8;
 
 /// Keeps invitation credentials inside the runtime rather than UI inspection DTOs.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionInvitation {
     #[serde(rename = "p")] pub info: PeerConnectionInfo,
     #[serde(rename = "i")] pub invitationId: String,
     #[serde(rename = "s")] pub secret: String,
+    #[serde(rename = "r", default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<operit_peer_link::relay_protocol::RelayInvitation>,
 }
 
+impl std::fmt::Debug for ConnectionInvitation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionInvitation").field("info", &self.info).finish_non_exhaustive()
+    }
+}
+
+fn prefix(version: u32) -> &'static str {
+    match version {
+        ENROLLMENT_VERSION => ENROLLMENT_PREFIX,
+        RELAY_VERSION => RELAY_PREFIX,
+        _ => PREFIX,
+    }
+}
 /// Identifies malformed connection codes consistently across all clients.
 fn invalid(message: impl Into<String>) -> CoreLinkError {
     CoreLinkError::new("INVALID_CONNECTION_CODE", message)
@@ -35,7 +52,7 @@ fn require(valid: bool, message: &str) -> Result<(), CoreLinkError> {
 pub fn encode(invitation: &ConnectionInvitation) -> Result<String, CoreLinkError> {
     validate(invitation, "")?;
     let bytes = serde_json::to_vec(invitation).map_err(|error| invalid(error.to_string()))?;
-    let prefix = if invitation.info.version == RELAY_VERSION { RELAY_PREFIX } else { PREFIX };
+    let prefix = prefix(invitation.info.version);
     let code = format!("{prefix}{}", URL_SAFE_NO_PAD.encode(bytes));
     require(code.len() <= MAX_CODE_BYTES, "Connection code is too large")?;
     Ok(code)
@@ -45,7 +62,7 @@ pub fn encode(invitation: &ConnectionInvitation) -> Result<String, CoreLinkError
 pub fn decode(code: &str, localNodeId: &str) -> Result<ConnectionInvitation, CoreLinkError> {
     let code = code.trim();
     require(code.len() <= MAX_CODE_BYTES, "Connection code is too large")?;
-    let payload = code.strip_prefix(PREFIX).or_else(|| code.strip_prefix(RELAY_PREFIX)).ok_or_else(|| {
+    let payload = [PREFIX, RELAY_PREFIX, ENROLLMENT_PREFIX].into_iter().find_map(|prefix| code.strip_prefix(prefix)).ok_or_else(|| {
         if code.starts_with("operit://connect/") {
             CoreLinkError::new("CONNECTION_CODE_VERSION", "This connection code requires a different app version")
         } else { invalid("This is not an Operit device connection code") }
@@ -53,14 +70,14 @@ pub fn decode(code: &str, localNodeId: &str) -> Result<ConnectionInvitation, Cor
     let bytes = URL_SAFE_NO_PAD.decode(payload).map_err(|_| invalid("Connection code is damaged"))?;
     let invitation = serde_json::from_slice(&bytes).map_err(|_| invalid("Connection code has an invalid format"))?;
     validate(&invitation, localNodeId)?;
-    require(code.starts_with(RELAY_PREFIX) == (invitation.info.version == RELAY_VERSION), "Connection code version does not match its contents")?;
+    require(code.starts_with(prefix(invitation.info.version)), "Connection code version does not match its contents")?;
     Ok(invitation)
 }
 
 /// Validates identity, invitation entropy and every advertised endpoint together.
 fn validate(invitation: &ConnectionInvitation, localNodeId: &str) -> Result<(), CoreLinkError> {
     let info = &invitation.info;
-    if !matches!(info.version, VERSION | RELAY_VERSION) {
+    if !matches!(info.version, VERSION | RELAY_VERSION | ENROLLMENT_VERSION) {
         return Err(CoreLinkError::new("CONNECTION_CODE_VERSION", "Unsupported connection code version"));
     }
     if info.nodeId == localNodeId {
@@ -75,10 +92,15 @@ fn validate(invitation: &ConnectionInvitation, localNodeId: &str) -> Result<(), 
     uuid::Uuid::parse_str(&invitation.invitationId).map_err(|_| invalid("Invalid pairing invitation identity"))?;
     let secret = URL_SAFE_NO_PAD.decode(&invitation.secret).map_err(|_| invalid("Invalid pairing invitation secret"))?;
     require(secret.len() == 32, "Invalid pairing invitation secret")?;
+    require(invitation.relay.is_some() == (info.version == ENROLLMENT_VERSION), "Connection code has invalid relay enrollment")?;
+    if let Some(relay) = &invitation.relay {
+        require(relay.valid() && info.addresses.len() == 1 && info.addresses[0].starts_with("relay+wss://"),
+            "Relay enrollment requires a single secure relay address")?;
+    }
     let mut unique = BTreeSet::new();
     for address in &info.addresses {
         let transport = endpointTransport(address)?;
-        require((transport == PeerTransport::Relay) == (info.version == RELAY_VERSION), "Connection code mixes incompatible transports")?;
+        require((transport == PeerTransport::Relay) == matches!(info.version, RELAY_VERSION | ENROLLMENT_VERSION), "Connection code mixes incompatible transports")?;
         require(unique.insert(address), "Connection code contains duplicate addresses")?;
     }
     Ok(())
@@ -165,6 +187,7 @@ mod tests {
             info: PeerConnectionInfo { version: VERSION, nodeId: "core-target".into(), displayName: "我的电脑".into(),
                 addresses: vec!["http://192.168.1.5:37195".into(), "tcp://[fd00::5]:5712".into()] },
             invitationId: uuid::Uuid::new_v4().to_string(), secret: URL_SAFE_NO_PAD.encode([7; 32]),
+            relay: None,
         }
     }
 
@@ -237,6 +260,28 @@ mod tests {
         assert_eq!(decode(&code, "other").unwrap().info, invite.info);
         assert!(decode(&code.replacen(RELAY_PREFIX, PREFIX, 1), "other").is_err());
         invite.info.addresses.push("http://192.168.1.2:37195".into());
+        assert!(encode(&invite).is_err());
+    }
+
+    #[test]
+    fn enrollment_qr_carries_a_dial_grant_and_requires_wss() {
+        use operit_peer_link::relay_protocol as wire;
+        let mut invite = invitation();
+        let receiver = "a".repeat(64);
+        let group = wire::digest("discovery-group", "home");
+        let grant = wire::RelayEnrollment {
+            server: "wss://relay.example.com".into(),
+            accessToken: wire::group_access("test deployment", &group),
+            discoveryToken: "home".into(),
+        };
+        invite.info.version = ENROLLMENT_VERSION;
+        invite.info.addresses = vec![wire::endpoint(&grant.server, &receiver).unwrap()];
+        invite.relay = Some(grant.invitation(&receiver, 300));
+        let code = encode(&invite).unwrap();
+        let decoded = decode(&code, "other").unwrap();
+        assert!(decoded.relay == invite.relay);
+        assert!(!format!("{decoded:?}").contains(&decoded.secret));
+        invite.info.addresses[0] = wire::endpoint("ws://relay.example.com", &receiver).unwrap();
         assert!(encode(&invite).is_err());
     }
 }

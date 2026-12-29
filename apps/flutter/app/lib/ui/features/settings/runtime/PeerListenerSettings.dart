@@ -103,6 +103,8 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
   final _relayServer = TextEditingController();
   final _relayToken = TextEditingController();
   final _relayDiscoveryToken = TextEditingController();
+  String _savedRelayServer = '';
+  String _savedRelayGroup = '';
   Set<PeerTransport> _transports = {};
   PeerListenerCapabilities? _capabilities;
   PeerDiscoveryConfig? _savedDirectory;
@@ -158,6 +160,8 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
       setState(() {
         _relayServer.text = relayServer;
         _relayDiscoveryToken.text = relayDiscoveryToken;
+        _savedRelayServer = relayServer;
+        _savedRelayGroup = relayDiscoveryToken;
         _capabilities = capabilities;
         _updateFields(config);
         _loaded = true;
@@ -220,11 +224,19 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
       );
       await service.stopListening();
       await service.saveLocalHostConfig(config: config);
-      await service.configureRelay(
-        server: relayServer,
-        accessToken: _relayToken.text.trim(),
-        discoveryToken: discoveryToken,
-      );
+      if (relayServer != _savedRelayServer ||
+          discoveryToken != _savedRelayGroup ||
+          _relayToken.text.trim().isNotEmpty) {
+        await service.configureRelay(
+          server: relayServer,
+          accessToken: _relayToken.text.trim(),
+          discoveryToken: discoveryToken,
+        );
+        _savedRelayServer = await service.relayServer();
+        _savedRelayGroup = await service.relayDiscoveryToken();
+        _relayServer.text = _savedRelayServer;
+        _relayDiscoveryToken.text = _savedRelayGroup;
+      }
       _relayToken.clear();
       if (mounted) setState(() => _updateFields(config));
       if (activeTransports.isNotEmpty ||
@@ -347,6 +359,13 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
       icon: Icons.hub_outlined,
       children: [
         Text(l10n.peerRelayReceivingHint, style: helpStyle),
+        Text(switch (Localizations.localeOf(context).languageCode) {
+          'zh' => '自建公网中继只需在一台设备上配置。其他设备扫描 Operit 配对码即可接入。',
+          'fr' =>
+            'Configurez le relais public sur un seul appareil. Les autres le rejoignent en scannant le code de jumelage Operit.',
+          _ =>
+            'Set up the public relay on one device. Other devices join by scanning the Operit pairing code.',
+        }, style: helpStyle),
         TextField(
           key: const ValueKey('peer-relay-server'),
           controller: _relayServer,

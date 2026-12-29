@@ -80,14 +80,6 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                 ),
                 tool(
-                    "get_terminal_info",
-                    "Get terminal platform info and supported terminal types.",
-                    "",
-                    vec![],
-                    "",
-                    "",
-                ),
-                tool(
                     "apply_file",
                     "Applies edits to a file by finding and replacing/deleting a matched content block.",
                     "",
@@ -101,81 +93,14 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                 ),
                 tool(
-                    "create_terminal_session",
-                    "Create or get a terminal session.",
-                    "",
-                    vec![
-                        param("session_name", "string", "terminal session name", true, None),
-                        param("type", "string", "Exact interpreter type, such as bash, zsh, powershell, or shell, as advertised by get_terminal_info. Omission requests the host default. Unsupported types are rejected.", false, None)
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
-                    "execute_in_terminal_session",
-                    "Execute a command in a terminal session and collect full output.",
-                    "",
-                    vec![
-                        param("session_id", "string", "terminal session id", true, None),
-                        param("command", "string", "command to execute", true, None),
-                        param("timeout_ms", "integer", "optional, command timeout in milliseconds", false, Some("1800000".to_string()))
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
                     "execute_in_terminal_session_streaming",
-                    "Execute a command in a terminal session and stream output.",
+                    "Run a command in a live session. A running receipt does not cancel the process.",
                     "",
                     vec![
-                        param("session_id", "string", "terminal session id", true, None),
-                        param("command", "string", "command to execute", true, None),
-                        param("timeout_ms", "integer", "optional, command timeout in milliseconds", false, Some("1800000".to_string()))
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
-                    "execute_hidden_terminal_command",
-                    "Execute a command in a hidden non-PTY terminal executor. Commands using the same executor_key reuse the same hidden login context and are not shown in the visible terminal UI.",
-                    "",
-                    vec![
-                        param("command", "string", "command to execute", true, None),
-                        param("type", "string", "Exact interpreter type, such as bash, zsh, powershell, or shell, as advertised by get_terminal_info. Omission requests the host default. Unsupported types are rejected.", false, None),
-                        param("executor_key", "string", "optional, hidden executor key used to reuse the same background shell context", false, Some("default".to_string())),
-                        param("timeout_ms", "integer", "optional, command timeout in milliseconds", false, Some("120000".to_string()))
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
-                    "input_in_terminal_session",
-                    "Write input to a terminal session. At least one of input or control is required. Typical usage is sending input first, then control=enter to submit.",
-                    "",
-                    vec![
-                        param("session_id", "string", "terminal session id", true, None),
-                        param("input", "string", "text to write to the terminal (can include newlines)", false, None),
-                        param("control", "string", "control key or modifier (e.g. enter/tab/esc/up/down/left/right/home/end/pageup/pagedown, or ctrl with input=c for Ctrl+C)", false, None)
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
-                    "close_terminal_session",
-                    "Close a terminal session.",
-                    "",
-                    vec![
-                        param("session_id", "string", "terminal session id", true, None)
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
-                    "get_terminal_session_screen",
-                    "Get only the current visible PTY screen content for a terminal session (single screen, no scrollback/history).",
-                    "",
-                    vec![
-                        param("session_id", "string", "terminal session id", true, None)
+                        param("session_id", "string", "Original live terminal://node/session handle", true, None),
+                        param("node_id", "string", "Must match the session owner", false, None),
+                        param("command", "string", "Command to execute", true, None),
+                        param("timeout_ms", "integer", "Foreground wait in milliseconds", false, Some("20000".to_string()))
                     ],
                     "",
                     "",
@@ -815,10 +740,12 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                 ),
                 tool(
                     "share_file",
-                    "Share a file with other applications.",
+                    "Request system sharing on the selected node. This does not attach a card to chat.",
                     "",
                     vec![
-                        param("path", "string", "file path", true, None),
+                        param("path", "string", "File path", true, None),
+                        param("node_id", "string", "Target device", false, None),
+                        param("idempotency_key", "string", "Reuse the same key on retry", false, None),
                         param("title", "string", "optional share title", false, Some("\"Share File\"".to_string()))
                     ],
                     "",
@@ -1349,14 +1276,6 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                 ),
                 tool(
-                    "get_terminal_info",
-                    "获取终端平台信息和支持的终端类型。",
-                    "",
-                    vec![],
-                    "",
-                    "",
-                ),
-                tool(
                     "apply_file",
                     "通过查找并替换/删除匹配的内容块来编辑文件。",
                     "",
@@ -1370,81 +1289,14 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                 ),
                 tool(
-                    "create_terminal_session",
-                    "创建或获取终端会话。",
-                    "",
-                    vec![
-                        param("session_name", "string", "终端会话名称", true, None),
-                        param("type", "string", "明确指定解释器类型，如 bash、zsh、powershell 或 shell，以 get_terminal_info 公布的能力为准。省略表示请求 Host 默认终端；不支持的类型直接报错。", false, None)
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
-                    "execute_in_terminal_session",
-                    "在终端会话中执行命令，并一次性返回完整输出。",
-                    "",
-                    vec![
-                        param("session_id", "string", "终端会话 ID", true, None),
-                        param("command", "string", "要执行的命令", true, None),
-                        param("timeout_ms", "integer", "可选，超时时间（毫秒）", false, Some("1800000".to_string()))
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
                     "execute_in_terminal_session_streaming",
-                    "在终端会话中执行命令，并流式返回输出。",
+                    "使用存活的交互会话执行命令，等待到期时进程继续运行。",
                     "",
                     vec![
-                        param("session_id", "string", "终端会话 ID", true, None),
+                        param("session_id", "string", "原样传入存活的 terminal://节点/会话 句柄", true, None),
+                        param("node_id", "string", "必须与句柄所属节点一致", false, None),
                         param("command", "string", "要执行的命令", true, None),
-                        param("timeout_ms", "integer", "可选，超时时间（毫秒）", false, Some("1800000".to_string()))
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
-                    "execute_hidden_terminal_command",
-                    "在隐藏的非 PTY 终端执行器中执行命令。使用相同 executor_key 的命令会复用同一个后台登录上下文，且不会显示在可见终端 UI 中。",
-                    "",
-                    vec![
-                        param("command", "string", "要执行的命令", true, None),
-                        param("type", "string", "明确指定解释器类型，如 bash、zsh、powershell 或 shell，以 get_terminal_info 公布的能力为准。省略表示请求 Host 默认终端；不支持的类型直接报错。", false, None),
-                        param("executor_key", "string", "可选，用于复用同一个后台 shell 上下文的隐藏执行器 key", false, Some("default".to_string())),
-                        param("timeout_ms", "integer", "可选，超时时间（毫秒）", false, Some("120000".to_string()))
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
-                    "input_in_terminal_session",
-                    "向终端会话写入输入。input 与 control 至少传一个。通常先发送 input，再发送 control=enter 提交内容。",
-                    "",
-                    vec![
-                        param("session_id", "string", "终端会话 ID", true, None),
-                        param("input", "string", "要写入终端的文本（可包含换行）", false, None),
-                        param("control", "string", "控制键或修饰键（如 enter/tab/esc/up/down/left/right/home/end/pageup/pagedown，或 control=ctrl 且 input=c 表示 Ctrl+C）", false, None)
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
-                    "close_terminal_session",
-                    "关闭终端会话。",
-                    "",
-                    vec![
-                        param("session_id", "string", "终端会话 ID", true, None)
-                    ],
-                    "",
-                    "",
-                ),
-                tool(
-                    "get_terminal_session_screen",
-                    "获取终端会话当前可见 PTY 屏幕内容（仅一屏，不包含历史滚动缓冲）。",
-                    "",
-                    vec![
-                        param("session_id", "string", "终端会话 ID", true, None)
+                        param("timeout_ms", "integer", "前台等待毫秒数", false, Some("20000".to_string()))
                     ],
                     "",
                     "",
@@ -2084,10 +1936,12 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                 ),
                 tool(
                     "share_file",
-                    "与其他应用程序共享文件。",
+                    "在指定节点请求系统分享，聊天卡片需要单独交付。",
                     "",
                     vec![
                         param("path", "string", "文件路径", true, None),
+                        param("node_id", "string", "目标设备", false, None),
+                        param("idempotency_key", "string", "重试复用原键", false, None),
                         param("title", "string", "可选的共享标题", false, Some("\"Share File\"".to_string()))
                     ],
                     "",

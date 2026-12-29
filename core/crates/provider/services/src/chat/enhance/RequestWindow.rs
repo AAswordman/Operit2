@@ -40,8 +40,9 @@ pub(in crate::chat) struct PreparedRequestWindow {
     historyLength: usize,
     pub(in crate::chat) input: InputEstimate,
     pub(in crate::chat) availableTools: Vec<ToolPrompt>,
-    historyCounts: ContextWindowBreakdown,
-    schemaTokens: i64,
+    pub(in crate::chat) historyCounts: ContextWindowBreakdown,
+    pub(in crate::chat) schemaTokens: i64,
+    pub(in crate::chat) schemaFingerprint: String,
 }
 
 impl PreparedRequestWindow {
@@ -54,14 +55,20 @@ impl PreparedRequestWindow {
         self.breakdown(size)
     }
 
+    pub(in crate::chat) fn reset_history(&mut self) {
+        self.historyLength = 0;
+        self.historyCounts = ContextWindowBreakdown::default();
+    }
+
     /// Each execution owns one append-only history after the final prompt hooks.
     pub(in crate::chat) fn advance(&mut self, history: &[PromptTurn], tools: Vec<ToolPrompt>) {
         if self.availableTools.is_empty() != tools.is_empty() {
-            self.historyLength = 0;
-            self.historyCounts = ContextWindowBreakdown::default();
+            self.reset_history();
         }
         if self.availableTools != tools {
-            self.schemaTokens = schema_tokens(&tools);
+            let schema = StructuredToolCallBridge::buildToolsJson(Some(&tools));
+            self.schemaTokens = schema.as_deref().map_or(0, ChatUtils::estimate_token_count);
+            self.record_schema(schema.as_deref().unwrap_or(""));
             self.availableTools = tools;
         }
         self.appendHistory(history);
@@ -176,7 +183,7 @@ fn count_history(
 }
 
 /// Separates attachment markup from authored user text.
-fn estimate_user_turn_file_and_text_tokens(content: &str) -> (i64, i64) {
+pub(in crate::chat) fn estimate_user_turn_file_and_text_tokens(content: &str) -> (i64, i64) {
     let mut ranges = ChatMarkupRegex::attachment_ranges(content);
     ranges.extend(ChatMarkupRegex::workspace_attachment_ranges(content));
     if ranges.is_empty() {

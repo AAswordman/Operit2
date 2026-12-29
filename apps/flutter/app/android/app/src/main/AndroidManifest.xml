@@ -217,16 +217,18 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
-        <!-- Enables partial repaint on engines that support it (the patched
-             flutter-ohos engine). Stock engines ignore this flag. The Impeller
-             backend is autoselected with its normal fallback chain. -->
-        <!-- Selects the Impeller rendering backend; an empty value keeps
-             engine autoselection, including its driver blacklist. The Android
-             build script sets it through the operitImpellerBackend Gradle
-             property. -->
+        <!-- An empty backend keeps the engine's device-specific selection. -->
         <meta-data
             android:name="io.flutter.embedding.android.ImpellerBackend"
             android:value="${operitImpellerBackend}" />
+        <!-- Use the KHR window swapchain for Vulkan. The operit.19 loader reads
+             EnableHcpp first and defaults SurfaceControl to on from API 34. -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableHcpp"
+            android:value="false" />
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableSurfaceControl"
+            android:value="false" />
         <meta-data
             android:name="io.flutter.embedding.android.EnablePartialRepaint"
             android:value="true" />

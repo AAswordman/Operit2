@@ -100,7 +100,7 @@ async fn stalled_confirmation_closes_the_carrier_without_committing_credentials(
     let pending = Pending {
         version: PAIRING_SERVICE_VERSION, id: "confirmation".into(), clientDeviceId: "self".into(), peerNodeId: "silent-peer".into(),
         endpoint: "127.0.0.1:12345".into(), transport: PeerTransport::Tcp, info: service.state.info.clone(), root: vec![7;32],
-        expires: currentTimeMillis() + PAIRING_LIFETIME_MS, attempts: 0, confirmationCode: None, qrJoinConsent: None, invitationId: None,
+        expires: currentTimeMillis() + PAIRING_LIFETIME_MS, attempts: 0, confirmationCode: None, qrJoinConsent: None, invitationId: None, relayInvitation: None,
     };
     service.state.store.putRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, &pending.id, &pending).unwrap();
     let result = tokio::time::timeout(std::time::Duration::from_millis(100), service.confirmOutboundPairing(&pending.id, "123456"))

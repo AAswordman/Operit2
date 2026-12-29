@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
@@ -72,13 +73,20 @@ class _WorkspaceMediaPreviewState extends State<WorkspaceMediaPreview> {
 }
 
 class WorkspaceAudioPreview extends StatefulWidget {
-  const WorkspaceAudioPreview({
+  WorkspaceAudioPreview({
     super.key,
-    required this.uri,
+    required Uri uri,
     required this.title,
-  });
+  }) : source = UrlSource(uri.toString());
 
-  final Uri uri;
+  /// Plays bytes already verified against the artifact's version.
+  WorkspaceAudioPreview.memory({
+    super.key,
+    required Uint8List bytes,
+    required this.title,
+  }) : source = BytesSource(bytes);
+
+  final Source source;
   final String title;
 
   @override
@@ -112,7 +120,7 @@ class _WorkspaceAudioPreviewState extends State<WorkspaceAudioPreview> {
       }
     }, onError: _onAudioError);
     unawaited(
-      _player.setSourceUrl(widget.uri.toString()).catchError(_onAudioError),
+      _player.setSource(widget.source).catchError(_onAudioError),
     );
   }
 

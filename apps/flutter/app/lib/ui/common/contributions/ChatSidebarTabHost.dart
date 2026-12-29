@@ -113,6 +113,10 @@ class ChatSidebarTabHost extends StatefulWidget {
     this.headerBuilder,
     this.workspaceWithTabsBuilder,
     this.pluginFooter,
+    this.onOpenMoss,
+    this.onReturnToWorkspace,
+    this.mossHeaderBuilder,
+    this.mossSidebar,
   });
 
   final GeneratedCoreProxyClients clients;
@@ -128,6 +132,10 @@ class ChatSidebarTabHost extends StatefulWidget {
 
   /// Optional host navigation outside embedded plugin-owned content.
   final Widget? pluginFooter;
+  final VoidCallback? onOpenMoss;
+  final VoidCallback? onReturnToWorkspace;
+  final Widget Function(VoidCallback openWorkspace)? mossHeaderBuilder;
+  final Widget? mossSidebar;
   final Future<void> Function(String chatId) onActivateChat;
 
   /// Advertises detached windows only when the host can actually open them.
@@ -140,6 +148,8 @@ class ChatSidebarTabHost extends StatefulWidget {
 }
 
 class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
+  static const _mossTabId = 'native.moss';
+
   List<ChatSidebarTab> _tabs = const [];
   Object? _catalogError;
   bool _catalogLoading = true;
@@ -298,10 +308,13 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
     return UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB;
   }
 
-  /// Only the preference stream applies selections, since save replies can arrive late.
-  Future<void> _selectTab(String id) async {
+  /// Persists a tab choice through the shared preference backend.
+  Future<void> _selectTab(String id, {bool activateWorkspace = true}) async {
+    final onReturn = activateWorkspace ? widget.onReturnToWorkspace : null;
     try {
       await _preferences.saveChatSidebarTab(id);
+      if (!mounted) return;
+      onReturn?.call();
     } catch (error) {
       if (mounted) setState(() => _preferenceError = error);
     }
@@ -434,8 +447,9 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
         id: UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB,
         label: context.l10n.uiChatSidebarTabHostLabel,
       ),
+      if (widget.onOpenMoss != null) (id: _mossTabId, label: 'moss'),
     ];
-    final selectedId = _selectedId;
+    final selectedId = widget.mossSidebar == null ? _selectedId : _mossTabId;
     final selected = entries.indexWhere((entry) => entry.id == selectedId);
     return SizedBox(
       key: const ValueKey('chat-sidebar-segmented-switch'),
@@ -488,7 +502,9 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
                                       )
                                     : ValueKey('chat-sidebar-tab:${entry.id}'),
                                 borderRadius: BorderRadius.circular(10),
-                                onTap: entry.id == _preferredId
+                                onTap: entry.id == _mossTabId
+                                    ? widget.onOpenMoss
+                                    : entry.id == selectedId
                                     ? null
                                     : () => unawaited(_selectTab(entry.id)),
                                 child: Center(
@@ -589,24 +605,52 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
   /// pending catalog reads, scroll positions, or local group expansion state.
   @override
   Widget build(BuildContext context) {
-    if (_preferenceError != null) return _error(_preferenceError!);
+    final mossSidebar = widget.mossSidebar;
+    final preferenceError = _preferenceError;
     final selected = _selectedId;
-    if (selected == null) return const Center(child: M3LoadingIndicator());
-    _visitedTabs.add(selected);
-    final available = {
-      UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB,
-      ..._tabs.map((tab) => tab.id),
-      selected,
-    };
-    _visitedTabs.removeWhere((id) => !available.contains(id));
+    if (selected != null) {
+      _visitedTabs.add(selected);
+      final available = {
+        UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB,
+        ..._tabs.map((tab) => tab.id),
+        selected,
+      };
+      _visitedTabs.removeWhere((id) => !available.contains(id));
+    }
+
     return Stack(
       fit: StackFit.expand,
       children: [
         for (final id in _visitedTabs)
           RetainedPage(
             key: ValueKey('sidebar-surface:$id'),
-            active: id == selected,
+            active:
+                id == selected &&
+                mossSidebar == null &&
+                preferenceError == null,
             child: Builder(builder: (context) => _surface(context, id)),
+          ),
+        if (mossSidebar != null || selected == null || preferenceError != null)
+          Column(
+            key: const ValueKey('sidebar-native-header'),
+            children: [
+              if (mossSidebar != null && widget.mossHeaderBuilder != null)
+                widget.mossHeaderBuilder!(
+                  () => unawaited(
+                    _selectTab(
+                      UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB,
+                    ),
+                  ),
+                )
+              else if (widget.onOpenMoss != null)
+                _header(_tabSwitch()),
+              if (mossSidebar != null)
+                Expanded(child: mossSidebar)
+              else if (preferenceError != null)
+                _error(preferenceError)
+              else
+                const Expanded(child: Center(child: M3LoadingIndicator())),
+            ],
           ),
       ],
     );

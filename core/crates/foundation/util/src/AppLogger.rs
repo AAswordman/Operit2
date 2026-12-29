@@ -45,6 +45,7 @@ pub const VERBOSE_LEVEL_5: i32 = 5;
 pub const VERBOSE_LEVEL_6: i32 = 6;
 
 const TOOLPKG_LOG_TAG: &str = "ToolPkg";
+const LOG_EVICTION_MESSAGE: &str = "log file exceeded the size limit; oldest records evicted";
 
 /// Size cap for one log file; crossing it evicts the oldest records.
 const LOG_FILE_MAX_BYTES: i64 = 4 * 1024 * 1024;
@@ -437,6 +438,34 @@ impl AppLogger {
         complete_file_task(|| read_log_file(false)).await
     }
 
+    /// Returns (archive read, explicit eviction marker seen, JSON payloads).
+    /// Keep the two generations in append order, including repeated records.
+    pub async fn retained_info_records(tag: &str) -> Result<(bool, bool, Vec<String>), String> {
+        let (archive, current) = complete_file_task(|| {
+            let file = state().log_file.clone().ok_or("AppLogger log file is not bound")?;
+            let previous = format!("{}.1", file.path);
+            let archive = file.host.fileExists(&previous).map_err(|e| e.to_string())?.exists
+                .then(|| file.host.readFile(&previous).map_err(|e| e.to_string()))
+                .transpose()?;
+            let current = file.host.readFile(&file.path).map_err(|e| e.to_string())?;
+            Ok::<_, String>((archive, current))
+        }).await?;
+
+        // Parsing and JSON validation must never block the next append.
+        let mut evicted = false;
+        let mut records = Vec::new();
+        for text in archive.iter().chain(std::iter::once(&current)) {
+            for (entry_tag, body) in text.lines().filter_map(info_line) {
+                if entry_tag == "AppLogger" && body == LOG_EVICTION_MESSAGE {
+                    evicted = true;
+                } else if entry_tag == tag && serde_json::from_str::<serde_json::Value>(body).is_ok() {
+                    records.push(body.to_owned());
+                }
+            }
+        }
+        Ok((archive.is_some(), evicted, records))
+    }
+
     /// Reads the ToolPkg log file as text.
     pub async fn package_text() -> Result<String, String> {
         complete_file_task(|| read_log_file(true)).await
@@ -803,7 +832,7 @@ fn evict_log_file_oldest(
         ));
     };
     let mut trimmed = format!(
-        "{} I/AppLogger: log file exceeded the size limit; oldest records evicted\n",
+        "{} I/AppLogger: {LOG_EVICTION_MESSAGE}\n",
         format_timestamp_ms(operit_host_api::TimeUtils::currentTimeMillisU128())
     );
     trimmed.push_str(&kept);
@@ -899,6 +928,19 @@ fn read_log_file(package_log: bool) -> Result<String, String> {
     }
     .ok_or_else(|| "AppLogger log file is not bound".to_string())?;
     file.host.readFile(&file.path).map_err(|error| error.to_string())
+}
+
+/// Accept exactly the clock and INFO header emitted by format_log_line.
+fn info_line(line: &str) -> Option<(&str, &str)> {
+    let bytes = line.as_bytes();
+    if !matches!(bytes, [
+        b'0'..=b'2', b'0'..=b'9', b':', b'0'..=b'5', b'0'..=b'9', b':',
+        b'0'..=b'5', b'0'..=b'9', b'.', b'0'..=b'9', b'0'..=b'9', b'0'..=b'9',
+        b' ', b'I', b'/', ..
+    ]) || (bytes[0] == b'2' && bytes[1] > b'3') {
+        return None;
+    }
+    line[15..].split_once(": ")
 }
 
 /// Formats one runtime log record with its timestamp and error details.

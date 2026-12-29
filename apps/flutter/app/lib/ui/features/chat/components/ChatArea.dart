@@ -22,12 +22,20 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../theme/OperitTheme.dart';
 import '../viewmodel/ChatViewModel.dart';
+import '../../moss/MossChrome.dart';
+import '../../moss/MossConversation.dart';
+import '../../moss/MossReceiptLink.dart';
+import '../../moss/MossAskPanel.dart';
+import '../../moss/MossReplyActivity.dart';
+import '../../moss/MossResultCards.dart';
+import '../../moss/MossTaskReceipt.dart';
 import 'ChatLayoutMetrics.dart';
 import 'ChatMessageExtent.dart';
 import 'MessageContextMenu.dart';
 import 'MessageCopyPreview.dart';
 import 'ChatScrollNavigator.dart';
 import 'NewChatIntro.dart';
+import 'part/StructuredMessagePartRenderer.dart' show ChatReplyStreamScope;
 import 'SwitchMessageDetails.dart';
 import 'style/ThemedChatMessage.dart';
 import '../../../common/contributions/EmbeddedPluginSurfaceCatalog.dart';
@@ -117,7 +125,7 @@ class ChatArea extends StatefulWidget {
   final MessageSelectionAction onSelectMessageToEdit;
   final MessageTimestampAction onRegenerateMessage;
   final ValueChanged<ChatUiMessage> onInsertSummary;
-  final MessageTimestampAction onCreateBranch;
+  final MessageTimestampAction? onCreateBranch;
   final ValueChanged<ChatUiMessage> onReplyToMessage;
   final MessageVoiceAction onPlayVoice;
   final MessageTimestampSelectionAction onToggleMultiSelectMode;
@@ -169,6 +177,7 @@ class _ChatAreaState extends State<ChatArea>
   late final Ticker _bottomFollowTicker;
   int? _bottomFollowLastFrameMicroseconds;
   bool _bottomFollowCompleting = false;
+  bool _awaitingTailDescriptor = false;
   bool _restoringBottomSnapshot = false;
   double? _lastScrollMaxExtent;
   int? _pendingJumpToMessageTimestamp;
@@ -178,6 +187,7 @@ class _ChatAreaState extends State<ChatArea>
   bool _layoutAnchorAtBottom = false;
   double _leadingScrollExtent = 0;
   double _layoutOriginTopPadding = 16;
+  double _headerInset = 0;
   bool _initialLayoutOriginChosen = false;
   ScrollDirection _historyLoadDirection = ScrollDirection.idle;
   bool _historyLoadScheduled = false;
@@ -185,6 +195,7 @@ class _ChatAreaState extends State<ChatArea>
   int? _requestedOlderBoundary;
   int? _requestedNewerBoundary;
   Key _scrollLayoutKey = UniqueKey();
+  Key? _rowLayoutKey;
   static const _centerSliverKey = ValueKey<String>('chat-message-center');
   late final _ChatLayoutScrollController _layoutScrollController;
 
@@ -204,7 +215,11 @@ class _ChatAreaState extends State<ChatArea>
       shouldAlignBottom: _shouldAlignBottomDuringLayout,
       shouldInitiallyAlignBottom: _ownsBottomScroll,
       hasBottomLayoutOrigin: () => _layoutAnchorAtBottom,
-      leadingScrollExtent: () => _leadingScrollExtent,
+      leadingScrollExtent: () => _leadingScrollExtent +
+          (_layoutOriginTopPadding == 0 ? _headerInset : 0),
+      revealInset: () => !_layoutAnchorAtBottom && _layoutOriginTopPadding == 0
+          ? _headerInset
+          : 0,
       layoutOriginTopPadding: () => _layoutOriginTopPadding,
     );
     _bottomFollowTicker = createTicker(_tickBottomFollow);
@@ -255,7 +270,11 @@ class _ChatAreaState extends State<ChatArea>
     // 消息列表两侧留白来自主题设置（默认 16dp），两段 sliver 用同一个值，
     // 保证向上滚动时左右边界不跳变。
     final themeSnapshot = OperitTheme.of(context).themePreferenceSnapshot;
-    final horizontalInset = themeSnapshot.chatContentHorizontalPadding;
+    final moss = widget.currentChatId == mossConversationId;
+    _headerInset = moss ? MossReplica.headerHeightOf(context) : 0;
+    final horizontalInset = moss
+        ? 0.0
+        : themeSnapshot.chatContentHorizontalPadding;
     final hasThemeBackground =
         themeSnapshot.useBackgroundImage &&
         (themeSnapshot.backgroundImageUri?.trim().isNotEmpty ?? false);
@@ -268,6 +287,28 @@ class _ChatAreaState extends State<ChatArea>
 
     if (itemCount == 0) {
       _disposeRowExtents();
+      if (widget.currentChatId == mossConversationId) {
+        final greeting = MossReplica.greetingOf(context);
+        if (greeting == null || widget.isLoading || widget.isLoadingDisplayWindow ||
+            widget.hasOlderDisplayHistory || widget.hasNewerDisplayHistory) {
+          return const SizedBox.shrink();
+        }
+        return Center(
+          child: SingleChildScrollView(
+            primary: false,
+            padding: EdgeInsets.fromLTRB(28, 32 + _headerInset, 28, 32),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 410),
+              child: Text(
+                greeting,
+                key: const ValueKey('moss-empty-greeting'),
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(height: 1.55),
+              ),
+            ),
+          ),
+        );
+      }
       return ValueListenableBuilder<bool>(
         valueListenable: newChatIntroActive,
         builder: (context, introActive, _) =>
@@ -278,7 +319,7 @@ class _ChatAreaState extends State<ChatArea>
     final rowExtents = List<ChatMessageExtent>.generate(itemCount, (index) {
       final key = _extentKeyForIndex(index);
       final extent = _rowExtents.putIfAbsent(key, ChatMessageExtent.new);
-      extent.updateTrailingSpacing(index == itemCount - 1 ? 0 : 8);
+      extent.updateTrailingSpacing(index == itemCount - 1 ? 0 : _rowGap);
       return extent;
     }, growable: false);
     // Start at the tail instead of laying out from the oldest row and then
@@ -301,10 +342,10 @@ class _ChatAreaState extends State<ChatArea>
       (message) => message.timestamp == _layoutAnchorTimestamp,
     );
     final centerIndex = anchorIndex < 0 ? 0 : anchorIndex;
-    _layoutOriginTopPadding = centerIndex == 0 ? 16 : 0;
+    _layoutOriginTopPadding = centerIndex == 0 ? 16 + _headerInset : 0;
     if (centerIndex == 0) _leadingScrollExtent = 0;
     // Reset sliver indices when the origin moves, keeping the active drag and fling.
-    final listKey = ValueKey(_layoutAnchorTimestamp);
+    final listKey = ValueKey((_layoutAnchorTimestamp, _rowLayoutKey));
     // A sidebar width animation changes constraints, not message data. Reuse
     // this viewport so LayoutBuilder does not recreate the scroll view's delegate and
     // rebuild all visible rows on every animation frame.
@@ -349,7 +390,7 @@ class _ChatAreaState extends State<ChatArea>
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(
                           horizontalInset,
-                          16,
+                          16 + _headerInset,
                           horizontalInset,
                           0,
                         ),
@@ -402,6 +443,7 @@ class _ChatAreaState extends State<ChatArea>
                           UserPreferencesManager.chatScrollNavigatorOnLeft,
                       builder: (context, onLeft, _) => ChatScrollNavigator(
                         onLeft: onLeft,
+                        showRail: !moss,
                         messages: widget.messages,
                         currentChatId: widget.currentChatId,
                         scrollController: widget.scrollController,
@@ -449,10 +491,12 @@ class _ChatAreaState extends State<ChatArea>
     );
   }
 
-  /// Includes the history's top padding in the distance before the layout origin.
+  /// Floating chrome is counted by the controller, even if only its height changes.
   void _recordLeadingScrollExtent(double extent) {
     _leadingScrollExtent = extent + 16;
   }
+
+  double get _rowGap => widget.currentChatId == mossConversationId ? 18 : 8;
 
   /// Builds one chronological row shared by both growth directions.
   Widget _buildListRow(int index, int itemCount) {
@@ -475,11 +519,12 @@ class _ChatAreaState extends State<ChatArea>
       );
     }
     final rowKey = _rowKeyForIndex(index);
+    final moss = widget.currentChatId == mossConversationId;
     return observeChatMessageExtent(
       key: ValueKey<Key>(rowKey),
       extent: _rowExtents[_extentKeyForIndex(index)]!,
       child: Padding(
-        padding: EdgeInsets.only(bottom: index == itemCount - 1 ? 0 : 8),
+        padding: EdgeInsets.only(bottom: index == itemCount - 1 ? 0 : _rowGap),
         child: SizeChangedLayoutNotifier(
           key: rowKey,
           child: NotificationListener<MarkdownSnapshotLayoutNotification>(
@@ -489,11 +534,38 @@ class _ChatAreaState extends State<ChatArea>
             child: _LiveBottomStreamSizeObserver(
               observesGrowth: observesLiveBottomGrowth,
               onSizeGrown: _scheduleBottomFollow,
-              child: _ChatAreaContentColumn(child: child),
+              child: _ChatAreaContentColumn(
+                moss: moss,
+                child: moss && index < widget.messages.length
+                    ? _mossTimedRow(index, child)
+                    : child,
+              ),
             ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _mossTimedRow(int index, Widget child) {
+    final at = widget.messages[index].timestamp;
+    if (at <= 0 || at > 8640000000000000) return child;
+    final previous = index == 0 ? null : widget.messages[index - 1].timestamp;
+    final show =
+        previous == null ||
+        previous <= 0 ||
+        previous > 8640000000000000 ||
+        at - previous >= const Duration(minutes: 30).inMilliseconds ||
+        !DateUtils.isSameDay(
+          DateTime.fromMillisecondsSinceEpoch(at),
+          DateTime.fromMillisecondsSinceEpoch(previous),
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (show) MossTimeMarker(timestamp: at),
+        KeyedSubtree(key: ValueKey(at), child: child),
+      ],
     );
   }
 
@@ -922,13 +994,10 @@ class _ChatAreaState extends State<ChatArea>
 
   /// Reports whether the visible bottom message is receiving live AI output.
   bool _hasLiveBottomStream() {
-    final message = widget.messages.lastOrNull;
-    return message != null &&
-        message.sender == 'ai' &&
-        message.contentStream != null;
+    return _isStreamingMessage(widget.messages.length - 1);
   }
 
-  /// Returns to the latest bottom without replacing the transcript's layout origin.
+  /// Requests the latest window before resolving its bottom.
   Future<void> _scrollToBottomFromNavigator() async {
     _historyLoadDirection = ScrollDirection.idle;
     _clearPendingMessageJump();
@@ -940,7 +1009,7 @@ class _ChatAreaState extends State<ChatArea>
       await widget.onShowLatestDisplayWindow();
     }
     if (!mounted || generation != _messageNavigationGeneration) return;
-    if (_pendingScrollToBottom) _applyPendingNavigation();
+    if (_pendingScrollToBottom) setState(_applyPendingNavigation);
   }
 
   /// Reveals a timestamp and ignores completions superseded by user navigation.
@@ -996,7 +1065,18 @@ class _ChatAreaState extends State<ChatArea>
       _pendingScrollToBottom = false;
       _pendingJumpToMessageTimestamp = null;
       widget.onAutoScrollToBottomChanged(true);
-      _layoutScrollController.alignBottom();
+      final tail = widget.messages.last.timestamp;
+      final rebase = widget.messages.length > 1 &&
+          _messageKeys[tail]?.currentContext == null;
+      if (rebase) {
+        // A pixel jump through an unbuilt SliverList constructs every skipped
+        // row. Start both lists at the tail, keeping the viewport and position.
+        _layoutAnchorTimestamp = tail;
+        _layoutAnchorAtBottom = true;
+        _rowLayoutKey = UniqueKey();
+        _lastScrollMaxExtent = null;
+      }
+      _layoutScrollController.alignBottom(rebase: rebase);
       _scheduleMessageAnchorCollection();
       return;
     }
@@ -1150,7 +1230,10 @@ class _ChatAreaState extends State<ChatArea>
       _initialLayoutOriginChosen = false;
       _scrollLayoutKey = UniqueKey();
     }
-    if (_bottomStreamCompleted(oldWidget)) {
+    final wasAwaitingDescriptor = _awaitingTailDescriptor;
+    _awaitingTailDescriptor = _isLiveTailSnapshotGap(oldWidget);
+    if (!_awaitingTailDescriptor &&
+        _bottomStreamCompleted(oldWidget, wasAwaitingDescriptor)) {
       _beginBottomFollowCompletion();
     }
     final firstChanged = oldWidget.messages.firstOrNull?.timestamp !=
@@ -1244,6 +1327,12 @@ class _ChatAreaState extends State<ChatArea>
     );
     final selectionMode = widget.isMultiSelectMode;
     final isStreaming = _isStreamingMessage(messageIndex);
+    final liveBrowser = widget.currentChatId == mossConversationId &&
+        message.pluginExtensions.containsKey('host.moss.browser') &&
+        !widget.hasNewerDisplayHistory &&
+        messageIndex == widget.messages.lastIndexWhere(
+          (item) => item.pluginExtensions.containsKey('host.moss.browser'),
+        );
     final themePreferenceSnapshot = OperitTheme.of(
       context,
     ).themePreferenceSnapshot;
@@ -1252,6 +1341,16 @@ class _ChatAreaState extends State<ChatArea>
       themePreferenceSnapshot,
       colorScheme,
     );
+    final window = widget.messages;
+    final receipt =
+        widget.currentChatId == mossConversationId &&
+            window is MossReceiptWindow
+        ? window.receiptAt(messageIndex)
+        : null;
+    final ask = !selectionMode && !isStreaming &&
+            widget.currentChatId == mossConversationId && window is MossReceiptWindow
+        ? window.askAt(messageIndex)
+        : null;
     final cached = _messageRowCache[message.timestamp];
     final cachedMessageMatches =
         cached != null &&
@@ -1261,6 +1360,9 @@ class _ChatAreaState extends State<ChatArea>
         cached.selected == selected &&
         cached.selectionMode == selectionMode &&
         cached.isStreaming == isStreaming &&
+        cached.liveBrowser == liveBrowser &&
+        (receipt?.sameAs(cached.receipt) ?? cached.receipt == null) &&
+        ask == cached.ask &&
         cached.onIdentityTap == widget.onIdentityTap &&
         cached.chatId == widget.currentChatId &&
         cached.identityAvatarUri == widget.identityAvatarUri &&
@@ -1276,12 +1378,15 @@ class _ChatAreaState extends State<ChatArea>
         message.sender == 'summary' && message.contentStream != null;
 
     /// Builds a visual copy while actions retain the original canonical message.
-    Widget renderMessage(ChatUiMessage displayMessage) =>
+    Widget themedMessage(ChatUiMessage displayMessage) =>
         buildThemedChatMessage(
           snapshot: themePreferenceSnapshot,
           colorScheme: colorScheme,
           key: ValueKey<String>(_messageWidgetKey(message)),
-          message: displayMessage,
+          moss: widget.currentChatId == mossConversationId,
+          message: widget.currentChatId == mossConversationId
+              ? mossDisplayResult(displayMessage)
+              : displayMessage,
           chatAvatarUri: widget.identityAvatarUri,
           onIdentityTap: widget.onIdentityTap,
           splitMarkdownContent: widget.splitMarkdownContent,
@@ -1291,7 +1396,31 @@ class _ChatAreaState extends State<ChatArea>
               ? _switchDetails(currentChatId, message)
               : null,
           enableDialogs: !selectionMode,
+          inlineContent: ask == null ? null : MossInlineAsk(
+            key: ValueKey(ask),
+            clients: widget.clients,
+            anchor: ask,
+          ),
         );
+    Widget renderMessage(ChatUiMessage display) {
+      if (receipt == null || isStreaming) return themedMessage(display);
+      return MossTaskReceipt(
+        clients: widget.clients,
+        message: message,
+        displayMessage: display,
+        link: receipt,
+        showActions: !selectionMode,
+        messageBuilder: themedMessage,
+        onViewResult: (timestamp) {
+          final latest = widget.messages;
+          if (latest is MossReceiptWindow &&
+              receipt.sameAs(latest.receiptAt(messageIndex))) {
+            unawaited(_jumpToMessageTimestamp(timestamp));
+          }
+        },
+      );
+    }
+
     final chatMessage = !chatMessageProjectionEnabled || currentChatId == null
         ? renderMessage(message)
         : TransformedChatMessage(
@@ -1313,8 +1442,27 @@ class _ChatAreaState extends State<ChatArea>
             fallbackBasePath: widget.fileDirectory,
             liveChatId: isStreaming ? currentChatId : null,
             clients: widget.clients,
-            child: chatMessage,
+            child: message.sender == 'ai' && currentChatId != mossConversationId
+                ? ChatReplyStreamScope(
+                    awaitingDescriptor: _awaitingTailDescriptor &&
+                        messageIndex == widget.messages.length - 1,
+                    child: chatMessage,
+                  )
+                : chatMessage,
           ),
+          if (!selectionMode &&
+              !isStreaming &&
+              currentChatId == mossConversationId &&
+              message.sender == 'ai') ...[
+            MossResultCards(
+              key: ValueKey((message.timestamp, message.selectedVariantIndex)),
+              compact: true,
+              message: message,
+              clients: widget.clients,
+              split: widget.splitMarkdownContent,
+              liveBrowser: liveBrowser,
+            ),
+          ],
           if (!selectionMode && !isSummaryPreview)
             if (widget.currentChatId case final chatId?)
               ChatMessageSlotHost(
@@ -1379,6 +1527,9 @@ class _ChatAreaState extends State<ChatArea>
       selected: selected,
       selectionMode: selectionMode,
       isStreaming: isStreaming,
+      liveBrowser: liveBrowser,
+      receipt: receipt,
+      ask: ask,
       identityAvatarUri: widget.identityAvatarUri,
       onIdentityTap: widget.onIdentityTap,
       themePreferenceSnapshot: themePreferenceSnapshot,
@@ -1426,7 +1577,33 @@ class _ChatAreaState extends State<ChatArea>
     return lastMessage.sender == 'user' ||
         (lastMessage.sender == 'ai' &&
             lastMessage.parts.isEmpty &&
-            lastMessage.contentStream == null);
+            !_hasLiveBottomStream());
+  }
+
+  /// Only the mounted reply of an active ordinary turn can bridge a snapshot
+  /// without a descriptor. Never carry the stream object into a new row.
+  bool _isLiveTailSnapshotGap(ChatArea oldWidget) {
+    final previous = oldWidget.messages.lastOrNull;
+    final tail = widget.messages.lastOrNull;
+    return oldWidget.isLoading &&
+        widget.isLoading &&
+        widget.errorMessage == null &&
+        !widget.hasNewerDisplayHistory &&
+        widget.currentChatId?.isNotEmpty == true &&
+        widget.currentChatId != mossConversationId &&
+        oldWidget.currentChatId == widget.currentChatId &&
+        identical(oldWidget.clients.bridge, widget.clients.bridge) &&
+        previous != null &&
+        tail != null &&
+        previous.sender == 'ai' &&
+        tail.sender == 'ai' &&
+        previous.timestamp == tail.timestamp &&
+        previous.selectedVariantIndex == tail.selectedVariantIndex &&
+        previous.completedAt == 0 &&
+        tail.completedAt == 0 &&
+        tail.contentStream == null &&
+        (previous.contentStream != null || _awaitingTailDescriptor) &&
+        _messageKeys[tail.timestamp]?.currentContext != null;
   }
 
   /// Reports whether this AI row currently owns a live response stream.
@@ -1435,11 +1612,13 @@ class _ChatAreaState extends State<ChatArea>
       return false;
     }
     final message = widget.messages[index];
-    return message.sender == 'ai' && message.contentStream != null;
+    return message.sender == 'ai' &&
+        (message.contentStream != null ||
+            (_awaitingTailDescriptor && index == widget.messages.length - 1));
   }
 
   /// Reports whether the same bottom AI message just finished streaming.
-  bool _bottomStreamCompleted(ChatArea oldWidget) {
+  bool _bottomStreamCompleted(ChatArea oldWidget, bool wasAwaitingDescriptor) {
     final oldMessage = oldWidget.messages.lastOrNull;
     final message = widget.messages.lastOrNull;
     return oldWidget.currentChatId == widget.currentChatId &&
@@ -1448,7 +1627,7 @@ class _ChatAreaState extends State<ChatArea>
         oldMessage.timestamp == message.timestamp &&
         oldMessage.sender == 'ai' &&
         message.sender == 'ai' &&
-        oldMessage.contentStream != null &&
+        (oldMessage.contentStream != null || wasAwaitingDescriptor) &&
         message.contentStream == null;
   }
 }
@@ -1463,6 +1642,7 @@ class _ChatLayoutScrollController extends ScrollController {
     required this.hasBottomLayoutOrigin,
     required this.leadingScrollExtent,
     required this.layoutOriginTopPadding,
+    required this.revealInset,
   }) : _delegate = delegate,
        super(keepScrollOffset: false);
 
@@ -1472,12 +1652,13 @@ class _ChatLayoutScrollController extends ScrollController {
   final ValueGetter<bool> hasBottomLayoutOrigin;
   final ValueGetter<double> leadingScrollExtent;
   final ValueGetter<double> layoutOriginTopPadding;
+  final ValueGetter<double> revealInset;
   ScrollPosition? _origin;
 
   /// Requests bottom alignment in the current position's next layout pass.
-  void alignBottom() {
+  void alignBottom({required bool rebase}) {
     final origin = _origin;
-    if (origin is _ChatLayoutScrollPosition) origin.alignBottom();
+    if (origin is _ChatLayoutScrollPosition) origin.alignBottom(rebase: rebase);
   }
 
   /// Moves the active layout origin when the owner replaces its controller.
@@ -1538,7 +1719,9 @@ class _ChatLayoutScrollController extends ScrollController {
     return _ChatLayoutScrollPosition(
       physics: physics,
       context: context,
-      initialPixels: _delegate.initialScrollOffset,
+      // A locator jump centers the target sliver at zero. Leave the floating
+      // controls above it without adding a gap between the two slivers.
+      initialPixels: _delegate.initialScrollOffset - revealInset(),
       oldPosition: oldPosition,
       shouldAlignBottom: shouldAlignBottom,
       shouldInitiallyAlignBottom: shouldInitiallyAlignBottom,
@@ -1595,11 +1778,11 @@ class _ChatLayoutScrollPosition extends ScrollPositionWithSingleContext {
     return super.applyViewportDimension(viewportDimension);
   }
 
-  /// Reuses this coordinate system and resolves its bottom before painting.
-  void alignBottom() {
+  /// A newly centered tail starts at zero. Layout resolves its measured end.
+  void alignBottom({required bool rebase}) {
     _bottomAlignmentRequested = true;
     goIdle();
-    forcePixels(maxScrollExtent);
+    forcePixels(rebase ? 0 : maxScrollExtent);
   }
 
   /// Requests a new layout pass with the measured bottom before any painting.
@@ -1698,12 +1881,29 @@ class _MessageVariantSwitcher extends StatelessWidget {
 }
 
 class _ChatAreaContentColumn extends StatelessWidget {
-  const _ChatAreaContentColumn({required this.child});
+  const _ChatAreaContentColumn({required this.child, required this.moss});
 
   final Widget child;
+  final bool moss;
 
   @override
   Widget build(BuildContext context) {
+    if (moss) {
+      return LayoutBuilder(
+        builder: (context, box) => Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: box.maxWidth < 570 ? 15 : 18,
+          ),
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: MossChrome.maxWidth),
+              child: SizedBox(width: double.infinity, child: child),
+            ),
+          ),
+        ),
+      );
+    }
     final themePreferenceSnapshot = OperitTheme.of(
       context,
     ).themePreferenceSnapshot;
@@ -1790,6 +1990,9 @@ class _CachedMessageRow {
     required this.selected,
     required this.selectionMode,
     required this.isStreaming,
+    required this.liveBrowser,
+    required this.receipt,
+    required this.ask,
     required this.identityAvatarUri,
     this.onIdentityTap,
     required this.themePreferenceSnapshot,
@@ -1804,6 +2007,9 @@ class _CachedMessageRow {
   final bool selected;
   final bool selectionMode;
   final bool isStreaming;
+  final bool liveBrowser;
+  final MossReceiptLink? receipt;
+  final MossAskAnchor? ask;
   final String? identityAvatarUri;
   final VoidCallback? onIdentityTap;
   final ThemePreferenceSnapshot themePreferenceSnapshot;

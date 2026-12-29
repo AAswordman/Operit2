@@ -17,7 +17,10 @@ import '../../../../common/markdown/MarkdownInlineSpannable.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../../common/markdown/StreamMarkdownRendererState.dart';
 import '../../../../common/markdown/MarkdownSelectionArea.dart';
+import '../../../moss/MossArtifacts.dart';
+import '../../../moss/MossReplyActivity.dart';
 import 'CustomXmlRenderer.dart';
+import 'MinimalChatActivity.dart';
 import 'ThinkToolsXmlNodeGrouper.dart';
 import 'ToolDisplayComponents.dart';
 
@@ -27,6 +30,25 @@ typedef _PartView = ({
   List<core_proxy.MessagePart> waits,
   bool streaming,
 });
+
+/// The transcript owns turn activity. Only an already subscribed renderer can
+/// keep receiving events while the current reply has no stream descriptor.
+class ChatReplyStreamScope extends InheritedWidget {
+  const ChatReplyStreamScope({
+    super.key,
+    required this.awaitingDescriptor,
+    required super.child,
+  });
+
+  final bool awaitingDescriptor;
+
+  static ChatReplyStreamScope? maybeOf(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<ChatReplyStreamScope>();
+
+  @override
+  bool updateShouldNotify(ChatReplyStreamScope oldWidget) =>
+      awaitingDescriptor != oldWidget.awaitingDescriptor;
+}
 
 typedef _PackageReceipt = ({String? id, String? status});
 
@@ -175,6 +197,10 @@ class _StreamingStructuredMessageRendererState
   final Map<String, ValueNotifier<_PartView>> _partViews = {};
   final Map<String, Widget> _partWidgets = {};
   final List<_PartView> _presentations = [];
+  final Map<String, ActivityCounts> _embeddedActivity = {};
+  bool _activityExpanded = false;
+  bool _activityRefreshScheduled = false;
+  bool get _minimal => UserPreferencesManager.minimalChatActivity.value;
   Timer? _renderTimer;
   bool _layoutDirty = false;
   bool _receivingSnapshot = false;
@@ -186,8 +212,42 @@ class _StreamingStructuredMessageRendererState
   @override
   void initState() {
     super.initState();
+    UserPreferencesManager.minimalChatActivity.addListener(_onModeChanged);
     _replaceParts(widget.parts);
     _attach(widget.contentStream);
+  }
+
+  /// Only the layout changes. Keep the live subscription and Markdown buffers.
+  void _onModeChanged() {
+    setState(() {
+      _activityExpanded = false;
+      _embeddedActivity.clear();
+      _partWidgets.clear();
+    });
+  }
+
+  void _toggleActivity() {
+    setState(() {
+      _activityExpanded = !_activityExpanded;
+      _partWidgets.clear();
+    });
+  }
+
+  /// Markdown blocks finish parsing independently. Coalesce changed XML counts
+  /// into one reply update after layout, ignoring ordinary text deltas.
+  void _reportEmbeddedActivity(String id, ActivityCounts counts) {
+    if (counts.calls + counts.thinking + counts.searches == 0) {
+      if (_embeddedActivity.remove(id) == null) return;
+    } else {
+      if (_embeddedActivity[id] == counts) return;
+      _embeddedActivity[id] = counts;
+    }
+    if (_activityRefreshScheduled) return;
+    _activityRefreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _activityRefreshScheduled = false;
+      if (mounted && _minimal) setState(() {});
+    });
   }
 
   /// Publishes persisted revisions without restarting a working physical stream.
@@ -205,11 +265,24 @@ class _StreamingStructuredMessageRendererState
         oldWidget.splitMarkdownContent != widget.splitMarkdownContent) {
       _partWidgets.clear();
     }
+    final reply = ChatReplyStreamScope.maybeOf(context);
+    if (widget.contentStream == null &&
+        !widget.isComplete &&
+        !_done &&
+        _subscription != null &&
+        oldWidget.rendererId == widget.rendererId &&
+        reply?.awaitingDescriptor == true) {
+      return;
+    }
     if (widget.isComplete || widget.contentStream == null) {
       _flushText();
-      _subscription?.cancel();
-      _subscription = null;
-      _source = null;
+      _detachSource();
+      if (reply != null) {
+        // A saved answer can match the live text byte for byte. Its parser
+        // must still finish, and a transport error cannot override the save.
+        _closeMarkdownStreams();
+        if (widget.isComplete) _error = null;
+      }
       final oldParts = {for (final part in _parts) part.partId: part};
       for (final part in widget.parts) {
         if (oldParts[part.partId]?.content != part.content) {
@@ -229,7 +302,7 @@ class _StreamingStructuredMessageRendererState
   /// Replays canonical events, retaining checkpoints as semantic snapshots.
   void _attach(Stream<Object>? source) {
     if (source == null || widget.isComplete) return;
-    _subscription?.cancel();
+    _detachSource();
     _source = source;
     _receivingSnapshot = false;
     _snapshotParts = const {};
@@ -237,6 +310,8 @@ class _StreamingStructuredMessageRendererState
     _error = null;
     _replaceParts(const []);
     _clearPartViews();
+    _activityExpanded = false;
+    _embeddedActivity.clear();
     _textBuffers.clear();
     _dirtyText.clear();
     for (final stream in _markdownStreams.values) {
@@ -249,7 +324,7 @@ class _StreamingStructuredMessageRendererState
     _subscription = source.listen(
       _onEvent,
       onError: (Object error) {
-        _closeMarkdownStreams();
+        _finishResponse();
         if (mounted) {
           setState(() {
             _error = error;
@@ -260,10 +335,23 @@ class _StreamingStructuredMessageRendererState
       onDone: () {
         _flushText();
         _textBuffers.clear();
-        _closeMarkdownStreams();
+        _finishResponse();
         if (mounted) setState(() => _done = true);
       },
     );
+  }
+
+  void _detachSource() {
+    _subscription?.cancel();
+    _subscription = null;
+    _source = null;
+  }
+
+  /// A retained subscription has no current descriptor to own it after a
+  /// terminal event. Keep its rendered text until the saved parts arrive.
+  void _finishResponse() {
+    if (widget.contentStream == null) _detachSource();
+    _closeMarkdownStreams();
   }
 
   /// Applies typed deltas; neither prose nor tool data is parsed for semantic tags.
@@ -366,6 +454,7 @@ class _StreamingStructuredMessageRendererState
             _dirtyText.clear();
             final retained = {for (final part in _parts) part.partId};
             _activityStarts.removeWhere((id, _) => !retained.contains(id));
+            _embeddedActivity.removeWhere((id, _) => !retained.contains(id));
             for (final id in _markdownStreams.keys.toList()) {
               if (!retained.contains(id)) _markdownStreams.remove(id)!.close();
             }
@@ -384,12 +473,12 @@ class _StreamingStructuredMessageRendererState
       case 'completed':
         _layoutDirty = true;
         _done = true;
-        _closeMarkdownStreams();
+        _finishResponse();
       case 'error':
         _layoutDirty = true;
         _error = StateError(transport.value ?? 'Message generation failed');
         _done = true;
-        _closeMarkdownStreams();
+        _finishResponse();
       default:
         throw StateError(
           'Unexpected semantic transport: ${transport.eventType}',
@@ -485,18 +574,36 @@ class _StreamingStructuredMessageRendererState
       view.part.partId,
       () => ValueNotifier(view),
     );
-    return _partWidgets.putIfAbsent(
-      view.part.partId,
-      () => ValueListenableBuilder<_PartView>(
-        key: ValueKey('semantic-part-${view.part.partId}'),
+    return _partWidgets.putIfAbsent(view.part.partId, () {
+      final id = view.part.partId;
+      // Keep the grouper stable across text deltas so the Markdown layout
+      // can reuse already-rendered paragraphs and interactive XML blocks.
+      final embeddedGrouper =
+          _minimal && view.part.kind == core_proxy.MessagePartKind.markdown
+          ? MinimalActivityGrouper(
+              expanded: _activityExpanded,
+              showThinkingProcess: widget.showThinkingProcess,
+              onCounts: (counts, _) {
+                _reportEmbeddedActivity(id, counts);
+                return null;
+              },
+            )
+          : const NoopMarkdownNodeGrouper();
+      return ValueListenableBuilder<_PartView>(
+        key: ValueKey('semantic-part-$id'),
         valueListenable: notifier,
-        builder: (context, view, _) => _buildPart(context, view),
-      ),
-    );
+        builder: (context, view, _) =>
+            _buildPart(context, view, embeddedGrouper),
+      );
+    });
   }
 
   /// Builds a single changed part; hidden groups never decode results or instantiate Markdown details.
-  Widget _buildPart(BuildContext context, _PartView view) {
+  Widget _buildPart(
+    BuildContext context,
+    _PartView view,
+    MarkdownNodeGrouper embeddedGrouper,
+  ) {
     final part = view.part;
     final result = view.result;
     final key = ValueKey<String>(part.partId);
@@ -504,6 +611,10 @@ class _StreamingStructuredMessageRendererState
       case core_proxy.MessagePartKind.markdown:
         return StreamMarkdownRenderer(
           key: key,
+          nodeGrouper: embeddedGrouper,
+          mergeRender: _minimal
+              ? widget.mergeRender
+              : const NoopMarkdownNodeMergeRender(),
           content: part.content,
           isStreaming: view.streaming,
           contentStream: _markdownStreams[part.partId]?.stream,
@@ -607,8 +718,9 @@ class _StreamingStructuredMessageRendererState
   /// Releases the one event subscription and pending display tick.
   @override
   void dispose() {
+    UserPreferencesManager.minimalChatActivity.removeListener(_onModeChanged);
     _renderTimer?.cancel();
-    _subscription?.cancel();
+    _detachSource();
     _closeMarkdownStreams();
     _clearPartViews();
     super.dispose();
@@ -674,17 +786,33 @@ class _StreamingStructuredMessageRendererState
     // temporarily reuse a sequence, in which case event arrival is canonical.
     final sequenceNumbers = _parts.map((part) => part.sequence).toSet();
     final hasUniqueSequences = sequenceNumbers.length == _parts.length;
-    final ordered = hasUniqueSequences
+    var ordered = hasUniqueSequences
         ? (List.of(_parts)
             ..sort((left, right) => left.sequence.compareTo(right.sequence)))
         : _parts;
+    final live = _source != null && !_done && !widget.isComplete;
+    var failedCalls = 0;
+    // A native replay can finish before ChatArea receives the saved version.
+    // A changed Markdown part must stop replaying its original image events.
+    if (!live && _source != null && MossReplyActivity.inMoss(context)) {
+      final visible = mossOutputParts(ordered);
+      for (var index = 0; index < ordered.length; index++) {
+        if (identical(ordered[index], visible[index])) continue;
+        final id = ordered[index].partId;
+        final replay = _markdownStreams.remove(id);
+        if (replay != null) {
+          replay.close();
+          _markdownStates.remove(id);
+        }
+      }
+      ordered = visible;
+    }
     final packages = _groupPackageWaits(ordered, results);
     final lastContent = ordered.lastIndexWhere(
       (part) =>
           part.content.trim().isNotEmpty ||
           part.kind == core_proxy.MessagePartKind.toolCall,
     );
-    final live = _source != null && !_done && !widget.isComplete;
     for (var index = 0; index < ordered.length; index++) {
       final part = ordered[index];
       if (part.kind == core_proxy.MessagePartKind.toolCall &&
@@ -734,6 +862,12 @@ class _StreamingStructuredMessageRendererState
             : waits,
         streaming: streaming,
       );
+      if (_minimal &&
+          part.kind == core_proxy.MessagePartKind.toolCall &&
+          view.result != null &&
+          !_toolResultSuccess(view.result!)) {
+        failedCalls++;
+      }
       _presentations.add(view);
       if (notifier != null) notifier.value = view;
       // Reuse layout metadata for grouping; no XML source is generated or parsed.
@@ -775,6 +909,10 @@ class _StreamingStructuredMessageRendererState
         ),
       );
     }
+    if (live && lastContent < 0) {
+      final pending = MossReplyActivity.placeholder(context, widget.textColor);
+      if (pending != null) return pending;
+    }
     final rendererId = widget.rendererId ?? 'semantic-message';
     final grouped = <Widget>[
       MarkdownSelectionArea(
@@ -783,7 +921,24 @@ class _StreamingStructuredMessageRendererState
           rendererId: rendererId,
           textColor: widget.textColor,
           backgroundColor: widget.backgroundColor,
-          nodeGrouper: widget.nodeGrouper,
+          nodeGrouper: _minimal
+              ? MinimalActivityGrouper(
+                  expanded: _activityExpanded,
+                  showThinkingProcess: widget.showThinkingProcess,
+                  embedded: _embeddedActivity,
+                  pairedFailures: failedCalls,
+                  onCounts: (counts, start) => MinimalActivitySummary(
+                    key: ValueKey('minimal-activity-$rendererId'),
+                    counts: counts,
+                    expanded: _activityExpanded,
+                    onToggle: _toggleActivity,
+                    live: live,
+                    startedAtMs: start,
+                    completedAtMs: _activityCompletedAtMs,
+                    textColor: widget.textColor,
+                  ),
+                )
+              : widget.nodeGrouper,
           mergeRender: const NoopMarkdownNodeMergeRender(),
           xmlNodeStreams: {
             for (var i = 0; i < nodes.length; i++)

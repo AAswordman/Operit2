@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Operit2",
+  "version": "0.4.0",
+  "minimum_chrome_version": "118",
+  "description": "将你选择的标签页连接到本机 Operit2，查看 MOSS 的操作并随时停止共享。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmfTGmI/Al2jVZhPtzxkH60GbZKkeiwdzibJdFsiNKFzbPdRcf8BUIHOYhX6vJ8lhmbK+PtKpzXfWB9EaRNnfJ8M8ijxNHC4LpytN1py3BF9aaLeQm0FILBZEQ/Gm1nWnZuttTFGplSNMqhf/3TKolqOyhRjS6YNTdySemhb2x7u1hcrcACYf0jp+7cC75bJ52EsxYqRi1s3oeczhzgmcQtmlJpuTmjHEM4NjqChYKQgwsTw78895A/yA8Zc+xtIvzI+Phy+EyTfig/4Agv5zlX7MNVEMLxBO65nEAI6eP5o9rA3MiVy7knBCSa96ebBGMewE678WuSE4XiPp8BGzpwIDAQAB",
+  "permissions": ["activeTab", "sidePanel", "debugger", "nativeMessaging", "storage", "alarms"],
+  "action": { "default_title": "用 Operit2 共享此标签页" },
+  "background": { "service_worker": "worker.js" },
+  "side_panel": { "default_path": "panel.html" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:*; img-src 'self' data:"
+  }
+}

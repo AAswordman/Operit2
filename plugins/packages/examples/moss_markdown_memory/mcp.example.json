@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "moss-markdown-memory": {
+      "command": "C:\\Python312\\python.exe",
+      "args": [
+        "-I",
+        "-B",
+        "C:\\OperitExamples\\moss_markdown_memory\\server.py",
+        "--notes",
+        "D:\\MyNotes\\MOSS"
+      ],
+      "disabled": false
+    }
+  }
+}

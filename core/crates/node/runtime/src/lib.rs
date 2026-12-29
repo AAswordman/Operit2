@@ -2,6 +2,8 @@
 pub mod PeerRouter;
 #[cfg(feature = "peer-runtime")]
 mod host_time;
+#[cfg(all(test, feature = "full"))]
+mod moss_a2a_tests;
 
 /// Identifies the CoreNode selected by one protocol request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +91,14 @@ fn resolveRouteArgument(args: &operit_link::CoreValue, name: &str, node: bool)
         CoreValue::String(_) => return Err(CoreLinkError::new(missing, "Route address must not be empty")),
         _ => return Err(CoreLinkError::new(invalid, "Route address must be a string")),
     };
+    // The persisted Moss binding selects the background worker only. Model,
+    // plugin and explicit node addresses retain their own routing contracts.
+    #[cfg(feature = "full")]
+    if !node && matches!(name, "chatId" | "chatIdOverride")
+        && key == operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID
+    {
+        return Ok(GeneratedCoreRoute::Local);
+    }
     Ok(if node { GeneratedCoreRoute::Node { nodeId: key } } else { GeneratedCoreRoute::Binding { scope: 0, key } })
 }
 

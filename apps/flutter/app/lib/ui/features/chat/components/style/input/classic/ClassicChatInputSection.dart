@@ -13,6 +13,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../../common/layout/OverlayGeometry.dart';
 import '../../../../../../common/components/OperitModalOverlay.dart';
 import '../../../../../../theme/OperitTheme.dart';
+import '../../../../../moss/MossConversation.dart';
 import '../../../../voice_input/ChatVoiceInputCard.dart';
 import '../../../../voice_input/ChatVoiceInputSession.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
@@ -478,8 +479,9 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
         const TextStyle(fontSize: 14, height: 20 / 14);
     final hasDraftText = widget.controller.text.trim().isNotEmpty;
     final canSendMessage = hasDraftText || widget.attachments.isNotEmpty;
-    final showCancelAction = processing && !canSendMessage;
-    final showQueueAction = processing && canSendMessage;
+    final immediate = widget.currentChatId == mossConversationId;
+    final showCancelAction = processing && !(immediate ? canSendMessage : hasDraftText);
+    final showQueueAction = processing && hasDraftText && !immediate;
     return Material(
       color: Colors.transparent,
       child: Align(
@@ -574,6 +576,7 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
                           },
                           showCancelAction: showCancelAction,
                           showQueueAction: showQueueAction,
+                          showSendOptions: processing && hasDraftText,
                           hostMissing: widget.hostMissing,
                           onSendMessage: widget.onSendMessage,
                           onQueueMessage: widget.onQueueMessage,
@@ -621,6 +624,7 @@ class _ClassicInputBody extends StatelessWidget {
     required this.onSendQueueHead,
     required this.showCancelAction,
     required this.showQueueAction,
+    required this.showSendOptions,
     required this.hostMissing,
     required this.onSendMessage,
     required this.onQueueMessage,
@@ -653,6 +657,7 @@ class _ClassicInputBody extends StatelessWidget {
   final VoidCallback onSendQueueHead;
   final bool showCancelAction;
   final bool showQueueAction;
+  final bool showSendOptions;
   final bool hostMissing;
   final VoidCallback onSendMessage;
   final VoidCallback onQueueMessage;
@@ -682,7 +687,7 @@ class _ClassicInputBody extends StatelessWidget {
     final inputContent = ThemeClassicComposerBody(
       inputExpanded: inputExpanded,
       actionWidth:
-          showQueueAction &&
+          showSendOptions &&
               onGuideMessage != null &&
               onInterruptAndSendMessage != null
           ? 66
@@ -798,10 +803,11 @@ class _ClassicInputBody extends StatelessWidget {
       action: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (showQueueAction &&
+          if (showSendOptions &&
               onGuideMessage != null &&
               onInterruptAndSendMessage != null)
             ChatComposerSendActionMenu(
+              allowQueue: showQueueAction,
               onAction: (action) {
                 if (action == ChatComposerSendAction.queue) {
                   onQueueMessage();

@@ -19,6 +19,8 @@ import '../../features/chat/viewmodel/ChatMessageLookupRequests.dart';
 import '../../features/chat/components/NewChatIntro.dart';
 import '../../features/chat/components/workspace/WorkspaceUnbindDialog.dart';
 import '../../features/chat/components/workspace/WorkspaceCreateDialog.dart';
+import '../../features/moss/MossSidebar.dart';
+import '../../features/moss/MossChrome.dart';
 import '../navigation/AppNavigationModels.dart';
 import '../layout/SidebarDockController.dart';
 import '../layout/NavigationLayoutMetrics.dart';
@@ -1213,7 +1215,15 @@ class _DrawerContentState extends State<DrawerContent> {
   @override
   Widget build(BuildContext context) {
     final theme = OperitTheme.of(context);
-    return Column(
+    final mossEntry = widget.navigationEntries
+        .where((entry) => entry.entryId == ScreenRouteRegistry.mossEntryId)
+        .firstOrNull;
+    final openMoss = mossEntry == null
+        ? null
+        : () => widget.onNavigationEntrySelected(mossEntry);
+    final mossSelected =
+        mossEntry != null && mossEntry.routeId == widget.selectedRouteId;
+    final content = Column(
       children: <Widget>[
         Expanded(
           child: ChatSidebarTabHost(
@@ -1230,6 +1240,25 @@ class _DrawerContentState extends State<DrawerContent> {
             workspaceBuilder: _workspaceContent,
             workspaceWithTabsBuilder: (context, tabs) =>
                 _workspaceContent(context, tabs: tabs),
+            onOpenMoss: openMoss,
+            mossHeaderBuilder: mossSelected
+                ? (openWorkspace) => MossDrawerHeader(
+                    workspaceLabel: context.l10n.uiChatSidebarTabHostLabel,
+                    onWorkspace: openWorkspace,
+                    onMoss: openMoss!,
+                    onCollapse: widget.onCollapseSidebar,
+                    collapseLabel: context.l10n.uiDrawerContentTooltip,
+                  )
+                : null,
+            onReturnToWorkspace: mossSelected
+                ? widget.onConversationActivated
+                : null,
+            mossSidebar: mossSelected
+                ? MossSidebarContent(
+                    clients: _clients,
+                    onOpenMainConversation: openMoss,
+                  )
+                : null,
             pluginFooter:
                 widget.conversationsOnly || widget.pluginEntries.isEmpty
                 ? null
@@ -1240,7 +1269,15 @@ class _DrawerContentState extends State<DrawerContent> {
                 : null,
           ),
         ),
-        if (!widget.conversationsOnly)
+        if (mossSelected && !widget.conversationsOnly)
+          MossDrawerFooter(
+            packages: context.l10n.packageManager,
+            settings: context.l10n.settings,
+            onPackages: () => _openNavigation('main.package_manager'),
+            onSettings: () => _openNavigation('main.settings'),
+            onTheme: () => theme.toggle(context),
+          )
+        else if (!widget.conversationsOnly)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 16),
             child: Row(
@@ -1284,6 +1321,10 @@ class _DrawerContentState extends State<DrawerContent> {
             ),
           ),
       ],
+    );
+    return ColoredBox(
+      color: mossSelected ? MossChrome.of(context).sidebar : Colors.transparent,
+      child: content,
     );
   }
 }

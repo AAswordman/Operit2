@@ -3,6 +3,7 @@
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../data/preferences/UserPreferencesManager.dart';
+import '../../features/moss/MossConversation.dart';
 import '../../common/contributions/ChatSidebarTabCatalog.dart';
 import 'ChatHistoryTree.dart';
 
@@ -73,7 +74,7 @@ core_proxy.ChatHistoryListItem? pickReusableEmptyChat({
   var targetUpdatedAt = -1;
   for (final history in histories) {
     final title = history.title.trim();
-    if (history.messageCount != 0 ||
+    if (history.id == mossConversationId || history.messageCount != 0 ||
         (title.isNotEmpty && title != 'New Chat')) {
       continue;
     }

@@ -20,7 +20,7 @@ base64.workspace = true
 chrono.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util.workspace = true
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
 heic-rs = { version = "0.1.4", default-features = false }
 json5.workspace = true
 md-5 = "0.10"
@@ -51,7 +51,7 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "macros"] }
 url = "2"
-uuid.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 zip.workspace = true
 
 [dev-dependencies]

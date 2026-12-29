@@ -13,11 +13,13 @@ class ChatComposerSendActionMenu extends StatelessWidget {
   const ChatComposerSendActionMenu({
     super.key,
     required this.onAction,
+    this.allowQueue = true,
     this.targetSize = 30,
     this.iconSize = 20,
   });
 
   final ValueChanged<ChatComposerSendAction> onAction;
+  final bool allowQueue;
   final double targetSize;
   final double iconSize;
 
@@ -36,7 +38,7 @@ class ChatComposerSendActionMenu extends StatelessWidget {
         // this opening, shared by the three rows while the popup is visible.
         final highlight = ValueNotifier<ChatComposerSendAction?>(null);
         return <PopupMenuEntry<ChatComposerSendAction>>[
-          _SendActionMenuItem(
+          if (allowQueue) _SendActionMenuItem(
             highlight: highlight,
             value: ChatComposerSendAction.queue,
             itemKey: const ValueKey<String>('chat.send-option.queue'),

@@ -1,9 +1,10 @@
-import { config, memoryPath, type MemoryJob } from "./config";
+import { config, memoryPath, MOSS_CHAT_ID, type MemoryJob } from "./config";
 
 let running = false;
 
 /** Captures an existing conversation summary and its destination for an append-only write. */
 export async function enqueueMemory(source: Pick<MemoryJob, "chatId" | "timestamp" | "variant" | "summary">): Promise<void> {
+    if (source.chatId === MOSS_CHAT_ID) return;
     const settings = await config();
     const binding = settings.bindings[source.chatId];
     if (!settings.memoryEnabled || !binding) return;

@@ -629,6 +629,8 @@
   "settingsSummaryEmpty": "至少启用一个分区。",
   "settingsSummaryRequired": "请填写分区标题和写作要求。",
   "settingsGlobalBehaviorChatLayoutSection": "聊天布局",
+  "settingsMinimalChatActivity": "极简模式",
+  "settingsMinimalChatActivityDescription": "将每条回复的思考和工具调用收成一行，执行中也保持折叠。点按摘要可查看过程。",
   "settingsGlobalBehaviorChatScrollNavigatorOnLeft": "消息定位条显示在左侧",
   "settingsGlobalBehaviorChatScrollNavigatorOnLeftDescription": "开启后，定位条镜像显示在聊天左侧。默认显示在右侧。",
   "settingsToolDisplaySection": "工具显示",
@@ -3111,6 +3113,14 @@
   "toolGroupThinkingCount": "{count} 次思考",
   "toolGroupCallCount": "{count} 次调用",
   "toolGroupSearchCount": "{count} 次搜索",
+  "toolGroupFailureCount": "{count} 次失败",
+  "@toolGroupFailureCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "toolEditedFileCount": "已编辑 {count} 个文件",
   "toolViewChanges": "查看变更",
   "toolViewFileDiff": "查看 {fileName} 的变更",

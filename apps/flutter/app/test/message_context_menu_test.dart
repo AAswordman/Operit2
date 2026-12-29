@@ -138,13 +138,14 @@ void main() {
         variantCount: 1,
       );
       expect(find.text('加入记忆队列'), findsNothing);
-      expect(find.text('修改记忆'), sender == 'ai' ? findsOneWidget : findsNothing);
+      expect(find.text('编辑消息'), sender == 'ai' ? findsOneWidget : findsNothing);
+      expect(find.text('修改记忆'), findsNothing);
     });
   }
 
   for (final selectedVariantIndex in <int>[0, 1, 2]) {
     testWidgets(
-      'AI memory edit forwards selected revision $selectedVariantIndex to the message editor',
+      'AI message edit forwards selected revision $selectedVariantIndex to the message editor',
       (tester) async {
         final selected = <ChatMessage>[];
         await _openMenu(
@@ -153,7 +154,7 @@ void main() {
           variantCount: 3,
           onSelectMessageToEdit: selected.add,
         );
-        await tester.tap(find.text('修改记忆'));
+        await tester.tap(find.text('编辑消息'));
         await tester.pumpAndSettle();
         expect(selected, hasLength(1));
         expect(selected.single.timestamp, 123);

@@ -28,7 +28,7 @@ use operit_tools::tools::defaultTool::standard::StandardSystemOperationTools::{
     SystemOperationToolOperation,
 };
 use operit_tools::tools::defaultTool::standard::StandardTerminalTools::{
-    StandardTerminalTools, TerminalToolExecutor, TerminalToolOperation,
+    routed_terminal, StandardTerminalTools, TerminalToolExecutor, TerminalToolOperation,
 };
 use operit_tools::tools::defaultTool::ToolGetter::ToolGetter;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
@@ -40,6 +40,7 @@ use operit_tools::tools::ToolResultDataClasses::{
     JsOptional, SleepResultData, ToolResultData,
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
+use operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID;
 use operit_tools::ToolExecutionManager::{
     AITool, ToolEffect, ToolExecutionManager, ToolParameter, ToolValidationResult, RegisteredToolExecutor,
     PreparedToolInvocation, SharedToolExecutor, ToolAccessSpec, ToolBoundary, ToolCall,
@@ -53,6 +54,9 @@ use crate::tools::defaultTool::standard::{
     StandardCatalogTools::CatalogToolExecutor,
     StandardStorageTools::StorageToolExecutor,
 };
+
+#[path = "MossPluginInputs.rs"]
+pub(crate) mod moss_inputs;
 
 /// Registers every built-in public and internal tool on the handler.
 #[allow(non_snake_case)]
@@ -150,6 +154,43 @@ async fn executeSleep(tool: &AITool, context: &HostManager) -> ToolResult {
 /// Registers the public tools with their explicit execution contracts.
 #[allow(non_snake_case)]
 fn registerPublicTools(handler: &mut AIToolHandler, context: &HostManager) {
+    for name in [BuiltinToolName::GenerateImage, BuiltinToolName::GenerateVideo, BuiltinToolName::PreviewMossAvatar] {
+        handler.registerBuiltinTool(
+            name,
+            RegisteredToolExecutor::Shared(Arc::new(crate::tools::MediaGenerationTool::MediaGenerationTool)),
+            ToolRegistrationVisibility::INTERNAL,
+        );
+    }
+    handler.registerBuiltinTool(
+        BuiltinToolName::MossUserTimes,
+        RegisteredToolExecutor::Shared(Arc::new(moss_inputs::UserTimes)),
+        ToolRegistrationVisibility::INTERNAL,
+    );
+    handler.registerBuiltinTool(
+        BuiltinToolName::ManageMossMemory,
+        RegisteredToolExecutor::Shared(Arc::new(MossMemoryTool)),
+        ToolRegistrationVisibility::INTERNAL,
+    );
+    handler.registerBuiltinTool(
+        BuiltinToolName::QueryMossExtension,
+        RegisteredToolExecutor::Shared(Arc::new(MossExtensionTool)),
+        ToolRegistrationVisibility::INTERNAL,
+    );
+    handler.registerBuiltinTool(
+        BuiltinToolName::OperateMossBrowser,
+        RegisteredToolExecutor::Shared(Arc::new(crate::tools::MossBrowserTool::MossBrowserTool)),
+        ToolRegistrationVisibility::INTERNAL,
+    );
+    handler.registerBuiltinTool(
+        BuiltinToolName::ManageMossSchedules,
+        RegisteredToolExecutor::Shared(Arc::new(MossScheduleTool)),
+        ToolRegistrationVisibility::INTERNAL,
+    );
+    handler.registerBuiltinTool(
+        BuiltinToolName::MossTaskCheckpoint,
+        RegisteredToolExecutor::Shared(Arc::new(MossCheckpointTool)),
+        ToolRegistrationVisibility::INTERNAL,
+    );
     handler.registerBuiltinTool(BuiltinToolName::PackageWait,
         RegisteredToolExecutor::Shared(Arc::new(crate::PackageExecution::PackageWaitExecutor)),
         ToolRegistrationVisibility::PUBLIC);
@@ -288,6 +329,281 @@ fn registerPublicTools(handler: &mut AIToolHandler, context: &HostManager) {
 
     registerPackageActivationTool(handler);
     registerTerminalTools(handler, ToolGetter::getTerminalTools(context));
+}
+
+struct MossExtensionTool;
+
+impl SharedToolExecutor for MossExtensionTool {
+    fn prepare<'a>(
+        &'a self, request: &'a ToolCall, context: &'a ToolInvocationContext, check_access: bool,
+    ) -> Result<PreparedToolInvocation<'a>, String> {
+        if !check_access || !context.isAiCall()
+            || context.turnSnapshot().and_then(|t| t.callerChatId.as_deref()) != Some(MOSS_CHAT_ID)
+            || ToolExecutionManager::background_run().is_some() {
+            return Err("Extensions require a foreground MOSS conversation.".into());
+        }
+        if request.parameters.keys().any(|key| key != "id" && key != "input") {
+            return Err("Only the extension id and its input are accepted.".into());
+        }
+        let id = request.parameters.get("id").and_then(|v| v.as_str()).ok_or("Missing extension id.")?.to_owned();
+        let input = match request.parameters.get("input") {
+            None => String::new(),
+            Some(v) => v.as_str().ok_or("Extension input must be a string.")?.to_owned(),
+        };
+        Ok(PreparedToolInvocation {
+            // Retain the MCP executor's authorization level even for lookup tools.
+            access: Some(ToolAccessSpec { effect: ToolEffect::WRITE, boundary: ToolBoundary::None }),
+            invoke: Box::pin(async move {
+                vec![match context.host().runtimeSupport().moss_extension_query(id, input).await {
+                    Ok(value) => ToolResult {
+                        toolName: request.name.clone(), success: true,
+                        result: stringResultData(value.to_string()), error: None,
+                    },
+                    Err(error) => toolErrorResult(&request.toLegacyTool(),error),
+                }]
+            }),
+        })
+    }
+}
+
+struct MossMemoryTool;
+
+impl SharedToolExecutor for MossMemoryTool {
+    fn prepare<'a>(
+        &'a self,
+        request: &'a ToolCall,
+        context: &'a ToolInvocationContext,
+        check_access: bool,
+    ) -> Result<PreparedToolInvocation<'a>, String> {
+        let chat = context.turnSnapshot().and_then(|turn| turn.callerChatId.as_deref())
+            .filter(|id| check_access && !id.is_empty())
+            .ok_or("Memory requires an active chat.")?;
+        let moss = chat == MOSS_CHAT_ID;
+        let input = request.parameters.get("command").and_then(serde_json::Value::as_str)
+            .filter(|value| request.parameters.len() == 1 && value.len() <= 16 * 1024)
+            .ok_or("Supply a memory command as JSON text.")?;
+        let command: serde_json::Value = serde_json::from_str(input)
+            .map_err(|error| format!("Invalid memory command: {error}"))?;
+        let effect = match command["kind"].as_str() {
+            Some("list" | "read") => ToolEffect::READ,
+            Some("growth" | "revision" | "history") if moss => ToolEffect::READ,
+            Some("recall") if moss && context.isAiCall() && ToolExecutionManager::background_run().is_none() => ToolEffect::READ,
+            Some("interest") if moss && context.isAiCall() && ToolExecutionManager::background_run().is_none() => {
+                match command["action"].as_str() {
+                    Some("list" | "read" | "review") => ToolEffect::READ,
+                    Some("create" | "revise" | "observe" | "withdraw" | "pause" | "resume" |
+                        "cancel" | "forget" | "offer") => ToolEffect::WRITE,
+                    _ => return Err("Unknown MOSS interest action.".into()),
+                }
+            }
+            Some("save" | "forget" | "restore") if moss => ToolEffect::WRITE,
+            _ => return Err("Read shared experience here. Make changes in Moss.".into()),
+        };
+        Ok(PreparedToolInvocation {
+            access: Some(ToolAccessSpec { effect, boundary: ToolBoundary::None }),
+            invoke: Box::pin(async move {
+                let result = match context.host().runtimeSupport().moss_memory_command(moss, command) {
+                    Ok(value) => ToolResult {
+                        toolName: request.name.clone(), success: true,
+                        result: stringResultData(value.to_string()), error: None,
+                    },
+                    Err(error) => toolErrorResult(&request.toLegacyTool(), error),
+                };
+                vec![result]
+            }),
+        })
+    }
+}
+
+struct MossCheckpointTool;
+
+impl SharedToolExecutor for MossCheckpointTool {
+    fn prepare<'a>(
+        &'a self,
+        request: &'a ToolCall,
+        context: &'a ToolInvocationContext,
+        check_access: bool,
+    ) -> Result<PreparedToolInvocation<'a>, String> {
+        if !check_access || context.turnSnapshot().and_then(|turn| turn.callerChatId.as_deref()) != Some(MOSS_CHAT_ID) {
+            return Err("A checkpoint requires a running Moss task.".into());
+        }
+        let run = ToolExecutionManager::background_run().ok_or("No active Moss task.")?;
+        let input = request.parameters.get("command").and_then(serde_json::Value::as_str)
+            .filter(|value| request.parameters.len() == 1 && value.len() <= 8192)
+            .ok_or("Provide one checkpoint command as JSON text.")?;
+        let command = serde_json::from_str(input).map_err(|error| error.to_string())?;
+        Ok(PreparedToolInvocation {
+            // Only updates this occurrence's own progress, including in read-only mode.
+            access: Some(ToolAccessSpec { effect: ToolEffect::READ, boundary: ToolBoundary::None }),
+            invoke: Box::pin(async move {
+                vec![match run.checkpoint(command) {
+                    Ok(()) => ToolResult {
+                        toolName: request.name.clone(),
+                        success: true,
+                        result: stringResultData("Checkpoint saved."),
+                        error: None,
+                    },
+                    Err(error) => toolErrorResult(&request.toLegacyTool(), error),
+                }]
+            }),
+        })
+    }
+}
+
+struct MossScheduleTool;
+
+impl SharedToolExecutor for MossScheduleTool {
+    fn prepare<'a>(
+        &'a self,
+        request: &'a ToolCall,
+        context: &'a ToolInvocationContext,
+        check_access: bool,
+    ) -> Result<PreparedToolInvocation<'a>, String> {
+        let chat_id = context.turnSnapshot().and_then(|turn| turn.callerChatId.as_deref());
+        if !check_access || chat_id != Some(MOSS_CHAT_ID) || ToolExecutionManager::background_run().is_some() {
+            return Err("Manage background tasks and schedules from the Moss conversation".into());
+        }
+        let input = request.parameters.get("command").and_then(serde_json::Value::as_str)
+            .filter(|_| request.parameters.len() == 1)
+            .ok_or("Provide the schedule command as a JSON string in command")?;
+        let mut command: serde_json::Value = serde_json::from_str(input)
+            .map_err(|error| format!("Invalid Moss schedule command: {error}"))?;
+        let target = command.get("id").or_else(|| command.pointer("/schedule/id"))
+            .and_then(serde_json::Value::as_str).map(str::to_owned);
+        let devices = command["kind"] == "devices";
+        let settings = command["kind"] == "node_settings";
+        // This field only governs the foreground response after a confirmed
+        // tool result. The executor accepts the same strict task commands.
+        if matches!(command["kind"].as_str(), Some("run_now" | "plan" | "revise")) {
+            if let Some(ack) = command.as_object_mut().and_then(|fields| fields.remove("ackOnly")) {
+                if !ack.is_boolean() { return Err("ackOnly must be a boolean.".into()); }
+            }
+        }
+        let read = matches!(command["kind"].as_str(), Some("list" | "snapshot"));
+        let mut offset = 0;
+        if read {
+            let fields = command.as_object_mut().ok_or("Invalid task query.")?;
+            fields.remove("id");
+            if let Some(value) = fields.remove("offset") {
+                offset = value.as_u64().and_then(|n| usize::try_from(n).ok())
+                    .ok_or("Task offset must be a non-negative integer.")?;
+            }
+        }
+        let effect = match command.get("kind").and_then(serde_json::Value::as_str) {
+            Some("node_settings") => node_settings_effect(&command)?,
+            Some("list" | "snapshot" | "devices") => ToolEffect::READ,
+            Some("run_now" | "plan" | "ask" | "cancel" | "create" | "set_enabled" | "remove"
+                | "pause" | "resume" | "revise" | "append") => ToolEffect::WRITE,
+            _ => return Err("Unknown Moss schedule command".into()),
+        };
+        Ok(PreparedToolInvocation {
+            access: Some(ToolAccessSpec { effect, boundary: ToolBoundary::None }),
+            invoke: Box::pin(async move {
+                let result = match context.host().runtimeSupport().routeMossScheduleCommand(command).await {
+                    Ok(reply @ serde_json::Value::Object(_)) if settings && reply["kind"] == "node_settings" => ToolResult {
+                        toolName: request.name.clone(),
+                        success: true,
+                        result: stringResultData(reply.to_string()),
+                        error: None,
+                    },
+                    Ok(_) if settings => toolErrorResult(&request.toLegacyTool(), "Invalid device settings receipt.".into()),
+                    Ok(serde_json::Value::Array(schedules)) => ToolResult {
+                        toolName: request.name.clone(),
+                        success: true,
+                        result: stringResultData(if devices {
+                            serde_json::json!({"devices":schedules}).to_string()
+                        } else {
+                            moss_task_reply(schedules, target.as_deref(), offset)
+                        }),
+                        error: None,
+                    },
+                    Ok(_) => toolErrorResult(&request.toLegacyTool(), "Invalid Moss task list.".into()),
+                    Err(error) => toolErrorResult(&request.toLegacyTool(), error),
+                };
+                vec![result]
+            }),
+        })
+    }
+}
+
+fn node_settings_effect(command: &serde_json::Value) -> Result<ToolEffect, String> {
+    match command["action"].as_str() {
+        Some("inspect") if command.get("enabled").is_none() => Ok(ToolEffect::READ),
+        Some("set_plugin") if command["enabled"].is_boolean() => Ok(ToolEffect::WRITE),
+        _ => Err("Use inspect or set_plugin with an explicit boolean enabled value.".into()),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn node_settings_never_classifies_a_plugin_change_as_read_only() {
+    use serde_json::json;
+    assert_eq!(node_settings_effect(&json!({"action":"inspect"})), Ok(ToolEffect::READ));
+    for enabled in [true, false] {
+        assert_eq!(node_settings_effect(&json!({"action":"set_plugin", "enabled":enabled})), Ok(ToolEffect::WRITE));
+        assert!(node_settings_effect(&json!({"action":"inspect", "enabled":enabled})).is_err());
+    }
+    assert!(node_settings_effect(&json!({"action":"set_plugin","enabled":"false"})).is_err());
+    assert!(node_settings_effect(&json!({"action":"set_permission"})).is_err());
+}
+
+/// Keep the foreground model's view bounded and free of approval arguments.
+fn moss_task_reply(mut tasks: Vec<serde_json::Value>, target: Option<&str>, offset: usize) -> String {
+    const PAGE: usize = 10;
+    if let Some(id) = target {
+        tasks.retain(|task| task["id"].as_str() == Some(id));
+    }
+    tasks.reverse();
+    tasks.sort_by_key(|task| {
+        let status = task["status"].as_str().unwrap_or_default();
+        let priority = match status {
+            "waiting_user" | "waiting_login" | "waiting_approval" | "interrupted" => 0,
+            "running" | "resuming" | "pausing" | "paused" | "waiting_device" | "waiting_event" | "queued" | "blocked" => 1,
+            _ => 2,
+        };
+        (priority, std::cmp::Reverse(task["updatedAt"].as_i64().or_else(|| task["dueAt"].as_i64())))
+    });
+    let total = tasks.len();
+    let mut page = tasks.into_iter().skip(offset).take(PAGE).collect::<Vec<_>>();
+    for task in &mut page {
+        if let Some(fields) = task.as_object_mut() {
+            for field in ["approval", "usage", "browser", "model", "hasFullAnswer", "fields"] {
+                fields.remove(field);
+            }
+            if target.is_none() {
+                fields.remove("artifacts");
+                fields.remove("steps");
+                fields.remove("instruction");
+                fields.remove("milestones");
+                fields.remove("summary");
+                if let Some(text) = fields.get("result").and_then(serde_json::Value::as_str) {
+                    let preview = text.chars().take(240).collect::<String>();
+                    fields.insert("result".into(), preview.into());
+                }
+            }
+        }
+    }
+    serde_json::json!({
+        "nowUnixMs": operit_host_api::TimeUtils::currentTimeMillis(),
+        "schedules": page, "total": total, "more": offset.saturating_add(page.len()) < total,
+    }).to_string()
+}
+
+#[test]
+fn moss_task_pages_prioritize_interventions_and_hide_approval_arguments() {
+    use serde_json::{Value, json};
+    let mut tasks = vec![json!({"id":"pending","status":"waiting_approval","approval":{"path":"private.md"},
+        "usage":{"details":"request-ledger"},"browser":{"preview":"thumbnail"},"artifacts":["output.md"]})];
+    tasks.extend((0..12).map(|id| json!({"id":id.to_string(),"status":"completed","updatedAt":id})));
+    let page: Value = serde_json::from_str(&moss_task_reply(tasks.clone(), None, 0)).unwrap();
+    assert_eq!(page["schedules"][0]["id"], "pending");
+    assert_eq!(page["schedules"][1]["id"], "11");
+    assert_eq!(page["more"], true);
+    assert!(!page.to_string().contains("private.md"));
+    assert!(page["schedules"][0].get("artifacts").is_none());
+    let detail = moss_task_reply(tasks, Some("pending"), 0);
+    assert!(detail.contains("output.md"));
+    for hidden in ["private.md", "request-ledger", "thumbnail"] { assert!(!detail.contains(hidden)); }
 }
 
 #[allow(non_snake_case)]
@@ -582,7 +898,7 @@ fn registerSystemOperationTool(
 
 /// Registers terminal tools with the same host execution and scheduling context.
 #[allow(non_snake_case)]
-fn registerTerminalTools(handler: &mut AIToolHandler, terminalTools: StandardTerminalTools) {
+fn registerTerminalTools(handler: &mut AIToolHandler, mut terminalTools: StandardTerminalTools) {
     use operit_tools::tools::defaultTool::standard::StandardTerminalStreaming::{
         TerminalCloseExecutor, TerminalExecutionExecutor, TerminalStreamExecutor,
     };
@@ -591,6 +907,7 @@ fn registerTerminalTools(handler: &mut AIToolHandler, terminalTools: StandardTer
         terminalTools.clone(),
         handler.getContext().hostRuntimeTaskSchedulerHost.clone(),
     );
+    streams.bind_session_history(&mut terminalTools);
     handler.registerBuiltinTool(
         BuiltinToolName::TerminalObserve,
         RegisteredToolExecutor::Shared(streams.clone()),
@@ -598,12 +915,12 @@ fn registerTerminalTools(handler: &mut AIToolHandler, terminalTools: StandardTer
     );
     handler.registerBuiltinTool(
         BuiltinToolName::ExecuteInTerminalSession,
-        RegisteredToolExecutor::Shared(Arc::new(TerminalExecutionExecutor(streams.clone()))),
+        routed_terminal(RegisteredToolExecutor::Shared(Arc::new(TerminalExecutionExecutor(streams.clone())))),
         ToolRegistrationVisibility::PUBLIC,
     );
     handler.registerBuiltinTool(
         BuiltinToolName::ExecuteInTerminalSessionStreaming,
-        RegisteredToolExecutor::Shared(Arc::new(TerminalExecutionExecutor(streams.clone()))),
+        routed_terminal(RegisteredToolExecutor::Shared(Arc::new(TerminalExecutionExecutor(streams.clone())))),
         ToolRegistrationVisibility::PUBLIC,
     );
     registerTerminalTool(
@@ -626,7 +943,7 @@ fn registerTerminalTools(handler: &mut AIToolHandler, terminalTools: StandardTer
     );
     handler.registerBuiltinTool(
         BuiltinToolName::CloseTerminalSession,
-        RegisteredToolExecutor::Shared(Arc::new(TerminalCloseExecutor(streams))),
+        routed_terminal(RegisteredToolExecutor::Shared(Arc::new(TerminalCloseExecutor(streams)))),
         ToolRegistrationVisibility::PUBLIC,
     );
     registerTerminalTool(
@@ -652,10 +969,10 @@ fn registerTerminalTool(
 ) {
     handler.registerBuiltinTool(
         name,
-        RegisteredToolExecutor::Asynchronous(Box::new(TerminalToolExecutor {
+        routed_terminal(RegisteredToolExecutor::Asynchronous(Box::new(TerminalToolExecutor {
             tools: terminalTools.clone(),
             operation,
-        })), 
+        }))),
         ToolRegistrationVisibility::PUBLIC,
     );
 }
@@ -1463,7 +1780,7 @@ fn registerFileSystemTool(
     // dispatch to the target device through the device-tool transport.
     handler.registerBuiltinTool(
         name,
-        RegisteredToolExecutor::Asynchronous(Box::new(FileSystemToolExecutor {
+        RegisteredToolExecutor::Shared(Arc::new(FileSystemToolExecutor {
             tools: fileSystemTools.clone(),
             operation,
         })),

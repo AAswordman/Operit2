@@ -3,7 +3,7 @@
 use url::Url;
 
 /// Derives a model-list path without discarding the configured gateway prefix.
-pub(super) fn models_path(endpoint: &Url, catalog_path: &str) -> Result<String, String> {
+pub(crate) fn models_path(endpoint: &Url, catalog_path: &str) -> Result<String, String> {
     if !catalog_path.starts_with('/')
         || catalog_path.bytes().any(|byte| matches!(byte, b'?' | b'#'))
     {

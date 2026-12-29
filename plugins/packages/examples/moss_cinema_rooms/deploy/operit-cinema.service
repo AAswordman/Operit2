@@ -1,0 +1,31 @@
+[Unit]
+Description=Open Watch Cinema for Operit2 (loopback)
+After=local-fs.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=operit-cinema
+StateDirectoryMode=0700
+WorkingDirectory=/opt/operit-cinema/upstream
+Environment=LOCAL_DATA_ROOT=/var/lib/operit-cinema
+Environment=PORT=4182
+Environment=OPEN_BROWSER=0
+ExecStart=/opt/operit-cinema/node/bin/node /opt/operit-cinema/upstream/server.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=512M
+TasksMax=80
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

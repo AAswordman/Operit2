@@ -2581,6 +2581,10 @@ pub enum ToolPkgNavigationSurface {
     /// Embeds a package-owned Compose DSL screen after one versioned chat message.
     #[serde(rename = "chat_message_after")]
     ChatMessageAfter,
+    /// Embeds an aggregate MOSS memory view. Initial state includes locale, total
+    /// and landscape keyed by category, with count and last update in Unix ms.
+    #[serde(rename = "moss_memory_view")]
+    MossMemoryView,
     /// Registers a package-owned page opened inside the workspace independently of sidebar docking.
     #[serde(rename = "workspace")]
     Workspace,

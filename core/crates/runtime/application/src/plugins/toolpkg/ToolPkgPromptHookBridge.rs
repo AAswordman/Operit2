@@ -408,6 +408,9 @@ async fn dispatch_prompt_hooks(
     event: &str,
     context: &PromptHookContext,
 ) -> Result<Option<PromptHookMutation>, String> {
+    if !super::ToolPkgHookBridgeSupport::accepts_chat_payload(context.chat_id.as_deref()) {
+        return Ok(None);
+    }
     let snapshot = hooks
         .load().as_ref().clone();
     let mut current = context.clone();

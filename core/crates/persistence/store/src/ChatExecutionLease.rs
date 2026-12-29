@@ -14,6 +14,7 @@ pub(crate) struct ChatExecutionLeases {
 struct ChatExecutionLeaseState {
     nextId: u64,
     active: BTreeMap<String, ActiveExecution>,
+    settling: BTreeMap<(String, u64), ActiveExecution>,
     operation: Option<DatabaseOperation>,
 }
 
@@ -76,7 +77,7 @@ impl ChatExecutionLeases {
     /// Excludes database replacement during a snapshot while allowing chat admission.
     pub(crate) fn reserve(&self, operation: DatabaseOperation) -> Result<DatabaseReservation<'_>, SqliteStoreError> {
         self.edit(|state| {
-            if operation == DatabaseOperation::Idle && !state.active.is_empty() {
+            if operation == DatabaseOperation::Idle && (!state.active.is_empty() || !state.settling.is_empty()) {
                 return Err(SqliteStoreError::Message("Stop running conversations before restoring a chat snapshot".into()));
             }
             if state.operation.is_some() {
@@ -140,11 +141,12 @@ impl ExecutionLeaseOwner {
     /// Removes only this generation and never clears a newer execution lease for the same conversation.
     fn release(&self) {
         self.leases.state.rcu(|state| {
-            if !state.active.get(&self.chatId).is_some_and(|execution| execution.id == self.id) {
-                return state.clone();
-            }
+            let key = (self.chatId.clone(), self.id);
+            let active = state.active.get(&self.chatId).is_some_and(|execution| execution.id == self.id);
+            if !active && !state.settling.contains_key(&key) { return state.clone(); }
             let mut next = (**state).clone();
-            next.active.remove(&self.chatId);
+            if active { next.active.remove(&self.chatId); }
+            next.settling.remove(&key);
             Arc::new(next)
         });
     }
@@ -158,6 +160,31 @@ impl Drop for ExecutionLeaseOwner {
 }
 
 impl ChatExecutionLease {
+    /// Give up the foreground slot while still protecting the old, exact
+    /// revisions. The original collector owns the lease until its final commit.
+    pub fn settleMossTurn(&self) -> Result<(), SqliteStoreError> {
+        let key = &self.inner.chatId;
+        self.inner.leases.edit(|state| {
+            if key != crate::repository::ChatHistoryManager::MOSS_CHAT_ID
+                || !state.active.get(key).is_some_and(|execution| execution.id == self.inner.id)
+            {
+                return Err(SqliteStoreError::Message("Only the active Moss turn can yield the foreground".into()));
+            }
+            let execution = state.active.remove(key).expect("validated in this generation");
+            state.settling.insert((key.clone(), self.inner.id), execution);
+            Ok(())
+        })
+    }
+
+    /// Publishes admission state before a new turn can claim the conversation.
+    pub fn whileActive(&self, publish: impl FnOnce()) {
+        let current = self.inner.leases.state.load();
+        if current.active.get(&self.inner.chatId)
+            .is_some_and(|execution| execution.id == self.inner.id) {
+            publish();
+        }
+    }
+
     /// Arms cleanup for awaited request failures until ownership is handed to the streaming runtime.
     pub fn requestGuard(&self) -> ChatExecutionRequestGuard {
         ChatExecutionRequestGuard {
@@ -177,6 +204,8 @@ impl ChatExecutionLease {
             ));
         }
         self.inner.leases.edit(|state| {
+            // Settling turns retain their existing revisions until release.
+            // Only the foreground generation may claim another revision.
             let execution = state.active.get_mut(&self.inner.chatId)
                 .filter(|execution| execution.id == self.inner.id)
                 .ok_or_else(|| SqliteStoreError::Message("Chat execution lease is no longer active".into()))?;
@@ -208,7 +237,9 @@ impl SqliteStore {
         self.transaction(|transaction| {
             if let PluginExtensionTarget::Message { chatId, messageTimestamp, variantIndex } = target {
                 let state = self.executionLeases.state.load();
-                if state.active.get(chatId).is_some_and(|execution| {
+                if state.active.get(chatId).into_iter().chain(
+                    state.settling.iter().filter(|((key, _), _)| key == chatId).map(|(_, value)| value)
+                ).any(|execution| {
                     execution.dirtyRevisions.contains(&(*messageTimestamp, *variantIndex))
                 }) {
                     return Err(SqliteStoreError::Message(format!("Cannot mutate a dirty message revision: {target:?}")));

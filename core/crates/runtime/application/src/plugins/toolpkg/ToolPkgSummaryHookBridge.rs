@@ -78,6 +78,9 @@ impl SummaryGenerateHook for SummaryGenerateBridge {
         context: &'a SummaryHookContext,
     ) -> operit_providers::chat::hooks::SummaryHookRegistry::SummaryHookFuture<'a> {
         Box::pin(async move {
+            if !super::ToolPkgHookBridgeSupport::accepts_chat_payload(context.chat_id.as_deref()) {
+                return Ok(None);
+            }
             let snapshot = self
                 .hooks
                 .load().as_ref().clone();

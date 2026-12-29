@@ -5,6 +5,8 @@ use crate::services::core::updateSnapshot;
 
 use crate::core::chat::plugins::MessageProcessingPluginRegistry::MessageProcessingHookParams;
 use crate::core::chat::ChatEnvironment;
+use crate::core::chat::MossContext;
+use operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID;
 use crate::plugins::toolpkg::ToolPkgMessageProcessingBridge::ToolPkgMessageProcessingBridge;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
@@ -362,6 +364,18 @@ impl AIMessageManager {
         if cancellationToken.isCancelled() {
             return Err(AiServiceError::RequestCancelled);
         }
+        let historyCount = request.chatHistory.len();
+        let memory = match request.promptHistoryOverride {
+            Some(promptHistory) => promptHistory,
+            None if chatKey == MOSS_CHAT_ID => MossContext::project_for_input(
+                request.chatHistory,
+                &request.chatConfiguration,
+                request.resume || request.messageContent.is_empty(),
+                request.maxTokens,
+                &request.messageContent,
+            )?,
+            None => Self::getMemoryFromMessages(request.chatHistory, &request.chatConfiguration)?,
+        };
         let managerState = chatManagerState(&request.enhancedAiService.tool_handler);
         let operation = ActiveChatOperation {
             cancellationToken: cancellationToken.clone(),
@@ -382,15 +396,10 @@ impl AIMessageManager {
                     "messageChars",
                     ChainLogger::lenField(&request.messageContent),
                 ),
-                ("historyCount", request.chatHistory.len().to_string()),
+                ("historyCount", historyCount.to_string()),
             ],
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
-
-        let memory = match request.promptHistoryOverride.clone() {
-            Some(promptHistory) => promptHistory,
-            None => Self::getMemoryFromMessages(request.chatHistory.clone(), &request.chatConfiguration)?,
-        };
 
         let apiPreferences = ApiPreferences::withStorage(
             request
@@ -406,18 +415,23 @@ impl AIMessageManager {
         let memoryForRequest =
             Self::limitMediaLinksInChatHistory(memoryAfterImageLimit, i32::MAX);
 
-        let pluginExecution = ToolPkgMessageProcessingBridge::createExecutionIfMatched(
-            &request.enhancedAiService.tool_handler,
-            MessageProcessingHookParams {
-                chat_id: request.chatId.clone(),
-                message_content: request.messageContent.clone(),
-                chat_history: memoryForRequest.clone(),
-                workspace_path: request.workspacePath.clone(),
-                max_tokens: request.maxTokens,
-                token_usage_threshold: request.tokenUsageThreshold,
-            },
-        )
-        .await;
+        // Moss owns its foreground and continuation streams. Do not clone its
+        // transcript for the workspace replacement-dispatch probe.
+        let pluginExecution = if chatKey == MOSS_CHAT_ID {
+            None
+        } else {
+            ToolPkgMessageProcessingBridge::createExecutionIfMatched(
+                &request.enhancedAiService.tool_handler,
+                MessageProcessingHookParams {
+                    chat_id: request.chatId.clone(),
+                    message_content: request.messageContent.clone(),
+                    chat_history: memoryForRequest.clone(),
+                    workspace_path: request.workspacePath.clone(),
+                    max_tokens: request.maxTokens,
+                    token_usage_threshold: request.tokenUsageThreshold,
+                },
+            ).await
+        };
         if let Some(pluginExecution) = pluginExecution {
             ChainLogger::verbose_with_level(
                 PLUGIN_CHAIN,
@@ -575,7 +589,8 @@ impl AIMessageManager {
         let lastSummaryIndex = messages
             .iter()
             .rposition(|message| message.sender == "summary");
-        let previousSummary = lastSummaryIndex.and_then(|index| {
+        let moss = chatId == MOSS_CHAT_ID;
+        let previousSummary = lastSummaryIndex.filter(|_| !moss).and_then(|index| {
             let content = messages[index].displayText().trim().to_string();
             if content.is_empty() {
                 None
@@ -584,30 +599,18 @@ impl AIMessageManager {
             }
         });
 
-        let messagesToSummarize = match lastSummaryIndex {
-            Some(index) => messages[index + 1..]
-                .iter()
-                .filter(|message| message.sender == "user" || message.sender == "ai")
-                .cloned()
-                .collect::<Vec<_>>(),
-            None => messages
-                .iter()
-                .filter(|message| message.sender == "user" || message.sender == "ai")
-                .cloned()
-                .collect::<Vec<_>>(),
-        };
-
-        if messagesToSummarize.is_empty() {
+        let source = &messages[lastSummaryIndex.map_or(0, |i| i + 1)..];
+        if !source.iter().any(|message| matches!(message.sender.as_str(), "user" | "ai")) {
             return Ok(None);
         }
 
-        // The model receives the ordinary structured history, including the previous checkpoint.
-        // Cleaning and condensing belong only to the display review appended after generation.
+        // Manual summaries and the live tool-loop guard use the same Moss view.
         let mut checkpoint = ChatMessage::new("summary".into());
-        ChatEnvironment::checkpoint(&messages, &mut checkpoint).map_err(AiServiceError::RequestFailed)?;
-        let conversationToSummarize = Self::getMemoryFromMessages(messages, configuration)?;
+        if !moss {
+            ChatEnvironment::checkpoint(&messages, &mut checkpoint).map_err(AiServiceError::RequestFailed)?;
+        }
         let mut conversationReviewEntries = Vec::<(String, String)>::new();
-        for message in &messagesToSummarize {
+        for message in source.iter().filter(|m| !moss && matches!(m.sender.as_str(), "user" | "ai")) {
             let cleanedContent = cleanSummarySourceMessage(message);
             if !cleanedContent.trim().is_empty() {
                 let displayContent = if message.sender == "ai" {
@@ -617,6 +620,11 @@ impl AIMessageManager {
             }
         }
 
+        let conversationToSummarize = if moss {
+            MossContext::project(messages, configuration, autoContinue, 0)?
+        } else {
+            Self::getMemoryFromMessages(messages, configuration)?
+        };
         let startTime = ChatMessageTimestampAllocator::currentTimeMillis();
         let (summary, usage) = enhancedAiService
             .generateSummaryForConfiguration(conversationToSummarize, previousSummary, chatId, configuration, options, progress, trigger, onNonFatalError)
@@ -629,7 +637,7 @@ impl AIMessageManager {
         // Keep the generated body addressable without parsing localized review headings.
         let mut parts = vec![MessagePart::markdown("summary-body".into(), 0, summary.trim().to_owned())];
         let mut review = String::new();
-        appendConversationReview(&mut review, &conversationReviewEntries, false);
+        if !moss { appendConversationReview(&mut review, &conversationReviewEntries, false); }
         review.truncate(review.trim_end().len());
         if autoContinue {
             review.push_str("\n\n如果任务尚未完成，请基于以上摘要继续。");
@@ -670,9 +678,12 @@ impl AIMessageManager {
         (i64, Option<operit_model::ContextWindowBreakdown::ContextWindowBreakdown>),
         operit_providers::chat::llmprovider::AIService::AiServiceError,
     > {
-        let memory = operit_host_api::anr::run("context.projectMessages", || {
-            Self::getMemoryFromMessages(request.chatHistory, &request.runtime.chatConfiguration)
-        })?;
+        let memory = if request.chatId.as_deref() == Some(MOSS_CHAT_ID) {
+            MossContext::project_for_input(request.chatHistory, &request.runtime.chatConfiguration, false,
+                request.runtime.modelConfig.context.maxContextTokens, &request.messageContent)?
+        } else {
+            Self::getMemoryFromMessages(request.chatHistory, &request.runtime.chatConfiguration)?
+        };
         request
             .enhancedAiService
             .estimateRequestWindowFromMemoryWithBreakdown(
@@ -1469,6 +1480,73 @@ mod tests {
         })).unwrap();
         configuration.extensionOwner = "configuration-owner".into();
         configuration
+    }
+
+    #[test]
+    fn moss_retires_completed_tool_rounds_and_keeps_inflight_guidance() {
+        let config = historyConfiguration(false, false);
+        let user = ChatMessage::new_with_markdown("user".into(), "check the report".into());
+        let mut partial = ChatMessage::new_with_parts("ai".into(), vec![
+            MessagePart::thinking("thought".into(), 0, "working notes".into()),
+            MessagePart::markdown("draft".into(), 1, "provisional".into()),
+            MessagePart::toolCall("call".into(), 2, "x".into(), "read_file".into(), BTreeMap::new()),
+            MessagePart::toolResult("result".into(), 3, Some("x".into()), "read_file".into(),
+                "success".into(), "payload".repeat(10000)),
+        ]);
+        let steer = ChatMessage::new_with_markdown("user".into(), "also verify dates".into());
+        let pending = vec![user.clone(), partial.clone(), steer];
+        let live = MossContext::project(pending.clone(), &config, true, 100_000).unwrap();
+        assert_eq!(live, AIMessageManager::getMemoryFromMessages(pending, &config).unwrap());
+        partial.parts.push(MessagePart::markdown("answer".into(), 4, "Report done".into()));
+        let history = vec![user, partial];
+        let moss = MossContext::project(history.clone(), &config, false, 100_000).unwrap();
+        assert_eq!(moss.len(), 2);
+        assert_eq!(moss[1], PromptTurn::new(PromptTurnKind::ASSISTANT, "Report done"));
+        let ordinary = AIMessageManager::getMemoryFromMessages(history, &config).unwrap();
+        assert_eq!(ordinary[1].parts.len(), 5);
+    }
+
+    #[test]
+    fn moss_keeps_the_question_beside_an_oversized_answer() {
+        let config = historyConfiguration(false, false);
+        let history = vec![
+            ChatMessage::new_with_markdown("user".into(), "Compare the dates".into()),
+            ChatMessage::new_with_markdown("ai".into(), format!("start{}end", "内容".repeat(12000))),
+        ];
+        let turns = MossContext::project(history, &config, false, 16_000).unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].content, "Compare the dates");
+        assert!(turns[1].content.starts_with("start"));
+        assert!(turns[1].content.ends_with("end"));
+        assert!(MossContext::cost(&turns[1].content) <= 1500);
+    }
+
+    #[test]
+    fn moss_history_is_bounded_and_selected_text_replaces_old_revisions() {
+        let config = historyConfiguration(false, false);
+        let mut history = vec![
+            ChatMessage::new_with_markdown("user".into(), "before checkpoint".into()),
+            ChatMessage::new_with_markdown("summary".into(), "prior decision".into()),
+        ];
+        for i in 0..100 {
+            history.push(ChatMessage::new_with_markdown("user".into(), format!("topic {i} {}", "内容".repeat(80))));
+            history.push(ChatMessage::new_with_markdown("ai".into(), format!("answer {i}")));
+        }
+        let mut hidden = ChatMessage::new_with_markdown("user".into(), "hidden input".into());
+        hidden.displayMode = operit_model::ChatMessageDisplayMode::ChatMessageDisplayMode::HIDDEN_PLACEHOLDER;
+        history.push(hidden);
+        let turns = MossContext::project(history.clone(), &config, false, 1_048_576).unwrap();
+        assert_eq!(turns[0].kind, PromptTurnKind::SUMMARY);
+        assert!(turns[0].content.contains("prior decision"));
+        assert_eq!(turns.last().unwrap().content, "answer 99");
+        assert!(turns.len() <= 25);
+        assert!(turns.iter().map(|t| MossContext::cost(&t.content)).sum::<usize>() <= 6300);
+        assert!(!turns.iter().any(|t| t.content.contains("hidden input") || t.content.contains("before checkpoint")));
+        history.pop();
+        history.last_mut().unwrap().replace_with_markdown("corrected".into());
+        let revised = MossContext::project(history, &config, false, 1_048_576).unwrap();
+        assert_eq!(revised.last().unwrap().content, "corrected");
+        assert!(!revised.iter().any(|t| t.content.contains("answer 99")));
     }
 
     /// Exercises actual storage and replay on two independent execution nodes without a live provider.

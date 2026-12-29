@@ -21,6 +21,8 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../../../common/layout/OverlayGeometry.dart';
 import '../../../../../../common/components/OperitModalOverlay.dart';
 import '../../../../../../theme/OperitTheme.dart';
+import '../../../../../moss/MossConversation.dart';
+import '../../../../../moss/MossChrome.dart';
 import '../../../../../settings/model/ProviderLogo.dart';
 import '../../../../voice_input/ChatVoiceInputCard.dart';
 import '../../../../voice_input/ChatVoiceInputSession.dart';
@@ -753,8 +755,29 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         const TextStyle(fontSize: 14, height: 20 / 14);
     final hasDraftText = widget.controller.text.trim().isNotEmpty;
     final canSendMessage = hasDraftText || widget.attachments.isNotEmpty;
-    final showCancelAction = processing && !canSendMessage;
-    final showQueueAction = processing && canSendMessage;
+    final immediate = widget.currentChatId == mossConversationId;
+    final showCancelAction =
+        processing && !(immediate ? canSendMessage : hasDraftText);
+    final showQueueAction = processing && hasDraftText && !immediate;
+
+    Widget frame(Widget Function(EdgeInsets insets) builder) {
+      if (immediate) {
+        return MossComposerFrame(focus: widget.focusNode, builder: builder);
+      }
+      return ThemeComposerCard(
+        inputStyle: ThemePreferenceDefaults.INPUT_STYLE_AGENT,
+        floating: themePreferenceSnapshot.chatInputFloating,
+        surfaceStyle: themePreferenceSnapshot.surfaceStyleFor(
+          ThemeSurfaceRegion.input,
+        ),
+        backgroundColor: themePreferenceSnapshot.inputBackgroundColor != null
+            ? Color(themePreferenceSnapshot.inputBackgroundColor!)
+            : null,
+        roundedCorners: themePreferenceSnapshot.inputRoundedCornersEnabled,
+        imageStyle: buildThemeInputImageStyle(themePreferenceSnapshot),
+        child: builder(themeAgentComposerInsets),
+      );
+    }
 
     return Material(
       color: Colors.transparent,
@@ -762,7 +785,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         alignment: Alignment.bottomCenter,
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: themePreferenceSnapshot.bubbleWideLayoutEnabled
+            maxWidth: immediate
+                ? MossChrome.maxWidth + 36
+                : themePreferenceSnapshot.bubbleWideLayoutEnabled
                 ? chatWideContentMaxWidth
                 : chatContentMaxWidth,
           ),
@@ -790,31 +815,20 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
               ChatMentionSuggestionPopup(
                 panel: widget.mentionSuggestionPanel,
                 dismissBehavior: HitTestBehavior.translucent,
-                child: ThemeComposerCard(
-                  inputStyle: ThemePreferenceDefaults.INPUT_STYLE_AGENT,
-                  floating: themePreferenceSnapshot.chatInputFloating,
-                  surfaceStyle: themePreferenceSnapshot.surfaceStyleFor(
-                    ThemeSurfaceRegion.input,
-                  ),
-                  backgroundColor:
-                      themePreferenceSnapshot.inputBackgroundColor != null
-                      ? Color(themePreferenceSnapshot.inputBackgroundColor!)
-                      : null,
-                  roundedCorners:
-                      themePreferenceSnapshot.inputRoundedCornersEnabled,
-                  imageStyle: buildThemeInputImageStyle(
-                    themePreferenceSnapshot,
-                  ),
-                  child: ChatVoiceInputSwitcher(
+                child: frame(
+                  (insets) => ChatVoiceInputSwitcher(
                     session: widget.voiceInput,
                     textStyle: voiceTextStyle,
                     textOrigin: themeAgentComposerTextOrigin,
                     surfaceBottomInset: themeComposerBottomInset(
-                      insets: themeAgentComposerInsets,
-                      floating: themePreferenceSnapshot.chatInputFloating,
+                      insets: insets,
+                      floating:
+                          immediate ||
+                          themePreferenceSnapshot.chatInputFloating,
                       systemBottomInset: MediaQuery.paddingOf(context).bottom,
                     ),
                     composer: _InputBody(
+                      moss: immediate,
                       hintSuffix: widget.hintSuffix,
                       controller: widget.controller,
                       focusNode: widget.focusNode,
@@ -843,6 +857,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
                       },
                       showCancelAction: showCancelAction,
                       showQueueAction: showQueueAction,
+                      showSendOptions: processing && hasDraftText && !immediate,
                       hostMissing: widget.hostMissing,
                       onSendMessage: widget.onSendMessage,
                       onQueueMessage: widget.onQueueMessage,
@@ -923,6 +938,7 @@ class _ModelSelectorIdentity extends StatelessWidget {
 
 class _InputBody extends StatelessWidget {
   const _InputBody({
+    required this.moss,
     required this.hintSuffix,
     required this.controller,
     required this.focusNode,
@@ -945,6 +961,7 @@ class _InputBody extends StatelessWidget {
     required this.onSendQueueHead,
     required this.showCancelAction,
     required this.showQueueAction,
+    required this.showSendOptions,
     required this.hostMissing,
     required this.onSendMessage,
     required this.onQueueMessage,
@@ -968,6 +985,7 @@ class _InputBody extends StatelessWidget {
     this.onMentionKeyEvent,
   });
 
+  final bool moss;
   final String hintSuffix;
   final TextEditingController controller;
   final FocusNode focusNode;
@@ -991,6 +1009,7 @@ class _InputBody extends StatelessWidget {
   final VoidCallback onSendQueueHead;
   final bool showCancelAction;
   final bool showQueueAction;
+  final bool showSendOptions;
   final bool hostMissing;
   final VoidCallback onSendMessage;
   final VoidCallback onQueueMessage;
@@ -1023,7 +1042,8 @@ class _InputBody extends StatelessWidget {
         hostMissing && !showCancelAction && !showQueueAction;
     final modelLabelStyle =
         theme.textTheme.bodyMedium?.copyWith(
-          color: colorScheme.onSurface,
+          color: moss ? MossChrome.of(context).text : colorScheme.onSurface,
+          fontSize: moss ? 13.5 : null,
           height: 1,
           leadingDistribution: TextLeadingDistribution.even,
         ) ??
@@ -1112,13 +1132,15 @@ class _InputBody extends StatelessWidget {
               ? colorScheme.primary
               : colorScheme.onSurfaceVariant,
           onTap: onSettings,
-          imageAsset: OperitTheme.of(
-            context,
-          ).themePreferenceSnapshot.inputSettingsAsset,
+          imageAsset: moss
+              ? null
+              : OperitTheme.of(
+                  context,
+                ).themePreferenceSnapshot.inputSettingsAsset,
           imageSize: OperitTheme.of(
             context,
           ).themePreferenceSnapshot.inputSettingsAssetSize,
-          targetSize: 34,
+          targetSize: moss ? 38 : 34,
           active: inputMenuOpen,
           tooltip: l10n.settings,
         ),
@@ -1131,14 +1153,16 @@ class _InputBody extends StatelessWidget {
               ? colorScheme.primary
               : colorScheme.onSurfaceVariant.withValues(alpha: 0.9),
           onTap: onAttach,
-          imageAsset: OperitTheme.of(
-            context,
-          ).themePreferenceSnapshot.inputAttachmentAsset,
+          imageAsset: moss
+              ? null
+              : OperitTheme.of(
+                  context,
+                ).themePreferenceSnapshot.inputAttachmentAsset,
           imageSize: OperitTheme.of(
             context,
           ).themePreferenceSnapshot.inputAttachmentAssetSize,
           size: 22,
-          targetSize: 34,
+          targetSize: moss ? 38 : 34,
           active: attachmentOpen,
           activeTurns: 0.125,
           tooltip: l10n.addAttachment,
@@ -1147,10 +1171,11 @@ class _InputBody extends StatelessWidget {
       action: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (showQueueAction &&
+          if (showSendOptions &&
               onGuideMessage != null &&
               onInterruptAndSendMessage != null)
             ChatComposerSendActionMenu(
+              allowQueue: showQueueAction,
               onAction: (action) {
                 if (action == ChatComposerSendAction.queue) {
                   onQueueMessage();
@@ -1166,14 +1191,14 @@ class _InputBody extends StatelessWidget {
             select: inputProcessingProgress,
             builder: (context, progress) => _ActionButton(
               key: const ValueKey<String>('chat.send'),
-              imageAsset: showMissingHost
+              imageAsset: moss || showMissingHost
                   ? null
                   : resolveThemeInputActionAsset(
                       OperitTheme.of(context).themePreferenceSnapshot,
                       isStop: showCancelAction,
                       isSend: showQueueAction || canSendMessage,
                     ),
-              imageSize: showMissingHost
+              imageSize: moss || showMissingHost
                   ? null
                   : resolveThemeInputActionAssetSize(
                       OperitTheme.of(context).themePreferenceSnapshot,
@@ -1197,6 +1222,7 @@ class _InputBody extends StatelessWidget {
               icon: showMissingHost
                   ? Icons.device_unknown
                   : _actionIcon(
+                      moss: moss,
                       showCancelAction: showCancelAction,
                       showQueueAction: showQueueAction,
                       canSend: canSendMessage,
@@ -1621,6 +1647,7 @@ Color _actionForeground(
 }
 
 IconData _actionIcon({
+  required bool moss,
   required bool showCancelAction,
   required bool showQueueAction,
   required bool canSend,
@@ -1634,5 +1661,5 @@ IconData _actionIcon({
   if (canSend) {
     return Icons.arrow_upward;
   }
-  return Icons.mic;
+  return moss ? Icons.graphic_eq_rounded : Icons.mic;
 }

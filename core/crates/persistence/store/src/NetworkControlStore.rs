@@ -683,7 +683,7 @@ impl NetworkControlStore {
         Ok(found)
     }
 
-    /// Reads the immutable export manifest without materializing an operation payload.
+    /// Reads the immutable export manifest without retaining the decoded log.
     #[allow(non_snake_case)]
     pub fn spaceControlManifest(&self, spaceId: &str) -> Result<SpaceControlManifest, String> {
         self.readSpaceControlProjection(spaceId, ControlExportQuery::Manifest).map(|(manifest, _)| manifest)
@@ -700,7 +700,7 @@ impl NetworkControlStore {
         Ok(SpaceControlExport { revision: manifest.revision, count: manifest.count, operation })
     }
 
-    /// Canonicalizes immutable identities once and derives the manifest from every original byte.
+    /// Derives the manifest from immutable records with a stable JSON object key order.
     #[allow(non_snake_case)]
     #[inline(never)]
     fn readSpaceControlProjection(&self, spaceId: &str, query: ControlExportQuery<'_>)
@@ -737,7 +737,10 @@ impl NetworkControlStore {
         hash.update((spaceId.len() as u64).to_be_bytes());
         hash.update(spaceId.as_bytes());
         for (id, json) in &records {
-            for bytes in [id.as_bytes(), json.get().as_bytes()] {
+            let mut operation: SyncOperation = serde_json::from_str(json.get()).map_err(|error| error.to_string())?;
+            operation.payload.sort_all_objects();
+            let canonical = serde_json::to_vec(&operation).map_err(|error| error.to_string())?;
+            for bytes in [id.as_bytes(), canonical.as_slice()] {
                 hash.update((bytes.len() as u64).to_be_bytes());
                 hash.update(bytes);
             }

@@ -87,6 +87,13 @@ impl Default for SyncProgressTracker {
 }
 
 impl SyncProgressTracker {
+    /// Diagnostics can inspect a short or interrupted pass without publishing
+    /// it to observers or creating another progress session.
+    pub(crate) fn checkpoint(&self, peer: &str) -> Option<SpaceSyncProgress> {
+        self.sessions.value().into_iter().rev().find(|s| s.progress.peerNodeId == peer)
+            .map(|s| s.progress)
+    }
+
     /// Never expose an older completed session instead of the current hidden pass.
     pub(crate) fn peer(&self, peer: &str) -> Option<SpaceSyncProgress> {
         self.sessions.value().into_iter().rev().find(|s|s.progress.peerNodeId == peer)
@@ -184,6 +191,10 @@ impl SyncProgressTracker {
                 let item = &mut session.progress;
                 item.status = SpaceSyncStatus::Syncing;
                 item.stage = SpaceSyncStage::Checking;
+                // The next pass probes complete blobs again. A received chunk
+                // offset from the interrupted stream is not a resumable file.
+                item.fileBytes = 0;
+                item.fileSize = 0;
                 item.updatedAt = now;
                 item.retryAt = None;
                 item.error = None;
@@ -390,6 +401,25 @@ impl SyncProgressTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_keeps_confirmations_but_does_not_claim_a_partial_file() {
+        let tracker = SyncProgressTracker::default();
+        tracker.begin("peer", "space");
+        tracker.confirmRecords("peer", &["sender:1".into()]);
+        tracker.beginFile("peer", 2048);
+        tracker.fileOffset("peer", 512, true);
+        let before = tracker.checkpoint("peer").unwrap();
+        assert_eq!((before.completedRecords, before.fileBytes), (1, 512));
+        assert!(tracker.peer("peer").is_none());
+        tracker.finish("peer", false, Some(100), Some("link closed".into()), None);
+        tracker.begin("peer", "space");
+        let after = tracker.checkpoint("peer").unwrap();
+        assert_eq!(after.stage, SpaceSyncStage::Checking);
+        assert_eq!((after.fileBytes, after.fileSize), (0, 0));
+        assert_eq!((after.completedRecords, after.transferredBytes), (1, 512));
+        assert!(after.error.is_none() && after.retryAt.is_none());
+    }
 
     #[test]
     fn final_check_keeps_confirmed_records_without_stale_file_progress() {

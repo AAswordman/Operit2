@@ -11,6 +11,7 @@ import 'package:operit_ui/operit_ui.dart'
         themeBubbleAvatarSize;
 
 import '../../../../../../core/runtime/RuntimeBootstrapManager.dart';
+import '../../../../moss/MossChrome.dart';
 import '../../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../../../util/ChatMarkupRegex.dart';
 import '../../../../../common/ChatAvatarImage.dart';
@@ -28,6 +29,7 @@ export '../../attachments/ChatMessageImageAttachments.dart'
 class BubbleUserMessageComposable extends StatefulWidget {
   const BubbleUserMessageComposable({
     super.key,
+    this.moss = false,
     required this.message,
     required this.backgroundColor,
     required this.textColor,
@@ -41,6 +43,7 @@ class BubbleUserMessageComposable extends StatefulWidget {
   });
 
   final ChatUiMessage message;
+  final bool moss;
   final Color backgroundColor;
   final Color textColor;
   final ThemeSurfaceStyle surfaceStyle;
@@ -60,10 +63,12 @@ class _BubbleUserMessageComposableState
     extends State<BubbleUserMessageComposable> {
   /// Observes profile changes even when the transcript keeps this row cached.
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: RuntimeBootstrapManager.instance,
-    builder: (context, _) => _buildMessage(context),
-  );
+  Widget build(BuildContext context) => widget.moss
+      ? _buildMessage(context)
+      : ListenableBuilder(
+          listenable: RuntimeBootstrapManager.instance,
+          builder: (context, _) => _buildMessage(context),
+        );
 
   /// Applies message fonts and resolves the user name from its actual source.
   Widget _buildMessage(BuildContext context) {
@@ -90,6 +95,8 @@ class _BubbleUserMessageComposableState
     final shouldShowAvatar = snapshot.bubbleShowAvatar;
     final resolvedDisplayName = isProxySender
         ? parseResult.proxySenderName!
+        : widget.moss
+        ? ''
         : RuntimeBootstrapManager.instance.activeIdentity.name.trim();
     final shouldShowResolvedName =
         (isProxySender || snapshot.showUserName) &&
@@ -129,7 +136,40 @@ class _BubbleUserMessageComposableState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            if (snapshot.bubbleWideLayoutEnabled)
+            if (widget.moss)
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      if (isProxySender)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            resolvedDisplayName,
+                            style: theme.textTheme.labelMedium,
+                          ),
+                        ),
+                      _UserBubbleWithAttachments(
+                        parseResult: parseResult,
+                        enableDialogs: widget.enableDialogs,
+                        maxBubbleWidth: MossChrome.bubbleWidth(
+                          constraints.maxWidth,
+                          user: true,
+                        ),
+                        backgroundColor: backgroundColor,
+                        textColor: textColor,
+                        bubbleShape: MossChrome.questionShape,
+                        imageStyle: null,
+                        surfaceStyle: ThemeSurfaceStyle.normal,
+                        contentPadding: MossChrome.bubbleInsets,
+                        textContent: parseResult.processedText,
+                      ),
+                    ],
+                  );
+                },
+              )
+            else if (snapshot.bubbleWideLayoutEnabled)
               _WideUserBubbleLayout(
                 parseResult: parseResult,
                 enableDialogs: widget.enableDialogs,

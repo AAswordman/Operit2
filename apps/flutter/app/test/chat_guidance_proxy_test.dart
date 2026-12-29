@@ -1,14 +1,77 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 
 void main() {
+  test(
+    'Moss submits on this device without consulting a remote worker',
+    () async {
+      final admitted = Completer<Uint8List>();
+      final bridge = _GuidanceBridge(encodeCoreLink({'Ok': null}));
+      bridge.respond = (request) => switch (request.methodName) {
+        'submitMossMessage' => admitted.future,
+        'steerMessage' ||
+        'enqueuePendingQueueMessage' ||
+        'deletePendingQueueMessage' ||
+        'cancelMessage' => Future.value(encodeCoreLink({'Ok': null})),
+        _ => throw StateError('Unexpected method ${request.methodName}'),
+      };
+      final clients = GeneratedCoreProxyClients(bridge);
+      final viewModel = ChatViewModel.withChatObservation(
+        bridge: bridge,
+        chat: clients.chatRuntimeHolderMainForSlot('moss-embed'),
+        observationChat: clients.chatRuntimeHolderMain,
+        fixedConversation: true,
+      );
+
+      final send = viewModel.sendUserMessage(
+        'Hello',
+        chatIdOverride: 'moss-main',
+        submissionId: 'moss-123',
+        attachmentsOverride: const [],
+      );
+      await Future<void>.delayed(Duration.zero);
+      final request = bridge.requests.last;
+      expect(request.methodName, 'submitMossMessage');
+      expect(request.args, {
+        'submissionId': 'moss-123',
+        'messageText': 'Hello',
+        'attachments': [],
+        'replyToMessage': null,
+      });
+
+      admitted.complete(encodeCoreLink({'Ok': null}));
+      await send;
+      expect(bridge.requests.map((request) => request.methodName), [
+        'submitMossMessage',
+      ]);
+      await viewModel.enqueuePendingQueueMessage(
+        chatId: 'moss-main',
+        messageText: 'For later',
+      );
+      await viewModel.deletePendingQueueMessage(chatId: 'moss-main', messageId: 1);
+      await viewModel.steerMessage(
+        chatId: 'moss-main',
+        messageText: 'Shorter',
+        attachments: const [],
+        fromQueue: false,
+      );
+      await viewModel.cancelMessage('moss-main');
+      for (final control in bridge.requests.skip(1)) {
+        expect(control.args, isNot(contains('__core_instance_id')));
+        expect((control.args as Map)['chatId'], 'moss-main');
+      }
+    },
+  );
+
   test(
     'guidance uses the dedicated active-turn route without cancellation',
     () async {
@@ -66,7 +129,15 @@ void main() {
     'guidance propagates a closed-turn error without another send',
     () async {
       final bridge = _GuidanceBridge(
-        encodeCoreLink({'Err': {'code': 'TURN_CLOSED', 'message': 'The current chat turn is no longer accepting guidance', 'details': null, 'location': null, 'backtrace': null}}),
+        encodeCoreLink({
+          'Err': {
+            'code': 'TURN_CLOSED',
+            'message': 'The current chat turn is no longer accepting guidance',
+            'details': null,
+            'location': null,
+            'backtrace': null,
+          },
+        }),
       );
 
       await expectLater(
@@ -97,11 +168,13 @@ class _GuidanceBridge extends OperitRuntimeBridge {
 
   final Uint8List response;
   final List<CoreCallRequest> requests = <CoreCallRequest>[];
+  Future<Uint8List> Function(CoreCallRequest)? respond;
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     requests.add(request);
-    return response;
+    final handler = respond;
+    return handler == null ? response : await handler(request);
   }
 
   @override

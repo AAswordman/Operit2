@@ -5,10 +5,16 @@ import 'package:operit2/l10n/AppLocalization.dart';
 
 /// Full-screen image inspection, independent of external link navigation.
 class MarkdownImagePreview extends StatefulWidget {
-  const MarkdownImagePreview({super.key, required this.image, this.alt = ''});
+  const MarkdownImagePreview({
+    super.key,
+    required this.image,
+    this.alt = '',
+    this.actions,
+  });
 
   final Widget image;
   final String alt;
+  final Widget? actions;
 
   @override
   State<MarkdownImagePreview> createState() => _MarkdownImagePreviewState();
@@ -78,6 +84,7 @@ class _MarkdownImagePreviewState extends State<MarkdownImagePreview> {
                         ),
                       ),
                     ),
+                    if (widget.actions != null) widget.actions!,
                     IconButton(
                       color: Colors.white,
                       tooltip: MaterialLocalizations.of(

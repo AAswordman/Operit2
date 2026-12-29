@@ -230,12 +230,13 @@ impl OperitApplication {
         runtimeToolSupport
             .bindRuntimeServices(toolHandler.clone(), providerRuntimeContext.clone())
             .expect("tool runtime services must bind exactly once");
-        let initializedChatRuntimeHolder = ChatRuntimeHolder::newWithRuntimeDependencies(
+        let mut initializedChatRuntimeHolder = ChatRuntimeHolder::newWithRuntimeDependencies(
             Arc::downgrade(&chatRuntimeHolder),
             chatFilesystem,
             toolHandler.clone(),
             providerRuntimeContext.clone(),
         );
+        initializedChatRuntimeHolder.bindMossWorkers(runtimeToolSupport.mossWorkers.clone());
         runtimeToolSupport
             .bindChatProcessingState(initializedChatRuntimeHolder.processingState())
             .expect("tool runtime must bind live chat processing state exactly once");
@@ -840,6 +841,35 @@ impl OperitApplication {
                 .await
                 .map_err(|error| error.to_string())
         }
+    }
+
+    /// Generation choices share the LLM provider identity, never a second credential.
+    pub fn generationModels(&self) -> Result<serde_json::Value, String> {
+        self.toolPkgProviderAuthService.modelConfig().generationChoices().map_err(|e| e.to_string())
+    }
+
+    pub fn selectGenerationModel(&self, kind: String, providerId: String, modelId: String) -> Result<(), String> {
+        self.toolPkgProviderAuthService.modelConfig().selectGeneration(&kind, &providerId, &modelId)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Only the local editor can confirm a candidate. Chat tools only stage previews.
+    pub fn mossAvatar(&self, command: serde_json::Value)
+        -> impl std::future::Future<Output = Result<serde_json::Value, String>> + 'static {
+        let models = self.toolPkgProviderAuthService.modelConfig();
+        let runtime = self.toolHandler.runtimeSupport();
+        let jobs = self.scheduledChatDelivery.avatarMotion.clone();
+        async move { crate::services::MossAvatar::edit(models, command, runtime, jobs).await }
+    }
+
+    pub fn mossAvatarBytes(&self, asset: String) -> Result<Vec<u8>, String> {
+        let models = self.toolPkgProviderAuthService.modelConfig();
+        crate::services::MossAvatar::read(&models, &asset).map(|media| media.bytes)
+    }
+
+    pub fn importMossAvatar(&self, slot: String, bytes: Vec<u8>) -> Result<serde_json::Value, String> {
+        let models = self.toolPkgProviderAuthService.modelConfig();
+        crate::services::MossAvatar::import(&models, &slot, bytes)
     }
 
     /// Synchronizes provider models through the active provider runtime.

@@ -78,7 +78,8 @@ fn collect_routes(
             continue;
         };
         let node_service = item_impl.items.iter().any(|item| matches!(item,
-            ImplItem::Fn(method) if route_is_node(&method.attrs)));
+            ImplItem::Fn(method) if route_is_node(&method.attrs)))
+            && generated_target_type(runtime_root, source_path, &item_impl.self_ty) != "operit_runtime::services::ChatServiceCore::ChatServiceCore";
         let factory = item_impl.items.iter().filter(|_| node_service).find_map(|item| {
             let ImplItem::Fn(method) = item else { return None };
             if method.sig.ident != "getInstance" { return None }

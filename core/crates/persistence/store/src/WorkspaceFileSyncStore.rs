@@ -11,6 +11,27 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use operit_util::FileUtils::FileUtils;
 use operit_host_api::{HostError, HostResult, RuntimeStorageHost};
 use operit_util::RuntimeStorageLayout::{runtimeStorageOwnership, RuntimeStorageOwnership, MANAGED_FILE_ROOTS};
+use crate::ChatOutputStore::ChatOutputStore;
+use crate::repository::ChatHistoryManager::MOSS_CHAT_ID;
+use operit_util::RuntimeStorageLayout::RUNTIME_CHAT_OUTPUTS_DIR_PATH;
+
+const INPUTS: &str = ".operit/attachments";
+
+fn output_root(root: &str) -> bool {
+    root.strip_prefix(RUNTIME_CHAT_OUTPUTS_DIR_PATH).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// An input-only subscription still needs the source's policy before any body.
+fn selected(path: &str, root: &str, contains: impl Fn(&str) -> bool) -> bool {
+    contains(root) || (output_root(root)
+        && (path.starts_with(&format!("{root}/{INPUTS}/")) || isControl(root, path))
+        && contains(&format!("{root}/{INPUTS}")))
+}
+
+fn requested(roots: &[String], path: &str) -> bool {
+    managedDirectory(path).is_ok_and(|root| selected(path, &root, |key| roots.iter().any(|r| r == key)))
+}
+
 use crate::FileSyncPolicy::{FileSyncPolicy, FileReference, POLICY_PATH, REFERENCE_SUFFIX, MAX_POLICY_BYTES, readLimitedForScan, ignored, readIgnoreForScan, isControl};
 use serde::{Deserialize, Serialize};
 
@@ -291,6 +312,8 @@ impl WorkspaceFileSyncStore {
 
     /// Runtime-local notification after received bytes are flushed and committed.
     /// The initial revision lets a late observer recheck a previously missing file.
+    pub fn discoveryRevision(&self) -> u64 { self.lock.revision.load(Ordering::Acquire) }
+
     pub fn materializedFilesRevisionFlow(&self) -> crate::PreferencesDataStore::StateFlow<i64> {
         self.materializationRevision().asStateFlow()
     }
@@ -361,13 +384,48 @@ impl WorkspaceFileSyncStore {
             .any(|root| path == *root || root.starts_with(&format!("{path}/")))
     }
 
-    /// Device-local subscriptions never travel with Space preferences or files.
-    pub fn subscribedRoots(&self) -> Result<BTreeSet<String>, String> {
-        let path = self.subscriptionsPath();
-        if !self.host.exists(&path).map_err(|e| e.to_string())? { return Ok(BTreeSet::new()); }
-        serde_json::from_slice(&self.host.readBytes(&path).map_err(|e| e.to_string())?)
+    // Old subscriptions carry no provenance. Treat every existing entry as
+    // consent. Only entries written by automatic discovery can be narrowed.
+    fn automaticOutputsPath(&self) -> String {
+        format!("{}/workspace_auto_outputs.json", self.root)
+    }
+
+    fn readRoots(&self, path: &str) -> Result<BTreeSet<String>, String> {
+        if !self.host.exists(path).map_err(|e| e.to_string())? { return Ok(BTreeSet::new()); }
+        serde_json::from_slice(&self.host.readBytes(path).map_err(|e| e.to_string())?)
             .map_err(|e| format!("Invalid workspace subscriptions: {e}"))
     }
+
+    /// Apply the actual binding, including when it arrived after discovery.
+    /// Never infer a chat's identity from a timestamp or a directory name.
+    pub fn automaticRoots(&self, roots: &[String]) -> Result<Vec<String>, String> {
+        let explicit = self.readRoots(&self.subscriptionsPath())?;
+        self.outputScopes(roots.to_vec(), &explicit)
+    }
+
+    fn outputScopes(&self, mut roots: Vec<String>, explicit: &BTreeSet<String>) -> Result<Vec<String>, String> {
+        if roots.iter().any(|root| output_root(root) && !explicit.contains(root)) {
+            if let Some(directory) = ChatOutputStore::new(self.host.clone()).directory(MOSS_CHAT_ID)? {
+                let output = ChatOutputStore::storagePath(&directory)?;
+                if !explicit.contains(&output) {
+                    for root in &mut roots {
+                        if *root == output { *root = format!("{output}/{INPUTS}"); }
+                    }
+                }
+            }
+        }
+        Ok(roots)
+    }
+
+    pub fn subscribedRoots(&self) -> Result<BTreeSet<String>, String> {
+        let mut enabled = self.readRoots(&self.subscriptionsPath())?;
+        let auto = self.readRoots(&self.automaticOutputsPath())?;
+        let pending = auto.difference(&enabled).cloned().collect::<Vec<_>>();
+        let scopes = self.outputScopes(pending, &enabled)?;
+        enabled.extend(scopes);
+        Ok(enabled)
+    }
+
 
     /// Metadata can arrive before the live file; callers need not inspect sync internals.
     pub fn downloadPending(&self, path: &str) -> Result<bool, String> {
@@ -380,7 +438,7 @@ impl WorkspaceFileSyncStore {
         let state = self.load()?;
         let mut result = WorkspaceDownloadSummary {
             requiresActivation: state.deferred.iter().any(|(path, snapshot)| snapshot.is_some()
-                && managedDirectory(path).is_ok_and(|root| roots.contains(&root) && !enabled.contains(&root))),
+                && managedDirectory(path).is_ok_and(|root| requested(roots, path) && !selected(path, &root, |key| enabled.contains(key)))),
             ..WorkspaceDownloadSummary::default()
         };
         let mut blobs = BTreeSet::new();
@@ -397,7 +455,7 @@ impl WorkspaceFileSyncStore {
     pub fn pendingFileCount(&self, roots: &[String]) -> Result<usize, String> {
         let state = self.load()?;
         Ok(state.deferred.keys().filter(|path|
-            managedDirectory(path).is_ok_and(|root| roots.contains(&root)))
+            requested(roots, path))
             .count())
     }
 
@@ -407,32 +465,45 @@ impl WorkspaceInventory {
     /// Opening a chat opts small downloads into the existing durable sync path.
     /// Larger downloads remain inactive until the caller confirms explicitly.
     pub fn prepareDownload(&self, roots: &[String]) -> Result<WorkspaceDownloadSummary, String> {
-        let mut summary = self.downloadSummary(roots)?;
+        let mut summary = self.downloadSummary(&self.automaticRoots(roots)?)?;
         // Opening a chat prioritizes its local files without granting download consent.
         self.lock.opened.store(Arc::new(roots.iter().cloned().collect()));
         if summary.requiresActivation
             && summary.downloadBytes < operit_util::RuntimeStorageLayout::CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES {
-            self.subscribe(roots)?;
+            self.subscribeAutomatically(roots)?;
             summary.requiresActivation = false;
         }
         Ok(summary)
     }
 
-    /// Enables subsequent automatic transfers for exactly these managed directories.
+    /// Explicit consent always covers the entire root, including Moss outputs.
     pub fn subscribe(&self, roots: &[String]) -> Result<(), String> {
+        self.addSubscriptions(roots, false)
+    }
+
+    pub fn subscribeAutomatically(&self, roots: &[String]) -> Result<(), String> {
+        self.addSubscriptions(roots, true)
+    }
+
+    fn addSubscriptions(&self, roots: &[String], automatic: bool) -> Result<(), String> {
         for root in roots {
             validateFilePath(&format!("{root}/file"))?;
             if managedDirectory(&format!("{root}/file"))? != *root {
                 return Err(format!("Invalid workspace subscription root: {root}"));
             }
         }
-        let mut enabled = self.subscribedRoots()?;
-        let previous = enabled.len();
-        enabled.extend(roots.iter().cloned());
-        if enabled.len() != previous {
-            self.host.writeBytesAtomically(&self.subscriptionsPath(),
-                &serde_json::to_vec(&enabled).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-            crate::SyncOperationStore::publishSyncMutation();
+        for outputs in [false, true] {
+            let mut additions = roots.iter().filter(|r| (automatic && output_root(r)) == outputs).peekable();
+            if additions.peek().is_none() { continue; }
+            let path = if outputs { self.automaticOutputsPath() } else { self.subscriptionsPath() };
+            let mut enabled = self.readRoots(&path)?;
+            let previous = enabled.len();
+            enabled.extend(additions.cloned());
+            if enabled.len() != previous {
+                self.host.writeBytesAtomically(&path,
+                    &serde_json::to_vec(&enabled).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                crate::SyncOperationStore::publishSyncMutation();
+            }
         }
         Ok(())
     }
@@ -444,7 +515,7 @@ impl WorkspaceInventory {
         let operations = self.operations().operationsSinceWithBudget(
             &crate::SyncOperationStore::SyncReceipt::default(), &[RUNTIME_FILE_SYNC_DOMAIN.into()],
             usize::MAX, usize::MAX, |operation| WorkspaceFileSyncStore::owns(operation)
-                && managedDirectory(&operation.entityId).is_ok_and(|root| roots.contains(&root)))
+                && requested(roots, &operation.entityId))
             .map_err(|e|e.to_string())?;
         let mut receipt = crate::SyncOperationStore::SyncReceipt::default();
         for operation in operations { receipt.observe(&operation.originDeviceId, operation.sequence); }
@@ -744,7 +815,7 @@ impl WorkspaceInventory {
         let WorkspaceScan { revision, mut state, dirty, mut skipped, mut batch,
             mut current, mut large, newSubscriptions, .. } = scan;
         let mut changes = 0;
-        if !newSubscriptions.is_empty() { self.subscribe(&newSubscriptions)?; }
+        if !newSubscriptions.is_empty() { self.subscribeAutomatically(&newSubscriptions)?; }
         // Sidecars are small synchronized files. The large original stays on its source node.
         for (path, stamp) in &large {
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(changes); }
@@ -1199,7 +1270,7 @@ impl WorkspaceFileSyncStore {
         for (path, snapshot) in &deferred {
             let Some(snapshot) = snapshot else { continue; };
             let root = managedDirectory(path)?;
-            if roots.is_some_and(|roots| !roots.contains(&root)) || subscribedOnly && !enabled.contains(&root) { continue; }
+            if roots.is_some_and(|roots| !requested(roots, path)) || subscribedOnly && !selected(path, &root, |key| enabled.contains(key)) { continue; }
             // Apply the source's policy before requesting the rest of that root.
             let policyPath = format!("{root}/{POLICY_PATH}");
             if subscribedOnly && path != &policyPath {
@@ -1241,7 +1312,8 @@ impl WorkspaceFileSyncStore {
     fn acceptsForScan(&self, path: &str, snapshot: Option<&RuntimeFileSnapshot>, state: Option<&ScanState>,
         batch: &mut WorkspacePolicyBatch) -> HostResult<bool> {
         let root = managedDirectory(path).map_err(HostError::new)?;
-        if !batch.subscriptions(self).map_err(HostError::new)?.contains(&root) { return Ok(false); }
+        let subscribed = batch.subscriptions(self).map_err(HostError::new)?;
+        if !selected(path, &root, |key| subscribed.contains(key)) { return Ok(false); }
         self.acceptsPolicyForScan(path, &root, snapshot, state, batch)
     }
 

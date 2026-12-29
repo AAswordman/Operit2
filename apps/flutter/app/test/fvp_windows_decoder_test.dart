@@ -1,10 +1,12 @@
-import 'dart:ffi';
+import 'dart:ffi' hide Size;
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fvp/fvp.dart' show FVPControllerExtensions;
 import 'package:fvp/src/fvp_platform_interface.dart';
 import 'package:fvp/src/video_player_mdk.dart';
+import 'package:operit2/ui/features/chat/components/workspace/file_preview/WorkspaceVideoControllerFactory.dart';
 import 'package:operit2/ui/theme/ThemeVideoAssetLoader.dart';
 import 'package:operit_ui/operit_ui.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
@@ -47,6 +49,53 @@ void main() {
     VideoPlayerPlatform.instance = previousPlayer;
     FvpPlatform.instance = previousTextures;
   });
+
+  test(
+    'avatar playback excludes AAC without muting a concurrent normal video',
+    () async {
+      // Synthetic 64x32 teal H.264 and one second of silent stereo AAC.
+      const clip = 'test/fixtures/avatar_with_silent_audio.mp4';
+      final bytes = await File(clip).readAsBytes();
+      final handles = <WorkspaceVideoControllerHandle>[];
+      try {
+        final players = await Future.wait([
+          for (final pixels in <int?>[16, 80, null])
+            createWorkspaceVideoController(
+              bytes,
+              clip,
+              silentPreviewPixels: pixels,
+            ).then((handle) {
+              handles.add(handle);
+              return handle.controller;
+            }),
+        ]);
+        final avatar = players.first;
+        final normal = players.last;
+        expect(avatar.getMediaInfo()?.audio, hasLength(1));
+        expect(textures.sizes[avatar.playerId], const Size(32, 16));
+        expect(textures.sizes[players[1].playerId], const Size(64, 32));
+        expect(textures.sizes[normal.playerId], const Size(64, 32));
+        expect(avatar.getActiveAudioTracks(), isEmpty);
+        expect(normal.getActiveAudioTracks(), [0]);
+        await avatar.setLooping(true);
+        for (var i = 0; i < 4; i++) {
+          await avatar.play();
+          await Future<void>.delayed(const Duration(milliseconds: 125));
+          await avatar.pause();
+          expect(avatar.value.hasError, isFalse);
+        }
+        expect(avatar.getActiveAudioTracks(), isEmpty);
+        expect(normal.getActiveAudioTracks(), [0]);
+      } finally {
+        for (final handle in handles) {
+          await handle.controller.dispose();
+          await handle.disposeSource();
+        }
+      }
+      expect(textures.active, isEmpty);
+    },
+    skip: !enabled,
+  );
 
   test(
     'native decoder opens the streamed file used by video backgrounds',
@@ -140,6 +189,7 @@ class _DecoderAssets implements ThemeMediaAssetResolver {
 /// Replaces only texture allocation; media loading and decoding use real MDK.
 class _Textures extends FvpPlatform {
   final active = <int>{};
+  final sizes = <int, Size>{};
   int _next = 1;
 
   /// Records a texture allocation after MDK has obtained valid video geometry.
@@ -152,6 +202,7 @@ class _Textures extends FvpPlatform {
   ) async {
     final id = _next++;
     active.add(id);
+    sizes[id] = Size(width.toDouble(), height.toDouble());
     return id;
   }
 

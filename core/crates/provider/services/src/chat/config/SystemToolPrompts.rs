@@ -9,6 +9,10 @@ use serde_json::{json, Value};
 use crate::chat::config::SystemToolPromptsInternal::SystemToolPromptsInternal;
 use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
 
+/// Included only in the foreground Moss command schema.
+pub(crate) const MOSS_NODE_SETTINGS_SUMMARY: &str =
+    "Use node_settings for immediate device inspection or one device-owned plugin switch. The receipt is the result.";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolParameterSchema {
     pub name: String,
@@ -163,6 +167,7 @@ impl SystemToolPrompts {
         vec![
             basic_tools_en(),
             file_system,
+            terminal_tools(true),
             http_tools_en(),
         ]
     }
@@ -254,6 +259,7 @@ impl SystemToolPrompts {
         vec![
             basic_tools_cn(),
             file_system,
+            terminal_tools(false),
             http_tools_cn(),
         ]
     }
@@ -314,12 +320,14 @@ impl SystemToolPrompts {
             vec![
                 basic_tools_en(),
                 file_system_tools_en(),
+                terminal_tools(true),
                 http_tools_en(),
             ]
         } else {
             vec![
                 basic_tools_cn(),
                 file_system_tools_cn(),
+                terminal_tools(false),
                 http_tools_cn(),
             ]
         };
@@ -509,13 +517,13 @@ fn join_non_empty_lines(lines: Vec<String>) -> String {
 fn hostPromptHeader(host_environment: &HostEnvironmentDescriptor, use_english: bool) -> String {
     if use_english {
         format!(
-            "Current file host: {} (`{}`). Use paths relative to `.` or a `nodeName:` prefix for another device.",
+            "File host {} (`{}`). Use . for the current directory. For another node use node_id with a path on that node, or nodeName:/path.",
             host_environment.displayName,
             host_environment.id
         )
     } else {
         format!(
-            "当前文件 Host：{}（`{}`）。路径相对 `.`，跨设备使用 `nodeName:` 前缀。",
+            "当前文件 Host 为 {}（`{}`）。用 . 表示当前目录。跨设备传 node_id 和目标端路径，或使用 nodeName:/路径。",
             host_environment.displayName,
             host_environment.id
         )
@@ -559,9 +567,9 @@ fn hostPathParameterDescription(
     use_english: bool,
 ) -> String {
     if use_english {
-        "Relative path from `.` or an absolute VFS path.".to_string()
+        "Relative to the bound directory, or an absolute VFS or native path on the selected node.".to_string()
     } else {
-        "相对 `.` 的路径或 VFS 绝对路径。".to_string()
+        "相对绑定目录的路径，或目标端的 VFS 或原生绝对路径。".to_string()
     }
 }
 
@@ -864,46 +872,190 @@ fn basic_tools_cn() -> SystemToolPromptCategory {
     )
 }
 
-fn file_system_tools_en() -> SystemToolPromptCategory {
-    category("File System Tools", vec![
-        tool("list_files", "List files in a directory.", vec![param("path", "string", "VFS directory path, e.g. \"/operitapp/workspaces/<workspace-id>\" or \"/virtual/android/sdcard/Download\"", true, None)]),
-        tool("read_file", "Read a file. Text output is limited to 2000 lines or 50 KiB, whichever comes first. Use offset/limit for a range; truncated results specify the next offset. Media handling is selected by the runtime.", vec![
-            param("path", "string", "VFS file path", true, None),
-            param("offset", "integer", "Starting line, 1-indexed. Defaults to 1.", false, Some("1")),
-            param("limit", "integer", "Maximum lines to read. Output is capped at 2000 lines or 50 KiB.", false, None),
+fn node_parameter(english: bool) -> ToolParameterSchema {
+    param("node_id", "string", if english {
+        "Device name, ID or unique prefix from list_core_nodes. Omit for local calls."
+    } else { "list_core_nodes 返回的设备名、ID 或唯一前缀。本机可省略。" }, false, None)
+}
+
+fn mutation_parameter(english: bool) -> ToolParameterSchema {
+    param("idempotency_key", "string", if english {
+        "Unique key for one intent. Reuse it with identical arguments on retry. New intent, new key."
+    } else { "每个操作意图用唯一键。同一意图重试时复用原键和参数。再次执行需换新键。" }, false, None)
+}
+
+/// Public terminal definitions are shared by the text prompt, native tool schema and access settings.
+fn terminal_tools(english: bool) -> SystemToolPromptCategory {
+    let msg = |en: &'static str, cn: &'static str| if english { en } else { cn };
+    let node = || node_parameter(english);
+    let session = || param("session_id", "string", msg(
+        "Exact live terminal://node/session handle. Never reuse a closed one-shot ID.",
+        "原样传入存活的 terminal://节点/会话 句柄。已关闭的一次性会话不可复用。"), true, None);
+    let command = || param("command", "string", msg("Command for the selected shell", "目标解释器的命令"), true, None);
+    let cwd = || param("cwd", "string", msg(
+        "Relative to a listed workspace on the executing node. Omit to use its configured directory.",
+        "执行节点已列出的工作区相对路径。省略时沿用该节点目录规则。"), false, None);
+    category(msg("Terminal Tools", "终端工具"), vec![
+        tool("get_terminal_info", msg(
+            "List available shell profiles, defaultProfileId and profileRevision on the selected node.",
+            "查询执行节点的可用解释器、profile ID、默认配置和配置修订号。"), vec![node()]),
+        tool("execute_hidden_terminal_command", msg(
+            "Use the shared hidden shell for short checks needing the same environment. Inspect exitCode, timedOut and truncated. For an isolated command use execute_in_terminal_session with one_shot=true.",
+            "复用同一隐藏执行环境的短检查，查看 exitCode、timedOut 和 truncated。独立单次命令使用 execute_in_terminal_session 并传 one_shot=true。"), vec![
+            command(), node(), cwd(),
+            param("executor_key", "string", msg("Hidden shell context key", "隐藏执行环境标识"), false, Some("default")),
+            param("timeout_ms", "integer", msg("Command deadline in ms", "命令超时毫秒数"), false, Some("120000")),
         ]),
-        tool("write_file", "Write content to a file. Creates the file if it does not exist; overwrites it by default, or appends when append=true.", vec![param("path", "string", "VFS file path", true, None), param("content", "string", "file content", true, None), param("append", "boolean", "append instead of overwriting", false, Some("false"))]),
+        tool("create_terminal_session", msg(
+            "Open a persistent interactive shell only when a TTY or shared state is needed. Keep its sessionId.",
+            "需要交互或保留状态时打开持久终端，保存返回的 sessionId。"), vec![
+            param("session_name", "string", msg("Session name", "会话名"), true, None),
+            node(), cwd(),
+            param("profile_id", "string", msg("Saved profile ID from get_terminal_info", "get_terminal_info 返回的配置 ID"), false, None),
+            param("type", "string", msg("Interpreter type, mutually exclusive with profile_id", "解释器类型，与 profile_id 互斥"), false, None),
+        ]),
+        tool("execute_in_terminal_session", msg(
+            "For one noninteractive command set one_shot=true and supply command and optional node_id directly. No session creation or discovery required. A private process closes after exit. Otherwise use a live session. Never resubmit running work or reuse a closed handle.",
+            "一次性非交互命令直接传 one_shot=true、command 和可选 node_id，无需查找或创建会话。专属进程退出后自动关闭。交互操作使用存活会话。running 时勿重发，closed 后勿复用。"), vec![
+            param("session_id", "string", msg(
+                "Required live handle unless one_shot=true, when this field must be omitted.",
+                "交互执行必填存活的 terminal://节点/会话 句柄。one_shot=true 时禁止传入。"), false, None),
+            param("one_shot", "boolean", msg(
+                "Run in an isolated process with automatic cleanup on exit.",
+                "在专属进程中执行，退出后自动回收。"), false, Some("false")),
+            command(), node(),
+            param("timeout_ms", "integer", msg("Foreground wait in ms", "前台等待毫秒数"), false, Some("20000")),
+        ]),
+        tool("get_terminal_session_screen", msg(
+            "Read the visible screen tail of a live session (4 KiB).", "读取存活会话的可见屏幕末尾，最多 4 KiB。"), vec![session(), node()]),
+        tool("input_in_terminal_session", msg(
+            "Send text or a control key to a live session.", "向存活会话发送文本或控制键。"), vec![
+            session(), node(),
+            param("input", "string", msg("Literal text", "原样输入的文本"), false, None),
+            param("control", "string", msg("Control key, e.g. enter", "控制键，如 enter"), false, None),
+        ]),
+        tool("close_terminal_session", msg(
+            "Release a live session once. Closed IDs are retired.", "关闭存活会话。关闭后句柄失效。"), vec![session(), node()]),
+    ])
+}
+
+fn file_category(name: &str, mut tools: Vec<ToolPrompt>, english: bool) -> SystemToolPromptCategory {
+    for item in &mut tools {
+        item.parameters_structured.push(node_parameter(english));
+        if matches!(item.name.as_str(), "write_file" | "edit_file" | "delete_file" | "make_directory"
+            | "copy_file" | "move_file" | "download_file") {
+            item.parameters_structured.push(mutation_parameter(english));
+        }
+    }
+    category(name, tools)
+}
+
+fn file_system_tools_en() -> SystemToolPromptCategory {
+    file_category("File System Tools", vec![
+        tool("list_files", "List a small page sorted by name. Use file_info for a known path.", vec![
+            param("path", "string", "Directory", true, None),
+            param("filter", "string", "Case-insensitive name substring", false, None),
+            param("offset", "integer", "1-based index or nextOffset", false, Some("1")),
+            param("limit", "integer", "Entries, at most 100", false, Some("20")),
+        ]),
+        tool("read_file", "Read bounded text. Use query to locate a section. Continue with version and byte_offset=nextByteOffset, including partialLine. Media handling is automatic.", vec![
+            param("path", "string", "File path", true, None),
+            param("offset", "integer", "1-based starting line or nextOffset", false, Some("1")),
+            param("limit", "integer", "Maximum lines, capped at 2000", false, Some("120")),
+            param("max_bytes", "integer", "UTF-8 byte budget, 4 to 51200", false, Some("4096")),
+            param("byte_offset", "integer", "Zero-based byte cursor instead of offset. Documents use extracted text.", false, None),
+            param("query", "string", "Single-line literal. If unmatched with nextByteOffset, continue the search there.", false, None),
+            param("version", "string", "Weak file version from read_file or file_info", false, None),
+        ]),
+        tool("write_file", "Create or overwrite. Always set idempotency_key for append. Reuse it after a lost reply. Never repeat an uncertain write with a new key.", vec![param("path", "string", "File path", true, None), param("content", "string", "File content", true, None), param("append", "boolean", "Append to the file", false, Some("false"))]),
         tool("edit_file", "Edit an existing file by replacing one uniquely matched text region.", vec![param("path", "string", "VFS file path", true, None), param("old", "string", "the exact content to be matched; include enough context to identify one location", true, None), param("new", "string", "replacement text; an empty string deletes the matched text", true, None)]),
         tool("delete_file", "Delete a file or directory.", vec![param("path", "string", "target VFS path", true, None), param("recursive", "boolean", "boolean", false, Some("false"))]),
         tool("make_directory", "Create a directory.", vec![param("path", "string", "VFS directory path", true, None), param("create_parents", "boolean", "boolean", false, Some("false"))]),
         tool("move_file", "Move or rename a file or directory.", vec![param("source", "string", "source VFS path", true, None), param("destination", "string", "destination VFS path", true, None)]),
         tool("copy_file", "Copy a file or directory.", vec![param("source", "string", "source VFS path", true, None), param("destination", "string", "destination VFS path", true, None), param("recursive", "boolean", "copy directories recursively", false, Some("false"))]),
-        tool("file_info", "Get detailed file or directory information including type, size, permissions, owner, group, and last modified time.", vec![param("path", "string", "VFS file path", true, None)]),
-        tool("find_files", "Search for files matching a pattern.", vec![param("path", "string", "VFS search path", true, None), param("pattern", "string", "search pattern, e.g. \"*.jpg\"", true, None), param("max_depth", "integer", "optional, controls depth of subdirectory search, -1=unlimited", false, None), param("use_path_pattern", "boolean", "boolean", false, Some("false")), param("case_insensitive", "boolean", "boolean", false, Some("false"))]),
-        tool("grep_code", "Search code content matching a regex pattern in files. Returns matches with surrounding context lines.", vec![param("path", "string", "VFS search path", true, None), param("pattern", "string", "regex pattern", true, None), param("file_pattern", "string", "file filter", false, Some("\"*\"")), param("case_insensitive", "boolean", "boolean", false, Some("false")), param("context_lines", "integer", "lines of context before/after match", false, Some("3")), param("max_results", "integer", "max matches", false, Some("100"))]),
+        tool("file_info", "Stat one path for existence, type, size, permissions, modification time and version.", vec![param("path", "string", "File or directory", true, None)]),
+        tool("find_files", "Find paths by pattern, ordered and paginated.", vec![param("path", "string", "VFS search path", true, None), param("pattern", "string", "search pattern, e.g. \"*.jpg\"", true, None), param("max_depth", "integer", "optional, controls depth of subdirectory search, -1=unlimited", false, None), param("use_path_pattern", "boolean", "boolean", false, Some("false")), param("case_insensitive", "boolean", "boolean", false, Some("false")), param("offset", "integer", "1-based index or nextOffset", false, Some("1")), param("limit", "integer", "Entries, at most 100", false, Some("20"))]),
+        tool("grep_code", "Locate regex hits with file paths and line numbers. Refine capped searches.", vec![param("path", "string", "VFS search path", true, None), param("pattern", "string", "regex pattern", true, None), param("file_pattern", "string", "file filter", false, Some("\"*\"")), param("case_insensitive", "boolean", "boolean", false, Some("false")), param("context_lines", "integer", "lines of context before/after match", false, Some("1")), param("max_results", "integer", "max matches", false, Some("12"))]),
         tool("download_file", "Download a file from the internet. Two modes: (1) Provide `url` + `destination`. (2) Provide `visit_key` + (`link_number` or `image_number`) + `destination` to download an item by index from a previous `visit_web` result.", vec![param("url", "string", "optional, file URL. If omitted, use visit_key + link_number/image_number to download from a previous visit_web result", false, None), param("visit_key", "string", "optional, visitKey from a previous visit_web result", false, None), param("link_number", "integer", "optional, 1-based link index from Results (use with visit_key)", false, None), param("image_number", "integer", "optional, 1-based image index from Images (use with visit_key)", false, None), param("destination", "string", "destination VFS path", true, None), param("headers", "string", "optional HTTP headers as JSON object string, e.g. {\"Referer\":\"...\"}", false, None)]),
-    ])
+    ], true)
 }
 
 fn file_system_tools_cn() -> SystemToolPromptCategory {
-    category("文件系统工具", vec![
-        tool("list_files", "列出目录中的文件。", vec![param("path", "string", "VFS 目录路径，例如 \"/operitapp/workspaces/<workspace-id>\" 或 \"/virtual/android/sdcard/Download\"", true, None)]),
-        tool("read_file", "读取文件。文本输出最多 2000 行或 50 KiB，先达到哪个就截断。通过 offset/limit 读取分段，截断结果会给出下一次 offset。媒体处理方式由运行时决定。", vec![
-            param("path", "string", "VFS 文件路径", true, None),
-            param("offset", "integer", "起始行号，从 1 开始；默认 1。", false, Some("1")),
-            param("limit", "integer", "最多读取的行数；输出上限为 2000 行或 50 KiB。", false, None),
+    file_category("文件系统工具", vec![
+        tool("list_files", "按名称分页列目录。已知路径直接用 file_info。", vec![
+            param("path", "string", "目录", true, None),
+            param("filter", "string", "名称子串，忽略大小写", false, None),
+            param("offset", "integer", "从 1 开始，续页用 nextOffset", false, Some("1")),
+            param("limit", "integer", "条目数，最多 100", false, Some("20")),
         ]),
-        tool("write_file", "写入文件内容。文件不存在则创建；默认全量覆写，append=true 时追加内容。", vec![param("path", "string", "VFS 文件路径", true, None), param("content", "string", "文件内容", true, None), param("append", "boolean", "追加内容而非覆写", false, Some("false"))]),
+        tool("read_file", "有界读取，先用 query 定位章节。续读传 version 和 byte_offset=nextByteOffset，超长行 partialLine 也可续读。媒体自动处理。", vec![
+            param("path", "string", "文件路径", true, None),
+            param("offset", "integer", "起始行从 1 开始，续页可用 nextOffset", false, Some("1")),
+            param("limit", "integer", "行数，最多 2000", false, Some("120")),
+            param("max_bytes", "integer", "UTF-8 字节预算，4 到 51200", false, Some("4096")),
+            param("byte_offset", "integer", "从 0 开始的字节位置，不叠加行偏移。文档按提取文本计。", false, None),
+            param("query", "string", "单行字面量。未命中且有 nextByteOffset 时从该处续搜。", false, None),
+            param("version", "string", "前次读取或 file_info 返回的弱版本", false, None),
+        ]),
+        tool("write_file", "创建或覆写。追加务必传 idempotency_key。回执丢失时复用原键，结果不明时勿换键重发。", vec![param("path", "string", "文件路径", true, None), param("content", "string", "文件内容", true, None), param("append", "boolean", "追加写入", false, Some("false"))]),
         tool("edit_file", "精准编辑已存在文件，将唯一匹配的原始内容替换为新内容。", vec![param("path", "string", "VFS 文件路径", true, None), param("old", "string", "用于精确匹配的原始内容，需包含足够上下文以唯一定位", true, None), param("new", "string", "替换后的内容；空字符串表示删除匹配内容", true, None)]),
         tool("delete_file", "删除文件或目录。", vec![param("path", "string", "目标 VFS 路径", true, None), param("recursive", "boolean", "布尔值", false, Some("false"))]),
         tool("make_directory", "创建目录。", vec![param("path", "string", "VFS 目录路径", true, None), param("create_parents", "boolean", "布尔值", false, Some("false"))]),
         tool("move_file", "移动或重命名文件或目录。", vec![param("source", "string", "源 VFS 路径", true, None), param("destination", "string", "目标 VFS 路径", true, None)]),
         tool("copy_file", "复制文件或目录。", vec![param("source", "string", "源 VFS 路径", true, None), param("destination", "string", "目标 VFS 路径", true, None), param("recursive", "boolean", "是否递归复制目录", false, Some("false"))]),
-        tool("file_info", "获取文件或目录的详细信息，包括类型、大小、权限、所有者、所属组和最后修改时间。", vec![param("path", "string", "VFS 文件路径", true, None)]),
-        tool("find_files", "搜索匹配模式的文件。", vec![param("path", "string", "VFS 搜索路径", true, None), param("pattern", "string", "搜索模式，例如\"*.jpg\"", true, None), param("max_depth", "integer", "可选，控制子目录搜索深度，-1=无限", false, None), param("use_path_pattern", "boolean", "布尔值", false, Some("false")), param("case_insensitive", "boolean", "布尔值", false, Some("false"))]),
-        tool("grep_code", "在文件中搜索匹配正则表达式的代码内容，返回带上下文的匹配结果。", vec![param("path", "string", "VFS 搜索路径", true, None), param("pattern", "string", "正则表达式模式", true, None), param("file_pattern", "string", "文件过滤", false, Some("\"*\"")), param("case_insensitive", "boolean", "布尔值", false, Some("false")), param("context_lines", "integer", "匹配行前后的上下文行数", false, Some("3")), param("max_results", "integer", "最大匹配数", false, Some("100"))]),
+        tool("file_info", "查询单个路径是否存在、类型、大小、权限、修改时间和版本。", vec![param("path", "string", "文件或目录", true, None)]),
+        tool("find_files", "按模式搜索文件，按路径排序分页。", vec![param("path", "string", "VFS 搜索路径", true, None), param("pattern", "string", "搜索模式，例如\"*.jpg\"", true, None), param("max_depth", "integer", "可选，控制子目录搜索深度，-1=无限", false, None), param("use_path_pattern", "boolean", "布尔值", false, Some("false")), param("case_insensitive", "boolean", "布尔值", false, Some("false")), param("offset", "integer", "起始位置或 nextOffset", false, Some("1")), param("limit", "integer", "条目数，最多 100", false, Some("20"))]),
+        tool("grep_code", "正则检索，返回路径和行号。结果受限时缩小范围。", vec![param("path", "string", "VFS 搜索路径", true, None), param("pattern", "string", "正则表达式模式", true, None), param("file_pattern", "string", "文件过滤", false, Some("\"*\"")), param("case_insensitive", "boolean", "布尔值", false, Some("false")), param("context_lines", "integer", "匹配行前后的上下文行数", false, Some("1")), param("max_results", "integer", "最大匹配数", false, Some("12"))]),
         tool("download_file", "从互联网下载文件。有两种用法：1）提供 `url` + `destination` 直接下载。2）提供 `visit_key` +（`link_number` 或 `image_number`）+ `destination`，从上一次 `visit_web` 的 Results/Images 编号中按序号下载。", vec![param("url", "string", "可选, 文件URL。不传时可使用 visit_key + link_number/image_number 从上一次 visit_web 结果按编号下载", false, None), param("visit_key", "string", "可选, 上一次 visit_web 返回的 visitKey", false, None), param("link_number", "integer", "可选, 整数, Results 中的链接编号（从1开始，需要配合 visit_key）", false, None), param("image_number", "integer", "可选, 整数, Images 中的图片编号（从1开始，需要配合 visit_key）", false, None), param("destination", "string", "保存到的 VFS 路径", true, None), param("headers", "string", "可选：HTTP请求头，JSON对象字符串，例如{\"Referer\":\"...\"}", false, None)]),
-    ])
+    ], false)
+}
+
+#[cfg(test)]
+mod file_terminal_contract_tests {
+    use super::*;
+
+    #[test]
+    fn both_languages_expose_one_managed_schema_per_operation() {
+        for english in [true, false] {
+            let categories = if english {
+                SystemToolPrompts::getAIAllCategoriesEn(false, false, false, false, false, false, &[])
+            } else {
+                SystemToolPrompts::getAIAllCategoriesCn(false, false, false, false, false, false, &[])
+            };
+            let catalog = SystemToolPrompts::getManageableToolPrompts(english);
+            for (name, fields) in [
+                ("read_file", &["path", "offset", "limit", "max_bytes", "byte_offset", "version", "query"][..]),
+                ("list_files", &["filter", "offset", "limit"][..]),
+                ("find_files", &["pattern", "offset", "limit"][..]),
+                ("write_file", &["content", "append", "idempotency_key"][..]),
+                ("get_terminal_info", &[][..]),
+                ("execute_hidden_terminal_command", &["command", "executor_key", "timeout_ms", "cwd"][..]),
+                ("create_terminal_session", &["profile_id", "type", "session_name", "cwd"][..]),
+                ("execute_in_terminal_session", &["command", "session_id", "one_shot", "timeout_ms"][..]),
+                ("get_terminal_session_screen", &["session_id"][..]),
+                ("input_in_terminal_session", &["session_id", "input", "control"][..]),
+                ("close_terminal_session", &["session_id"][..]),
+            ] {
+                let mut tools = categories.iter().flat_map(|group| &group.tools).filter(|item| item.name == name);
+                let prompt = tools.next().unwrap();
+                assert!(tools.next().is_none(), "{name} listed twice");
+                assert_eq!(catalog.iter().filter(|item| item.name == name).count(), 1);
+                for key in fields.iter().copied().chain(std::iter::once("node_id")) {
+                    assert_eq!(prompt.parameters_structured.iter().filter(|p| p.name == key).count(), 1, "{name}.{key}");
+                }
+                assert!(!prompt.parameters_structured.iter().any(|p| p.name == "result_format"));
+                if name == "execute_in_terminal_session" {
+                    let field = |key: &str| prompt.parameters_structured.iter().find(|p| p.name == key).unwrap();
+                    assert!(field("command").required);
+                    assert!(!field("session_id").required);
+                    assert_eq!(field("one_shot").value_type, "boolean");
+                    assert_eq!(field("one_shot").default.as_deref(), Some("false"));
+                }
+            }
+            let visible = applyToolVisibility(categories, &HashMap::from([("execute_hidden_terminal_command".into(), false)]));
+            assert!(!visible.iter().flat_map(|group| &group.tools).any(|tool| tool.name == "execute_hidden_terminal_command"));
+        }
+    }
 }
 
 fn http_tools_en() -> SystemToolPromptCategory {

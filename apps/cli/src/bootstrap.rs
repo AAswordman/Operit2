@@ -6,7 +6,7 @@ use std::sync::Arc;
 use operit_link::protocol::LinkDeviceInfo;
 use operit_core_application::{CoreApplication, CoreApplicationConfig};
 use operit_host_api::HostManager::HostManager;
-use operit_host_api::{ClipboardHost, HostError, HostResult, ToastHost};
+use operit_host_api::{ClipboardHost, HostError, HostResult, ToastHost, WebVisitHost, WebVisitRequest, WebVisitResult};
 #[cfg(target_os = "linux")]
 use operit_host_linux_native::{
     createRuntimeHostManager,
@@ -43,6 +43,24 @@ use operit_proxy_local::LocalCoreProxy;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// Keep interactive pages in the owner's browser. Public background repository
+/// data is static and uses the same bounded, pooled HTTP visitor as the CLI.
+struct GatewayWebVisit {
+    owner: Arc<dyn WebVisitHost>,
+    http: Arc<NativeHttpWebVisitHost>,
+}
+
+impl WebVisitHost for GatewayWebVisit {
+    fn visitWeb(&self, request: WebVisitRequest) -> operit_host_api::HostOperationFuture<'_, WebVisitResult> {
+        use operit_tools::tools::defaultTool::standard::StandardWebVisitTool::background_repository_read;
+        if background_repository_read(&request) {
+            self.http.visitWeb(request)
+        } else {
+            self.owner.visitWeb(request)
+        }
+    }
+}
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 compile_error!("operit2 CLI host is implemented for Windows, Linux, and macOS.");
@@ -147,10 +165,11 @@ fn create_cli_host_manager_for_roots_with_toast_host(
     LEASE.get_or_init(|| operit_host_data_rescue::StorageLease::acquire(&NativeRuntimeStorageHost::defaultRuntimeRoot(), false)
         .unwrap_or_else(|error| panic!("Storage access denied: {error}")));
     let pluginSdkIpcHost = create_cli_plugin_sdk_ipc_host(&runtimeRoot);
+    let http = Arc::new(NativeHttpWebVisitHost::new());
     let mut context = createRuntimeHostManager(
         runtimeRoot.clone(),
         workspaceRoot,
-        Arc::new(NativeHttpWebVisitHost::new()),
+        http.clone(),
     ).withToastHost(toastHost);
     if env::var("OPERIT_CLI_SECRET_STORE").as_deref() == Ok("file") {
         context = context.withHostSecretStore(Arc::new(
@@ -176,6 +195,8 @@ fn create_cli_host_manager_for_roots_with_toast_host(
     if crate::desktop_app_root().is_some() {
         context = operit_runtime::services::OwnerViewHosts::installOwnerViewHosts(context)
             .expect("App gateway requires its owner presentation hosts");
+        let owner = context.webVisitHost.take().expect("Owner web visitor was just installed");
+        context.webVisitHost = Some(Arc::new(GatewayWebVisit { owner, http }));
     } else {
         let browserSession = operit_runtime::services::OwnerBrowserHosts::OwnerBrowserSessionHost::withContext(&context);
         context = context.withBrowserSessionHost(Arc::new(browserSession))

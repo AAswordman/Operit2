@@ -392,6 +392,12 @@ export namespace Chat {
    */
   function listScheduledMessages(): Promise<ChatScheduledMessagesResultData>;
   /**
+   * Returns at most two descending, accepted MOSS user timestamps (Unix milliseconds).
+   * Requires a foreground MOSS turn and an active ToolPkg declaring only user_times.
+   * @since ToolPkg API 2.0.1
+   */
+  function mossUserTimes(): Promise<number[]>;
+  /**
    * Clears the parent relationship while preserving the conversation and its children.
    */
   function promoteToRoot(chatId: string): Promise<string>;

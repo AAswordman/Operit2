@@ -262,7 +262,7 @@ impl TurnTokenUsage {
                     currency,
                     stream: telemetry.stream,
                 })
-                .map(|_| ())
+                .map(|row| super::EnhancedAIService::moss_usage_recorded(&row))
         })
         .await
     }

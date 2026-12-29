@@ -736,11 +736,18 @@ impl PeerStateStore {
             .transpose().map(Option::flatten)
     }
 
+    /// Honors explicit relay disablement across restarts for existing pairings.
+    pub fn relayEnrollmentDisabled(&self) -> Result<bool, String> {
+        let preferences = self.preferences(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)?;
+        Ok(preferences.get(&stringPreferencesKey("relayEnrollmentDisabled")).and_then(Value::as_bool) == Some(true))
+    }
+
     /// Preserves the receiver identity across restarts without exporting it in device invitations.
     pub fn saveRelayConfig(&self, config: &Option<operit_peer_link::relay_protocol::RelayConfig>) -> Result<(), String> {
         let value = serde_json::to_value(config).map_err(|error| error.to_string())?;
         self.store(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH).try_edit_result(|preferences| {
             preferences.set(&stringPreferencesKey("relayConfig"), value);
+            preferences.set(&stringPreferencesKey("relayEnrollmentDisabled"), Value::Bool(config.is_none()));
             Ok::<_, PreferencesDataStoreError>(())
         }).map_err(|error| error.to_string())
     }

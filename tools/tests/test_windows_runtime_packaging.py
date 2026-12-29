@@ -83,6 +83,39 @@ class WindowsRuntimePackagingTests(unittest.TestCase):
         self.assertFalse(cli_common.cli_package_path(target).exists())
 
 
+@unittest.skipUnless(shutil.which("cmake"), "CMake is required to patch MNN")
+class MnnBuildTests(unittest.TestCase):
+    def test_parent_owns_msvc_charset_for_fresh_and_cached_sources(self):
+        native = REPO_ROOT / "hosts/common/operit-host-local-inference/native"
+        other_flag = 'set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /wd4267")'
+        for charset in ("/source-charset:utf-8", "/utf-8"):
+            with self.subTest(charset=charset), tempfile.TemporaryDirectory() as directory:
+                source = Path(directory)
+                # The production patch also reads these four MNN engine files.
+                engine = source / "transformers/llm/engine"
+                for relative in (
+                    "src/speculative_decoding/dflash.cpp",
+                    "include/llm/llm.hpp",
+                    "src/tokenizer/tokenizer.hpp",
+                    "src/llm.cpp",
+                ):
+                    path = engine / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.touch()
+
+                rules = source / "CMakeLists.txt"
+                rules.write_text(
+                    f'{other_flag}\n'
+                    f'set(CMAKE_C_FLAGS "${{CMAKE_CXX_FLAGS}} {charset}")\n'
+                    f'set(CMAKE_CXX_FLAGS "${{CMAKE_CXX_FLAGS}} {charset}")\n',
+                    encoding="utf-8",
+                )
+                for _ in range(2):
+                    subprocess.run(["cmake", "-P", str(native / "PatchMnnBuild.cmake")],
+                                   cwd=source, check=True)
+                    self.assertEqual(rules.read_text(encoding="utf-8").strip(), other_flag)
+
+
 @unittest.skipUnless(shutil.which("cmake"), "CMake is required for the staging check")
 class FlutterRuntimeStagingTests(unittest.TestCase):
     # Provide prebuilt fixture artifacts and a Cargo stub for the production script.

@@ -17,12 +17,19 @@ export const DEFAULT_PROMPT = `你是运行在 Operit 中的编程 agent。根�
 export interface Binding { base: string; workspace: string | null; }
 export interface MemoryJob { id: string; chatId: string; timestamp: number; variant: number; path: string; summary: string; error: string | null; }
 
-/** Opens the write queue and retires legacy per-reply requests that have no generated summary. */
+// Older hosts could enqueue native Moss turns as ordinary coding exchanges.
+// Never run those pending jobs after an upgrade, including a retry with a saved summary.
+export const MOSS_CHAT_ID = "moss-main";
+
+/** Opens the single main-runtime configuration and retires obsolete work without editing any timeline. */
 export async function config() {
     const settings = await PluginConfig.use("settings", { prompt: DEFAULT_PROMPT, memoryEnabled: true,
         bindings: {} as Record<string, Binding>, jobs: [] as MemoryJob[] });
-    if (settings.jobs.some(job => job.summary === null)) {
-        settings.jobs = settings.jobs.filter(job => job.summary !== null);
+    if (settings.bindings[MOSS_CHAT_ID] || settings.jobs.some(job => job.chatId === MOSS_CHAT_ID || job.summary === null)) {
+        const bindings = { ...settings.bindings };
+        delete bindings[MOSS_CHAT_ID];
+        settings.bindings = bindings;
+        settings.jobs = settings.jobs.filter(job => job.chatId !== MOSS_CHAT_ID && job.summary !== null);
         await PluginConfig.flush(settings);
     }
     return settings;

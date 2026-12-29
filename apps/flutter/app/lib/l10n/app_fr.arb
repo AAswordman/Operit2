@@ -643,6 +643,8 @@
   "settingsSummaryEmpty": "Activez au moins une section.",
   "settingsSummaryRequired": "Indiquez le titre et les consignes de la section.",
   "settingsGlobalBehaviorChatLayoutSection": "Disposition du chat",
+  "settingsMinimalChatActivity": "Mode minimal",
+  "settingsMinimalChatActivityDescription": "Regrouper la réflexion et les appels d’outils sur une seule ligne par réponse, même en cours de génération. Touchez le résumé pour afficher les étapes.",
   "settingsGlobalBehaviorChatScrollNavigatorOnLeft": "Afficher le navigateur de messages à gauche",
   "settingsGlobalBehaviorChatScrollNavigatorOnLeftDescription": "Afficher le navigateur en miroir à gauche du chat. Il apparaît à droite par défaut.",
   "settingsToolDisplaySection": "Affichage des outils",
@@ -3217,6 +3219,14 @@
   "toolGroupThinkingCount": "{count} réflexion",
   "toolGroupCallCount": "{count, plural, one{{count} appel} other{{count} appels}}",
   "toolGroupSearchCount": "{count} recherche",
+  "toolGroupFailureCount": "{count, plural, one{{count} échec} other{{count} échecs}}",
+  "@toolGroupFailureCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "toolEditedFileCount": "{count, plural, one{{count} fichier modifié} other{{count} fichiers modifiés}}",
   "toolViewChanges": "Voir les modifications",
   "toolViewFileDiff": "Voir le diff de {fileName}",

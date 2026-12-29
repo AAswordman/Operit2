@@ -114,11 +114,20 @@ fn main() {
         let shared = windows || os == "android" || target_env == "ohos";
         let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         // Keep fetched sources and object paths below Windows' native tool limits.
-        // Hash the full Cargo output path to isolate targets, profiles and features.
+        // Different pinned sources or overrides cannot share FetchContent state.
         let mut build_id = std::hash::DefaultHasher::new();
         std::hash::Hash::hash(&out_dir, &mut build_id);
         let manifest_dir =
             std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+        for source_name in ["CMakeLists.txt", "PatchMnnBuild.cmake"] {
+            let source = std::fs::read(manifest_dir.join("native").join(source_name))
+                .expect("read local inference build definition");
+            std::hash::Hash::hash(&source, &mut build_id);
+        }
+        for key in ["OPERIT_LLAMA_SOURCE", "OPERIT_MNN_SOURCE", "OPERIT_KLEIDIAI_SOURCE",
+            "OPERIT_ENABLE_LLAMA", "OPERIT_ENABLE_MNN"] {
+            std::hash::Hash::hash(&std::env::var_os(key), &mut build_id);
+        }
         let repo_root = manifest_dir
             .ancestors()
             .nth(3)
@@ -158,6 +167,10 @@ fn main() {
             }
             None
         }
+        // Cargo's cache may be restored without the repository's short CMake
+        // work tree. Keep every archive and import library in that Cargo unit.
+        let link_dir = out_dir.join("native-link");
+        std::fs::create_dir_all(&link_dir).expect("create native inference link directory");
         for name in names {
             let file = if target_env == "msvc" {
                 format!("{name}.lib")
@@ -173,9 +186,14 @@ fn main() {
                 assert!(path.is_file(), "native inference library missing: {file}");
                 path
             } else {
-                find(&build, &file)
-                    .unwrap_or_else(|| panic!("native inference library missing: {file}"))
+                let archive = find(&build, &file)
+                    .unwrap_or_else(|| panic!("native inference library missing: {file}"));
+                let staged = link_dir.join(&file);
+                std::fs::copy(&archive, &staged)
+                    .unwrap_or_else(|e| panic!("cannot stage native inference library {file}: {e}"));
+                staged
             };
+            println!("cargo:rerun-if-changed={}", path.display());
             println!(
                 "cargo:rustc-link-search=native={}",
                 path.parent().unwrap().display()
@@ -184,6 +202,11 @@ fn main() {
             println!("cargo:rustc-link-lib={kind}={name}");
         }
         if shared {
+            if windows {
+                let runtime = profile_dir.join("operit_local_llm.dll");
+                assert!(runtime.is_file(), "native inference runtime missing: {}", runtime.display());
+                println!("cargo:rerun-if-changed={}", runtime.display());
+            }
             return;
         }
         match os.as_str() {

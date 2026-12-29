@@ -132,6 +132,21 @@ impl TerminalDirectory for PeerDirectory {
     }
 }
 
+/// Keep an individual transport replay separate from two deliberately identical
+/// invocations. The caller's explicit intent key survives across new requests.
+fn bind_mutation_key(request: &mut JsToolCallRequest, ai: bool) {
+    if !ai || !crate::tools::DeviceTools::is_file_mutation(&request.tool_name)
+        || request.parameters.contains_key("idempotency_key")
+    {
+        return;
+    }
+    if let Some(device) = &request.device {
+        request.parameters.insert("idempotency_key".into(), Value::String(
+            format!("dispatch-{}", device.invocation_id)
+        ));
+    }
+}
+
 /// Builds a device-tool request that runs the same tool on the target node.
 ///
 /// Callers pass parameters whose path values were already rewritten to target
@@ -152,12 +167,41 @@ pub fn buildRemoteFileToolRequest(
         timeout_ms: REMOTE_FILE_TOOL_TIMEOUT_MS,
     };
     device.validate()?;
-    Ok(JsToolCallRequest {
+    let mut request = JsToolCallRequest {
         tool_type: "default".to_string(),
         tool_name: call.name.trim().to_string(),
         parameters,
         device: Some(device),
-    })
+    };
+    let ai = crate::ToolExecutionManager::ToolExecutionManager::currentToolInvocationContext()
+        .is_some_and(|context| context.isAiCall());
+    bind_mutation_key(&mut request, ai);
+    Ok(request)
+}
+
+/// Reject contradictory receipts before restoring the original node prefix.
+fn validate_peer_receipt(call: &AITool, data: &ToolResultData) -> Result<(), &'static str> {
+    use crate::files::FileToolRouting::{expected_operation, matches_peer_path};
+    let operation = match data.displayData() {
+        ToolResultData::FileOperationData(operation) => operation,
+        ToolResultData::FileApplyResultData(result) => &result.operation,
+        _ if crate::tools::DeviceTools::is_file_mutation(&call.name) => return Err("Missing file operation receipt"),
+        _ => return Ok(()),
+    };
+    let (expected, field) = expected_operation(call).map_err(|_| "Unexpected file operation receipt")?;
+    let requested = call.parameters.iter().find(|p| p.name == field).ok_or("Missing target")?.value.trim();
+    let requested = VfsPath::splitNodePath(requested).map_or(requested, |(_, path)| path);
+    if !operation.successful || operation.operation != expected || !matches_peer_path(requested, &operation.path) {
+        return Err("Peer did not confirm the requested operation and target");
+    }
+    if let ToolResultData::JsonResultData(model) = data.modelData().as_ref() {
+        if model.value.get("path").is_some_and(|path| path.as_str() != Some(operation.path.as_str()))
+            || model.value.get("operation").is_some_and(|op| op.as_str() != Some(expected))
+        {
+            return Err("Conflicting display and model receipts");
+        }
+    }
+    Ok(())
 }
 
 /// Converts one remote tool reply into a local tool result, restoring the
@@ -170,7 +214,7 @@ pub fn remoteReplyToToolResult(
     typedPath: &str,
     nodePrefix: &str,
 ) -> ToolResult {
-    if !reply.success {
+    if !reply.success || reply.error.is_some() {
         return ToolResult {
             toolName: call.name.clone(),
             success: false,
@@ -180,14 +224,25 @@ pub fn remoteReplyToToolResult(
             })),
         };
     }
+    let invalid = |reason: &str| ToolResult {
+        toolName: call.name.clone(),
+        success: false,
+        result: stringResultData(""),
+        error: Some(format!("[invalid_peer_result] {reason}")),
+    };
     let value = match reply.data {
         JsToolCallResultData::Value(value) => value,
-        JsToolCallResultData::Binary(bytes) => {
-            Value::String(String::from_utf8_lossy(&bytes).to_string())
-        }
+        JsToolCallResultData::Binary(_) => return invalid("Expected a structured file reply"),
     };
-    let mut data: ToolResultData = serde_json::from_value(value.clone())
-        .unwrap_or_else(|_| ToolResultData::JsonResultData(JsonResultData { value }));
+    let mut data = if value.get("__type").is_some() {
+        match serde_json::from_value::<ToolResultData>(value) {
+            Ok(data) => data,
+            Err(_) => return invalid("Invalid typed file reply"),
+        }
+    } else {
+        ToolResultData::JsonResultData(JsonResultData { value })
+    };
+    if let Err(reason) = validate_peer_receipt(call, &data) { return invalid(reason); }
     qualifyRemoteResultPaths(&mut data, typedPath, nodePrefix);
     ToolResult {
         toolName: call.name.clone(),
@@ -201,6 +256,28 @@ pub fn remoteReplyToToolResult(
 #[allow(non_snake_case)]
 pub fn qualifyRemoteResultPaths(data: &mut ToolResultData, typedPath: &str, nodePrefix: &str) {
     match data {
+        ToolResultData::PresentedResultData(result) => {
+            qualifyRemoteResultPaths(&mut result.display, typedPath, nodePrefix);
+            if let ToolResultData::JsonResultData(model) = result.model.as_mut() {
+                if let Some(path) = model.value.get_mut("path") {
+                    *path = Value::String(typedPath.to_owned());
+                }
+                if let Some(files) = model.value.get_mut("files").and_then(Value::as_array_mut) {
+                    for file in files {
+                        if let Some(path) = file.as_str() {
+                            *file = Value::String(VfsPath::nodePath(nodePrefix, path));
+                        }
+                    }
+                }
+                if let Some(matches) = model.value.get_mut("matches").and_then(Value::as_array_mut) {
+                    for hit in matches {
+                        if let Some(path) = hit.get("path").and_then(Value::as_str) {
+                            hit["path"] = Value::String(VfsPath::nodePath(nodePrefix, path));
+                        }
+                    }
+                }
+            }
+        }
         ToolResultData::DirectoryListingData(entry) => entry.path = typedPath.to_string(),
         ToolResultData::FileContentData(entry) => entry.path = typedPath.to_string(),
         ToolResultData::BinaryFileContentData(entry) => entry.path = typedPath.to_string(),
@@ -301,6 +378,27 @@ mod tests {
         for path in ["../file", "/file", "a\\file", "a//file"] {
             assert!(mount.read(path).await.is_err());
         }
+    }
+
+    #[test]
+    fn ai_transport_replay_uses_one_dispatch_key_and_preserves_explicit_intents() {
+        let append = call("write_file", vec![("path", "/a"), ("content", "line"), ("append", "true")]);
+        let mut first = buildRemoteFileToolRequest(&append, "core-peer").unwrap();
+        bind_mutation_key(&mut first, false);
+        assert!(!first.parameters.contains_key("idempotency_key"));
+        bind_mutation_key(&mut first, true);
+        let key = first.parameters["idempotency_key"].clone();
+        bind_mutation_key(&mut first, true);
+        assert_eq!(first.parameters["idempotency_key"], key);
+        let mut second = buildRemoteFileToolRequest(&append, "core-peer").unwrap();
+        bind_mutation_key(&mut second, true);
+        assert_ne!(second.parameters["idempotency_key"], key);
+        second.parameters.insert("idempotency_key".into(), serde_json::json!("intent-1"));
+        bind_mutation_key(&mut second, true);
+        assert_eq!(second.parameters["idempotency_key"], "intent-1");
+        let mut read = buildRemoteFileToolRequest(&call("read_file", vec![("path","/a")]), "core-peer").unwrap();
+        bind_mutation_key(&mut read, true);
+        assert!(!read.parameters.contains_key("idempotency_key"));
     }
 
     #[test]
@@ -413,6 +511,55 @@ mod tests {
         let result = remoteReplyToToolResult(&call, failure, "cas:/virtual/nas", "cas");
         assert!(!result.success);
         assert_eq!(result.error.as_deref(), Some("Device is offline"));
+    }
+
+    #[test]
+    fn inconsistent_peer_receipts_never_become_successes_after_path_rewriting() {
+        let request = call("delete_file", vec![("path", "/operitapp/outputs/chat/a")]);
+        let receive = |reply| remoteReplyToToolResult(&request, reply, "desk:/operitapp/outputs/chat/a", "desk");
+        let operation = |action: &str, path: &str, successful| ToolResultData::FileOperationData(FileOperationData {
+            operation: action.into(), path: path.into(), successful, details: String::new(),
+        });
+        let target = "/operitapp/outputs/chat/a";
+        assert!(receive(replyValue(operation("delete", target, true))).success);
+        assert!(!receive(replyValue(operation("delete", target, false))).success);
+        assert!(!receive(replyValue(operation("delete", "/operitapp/other", true))).success);
+        assert!(!receive(replyValue(operation("open", target, true))).success);
+        let mismatch = ToolResultData::presented(operation("delete", target, true),
+            ToolResultData::JsonResultData(JsonResultData { value: serde_json::json!({"path":"/other"}) }));
+        assert!(!receive(replyValue(mismatch)).success);
+        let mut conflict = replyValue(operation("delete", target, true));
+        conflict.error = Some("peer failed".into());
+        assert!(!receive(conflict).success);
+        let broken = JsToolCallResult {
+            success: true, error: None,
+            data: JsToolCallResultData::Value(serde_json::json!({"__type":"FileOperationData"})),
+        };
+        assert!(!receive(broken).success);
+    }
+
+    #[test]
+    fn model_and_display_paths_round_trip_without_rewriting_file_content() {
+        let data = ToolResultData::presented(
+            ToolResultData::FileContentData(FileContentData {
+                path: "/virtual/data/doc".into(), content: "/local/text".into(), size: 11,
+            }),
+            ToolResultData::JsonResultData(JsonResultData { value: serde_json::json!({
+                "path":"/virtual/data/doc","content":"/local/text","nextByteOffset":11,
+                "files":["/virtual/data/a"],"matches":[{"path":"/virtual/data/b","line":4}]
+            }) }),
+        );
+        let tool = call("read_file", vec![("path", "/virtual/data/doc")]);
+        let result = remoteReplyToToolResult(&tool, replyValue(data), "desk:/virtual/data/doc", "desk");
+        assert!(result.success);
+        let ToolResultData::FileContentData(display) = result.result.displayData() else { panic!() };
+        assert_eq!(display.path, "desk:/virtual/data/doc");
+        let model = result.result.modelData().toBusinessValue();
+        assert_eq!(model["path"], display.path);
+        assert_eq!(model["content"], "/local/text");
+        assert_eq!(model["nextByteOffset"], 11);
+        assert_eq!(model["files"][0], "desk://virtual/data/a");
+        assert_eq!(model["matches"][0]["path"], "desk://virtual/data/b");
     }
 
     /// Keeps every file payload variant deserializable through the tagged enum.

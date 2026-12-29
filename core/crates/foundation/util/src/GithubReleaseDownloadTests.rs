@@ -3,6 +3,7 @@ use super::*;
 use crate::RuntimeStorageLayout::RUNTIME_APPLICATION_UPDATES_DIR_PATH;
 use crate::UpdateHttp::tests::{assertPending, head, ControlledHttpHost};
 use operit_host_api::*;
+use operit_host_api::HostManager::HostManager;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

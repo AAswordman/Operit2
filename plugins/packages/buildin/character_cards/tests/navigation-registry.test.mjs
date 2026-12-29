@@ -163,15 +163,26 @@ test("generated proxy metadata really contains typed navigation params in catalo
   for (const name of ["ToolPkgNavigationEntry", "ToolPkgNavigationEntryRuntime"]) {
     const marker = "class " + name + " {", start = models.indexOf(marker), end = models.indexOf("\n}\n", start);
     assert.ok(start >= 0 && end > start);
-    assert.match(models.slice(start, end), /final Object\? params;/);
+    assert.match(models.slice(start, end), /required Object\? params,/);
+    assert.match(models.slice(start, end), /Object\? get params => .*\.read<Object\?>\('params', \(reader\) => reader\.readValue\(\)\)/);
     assert.match(models.slice(start, end), /params: json\['params'\]/);
   }
   const declarations = source("plugins/types/v201/toolpkg.d.ts");
   const surface = declarations.match(/export type NavigationSurface = ([^;]+);/);
   assert.ok(surface, "The actual generated SDK declaration must expose its navigation surface type");
-  assert.equal(surface[1], '"toolbox" | "main_sidebar_plugins" | "app_bar" | "chat_attachments" | "chat_sidebar_tabs" | "chat_input_menu" | "chat_input_menu_sections" | "chat_message_after" | "workspace" | "workspace_home"',
+  assert.equal(surface[1], '"toolbox" | "main_sidebar_plugins" | "app_bar" | "chat_attachments" | "chat_sidebar_tabs" | "chat_input_menu" | "chat_input_menu_sections" | "chat_message_after" | "moss_memory_view" | "workspace" | "workspace_file" | "workspace_home"',
     "Generated SDK surface declaration must be regenerated from the finalized Rust source");
   assert.match(declarations, /interface NavigationEntryRegistration\s*\{[\s\S]*?params\?: JsonValue;/);
+});
+
+test("MOSS memory views require a Compose route owned by the registering plugin", () => {
+  const actual = registry("org.example.memory");
+  const route = actual.registerRoute("stats");
+  const add = target => actual.evaluate(`ToolPkg.registerNavigationEntry({id:'stats',surface:'moss_memory_view',route:${JSON.stringify(target)}});`);
+  assert.throws(() => add("toolpkg:other.plugin:ui:stats"));
+  assert.throws(() => add("toolpkg:org.example.memory:ui:missing"));
+  add(route);
+  assert.deepEqual(actual.entries(), [{id: "stats", surface: "moss_memory_view", route}]);
 });
 
 /** Captures actual route-embedded sidebar tabs from two unrelated plugins without chat.list.sections or business DTOs. */

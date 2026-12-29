@@ -77,6 +77,9 @@ impl ToolPkgChatMessageHookBridge {
     /// Dispatches a notification after a chat message has been persisted through this runtime.
     #[allow(non_snake_case)]
     pub fn dispatchMessagePersisted(handler: &AIToolHandler, chatId: &str, message: &ChatMessage) {
+        if !super::ToolPkgHookBridgeSupport::accepts_chat_payload(Some(chatId)) {
+            return;
+        }
         // Checkpoints save an unfinished response for recovery. Filter them before
         // queueing plugin work; the terminal commit dispatches the completed message.
         if message.sender == "ai" && message.completedAt <= 0 {

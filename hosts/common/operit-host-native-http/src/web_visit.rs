@@ -102,6 +102,11 @@ async fn fetch_page(
     .await?;
     let url = validate_url(response.url().as_str())?;
     if !response.status().is_success() {
+        let status = response.status().as_u16();
+        if status == 429 || status == 403 && (response.headers().contains_key("retry-after")
+            || response.headers().get("x-ratelimit-remaining").is_some_and(|v| v == "0")) {
+            return Err(HostError::new(format!("WEB_RATE_LIMITED: HTTP {status}")));
+        }
         return Err(HostError::new(format!(
             "HTTP {} visiting {url}",
             response.status()
@@ -490,6 +495,7 @@ mod tests {
     async fn reports_http_and_media_errors() {
         for (status, content_type, expected) in [
             ("401 Unauthorized", "text/plain", "401"),
+            ("429 Too Many Requests", "text/plain", "WEB_RATE_LIMITED"),
             ("200 OK", "image/png", "Unsupported web content type"),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();

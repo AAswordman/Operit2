@@ -6,6 +6,23 @@ use operit_host_api::HostManager::HostManager;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 
+/// The reserved conversation owns input, history, presentation and learning.
+/// A workspace hook cannot opt itself into these private payloads. Tool
+/// visibility, execution policy, approvals and model adapters are independent.
+pub(super) fn accepts_chat_payload(chat_id: Option<&str>) -> bool {
+    chat_id != Some(operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID)
+}
+
+#[cfg(test)]
+#[test]
+fn moss_never_dispatches_its_transcript_to_workspace_hooks() {
+    use operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID;
+    assert!(!accepts_chat_payload(Some(MOSS_CHAT_ID)));
+    assert!(accepts_chat_payload(Some("ordinary")));
+    assert!(accepts_chat_payload(Some("moss-main-branch")));
+    assert!(accepts_chat_payload(None));
+}
+
 /// Identifies the failed chat hook across the string-only provider and command boundaries.
 pub(crate) fn chat_hook_failure(
     manager: &RuntimePackageManager, package: &str, hook: &str, stage: &str, cause: String,

@@ -61,6 +61,7 @@ pub fn createRuntimeHostManager(
         runtimeRoot.clone(),
     ));
     let uiProviderDirectory = runtimeRoot.join("ui-automation");
+    let browser = LinuxBrowserAutomationHost::for_runtime(&runtimeRoot);
     let runtimeStorageHost = Arc::new(LinuxRuntimeStorageHost::new(runtimeRoot, workspaceRoot));
     let runtimeStorageWriteHost = runtimeStorageHost.clone();
     let runtimeSqliteHost = runtimeStorageHost.clone();
@@ -75,7 +76,8 @@ pub fn createRuntimeHostManager(
         runtimeSqliteHost,
     )
     .withLocalInferenceHost(Arc::new(operit_host_local_inference::NativeLocalInferenceHost::new()))
-    .withUiAutomationHost(Arc::new(ui_native::LinuxUiAutomationHost::new(uiProviderDirectory)))
+    .withUiAutomationHost(Arc::new(ui_native::LinuxUiAutomationHost::new(uiProviderDirectory, browser.activity())))
+    .withManagedBrowserHost(Arc::new(browser))
     .withHostSecretStore(hostSecretStore)
     .withWebSocketHost(Arc::new(LinuxHttpHost::new()))
     .withHttpServerHost(Arc::new(operit_host_native_common::NativeHttpServerHost))

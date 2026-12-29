@@ -13,7 +13,7 @@ use crate::{current_time_millis_u64, OperitFlutterBridge};
 #[path = "PlatformRuntimeExecution.rs"]
 mod execution;
 #[path = "platform_runtime/mod.rs"]
-mod platform;
+pub(crate) mod platform;
 
 pub(crate) use execution::PlatformBridgeState;
 

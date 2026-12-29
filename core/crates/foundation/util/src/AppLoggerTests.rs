@@ -1173,3 +1173,134 @@ async fn busy_startup_preserves_first_binding_and_ordered_records() {
     assert!(text.find("initial record").unwrap() < text.find("next record").unwrap());
     assert!(other.storage.lock().unwrap().files.is_empty());
 }
+
+const LOG: &str = "/app/data/logs/operit.log";
+const PACKAGE_LOG: &str = "/app/data/logs/toolpkg.log";
+/// Bind the same VFS used by the writer, with a known pair of generations.
+async fn retained_fixture(archive: Option<&str>, current: &str) -> Arc<TestFileSystemHost> {
+    let host = Arc::new(TestFileSystemHost::default());
+    AppLogger::configure_log_files(filesystem(host.clone()), LOG.into(), PACKAGE_LOG.into()).await.unwrap();
+    {
+        let mut storage = host.storage.lock().unwrap();
+        storage.files.insert(LOG.into(), current.into());
+        if let Some(text) = archive {
+            storage.files.insert(format!("{LOG}.1"), text.into());
+        }
+    }
+    host
+}
+
+#[tokio::test]
+async fn retained_info_records_reads_archive_then_current() {
+    let _global = global_log_guard();
+    let current = "00:00:00.001 I/Stats: {\"seq\":2}\r\n00:00:00.002 I/Stats: {\"seq\":2}\n";
+    let host = retained_fixture(Some("23:59:59.999 I/Stats: {\"seq\":1}"), current).await;
+    host.storage.lock().unwrap().files.insert(
+        PACKAGE_LOG.into(), "12:00:00.000 I/Stats: {\"seq\":3}\n".into(),
+    );
+    let (archived, evicted, records) = AppLogger::retained_info_records("Stats").await.unwrap();
+    assert!(archived && !evicted);
+    assert_eq!(records, [r#"{"seq":1}"#, r#"{"seq":2}"#, r#"{"seq":2}"#]);
+    assert_eq!(AppLogger::text().await.unwrap(), current);
+}
+
+#[tokio::test]
+async fn retained_info_records_requires_exact_info_json() {
+    let _global = global_log_guard();
+    retained_fixture(None, concat!(
+        "prefix 12:34:56.789 I/Stats.1: {}\n",
+        "12:34:56.789 W/Stats.1: {}\n",
+        "12:34:56.789 I/StatsX1: {}\n",
+        "12:34:56.789 I/Stats.12: {}\n",
+        "12:34:56.789 I/Stats.1:{}\n",
+        "12:34:56.78 I/Stats.1: {}\n",
+        "24:00:00.000 I/Stats.1: {}\n",
+        "12:60:00.000 I/Stats.1: {}\n",
+        "12:34:60.000 I/Stats.1: {}\n",
+        "12:34:56.789 I/Stats.1: raw text\n",
+        "12:34:56.789 I/Stats.1: {} trailing\n",
+        "12:34:56.789 I/Stats.1: {\"cut\":\n",
+        "非日志行，不能按字节切断中文\n",
+        "12:34:56.789 I/Stats.1: { \"label\": \"有效: 记录\" }\n",
+        "12:34:56.790 I/Stats.1: [1,2]\n",
+    )).await;
+    let (archived, evicted, records) = AppLogger::retained_info_records("Stats.1").await.unwrap();
+    assert!(!archived && !evicted);
+    assert_eq!(records, [r#"{ "label": "有效: 记录" }"#, "[1,2]"]);
+}
+
+#[tokio::test]
+async fn retained_info_records_distinguishes_archive_and_eviction() {
+    let _global = global_log_guard();
+    let marker = "01:02:03.004 I/AppLogger: log file exceeded the size limit; oldest records evicted\n";
+    let lookalike = format!("01:02:03.004 I/Other: {marker}");
+    for (archive, current, expected) in [
+        (None, marker, (false, true)),
+        (Some(""), lookalike.as_str(), (true, false)),
+        (Some(marker), "", (true, true)),
+        (None, "", (false, false)),
+    ] {
+        retained_fixture(archive, current).await;
+        let (read, evicted, records) = AppLogger::retained_info_records("AppLogger").await.unwrap();
+        assert_eq!((read, evicted), expected);
+        assert!(records.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn retained_info_records_propagates_read_errors() {
+    let _global = global_log_guard();
+    let host = retained_fixture(None, "12:00:00.000 I/Stats: {}\n").await;
+    let archive = format!("{LOG}.1");
+    host.storage.lock().unwrap().directories.insert(archive.clone());
+    assert!(AppLogger::retained_info_records("Stats").await.is_err());
+    {
+        let mut storage = host.storage.lock().unwrap();
+        storage.directories.remove(&archive);
+        let previous = storage.files.remove(LOG).unwrap();
+        storage.files.insert(archive, previous);
+    }
+    assert!(AppLogger::retained_info_records("Stats").await.is_err());
+}
+
+/// Makes diagnostic reads wait for a rotation's missing-path interval to finish.
+#[tokio::test]
+async fn retained_info_records_waits_for_rotation() {
+    let _global = global_log_guard();
+    const LOG: &str = "/app/data/logs/operit.log";
+    const PACKAGE_LOG: &str = "/app/data/logs/toolpkg.log";
+    let gate = Arc::new(WriteGate::new());
+    let host = Arc::new(TestFileSystemHost {
+        move_gate: Some(gate.clone()),
+        ..Default::default()
+    });
+    AppLogger::configure_log_files(filesystem(host.clone()), LOG.into(), PACKAGE_LOG.into()).await.unwrap();
+    host.storage
+        .lock()
+        .unwrap()
+        .files
+        .insert(LOG.into(), "x".repeat(128));
+    let files = filesystem(host);
+    let writer = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+            append_line_with_rotation_cap(&LogFile::new(files, LOG), "12:00:00.002 I/Stats: [2]\n", 64).await
+        })
+    });
+    if !gate.wait_entered(Duration::from_secs(5)) {
+        gate.release();
+        writer.join().unwrap().unwrap();
+        panic!("writer never entered rotation");
+    }
+    let mut reader = std::pin::pin!(AppLogger::retained_info_records("Stats"));
+    let read_finished_during_rotation = std::future::poll_fn(|cx| {
+        let outcome = std::future::Future::poll(reader.as_mut(), cx);
+        std::task::Poll::Ready(outcome.is_ready())
+    }).await;
+    gate.release();
+    writer.join().unwrap().unwrap();
+    assert!(
+        !read_finished_during_rotation,
+        "export read an incomplete rotation"
+    );
+    assert_eq!(reader.await.unwrap().2, ["[2]"]);
+}

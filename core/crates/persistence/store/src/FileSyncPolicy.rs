@@ -6,7 +6,7 @@ use operit_util::RuntimeStorageLayout::{
     DEFAULT_AUTO_SYNC_FILE_BYTES, DEFAULT_AUTO_SYNC_TOTAL_BYTES,
 };
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 pub const POLICY_PATH: &str = ".operit/sync.json";
 pub const REFERENCE_SUFFIX: &str = ".operit-ref.json";
@@ -44,6 +44,14 @@ impl Default for FileSyncPolicy {
         }
     }
 }
+/// Matchers for one root during one read-only planning pass. An inaccessible
+/// rule must stay an error, distinct from a missing ignore file.
+#[derive(Default)]
+pub(crate) struct ScanRules {
+    base: Option<HostResult<Vec<Gitignore>>>,
+    nested: BTreeMap<String, HostResult<Option<Gitignore>>>,
+}
+
 impl FileSyncPolicy {
     /// Loads the editable policy through the shared storage capability.
     pub fn load(host: &dyn RuntimeStorageHost, root: &str) -> Result<Self, String> {
@@ -128,25 +136,34 @@ impl FileSyncPolicy {
         path: &str,
         isDirectory: bool,
     ) -> HostResult<bool> {
+        self.includesWithRules(host, root, path, isDirectory, &mut ScanRules::default())
+    }
+
+    /// The caller owns the cache together with this root's policy.
+    pub(crate) fn includesWithRules(
+        &self, host: &dyn RuntimeStorageHost, root: &str, path: &str,
+        isDirectory: bool, cache: &mut ScanRules,
+    ) -> HostResult<bool> {
         if isControl(root, path) {
             return Ok(true);
         }
-        let mut rules = self.rulesForScan(host, root)?;
+        let rules = cache.base.get_or_insert_with(|| self.rulesForScan(host, root))
+            .as_ref().map_err(Clone::clone)?;
+        let mut excluded = ignored(rules, path, isDirectory);
         if self.ignoreFiles.iter().any(|p| p == ".gitignore") {
-            let relative = path
-                .strip_prefix(&format!("{root}/"))
+            let relative = path.strip_prefix(root).and_then(|suffix| suffix.strip_prefix('/'))
                 .ok_or_else(|| HostError::new("Sync path escaped its root"))?;
-            let parts: Vec<_> = relative.split('/').collect();
-            let mut parent = root.to_string();
-            for part in parts.iter().take(parts.len().saturating_sub(1)) {
-                parent.push('/');
-                parent.push_str(part);
-                if let Some(rule) = readIgnoreForScan(host, &format!("{parent}/.gitignore"))? {
-                    rules.push(rule);
+            for (index, _) in relative.match_indices('/') {
+                let parent = &relative[..index];
+                let rule = cache.nested.entry(parent.to_owned())
+                    .or_insert_with(|| readIgnoreForScan(host, &format!("{root}/{parent}/.gitignore")))
+                    .as_ref().map_err(Clone::clone)?;
+                if let Some(rule) = rule {
+                    excluded = applyRule(excluded, rule, path, isDirectory);
                 }
             }
         }
-        Ok(!ignored(&rules, path, isDirectory))
+        Ok(!excluded)
     }
 }
 /// Every read is bounded, including races with a writer growing a policy or input file.
@@ -214,17 +231,13 @@ pub(crate) fn readIgnoreForScan(host: &dyn RuntimeStorageHost, path: &str) -> Ho
     }
     Ok(Some(builder.build().map_err(|e| HostError::new(e.to_string()))?))
 }
+fn applyRule(previous: bool, rule: &Gitignore, path: &str, directory: bool) -> bool {
+    let matched = rule.matched_path_or_any_parents(path, directory);
+    if matched.is_ignore() { true } else if matched.is_whitelist() { false } else { previous }
+}
+
 pub fn ignored(rules: &[Gitignore], path: &str, directory: bool) -> bool {
-    let mut ignored = false;
-    for rule in rules {
-        let matched = rule.matched_path_or_any_parents(path, directory);
-        if matched.is_ignore() {
-            ignored = true;
-        } else if matched.is_whitelist() {
-            ignored = false;
-        }
-    }
-    ignored
+    rules.iter().fold(false, |previous, rule| applyRule(previous, rule, path, directory))
 }
 pub fn isControl(root: &str, path: &str) -> bool {
     path == format!("{root}/{POLICY_PATH}") || path == format!("{root}/.operit")

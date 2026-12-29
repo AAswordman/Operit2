@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use arc_swap::ArcSwapOption;
 
@@ -39,6 +39,11 @@ use operit_model::PluginExtensionTarget::PluginExtensionTarget;
 use operit_model::Workspace::{Workspace, WorkspaceFolder};
 use serde::{Deserialize, Serialize};
 
+/// Reserved conversation identity within an identity's synchronized chat store.
+pub const MOSS_CHAT_ID: &str = "moss-main";
+pub const MOSS_PROMPT_ROWS: i32 = 96;
+#[path = "MossRecallIndex.rs"]
+mod moss_recall;
 const LOCATOR_PREVIEW_CHAR_COUNT: i32 = 48;
 const CHAT_ARCHIVE_BATCH_SIZE: i32 = 64;
 
@@ -293,6 +298,7 @@ pub struct ChatHistoryManager {
     currentChatIdDataStore: CoreNodeStateStore,
     storageHost: Arc<dyn RuntimeStorageHost>,
     pub currentChatIdFlow: StateFlow<Option<String>>,
+    moss_recall: Arc<Mutex<moss_recall::Index>>,
 }
 
 /// Identifies one shared chat-history manager by its runtime storage host, so runtimes
@@ -450,6 +456,7 @@ impl ChatHistoryManager {
             currentChatIdDataStore,
             storageHost,
             currentChatIdFlow,
+            moss_recall: Default::default(),
         })
     }
 
@@ -735,6 +742,11 @@ impl ChatHistoryManager {
     /// Reads the most recently updated remaining conversation without loading message histories.
     pub fn mostRecentChatId(&self) -> ChatHistoryManagerResult<Option<String>> {
         Ok(self.chatDao.getMostRecentChatId()?)
+    }
+
+    /// Only workspace conversations can become the next selection after deletion.
+    pub fn mostRecentWorkspaceChatId(&self) -> ChatHistoryManagerResult<Option<String>> {
+        Ok(self.chatDao.getMostRecentChatIdExcluding(Some(MOSS_CHAT_ID))?)
     }
 
     /// Saves host metadata and message edits without overwriting live namespaces or deleting independent variants.
@@ -1660,7 +1672,8 @@ impl ChatHistoryManager {
         let chats = self.chatDao.getAllChatsDirectly()?;
         let parents: HashSet<&str> = chats.iter().filter_map(|chat| chat.parentChatId.as_deref()).collect();
         Ok(chats.iter()
-            .filter(|chat| matches!(chat.title.trim(), "" | "New Chat")
+            .filter(|chat| chat.id != MOSS_CHAT_ID
+                && matches!(chat.title.trim(), "" | "New Chat")
                 && !messageCounts.contains_key(&chat.id)
                 && chat.workspaceId.as_deref() == workspaceId
                 && !chat.locked && !chat.pinned
@@ -1742,6 +1755,20 @@ impl ChatHistoryManager {
             .map_err(ChatHistoryManagerError::IllegalState)?;
         if self.chatDao.getChatById(&chatId)?.is_none() {
             self.createChatWithId(chatId, "Edge Chat".into(), false)?;
+        }
+        Ok(())
+    }
+
+    /// Opens the local replica. Only the first creation selects a default worker.
+    pub fn ensureMossChat(&self, nodeId: &str) -> ChatHistoryManagerResult<()> {
+        let chatId = MOSS_CHAT_ID;
+        if self.bindingStore.bindingOptional(chatId)
+            .map_err(ChatHistoryManagerError::IllegalState)?.is_none() {
+            self.bindingStore.create(chatId, nodeId)
+                .map_err(ChatHistoryManagerError::IllegalState)?;
+        }
+        if self.chatDao.getChatById(chatId)?.is_none() {
+            self.createChatWithId(chatId.to_string(), "moss".into(), false)?;
         }
         Ok(())
     }
@@ -2063,6 +2090,137 @@ impl ChatHistoryManager {
         Ok(self.messageDao.existsUserMessageAfterTimestamp(chatId, timestamp)?)
     }
 
+    /// A transport replay must find its original input even after other devices
+    /// have appended messages. Check the native owner as well as the request ID.
+    pub fn mossSubmissionTimestamp(&self, node: &str, id: &str) -> ChatHistoryManagerResult<Option<i64>> {
+        let rows = self.database.store().queryRows(
+            "SELECT timestamp, pluginExtensions FROM messages WHERE chatId = ?1 AND sender = 'user'
+             AND instr(pluginExtensions, ?2) > 0 ORDER BY timestamp DESC",
+            sqliteParams![MOSS_CHAT_ID, id],
+        )?;
+        for row in rows {
+            let values = crate::PluginExtensions::decodePluginExtensions(&row.get::<_, String>(1)?)?;
+            if values.get("host.moss.turn").is_some_and(|turn| turn["id"] == id && turn["worker"] == node) {
+                return Ok(Some(row.get(0)?));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Page the selected MOSS deliveries without hydrating message parts, alternate
+    /// replies, or tool logs. The cursor is exclusive so new replies do not move it.
+    pub fn mossArtifactPage(
+        &self, before: Option<i64>, limit: i32,
+    ) -> ChatHistoryManagerResult<Vec<(i64, serde_json::Value)>> {
+        let rows = self.database.store().queryRows(r#"
+            WITH selected AS (
+                SELECT m.timestamp AS at_ms,
+                    CASE WHEN m.selectedVariantIndex = 0 THEN m.pluginExtensions
+                         ELSE v.pluginExtensions END AS extensions
+                FROM messages m LEFT JOIN message_variants v
+                    ON v.chatId = m.chatId AND v.messageTimestamp = m.timestamp
+                    AND v.variantIndex = m.selectedVariantIndex AND m.selectedVariantIndex > 0
+                WHERE m.chatId = ?1 AND m.sender = 'ai' AND m.displayMode != 'HIDDEN_PLACEHOLDER'
+                    AND m.timestamp < ?2
+            )
+            SELECT at_ms, json_extract(extensions, '$."host.moss.artifacts".items')
+            FROM selected
+            WHERE instr(extensions, 'host.moss.artifacts') > 0
+                AND json_array_length(extensions, '$."host.moss.artifacts".items') > 0
+            ORDER BY at_ms DESC LIMIT ?3"#,
+            sqliteParams![MOSS_CHAT_ID, before.unwrap_or(i64::MAX), limit.clamp(1, 25)],
+        )?;
+        let mut page = Vec::with_capacity(rows.len());
+        for row in rows {
+            let items = serde_json::from_str(&row.get::<_, String>(1)?)
+                .map_err(|e| ChatHistoryManagerError::IllegalState(e.to_string()))?;
+            page.push((row.get(0)?, items));
+        }
+        Ok(page)
+    }
+
+    /// Only this device can settle an unfinished stream it owned before restart.
+    pub fn interruptedMossMessages(&self, worker: &str) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
+        let rows = self.database.store().queryRows(
+            "SELECT timestamp, pluginExtensions FROM messages WHERE chatId = ?1 AND sender = 'ai'
+             AND completedAt = 0 AND selectedVariantIndex = 0 AND instr(pluginExtensions, 'host.moss.turn') > 0",
+            sqliteParams![MOSS_CHAT_ID],
+        )?;
+        let mut timestamps = Vec::new();
+        for row in rows {
+            let values = crate::PluginExtensions::decodePluginExtensions(&row.get::<_, String>(1)?)?;
+            if values.get("host.moss.turn").is_some_and(|turn| turn["worker"] == worker
+                && matches!(turn["status"].as_str(), Some("streaming" | "settling"))) {
+                timestamps.push(row.get(0)?);
+            }
+        }
+        self.loadMessagesByTimestamp(MOSS_CHAT_ID, &timestamps)
+    }
+
+    /// Reads a bounded window of selected, visible replies without loading historical
+    /// tool payloads, provider replay data, reasoning, or alternate revision bodies.
+    pub fn loadMossPromptMessages(&self, through: i64, limit: i32) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
+        let limit = limit.clamp(0, MOSS_PROMPT_ROWS);
+        let (messages, variants, parts) = self.database.store().transaction(|tx| {
+            let rows = tx.queryRows(r#"
+                WITH checkpoint AS (
+                    SELECT MAX(timestamp) AS boundary FROM messages
+                    WHERE chatId = ?1 AND sender = 'summary' AND timestamp <= ?2
+                ), recent AS (
+                    SELECT timestamp FROM messages CROSS JOIN checkpoint
+                    WHERE chatId = ?1 AND timestamp <= ?2 AND displayMode != 'HIDDEN_PLACEHOLDER'
+                        AND sender IN ('user', 'ai') AND (boundary IS NULL OR timestamp > boundary)
+                    ORDER BY timestamp DESC LIMIT ?3
+                )
+                SELECT * FROM messages WHERE chatId = ?1 AND timestamp IN (
+                    SELECT timestamp FROM recent UNION ALL SELECT boundary FROM checkpoint
+                ) ORDER BY timestamp"#, sqliteParams![MOSS_CHAT_ID, through, limit])?;
+            let messages = rows.iter().map(mapMessageEntity).collect::<Result<Vec<_>, _>>()?;
+            let mut variants = Vec::new();
+            let mut parts = Vec::new();
+            if !messages.is_empty() {
+                let slots = vec!["?"; messages.len()].join(",");
+                let mut params = sqliteParams![MOSS_CHAT_ID];
+                params.extend(messages.iter().map(|m| crate::SqliteStore::toSqliteValue(&m.timestamp)));
+                // Hydration needs the metadata count even when the user reselects
+                // the base answer. Only the selected body is fetched below.
+                variants = tx.queryRows(&format!("SELECT * FROM message_variants
+                    WHERE chatId = ? AND messageTimestamp IN ({slots})"), params.clone())?
+                    .iter().map(crate::dao::MessageVariantDao::mapMessageVariantEntity)
+                    .collect::<Result<Vec<_>, _>>()?;
+                // A tool can have preliminary speech before its last call. Keep only
+                // the final answer, just like the Moss transcript.
+                let rows = tx.queryRows(&format!("WITH selected AS (
+                        SELECT timestamp, sender, selectedVariantIndex FROM messages
+                        WHERE chatId = ?1 AND timestamp IN ({slots})
+                    ), final AS (
+                        SELECT m.timestamp, m.selectedVariantIndex,
+                            CASE WHEN m.sender = 'ai' THEN (
+                                SELECT MAX(t.sequence) FROM message_parts t
+                                WHERE t.chatId = ?1 AND t.messageTimestamp = m.timestamp
+                                    AND t.variantIndex = m.selectedVariantIndex
+                                    AND t.kind IN ('tool_call', 'tool_result')
+                            ) END AS boundary
+                        FROM selected m
+                    )
+                    SELECT p.messageTimestamp, p.variantIndex, p.sequence, p.partId, p.content
+                    FROM final f JOIN message_parts p ON p.chatId = ?1 AND p.messageTimestamp = f.timestamp
+                        AND p.variantIndex = f.selectedVariantIndex
+                    WHERE p.kind = 'markdown' AND p.incomplete = 0
+                        AND (f.boundary IS NULL OR p.sequence > f.boundary)
+                    ORDER BY p.messageTimestamp, p.sequence"), params)?;
+                for row in rows {
+                    let part = MessagePart::markdown(row.get(3)?, row.get(2)?, row.get(4)?);
+                    parts.push(MessagePartEntity::fromMessagePart(
+                        MOSS_CHAT_ID.into(), row.get(0)?, row.get(1)?, part,
+                    ));
+                }
+            }
+            Ok((messages, variants, parts))
+        })?;
+        self.hydrateMessages(messages, variants, parts)
+    }
+
     /// Loads runtime-visible messages for model context.
     pub fn loadRuntimeChatMessages(
         &self,
@@ -2105,6 +2263,57 @@ impl ChatHistoryManager {
     /// Resolves one exact persisted message position without reading its body.
     pub fn loadChatMessageIndexPosition(&self, chatId: &str, timestamp: i64) -> ChatHistoryManagerResult<Option<i32>> {
         Ok(self.messageDao.getMessageIndexPosition(chatId, timestamp)?)
+    }
+
+    /// Scans the timestamp index without hydrating message bodies. A replica
+    /// can receive older messages after a later timestamp was already consumed.
+    pub fn messageTimestampsInRange(
+        &self, chatId: &str, after: i64, through: i64, limit: i32,
+    ) -> ChatHistoryManagerResult<Vec<i64>> {
+        let rows = self.database.store().queryRows(
+            "SELECT timestamp FROM messages WHERE chatId = ?1 AND timestamp > ?2 AND timestamp <= ?3 ORDER BY timestamp LIMIT ?4",
+            sqliteParams![chatId, after, through, limit],
+        )?;
+        Ok(rows.iter().map(|row| row.get(0)).collect::<Result<Vec<i64>, SqliteStoreError>>()?)
+    }
+
+    /// The foreground time extension only needs timestamps, including across a summary.
+    pub fn mossRecentUserTimes(&self) -> ChatHistoryManagerResult<Vec<i64>> {
+        let rows = self.database.store().queryRows(
+            "SELECT timestamp FROM messages WHERE chatId = ?1 AND sender = 'user' AND displayMode != 'HIDDEN_PLACEHOLDER' ORDER BY timestamp DESC LIMIT 8",
+            sqliteParams![MOSS_CHAT_ID],
+        )?;
+        Ok(rows.iter().map(|row| row.get(0)).collect::<Result<Vec<i64>, SqliteStoreError>>()?)
+    }
+
+    /// A narrow ToolPkg projection. Never materialize the message body or
+    /// history page for a time-only consumer, even across long summaries.
+    pub fn mossPluginUserTimes(&self, since: i64) -> ChatHistoryManagerResult<Vec<i64>> {
+        let rows = self.database.store().queryRows(r#"
+            SELECT timestamp FROM messages
+            WHERE chatId = ?1 AND timestamp > ?2 AND sender = 'user'
+              AND displayMode != 'HIDDEN_PLACEHOLDER' AND selectedVariantIndex = 0
+              AND json_extract(pluginExtensions,'$."host.moss.turn".status') = 'accepted'
+              AND json_extract(pluginExtensions,'$."host.moss.turn".userTimestamp') = timestamp
+              AND length(json_extract(pluginExtensions,'$."host.moss.turn".id')) > 0
+              AND length(json_extract(pluginExtensions,'$."host.moss.turn".worker')) > 0
+              AND length(json_extract(pluginExtensions,'$."host.moss.turn".inputDigest')) = 64
+              AND json_type(pluginExtensions,'$."host.moss.intervention"') IS NULL
+            ORDER BY timestamp DESC LIMIT 2"#, sqliteParams![MOSS_CHAT_ID, since])?;
+        Ok(rows.iter().map(|row|row.get(0)).collect::<Result<Vec<i64>, SqliteStoreError>>()?)
+    }
+
+    /// Loads just the selected identities in chronological order.
+    pub fn loadMessagesByTimestamp(
+        &self, chatId: &str, timestamps: &[i64],
+    ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
+        if timestamps.is_empty() { return Ok(Vec::new()); }
+        let slots = vec!["?"; timestamps.len()].join(",");
+        let mut params = sqliteParams![chatId];
+        params.extend(timestamps.iter().map(crate::SqliteStore::toSqliteValue));
+        self.loadMessagesSnapshot(chatId,
+            &format!("SELECT * FROM messages WHERE chatId = ? AND timestamp IN ({slots}) ORDER BY timestamp"),
+            params)
     }
 
     /// Loads hydrated messages after a timestamp in ascending order.

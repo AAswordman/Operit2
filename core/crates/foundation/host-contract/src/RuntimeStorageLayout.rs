@@ -289,6 +289,12 @@ pub const RUNTIME_CLIENT_LOG: RuntimeStoragePathDefinition = RuntimeStoragePathD
     RuntimeStorageOwnership::CoreNode,
 );
 pub const RUNTIME_CLIENT_LOG_PATH: &str = RUNTIME_CLIENT_LOG.path;
+/// Keeps Moss task files, execution traces and the local growth Git repository on this node.
+pub const RUNTIME_MOSS: RuntimeStoragePathDefinition =
+    RuntimeStoragePathDefinition::tree("runtime/moss", RuntimeStorageOwnership::CoreNode);
+pub const RUNTIME_MOSS_DIR_PATH: &str = RUNTIME_MOSS.path;
+pub const MOSS_MEMORY_PREFERENCES_PATH: &str = "runtime/config/preferences/moss_memory.preferences.json";
+pub const MOSS_TASKS_PREFERENCES_PATH: &str = "runtime/config/preferences/moss_tasks.preferences.json";
 pub const RUNTIME_SHARE_IMAGE_EXPORTS: RuntimeStoragePathDefinition =
     RuntimeStoragePathDefinition::tree(
         "runtime/exports/share_image",
@@ -612,6 +618,7 @@ pub const RUNTIME_STORAGE_PATH_DEFINITIONS: &[RuntimeStoragePathDefinition] = &[
     RuntimeStoragePathDefinition::tree(RUNTIME_LOCAL_MODELS_DIR_PATH, RuntimeStorageOwnership::CoreNode),
     RuntimeStoragePathDefinition::exact(RUNTIME_LOCAL_MODEL_REGISTRY_PATH, RuntimeStorageOwnership::CoreNode),
     RUNTIME_CLIENT_LOG,
+    RUNTIME_MOSS,
     RUNTIME_PROFILER_HEARTBEAT,
     RUNTIME_SHARE_IMAGE_EXPORTS,
     // Retain ownership for queued operations and legacy data during the non-destructive upgrade.

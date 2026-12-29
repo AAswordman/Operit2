@@ -14,6 +14,38 @@ const _coreClients = GeneratedCoreProxyClients(ProxyCoreRuntimeBridge());
 bool isDeviceDisplaySurface(RuntimeDeviceSurface surface) =>
     surface.windowId == null || surface.windowId!.startsWith('display:');
 
+/// Matches browser process names on Windows and X11 window classes on Linux.
+bool isChromiumWindow(RuntimeDeviceSurface surface) =>
+    !isDeviceDisplaySurface(surface) &&
+    const {
+      'chrome',
+      'google-chrome',
+      'google-chrome-stable',
+      'chromium',
+      'chromium-browser',
+      'chrome for testing',
+    }.contains(surface.packageName.trim().toLowerCase());
+
+/// Both the workspace picker and the MOSS sidebar use the same reachable owners.
+List<WorkspaceArtifactOwner> deviceSurfaceOwners(
+  RuntimeDeviceSpaceTopology topology, {
+  required bool browserWindowsOnly,
+}) {
+  final currentId = topology.currentDeviceId;
+  final owners = <WorkspaceArtifactOwner>[
+    for (final device in topology.devices)
+      if ((device.online || device.deviceId == currentId) &&
+          (!browserWindowsOnly ||
+              const {'windows', 'linux'}.contains(device.platform.toLowerCase())))
+        WorkspaceArtifactOwner.fromDevice(device, currentId),
+  ];
+  owners.sort((a, b) {
+    if (a.isLocal != b.isLocal) return a.isLocal ? -1 : 1;
+    return a.deviceName.compareTo(b.deviceName);
+  });
+  return owners;
+}
+
 /// Retains both owner and native target when opening a device interface artifact.
 class WorkspaceDeviceSurfaceSelection {
   /// Describes an existing desktop/window without taking ownership of its lifetime.
@@ -38,9 +70,13 @@ class WorkspaceDeviceSurfaceSelection {
 Future<WorkspaceDeviceSurfaceSelection?> showWorkspaceDeviceSurfacePicker(
   BuildContext context, {
   GeneratedCoreProxyClients clients = _coreClients,
+  bool browserWindowsOnly = false,
 }) => showDialog<WorkspaceDeviceSurfaceSelection>(
   context: context,
-  builder: (_) => _DeviceSurfacePicker(clients: clients),
+  builder: (_) => _DeviceSurfacePicker(
+    clients: clients,
+    browserWindowsOnly: browserWindowsOnly,
+  ),
 );
 
 /// Lists only explicit windows on the current artifact owner.
@@ -49,10 +85,15 @@ Future<RuntimeDeviceSurface?> showWorkspaceDeviceWindowPicker(
   required String? nodeId,
   required String? windowId,
   GeneratedCoreProxyClients clients = _coreClients,
+  bool browserWindowsOnly = false,
 }) => showDialog<RuntimeDeviceSurface>(
   context: context,
-  builder: (_) =>
-      _DeviceWindowPicker(clients: clients, nodeId: nodeId, windowId: windowId),
+  builder: (_) => _DeviceWindowPicker(
+    clients: clients,
+    nodeId: nodeId,
+    windowId: windowId,
+    browserWindowsOnly: browserWindowsOnly,
+  ),
 );
 
 /// Lists each attached screen independently on the current artifact owner.
@@ -73,9 +114,13 @@ Future<RuntimeDeviceSurface?> showWorkspaceDeviceScreenPicker(
 
 class _DeviceSurfacePicker extends StatefulWidget {
   /// Creates an independent device-space discovery lifetime.
-  const _DeviceSurfacePicker({required this.clients});
+  const _DeviceSurfacePicker({
+    required this.clients,
+    required this.browserWindowsOnly,
+  });
 
   final GeneratedCoreProxyClients clients;
+  final bool browserWindowsOnly;
 
   /// Retains the routed discovery requests until refresh.
   @override
@@ -101,7 +146,7 @@ class _DeviceSurfacePickerState extends State<_DeviceSurfacePicker> {
   /// Keeps each device visible while its own targets are loading.
   @override
   Widget build(BuildContext context) => WorkspaceArtifactPicker(
-    title: context.l10n.uiWorkspaceDeviceSurfacePickerTitle,
+    title: widget.browserWindowsOnly ? '选择浏览器窗口' : context.l10n.uiWorkspaceDeviceSurfacePickerTitle,
     closeLabel: context.l10n.close,
     onRefresh: () => setState(_reload),
     child: FutureBuilder<RuntimeDeviceSpaceTopology>(
@@ -121,38 +166,28 @@ class _DeviceSurfacePickerState extends State<_DeviceSurfacePicker> {
           );
         }
 
-        final currentId = topology.currentDeviceId;
-        final devices =
-            topology.devices
-                .where(
-                  (device) => device.online || device.deviceId == currentId,
-                )
-                .toList()
-              ..sort((a, b) {
-                final localOrder = (b.deviceId == currentId ? 1 : 0).compareTo(
-                  a.deviceId == currentId ? 1 : 0,
-                );
-                return localOrder == 0
-                    ? a.deviceName.compareTo(b.deviceName)
-                    : localOrder;
-              });
-        if (devices.isEmpty) {
+        final owners = deviceSurfaceOwners(
+          topology,
+          browserWindowsOnly: widget.browserWindowsOnly,
+        );
+        if (owners.isEmpty) {
           return WorkspaceArtifactPickerStatus(
-            context.l10n.uiWorkspaceDeviceSurfacePickerBuilder3,
+            widget.browserWindowsOnly ? '没有在线的 Windows 或 Linux 设备' : context.l10n.uiWorkspaceDeviceSurfacePickerBuilder3,
           );
         }
 
         return Column(
           spacing: 6,
           children: [
-            for (final device in devices)
+            for (final owner in owners)
               _DeviceGroup(
-                key: ValueKey(device.deviceId),
-                owner: WorkspaceArtifactOwner.fromDevice(device, currentId),
+                key: ValueKey(owner.nodeId),
+                owner: owner,
+                browserWindowsOnly: widget.browserWindowsOnly,
                 loadSurfaces: () => widget
                     .clients
                     .servicesRuntimeDeviceSurfaceService
-                    .listDeviceSurfaces(targetNodeId: device.deviceId),
+                    .listDeviceSurfaces(targetNodeId: owner.nodeId),
               ),
           ],
         );
@@ -167,10 +202,12 @@ class _DeviceGroup extends StatelessWidget {
     super.key,
     required this.owner,
     required this.loadSurfaces,
+    required this.browserWindowsOnly,
   });
 
   final WorkspaceArtifactOwner owner;
   final Future<List<RuntimeDeviceSurface>> Function() loadSurfaces;
+  final bool browserWindowsOnly;
 
   /// Returns the exact target and its owner to the workspace.
   void _select(BuildContext context, RuntimeDeviceSurface surface) =>
@@ -179,6 +216,18 @@ class _DeviceGroup extends StatelessWidget {
   /// Keeps the primary shortcut visible while screen and window inventories load on demand.
   @override
   Widget build(BuildContext context) {
+    if (browserWindowsOnly) {
+      return WorkspaceArtifactDeviceGroup(
+        owner: owner,
+        children: [
+          _WindowList(
+            loadSurfaces: loadSurfaces,
+            browserWindowsOnly: true,
+            onSelect: (window) => _select(context, window),
+          ),
+        ],
+      );
+    }
     final desktop = WorkspaceDeviceSurfaceSelection.desktop(owner);
     return WorkspaceArtifactDeviceGroup(
       owner: owner,
@@ -234,12 +283,14 @@ class _DeviceWindowPicker extends StatefulWidget {
     required this.nodeId,
     required this.windowId,
     this.screens = false,
+    this.browserWindowsOnly = false,
   });
 
   final GeneratedCoreProxyClients clients;
   final String? nodeId;
   final String? windowId;
   final bool screens;
+  final bool browserWindowsOnly;
 
   /// Retains one window query per refresh.
   @override
@@ -252,7 +303,9 @@ class _DeviceWindowPickerState extends State<_DeviceWindowPicker> {
   /// Offers exact native window targets for locking.
   @override
   Widget build(BuildContext context) => WorkspaceArtifactPicker(
-    title: widget.screens
+    title: widget.browserWindowsOnly
+        ? '重新选择浏览器窗口'
+        : widget.screens
         ? context.l10n.uiWorkspaceDeviceSurfaceContentChild3
         : context.l10n.uiWorkspaceDeviceSurfaceContentChild4,
     closeLabel: context.l10n.close,
@@ -263,6 +316,7 @@ class _DeviceWindowPickerState extends State<_DeviceWindowPicker> {
           .listDeviceSurfaces(targetNodeId: widget.nodeId),
       selectedId: widget.windowId,
       screens: widget.screens,
+      browserWindowsOnly: widget.browserWindowsOnly,
       onSelect: (window) => Navigator.pop(context, window),
     ),
   );
@@ -276,12 +330,14 @@ class _WindowList extends StatefulWidget {
     required this.onSelect,
     this.selectedId,
     this.screens = false,
+    this.browserWindowsOnly = false,
   });
 
   final Future<List<RuntimeDeviceSurface>> Function() loadSurfaces;
   final ValueChanged<RuntimeDeviceSurface> onSelect;
   final String? selectedId;
   final bool screens;
+  final bool browserWindowsOnly;
 
   /// Starts discovery when the user first opens the window list.
   @override
@@ -314,12 +370,16 @@ class _WindowListState extends State<_WindowList> {
                   : context.l10n.uiWorkspaceDeviceSurfacePickerBuilder7,
             );
           }
-          final windows = targets.where(
-            (surface) => isDeviceDisplaySurface(surface) == widget.screens,
-          );
+          final windows = widget.browserWindowsOnly
+              ? targets.where(isChromiumWindow)
+              : targets.where(
+                  (surface) => isDeviceDisplaySurface(surface) == widget.screens,
+                );
           if (windows.isEmpty) {
             return WorkspaceArtifactPickerStatus(
-              widget.screens
+              widget.browserWindowsOnly
+                  ? '这台设备没有可用的 Chrome 或 Chromium 窗口'
+                  : widget.screens
                   ? context.l10n.uiWorkspaceDeviceSurfacePickerBuilder8
                   : context.l10n.uiWorkspaceDeviceSurfacePickerBuilder9,
             );

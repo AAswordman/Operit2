@@ -66,6 +66,7 @@ class ChatScrollNavigator extends StatefulWidget {
     super.key,
     this.messageNavigation,
     this.onLeft = false,
+    this.showRail = true,
     required this.messages,
     required this.currentChatId,
     required this.scrollController,
@@ -86,6 +87,7 @@ class ChatScrollNavigator extends StatefulWidget {
 
   final ChatMessageNavigationController? messageNavigation;
   final bool onLeft;
+  final bool showRail;
   final List<ChatUiMessage> messages;
   final String? currentChatId;
   final ScrollController scrollController;
@@ -154,6 +156,7 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
         oldWidget.onLeft != widget.onLeft) {
       _hoveredEntryIndex = null;
     }
+    if (!widget.showRail && !oldWidget.showRail) return;
     final favoritesChanged =
         !identical(oldWidget.messages, widget.messages) &&
         _favoritesChanged(oldWidget.messages, widget.messages);
@@ -163,7 +166,8 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
             widget.messages.firstOrNull?.timestamp ||
         oldWidget.messages.lastOrNull?.timestamp !=
             widget.messages.lastOrNull?.timestamp;
-    if (messagesChanged ||
+    if (oldWidget.showRail != widget.showRail ||
+        messagesChanged ||
         favoritesChanged ||
         oldWidget.currentChatId != widget.currentChatId) {
       _hoveredEntryIndex = null;
@@ -182,7 +186,6 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
     }
 
     final entries = _getEntries();
-    final activeTimestamp = _activeTimestamp;
     final geometry = entries.isEmpty
         ? null
         : ChatScrollRailGeometry(
@@ -226,7 +229,7 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
                   child: _MessageTickRail(
                     key: ValueKey((widget.currentChatId, widget.onLeft)),
                     entries: entries,
-                    activeTimestamp: activeTimestamp,
+                    activeTimestamp: _resolveActiveTimestamp(),
                     geometry: geometry,
                     onHoverEntry: (index, center) {
                       if (_hoveredEntryIndex == index &&
@@ -378,7 +381,7 @@ class _ChatScrollNavigatorState extends State<ChatScrollNavigator> {
   Future<void> _loadLocatorEntries() async {
     final generation = ++_locatorLoadGeneration;
     final chatId = widget.currentChatId;
-    if (chatId == null || chatId.trim().isEmpty) {
+    if (!widget.showRail || chatId == null || chatId.trim().isEmpty) {
       setState(() {
         _locatorEntries = const <ChatMessageLocatorPreview>[];
         _locatorLoadFailed = false;

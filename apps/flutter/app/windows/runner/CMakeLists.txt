@@ -95,20 +95,37 @@ else()
 endif()
 list(APPEND OPERIT_RUSTUP_ENV "RUSTUP_TOOLCHAIN=${OPERIT_RUSTUP_TOOLCHAIN}")
 
-# Keep the plugin sync step incremental.  A custom target without an output is
-# always considered out of date by MSBuild, which otherwise runs the plugin
-# SDK code generator on every Flutter build.
-file(GLOB_RECURSE OPERIT_PLUGIN_SYNC_INPUTS CONFIGURE_DEPENDS
-  "${OPERIT_REPO_ROOT}/plugins/packages/buildin/*"
-  "${OPERIT_REPO_ROOT}/plugins/packages/external/*"
-  "${OPERIT_REPO_ROOT}/plugins/types/*"
-  "${OPERIT_REPO_ROOT}/core/crates/plugin/codegen/*"
-  "${OPERIT_REPO_ROOT}/core/crates/plugin/sdk/*"
-)
-# Node package contents are not inputs to the Python plugin synchronizer.
-# Keeping pnpm's package links out of DEPENDS avoids stale/missing node_modules paths in MSBuild.
-list(FILTER OPERIT_PLUGIN_SYNC_INPUTS EXCLUDE REGEX "(^|[/\\\\])node_modules([/\\\\]|$)")
-list(FILTER OPERIT_PLUGIN_SYNC_INPUTS EXCLUDE REGEX "(^|[/\\\\])(dist|\\.out)([/\\\\]|$)")
+# CONFIGURE_DEPENDS records matches in VerifyGlobs.cmake before list()
+# filtering. Prune generated trees before descending, and watch source
+# directories for additions and deletions with one glob per directory.
+function(operit_collect_inputs result root excluded_dirs)
+  file(GLOB entries CONFIGURE_DEPENDS "${root}/*")
+  set(files)
+  foreach(entry IN LISTS entries)
+    if(IS_DIRECTORY "${entry}")
+      get_filename_component(name "${entry}" NAME)
+      if(IS_SYMLINK "${entry}" OR name IN_LIST excluded_dirs)
+        continue()
+      endif()
+      operit_collect_inputs(children "${entry}" "${excluded_dirs}")
+      list(APPEND files ${children})
+    else()
+      list(APPEND files "${entry}")
+    endif()
+  endforeach()
+  set(${result} "${files}" PARENT_SCOPE)
+endfunction()
+
+set(OPERIT_PLUGIN_SYNC_INPUTS)
+foreach(root IN ITEMS
+    "${OPERIT_REPO_ROOT}/plugins/packages/buildin"
+    "${OPERIT_REPO_ROOT}/plugins/packages/external"
+    "${OPERIT_REPO_ROOT}/plugins/types"
+    "${OPERIT_REPO_ROOT}/core/crates/plugin/codegen"
+    "${OPERIT_REPO_ROOT}/core/crates/plugin/sdk")
+  operit_collect_inputs(inputs "${root}" "node_modules;dist;.out;target")
+  list(APPEND OPERIT_PLUGIN_SYNC_INPUTS ${inputs})
+endforeach()
 list(FILTER OPERIT_PLUGIN_SYNC_INPUTS EXCLUDE REGEX "[/\\\\]\\.sync_[^/\\\\]*\\.json$")
 list(APPEND OPERIT_PLUGIN_SYNC_INPUTS
   "${OPERIT_PLUGIN_SYNC_SCRIPT}"
@@ -146,25 +163,12 @@ set(OPERIT_NATIVE_SOURCE_ROOTS
 set(OPERIT_NATIVE_INPUTS)
 list(APPEND OPERIT_NATIVE_INPUTS
   "${OPERIT_REPO_ROOT}/apps/cli/Cargo.toml"
-  "${OPERIT_REPO_ROOT}/apps/cli/build.rs")
+  "${OPERIT_REPO_ROOT}/apps/cli/build.rs"
+)
 foreach(OPERIT_NATIVE_SOURCE_ROOT IN LISTS OPERIT_NATIVE_SOURCE_ROOTS)
-  file(GLOB_RECURSE OPERIT_NATIVE_SOURCE_FILES CONFIGURE_DEPENDS
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.rs"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.kv"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.toml"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.lock"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.c"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.cc"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.cpp"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.cmake"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/CMakeLists.txt"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.h"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.hh"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.hpp"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.inc"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.json"
-    "${OPERIT_NATIVE_SOURCE_ROOT}/*.hjson"
-  )
+  operit_collect_inputs(OPERIT_NATIVE_SOURCE_FILES "${OPERIT_NATIVE_SOURCE_ROOT}" "target;node_modules")
+  list(FILTER OPERIT_NATIVE_SOURCE_FILES INCLUDE REGEX
+    "(\\.(rs|kv|toml|lock|c|cc|cpp|cmake|h|hh|hpp|inc|json|hjson)|/CMakeLists\\.txt)$")
   list(APPEND OPERIT_NATIVE_INPUTS ${OPERIT_NATIVE_SOURCE_FILES})
 endforeach()
 list(APPEND OPERIT_NATIVE_INPUTS
@@ -180,10 +184,17 @@ file(GLOB_RECURSE OPERIT_PLUGIN_ASSET_INPUTS CONFIGURE_DEPENDS
   "${OPERIT_REPO_ROOT}/core/crates/runtime/application/assets/plugins/*"
 )
 list(APPEND OPERIT_NATIVE_INPUTS ${OPERIT_PLUGIN_ASSET_INPUTS})
-set(OPERIT_INFERENCE_OPTIONS "${OPERIT_REPO_ROOT}/apps/flutter/app/build/native-inference-options.txt")
-if(EXISTS "${OPERIT_INFERENCE_OPTIONS}")
-  list(APPEND OPERIT_NATIVE_INPUTS "${OPERIT_INFERENCE_OPTIONS}")
-endif()
+# Track the engine options for both direct Flutter launches and the build scripts.
+set(OPERIT_INFERENCE_OPTIONS "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/operit-inference-options.txt")
+foreach(inference_option IN ITEMS OPERIT_ENABLE_LLAMA OPERIT_ENABLE_MNN)
+  set(${inference_option} "1")
+  if(DEFINED ENV{${inference_option}})
+    set(${inference_option} "$ENV{${inference_option}}")
+  endif()
+endforeach()
+file(GENERATE OUTPUT "${OPERIT_INFERENCE_OPTIONS}" CONTENT
+  "OPERIT_ENABLE_LLAMA=${OPERIT_ENABLE_LLAMA}\nOPERIT_ENABLE_MNN=${OPERIT_ENABLE_MNN}\n")
+list(APPEND OPERIT_NATIVE_INPUTS "${OPERIT_INFERENCE_OPTIONS}")
 set(OPERIT_FLUTTER_BRIDGE_OUTPUT_DLL
   "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/operit_flutter_bridge.dll")
 set(OPERIT_LOCAL_LLM_OUTPUT_DLL
@@ -198,6 +209,8 @@ add_custom_command(
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles"
   COMMAND ${CMAKE_COMMAND}
     "-DOPERIT_BUILD_CONFIG=$<CONFIG>"
+    "-DOPERIT_ENABLE_LLAMA=${OPERIT_ENABLE_LLAMA}"
+    "-DOPERIT_ENABLE_MNN=${OPERIT_ENABLE_MNN}"
     "-DOPERIT_REPO_ROOT=${OPERIT_REPO_ROOT}"
     "-DOPERIT_PLUGIN_SYNC_PYTHON=${OPERIT_PLUGIN_SYNC_PYTHON}"
     "-DOPERIT_CARGO_EXECUTABLE=${OPERIT_CARGO_EXECUTABLE}"

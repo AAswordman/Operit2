@@ -389,8 +389,6 @@ impl UiAutomationHost for ScriptUiAutomationHost {
         serde_json::from_value(self.capture_request("list_displays", serde_json::json!({})).await?["displays"].clone())
             .map_err(|e| HostError::new(format!("Invalid display list: {e}")))
     }
-    /// macOS discovers viewable windows natively without sending Apple Events.
-    #[cfg(target_os = "macos")]
     async fn list_surface_windows(&self) -> HostResult<Vec<UiWindow>> {
         serde_json::from_value(self.capture_request("list_surface_windows", serde_json::json!({})).await?)
             .map_err(|error| HostError::new(format!("Invalid native surface window list: {error}")))

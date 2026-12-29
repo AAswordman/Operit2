@@ -175,6 +175,10 @@ pub(super) async fn execute_with_key_getter(
             }
             Err(error) => {
                 getter.report(&key, started, ApiKeyOutcome::Transport)?;
+                if !super::LlmRetryPolicy::LlmRetryPolicy::should_retry(
+                    &AiServiceError::ConnectionFailed(error.to_string())) {
+                    return Err(error.to_string());
+                }
                 previous = Some(Err(error.to_string()));
             }
         }
@@ -379,6 +383,7 @@ impl RequestBuilder {
                     }
                     Err(error @ AiServiceError::ConnectionFailed(_)) => {
                         attempt.report(ApiKeyOutcome::Transport)?;
+                        if !super::LlmRetryPolicy::LlmRetryPolicy::should_retry(&error) { return Err(error); }
                         previous = Some(Err(error));
                     }
                     Err(error) => return Err(error),

@@ -15,10 +15,23 @@ import 'SummaryPromptControl.dart';
 class GlobalBehaviorSettingsPanel extends StatelessWidget {
   const GlobalBehaviorSettingsPanel({
     super.key,
+    this.preferences = const UserPreferencesManager(),
     this.voiceInputPreferences = const VoiceInputPreferences(),
   });
 
+  final UserPreferencesManager preferences;
   final VoiceInputPreferences voiceInputPreferences;
+
+  Future<void> _saveMinimalActivity(BuildContext context, bool enabled) async {
+    try {
+      await preferences.saveMinimalChatActivity(enabled);
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(context.l10n.settingsModelSaveFailed('$error'))),
+      );
+    }
+  }
 
   /// Builds application language and global chat behavior settings.
   @override
@@ -78,7 +91,23 @@ class GlobalBehaviorSettingsPanel extends StatelessWidget {
           icon: Icons.view_sidebar_outlined,
           title: l10n.settingsGlobalBehaviorChatLayoutSection,
           margin: isWide ? EdgeInsets.zero : const EdgeInsets.only(bottom: 10),
-          children: <Widget>[navigatorSide],
+          children: <Widget>[
+            navigatorSide,
+            const Divider(height: 16),
+            ValueListenableBuilder<bool>(
+              valueListenable: UserPreferencesManager.minimalChatActivity,
+              builder: (context, enabled, _) => SatinSwitchTile(
+                tileKey: const ValueKey('settings.minimalChatActivity'),
+                icon: Icons.unfold_less_rounded,
+                title: l10n.settingsMinimalChatActivity,
+                subtitle: l10n.settingsMinimalChatActivityDescription,
+                value: enabled,
+                minHeight: rowMinHeight,
+                onChanged: (value) =>
+                    unawaited(_saveMinimalActivity(context, value)),
+              ),
+            ),
+          ],
         );
 
         final screenCard = SatinSectionCard(

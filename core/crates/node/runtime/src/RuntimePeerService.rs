@@ -98,10 +98,22 @@ pub trait RuntimePeerService: Send + Sync {
         Err(CoreLinkError::new("PAIRING_QR_UNAVAILABLE", "This Host cannot issue pairing invitations"))
     }
 
+    /// Creates an invitation and an optional relay-only dial grant for its scanner.
+    async fn pairingConnectionInvitation(&self, spaceId: &str) -> Result<(String, String, Option<operit_peer_link::relay_protocol::RelayInvitation>), CoreLinkError> {
+        let (id, secret) = self.pairingInvitation(spaceId)?;
+        Ok((id, secret, None))
+    }
+
     /// Starts an invitation-bound pairing without showing a manual confirmation prompt.
     async fn startQrPairing(&self, _target: PeerEndpoint, _transport: PeerTransport, _invitationId: &str)
         -> Result<PendingPairing, CoreLinkError> {
         Err(CoreLinkError::new("PAIRING_QR_UNAVAILABLE", "This Host cannot pair using invitations"))
+    }
+
+    /// Starts QR pairing with no relay settings on the scanner.
+    async fn startRelayQrPairing(&self, _target: PeerEndpoint, _invitationId: &str, _relay: operit_peer_link::relay_protocol::RelayInvitation)
+        -> Result<PendingPairing, CoreLinkError> {
+        Err(CoreLinkError::new("PAIRING_QR_UNAVAILABLE", "This Host cannot enroll into a relay"))
     }
 
     /// Reports admission consent only from a current authenticated QR pairing.
@@ -187,6 +199,11 @@ pub trait RuntimePeerService: Send + Sync {
         Ok(self.pairedPeers()?.iter().any(|peer| {
             peer.nodeId == node && peer.authorizes(direction)
         }))
+    }
+
+    /// Returns the opaque identity of the current explicit pairing for revocable local sessions.
+    fn pairingSessionId(&self, _node: &str) -> Result<Option<String>, CoreLinkError> {
+        Ok(None)
     }
 
     /// 返回允许本节点主动调用的已配对身份；按节点去重，不把入站授权推导成出站授权。

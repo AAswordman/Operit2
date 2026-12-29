@@ -347,6 +347,17 @@ async fn mdns_refreshes_are_shared_and_rate_limited() {
     client.stop().await.unwrap();
 }
 
+#[tokio::test]
+async fn refreshing_remote_leases_never_restarts_a_healthy_lan_browser() {
+    let discovery = Arc::new(Discovery::default());
+    let client = service("client", Some(discovery.clone()));
+    client.refreshSources(1, false, false, true).await.scan.unwrap();
+    assert_eq!(discovery.scans.load(Ordering::SeqCst), 0);
+    client.refreshDiscovery(1, false).await.scan.unwrap();
+    assert_eq!(discovery.scans.load(Ordering::SeqCst), 1);
+    client.stop().await.unwrap();
+}
+
 /// Healthy channels and non-network pairings do not need active LAN queries.
 #[tokio::test]
 async fn mdns_does_not_refresh_for_a_live_peer() {

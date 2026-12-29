@@ -5,6 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use arc_swap::{ArcSwap, ArcSwapOption};
 use operit_providers::chat::llmprovider::ApiKeyProvider::{ApiKeyOutcome, ApiKeyPoolState};
+use operit_providers::chat::llmprovider::MediaGeneration::{self, MediaKind, MediaModel};
+
+#[path = "GenerationModels.rs"]
+mod generation_models;
 
 type PoolStateRegistry = Vec<(Weak<dyn operit_host_api::RuntimeStorageHost>, Arc<ArcSwap<ApiKeyPoolState>>)>;
 
@@ -322,7 +326,9 @@ impl ModelConfigManager {
         let Some(value) = preferences.get(&self.providerKey(providerId)) else {
             return Ok(None);
         };
-        let provider = self.hydrateLocalProviderModels(serde_json::from_value(value.clone())?)?;
+        let mut profile: ProviderProfile = serde_json::from_value(value.clone())?;
+        Self::filterGenerationModels(&preferences, &mut profile)?;
+        let provider = self.hydrateLocalProviderModels(profile)?;
         let Some(model) = provider.models.iter().find(|model| model.id == modelId) else {
             return Ok(None);
         };
@@ -520,6 +526,9 @@ impl ModelConfigManager {
         self.editProviderProfiles(|preferences| {
             self.assertProviderExistsInPreferences(preferences, &provider.id)?;
             let current = self.readProviderFromPreferences(preferences, &provider.id)?;
+            if current.endpoint != provider.endpoint || current.providerTypeId != provider.providerTypeId {
+                Self::clearGenerationModels(preferences, &provider.id);
+            }
             let clearToolPkgCredential = toolPkgAuthIdentityChanged(&current, &provider);
             // Credentials belong to the selected provider type/auth method. Never let an
             // editor switch carry a key from the previous dynamic registration into the new
@@ -604,13 +613,18 @@ impl ModelConfigManager {
     /// Reserves and persists one credential under the preference store's atomic edit lock.
     pub(crate) fn reserveProviderApiKey(&self, providerId: &str) -> Result<String, ModelConfigError> {
         self.modelConfigDataStore.try_edit_result(|preferences| {
-            let mut provider = self.readProviderFromPreferences(preferences, providerId)?;
-            let key = self.keyPoolState.load()
-                .reserve(&mut provider, operit_host_api::TimeUtils::currentTimeMillis())
-                .map_err(ModelConfigError::ApiKeyPool)?;
-            Self::writeProvider(preferences, &provider)?;
-            Ok(key)
+            let provider = self.readProviderFromPreferences(preferences, providerId)?;
+            self.reserveProfileKey(preferences, provider)
         })
+    }
+
+    fn reserveProfileKey(&self, preferences: &mut Preferences, mut provider: ProviderProfile)
+        -> Result<String, ModelConfigError> {
+        let key = self.keyPoolState.load()
+            .reserve(&mut provider, operit_host_api::TimeUtils::currentTimeMillis())
+            .map_err(ModelConfigError::ApiKeyPool)?;
+        Self::writeProvider(preferences, &provider)?;
+        Ok(key)
     }
 
     /// Records exact-key feedback without moving affinity back after a late concurrent success.
@@ -677,6 +691,7 @@ impl ModelConfigManager {
             self.assertProviderExistsInPreferences(preferences, providerId)?;
             let provider = self.readProviderFromPreferences(preferences, providerId)?;
             preferences.remove(&providerKey);
+            Self::clearGenerationModels(preferences, providerId);
             let staleIds = ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId)
                 .then(|| providerId.to_string()).into_iter().collect();
             Ok(((), staleIds))
@@ -756,6 +771,7 @@ impl ModelConfigManager {
         modelId: String,
     ) -> Result<String, ModelConfigError> {
         let provider = self.getProviderProfile(providerId)?;
+        self.validateChatModel(&provider, &modelId)?;
         let resolver = ModelSpecResolver::new(&provider)?;
         let builtinTools = resolver
             .catalogSpec(&modelId)
@@ -851,6 +867,7 @@ impl ModelConfigManager {
                 }),
             ));
         }
+        models.retain(|m| MediaGeneration::media_family(&m.modelId, &serde_json::Value::Null).is_none());
         Ok(models)
     }
 
@@ -873,9 +890,11 @@ impl ModelConfigManager {
         }
         let mut models = self.fetchRemoteProviderModels(&provider, &resolver, false).await?;
         if provider.providerType != ApiProviderType::OPENAI_CODEX {
-            let seen: HashSet<_> = models.iter().map(|model| model.modelId.to_ascii_lowercase()).collect();
+            let mut seen: HashSet<_> = models.iter().map(|model| model.modelId.to_ascii_lowercase()).collect();
+            seen.extend(self.generationInventory(&provider)?.into_iter().map(|m| m.id.to_ascii_lowercase()));
             models.extend(resolver.catalogModelIds().into_iter()
                 .filter(|id| !seen.contains(&id.to_ascii_lowercase()))
+                .filter(|id| MediaGeneration::media_family(id, &serde_json::Value::Null).is_none())
                 .map(|id| resolver.available(id, AvailableProviderModelSource::Catalog, None)));
         }
         Ok(models)
@@ -955,9 +974,10 @@ impl ModelConfigManager {
                 Arc::new(move |key, started, outcome| report.reportProviderApiKey(&reportId, key, started, outcome).map_err(|e| e.to_string())),
             )
         };
-        let remoteModels = ModelListFetcher::fetch(&discoveryProvider, &providerCatalog, getter)
+        let (remoteModels, media) = ModelListFetcher::inventory(&discoveryProvider, &providerCatalog, getter)
             .await
             .map_err(ModelConfigError::ModelListFetch)?;
+        self.cacheGenerationModels(provider, media)?;
         let mut seenModelIds = HashSet::new();
         let mut models = Vec::new();
         for remoteModel in remoteModels {
@@ -979,6 +999,7 @@ impl ModelConfigManager {
         liveModels: Vec<AvailableProviderModel>,
     ) -> Result<ProviderModelSyncResult, ModelConfigError> {
         let provider = self.getProviderProfile(providerId)?;
+        let media = self.generationInventory(&provider)?;
         let codex = provider.providerType == ApiProviderType::OPENAI_CODEX;
         if codex && liveModels.is_empty() {
             return Err(ModelConfigError::ModelListFetch("Codex returned no selectable models".into()));
@@ -1005,7 +1026,9 @@ impl ModelConfigManager {
                 let live = liveById.get(&existing.id);
                 let retainedAlias = codex && live.is_none() && existing.id.strip_suffix("-fast")
                     .is_some_and(|base| liveById.contains_key(base));
-                if existing.custom || retainedAlias {
+                if generation_models::dedicated(&existing.id, &media) {
+                    removedModelIds.push(existing.id);
+                } else if existing.custom || retainedAlias {
                     if seenIds.insert(existing.id.clone()) {
                         if let Some(live) = live { existing.listed = live.listed.clone(); }
                         keptCustomCount += i32::from(existing.custom);
@@ -1084,6 +1107,7 @@ impl ModelConfigManager {
     ) -> Result<String, ModelConfigError> {
         let modelId = model.modelId.clone();
         let provider = self.getProviderProfile(providerId)?;
+        self.validateChatModel(&provider, &modelId)?;
         let resolver = ModelSpecResolver::new(&provider)?;
         self.updateProviderInternalResult(providerId, |mut provider| {
             Self::assertProviderModelDoesNotExist(&provider, &modelId)?;
@@ -2137,11 +2161,9 @@ impl ModelConfigManager {
         providerId: &str,
     ) -> Result<ProviderProfile, ModelConfigError> {
         let preferences = self.modelConfigDataStore.data()?;
-        let providerKey = self.providerKey(providerId);
-        let providerJson = preferences
-            .get(&providerKey)
-            .ok_or_else(|| ModelConfigError::ProviderNotFound(providerId.to_string()))?;
-        Ok(serde_json::from_value(providerJson.clone())?)
+        let mut provider = self.readProviderFromPreferences(&preferences, providerId)?;
+        Self::filterGenerationModels(&preferences, &mut provider)?;
+        Ok(provider)
     }
 
     /// Saves one provider profile to preferences.
@@ -2395,6 +2417,30 @@ mod tests {
     use std::path::{Component, Path, PathBuf};
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[tokio::test]
+    async fn generation_bindings_use_filtered_ids_and_expire_with_the_provider() {
+        use super::{MediaKind, MediaModel, ModelProfile, ProviderProfile};
+        setup_test_runtime(unique_test_root("generation_models"));
+        let storage = operit_store::RuntimeStorageHost::defaultRuntimeStorageHost();
+        let manager = ModelConfigManager::withStorage(storage);
+        let mut provider = ProviderProfile::new("media".into(), "Studio".into(),
+            ApiProviderType::OPENAI_GENERIC, "https://example.invalid/v1".into());
+        provider.models = vec![ModelProfile::new("vision".into()), ModelProfile::new("gpt-image-1".into())];
+        manager.saveProviderToDataStore(&provider).unwrap();
+        manager.cacheGenerationModels(&provider, vec![
+            MediaModel { id: "film".into(), kind: MediaKind::Video },
+        ]).unwrap();
+        assert_eq!(manager.getProviderProfile("media").unwrap().models.len(), 1);
+        assert!(manager.selectGeneration("image", "media", "film").is_err());
+        manager.selectGeneration("image", "media", "gpt-image-1").unwrap();
+        manager.selectGeneration("video", "media", "film").unwrap();
+        assert!(manager.createProviderModel("media", "film".into()).is_err());
+        assert_eq!(manager.generationTarget(MediaKind::Video).unwrap().unwrap().1.id, "film");
+        manager.deleteProvider("media").await.unwrap();
+        assert!(manager.generationTarget(MediaKind::Image).unwrap().is_none());
+        assert!(manager.generationTarget(MediaKind::Video).unwrap().is_none());
+    }
 
     #[tokio::test]
     async fn completed_connection_tests_survive_reopen_and_follow_model_lifecycle() {

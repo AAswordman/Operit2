@@ -156,6 +156,9 @@ impl A2ARepository {
 
     /// Discovery uses the configured Agent Card URL or the standard well-known location.
     pub async fn discover(&self, mut config: A2AConfig) -> Result<A2AConfig, String> {
+        if super::moss::dispatch_in_scope() {
+            return Err("MOSS A2A dispatch does not permit Agent Card discovery".into());
+        }
         validate_config(&config)?;
         let base = http_url(&config.url)?;
         let card_url = if base.path().ends_with(".json") {
@@ -184,7 +187,7 @@ impl A2ARepository {
         operation: &str,
         arguments: Value,
     ) -> Result<Value, String> {
-        let mut config = self.config(id)?;
+        let mut config = super::moss::checked_config(id, operation, self.config(id))?;
         if config.disabled {
             return Err(format!("A2A is disabled: {id}"));
         }
@@ -192,13 +195,7 @@ impl A2ARepository {
             config = self.discover(config).await?;
             self.save(id, config.clone())?;
         }
-        let selected = interface(&config.card)?;
-        let input_origin = http_url(&config.url)?.origin();
-        if !config.headers.is_empty() && http_url(&selected.url)?.origin() != input_origin {
-            return Err(
-                "A2A endpoint and authenticated configuration must have the same origin".into(),
-            );
-        }
+        let (selected, _) = configured_interface(&config)?;
         let (method, mut params) = build_operation(&selected.version, operation, &arguments)?;
         if !selected.tenant.is_empty() {
             params["tenant"] = json!(selected.tenant);
@@ -330,10 +327,23 @@ impl A2ARepository {
     }
 }
 
-struct Interface {
-    url: String,
-    version: String,
-    tenant: String,
+pub(super) struct Interface {
+    pub(super) url: String,
+    pub(super) version: String,
+    pub(super) tenant: String,
+}
+
+/// Resolve the same endpoint and credential boundary for dispatch and user confirmation.
+pub(super) fn configured_interface(config: &A2AConfig) -> Result<(Interface, url::Origin), String> {
+    let selected = interface(&config.card)?;
+    let input_origin = http_url(&config.url)?.origin();
+    let destination = http_url(&selected.url)?.origin();
+    if !config.headers.is_empty() && destination != input_origin {
+        return Err(
+            "A2A endpoint and authenticated configuration must have the same origin".into(),
+        );
+    }
+    Ok((selected, destination))
 }
 
 fn interface(card: &Value) -> Result<Interface, String> {

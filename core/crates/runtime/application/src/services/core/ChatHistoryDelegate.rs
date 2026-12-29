@@ -23,7 +23,7 @@ use operit_providers::runtime_support::{
 };
 use operit_store::PreferencesDataStore::{MutableStateFlow, StateFlow, mutableStateFlow};
 use operit_store::SyncOperationStore::SyncClock;
-use operit_store::repository::ChatHistoryManager::{anchoredMessageTimestamp, ChatHistoryManager};
+use operit_store::repository::ChatHistoryManager::{anchoredMessageTimestamp, ChatHistoryManager, MOSS_CHAT_ID};
 use operit_model::AiResponseStream::SharedAiResponseStream;
 use operit_vfs::VfsPath;
 use operit_util::AppLogger::AppLogger;
@@ -522,39 +522,44 @@ impl ChatHistoryDelegate {
         };
         let beforeMessages = flow.value();
         let beforeSummary = chat_flow_trace_summary(&beforeMessages);
-        let mut messages = beforeMessages;
-        let action = if let Some(index) = messages
-            .iter()
-            .position(|existing| existing.timestamp == message.timestamp)
-        {
-            messages[index] = message;
-            "replace"
+        let current = self.currentChatIdFlow.value().as_deref() == Some(chatId);
+        let scoped = self.openedDisplayWindowState(chatId);
+        let window = if current {
+            self.displayWindowStateFlow.value()
         } else {
-            let current = self.currentChatIdFlow.value().as_deref() == Some(chatId);
-            let scoped = self.openedDisplayWindowState(chatId);
-            let state = if current {
-                self.displayWindowStateFlow.value()
-            } else {
-                scoped.as_ref().map(|flow| flow.value()).unwrap_or_default()
-            };
-            // An off-window update must not splice a distant row into a history page.
-            if (state.hasNewerDisplayHistory && messages.last().is_some_and(|m| m.timestamp < message.timestamp))
-                || (state.hasOlderDisplayHistory && messages.first().is_some_and(|m| m.timestamp > message.timestamp))
-            {
-                return;
-            }
-            let index = messages.partition_point(|m| m.timestamp < message.timestamp);
-            messages.insert(index, message);
-            if retainNewestDisplayRows(&mut messages) && !state.hasOlderDisplayHistory {
-                if current {
-                    self.displayWindowStateFlow.update(|state| state.hasOlderDisplayHistory = true);
-                }
-                if let Some(scoped) = scoped {
-                    scoped.update(|state| state.hasOlderDisplayHistory = true);
-                }
-            }
-            "insert"
+            scoped.as_ref().map(|flow| flow.value()).unwrap_or_default()
         };
+        // Delivery of a task receipt can race a foreground response. Apply
+        // the display-window rules to the latest list on every snapshot edit.
+        let mut trimmed = false;
+        let mut action = "skip";
+        flow.update(|messages| {
+            trimmed = false;
+            action = "skip";
+            if let Some(existing) = messages.iter_mut().find(|item| item.timestamp == message.timestamp) {
+                if existing.completedAt > 0 && message.contentStream.is_some() && message.completedAt == 0 {
+                    return;
+                }
+                *existing = message.clone();
+                action = "replace";
+            } else {
+                if (window.hasNewerDisplayHistory && messages.last().is_some_and(|m| m.timestamp < message.timestamp))
+                    || (window.hasOlderDisplayHistory && messages.first().is_some_and(|m| m.timestamp > message.timestamp))
+                {
+                    return;
+                }
+                let index = messages.partition_point(|m| m.timestamp < message.timestamp);
+                messages.insert(index, message.clone());
+                trimmed = retainNewestDisplayRows(messages);
+                action = "insert";
+            }
+        });
+        if action == "skip" { return; }
+        if trimmed && !window.hasOlderDisplayHistory {
+            if current { self.displayWindowStateFlow.update(|state| state.hasOlderDisplayHistory = true); }
+            if let Some(scoped) = scoped { scoped.update(|state| state.hasOlderDisplayHistory = true); }
+        }
+        let messages = flow.value();
         AppLogger::trace(
             "ChatFlowTrace",
             &format!(
@@ -566,17 +571,7 @@ impl ChatHistoryDelegate {
                 messageSummary
             ),
         );
-        flow.set_value(messages);
-        AppLogger::trace(
-            "ChatFlowTrace",
-            &format!(
-                "publish.done chatId={} action={} before={} after={}",
-                chatId,
-                action,
-                beforeSummary,
-                chat_flow_trace_summary(&flow.value())
-            ),
-        );
+        AppLogger::trace("ChatFlowTrace", &format!("publish.done chatId={} action={} before={} after={}", chatId, action, beforeSummary, chat_flow_trace_summary(&flow.value())));
     }
 
     /// Returns a storage-safe copy of a chat message without a live stream handle.
@@ -1263,9 +1258,11 @@ impl ChatHistoryDelegate {
                 .currentChatIdFlow()
                 .map_err(|error| error.to_string())?;
             if let Some(chatId) = selected {
-                let exists = self.chatHistoryManager.chatExists(chatId.clone())
-                    .map_err(|error| error.to_string())?;
-                if exists {
+                // Older clients could persist Moss as the successor of a deleted workspace chat.
+                if chatId != MOSS_CHAT_ID
+                    && self.chatHistoryManager.chatExists(chatId.clone())
+                        .map_err(|error| error.to_string())?
+                {
                     self.openChatHistory(chatId, false)?;
                 } else {
                     self.chatHistoryManager.clearCurrentChatId()
@@ -1770,7 +1767,7 @@ impl ChatHistoryDelegate {
         Ok(true)
     }
 
-    /// Clears a committed deletion and opens the latest remaining history when the active chat was deleted.
+    /// Selects the latest remaining workspace chat after a local or synchronized deletion.
     pub(crate) fn clearDeletedChatState(&mut self, chatId: String) -> Result<(), String> {
         let wasCurrentChat = self.currentChatIdFlow.value().as_ref() == Some(&chatId);
         if self.chatHistoryManager.currentChatIdFlow()
@@ -1790,7 +1787,7 @@ impl ChatHistoryDelegate {
         self.clearChatFlow(&chatId);
         self.finishDestructiveHistoryMutation(chatId);
         if wasCurrentChat {
-            if let Some(nextChatId) = self.chatHistoryManager.mostRecentChatId()
+            if let Some(nextChatId) = self.chatHistoryManager.mostRecentWorkspaceChatId()
                 .map_err(|error| error.to_string())?
             {
                 self.openChatHistory(nextChatId, true)?;
@@ -2221,6 +2218,34 @@ impl ChatHistoryDelegate {
         self.requireChatExists(chatId)?;
         if self.chatHistoryManager.loadChatMessageIndexPosition(chatId, timestamp).map_err(|error| error.to_string())?.is_some() {
             let existing = self.chatHistoryManager.loadChatMessageVariant(chatId, timestamp, 0).map_err(|error| error.to_string())?;
+            // A retry supersedes one failed occurrence. Never match by text or
+            // replace a successful answer, a user revision or another worker.
+            let previous = existing.pluginExtensions.get("host.moss.schedule");
+            let incoming = message.pluginExtensions.get("host.moss.schedule");
+            if chatId == MOSS_CHAT_ID && (previous.is_some() || incoming.is_some()) {
+                let (Some(old), Some(next)) = (previous, incoming) else {
+                    return Err("MOSS 结果与现有消息冲突。".into());
+                };
+                if existing.sender != "ai" || message.sender != "ai"
+                    || !old["worker"].is_string() || !old["taskId"].is_string() || !old["dueAt"].is_i64()
+                    || ["worker", "taskId", "dueAt"].iter().any(|key| old[*key] != next[*key]) {
+                    return Err("MOSS 结果与原执行设备或任务不匹配。".into());
+                }
+                let attempt = old["attempt"].as_u64().unwrap_or_default();
+                let incoming_attempt = next["attempt"].as_u64().unwrap_or_default();
+                if incoming_attempt > attempt && old["succeeded"] == false {
+                    self.chatHistoryManager.commitAssistantMessageSegment(chatId.into(), message, None)
+                        .map_err(|e| e.to_string())?;
+                    let committed = self.chatHistoryManager.loadChatMessagesDescUpTo(chatId.into(), timestamp, 1)
+                        .map_err(|e| e.to_string())?.into_iter().find(|row| row.timestamp == timestamp)
+                        .ok_or("MOSS 结果提交失败。")?;
+                    self.dispatchMessagePersisted(chatId, &committed);
+                    return Ok((false, committed));
+                }
+                if incoming_attempt != attempt || next["revision"] != old["revision"] {
+                    return Err("MOSS 结果已更新，不能用旧记录覆盖。".into());
+                }
+            }
             if existing.sender != "ai" || existing.displayText() != message.displayText() {
                 return Err("Prepared message timestamp conflicts with an existing message".into());
             }
@@ -2476,9 +2501,12 @@ impl ChatHistoryDelegate {
     pub fn commitAssistantMessageSegment(
         &mut self,
         chatId: String,
-        message: ChatMessage,
+        mut message: ChatMessage,
         currentWindowSize: Option<i64>,
     ) -> Result<SyncClock, String> {
+        if chatId == operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID {
+            operit_tools::moss_execution::project_history(&mut message.parts);
+        }
         AppLogger::trace(
             "ChatFlowTrace",
             &format!(

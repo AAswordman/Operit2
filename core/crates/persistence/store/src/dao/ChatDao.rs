@@ -71,10 +71,19 @@ impl ChatDao {
 
     /// Selects the latest active history by activity, using sidebar order to break ties.
     pub fn getMostRecentChatId(&self) -> Result<Option<String>, SqliteStoreError> {
+        self.getMostRecentChatIdExcluding(None)
+    }
+
+    /// Excludes a reserved conversation before ranking the remaining histories by activity.
+    pub(crate) fn getMostRecentChatIdExcluding(
+        &self,
+        excludedId: Option<&str>,
+    ) -> Result<Option<String>, SqliteStoreError> {
         self.store
             .queryOne(
-                "SELECT id FROM chats ORDER BY updatedAt DESC, pinned DESC, displayOrder ASC, id ASC LIMIT 1",
-                sqliteParams![],
+                "SELECT id FROM chats WHERE ?1 IS NULL OR id <> ?1
+                 ORDER BY updatedAt DESC, pinned DESC, displayOrder ASC, id ASC LIMIT 1",
+                sqliteParams![excludedId],
             )?
             .map(|row| row.get("id"))
             .transpose()

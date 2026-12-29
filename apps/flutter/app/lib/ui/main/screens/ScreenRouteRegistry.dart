@@ -34,6 +34,10 @@ class ScreenRouteRegistry {
   const ScreenRouteRegistry._();
 
   static const OperitScreen aiChat = AiChatScreenRoute();
+  static const OperitScreen moss = MossScreenRoute(
+    onOpenDeviceSettings: openDeviceSettings,
+  );
+  static const mossEntryId = 'main.moss';
   static const OperitScreen packageManager = PackageManagerScreenRoute();
   static const OperitScreen market = MarketScreenRoute();
   static const OperitScreen settings = SettingsScreenRoute();
@@ -41,6 +45,7 @@ class ScreenRouteRegistry {
   static final List<_HostScreenDefinition> _hostEntryDefinitions =
       <_HostScreenDefinition>[
         const _HostScreenDefinition(screen: aiChat),
+        const _HostScreenDefinition(screen: moss),
         _HostScreenDefinition(
           screen: packageManager,
           factory: _buildPackageManagerScreen,
@@ -86,6 +91,14 @@ class ScreenRouteRegistry {
         order: 10,
       ),
       NavigationEntrySpec(
+        entryId: mossEntryId,
+        routeId: routeIdOf(moss),
+        surface: NavigationSurface.mainSidebarAi,
+        title: 'moss',
+        icon: Icons.grass_rounded,
+        order: 15,
+      ),
+      NavigationEntrySpec(
         entryId: 'main.package_manager',
         routeId: routeIdOf(packageManager),
         surface: NavigationSurface.mainSidebarAi,
@@ -114,6 +127,15 @@ class ScreenRouteRegistry {
 
   static RouteEntry initialEntry() {
     return toEntry(screen: aiChat);
+  }
+
+  static void openDeviceSettings() {
+    const screen = SettingsScreenRoute(category: SettingsCategory.accessLinks);
+    AppRouterGateway.navigate(
+      routeId: routeIdOf(screen),
+      args: screen.routeArgs(),
+      source: RouteEntrySource.defaultSource,
+    );
   }
 
   static String routeIdOf(OperitScreen screen) {

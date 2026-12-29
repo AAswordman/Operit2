@@ -30,6 +30,7 @@ import 'ProviderLogo.dart';
 import 'ProviderPluginAuthDialog.dart';
 import 'ProviderTypePicker.dart';
 import '../tts/TtsSettingsPanel.dart';
+import 'GenerationModelSections.dart';
 
 part 'ModelRequestParameters.dart';
 
@@ -297,6 +298,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
                 ),
               ],
             ),
+            GenerationModelSections(clients: clients, revision: data),
             TtsProviderSection(
               clients: widget.clients,
               initiallyExpanded: false,

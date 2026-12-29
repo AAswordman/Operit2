@@ -5,7 +5,7 @@ use std::net::TcpListener;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,6 +18,9 @@ use operit_host_api::{
 use serde_json::{json, Map, Value};
 use tungstenite::{connect, Message};
 
+#[path = "moss_extension.rs"]
+mod moss_extension;
+
 pub fn visit_with_chromium(
     request: WebVisitRequest,
     candidates: Vec<String>,
@@ -25,17 +28,40 @@ pub fn visit_with_chromium(
 ) -> HostResult<WebVisitResult> {
     let port = allocate_port()?;
     let profile_dir = create_profile_dir()?;
-    let mut child = spawn_browser(&candidates, port, &profile_dir, extra_args)?;
-    let result = run_cdp_visit(&request, port);
-    cleanup_browser(&mut child, &profile_dir);
+    let mut child = spawn_browser(&candidates, port, &profile_dir, extra_args, true)?;
+    let result = wait_for_browser(port, &mut child).and_then(|_| run_cdp_visit(&request, port));
+    stop_browser(&mut child);
+    let _ = fs::remove_dir_all(&profile_dir);
     result
+}
+
+const BROWSER_IDLE: Duration = Duration::from_secs(300);
+
+fn session_expired(started: (u32, u16), current: (u32, u16), idle: Duration) -> bool {
+    started == current && idle >= BROWSER_IDLE
+}
+
+#[derive(Clone)]
+pub struct BrowserActivity(Arc<Mutex<Instant>>);
+
+impl BrowserActivity {
+    pub fn touch(&self) {
+        if let Ok(mut last) = self.0.lock() {
+            *last = Instant::now();
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct ChromiumBrowserAutomationHost {
     candidates: Vec<String>,
     extra_args: Vec<String>,
-    state: std::sync::Arc<Mutex<Option<BrowserState>>>,
+    state: Arc<Mutex<Option<BrowserState>>>,
+    profile: Option<PathBuf>,
+    activity: BrowserActivity,
+    extension: moss_extension::Bridge,
+    background_moss_tabs: bool,
+    automatic_extension_tabs: bool,
 }
 
 impl ChromiumBrowserAutomationHost {
@@ -43,45 +69,125 @@ impl ChromiumBrowserAutomationHost {
         Self {
             candidates,
             extra_args,
-            state: std::sync::Arc::new(Mutex::new(None)),
+            state: Arc::new(Mutex::new(None)),
+            profile: None,
+            activity: BrowserActivity(Arc::new(Mutex::new(Instant::now()))),
+            extension: Default::default(),
+            background_moss_tabs: false,
+            automatic_extension_tabs: false,
         }
     }
 
+    pub fn with_persistent_profile(mut self, profile: PathBuf) -> Self {
+        self.profile = Some(profile);
+        self
+    }
+
+    /// Keeps managed Moss operations from changing the desktop's foreground tab.
+    pub fn with_background_moss_tabs(mut self) -> Self {
+        self.background_moss_tabs = true;
+        self
+    }
+
+    #[cfg(windows)]
+    pub fn with_automatic_extension_tabs(mut self) -> Self {
+        self.automatic_extension_tabs = true;
+        self
+    }
+
+    pub fn activity(&self) -> BrowserActivity {
+        self.activity.clone()
+    }
+
+    // One monitor belongs to one launched process. The session mutex covers a
+    // complete browser operation, including navigation, waits and final capture.
+    fn monitor_idle(&self, session: &BrowserState) -> HostResult<()> {
+        let state = Arc::downgrade(&self.state);
+        let activity = self.activity.clone();
+        let started = (session.child.id(), session.port);
+        activity.touch();
+        thread::Builder::new().name("operit-browser-idle".into()).spawn(move || {
+            loop {
+                thread::sleep(Duration::from_secs(5));
+                let Some(owner) = state.upgrade() else { break };
+                let Ok(mut guard) = owner.lock() else { break };
+                let Some(current) = guard.as_mut() else { break };
+                let identity = (current.child.id(), current.port);
+                if identity != started { break; }
+                let exited = matches!(current.child.try_wait(), Ok(Some(_)));
+                let Ok(last) = activity.0.lock() else { break };
+                if exited || session_expired(started, identity, last.elapsed()) {
+                    drop(last);
+                    drop(guard.take());
+                    break;
+                }
+            }
+        })?;
+        Ok(())
+    }
+
     fn lock_state(&self) -> HostResult<std::sync::MutexGuard<'_, Option<BrowserState>>> {
-        self.state
+        let guard = self.state
             .lock()
-            .map_err(|_| HostError::new("Browser automation state lock was poisoned"))
+            .map_err(|_| HostError::new("Browser automation state lock was poisoned"))?;
+        Self::check_browser_state(guard)
+    }
+
+    fn check_browser_state(
+        mut guard: std::sync::MutexGuard<'_, Option<BrowserState>>,
+    ) -> HostResult<std::sync::MutexGuard<'_, Option<BrowserState>>> {
+        if let Some(state) = guard.as_mut() {
+            let exited = state.child.try_wait()
+                .map_err(|error| HostError::new(format!("Cannot check browser process: {error}")))?;
+            if exited.is_some() {
+                *guard = None;
+            }
+        }
+        Ok(guard)
     }
 
     fn start_state(&self) -> HostResult<BrowserState> {
         let port = allocate_port()?;
-        let profile_dir = create_profile_dir()?;
+        let profile_dir = match &self.profile {
+            Some(path) => {
+                if !path.is_absolute() || path.parent().is_none() {
+                    return Err(HostError::new("Choose an absolute directory for the managed browser profile"));
+                }
+                path.clone()
+            }
+            None => create_profile_dir()?,
+        };
         let extra_args = self
             .extra_args
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>();
-        let mut child = spawn_browser(&self.candidates, port, &profile_dir, &extra_args)?;
-        match wait_for_browser(port) {
-            Ok(()) => {}
-            Err(error) => {
-                cleanup_browser(&mut child, &profile_dir);
-                return Err(error);
-            }
+        let child = spawn_browser(&self.candidates, port, &profile_dir, &extra_args, false)?;
+        let mut state = BrowserState {
+            port,
+            temporary_profile: self.profile.is_none().then_some(profile_dir),
+            browser_control: None,
+            child,
+            tabs: Vec::new(),
+            active_index: 0,
+            background_moss_tabs: self.background_moss_tabs,
+        };
+        let version = wait_for_browser(port, &mut state.child)?;
+        if self.profile.is_some() || self.background_moss_tabs {
+            let endpoint = version["webSocketDebuggerUrl"].as_str()
+                .ok_or_else(|| HostError::new("Chrome did not provide a browser control endpoint"))?;
+            state.browser_control = Some(CdpSession::connect(endpoint)?);
         }
-        match create_automation_tab(port) {
-            Ok(tab) => Ok(BrowserState {
-                port,
-                profile_dir,
-                child,
-                tabs: vec![tab],
-                active_index: 0,
-            }),
-            Err(error) => {
-                cleanup_browser(&mut child, &profile_dir);
-                Err(error)
-            }
+        let target = if self.background_moss_tabs {
+            find_page_target(port, "url", "about:blank")?
+        } else {
+            devtools_json(port, "PUT", "/json/new")?
+        };
+        state.tabs.push(attach_automation_tab(&target)?);
+        if self.profile.is_some() {
+            self.monitor_idle(&state)?;
         }
+        Ok(state)
     }
 
     fn with_state<R>(
@@ -95,7 +201,9 @@ impl ChromiumBrowserAutomationHost {
         let state = guard
             .as_mut()
             .ok_or_else(|| HostError::new("Browser automation session was not created"))?;
-        action(state)
+        let result = action(state);
+        self.activity.touch();
+        result
     }
 
     fn with_existing_state<R>(
@@ -105,8 +213,39 @@ impl ChromiumBrowserAutomationHost {
         let mut guard = self.lock_state()?;
         let state = guard
             .as_mut()
-            .ok_or_else(|| HostError::new("No active browser session"))?;
-        action(state)
+            .ok_or_else(|| HostError::new("Browser session ended. Open the page again to continue."))?;
+        let result = action(state);
+        self.activity.touch();
+        result
+    }
+
+    fn with_new_tab<R>(
+        &self,
+        background: bool,
+        action: impl FnOnce(&mut BrowserState) -> HostResult<R>,
+    ) -> HostResult<R> {
+        let mut guard = self.lock_state()?;
+        if let Some(state) = guard.as_mut() {
+            let target = if background {
+                let control = state.browser_control.as_mut()
+                    .ok_or_else(|| HostError::new("Chrome browser control is unavailable"))?;
+                let response = control.command("Target.createTarget", json!({
+                    "url": "about:blank", "background": true
+                }))?;
+                let id = response["targetId"].as_str().ok_or_else(|| HostError::new("Chrome did not return a new tab ID"))?;
+                find_page_target(state.port, "id", id)?
+            } else {
+                devtools_json(state.port, "PUT", "/json/new")?
+            };
+            let tab = attach_automation_tab(&target)?;
+            state.tabs.push(tab);
+            state.active_index = state.tabs.len() - 1;
+        } else {
+            *guard = Some(self.start_state()?);
+        }
+        let result = action(guard.as_mut().ok_or_else(|| HostError::new("Chrome did not open"))?);
+        self.activity.touch();
+        result
     }
 
     fn handle_close(&self) -> HostResult<String> {
@@ -138,27 +277,13 @@ impl ChromiumBrowserAutomationHost {
                 };
                 state.tabs_json()
             }
-            "create" => {
+            "create" => self.with_new_tab(false, |state| {
                 let url = params.optional_trimmed("url")?;
-                let mut guard = self.lock_state()?;
-                if guard.is_none() {
-                    *guard = Some(self.start_state()?);
-                } else {
-                    let state = guard
-                        .as_mut()
-                        .ok_or_else(|| HostError::new("No active browser session"))?;
-                    let tab = create_automation_tab(state.port)?;
-                    state.tabs.push(tab);
-                    state.active_index = state.tabs.len() - 1;
-                }
-                let state = guard
-                    .as_mut()
-                    .ok_or_else(|| HostError::new("No active browser session"))?;
                 if let Some(url) = url {
                     state.navigate(&url)?;
                 }
                 state.tabs_json()
-            }
+            }),
             "select" => self.with_existing_state(|state| {
                 let index = params.required_usize("index")?;
                 state.select_tab(index)?;
@@ -186,6 +311,17 @@ impl ChromiumBrowserAutomationHost {
 }
 
 impl BrowserAutomationHost for ChromiumBrowserAutomationHost {
+    fn begin_extension_pairing(&self) -> HostResult<String> {
+        self.extension.begin()
+    }
+
+    fn begin_automatic_extension_pairing(&self) -> HostResult<String> {
+        if !self.automatic_extension_tabs {
+            return Err(HostError::new("This browser has no automatic extension bridge"));
+        }
+        self.extension.begin_automatic()
+    }
+
     /// Runs browser subprocess I/O on dedicated Host blocking capacity.
     fn executeBrowserTool(
         &self,
@@ -199,6 +335,77 @@ impl BrowserAutomationHost for ChromiumBrowserAutomationHost {
 }
 
 impl ChromiumBrowserAutomationHost {
+    fn moss_browser(&self, params: &BrowserToolParams) -> HostResult<String> {
+        if params.required_trimmed("kind")? == "list" {
+            let guard = self.lock_state()?;
+            let mut tabs = Vec::new();
+            if let Some(state) = guard.as_ref() {
+                let targets = devtools_json(state.port, "GET", "/json/list")?;
+                let targets = targets.as_array().ok_or_else(|| HostError::new("Invalid Chrome tab list"))?;
+                for (i, tab) in state.tabs.iter().enumerate() {
+                    if let Some(target) = targets.iter().find(|t| t["id"] == tab.target_id) {
+                        tabs.push(json!({
+                            "windowId": tab.target_id, "active": i == state.active_index,
+                            "title": target["title"], "url": target["url"]
+                        }));
+                    }
+                }
+            }
+            drop(guard);
+            if let Some(extension) = self.extension.current() {
+                tabs.push(extension);
+            }
+            if self.automatic_extension_tabs {
+                tabs.extend(self.extension.automatic_list()?);
+            }
+            return Ok(Value::Array(tabs).to_string());
+        }
+        let target = params.optional_trimmed("window_id")?;
+        if let Some(id) = target.as_deref().filter(|id| id.starts_with("shared-")) {
+            return self.extension.call(id, &params.values);
+        }
+        if let Some(id) = target.as_deref().filter(|id| id.starts_with("extension-")) {
+            return self.extension.call_automatic(id, &params.values);
+        }
+        if params.required_trimmed("kind")? == "preview" {
+            // Frame polling must not queue behind navigation or another capture.
+            let guard = self.state.try_lock().map_err(|error| match error {
+                std::sync::TryLockError::WouldBlock => HostError::new("MOSS_BROWSER_PREVIEW_BUSY"),
+                std::sync::TryLockError::Poisoned(_) => HostError::new("Browser automation state lock was poisoned"),
+            })?;
+            let mut guard = Self::check_browser_state(guard)?;
+            let state = guard.as_mut().ok_or_else(moss_tab_closed)?;
+            let tab = target.as_deref().ok_or_else(|| HostError::new("Missing browser preview tab"))?;
+            if !state.tabs.iter().any(|entry| entry.target_id == tab) {
+                return Err(moss_tab_closed());
+            }
+            let result = state.moss_batch(params);
+            if result.is_err() {
+                // An unrenderable frame alone does not say whether the tab closed.
+                let discovered = devtools_json(state.port, "GET", "/json/list")
+                    .ok().and_then(|pages| pages.as_array().map(|items| {
+                        items.iter().any(|item| item["id"] == tab)
+                    }));
+                if discovered == Some(false) {
+                    return Err(moss_tab_closed());
+                }
+            }
+            return result;
+        }
+        let first = params.values.get("steps").and_then(|steps| steps[0]["kind"].as_str());
+        if self.automatic_extension_tabs && target.is_none() && matches!(first, Some("navigate" | "open")) {
+            return self.extension.open_automatic(&params.values);
+        }
+        if target.is_none() && first == Some("navigate") {
+            // Parallel jobs and older preview cards must keep their own page.
+            self.with_new_tab(self.background_moss_tabs, |state| state.moss_batch(params))
+        } else if target.is_none() && first == Some("open") {
+            self.with_state(|state| state.moss_batch(params))
+        } else {
+            self.with_existing_state(|state| state.moss_batch(params))
+        }
+    }
+
     /// Applies one automation command to the existing browser session.
     fn execute(
         &self,
@@ -206,6 +413,7 @@ impl ChromiumBrowserAutomationHost {
     ) -> HostResult<BrowserAutomationResponse> {
         let params = BrowserToolParams::parse(&request.parametersJson)?;
         let output = match request.toolName.as_str() {
+            "moss_browser" => self.moss_browser(&params),
             "browser_navigate" => self.with_state(|state| {
                 let url = params.required_trimmed("url")?;
                 state.navigate(&url)?;
@@ -334,21 +542,132 @@ impl ChromiumBrowserAutomationHost {
     }
 }
 
+fn moss_tab_closed() -> HostError {
+    HostError {
+        kind: operit_host_api::HostErrorKind::NotFound,
+        message: "The browser tab is no longer open.".into(),
+    }
+}
+
 struct BrowserState {
     port: u16,
-    profile_dir: PathBuf,
+    temporary_profile: Option<PathBuf>,
+    browser_control: Option<CdpSession>,
     child: Child,
     tabs: Vec<TabState>,
     active_index: usize,
+    background_moss_tabs: bool,
 }
 
 impl Drop for BrowserState {
     fn drop(&mut self) {
-        cleanup_browser(&mut self.child, &self.profile_dir);
+        // Browser.close remains valid after a user closes the last tracked tab.
+        if let Some(control) = self.browser_control.as_mut().filter(|_| self.temporary_profile.is_none()) {
+            if matches!(self.child.try_wait(), Ok(None)) {
+                let _ = control.socket.send(Message::Text(
+                    json!({"id":control.next_id,"method":"Browser.close"}).to_string().into(),
+                ));
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while Instant::now() < deadline && matches!(self.child.try_wait(), Ok(None)) {
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+        stop_browser(&mut self.child);
+        if let Some(path) = &self.temporary_profile {
+            let _ = fs::remove_dir_all(path);
+        }
     }
 }
 
 impl BrowserState {
+    /// Hold the session lock for a complete batch, including its final frame.
+    fn moss_batch(&mut self, params: &BrowserToolParams) -> HostResult<String> {
+        let preview = params.values.get("kind").and_then(Value::as_str) == Some("preview");
+        let previous = self.active_index;
+        if let Some(id) = params.optional_trimmed("window_id")? {
+            let index = self.tabs.iter().position(|tab| tab.target_id == id)
+                .ok_or_else(|| HostError::new("The requested browser tab has closed"))?;
+            // Selecting a CDP session for automation must not activate a visible tab.
+            // Only the explicit "open" step brings it to the foreground.
+            if preview || self.background_moss_tabs {
+                self.active_index = index;
+            } else if index != previous {
+                self.select_tab(index)?;
+            }
+        }
+        let result = self.run_moss_steps(params, preview);
+        if preview { self.active_index = previous; }
+        result
+    }
+
+    fn run_moss_steps(&mut self, params: &BrowserToolParams, preview: bool) -> HostResult<String> {
+        let steps = params.values.get("steps").and_then(Value::as_array)
+            .ok_or_else(|| HostError::new("Missing browser steps"))?;
+        let mut last = Value::Null;
+        for step in steps {
+            let field = |key: &str| step[key].as_str().ok_or_else(|| HostError::new("Missing step parameter"));
+            match field("kind")? {
+                "open" => {
+                    let index = self.active_index;
+                    self.select_tab(index)?;
+                }
+                "navigate" => self.navigate(field("url")?)?,
+                "snapshot" => last = Value::String(self.snapshot(None, None)?),
+                "click" => {
+                    let tab = self.active_tab_mut()?;
+                    let viewport = evaluate_value(&mut tab.session, "[innerWidth, innerHeight]")?;
+                    let x = required_f64_field(step, "x")? * viewport[0].as_f64().ok_or_else(|| HostError::new("Missing viewport width"))?;
+                    let y = required_f64_field(step, "y")? * viewport[1].as_f64().ok_or_else(|| HostError::new("Missing viewport height"))?;
+                    for event in ["mousePressed", "mouseReleased"] {
+                        tab.session.command("Input.dispatchMouseEvent",
+                            json!({"type":event,"x":x,"y":y,"button":"left","clickCount":1}))?;
+                    }
+                }
+                "type" => {
+                    self.active_tab_mut()?.session.command("Input.insertText", json!({"text":field("text")?}))?;
+                }
+                "key" => match field("key")? {
+                    "enter" => self.press_key("Enter")?,
+                    "tab" => self.press_key("Tab")?,
+                    "escape" => self.press_key("Escape")?,
+                    "backspace" => self.press_key("Backspace")?,
+                    "select_all" => { self.run_code("document.execCommand('selectAll');")?; }
+                    _ => return Err(HostError::new("Use navigate for the address bar")),
+                },
+                "wait" => {
+                    let ms = step["ms"].as_u64().filter(|ms| *ms <= 5000)
+                        .ok_or_else(|| HostError::new("Invalid browser wait"))?;
+                    thread::sleep(Duration::from_millis(ms));
+                }
+                _ => return Err(HostError::new("Unsupported browser step")),
+            }
+        }
+        let tab = self.active_tab_mut()?;
+        let mut result = json!({"windowId":tab.target_id,"completedSteps":steps.len(),"last":last});
+        if !preview {
+            let page = tab.page_state()?;
+            result["title"] = page["title"].clone();
+        }
+        if preview || params.values.get("capture").is_some_and(Value::is_string) {
+            let metrics = tab.session.command("Page.getLayoutMetrics", json!({}))?;
+            let window = &metrics["cssVisualViewport"];
+            let width = required_f64_field(window, "clientWidth")?.max(1.0);
+            let height = required_f64_field(window, "clientHeight")?.max(1.0);
+            let limit = if preview { 768.0 } else { 1280.0 };
+            let dpr = evaluate_value(&mut tab.session, "window.devicePixelRatio")?.as_f64()
+                .filter(|value| *value > 0.0).ok_or_else(|| HostError::new("Invalid browser pixel ratio"))?;
+            let scale = (limit / (width * dpr)).min(4096.0 / (height * dpr)).min(1.0);
+            let data = tab.session.command("Page.captureScreenshot", json!({
+                "format":"jpeg","quality":if preview { 66 } else { 83 },
+                "fromSurface":true,"captureBeyondViewport":false,
+                "clip":{"x":window["pageX"],"y":window["pageY"],"width":width,"height":height,"scale":scale}
+            }))?;
+            result["jpeg"] = data["data"].clone();
+        }
+        Ok(result.to_string())
+    }
+
     fn active_tab_mut(&mut self) -> HostResult<&mut TabState> {
         self.tabs
             .get_mut(self.active_index)
@@ -357,8 +676,10 @@ impl BrowserState {
 
     fn navigate(&mut self, url: &str) -> HostResult<()> {
         let tab = self.active_tab_mut()?;
-        tab.session
-            .command("Page.navigate", json!({ "url": url }))?;
+        let navigation = tab.session.command("Page.navigate", json!({ "url": url }))?;
+        if let Some(error) = navigation["errorText"].as_str() {
+            return Err(HostError::new(format!("Browser navigation failed: {error}")));
+        }
         wait_for_document_ready(&mut tab.session)?;
         thread::sleep(Duration::from_millis(500));
         tab.collect_events()?;
@@ -1024,10 +1345,18 @@ impl TabState {
     }
 }
 
-/// Creates a CDP tab with file chooser interception enabled.
-fn create_automation_tab(port: u16) -> HostResult<TabState> {
-    let target = devtools_json(port, "PUT", "/json/new")
-        .map_err(|error| HostError::new(format!("Failed to create browser target: {error}")))?;
+fn find_page_target(port: u16, key: &str, value: &str) -> HostResult<Value> {
+    let mut targets = devtools_json(port, "GET", "/json/list")?;
+    targets.as_array_mut()
+        .and_then(|targets| targets.iter_mut().find(|target| {
+            target["type"] == "page" && target[key] == value
+        }))
+        .map(Value::take)
+        .ok_or_else(|| HostError::new("Chrome did not expose the requested page target"))
+}
+
+/// Attaches a CDP session and enables file chooser interception.
+fn attach_automation_tab(target: &Value) -> HostResult<TabState> {
     let target_id = target
         .get("id")
         .and_then(Value::as_str)
@@ -1082,13 +1411,15 @@ fn spawn_browser(
     port: u16,
     profile_dir: &PathBuf,
     extra_args: &[&str],
+    default_headless: bool,
 ) -> HostResult<Child> {
     let mut errors = Vec::new();
     for candidate in candidates {
         let mut command = Command::new(candidate);
+        if default_headless {
+            command.arg("--headless").arg("--disable-gpu");
+        }
         command
-            .arg("--headless")
-            .arg("--disable-gpu")
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
             .arg("--disable-background-networking")
@@ -1108,14 +1439,12 @@ fn spawn_browser(
     )))
 }
 
-fn cleanup_browser(child: &mut Child, profile_dir: &PathBuf) {
+fn stop_browser(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
-    let _ = fs::remove_dir_all(profile_dir);
 }
 
 fn run_cdp_visit(request: &WebVisitRequest, port: u16) -> HostResult<WebVisitResult> {
-    wait_for_browser(port)?;
     let target = devtools_json(port, "PUT", "/json/new")
         .map_err(|error| HostError::new(format!("Failed to create browser target: {error}")))?;
     let ws_url = target
@@ -1125,8 +1454,8 @@ fn run_cdp_visit(request: &WebVisitRequest, port: u16) -> HostResult<WebVisitRes
     let mut session = CdpSession::connect(ws_url)?;
     session.command("Page.enable", json!({}))?;
     session.command("Runtime.enable", json!({}))?;
+    session.command("Network.enable", json!({}))?;
     if !request.headers.is_empty() {
-        session.command("Network.enable", json!({}))?;
         let headers = request
             .headers
             .iter()
@@ -1140,18 +1469,53 @@ fn run_cdp_visit(request: &WebVisitRequest, port: u16) -> HostResult<WebVisitRes
             json!({ "userAgent": request.userAgent }),
         )?;
     }
-    session.command("Page.navigate", json!({ "url": request.url }))?;
+    let navigation = session.command("Page.navigate", json!({ "url": request.url }))?;
+    if let Some(error) = navigation["errorText"].as_str() {
+        return Err(HostError::new(format!("Web navigation failed: {error}")));
+    }
     wait_for_document_ready(&mut session)?;
+    session.command("Network.disable", json!({}))?;
+    check_visit_response(&navigation, &session.take_events())?;
     thread::sleep(Duration::from_millis(900));
     scroll_page(&mut session)?;
     extract_page(&mut session, request.includeImageLinks)
 }
 
-fn wait_for_browser(port: u16) -> HostResult<()> {
+/// Only the response to this navigation can fail the visit. Ignore iframe,
+/// favicon and prefetch failures even when they arrive after the document.
+fn check_visit_response(navigation: &Value, events: &[Value]) -> HostResult<()> {
+    let (Some(frame), Some(loader)) = (navigation["frameId"].as_str(), navigation["loaderId"].as_str())
+        else { return Ok(()); };
+    for event in events {
+        if event["method"] != "Network.responseReceived" { continue; }
+        let params = &event["params"];
+        if params["type"] != "Document" || params["frameId"] != frame || params["loaderId"] != loader {
+            continue;
+        }
+        let response = &params["response"];
+        let Some(status) = response["status"].as_f64() else { continue; };
+        if status < 400.0 { continue; }
+        let limited = status == 429.0 || status == 403.0 && response["headers"].as_object()
+            .is_some_and(|headers| headers.iter().any(|(key, value)| {
+                key.eq_ignore_ascii_case("retry-after") ||
+                    key.eq_ignore_ascii_case("x-ratelimit-remaining") && value == "0"
+            }));
+        let reason = if limited { "WEB_RATE_LIMITED" } else { "Web request failed" };
+        return Err(HostError::new(format!("{reason}: HTTP {status}")));
+    }
+    Ok(())
+}
+
+fn wait_for_browser(port: u16, child: &mut Child) -> HostResult<Value> {
     let started = Instant::now();
     loop {
-        if devtools_json(port, "GET", "/json/version").is_ok() {
-            return Ok(());
+        if let Some(status) = child.try_wait()? {
+            return Err(HostError::new(format!(
+                "Chrome exited during startup ({status}). Check the browser account, profile lock and display authorization."
+            )));
+        }
+        if let Ok(version) = devtools_json(port, "GET", "/json/version") {
+            return Ok(version);
         }
         if started.elapsed() >= Duration::from_secs(10) {
             return Err(HostError::new(
@@ -1834,6 +2198,7 @@ impl BrowserToolParams {
         let Some(value) = self.values.get(name) else {
             return Ok(None);
         };
+        if value.is_null() { return Ok(None); }
         let Value::String(text) = value else {
             return Err(HostError::new(format!(
                 "Browser tool parameter {name} must be a string"
@@ -2236,6 +2601,32 @@ fn named_key(key: &str, virtual_key_code: i64) -> KeyDescriptor {
 #[cfg(test)]
 mod browser_file_chooser_tests {
     use super::*;
+
+    #[test]
+    fn only_the_requested_document_can_fail_a_visit() {
+        let navigation = json!({"frameId":"main","loaderId":"current"});
+        let event = |frame: &str, loader: &str, kind: &str| json!({
+            "method":"Network.responseReceived",
+            "params":{"frameId":frame, "loaderId":loader, "type":kind, "response":{
+                "status":403, "headers":{"X-RateLimit-Remaining":"0"}
+            }}
+        });
+        check_visit_response(&navigation, &[
+            event("main", "current", "Image"), event("child", "current", "Document"),
+            event("main", "prior", "Document"),
+        ]).unwrap();
+        let limited = event("main", "current", "Document");
+        assert!(check_visit_response(&navigation, &[limited]).unwrap_err().message.contains("WEB_RATE_LIMITED"));
+    }
+
+    #[test]
+    fn idle_monitor_expires_only_the_process_it_started_with() {
+        let first = (10, 36000);
+        assert!(!session_expired(first, first, BROWSER_IDLE - Duration::from_secs(1)));
+        assert!(session_expired(first, first, BROWSER_IDLE));
+        assert!(!session_expired(first, (11, 36000), BROWSER_IDLE));
+        assert!(!session_expired(first, (10, 36001), BROWSER_IDLE));
+    }
 
     /// Builds the exact CDP event emitted for a file input chooser.
     fn chooser_event(mode: &str) -> Value {

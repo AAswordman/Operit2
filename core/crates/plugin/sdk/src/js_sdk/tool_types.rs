@@ -215,6 +215,17 @@ pub struct ToolResultMap {
     pub chat_delete_extension: ChatDeleteExtensionResultData,
     pub call_chat_model: ChatCallResultData,
     pub get_chat_messages: ChatMessagesResultData,
+    pub moss_user_times: JsonResultData,
+    // Internal tools have typed results and are still filtered by the caller's
+    // native visibility, conversation, active modules and execution policy.
+    pub manage_moss_memory: String,
+    pub query_moss_extension: String,
+    pub operate_moss_browser: JsonResultData,
+    pub manage_moss_schedules: String,
+    pub moss_task_checkpoint: String,
+    pub generate_image: JsonResultData,
+    pub generate_video: JsonResultData,
+    pub preview_moss_avatar: JsonResultData,
     pub get_chat_messages_range: ChatMessagesResultData,
 }
 

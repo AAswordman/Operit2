@@ -44,6 +44,28 @@ fn test_operation(requires_api_key: bool) -> ProviderOperationSpec {
     }
 }
 
+#[test]
+fn magpie_inventory_keeps_generation_out_of_chat() {
+    use crate::chat::llmprovider::MediaGeneration::MediaKind;
+    let mut operation = test_operation(true);
+    operation.result.itemsJsonPath = Some("$.data".into());
+    operation.result.itemIdJsonPath = Some("$.id".into());
+    operation.result.maxContextLengthJsonPath = Some("$.context".into());
+    let response = serde_json::json!({"data": [
+        {"id":"vision-chat", "modalities":{"input":["image","video"], "output":["text"]}},
+        {"id":"relay/artist", "kind":"image", "context":"not applicable"},
+        {"id":"relay/movie", "output_modalities":["video"]},
+        {"id":"relay/MiniMax-H3-Image"},
+        {"id":"relay/MiniMax-H3-Max"}
+    ]});
+    let (chat, media) = DiscoveryProtocol::Bearer.split_inventory(&response, &operation).unwrap();
+    assert_eq!(chat.len(), 1);
+    assert_eq!(chat[0].modelId, "vision-chat");
+    assert_eq!(media.iter().map(|m| m.kind).collect::<Vec<_>>(), [
+        MediaKind::Image, MediaKind::Video, MediaKind::Image, MediaKind::Video,
+    ]);
+}
+
 /// Uses the actual catalog operation for Gemini discovery tests.
 fn google_operation(provider_type: &ApiProviderType) -> ProviderOperationSpec {
     operit_model::ModelCatalog::ModelCatalog::provider(provider_type.name())

@@ -38,8 +38,8 @@ impl WindowsBrowserAutomationHost {
     pub fn new() -> Self {
         Self(ChromiumBrowserAutomationHost::new(
             browser_candidates(),
-            Vec::new(),
-        ))
+            vec!["--disable-gpu".to_string()],
+        ).with_background_moss_tabs().with_automatic_extension_tabs())
     }
 }
 
@@ -50,6 +50,14 @@ impl Default for WindowsBrowserAutomationHost {
 }
 
 impl BrowserAutomationHost for WindowsBrowserAutomationHost {
+    fn begin_extension_pairing(&self) -> HostResult<String> {
+        self.0.begin_extension_pairing()
+    }
+
+    fn begin_automatic_extension_pairing(&self) -> HostResult<String> {
+        self.0.begin_automatic_extension_pairing()
+    }
+
     fn executeBrowserTool(
         &self,
         request: BrowserAutomationRequest,
@@ -65,15 +73,19 @@ fn browser_candidates() -> Vec<String> {
             candidates.push(path);
         }
     }
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        candidates.push(std::path::PathBuf::from(local).join("Google/Chrome/Application/chrome.exe")
+            .to_string_lossy().into_owned());
+    }
     candidates.extend(
         [
-            "msedge.exe",
             "chrome.exe",
-            "chromium.exe",
-            "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-            "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
             "C:/Program Files/Google/Chrome/Application/chrome.exe",
             "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+            "chromium.exe",
+            "msedge.exe",
+            "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+            "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
         ]
         .into_iter()
         .map(str::to_string),

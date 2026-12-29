@@ -91,7 +91,7 @@ impl HostRuntimePeerService {
     }
 
     /// Refreshes relay candidates for the same manual and automatic reconnection consumers as LAN discovery.
-    async fn refreshRelayDiscovery(&self, timeoutMs: u64) -> Result<bool, CoreLinkError> {
+    pub(super) async fn refreshRelayDiscovery(&self, timeoutMs: u64) -> Result<bool, CoreLinkError> {
         let Some(config) = self.state.store.relayConfig().map_err(error)? else {
             self.state.discovery.relay.store(None);
             return Ok(false);
@@ -200,17 +200,28 @@ impl HostRuntimePeerService {
         }
     }
 
-    /// Interactive and background callers use identical source and partial-failure semantics.
+    /// An explicit scan includes every source. Relay maintenance alone
+    /// must not restart LAN discovery when all peers already have channels.
     pub(super) async fn refreshDiscovery(&self, timeoutMs: u64, retrySubscription: bool) -> DiscoveryRefresh {
+        self.refreshSources(timeoutMs, retrySubscription, true, false).await
+    }
+
+    pub(super) async fn refreshSources(&self, timeoutMs: u64, retrySubscription: bool,
+        scanLan: bool, background: bool) -> DiscoveryRefresh {
+        let lanScan = async {
+            if !scanLan { return Ok(DiscoveryRefresh { subscription: None, scan: Ok(()) }); }
+            let budget = if background && !retrySubscription { timeoutMs.min(750) } else { timeoutMs };
+            self.refreshLanDiscovery(budget, retrySubscription).await
+        };
         #[cfg(feature = "peer-directory")]
         let (lan, directory, relay) = tokio::join!(
-            self.refreshLanDiscovery(timeoutMs, retrySubscription),
+            lanScan,
             self.refreshDirectory(timeoutMs),
             self.refreshRelayDiscovery(timeoutMs)
         );
         #[cfg(not(feature = "peer-directory"))]
         let (lan, relay) = tokio::join!(
-            self.refreshLanDiscovery(timeoutMs, retrySubscription),
+            lanScan,
             self.refreshRelayDiscovery(timeoutMs)
         );
         #[allow(unused_mut)]

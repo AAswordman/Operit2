@@ -894,6 +894,7 @@ dependencies = [
 name = "operit-relay-protocol"
 version = "0.1.0"
 dependencies = [
+ "hmac",
  "serde",
  "serde_json",
  "sha2",

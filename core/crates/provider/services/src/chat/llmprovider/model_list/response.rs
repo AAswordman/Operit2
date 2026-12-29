@@ -35,19 +35,23 @@ pub(super) fn parse_items(
         .collect()
 }
 
-/// Parses one provider model item into a runtime model option.
-pub(super) fn parse_item(
-    item: &Value,
-    operation: &ProviderOperationSpec,
-) -> Result<AvailableProviderModel, String> {
-    let model_id = read_required_string(
+pub(super) fn model_id(item: &Value, operation: &ProviderOperationSpec) -> Result<String, String> {
+    read_required_string(
         item,
         operation
             .result
             .itemIdJsonPath
             .as_deref()
             .ok_or_else(|| "list_models operation missing itemIdJsonPath".to_string())?,
-    )?;
+    )
+}
+
+/// Parses one provider model item into a runtime model option.
+pub(super) fn parse_item(
+    item: &Value,
+    operation: &ProviderOperationSpec,
+) -> Result<AvailableProviderModel, String> {
+    let model_id = model_id(item, operation)?;
     let capabilities = read_capabilities(item, operation)?;
     let request = read_request(item, operation)?;
     Ok(AvailableProviderModel {

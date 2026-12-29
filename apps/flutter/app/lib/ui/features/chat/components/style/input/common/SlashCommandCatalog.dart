@@ -169,7 +169,14 @@ Future<List<SlashCommandOption>> loadSlashCommandOptions(
     plugins.add(_pluginCommandOption(command));
   }
 
-  return <SlashCommandOption>[...builtins, ...plugins];
+  return <SlashCommandOption>[
+    for (final command in builtins)
+      if (!viewModel.fixedConversation ||
+          (command.builtinId != BuiltinSlashCommandId.newChat &&
+              command.builtinId != BuiltinSlashCommandId.fork))
+        command,
+    ...plugins,
+  ];
 }
 
 /// Filters and ranks slash command options for the typed prefix query.

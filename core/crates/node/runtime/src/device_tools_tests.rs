@@ -75,7 +75,13 @@ async fn device_tools_route_between_real_routers_preserves_origin_and_closes_str
     drop(recorded);
     drop(stream);
     assert!(service.closed.load(Ordering::SeqCst));
+    let request = deviceToolWatch("authenticated-device-route");
+    let stream = source.watchAuthenticatedPeer("device-b".into(), request.clone()).await.unwrap();
+    assert_eq!(service.requests.lock().unwrap()[1], ("device-a".into(), request));
+    drop(stream);
     link.close();
+    assert!(source.watchAuthenticatedPeer("device-b".into(), deviceToolWatch("offline")).await.is_err());
+    assert_eq!(service.requests.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

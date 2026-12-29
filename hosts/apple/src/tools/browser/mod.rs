@@ -41,7 +41,7 @@ impl AppleBrowserAutomationHost {
     pub fn new() -> Self {
         Self(ChromiumBrowserAutomationHost::new(
             browser_candidates(),
-            Vec::new(),
+            vec!["--disable-gpu".to_string()],
         ))
     }
 }

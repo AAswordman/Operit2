@@ -89,6 +89,7 @@ class _OperitThemeState extends State<OperitTheme> {
   StreamSubscription<bool?>? _enterSendsMessageSubscription;
   StreamSubscription<AppLanguage>? _appLanguageSubscription;
   StreamSubscription<bool>? _chatScrollNavigatorOnLeftSubscription;
+  StreamSubscription<bool>? _minimalChatActivitySubscription;
   StreamSubscription<ToolDisplayMode>? _toolDisplayModeSubscription;
   late final OperitThemeController _controller = OperitThemeController(
     preferencesManager: widget.preferencesManager,
@@ -215,6 +216,8 @@ class _OperitThemeState extends State<OperitTheme> {
           .loadEnterSendsMessage();
       final chatScrollNavigatorOnLeft = await const UserPreferencesManager()
           .loadChatScrollNavigatorOnLeft();
+      final minimalChatActivity = await widget.preferencesManager
+          .loadMinimalChatActivity();
       final toolDisplayMode = await widget.preferencesManager
           .loadToolDisplayMode();
       if (!mounted ||
@@ -239,6 +242,13 @@ class _OperitThemeState extends State<OperitTheme> {
           });
       UserPreferencesManager.chatScrollNavigatorOnLeft.value =
           chatScrollNavigatorOnLeft;
+      UserPreferencesManager.minimalChatActivity.value = minimalChatActivity;
+      _minimalChatActivitySubscription = widget.preferencesManager
+          .minimalChatActivityFlow()
+          .listen((enabled) {
+            if (!mounted || generation != _runtimeGeneration) return;
+            UserPreferencesManager.minimalChatActivity.value = enabled;
+          });
       _chatScrollNavigatorOnLeftSubscription = const UserPreferencesManager()
           .chatScrollNavigatorOnLeftFlow()
           .listen((enabled) {
@@ -303,6 +313,8 @@ class _OperitThemeState extends State<OperitTheme> {
     _enterSendsMessageSubscription = null;
     unawaited(_chatScrollNavigatorOnLeftSubscription?.cancel());
     _chatScrollNavigatorOnLeftSubscription = null;
+    unawaited(_minimalChatActivitySubscription?.cancel());
+    _minimalChatActivitySubscription = null;
     unawaited(_toolDisplayModeSubscription?.cancel());
     _toolDisplayModeSubscription = null;
   }

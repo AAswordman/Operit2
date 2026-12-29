@@ -9,7 +9,7 @@ use crate::{
     create_cli_core_application_without_space_sync,
 };
 use operit_command_core::link::{link_choices, select_link_choice};
-use operit_link::{CoreCallRequest, CoreLinkSharedClient, CoreWatchRequest};
+use operit_link::{CoreCallRequest, CoreLinkClient, CoreLinkSharedClient, CoreWatchRequest};
 use operit_node_runtime::NodeServices::{
     DiscoveredPeer, PairedPeer, PairingPrompt, PendingPairing,
 };
@@ -566,8 +566,9 @@ async fn execute_link_local_call_command(
         .ok_or_else(|| format!("Unknown Core schema: {}", args[0]))?;
     let arguments: serde_json::Value =
         serde_json::from_str(&args[2]).map_err(|error| error.to_string())?;
-    let response = application
-        .client
+    // Dispatch generated calls on the same Host worker as the "core"
+    // command. A foreground submission must not run on the carrier stack.
+    let response = crate::core_proxy::SharedLocalCore(application.client.clone())
         .call(CoreCallRequest::new(
             operit_link::nextCoreRouteRequestId("cliCall"),
             target,

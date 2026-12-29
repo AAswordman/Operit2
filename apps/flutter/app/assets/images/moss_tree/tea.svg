@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="188" viewBox="0 0 240 188" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <defs>
+    <linearGradient id="rim" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#f8ffde"/>
+      <stop offset=".46" stop-color="#b8e599"/>
+      <stop offset="1" stop-color="#527f68"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#b8e599" stop-opacity=".34"/>
+      <stop offset=".48" stop-color="#b8e599" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#b8e599" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="spark">
+      <stop stop-color="#f8ffde"/>
+      <stop offset=".18" stop-color="#b8e599" stop-opacity=".82"/>
+      <stop offset="1" stop-color="#b8e599" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wash" x1=".25" y1="0" x2=".7" y2="1">
+      <stop stop-color="#bbf8ac" stop-opacity=".54"/><stop offset=".53" stop-color="#274c46" stop-opacity=".72"/><stop offset="1" stop-color="#bbf8ac" stop-opacity=".28"/>
+    </linearGradient>
+    <linearGradient id="celadon" x1="0" y1=".15" x2="1" y2=".25">
+      <stop stop-color="#518b72"/><stop offset=".18" stop-color="#bcf3c5"/><stop offset=".42" stop-color="#91c89f"/><stop offset=".8" stop-color="#34695a"/><stop offset="1" stop-color="#77b592"/>
+    </linearGradient>
+  </defs>
+  <circle cx="135" cy="104" r="85" fill="url(#halo)"/>
+  <path d="M80 128C78 104 49 114 50 92Q76 91 80 128M185 124Q193 95 218 96Q219 117 185 124" fill="url(#wash)" stroke="#92d8a1"/>
+  <path d="M80 128Q72 106 54 96M181 132Q194 111 214 100" stroke="#b4f2a8"/>
+  <ellipse cx="134" cy="144" rx="84" ry="20" fill="url(#halo)"/>
+  <path d="M59 132Q65 150 131 151Q190 151 203 132Z" fill="#305648" stroke="#a8dc9d"/>
+  <ellipse cx="131" cy="132" rx="72" ry="12" fill="url(#wash)" stroke="#d3ffcc"/>
+  <ellipse cx="130" cy="131" rx="54" ry="7" stroke="#bde7a4" stroke-width=".8"/>
+  <path d="M167 86C214 67 202 121 159 118L161 110C189 113 202 83 169 94Z" fill="url(#celadon)" stroke="#cefbbe" stroke-width="1.5"/>
+  <path d="M102 124v9q22 7 46 0v-9" fill="#305646" stroke="#d3fdbb"/>
+  <path d="M77 81Q83 133 126 132Q167 130 173 81Z" fill="url(#celadon)" stroke="#d6ffcc" stroke-width="1.4"/>
+  <path d="M79 91Q122 109 171 91M81 97Q117 112 169 97" stroke="#27564e" stroke-width="1.2" opacity=".7"/>
+  <path d="M89 101Q95 114 109 120M112 125Q118 127 122 127" stroke="#d9ffcf" stroke-width="1.6" opacity=".85"/>
+  <ellipse cx="125" cy="81" rx="48" ry="12" fill="#2e5d4c" stroke="#ebffd3" stroke-width="2"/>
+  <ellipse cx="125" cy="83" rx="42" ry="8" fill="#5e7f45" stroke="#ebd291"/>
+  <path d="M94 83Q112 77 125 81T155 82M131 85q13 3 21-1" stroke="#ffe7ae" stroke-width="1.25"/>
+  <path d="M124 124Q125 112 133 108M126 118Q119 118 118 111Q124 111 126 118M129 114Q136 112 138 116Q132 120 129 114" fill="#f2ffcf" stroke="#d9ffb6"/>
+  <path d="M112 72C115 62 91 59 108 44Q117 35 111 29M129 72C114 56 149 48 129 24M142 69Q154 58 147 52" stroke="url(#rim)" stroke-width="1.6"/>
+  <path d="M157 69Q165 55 175 52M169 54Q160 52 158 42Q168 40 169 54M170 55Q177 38 193 44Q188 55 170 55Z" fill="url(#wash)" stroke="#d8ffb4"/>
+  <circle cx="109" cy="57" r="13" fill="url(#spark)"/><circle cx="184" cy="74" r="7" fill="url(#spark)"/>
+  <path d="M84 47l1.5 6.5 5 1.5-5 1.5-1.5 7-1.5-7-5-1.5 5-1.5Z" fill="#efffb9"/>
+</svg>

@@ -58,7 +58,7 @@ function envelopeDiffs(text: string): Array<{ path: string; diffContent: string 
   return changes;
 }
 
-/** Extracts only results explicitly declared with the file-diff renderer. */
+/** Collects recorded diffs for review and undo. A successful write may omit its preview. */
 export function reviewForMessage(message: ReviewMessage): ReviewFile[] {
   const files = new Map<string, { diffContent: string; created: boolean }[]>();
   for (const part of message.parts) {
@@ -77,10 +77,13 @@ export function reviewForMessage(message: ReviewMessage): ReviewFile[] {
       const operation = data?.operation;
       if (operation === null || typeof operation !== 'object' || Array.isArray(operation)) throw new Error('File diff requires a typed operation');
       const typed = operation as Record<string, unknown>;
-      if (typeof typed.path !== 'string' || typeof data?.diffContent !== 'string' ||
+      const diffContent = data?.diffContent;
+      if (typeof typed.path !== 'string' ||
+          (diffContent !== undefined && diffContent !== null && typeof diffContent !== 'string') ||
           (typed.details !== undefined && typed.details !== null && typeof typed.details !== 'string')) throw new Error('Invalid typed file diff');
+      if (!diffContent) continue;
       created = typed.operation === 'create';
-      changes = data.diffContent.length === 0 ? [] : [{ path: typed.path, diffContent: data.diffContent }];
+      changes = [{ path: typed.path, diffContent }];
     }
     for (const file of changes) {
       const previous = files.get(file.path);

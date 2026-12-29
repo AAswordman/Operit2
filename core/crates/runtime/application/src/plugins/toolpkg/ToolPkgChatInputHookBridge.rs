@@ -72,6 +72,9 @@ impl ToolPkgChatInputHookBridge {
         context: ChatInputHookContext,
     ) -> Result<Option<ChatInputHookResult>, String> {
         validateChatInputContext(&context)?;
+        if !super::ToolPkgHookBridgeSupport::accepts_chat_payload(Some(&context.chatId)) {
+            return Ok(None);
+        }
         let manager = RuntimePackageManager::readySnapshot(runtime.tool_handler().getOrCreatePackageManager()).await?;
         let activeHooks = manager.getEnabledToolPkgContainerRuntimes().into_iter()
             .flat_map(|container| container.chatInputHooks.into_iter().map(move |hook| ToolPkgChatInputHookRegistration {

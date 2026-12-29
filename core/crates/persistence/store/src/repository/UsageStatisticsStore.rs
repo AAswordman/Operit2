@@ -238,6 +238,13 @@ impl UsageStatisticsStore {
     #[allow(non_snake_case)]
     /// Reads one chat's recorded requests using exact chat identity and chronological order.
     pub fn getRequestRecordsByChat(&self, chatId: &str) -> Result<Vec<UsageRequestRecord>, String> {
+        self.chat_requests_between(chatId, i64::MIN, i64::MAX)
+    }
+
+    /// Select receipts in a closed ledger interval without loading older chat history.
+    pub fn chat_requests_between(
+        &self, chat_id: &str, from_ms: i64, through_ms: i64,
+    ) -> Result<Vec<UsageRequestRecord>, String> {
         let database = self.database()?;
         database
             .store()
@@ -250,10 +257,10 @@ impl UsageStatisticsStore {
                     originNodeId, providerId, keyId, keyFingerprint,
                     estimatedCost, currency, stream, reportedUsage
                 FROM usage_request_records
-                WHERE chatId = ?1
+                WHERE chatId = ?1 AND createdAtMs BETWEEN ?2 AND ?3
                 ORDER BY createdAtMs ASC, id ASC
                 "#,
-                sqliteParams![chatId],
+                sqliteParams![chat_id, from_ms, through_ms],
             )
             .map_err(|error| error.to_string())?
             .into_iter()
@@ -1051,6 +1058,9 @@ mod tests {
             vec!["earlier-a", "earlier-b", "later"]
         );
         assert_eq!(records[2], base);
+        assert_eq!(store.chat_requests_between("chat-1", 10, 10).unwrap(), records[..2]);
+        assert_eq!(store.chat_requests_between("chat-1", 11, 20).unwrap(), records[2..]);
+        assert!(store.chat_requests_between("chat-1", 21, 40).unwrap().is_empty());
         assert_eq!(store.getRequestRecordsByChat("chat-10").unwrap().len(), 1);
         assert_eq!(
             store.getRequestRecordsByChat("chat' OR 1=1 --").unwrap()[0].id,

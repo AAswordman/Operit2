@@ -1,7 +1,7 @@
 //! Core-owned device tool routing, deadlines and cancellation.
 use operit_host_api::HostRuntimeTaskSchedulerHost;
 use operit_link::{
-    fromCoreValue, toCoreValue, CoreCallRequest, CoreEventKind, CoreValue, CoreWatchRequest,
+    fromCoreValue, CoreCallRequest, CoreEventKind, CoreValue, CoreWatchRequest,
 };
 use operit_node_runtime::CoreNodeRouter::CoreNodeRouter;
 use operit_plugin_sdk::javascript::{
@@ -9,7 +9,8 @@ use operit_plugin_sdk::javascript::{
     JsToolCallResult, JsToolCallResultData,
 };
 use operit_tools::tools::DeviceTools::{
-    failure, DeviceToolRuntime, DEVICE_TOOL_TARGET,
+    device_tool_args_for, failure, DeviceToolRuntime, DEVICE_TOOL_TARGET,
+    MOSS_NODE_SETTINGS_OPERATION,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -88,6 +89,8 @@ impl CoreDeviceToolRuntime {
         request: JsToolCallRequest,
         device: JsDeviceToolCall,
         aiCall: bool,
+        accepts_output: bool,
+        trace: Option<String>,
     ) -> Result<JsToolCallResult, String> {
         if device.action == JsDeviceToolAction::Transport {
             return self.execute_transport(request, device).await;
@@ -110,6 +113,12 @@ impl CoreDeviceToolRuntime {
             .upgrade()
             .ok_or("Owning Core runtime is no longer available")?;
         let catalog = device.action == JsDeviceToolAction::Catalog;
+        let codex = !catalog && !aiCall
+            && request.qualified_tool_name() == MOSS_NODE_SETTINGS_OPERATION
+            && request.parameters.get("command").is_some_and(|command| {
+                command["kind"] == "codex_history"
+                    && matches!(command["action"].as_str(), Some("list" | "turns" | "desktop"))
+            });
         let watch = CoreWatchRequest {
             requestId: operit_link::CoreRequestId(operit_link::nextCoreRouteRequestId(
                 "deviceTool",
@@ -119,15 +128,23 @@ impl CoreDeviceToolRuntime {
             args: if catalog {
                 CoreValue::Null
             } else {
-                toCoreValue(request).map_err(|error| error.to_string())?
+                device_tool_args_for(request, accepts_output)?
             },
         };
+        if let Some(trace) = trace {
+            operit_util::AppLogger::AppLogger::i("MossToolLink", &format!(
+                "{trace} node={} request={}", operit_tools::moss_execution::trace_key(&device.node_id),
+                operit_tools::moss_execution::trace_key(&watch.requestId.0),
+            ));
+        }
         let mut stream = if device.node_id == router.localNodeId() {
             router.openDeviceToolWatch(
                 watch,
                 router.localNodeId(),
                 operit_link::RoutedCoreRequestKind::Target,
             )
+        } else if codex {
+            router.watchAuthenticatedPeer(device.node_id, watch).await
         } else {
             router.watchNode(device.node_id, watch).await
         }
@@ -143,6 +160,13 @@ impl CoreDeviceToolRuntime {
 
 impl DeviceToolRuntime for CoreDeviceToolRuntime {
     fn close_transports(&self, owner: &str) {self.close_transport_owner(owner);}
+
+    fn paired_device_session(&self, node: &str) -> Result<String, String> {
+        let router = self.router.upgrade().ok_or("Owning Core runtime is no longer available")?;
+        router.nodeServices()?.peers().pairingSessionId(node)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "A current Operit device pairing is required.".into())
+    }
 
     fn dispatch(
         &self,
@@ -187,8 +211,10 @@ impl DeviceToolRuntime for CoreDeviceToolRuntime {
             key,
         };
         let runtime = self.clone();
-        let aiCall = operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolInvocationContext()
-            .is_some_and(|context| context.isAiCall());
+        let context = operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolInvocationContext();
+        let aiCall = context.as_ref().is_some_and(|context| context.isAiCall());
+        let accepts_output = context.is_some_and(|context| context.acceptsMossOutput());
+        let trace = operit_tools::moss_execution::current_trace();
         let (mut send, receive) = oneshot::channel();
         let scheduled = self.scheduler.scheduleHostRuntimeAsyncTask(
             "core-device-tool",
@@ -196,7 +222,7 @@ impl DeviceToolRuntime for CoreDeviceToolRuntime {
                 Box::pin(async move {
                     let transport_open=device.action==JsDeviceToolAction::Transport && request.parameters.get("op").and_then(serde_json::Value::as_str)==Some("open");
                     let transport_receive=device.action==JsDeviceToolAction::Transport && request.parameters.get("op").and_then(serde_json::Value::as_str)==Some("next");
-                    let execution = runtime.execute_device(request, device, aiCall);
+                    let execution = runtime.execute_device(request, device, aiCall, accepts_output, trace);
                     let result = tokio::select! {
                         biased;
                         _ = cancelled => failure("Device tool call cancelled"),

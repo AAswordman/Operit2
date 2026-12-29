@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../../theme/OperitTheme.dart';
+import '../../features/moss/MossChrome.dart';
 import 'package:operit_ui/operit_ui.dart';
 
 import '../../../core/bridge/OperitRuntimeBridge.dart';
@@ -146,9 +147,11 @@ class _TabletLayoutState extends State<TabletLayout> {
   @override
   Widget build(BuildContext context) {
     final appearance = navigationDrawerAppearanceOf(context);
-    final isChatRoute =
+    final showsConversationSidebar =
         widget.selectedRouteId ==
-        ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.aiChat);
+            ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.aiChat) ||
+        widget.selectedRouteId ==
+            ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.moss);
     final contentInsets = DesktopContentPanel.contentInsets;
     final content = RepaintBoundary(child: widget.content);
 
@@ -171,6 +174,17 @@ class _TabletLayoutState extends State<TabletLayout> {
                   valueListenable: widget.drawerConversationState,
                   builder: (context, drawerState, _) => CollapsedDrawerContent(
                     bridge: widget.bridge,
+                    onMossPanelToggle: widget.isTabletSidebarExpanded
+                        ? widget.onCollapseSidebar
+                        : widget.onExpandSidebar,
+                    onExpandMossPanel: widget.onExpandSidebar,
+                    mossPanelExpanded:
+                        _isSidebarContentExpanded &&
+                        MediaQuery.sizeOf(context).width -
+                                widget.collapsedTabletSidebarWidth -
+                                contentInsets.horizontal >=
+                            navigationMinContentWidth +
+                                navigationSidebarMinWidth,
                     navigationEntries: widget.navigationEntries,
                     pluginEntries: widget.pluginSidebarEntries,
                     selectedRouteId: widget.selectedRouteId,
@@ -206,7 +220,9 @@ class _TabletLayoutState extends State<TabletLayout> {
                     )
                     .toDouble();
                 final showConversationPanel =
-                    isChatRoute && _isSidebarWidthExpanded && hasRoom;
+                    showsConversationSidebar &&
+                    _isSidebarWidthExpanded &&
+                    hasRoom;
                 final targetWidth = showConversationPanel ? sidebarWidth : 0.0;
                 return TweenAnimationBuilder<double>(
                   tween: Tween<double>(begin: targetWidth, end: targetWidth),
@@ -217,7 +233,7 @@ class _TabletLayoutState extends State<TabletLayout> {
                   child: _conversationSidebar(
                     appearance: appearance,
                     width: sidebarWidth,
-                    isChatRoute: isChatRoute,
+                    showsConversationSidebar: showsConversationSidebar,
                   ),
                   builder: (context, animatedWidth, sidebar) {
                     // Window resizing can tighten constraints mid-transition.
@@ -291,7 +307,7 @@ class _TabletLayoutState extends State<TabletLayout> {
   Widget _conversationSidebar({
     required NavigationDrawerAppearance appearance,
     required double width,
-    required bool isChatRoute,
+    required bool showsConversationSidebar,
   }) => ClipRect(
     child: OverflowBox(
       alignment: Alignment.topLeft,
@@ -300,10 +316,19 @@ class _TabletLayoutState extends State<TabletLayout> {
       child: _sidebarSurface(
         appearance: appearance,
         child: DecoratedBox(
+          position: DecorationPosition.foreground,
           decoration: BoxDecoration(
-            border: Border(right: BorderSide(color: appearance.dividerColor)),
+            border: Border(
+              right: BorderSide(
+                color:
+                    widget.selectedRouteId ==
+                        ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.moss)
+                    ? MossChrome.of(context).edge
+                    : appearance.dividerColor,
+              ),
+            ),
           ),
-          child: isChatRoute
+          child: showsConversationSidebar
               ? AnimatedSwitcher(
                   key: _conversationSidebarKey,
                   duration: _sidebarContentFadeDuration,
@@ -346,6 +371,19 @@ class _TabletLayoutState extends State<TabletLayout> {
     required Widget child,
     bool primaryNavigation = false,
   }) {
+    if (widget.selectedRouteId ==
+        ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.moss)) {
+      final palette = MossChrome.of(context);
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: palette.sidebar,
+          border: primaryNavigation
+              ? Border(right: BorderSide(color: palette.edge))
+              : null,
+        ),
+        child: child,
+      );
+    }
     final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
     final privateBackground =
         snapshot.sidebarBackgroundColor != null ||

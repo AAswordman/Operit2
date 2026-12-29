@@ -16,6 +16,30 @@ const PACKAGE_PROXY_TOOL_NAME: &str = "package_proxy";
 tokio::task_local! {
     static TOOL_RUNTIME_CONTEXT: ToolRuntimeContext;
     static TOOL_INVOCATION_CONTEXT: ToolInvocationContext;
+    static BACKGROUND_RUN: Option<Arc<dyn BackgroundRun>>;
+}
+
+/// Native, occurrence-scoped control. Neither tool arguments nor plugin metadata
+/// can install this capability or carry it into another conversation.
+pub trait BackgroundRun: Send + Sync {
+    fn trace_tag(&self) -> String { "scope=background".into() }
+    /// The occurrence owns this state across attempts. An ordinary tool or
+    /// nested plugin invocation cannot supply these bindings in JSON.
+    fn placement(&self) -> Result<crate::moss_execution::Scope, String> {
+        Ok(Default::default())
+    }
+    /// Read the attempt's live allowance without reserving or starting a tool.
+    fn remaining_steps(&self) -> usize;
+    /// Verified output in this attempt, including an operation resumed after approval.
+    fn has_verified_output(&self) -> bool;
+    /// Allows a public benchmark result to collect rates for its measured models.
+    fn fetch_model_rates(&self) -> bool;
+    fn begin_step(&self, call: &mut AITool) -> Result<bool, String>;
+    fn finish_step(&self, parts: &[operit_model::MessagePart::MessagePart]) -> Result<bool, String>;
+    fn checkpoint(&self, command: serde_json::Value) -> Result<(), String>;
+    fn request_approval(&self, request: &ToolCall, access: &ToolAccessSpec, reason: &str)
+        -> Result<bool, String>;
+    fn admit(&self, request: &ToolCall, access: Option<&ToolAccessSpec>) -> Result<(), String>;
 }
 
 
@@ -36,6 +60,17 @@ pub struct ToolRuntimeContext {
 }
 
 impl ToolRuntimeContext {
+    /// The command runner provides a cwd under its native owner without a
+    /// conversation, participant, plugin payload or nested invocation.
+    pub fn isStandaloneCli(&self) -> bool {
+        self.extensionOwner == "core:cli"
+            && self.callerChatId.is_none()
+            && self.callerParticipantId.is_none()
+            && self.callerName.is_none()
+            && self.executionData.is_empty()
+            && ToolExecutionManager::currentToolInvocationContext().is_none()
+    }
+
     /// A real workspace takes precedence over the chat's persistent output area.
     pub fn fileDirectory(&self, storage: Arc<dyn operit_host_api::RuntimeStorageHost>) -> Result<Option<String>, String> {
         if let Some(path) = self.workspacePath.as_ref().filter(|path| !path.trim().is_empty()) {
@@ -154,11 +189,48 @@ pub struct ToolInvocationContext {
 #[derive(Clone, Default)]
 pub(crate) struct ToolInvocationSnapshot {
     pub turnSnapshot: Option<ToolRuntimeContext>,
+    terminal_origin: Option<String>,
     activeHooks: BTreeSet<String>,
     pub(crate) aiCall: bool,
+    output: Option<Arc<OutputSlot>>,
+}
+
+#[derive(Default)]
+pub(crate) struct OutputSlot {
+    // Only the VFS router knows whether a relative path resolved locally.
+    local: std::sync::OnceLock<String>,
+    pub(crate) receipt: std::sync::OnceLock<MossFileReceipt>,
+}
+
+/// Emitted by the writer, never parsed from model text, tool arguments or plugin output.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MossFileReceipt {
+    pub worker: String,
+    pub path: String,
+    pub bytes: u64,
+    pub version: String,
+}
+
+pub const MOSS_OUTPUT_RECEIPT: &str = "moss_output_receipt";
+pub const MOSS_TOOL_ELAPSED_MS: &str = "moss_tool_elapsed_ms";
+
+/// Destination parameter for built-in operations that can create an output file.
+pub fn output_field(tool: &str) -> Option<&'static str> {
+    match tool {
+        "copy_file" | "move_file" | "zip_files" | "download_file" => Some("destination"),
+        "write_file" | "write_file_binary" | "create_file" | "edit_file" | "apply_file" => Some("path"),
+        _ => None,
+    }
 }
 
 impl ToolInvocationContext {
+    /// Panel and headless MCP operations are native requests. There is no
+    /// plugin turn to expose to lifecycle hooks, even when the CLI has a cwd.
+    pub(crate) fn nativeMcp(host: AIToolHandler) -> Self {
+        Self { host, snapshot: ToolInvocationSnapshot { aiCall: true, ..Default::default() } }
+    }
+
     /// Captures the actual caller-bound handler, turn snapshot and inherited hook scope.
     pub(crate) fn capture(host: AIToolHandler) -> Self {
         let snapshot = match TOOL_INVOCATION_CONTEXT.try_with(|context| context.snapshot.clone()) {
@@ -176,12 +248,29 @@ impl ToolInvocationContext {
 
     /// Retains AI origin across nested plugin calls without restricting independent user calls.
     pub(crate) fn withPolicy(mut self, policy: &ToolExecutionPolicy) -> Self {
-        self.snapshot.aiCall |= matches!(policy, ToolExecutionPolicy::Ai);
+        self.snapshot.aiCall |= matches!(policy, ToolExecutionPolicy::Ai | ToolExecutionPolicy::Unattended);
         self
     }
 
     /// Identifies AI-originated work from native caller state, never public tool arguments.
     pub fn isAiCall(&self) -> bool { self.snapshot.aiCall }
+
+    pub(crate) fn with_terminal_origin(mut self, origin: &str) -> Self {
+        self.snapshot.terminal_origin = Some(origin.to_owned());
+        self
+    }
+
+    pub(crate) fn terminal_origin(&self) -> Option<&str> {
+        self.snapshot.terminal_origin.as_deref()
+    }
+
+    /// Only the native MOSS invocation that will consume a receipt requests it.
+    pub fn acceptsMossOutput(&self) -> bool { self.snapshot.output.is_some() }
+
+    pub(crate) fn with_output(mut self, slot: Arc<OutputSlot>) -> Self {
+        self.snapshot.output = Some(slot);
+        self
+    }
 
     /// Borrows the immutable caller-bound handler carrying its authenticated owner and storage session.
     pub fn host(&self) -> &AIToolHandler { &self.host }
@@ -206,6 +295,7 @@ impl ToolInvocationContext {
     /// Captures a nested scope before awaiting the named hook.
     pub fn withHook(&self, id: &str) -> Self {
         let mut nested = self.clone();
+        nested.snapshot.output = None;
         nested.snapshot.activeHooks.insert(id.to_owned());
         nested
     }
@@ -260,11 +350,70 @@ pub struct ToolExecutionManager;
 pub enum ToolExecutionPolicy {
     /// Dispatches AI lifecycle hooks and applies permission preflight.
     Ai,
+    /// Applies AI permissions without interactive approvals or foreground lifecycle events.
+    Unattended,
     /// Executes an ordinary JavaScript or application request without AI lifecycle hooks or permission preflight.
     Direct,
 }
 
 impl ToolExecutionManager {
+    pub(crate) fn local_output_candidate(path: &str) {
+        if !path.starts_with(operit_host_api::RuntimeStorageLayout::VFS_OUTPUT_ROOT) { return; }
+        let _ = TOOL_INVOCATION_CONTEXT.try_with(|context| {
+            if let Some(slot) = &context.snapshot.output {
+                let _ = slot.local.set(path.to_owned());
+            }
+        });
+    }
+
+    /// Called on the file worker only after the native mutation was confirmed.
+    pub(crate) fn commit_local_output(runtime: &dyn crate::runtime_support::ToolRuntimeSupport) {
+        let _ = TOOL_INVOCATION_CONTEXT.try_with(|context| {
+            let Some(slot) = &context.snapshot.output else { return };
+            let Some(path) = slot.local.get() else { return };
+            if slot.receipt.get().is_some() { return; }
+            match runtime.moss_file_receipt(path) {
+                Ok(Some(receipt)) if receipt.path == *path => { let _ = slot.receipt.set(receipt); }
+                Ok(_) => {}
+                Err(_) => { AppLogger::w(TAG, "Could not verify the written MOSS file"); }
+            }
+        });
+    }
+
+    /// The router passes the resolved endpoint, including when the selector was a device alias.
+    pub(crate) fn record_output(node: &str, path: &str, receipt: MossFileReceipt) {
+        if receipt.worker != node || receipt.path != path
+            || !path.starts_with(operit_host_api::RuntimeStorageLayout::VFS_OUTPUT_ROOT)
+            || receipt.version.len() != 64 || !receipt.version.bytes().all(|b| b.is_ascii_hexdigit())
+        { return; }
+        let _ = TOOL_INVOCATION_CONTEXT.try_with(|context| {
+            if let Some(slot) = &context.snapshot.output {
+                let _ = slot.receipt.set(receipt);
+            }
+        });
+    }
+
+    pub async fn scope_background<T>(run: Arc<dyn BackgroundRun>, work: impl Future<Output = T>) -> T {
+        BACKGROUND_RUN.scope(Some(run), work).await
+    }
+
+    pub(crate) fn background_run() -> Option<Arc<dyn BackgroundRun>> {
+        BACKGROUND_RUN.try_with(Clone::clone).ok().flatten()
+    }
+
+    pub(crate) async fn inspect_environment(
+        handler: &AIToolHandler, request: &ToolCall,
+    ) -> Result<Vec<ToolResult>, String> {
+        if request.name != "get_terminal_info" || !request.parameters.contains_key("check_programs") {
+            return Err("Invalid program inspection.".into());
+        }
+        // READ, with the usual hooks and permission policy. It must not
+        // consume an approval or a durable operation belonging to its caller.
+        BACKGROUND_RUN.scope(None,
+            handler.executeToolInvocation(request, ToolExecutionPolicy::Unattended)
+        ).await
+    }
+
     /// Returns the native context captured for the current invocation and its awaited hooks.
     pub fn currentToolInvocationContext() -> Option<ToolInvocationContext> {
         TOOL_INVOCATION_CONTEXT.try_with(Clone::clone).ok()
@@ -311,6 +460,25 @@ impl ToolExecutionManager {
         extensionOwner: String,
         executionData: serde_json::Map<String, serde_json::Value>,
     ) -> Result<ToolExecutionBatch, String> {
+        Self::executeInvocationsWithPolicy(
+            invocations, toolHandler, callerName, callerChatId, callerParticipantId,
+            workspacePath, workspaceFolders, extensionOwner, executionData, ToolExecutionPolicy::Ai,
+        ).await
+    }
+
+    /// Runs a model tool batch under the policy selected by its native execution owner.
+    pub async fn executeInvocationsWithPolicy(
+        invocations: &[ToolInvocation],
+        toolHandler: &AIToolHandler,
+        callerName: Option<String>,
+        callerChatId: Option<String>,
+        callerParticipantId: Option<String>,
+        workspacePath: Option<String>,
+        workspaceFolders: Vec<String>,
+        extensionOwner: String,
+        executionData: serde_json::Map<String, serde_json::Value>,
+        policy: ToolExecutionPolicy,
+    ) -> Result<ToolExecutionBatch, String> {
         let runtimeContext = ToolRuntimeContext {
             callerName: callerName.clone(),
             callerChatId: callerChatId.clone(),
@@ -325,6 +493,9 @@ impl ToolExecutionManager {
         let mut toolHandler = toolHandler.clone();
         let mut results = Vec::new();
         let mut modelResults = Vec::new();
+        let mut receipts = Vec::with_capacity(invocations.len());
+        let moss = callerChatId.as_deref() == Some(operit_store::repository::ChatHistoryManager::MOSS_CHAT_ID)
+            && matches!(policy, ToolExecutionPolicy::Ai | ToolExecutionPolicy::Unattended);
         let mut displays = Vec::new();
         let mut routeChangeIntent = None;
         let requestedToolNames = invocations
@@ -346,17 +517,58 @@ impl ToolExecutionManager {
         );
         toolHandler.registerDefaultTools();
         let handler = &toolHandler;
-        let outcomes = join_all(invocations.iter().map(|invocation| async move {
-            let displayToolName = Self::resolveDisplayToolName(&invocation.tool);
-            AppLogger::trace_detail(TAG, &format!(
-                "tool.execution.start tool={} params={} callId={}",
-                displayToolName, invocation.tool.parameters.len(), invocation.callId
+        let timing_clock = if moss { handler.getContext().hostRuntimeTaskSchedulerHost } else { None };
+        let outcomes = join_all(invocations.iter().map(|invocation| {
+            let policy = policy.clone();
+            let timing_clock = timing_clock.as_deref();
+            let trace = moss.then(|| crate::moss_execution::trace_tag(
+                &invocation.callId, Self::background_run().map(|run| run.trace_tag()),
             ));
-            let call = ToolCall::from(&invocation.tool);
-            let collected = handler.executeToolInvocation(&call, ToolExecutionPolicy::Ai).await;
-            (invocation, displayToolName, collected)
+            crate::moss_execution::traced(trace.clone(), async move {
+                let displayToolName = Self::resolveDisplayToolName(&invocation.tool);
+                AppLogger::trace_detail(TAG, &format!(
+                    "tool.execution.start tool={} params={} callId={}",
+                    displayToolName, invocation.tool.parameters.len(), invocation.callId
+                ));
+                let call = ToolCall::from(&invocation.tool);
+                let started = timing_clock.and_then(|clock| clock.monotonicTimeMillis().ok());
+                let placement = if moss && crate::moss_execution::needs_placement(&call) {
+                    let scope = match Self::background_run() {
+                        Some(run) => run.placement().map(Some),
+                        None => Ok(crate::moss_execution::current()),
+                    };
+                    match scope {
+                        Ok(Some(scope)) => crate::moss_execution::place(handler, call, &scope).await,
+                        Ok(None) => Ok(crate::moss_execution::Placement::unchanged(call)),
+                        Err(error) => Err(error),
+                    }
+                } else { Ok(crate::moss_execution::Placement::unchanged(call)) };
+                let (collected, output, placement) = match placement {
+                    Err(error) => (Ok(vec![ToolResult {
+                        toolName: displayToolName.clone(), success: false, error: Some(error),
+                        result: stringResultData(""),
+                    }]), None, None),
+                    Ok(placement) => {
+                        let execution = handler.executeToolInvocation(&placement.call, policy);
+                        let (collected, output) = if moss && output_field(&placement.call.name).is_some() {
+                            // Each concurrent call owns its own slot across native scheduling boundaries.
+                            let slot = Arc::new(OutputSlot::default());
+                            let context = ToolInvocationContext::capture(handler.clone()).with_output(slot.clone());
+                            let collected = context.scope(execution).await;
+                            (collected, slot.receipt.get().cloned())
+                        } else {
+                            (placement.execute(execution).await, None)
+                        };
+                        (collected, output, Some(placement))
+                    }
+                };
+                let elapsed_ms = started.and_then(|started| {
+                    timing_clock?.monotonicTimeMillis().ok()?.checked_sub(started)
+                });
+                (invocation, displayToolName, collected, output, elapsed_ms, placement, trace)
+            })
         })).await;
-        for (invocation, displayToolName, outcome) in outcomes {
+        for (invocation, displayToolName, outcome, output, elapsed_ms, placement, trace) in outcomes {
             let collected = outcome?;
             let last = collected.last().expect("collected not empty");
             let finalResult = Self::combineInvocationResults(&displayToolName, &collected, false);
@@ -376,14 +588,37 @@ impl ToolExecutionManager {
                 operit_util::AppLogger::VERBOSE_LEVEL_3,
             );
             displays.push(toolHandler.toolDisplayDeclaration(&displayToolName));
+            receipts.push((output, elapsed_ms, placement, trace));
             results.push(finalResult);
             modelResults.push(modelResult);
         }
 
-        let parts = results.iter().zip(&modelResults).zip(&displays).zip(invocations)
-            .map(|(((result, modelResult), display), invocation)| ConversationMarkupManager::toolResultPart(
-                invocation.callId.clone(), result, modelResult, display.as_ref(),
-            )).collect();
+        let parts = results.iter().zip(&modelResults).zip(&displays).zip(invocations).zip(receipts)
+            .map(|((((result, modelResult), display), invocation), (output, elapsed_ms, placement, trace))| {
+                let mut part = ConversationMarkupManager::toolResultPart(
+                    invocation.callId.clone(), result, modelResult, display.as_ref(),
+                );
+                if let Some(placement) = placement {
+                    placement.finish(&mut part);
+                } else {
+                    part.attributes.insert(crate::moss_execution::NOT_SENT.into(), "true".into());
+                }
+                if let Some(elapsed_ms) = elapsed_ms {
+                    part.attributes.insert(MOSS_TOOL_ELAPSED_MS.into(), elapsed_ms.to_string());
+                }
+                if let Some(trace) = trace {
+                    let elapsed = elapsed_ms.map(|ms| ms.to_string()).unwrap_or_else(|| "unknown".into());
+                    AppLogger::i("MossToolTiming", &format!(
+                        "tool={} {} status={} elapsedMs={}{}", result.toolName, trace,
+                        if result.success { "success" } else { "error" }, elapsed,
+                        crate::moss_execution::timing(&part),
+                    ));
+                }
+                if let Some(receipt) = output.filter(|_| result.success && result.error.is_none()) {
+                    part.attributes.insert(MOSS_OUTPUT_RECEIPT.into(), serde_json::json!(receipt).to_string());
+                }
+                part
+            }).collect();
         let batch = ToolExecutionBatch { results, parts, routeChangeIntent };
         AppLogger::v_with_level(
             TAG,

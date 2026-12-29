@@ -540,6 +540,10 @@ pub trait ChatHost: Send + Sync {
         chatId: String,
         options: Option<ChatHostGetMessagesOptions>,
     ) -> JsFuture<ChatMessagesResultData>;
+    /// Returns at most two descending, accepted MOSS user timestamps (Unix milliseconds).
+    /// Requires a foreground MOSS turn and an active ToolPkg declaring only user_times.
+    /// @since ToolPkg API 2.0.1
+    fn mossUserTimes(&self) -> JsFuture<Vec<i64>>;
     /// Gets an inclusive index range of messages from a specific chat.
     /// @param chatId - The ID of the chat to read
     /// @param options - The order and inclusive start/end indexes

@@ -347,6 +347,10 @@ class _AppContentState extends State<AppContent> {
                     child: TopBarShellScope(
                       canGoBack: widget.canGoBack,
                       onGoBack: widget.onGoBack,
+                      useTabletLayout: widget.useTabletLayout,
+                      isTabletSidebarExpanded: widget.isTabletSidebarExpanded,
+                      onNavigationButtonPressed:
+                          widget.onNavigationButtonPressed,
                       appBarEntries: widget.appBarEntries,
                       onAppBarEntrySelected: widget.onAppBarEntrySelected,
                       child: Stack(

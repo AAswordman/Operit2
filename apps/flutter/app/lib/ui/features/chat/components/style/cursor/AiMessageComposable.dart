@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
+import 'package:operit2/ui/features/moss/MossReplyActivity.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import '../../../../../common/markdown/StreamMarkdownRenderer.dart';
@@ -201,11 +202,18 @@ class _CursorAiMessageHeader extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final primaryTitle = cursorAiPrimaryTitle(message, snapshot, l10n: l10n);
     final modelLabel = formatModelProviderLabel(message, snapshot);
-    final statsText = formatMessageStatsText(message, snapshot, l10n: l10n);
+    final compactMoss = MossReplyActivity.inMoss(context);
+    final statsText = formatMessageStatsText(
+      message,
+      snapshot,
+      l10n: l10n,
+      compactMoss: compactMoss,
+    );
     final tooltipText = formatMessageMetadataTooltip(
       message,
       snapshot,
       l10n: l10n,
+      compactMoss: compactMoss,
     );
 
     final headerRow = LayoutBuilder(

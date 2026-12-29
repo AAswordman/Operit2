@@ -170,5 +170,14 @@ export interface ToolResultMap {
   chat_delete_extension: ChatDeleteExtensionResultData;
   call_chat_model: ChatCallResultData;
   get_chat_messages: ChatMessagesResultData;
+  moss_user_times: JsonResultData;
+  manage_moss_memory: string;
+  query_moss_extension: string;
+  operate_moss_browser: JsonResultData;
+  manage_moss_schedules: string;
+  moss_task_checkpoint: string;
+  generate_image: JsonResultData;
+  generate_video: JsonResultData;
+  preview_moss_avatar: JsonResultData;
   get_chat_messages_range: ChatMessagesResultData;
 }

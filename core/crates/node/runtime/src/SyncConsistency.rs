@@ -65,6 +65,8 @@ impl SpacePersistenceSyncService {
                 (Some(_), None) => "remote-missing",
                 _ if a.is_some_and(|m|m.damaged) || b.is_some_and(|m|m.damaged) => "damaged",
                 _ if a.map(|m| &m.restoration) != b.map(|m| &m.restoration) => "restored-baseline",
+                (Some(a), Some(b)) if a.digest == b.digest =>
+                    replayReason(&source.owner.path, &local, &remote, failed),
                 _ if a.map(|m|m.contentBytes) != b.map(|m|m.contentBytes) => "content-size",
                 _ if a.and_then(|m|m.revision.as_ref()) == b.and_then(|m|m.revision.as_ref()) => "equal-revision-drift",
                 _ => "revision-drift",
@@ -167,6 +169,14 @@ impl SpacePersistenceSyncService {
         Ok(true)
     }
 
+}
+
+/// Matching content can still need a repair to seal unresolved originals.
+fn replayReason(path: &str, local: &Report, remote: &Report,
+    failed: &BTreeMap<String, BTreeSet<String>>) -> &'static str {
+    if failed.contains_key(path) { "failed-original" }
+    else if local.pendingOwners.contains(path) || remote.pendingOwners.contains(path) { "pending-owner" }
+    else { "skipped-original" }
 }
 
 /// Application errors cross the RPC boundary as strings; only these exact retry reasons are quiet.
@@ -296,6 +306,8 @@ mod tests {
         local.manifests[0].token = "different replay state".into();
         assert!(verifyReports(&local,&remote).unwrap());
         local.skipped.insert("local".into(), BTreeSet::from(["broken:1".into()]));
+        assert_eq!(replayReason("local", &local, &remote, &BTreeMap::new()), "skipped-original");
+        assert_eq!(replayReason("local", &remote, &remote, &local.skipped), "failed-original");
         local.manifests.push(report("a", "healthy-chat", 1).manifests.remove(0));
         remote.manifests.push(local.manifests[1].clone());
         assert_eq!(correctionPlans(&local,&remote,&BTreeMap::new()).unwrap().len(),1,"only the failed owner needs a new baseline");
@@ -303,6 +315,7 @@ mod tests {
         assert!(!verifyReports(&local,&remote).unwrap());
         local.skipped.clear();
         remote.pendingOwners.insert("local".into());
+        assert_eq!(replayReason("local", &local, &remote, &BTreeMap::new()), "pending-owner");
         assert_eq!(correctionPlans(&local,&remote,&BTreeMap::new()).unwrap().len(),1);
         assert!(!verifyReports(&local,&remote).unwrap());
         remote.pendingOwners.clear();
@@ -315,10 +328,15 @@ mod tests {
     fn comparison_uses_each_peers_own_export_boundary() {
         let mut local = report("a", "file", 1);
         let mut remote = report("b", "file", 1);
-        let mut a = SyncReceipt::default(); a.observe("a",17);
-        let mut b = SyncReceipt::default(); b.observe("b",29);
+        let localClock = json!({"ranges": {"a": [[17, 17]]}, "stateSummary": "digest:a"});
+        let remoteClock = json!({"ranges": {"b": [[29, 29]]}, "pendingBlobs": []});
+        validateSyncReceipt(&localClock, "local").unwrap();
+        validateSyncReceipt(&remoteClock, "remote").unwrap();
+        let mut a = SyncReceipt::deserialize(&localClock).unwrap();
+        let b = SyncReceipt::deserialize(&remoteClock).unwrap();
         local.boundary = digest(&a).unwrap(); remote.boundary = digest(&b).unwrap();
         assert!(reportsAtExchange(&local,&remote,&a,&b).unwrap());
+        assert!(!reportsAtExchange(&local,&remote,&b,&a).unwrap());
         a.observe("new",1);
         assert!(!reportsAtExchange(&local,&remote,&a,&b).unwrap());
     }

@@ -1,7 +1,8 @@
 use futures_util::future::{AbortHandle, AbortRegistration, Abortable, BoxFuture, Shared};
 use futures_util::FutureExt;
 use operit_store::ChatExecutionLease::ChatExecutionLease;
-use operit_store::repository::ChatHistoryManager::summarySnapshotStillCurrent;
+use operit_store::repository::ChatHistoryManager::{MOSS_CHAT_ID, summarySnapshotStillCurrent};
+use crate::core::chat::MossContext;
 use operit_util::stream::Stream::Stream;
 use std::sync::Arc;
 use tokio::sync::oneshot;
@@ -179,7 +180,7 @@ impl MessageCoordinationDelegate {
         messageTimestamp: i64,
         variantIndex: i32,
     ) -> Result<String, String> {
-        let api = ChatConfigurationApi::ready(&service.tool_handler).await;
+        let api = ChatConfigurationApi::for_chat(&service.tool_handler, Some(chatId)).await;
         if api.extensionOwner() == MODEL_CONFIGURATION_OWNER {
             return Ok("model:chat".into());
         }
@@ -214,9 +215,11 @@ impl MessageCoordinationDelegate {
         chatProviderIdOverride: Option<String>,
         chatModelIdOverride: Option<String>,
     ) -> Result<(i64, Option<ContextWindowBreakdown>), String> {
-        let history = operit_host_api::anr::run("context.loadRuntimeHistory", || {
+        let history = if chatId == MOSS_CHAT_ID {
+            MossContext::load(&chatHistoryDelegate.chatHistoryManager)?
+        } else {
             chatHistoryDelegate.getRuntimeChatHistory(chatId.to_string())
-        });
+        };
         let options = SendMessageOptions {
             chatId: Some(chatId.to_string()),
             executionParticipantId: participantId.clone(),
@@ -227,9 +230,10 @@ impl MessageCoordinationDelegate {
         };
         let request = service.chatConfigurationRequestForOptions(&options)
             .map_err(|error| error.to_string())?;
-        let configurations = operit_host_api::anr::observe("context.resolveParticipants", async {
-            ChatConfigurationApi::ready(&service.tool_handler).await.resolveContextParticipants(request).await
-        }).await?;
+        let configurations = ChatConfigurationApi::for_chat(&service.tool_handler, Some(chatId))
+            .await
+            .resolveContextParticipants(request)
+            .await?;
         Self::calculateStableWindowForHistoryFromDelegates(
             chatHistoryDelegate, service, chatId, participantId, promptFunctionType,
             chatProviderIdOverride, chatModelIdOverride, history, configurations,
@@ -789,6 +793,9 @@ impl MessageCoordinationDelegate {
         )?;
         let runtimeChatHistory = match chatHistoryOverride {
             Some(history) => history,
+            None if chatId == MOSS_CHAT_ID && !isContinuation && !isAutoContinuation && !isResume => {
+                MossContext::load(&self.chatHistoryDelegate.chatHistoryManager)?
+            }
             None => self
                 .chatHistoryDelegate
                 .getRuntimeChatHistory(chatId.clone()),
@@ -880,7 +887,9 @@ impl MessageCoordinationDelegate {
         let policy = SummarySendPolicy::new(
             &settings.summary, turnOptions, checkBeforeSend, isBackgroundSend,
         );
-        if policy.checkBeforeSend
+        // Moss rebuilds its rolling digest with the current selection on each
+        // send. Keep the provider's active-turn overflow protection below.
+        if chatId != MOSS_CHAT_ID && policy.checkBeforeSend
             && self
                 .messageProcessingDelegate
                 .summaryTaskForChat(chatId)
@@ -932,6 +941,7 @@ impl MessageCoordinationDelegate {
     pub(crate) async fn checkSummaryAfterReply(
         &mut self, service: &mut EnhancedAIService, chatId: String, participantId: String,
     ) {
+        if chatId == MOSS_CHAT_ID { return; }
         if let Err(error) = self.summarizeAfterReply(service, chatId, participantId).await {
             Self::reportSummaryFailure(&mut self.messageProcessingDelegate, &error);
         }

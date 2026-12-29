@@ -27,8 +27,13 @@ After collecting output and saving any large-output file, `terminal` closes its
 session before returning the final result. A failed stream also closes its
 session. Closing releases the Host process, PTY and relay resources; output
 already delivered to the package execution remains available to `package_wait`.
-The final `sessionId` identifies the completed execution and is no longer a live
-terminal for screen reads or input.
+The final receipt includes `sessionState: "closed"` only after successful teardown.
+Its `sessionId` is retained for correlation. Do not poll it, close it again or
+send additional input. A nonzero `exitCode` also ends the session. If cleanup
+fails after completion, inspect the exit status before deciding on a new operation.
+
+Omitting `profileId` selects the configured default. An explicit unknown or
+unavailable profile fails before command execution.
 
 `terminal_open` starts a persistent interactive shell. Use it for REPLs, editors,
 interactive programs and commands that must share shell state. `input` sends

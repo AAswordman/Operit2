@@ -12,8 +12,10 @@ impl CoreNodeRouter {
 
     pub(super) fn guardPeerSyncPush(&self, origin: String, target: String, spaceId: String,
         inner: Box<dyn CoreLinkPushSession>) -> Box<dyn CoreLinkPushSession> {
+        let sync = crate::SpacePersistenceSyncService::SpacePersistenceSyncService::new(
+            self.localCore.clone(), self.clone(), self.spaceStore.clone());
         Box::new(AuthorizedSyncPush { control: self.networkControlStore.clone(), space: self.spaceStore.clone(),
-            origin, target, spaceId, inner })
+            origin, target, spaceId, sync, inner })
     }
 
     pub(super) fn validatePeerSyncRoute<T>(
@@ -89,6 +91,7 @@ impl CoreNodeRouter {
 /// Opening a stream is not a permanent storage grant. Recheck every chunk and
 /// the final commit so an already-open transfer cannot outlive revocation.
 struct AuthorizedSyncPush {
+    sync: crate::SpacePersistenceSyncService::SpacePersistenceSyncService,
     control: NetworkControlStore,
     space: CoreSpaceStore,
     origin: String,
@@ -105,7 +108,9 @@ impl AuthorizedSyncPush {
 impl CoreLinkPushSession for AuthorizedSyncPush {
     async fn send(&mut self, value: CoreValue) -> Result<(), CoreLinkError> {
         self.check()?;
-        self.inner.send(value).await
+        self.inner.send(value).await?;
+        self.sync.recordSyncActivity(&self.origin);
+        Ok(())
     }
     async fn close(self: Box<Self>) -> Result<(), CoreLinkError> {
         self.check()?;

@@ -355,8 +355,22 @@ pub trait CoreNodeToolRuntime: Send + Sync {
     fn coreNodeRouteState(&self) -> Result<RuntimeCoreNodeRouteState, String>;
 }
 
+/// Native tool exposed in the foreground Moss conversation.
+pub const MOSS_SCHEDULE_TOOL_NAME: &str = "manage_moss_schedules";
+pub const MOSS_CHECKPOINT_TOOL_NAME: &str = "moss_task_checkpoint";
+
+/// Identifies the tool-generated model projection of a public repository document.
+pub const MOSS_REPOSITORY_EVIDENCE_HEADER: &str = "Repository model or benchmark evidence";
+pub const MOSS_MEMORY_TOOL_NAME: &str = "manage_moss_memory";
+pub const MOSS_EXTENSION_TOOL_NAME: &str = "query_moss_extension";
+
 /// Provides runtime-owned services that the tools crate must not own.
 pub trait ToolRuntimeSupport: Send + Sync {
+    /// Stat and hash only this runtime's managed MOSS output, after a successful mutation.
+    fn moss_file_receipt(&self, _path: &str) -> Result<Option<crate::ToolExecutionManager::MossFileReceipt>, String> {
+        Ok(None)
+    }
+
     /// Returns the owner-backed resolver only on runtimes supporting interactive MCP calls.
     fn mcpInputHandler(&self) -> Option<&dyn crate::tools::mcp_runtime::plugins::MCPBridge::McpInputHandler> {
         None
@@ -370,6 +384,86 @@ pub trait ToolRuntimeSupport: Send + Sync {
     /// Runs network management without creating another Core or reading stale state.
     fn executeCoreLinkCommand(&self, _args: Vec<String>, _json: bool) -> ToolRuntimeSupportFuture<'_, Result<String, String>> {
         Box::pin(async { Err("Core network commands are not initialized".into()) })
+    }
+
+    /// Extension bindings use the live Space directory, independent of the task device filter.
+    fn moss_extension_routes(&self) -> Result<RuntimeCoreNodeRouteState, String> {
+        Err("Space routing is unavailable in this runtime.".into())
+    }
+
+    /// Outbound MOSS task destinations, constrained by the local device selection.
+    fn moss_routes(&self) -> Result<RuntimeCoreNodeRouteState, String> {
+        Err("MOSS routing is unavailable in this runtime.".into())
+    }
+
+    /// The native directory contains only the device selection and Host facts.
+    /// Neither credentials nor provider configuration are part of this contract.
+    fn moss_tool_directory(&self, _need_catalog: bool) -> Result<crate::moss_execution::Directory, String> {
+        Err("MOSS execution environments are unavailable in this runtime.".into())
+    }
+
+    fn moss_browser_node(&self, _state: &RuntimeCoreNodeRouteState) -> Result<String, String> {
+        Err("Choose a browser device.".into())
+    }
+
+    fn record_moss_browser(&self, _node: &str, _success: bool, _elapsed_ms: i64) {}
+
+    fn media_generation_enabled(&self, _kind: &str) -> bool { false }
+
+    fn generate_chat_media(&self, _request: crate::tools::MediaGenerationTool::GenerationRequest)
+        -> futures_util::future::BoxFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("Media generation is unavailable in this runtime".into()) })
+    }
+
+    fn moss_memory_context(&self, _moss: bool, _task: bool, _query: &str) -> Result<String, String> {
+        Ok(String::new())
+    }
+
+    fn moss_memory_command(&self, _moss: bool, _command: serde_json::Value) -> Result<serde_json::Value, String> {
+        Err("Moss memory is unavailable in this runtime.".into())
+    }
+
+    fn moss_user_times(&self) -> Result<Vec<i64>, String> {
+        Err("A foreground MOSS runtime is required for user times.".into())
+    }
+
+    /// Optional operations advertised only to the registered foreground memory tool.
+    fn moss_memory_kinds(&self) -> Result<Vec<&'static str>, String> { Ok(Vec::new()) }
+    fn moss_extension_catalog(&self) -> Result<Vec<String>, String> { Ok(Vec::new()) }
+    fn moss_disabled_tools(&self) -> Result<Vec<&'static str>, String> { Ok(Vec::new()) }
+
+    /// Only an installed runtime can authorize a foreground MOSS connector.
+    fn moss_extension_query(&self, _id: String, _input: String)
+        -> futures_util::future::BoxFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("MOSS extensions require a local runtime.".into()) })
+    }
+
+    /// Executes one authenticated browser-window command on the destination node.
+    fn executeMossBrowserWindow(
+        &self,
+        _command: crate::tools::MossBrowserTool::MossBrowserCommand,
+    ) -> ToolRuntimeSupportFuture<'_, Result<operit_plugin_sdk::javascript::JsToolCallResultData, String>> {
+        Box::pin(async { Err("This runtime does not provide browser window automation".into()) })
+    }
+
+    /// The receiving DeviceTools service supplies the authenticated origin.
+    /// Settings are never routed through another node's UI or schedule owner.
+    fn executeMossNodeSettings<'a>(
+        &'a self, _origin: &'a str, _command: serde_json::Value,
+    ) -> ToolRuntimeSupportFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("This runtime does not provide device settings.".into()) })
+    }
+
+    /// The shared tool executor can move the pending invocation between workers.
+    fn routeMossScheduleCommand(&self, command: serde_json::Value)
+        -> futures_util::future::BoxFuture<'_, Result<serde_json::Value, String>> {
+        self.mossScheduleCommand(command)
+    }
+
+    /// Runs an admitted scheduler command only on its owning node.
+    fn mossScheduleCommand(&self, _command: serde_json::Value)
+        -> futures_util::future::BoxFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("Moss schedule management is unavailable in this runtime".into()) })
     }
 
     /// Returns the chat repository captured by this runtime owner.
@@ -407,6 +501,10 @@ pub trait ToolRuntimeSupport: Send + Sync {
     }
     /// Closes every device transport held by the specified tool owner.
     fn closeDeviceTransports(&self, owner: &str);
+
+    fn pairedDeviceSession(&self, _node: &str) -> Result<String, String> {
+        Err("A current Operit device pairing is required.".into())
+    }
 
     fn executeDeviceTool(&self, _request: operit_plugin_sdk::javascript::JsToolCallRequest)
         -> operit_plugin_sdk::javascript::JsExecutionCompletion<operit_plugin_sdk::javascript::JsToolCallResult> {

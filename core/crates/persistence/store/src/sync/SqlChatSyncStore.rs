@@ -322,14 +322,37 @@ impl SqlChatSyncStore {
             let chatRow = transaction.queryOne("SELECT pluginExtensions, inputTokens, outputTokens, currentWindowSize FROM chats WHERE id = ?1", sqliteParams![chat.id])?.ok_or_else(|| SqliteStoreError::Message(format!("Chat does not exist: {}", chat.id)))?;
             chat.pluginExtensions = decodePluginExtensions(&chatRow.get::<_, String>(0)?)?;
             let mut message = message.clone();
-            let messageRow = transaction.queryOne("SELECT pluginExtensions, inputTokens, outputTokens FROM messages WHERE chatId = ?1 AND timestamp = ?2", sqliteParams![message.chatId, message.timestamp])?.ok_or_else(|| SqliteStoreError::Message("Assistant base record does not exist".to_string()))?;
-            // The placeholder predates prompt resolution. Merge only the finalized host
-            // baseline into the live map so concurrent plugin updates are preserved.
-            let environment = message.pluginExtensions.remove(ENVIRONMENT_EXTENSION);
-            message.pluginExtensions = decodePluginExtensions(&messageRow.get::<_, String>(0)?)?;
-            if let Some(environment) = environment {
-                message.pluginExtensions.insert(ENVIRONMENT_EXTENSION.into(), environment);
+            let messageRow = transaction.queryOne("SELECT pluginExtensions, inputTokens, outputTokens, selectedVariantIndex, isFavorite FROM messages WHERE chatId = ?1 AND timestamp = ?2", sqliteParams![message.chatId, message.timestamp])?.ok_or_else(|| SqliteStoreError::Message("Assistant base record does not exist".to_string()))?;
+            // Keep independent plugin edits made while the provider was streaming.
+            // Only the native Moss collector owns these execution receipts.
+            let mut extensions = decodePluginExtensions(&messageRow.get::<_, String>(0)?)?;
+            if chat.id == crate::repository::ChatHistoryManager::MOSS_CHAT_ID {
+                // Retry delivery changes only the base content. Preserve the
+                // user's currently selected variant and favorite atomically.
+                message.selectedVariantIndex = messageRow.get::<_, i32>(3)?;
+                message.isFavorite = messageRow.get::<_, i64>(4)? != 0;
+                if let Some(next) = message.pluginExtensions.get("host.moss.schedule") {
+                    let old = extensions.get("host.moss.schedule").ok_or_else(||
+                        SqliteStoreError::Message("MOSS task receipt is missing from the target message".into()))?;
+                    if ["worker", "taskId", "dueAt"].iter().any(|key| old[*key] != next[*key])
+                        || old["succeeded"] != false
+                        || next["attempt"].as_u64().unwrap_or_default() <= old["attempt"].as_u64().unwrap_or_default() {
+                        return Err(SqliteStoreError::Message("MOSS receipt changed during retry delivery".into()));
+                    }
+                    for key in ["host.moss.artifacts", "host.moss.usage", "host.moss.browser"] {
+                        extensions.remove(key);
+                    }
+                }
+                for owner in ["host.moss.turn", "host.moss.artifacts", "host.moss.usage", "host.moss.browser", "host.moss.receipt", "host.moss.schedule"] {
+                    if let Some(value) = message.pluginExtensions.get(owner) {
+                        extensions.insert(owner.into(), value.clone());
+                    }
+                }
             }
+            if let Some(environment) = message.pluginExtensions.remove(ENVIRONMENT_EXTENSION) {
+                extensions.insert(ENVIRONMENT_EXTENSION.into(), environment);
+            }
+            message.pluginExtensions = extensions;
             // Repeated presentation/final commits must account only for newly persisted usage.
             // Read both sides under this transaction so stale runtime snapshots cannot reset totals.
             chat.inputTokens = chatRow.get::<_, i64>(1)? + message.inputTokens - messageRow.get::<_, i64>(1)?;

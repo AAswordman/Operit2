@@ -650,6 +650,8 @@
   "settingsSummaryEmpty": "Включите хотя бы один раздел.",
   "settingsSummaryRequired": "Укажите заголовок и инструкции раздела.",
   "settingsGlobalBehaviorChatLayoutSection": "Расположение элементов чата",
+  "settingsMinimalChatActivity": "Минимальный режим",
+  "settingsMinimalChatActivityDescription": "Сворачивать размышления и вызовы инструментов в одну строку для каждого ответа даже во время генерации. Нажмите на строку, чтобы увидеть шаги.",
   "settingsGlobalBehaviorChatScrollNavigatorOnLeft": "Навигатор сообщений слева",
   "settingsGlobalBehaviorChatScrollNavigatorOnLeftDescription": "Переместить навигатор сообщений с правой стороны чата на левую.",
   "settingsToolDisplaySection": "Отображение инструментов",
@@ -3221,6 +3223,14 @@
   "toolGroupThinkingCount": "{count} Размышления",
   "toolGroupCallCount": "{count, plural, one{{count} вызов} few{{count} вызова} many{{count} вызовов} other{{count} вызова}}",
   "toolGroupSearchCount": "{count} Поиск",
+  "toolGroupFailureCount": "Ошибок: {count}",
+  "@toolGroupFailureCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "toolEditedFileCount": "{count, plural, one{Изменён {count} файл} few{Изменено {count} файла} many{Изменено {count} файлов} other{Изменено {count} файла}}",
   "toolViewChanges": "Посмотреть изменения",
   "toolViewFileDiff": "Посмотреть Дифф для {fileName}",

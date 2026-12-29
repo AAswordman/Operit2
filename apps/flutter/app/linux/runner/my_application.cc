@@ -97,6 +97,37 @@ static void register_plugin_sdk_activation() {
   }
 }
 
+/// Registers the installed Operit desktop build with this user's Chrome.
+static void register_moss_chrome_native_host() {
+  g_autoptr(GError) error = nullptr;
+  g_autofree gchar* executable = g_file_read_link("/proc/self/exe", &error);
+  if (executable == nullptr) {
+    g_warning("Cannot resolve Operit Chrome host executable: %s", error->message);
+    return;
+  }
+  g_autofree gchar* directory = g_build_filename(
+      g_get_user_config_dir(), "google-chrome", "NativeMessagingHosts", nullptr);
+  if (g_mkdir_with_parents(directory, 0700) != 0) {
+    g_warning("Cannot create the Chrome native host directory");
+    return;
+  }
+  g_autoptr(GString) content = g_string_new(
+      R"({"name":"app.operit.moss","description":"Operit MOSS","type":"stdio","path":")");
+  for (const gchar* character = executable; *character != '\0'; ++character) {
+    const auto byte = static_cast<unsigned char>(*character);
+    if (byte < 32) g_string_append_printf(content, "\\u%04x", static_cast<unsigned>(byte));
+    else {
+      if (*character == '\\' || *character == '"') g_string_append_c(content, '\\');
+      g_string_append_c(content, *character);
+    }
+  }
+  g_string_append(content, R"(","allowed_origins":["chrome-extension://ajelpdgfflpbdelhcaijbdbilmiffkmi/"]})");
+  g_autofree gchar* path = g_build_filename(directory, "app.operit.moss.json", nullptr);
+  if (!g_file_set_contents(path, content->str, content->len, &error)) {
+    g_warning("Cannot register the Operit MOSS Chrome native host: %s", error->message);
+  }
+}
+
 /// Publishes a desktop entry that starts the standalone data rescue route.
 static void register_data_rescue_desktop_entry() {
   g_autoptr(GError) error = nullptr;
@@ -214,6 +245,7 @@ static void my_application_startup(GApplication* application) {
   if (!has_data_rescue_argument(self)) {
     register_plugin_sdk_activation();
     register_data_rescue_desktop_entry();
+    register_moss_chrome_native_host();
   }
   // MyApplication* self = MY_APPLICATION(object);
 

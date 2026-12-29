@@ -118,7 +118,7 @@ class TopBarScope extends InheritedWidget {
   }
 }
 
-/// Exposes shell navigation controls to screens that render their own wide top bar.
+/// Exposes shell navigation controls to screens that render their own top bar.
 class TopBarShellScope extends InheritedWidget {
   const TopBarShellScope({
     super.key,
@@ -126,11 +126,17 @@ class TopBarShellScope extends InheritedWidget {
     required this.onGoBack,
     required this.appBarEntries,
     required this.onAppBarEntrySelected,
+    this.useTabletLayout = false,
+    this.isTabletSidebarExpanded = false,
+    this.onNavigationButtonPressed,
     required super.child,
   });
 
   final bool canGoBack;
   final VoidCallback onGoBack;
+  final bool useTabletLayout;
+  final bool isTabletSidebarExpanded;
+  final VoidCallback? onNavigationButtonPressed;
   final List<NavigationEntrySpec> appBarEntries;
   final ValueChanged<NavigationEntrySpec> onAppBarEntrySelected;
 
@@ -142,6 +148,9 @@ class TopBarShellScope extends InheritedWidget {
   bool updateShouldNotify(TopBarShellScope oldWidget) {
     return canGoBack != oldWidget.canGoBack ||
         onGoBack != oldWidget.onGoBack ||
+        useTabletLayout != oldWidget.useTabletLayout ||
+        isTabletSidebarExpanded != oldWidget.isTabletSidebarExpanded ||
+        onNavigationButtonPressed != oldWidget.onNavigationButtonPressed ||
         appBarEntries != oldWidget.appBarEntries ||
         onAppBarEntrySelected != oldWidget.onAppBarEntrySelected;
   }

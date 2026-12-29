@@ -1,4 +1,4 @@
-import { config, join, memoryPath, type Binding } from "./config";
+import { config, join, memoryPath, MOSS_CHAT_ID, type Binding } from "./config";
 
 /** Refreshes project context in the main runtime, including edits made since the last request. */
 export async function composeContext(request: { binding: Binding }): Promise<string> {
@@ -29,7 +29,7 @@ export async function composeContext(request: { binding: Binding }): Promise<str
 /** Prepends fresh coding instructions to the same system prompt used by character cards. */
 export async function onCodingPrompt(event: ToolPkg.SystemPromptComposeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
     const payload = event.eventPayload;
-    if (payload.toolsEnabled === false || payload.stage !== "compose_system_prompt_sections" || payload.promptFunctionType !== "CHAT" || !payload.chatId) return null;
+    if (payload.toolsEnabled === false || payload.stage !== "compose_system_prompt_sections" || payload.promptFunctionType !== "CHAT" || !payload.chatId || payload.chatId === MOSS_CHAT_ID) return null;
     if (typeof payload.systemPrompt !== "string") throw new Error("Coding Suite requires the composed system prompt");
     const binding = promptBinding(payload.metadata);
     const content = await ToolPkg.ipc.call<{ binding: Binding }, string>("coding.context", { binding }, { targetRuntime: "main" });
@@ -39,7 +39,7 @@ export async function onCodingPrompt(event: ToolPkg.SystemPromptComposeHookEvent
 /** Records the memory destination without changing the persisted model input. */
 export async function onCodingBinding(event: ToolPkg.PromptFinalizeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
     const payload = event.eventPayload;
-    if (payload.stage !== "before_send_to_model" || payload.promptFunctionType !== "CHAT" || !payload.chatId) return null;
+    if (payload.stage !== "before_send_to_model" || payload.promptFunctionType !== "CHAT" || !payload.chatId || payload.chatId === MOSS_CHAT_ID) return null;
     const binding = payload.toolsEnabled === false ? null : promptBinding(payload.metadata);
     await ToolPkg.ipc.call("coding.binding", { chatId: payload.chatId, binding }, { targetRuntime: "main" });
     return null;
@@ -47,6 +47,7 @@ export async function onCodingBinding(event: ToolPkg.PromptFinalizeHookEvent): P
 
 /** Clears the previous destination on tool-free sends so later summaries cannot reach an old project. */
 export async function recordBinding({ chatId, binding }: { chatId: string; binding: Binding | null }): Promise<void> {
+    if (chatId === MOSS_CHAT_ID) return;
     const settings = await config();
     const previous = settings.bindings[chatId];
     if (previous?.base === binding?.base && previous?.workspace === binding?.workspace) return;

@@ -62,7 +62,10 @@ pub(crate) fn rescue_secret_store(
 }
 
 #[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
-mod desktop_gateway;
+pub(crate) mod desktop_gateway;
+
+#[cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))]
+pub(crate) use selected::default_native_storage_roots;
 
 /// Admits and switches a desktop identity while preserving the bridge transport.
 #[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]

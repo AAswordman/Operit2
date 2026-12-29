@@ -80,6 +80,43 @@ async function summary(f, timestamp = 200, variant = 0) {
   } });
 }
 
+test('MOSS does not read project instructions, create bindings or enqueue coding history', async () => {
+  const f = fixture();
+  f.files.set('/operitapp/workspaces/project/AGENTS.md', 'ordinary workspace only');
+  const input = event('moss-main');
+  assert.equal(await f.send(input), null);
+  assert.deepEqual(f.reads, []);
+  assert.equal(f.state.settings, null);
+  await f.main.onCodingMessage({ eventName: 'message_persisted', eventPayload: {
+    chatId: 'moss-main', sender: 'ai', timestamp: 300, selectedVariantIndex: 0, content: 'received',
+  } });
+  assert.equal(f.state.settings, null);
+  const ordinary = await f.send(event('moss-main-branch'));
+  assert.match(ordinary.systemPrompt, /ordinary workspace only/);
+});
+
+test('upgrade retires only MOSS jobs before retry and preserves ordinary timelines', async () => {
+  const old = fixture();
+  await old.send();
+  await reply(old);
+  const settings = structuredClone(old.state.settings);
+  settings.bindings['moss-main'] = { base: '/operitapp/outputs/old', workspace: null };
+  const path = '/operitapp/outputs/old/.operit/coding-memory.md';
+  settings.jobs.unshift({ ...settings.jobs[0], chatId: 'moss-main', id: 'moss-main:300:0',
+    path, summary: 'unwanted', error: 'retry pending' });
+  const f = fixture(settings);
+  f.files.set(path, 'stored before upgrade');
+  await f.main.settingsRequest({ action: 'retry' });
+  assert.equal(f.state.settings.bindings['moss-main'], undefined);
+  assert.equal(f.state.settings.jobs.length, 1);
+  assert.equal(f.state.settings.jobs[0].chatId, 'chat-a');
+  await f.main.onCodingClock();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.files.get(path), 'stored before upgrade');
+  assert.equal(f.state.settings.jobs.length, 0);
+});
+
 test('fresh AGENTS.md and plain prompt edits appear without reading the timeline', async () => {
   const f = fixture();
   const path = '/operitapp/workspaces/project/AGENTS.md';
@@ -115,18 +152,18 @@ test('send and independent estimates compose the same single system prompt witho
   assert.equal(f.state.settings.bindings['chat-a'].workspace, '/operitapp/workspaces/project');
 });
 
-test('time is persisted as an input attachment and never regenerated at send time', async () => {
-  const f = fixture(), input = f.hooks.find(hook => hook.kind === 'input');
-  const payload = { stage: 'before_process', chatId: 'chat-a', processedInput: 'Fix cancellation' };
-  const persisted = JSON.parse(JSON.stringify({ content: await input.function({ eventPayload: payload }) }));
-  assert.match(persisted.content, /^Fix cancellation\n\n<attachment id="coding_time" filename="Time" type="text\/plain" size="37">Current time \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z<\/attachment>$/);
-  assert.equal(await input.function({ eventPayload: { ...payload, processedInput: persisted.content } }), null);
-  for (const processedInput of [persisted.content, 'Next question']) {
-    assert.equal(await f.main.onCodingBinding({ eventPayload: { ...event().eventPayload,
-      stage: 'before_send_to_model', processedInput } }), null);
-  }
-  for (const patch of [{ stage: 'after_process' }, { chatId: null }, { processedInput: '  ' }]) {
-    assert.equal(await input.function({ eventPayload: { ...payload, ...patch } }), null);
+test('prompt composition and finalization preserve user input without a generated time attachment', async () => {
+  const f = fixture();
+  assert.equal(f.hooks.filter(hook => hook.kind === 'input').length, 0);
+  for (const processedInput of ['Fix cancellation', 'Next question']) {
+    const request = event();
+    request.eventPayload.processedInput = processedInput;
+    const result = await f.send(request);
+    assert.equal(request.eventPayload.processedInput, processedInput);
+    assert.equal(result.processedInput, undefined);
+    assert.doesNotMatch(result.systemPrompt, /coding_time|Current time \d{4}-/);
+    assert.equal(await f.main.onCodingBinding({ eventPayload: { ...request.eventPayload,
+      stage: 'before_send_to_model' } }), null);
   }
 });
 

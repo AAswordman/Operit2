@@ -162,7 +162,7 @@ impl WorkspaceService {
     }
 
     /// Reads an address through the same routing and VFS as all file operations.
-    /// Received files are local; sourceNode is only a fallback for absent content.
+    /// A source with preferLocal=false pins the read to the selected device.
     pub fn readFileBytes(&self, path: String, directory: Option<String>, sourceNode: Option<String>, localOnly: bool, preferLocal: bool)
         -> impl std::future::Future<Output = Result<operit_link::CoreBuffer, String>> + 'static {
         let service = self.clone();
@@ -347,11 +347,12 @@ impl WorkspaceService {
     /// Previews this device's first download without reading any remote file body.
     #[allow(non_snake_case)]
     pub fn chatDownloadSummary(&self, chatId: String) -> Result<operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary, String> {
-        self.workspaceSyncStore().downloadSummary(&self.chatSyncRoots(&chatId)?)
+        let store = self.workspaceSyncStore();
+        store.downloadSummary(&store.automaticRoots(&self.chatSyncRoots(&chatId)?)?)
     }
 
-    /// Opens this chat's local file sync, automatically activating small downloads.
-    /// The returned summary requests confirmation only when activation is still needed.
+    /// Automatic activation includes Moss inputs but leaves result bytes on
+    /// their source node. Cards read the selected file via readFileBytes.
     #[allow(non_snake_case)]
     pub fn prepareChatFileDownload(&self, chatId: String) -> impl std::future::Future<Output = Result<operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary, String>> + 'static {
         let service = self.clone();
@@ -361,13 +362,14 @@ impl WorkspaceService {
         }
     }
 
-    /// Consent is local to this device and shared by chats using the same roots.
+    /// Confirm only the scope shown by prepareChatFileDownload. Consent to
+    /// download an attachment must not also subscribe to all MOSS reports.
     #[allow(non_snake_case)]
     pub fn enableChatFileSync(&self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         let service = self.clone();
         async move {
             let inventory = service.workspaceSyncStore().inventory().await;
-            inventory.subscribe(&service.chatSyncRoots(&chatId)?)
+            inventory.subscribeAutomatically(&service.chatSyncRoots(&chatId)?)
         }
     }
 
@@ -376,12 +378,15 @@ impl WorkspaceService {
     pub(crate) async fn prepareChatFileSync(&self, chatId: String) -> Result<usize, String> {
         let roots = self.chatSyncRoots(&chatId)?;
         let store = self.workspaceSyncStore();
-        store.inventory().await.subscribe(&roots)?;
-        store.pendingFileCount(&roots)
+        let selected = store.automaticRoots(&roots)?;
+        store.inventory().await.subscribeAutomatically(&roots)?;
+        store.pendingFileCount(&selected)
     }
 
     pub(crate) async fn chatFileSyncBoundary(&self, chatId: String) -> Result<serde_json::Value, String> {
-        serde_json::to_value(self.workspaceSyncStore().inventory().await.fileReceipt(&self.chatSyncRoots(&chatId)?)?)
+        let store = self.workspaceSyncStore();
+        let roots = store.automaticRoots(&self.chatSyncRoots(&chatId)?)?;
+        serde_json::to_value(store.inventory().await.fileReceipt(&roots)?)
             .map_err(|e|e.to_string())
     }
 

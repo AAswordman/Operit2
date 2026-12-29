@@ -9,12 +9,16 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::ptr;
+use std::sync::Mutex;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_PIPE_BUSY, ERROR_PIPE_LISTENING};
+use windows_sys::Win32::Foundation::{
+    GetHandleInformation, LocalFree, SetHandleInformation, ERROR_PIPE_BUSY, ERROR_PIPE_LISTENING, HANDLE,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -22,6 +26,7 @@ use windows_sys::Win32::Security::{
     GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE, TOKEN_QUERY,
     TOKEN_USER,
 };
+use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcessToken, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, CREATE_NO_WINDOW,
 };
@@ -304,8 +309,51 @@ pub fn configure_hidden_command(command: &mut Command) {
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
+/// Borrows a launcher's standard pipe only for the duration of CreateProcess.
+/// The owner keeps the open handle and its original standard-stream assignment.
+struct LauncherPipe(HANDLE);
+
+impl LauncherPipe {
+    fn isolate(handle: HANDLE) -> io::Result<Option<Self>> {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE
+            || unsafe { GetFileType(handle) } != FILE_TYPE_PIPE
+        {
+            return Ok(None);
+        }
+        let mut flags = 0;
+        if unsafe { GetHandleInformation(handle, &mut flags) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if flags & HANDLE_FLAG_INHERIT == 0 {
+            return Ok(None);
+        }
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Some(Self(handle)))
+    }
+}
+
+impl Drop for LauncherPipe {
+    fn drop(&mut self) {
+        // Restore only the flag we changed, including on spawn or setup failure.
+        unsafe { SetHandleInformation(self.0, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+    }
+}
+
 /// Starts the daemon without a console or attachment to the invoking process group.
 pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    // DETACHED_PROCESS controls console attachment. Even with stdout/stderr
+    // redirected to gateway.out, extra inheritable pipe handles would keep a
+    // caller capturing `gateway start` from seeing EOF until the daemon exits.
+    // Serialize the short borrow so overlapping launches cannot restore early.
+    static SPAWN: Mutex<()> = Mutex::new(());
+    let _lock = SPAWN.lock().map_err(|_| io::Error::other("daemon spawn lock poisoned"))?;
+    let _pipes = [
+        LauncherPipe::isolate(io::stdin().as_raw_handle())?,
+        LauncherPipe::isolate(io::stdout().as_raw_handle())?,
+        LauncherPipe::isolate(io::stderr().as_raw_handle())?,
+    ];
     command
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()
@@ -337,6 +385,77 @@ mod tests {
 
     use super::transport_tests::TestEndpoint;
     use super::{connect, spawn_detached, termination_signal, ControlListener};
+
+    /// Exercise capture -> short-lived launcher -> long-lived redirected service.
+    #[test]
+    fn detached_service_releases_launcher_pipes() {
+        use std::fs;
+        use std::io::{self, Write};
+        use std::os::windows::io::AsRawHandle;
+        use std::path::PathBuf;
+        use std::time::Instant;
+        use windows_sys::Win32::Foundation::{
+            GetHandleInformation, SetHandleInformation, HANDLE_FLAG_INHERIT,
+        };
+
+        const DIR: &str = "OPERIT_DAEMON_CAPTURE_PROBE_DIR";
+        const SERVICE: &str = "OPERIT_DAEMON_CAPTURE_SERVICE";
+        const TEST: &str = "daemon::tests::detached_service_releases_launcher_pipes";
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", TEST, "--nocapture"]).stdin(Stdio::null());
+        if let Some(dir) = std::env::var_os(DIR).map(PathBuf::from) {
+            if std::env::var_os(SERVICE).is_some() {
+                writeln!(io::stdout(), "daemon stdout").unwrap();
+                writeln!(io::stderr(), "daemon stderr").unwrap();
+                fs::write(dir.join("ready"), []).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while dir.join("hold").exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                return;
+            }
+
+            // Only this isolated launcher has its pipe flags changed by the test.
+            let pipes = [io::stdout().as_raw_handle(), io::stderr().as_raw_handle()];
+            for pipe in pipes {
+                assert_ne!(unsafe { SetHandleInformation(pipe, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }, 0);
+            }
+            let check_flags = || {
+                for pipe in pipes {
+                    let mut flags = 0;
+                    assert_ne!(unsafe { GetHandleInformation(pipe, &mut flags) }, 0);
+                    assert_ne!(flags & HANDLE_FLAG_INHERIT, 0);
+                }
+            };
+            assert!(spawn_detached(&mut Command::new(dir.join("absent.exe"))).is_err());
+            check_flags();
+            let log = fs::File::create(dir.join("daemon.log")).unwrap();
+            command.env(SERVICE, "1").stderr(log.try_clone().unwrap()).stdout(log);
+            let _service = spawn_detached(&mut command).unwrap();
+            check_flags();
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("hold"), []).unwrap();
+        command.env(DIR, dir.path()).env_remove(SERVICE);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let _ = tx.send(command.output());
+        });
+        let result = rx.recv_timeout(Duration::from_secs(10));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !dir.path().join("ready").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        fs::remove_file(dir.path().join("hold")).unwrap();
+        let output = result.expect("launcher pipes still open while daemon is running").unwrap();
+        reader.join().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(dir.path().join("ready").exists());
+        let log = fs::read_to_string(dir.path().join("daemon.log")).unwrap();
+        assert!(log.contains("daemon stdout") && log.contains("daemon stderr"));
+    }
 
     /// Injects the delayed Windows completion before data and again after it.
     #[tokio::test]

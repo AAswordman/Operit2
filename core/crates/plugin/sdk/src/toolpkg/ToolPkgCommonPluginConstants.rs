@@ -108,6 +108,8 @@ pub const TOOLPKG_NAV_SURFACE_CHAT_INPUT_MENU: &str = "chat_input_menu";
 pub const TOOLPKG_NAV_SURFACE_CHAT_INPUT_MENU_SECTIONS: &str = "chat_input_menu_sections";
 /// Embeds plugin-owned content after an individual versioned chat message.
 pub const TOOLPKG_NAV_SURFACE_CHAT_MESSAGE_AFTER: &str = "chat_message_after";
+/// Embeds a MOSS memory visualization using only aggregate category statistics.
+pub const TOOLPKG_NAV_SURFACE_MOSS_MEMORY_VIEW: &str = "moss_memory_view";
 /// Opens plugin-owned pages inside the workspace without sidebar docking ownership.
 pub const TOOLPKG_NAV_SURFACE_WORKSPACE: &str = "workspace";
 /// Opens workspace files with matching filename extensions in a Compose route.
@@ -123,6 +125,7 @@ pub(crate) fn isToolPkgEmbeddedUiSurface(surface: &str) -> bool {
         | TOOLPKG_NAV_SURFACE_CHAT_INPUT_MENU
         | TOOLPKG_NAV_SURFACE_CHAT_INPUT_MENU_SECTIONS
         | TOOLPKG_NAV_SURFACE_CHAT_MESSAGE_AFTER
+        | TOOLPKG_NAV_SURFACE_MOSS_MEMORY_VIEW
         | TOOLPKG_NAV_SURFACE_WORKSPACE
         | TOOLPKG_NAV_SURFACE_WORKSPACE_FILE
         | TOOLPKG_NAV_SURFACE_WORKSPACE_HOME
@@ -142,6 +145,7 @@ pub(crate) fn requireToolPkgNavigationSurface(surface: &str) -> Result<(), Strin
         | TOOLPKG_NAV_SURFACE_CHAT_INPUT_MENU
         | TOOLPKG_NAV_SURFACE_CHAT_INPUT_MENU_SECTIONS
         | TOOLPKG_NAV_SURFACE_CHAT_MESSAGE_AFTER
+        | TOOLPKG_NAV_SURFACE_MOSS_MEMORY_VIEW
         | TOOLPKG_NAV_SURFACE_WORKSPACE
         | TOOLPKG_NAV_SURFACE_WORKSPACE_FILE
         | TOOLPKG_NAV_SURFACE_WORKSPACE_HOME => Ok(()),
@@ -155,4 +159,14 @@ pub const TOOLPKG_CHAT_COMPOSER_SLOT_ABOVE_INPUT: &str = "above_input";
 #[allow(non_snake_case)]
 pub fn buildToolPkgRouteId(containerPackageName: &str, uiRouteId: &str) -> String {
     format!("toolpkg:{containerPackageName}:ui:{uiRouteId}")
+}
+
+#[test]
+fn moss_memory_view_uses_the_embedded_route_contract() {
+    use crate::js_sdk::toolpkg::ToolPkgNavigationSurface;
+    let name = TOOLPKG_NAV_SURFACE_MOSS_MEMORY_VIEW;
+    assert!(isToolPkgEmbeddedUiSurface(name));
+    assert!(requireToolPkgNavigationSurface(name).is_ok());
+    assert!(requireToolPkgNavigationSurface("moss_memory_view ").is_err());
+    assert_eq!(serde_json::to_value(ToolPkgNavigationSurface::MossMemoryView).unwrap(), name);
 }

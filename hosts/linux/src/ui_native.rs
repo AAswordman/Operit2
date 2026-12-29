@@ -170,15 +170,17 @@ fn read_outputs(output: &mut impl Read, dispatch: &Mutex<Dispatch>) -> Result<()
 }
 pub struct LinuxUiAutomationHost {
     storage: PathBuf,
+    browser_activity: crate::chromium_browser::BrowserActivity,
     worker: Mutex<Option<Worker>>,
     selection: Mutex<Option<String>>,
     control: Mutex<Option<String>>,
 }
 impl LinuxUiAutomationHost {
     /// Defers native desktop initialization until the first requested operation.
-    pub fn new(storage: PathBuf) -> Self {
+    pub fn new(storage: PathBuf, browser_activity: crate::chromium_browser::BrowserActivity) -> Self {
         Self {
             storage,
+            browser_activity,
             worker: Mutex::new(None),
             selection: Mutex::new(None),
             control: Mutex::new(None),
@@ -356,11 +358,14 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         if control.as_deref() != Some(control_id) {
             return Err(HostError::new("This manual control lease has ended"));
         }
-        self.invoke(
+        let result = self.invoke(
             "interact_surface",
             serde_json::json!({"target_window_id":window_id,"inputs":inputs}),
-        )
-        .map(|_| ())
+        )?;
+        if result["browserInput"] == true {
+            self.browser_activity.touch();
+        }
+        Ok(())
     }
     /// Reads compressed native pixels independently of automation selection.
     async fn capture_surface(
@@ -505,7 +510,7 @@ mod tests {
     fn replies_remain_independent_of_video_consumption() {
         let video_id = u64::MAX;
         let request_id = 1u64 << 60;
-        let (video_send, video_receive) = mpsc::sync_channel(4);
+        let (video_send, video_receive) = flume::bounded::<VideoOutput>(4);
         let (reply_send, reply_receive) = mpsc::sync_channel(1);
         let mut state = Dispatch::default();
         state.videos.insert(video_id, video_send);

@@ -1021,7 +1021,7 @@ async fn serve_gateway_connection(
                 Err(error) => respond(stream, ControlResponse::error(error)).await,
             }
         }
-        "attach" | "peer-connection-code" | "link" => {
+        "attach" | "peer-connection-code" | "link" | "moss-chrome-ticket" => {
             let dispatch = match resolve_dispatch(&identities, &request, &options, &status).await {
                 Ok(dispatch) => dispatch,
                 Err(response) => return respond(stream, response).await,
@@ -1272,6 +1272,20 @@ async fn dispatch_identity_operation(
     commands: Arc<AtomicU64>,
 ) -> ControlResponse {
     match request.op.as_str() {
+        "moss-chrome-ticket" => {
+            let Some(host) = client.hostManager().managedBrowserHost.as_ref() else {
+                return ControlResponse::error("This Core has no Chrome extension host.");
+            };
+            let ticket = match request.argv.as_slice() {
+                [] => host.begin_extension_pairing(),
+                [mode] if mode == "automatic" => host.begin_automatic_extension_pairing(),
+                _ => return ControlResponse::error("Unrecognized Chrome connection mode."),
+            };
+            match ticket {
+                Ok(ticket) => ControlResponse::typed(serde_json::json!({ "ticket": ticket })),
+                Err(error) => ControlResponse::error(error.message),
+            }
+        }
         "peer-connection-code" => {
             let mut proxy = GeneratedCoreProxy::new(SharedLocalCore(client));
             match Box::pin(
@@ -1775,9 +1789,9 @@ pub(crate) async fn run_deprecated(args: &[String]) -> Result<(), String> {
 
 /// Prints the supported gateway commands.
 fn print_usage() {
-    println!("operit2 gateway run [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
-    println!("operit2 gateway start [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
-    println!("operit2 gateway restart [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
+    println!("operit2 gateway run [--activate-current] [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
+    println!("operit2 gateway start [--activate-current] [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
+    println!("operit2 gateway restart [--activate-current] [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
     println!("operit2 gateway status [--json]");
     println!("operit2 gateway managed-version");
     println!("operit2 gateway stop [--json]");
@@ -1790,6 +1804,8 @@ fn print_usage() {
     println!();
     println!("One gateway hosts every identity on this device; identity Cores");
     println!("assemble lazily when the first request for them arrives.");
+    println!("--activate-current assembles the selected identity before readiness");
+    println!("so an unattended worker starts its saved listeners and tasks on boot.");
     println!("Routed `operit2 cli ...` commands use the owner's control channel.");
     println!("'operit2 daemon ...' is a deprecated alias for 'operit2 gateway ...'.");
 }
@@ -1809,6 +1825,7 @@ async fn restart_command(args: &[String], json: bool) -> Result<(), String> {
 
 #[derive(Default)]
 struct RunOptions {
+    activate_current: bool,
     no_listen: bool,
     listen: Vec<PeerTransport>,
     join_nodes: Vec<String>,
@@ -1821,6 +1838,10 @@ impl RunOptions {
         let mut index = 0;
         while index < args.len() {
             match args[index].as_str() {
+                "--activate-current" => {
+                    options.activate_current = true;
+                    index += 1;
+                }
                 "--no-listen" => {
                     options.no_listen = true;
                     index += 1;
@@ -1940,8 +1961,8 @@ fn tool_to_permission_payload(tool: &AITool) -> RuntimeHostInteractionToolPermis
 /// signal arrives. Client disconnects never stop the process: frontends may
 /// detach for many reasons (SSH drops, terminal closes, app restarts) and a
 /// running Core must stay available to whatever attaches next. The socket
-/// binds before any Core exists; identity Cores assemble lazily on the first
-/// request that names them.
+/// binds before any Core exists. Only an explicit service startup option
+/// activates the selected identity in advance of incoming requests.
 async fn run_foreground(args: &[String]) -> Result<(), String> {
     let options = RunOptions::parse(args)?;
     let guard = GatewayDeviceGuard::acquire("gateway")?;
@@ -1950,20 +1971,6 @@ async fn run_foreground(args: &[String]) -> Result<(), String> {
     // TUIs may resume their auto-restart supervisor from here on.
     clear_manual_stop_marker(guard.paths());
     let server = GatewayControlServer::bind(guard.status(), options)?;
-    guard.mark_ready()?;
-    AppLogger::i(
-        "Gateway",
-        &format!(
-            "gateway ready pid={} socket={}",
-            std::process::id(),
-            guard.paths().socket_path.display()
-        ),
-    );
-    println!(
-        "gateway ready (pid {}, socket {})",
-        std::process::id(),
-        guard.paths().socket_path.display()
-    );
     let identities = server.identities();
     let result = async {
         let shutdown = server.shutdown_token();
@@ -1972,6 +1979,28 @@ async fn run_foreground(args: &[String]) -> Result<(), String> {
         let local = tokio::task::LocalSet::new();
         local
             .run_until(async {
+                if server.options.activate_current {
+                    let (selected, _, _) = active_cli_identity();
+                    identities.core_for(&selected.id, &server.options).await?;
+                    guard.status.mutate(|state| {
+                        state.identities = identities.statuses();
+                    })?;
+                }
+                guard.refresh_log_path()?;
+                guard.mark_ready()?;
+                AppLogger::i(
+                    "Gateway",
+                    &format!(
+                        "gateway ready pid={} socket={}",
+                        std::process::id(),
+                        guard.paths().socket_path.display()
+                    ),
+                );
+                println!(
+                    "gateway ready (pid {}, socket {})",
+                    std::process::id(),
+                    guard.paths().socket_path.display()
+                );
                 let mut server_task = server.spawn_local();
                 let outcome = tokio::select! {
                     biased;
@@ -2094,9 +2123,15 @@ async fn start_listeners(
 
 /// Starts a detached device gateway and waits for its ready status.
 async fn start_background(args: &[String], announce: bool) -> Result<(), String> {
-    RunOptions::parse(args)?;
+    let options = RunOptions::parse(args)?;
     let paths = GatewayDevicePaths::resolve()?;
     if let Some(status) = query_device_status(&paths).await? {
+        if options.activate_current {
+            let (selected, _, _) = active_cli_identity();
+            if !status.identities.iter().any(|i| i.identity_id == selected.id && i.state == "ready") {
+                return Err("Gateway already running without the selected identity. Use gateway restart --activate-current to activate it at startup.".into());
+            }
+        }
         if announce {
             println!(
                 "gateway already running (pid {}, state {})",
@@ -2403,6 +2438,16 @@ fn now_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_identity_activation_is_explicit_and_keeps_network_options_independent() {
+        assert!(!RunOptions::parse(&[]).unwrap().activate_current);
+        let service = RunOptions::parse(&["--activate-current".into()]).unwrap();
+        assert!(service.activate_current && service.listen.is_empty() && service.join_nodes.is_empty());
+        let offline = RunOptions::parse(&["--no-listen".into(), "--activate-current".into()]).unwrap();
+        assert!(offline.activate_current && offline.no_listen);
+        assert!(RunOptions::parse(&["--activate-current".into(), "unknown".into()]).is_err());
+    }
 
     /// The manual-stop marker round-trips through the identity paths so an
     /// explicit stop survives until the next gateway becomes owner. Client

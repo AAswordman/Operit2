@@ -11,6 +11,7 @@ mod market;
 mod mcp;
 mod model;
 mod model_options;
+mod moss;
 mod package;
 mod plugin;
 mod prefs;
@@ -89,6 +90,8 @@ async fn run_core_owned_command(
         }
         BuiltinRoot::Terminal => terminal::run_terminal_command(application, args, output).await,
         BuiltinRoot::Theme => theme::run_theme_command(application, args, output),
+        BuiltinRoot::Extension if args.first().is_some_and(|arg| arg == "moss") =>
+            moss::run(application, &args[1..], output).await,
         BuiltinRoot::Extension => extension::run_extension_command(application, args, output).await,
         BuiltinRoot::Tool => tool::run_tool_command(application, args, output).await,
         BuiltinRoot::Package => package::run_package_command(application, args, output).await,
@@ -147,6 +150,7 @@ fn print_core_usage(
     lines.extend([
         "operit2 link <discover|code|inspect|pair-start|pair-code|pair-finish|pair-cancel|connect|endpoint-set|peers|prompts|unpair|host|listen|stop|space|doctor|control>",
         "operit2 extension <list [kind] [--scope scope]|show <kind> <id>|move <kind> <id> <device|space> --yes>",
+        "operit2 extension moss <inspect|devices|select|configure|probe|query>",
         "operit2 <plugin|package|skill|mcp> scope <id> [device|space --yes]",
         "operit2 tool <list|show|exec>",
         "operit2 package <help|dir|list|more|load|show|import|enable|disable|use|exec>",

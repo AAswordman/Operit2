@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import 'package:operit2/core/proxy/ToolArguments.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../common/interactions/ChainedScrollController.dart';
@@ -465,7 +466,7 @@ class _ToolCallRowState extends State<ToolCallRow>
   /// Keeps manual choices when a tool receives its result.
   bool get _expanded =>
       _expandedByUser ??
-      (widget.autoExpandFileDiffs && widget.presentation.fileDiffs.isNotEmpty);
+      (!UserPreferencesManager.minimalChatActivity.value && widget.autoExpandFileDiffs && widget.presentation.fileDiffs.isNotEmpty);
 
   /// Retains only rows that the user has explicitly toggled.
   @override

@@ -1,5 +1,7 @@
 use crate::process::background_command;
 
+mod codex_desktop;
+
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -26,6 +28,10 @@ impl WindowsManagedRuntimeHost {
 }
 
 impl ManagedRuntimeHost for WindowsManagedRuntimeHost {
+    fn codex_desktop(&self) -> HostResult<std::sync::Arc<dyn operit_host_api::AgentDesktopWindow>> {
+        codex_desktop::bind()
+    }
+
     /// Launches external file, editor and terminal intents without constructing shell commands.
     fn openPath(&self, path: &str, action: RuntimePathAction) -> HostResult<()> {
         use std::os::windows::process::CommandExt;
@@ -125,8 +131,16 @@ impl ManagedRuntimeHost for WindowsManagedRuntimeHost {
         &self,
         request: RuntimeProcessRequest,
     ) -> HostResult<Box<dyn ManagedRuntimeProcess>> {
-        let executable = self
-            .resolveRuntimeExecutable(request.program.clone(), request.executablePath.as_deref())?;
+        // npm puts a POSIX script called "codex" next to codex.cmd.
+        // Own the actual stdio child without changing other command launches.
+        let executable = if request.executablePath.is_none()
+            && matches!(&request.program, ManagedRuntimeProgram::Command(name) if name == "codex")
+            && request.args == ["app-server", "--listen", "stdio://"]
+        {
+            codex_executable()?
+        } else {
+            self.resolveRuntimeExecutable(request.program.clone(), request.executablePath.as_deref())?
+        };
         let mut command = runtimeCommand(executable, request);
         command.stdin(Stdio::piped());
         command.stdout(Stdio::piped());
@@ -145,4 +159,24 @@ impl ManagedRuntimeHost for WindowsManagedRuntimeHost {
         let command = runtimeCommand(executable, request);
         NativeManagedRuntimeProcess::run(command)
     }
+}
+
+fn codex_executable() -> HostResult<String> {
+    let entry = findExecutable(&["codex.exe", "codex.cmd"])
+        .ok_or_else(|| HostError::new("Codex CLI is not installed on PATH"))?;
+    let path = Path::new(&entry);
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+        return Ok(entry);
+    }
+    let (package, target) = match env::consts::ARCH {
+        "x86_64" => ("codex-win32-x64", "x86_64-pc-windows-msvc"),
+        "aarch64" => ("codex-win32-arm64", "aarch64-pc-windows-msvc"),
+        _ => return Err(HostError::new("Unsupported Windows Codex architecture")),
+    };
+    let binary = path.with_file_name("node_modules").join("@openai/codex/node_modules/@openai")
+        .join(package).join("vendor").join(target).join("bin/codex.exe");
+    if !binary.is_file() {
+        return Err(HostError::new("The installed Codex CLI has no matching native executable"));
+    }
+    Ok(binary.to_string_lossy().into_owned())
 }

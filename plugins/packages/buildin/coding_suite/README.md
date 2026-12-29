@@ -44,6 +44,12 @@ destination.
 
 ## Project timeline
 
+The native MOSS conversation owns its own persona and learning. Its foreground
+and background work do not use the coding prompt or write project entries.
+Version 0.1.5 retires pending MOSS jobs and their coding destination on opening
+the plugin settings store. Existing Markdown files, other conversations and
+custom prompts are preserved.
+
 The sole human-readable memory file is `.operit/coding-memory.md`, relative to the
 bound workspace. Conversations in the same workspace share it. An unbound
 conversation uses the host's actual persistent conversation output directory,

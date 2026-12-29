@@ -11,6 +11,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use operit_host_api::{HostManager::HostManager, TimeUtils::currentTimeMillis};
 use operit_link::*;
 use operit_peer_link::{HostPeerLink, PeerConnection, PeerLink, PeerListener, PeerMessage};
+use operit_peer_link::relay_protocol::{self as relay_wire, RelayEnrollment, RelayInvitation};
 use operit_util::RuntimeStorageLayout::*;
 use serde::{Deserialize, Serialize};
 use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, Mutex, Weak}};
@@ -195,12 +196,15 @@ struct Pending {
     #[serde(default)] confirmationCode: Option<String>,
     #[serde(default)] qrJoinConsent: Option<QrJoinConsent>,
     #[serde(default)] invitationId: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relayInvitation: Option<RelayInvitation>,
 }
 #[derive(Clone)]
 struct PairingInvitation {
     id: String,
     secret: String,
     consent: QrJoinConsent,
+    relayEnrollment: Option<RelayEnrollment>,
 }
 #[derive(Serialize, Deserialize)]
 struct Hello {
@@ -296,6 +300,7 @@ struct State {
     availability: arc_swap::ArcSwapOption<availability::AvailabilityWorker>,
     discovery: discovery::DiscoveryState,
     lifecycle: AsyncMutex<()>,
+    enrollment: AsyncMutex<()>,
     connectLocks: arc_swap::ArcSwap<BTreeMap<String, Weak<AsyncMutex<()>>>>,
     /// Local protocol rejections pause dialing without persisting a Space policy change.
     protocolFailures: arc_swap::ArcSwap<BTreeMap<String, ProtocolFailure>>,
@@ -391,6 +396,7 @@ impl HostRuntimePeerService {
                 reconnect: Arc::default(),
                 discovery: discovery::DiscoveryState::default(),
                 lifecycle: AsyncMutex::new(()),
+                enrollment: AsyncMutex::new(()),
                 connectLocks: Default::default(),
                 protocolFailures: Default::default(),
                 pairingThrottle: AsyncMutex::new(PairingThrottle::default()),
@@ -407,12 +413,12 @@ impl HostRuntimePeerService {
     }
 
     /// Checks the known identity and the handshake result before creating a pairing transaction.
-    async fn startPairingWithInvitation(&self, target: PeerEndpoint, transport: Option<PeerTransport>, invitationId: Option<&str>) -> Result<PendingPairing, CoreLinkError> {
+    async fn startPairingWithInvitation(&self, target: PeerEndpoint, transport: Option<PeerTransport>, invitationId: Option<&str>, relay: Option<RelayInvitation>) -> Result<PendingPairing, CoreLinkError> {
         let _connection = self.reserveConnection()?;
         operit_util::AppLogger::AppLogger::i("RuntimePeerService", &format!(
             "pairing.start local={:?} target={:?} transport={transport:?} qr={} protocol=v{}",
             self.state.nodeId, target.nodeId, invitationId.is_some(), crate::PeerProtocol::VERSION));
-        if !target.nodeId.is_empty() {
+        if !target.nodeId.is_empty() && relay.is_none() {
             let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             self.ensureDeviceUnpaired(&target.nodeId)?;
         }
@@ -427,14 +433,14 @@ impl HostRuntimePeerService {
                 .map_err(error)?,
         };
         let mut endpoints = vec![(pairingAddressFor(&target.address, transport), transport)];
-        if !target.nodeId.is_empty() && isDiscoverableTransport(transport) {
+        if relay.is_none() && !target.nodeId.is_empty() && isDiscoverableTransport(transport) {
             for endpoint in self.discoveredPeerEndpoints(&target.nodeId) {
                 if !endpoints.contains(&endpoint) { endpoints.push(endpoint); }
             }
         }
         let mut retries = 0;
         let ((_, id, info, root, node), raw, address, transport) = loop {
-            let attempt = self.tryPeerEndpoints(&target.nodeId, &endpoints, |raw| {
+            let attempt = self.tryPeerEndpointsWithInvitation(&target.nodeId, &endpoints, relay.as_ref(), |raw| {
                 self.handshake(raw, "start", "", None, None, invitationId)
             });
             let result = self.timeout(std::time::Duration::from_millis(CONNECT_DEADLINE_MS), attempt).await
@@ -447,15 +453,15 @@ impl HostRuntimePeerService {
             }
         };
         raw.close().await;
-        self.savePendingOutbound(id, node, info, root, address, transport, invitationId)
+        self.savePendingOutbound(id, node, info, root, address, transport, invitationId, relay)
     }
 
     /// Records an authenticated start handshake for the shared PAKE confirmation.
     fn savePendingOutbound(&self, id: String, node: String, info: LinkDeviceInfo, root: Vec<u8>,
-        address: String, transport: PeerTransport, invitationId: Option<&str>) -> Result<PendingPairing, CoreLinkError> {
+        address: String, transport: PeerTransport, invitationId: Option<&str>, relayInvitation: Option<RelayInvitation>) -> Result<PendingPairing, CoreLinkError> {
         {
             let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            self.ensureDeviceUnpaired(&node)?;
+            if relayInvitation.is_none() { self.ensureDeviceUnpaired(&node)?; }
             self.state
                 .store
                 .putPending(
@@ -475,6 +481,7 @@ impl HostRuntimePeerService {
                         confirmationCode: None,
                         qrJoinConsent: None,
                         invitationId: invitationId.map(str::to_owned),
+                        relayInvitation,
                     },
                     currentTimeMillis(),
                     self.state.limits.pendingPairings,
@@ -501,6 +508,72 @@ impl HostRuntimePeerService {
                 return candidate;
             }
         }
+    }
+
+    fn issuePairingInvitation(&self, spaceId: &str, relayEnrollment: Option<RelayEnrollment>) -> Result<(String, String), CoreLinkError> {
+        let _mutation = self.state.mutation.lock().unwrap_or_else(|p| p.into_inner());
+        let id = uuid::Uuid::new_v4().to_string();
+        let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crypto::random()?);
+        let consent = QrJoinConsent { spaceId: spaceId.into(), expiresAt: currentTimeMillis() + PAIRING_LIFETIME_MS };
+        self.state.invitation.store(Some(Arc::new(PairingInvitation {
+            id: id.clone(), secret: secret.clone(), consent, relayEnrollment,
+        })));
+        Ok((id, secret))
+    }
+
+    async fn relayEnrollment(&self, config: &relay_wire::RelayConfig) -> Result<Option<RelayEnrollment>, CoreLinkError> {
+        self.timeout(std::time::Duration::from_secs(8),
+            operit_peer_link::relay::enrollment(&self.state.host, config)).await
+            .map_err(|_| CoreLinkError::new("RELAY_UNAVAILABLE", "Relay enrollment timed out"))?
+            .map_err(|_| CoreLinkError::new("RELAY_UNAVAILABLE", "Relay enrollment is unavailable"))
+    }
+
+    fn validateRelayInvitationTarget(&self, endpoint: &str, invitation: &RelayInvitation) -> Result<(), CoreLinkError> {
+        let (server, _) = relay_wire::parse_endpoint(endpoint).map_err(error)?;
+        if let Some(existing) = self.state.store.relayConfig().map_err(error)? {
+            if existing.server != server || existing.group().map_err(error)? != invitation.group {
+                return Err(CoreLinkError::new("RELAY_ENROLLMENT_CONFLICT", "This device already uses a different relay group"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that the authenticated reply names the exact scanned relay group.
+    fn validatePairingRelay(&self, pending: &Pending, enrollment: &RelayEnrollment) -> Result<(), CoreLinkError> {
+        enrollment.validate().map_err(error)?;
+        let (server, _) = relay_wire::parse_endpoint(&pending.endpoint).map_err(error)?;
+        let invitation = pending.relayInvitation.as_ref().ok_or_else(|| error("Missing relay invitation"))?;
+        if enrollment.server != server || relay_wire::digest("discovery-group", &enrollment.discoveryToken) != invitation.group {
+            return Err(error("Relay enrollment does not match the pairing invitation"));
+        }
+        Ok(())
+    }
+
+    async fn saveRelayEnrollment(&self, enrollment: RelayEnrollment) -> Result<(), CoreLinkError> {
+        let _lifecycle = self.state.lifecycle.lock().await;
+        let group = relay_wire::digest("discovery-group", &enrollment.discoveryToken);
+        if let Some(existing) = self.state.store.relayConfig().map_err(error)? {
+            if existing.server == enrollment.server && existing.group().map_err(error)? == group {
+                return Ok(());
+            }
+            return Err(CoreLinkError::new("RELAY_ENROLLMENT_CONFLICT", "This device already uses a different relay group"));
+        }
+        let config = relay_wire::RelayConfig {
+            server: enrollment.server,
+            accessToken: enrollment.accessToken,
+            discoveryToken: enrollment.discoveryToken,
+            receiverKey: relay_wire::digest("receiver-key", &BASE64.encode(crypto::random()?)),
+        };
+        self.state.store.saveRelayConfig(&Some(config)).map_err(error)
+    }
+
+    /// Starts a saved listener, including after a transient registration failure.
+    async fn ensureSavedRelayReceiver(&self) -> Result<(), CoreLinkError> {
+        let _lifecycle = self.state.lifecycle.lock().await;
+        if let Some(config) = self.state.store.relayConfig().map_err(error)? {
+            self.startRelayReceiver(&config).await?;
+        }
+        Ok(())
     }
     fn changed(&self) { let _ = self.state.changes.send(()); }
     fn track(&self, node: &str, raw: &Arc<dyn PeerConnection>) {
@@ -536,6 +609,47 @@ impl HostRuntimePeerService {
     fn ensureDeviceUnpaired(&self, peerNodeId: &str) -> Result<(), CoreLinkError> {
         if self.state.store.pairedPeers(&self.state.nodeId).map_err(error)?.iter().any(|peer| peer.nodeId == peerNodeId) {
             return Err(CoreLinkError::new("PEER_ALREADY_PAIRED", "Device is already paired"));
+        }
+        Ok(())
+    }
+    fn requireCurrentPairing(&self, node: &str) -> Result<(), CoreLinkError> {
+        if !self.hasPairing(node, PairingDirection::Either)? {
+            return Err(CoreLinkError::new("PEER_NOT_AUTHORIZED", "A current direct pairing is required"));
+        }
+        Ok(())
+    }
+
+    /// Provisions existing paired devices while they still share an authenticated link.
+    async fn enrollRelayFromPairedPeer(&self) -> Result<(), CoreLinkError> {
+        if self.state.store.relayConfig().map_err(error)?.is_some() || self.state.store.relayEnrollmentDisabled().map_err(error)? {
+            return Ok(());
+        }
+        let Ok(_enrollment) = self.state.enrollment.try_lock() else { return Ok(()); };
+        if self.state.store.relayConfig().map_err(error)?.is_some() || self.state.store.relayEnrollmentDisabled().map_err(error)? {
+            return Ok(());
+        }
+        for peer in self.activePeerNodeIds()? {
+            if !self.hasLiveChannel(&peer) || !self.hasPairing(&peer, PairingDirection::Either)? { continue; }
+            let Some(space) = self.router()?.spaceChannelScope(&peer)? else { continue; };
+            let request = RoutedCoreRequest {
+                spaceId: space.clone(), originNodeId: self.state.nodeId.clone(), targetNodeId: peer.clone(),
+                ttl: 0, routeKind: RoutedCoreRequestKind::Target,
+                payload: CoreCallRequest::new(nextCoreRouteRequestId("relay-enrollment"),
+                    crate::PeerRouter::SPACE_CONNECTION_TARGET, "relayEnrollment", CoreValue::Null),
+            };
+            let reply = self.timeout(std::time::Duration::from_secs(10), self.call(&peer, request)).await;
+            let Ok(CoreCallResponse { result: Ok(value), .. }) = reply else { continue; };
+            let Some(enrollment) = fromCoreValue::<Option<RelayEnrollment>>(value)
+                .map_err(|_| error("Invalid paired relay enrollment"))? else { continue; };
+            enrollment.validate().map_err(error)?;
+            self.requireCurrentPairing(&peer)?;
+            if self.router()?.spaceChannelScope(&peer)?.as_ref() != Some(&space) {
+                return Err(error("Space changed during relay enrollment"));
+            }
+            self.saveRelayEnrollment(enrollment).await?;
+            self.invalidateConnectionTopology();
+            self.changed();
+            break;
         }
         Ok(())
     }
@@ -619,6 +733,14 @@ impl HostRuntimePeerService {
     where F: Fn(Arc<dyn PeerConnection>) -> Fut,
         Fut: std::future::Future<Output = Result<T, CoreLinkError>>,
     {
+        self.tryPeerEndpointsWithInvitation(node, endpoints, None, authenticate).await
+    }
+
+    async fn tryPeerEndpointsWithInvitation<T, F, Fut>(&self, node: &str, endpoints: &[(String, PeerTransport)], invitation: Option<&RelayInvitation>, authenticate: F)
+        -> Result<(T, Arc<dyn PeerConnection>, String, PeerTransport), CoreLinkError>
+    where F: Fn(Arc<dyn PeerConnection>) -> Fut,
+        Fut: std::future::Future<Output = Result<T, CoreLinkError>>,
+    {
         use futures_util::{stream, StreamExt};
         use std::time::Duration;
 
@@ -638,7 +760,15 @@ impl HostRuntimePeerService {
                     _ => 10,
                 };
                 let endpoint = PeerEndpoint { nodeId: node.into(), address: address.clone() };
-                let opened = self.timeout(Duration::from_secs(seconds), self.raw(endpoint, transport)).await
+                let opening = async {
+                    if let Some(grant) = invitation.filter(|_| transport == PeerTransport::Relay) {
+                        let source = PeerEndpoint { nodeId: self.state.nodeId.clone(), address: String::new() };
+                        self.state.link.connectRelayInvitation(self.state.host.clone(), source, endpoint, grant).await.map_err(error)
+                    } else {
+                        self.raw(endpoint, transport).await
+                    }
+                };
+                let opened = self.timeout(Duration::from_secs(seconds), opening).await
                     .unwrap_or_else(|_| Err(CoreLinkError::new("PEER_CONNECT_TIMEOUT", "Peer connection timed out")));
                 (address, transport, opened)
             })
@@ -837,13 +967,33 @@ impl HostRuntimePeerService {
     async fn confirmOutboundPairing(&self, id: &str, code: &str) -> Result<PairedPeer, CoreLinkError> {
         let _connection = self.reserveConnection()?;
         let pending = self.beginPairingConfirmation(id, code)?;
+        let _enrollment = if pending.relayInvitation.is_some() {
+            Some(self.state.enrollment.lock().await)
+        } else { None };
+        if let Some(invitation) = &pending.relayInvitation {
+            self.validateRelayInvitationTarget(&pending.endpoint, invitation)?;
+        }
         let endpoints = [(pending.endpoint.clone(), pending.transport)];
         let root = &pending.root;
         // The shared deadline includes the encrypted commit acknowledgement.
-        let (secret, raw, _, _) = self.tryPeerEndpoints(&pending.peerNodeId, &endpoints, |raw| async move {
-            self.confirmPairing(&raw, id, code, root).await
+        let enrollmentExpected = pending.relayInvitation.is_some();
+        let (confirmed, raw, _, _) = self.tryPeerEndpointsWithInvitation(&pending.peerNodeId, &endpoints, pending.relayInvitation.as_ref(), |raw| async move {
+            self.confirmPairing(&raw, id, code, root, enrollmentExpected).await
         }).await?;
         raw.close().await;
+        let (secret, enrollment) = confirmed;
+        if let Some(enrollment) = &enrollment {
+            self.validatePairingRelay(&pending, enrollment)?;
+        }
+        let replaced = enrollmentExpected && self.hasPairing(&pending.peerNodeId, PairingDirection::Either)?;
+        if replaced {
+            self.disconnectPeer(&pending.peerNodeId).await?;
+        }
+        if let Some(enrollment) = enrollment {
+            self.pending(false, id)?;
+            self.saveRelayEnrollment(enrollment).await?;
+            self.invalidateConnectionTopology();
+        }
         self.commitPairingConfirmation(id, pending, secret)
     }
 
@@ -851,7 +1001,7 @@ impl HostRuntimePeerService {
     fn beginPairingConfirmation(&self, id: &str, code: &str) -> Result<Box<Pending>, CoreLinkError> {
         let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut pending = self.pending(false, id)?;
-        self.ensureDeviceUnpaired(&pending.peerNodeId)?;
+        if pending.relayInvitation.is_none() { self.ensureDeviceUnpaired(&pending.peerNodeId)?; }
         if pending.attempts >= PAIRING_MAX_ATTEMPTS {
             return Err(CoreLinkError::new("PAIRING_RATE_LIMITED", "PAIRING_RATE_LIMITED"));
         }
@@ -864,7 +1014,7 @@ impl HostRuntimePeerService {
     }
 
     /// Proves the receiver's code and obtains its acknowledgement of the commit marker.
-    async fn confirmPairing(&self, raw: &Arc<dyn PeerConnection>, id: &str, code: &str, root: &[u8]) -> Result<Vec<u8>, CoreLinkError> {
+    async fn confirmPairing(&self, raw: &Arc<dyn PeerConnection>, id: &str, code: &str, root: &[u8], enrollmentExpected: bool) -> Result<(Vec<u8>, Option<RelayEnrollment>), CoreLinkError> {
         let (channel, _, _, secret, _) = self.handshake(raw.clone(), "finish", id, Some(root), Some(code), None).await?;
         let requestId = CoreRequestId::new(uuid::Uuid::new_v4().to_string());
         let request = CoreCallRequest::new(requestId.0.clone(), HANDSHAKE, "finish",
@@ -872,8 +1022,11 @@ impl HostRuntimePeerService {
         channel.send(PeerMessage::Request(CoreLinkRequest::Call(request))).await?;
         match channel.receive().await? {
             Some(PeerMessage::Response(CoreLinkResponse::Call(response))) if response.requestId == requestId => {
-                response.result?;
-                Ok(secret)
+                let reply = response.result?;
+                let enrollment = if enrollmentExpected {
+                    Some(fromCoreValue::<RelayEnrollment>(reply).map_err(|_| error("Pairing relay enrollment is missing"))?)
+                } else { None };
+                Ok((secret, enrollment))
             }
             _ => Err(error("Confirmation response mismatch")),
         }
@@ -884,7 +1037,11 @@ impl HostRuntimePeerService {
         {
             let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             self.pending(false, id)?;
-            self.ensureDeviceUnpaired(&pending.peerNodeId)?;
+            let replacing = pending.relayInvitation.is_some()
+                && self.hasPairing(&pending.peerNodeId, PairingDirection::Either)?;
+            if replacing {
+                self.forgetPairingRecordsLocked(std::slice::from_ref(&pending.peerNodeId))?;
+            } else { self.ensureDeviceUnpaired(&pending.peerNodeId)?; }
             let space = self.router()?.spaceChannelScope(&pending.peerNodeId)?;
             if let Some(space) = space {
                 self.state.store.setAutomaticConnectionBlocked(&pending.peerNodeId, &space, false).map_err(error)?;
@@ -894,7 +1051,9 @@ impl HostRuntimePeerService {
                 peerDeviceInfo: pending.info.clone(), pairingServiceVersion: PAIRING_SERVICE_VERSION,
                 sessionSecret: BASE64.encode(&secret), transport: transportName(pending.transport).into(),
             }).map_err(error)?;
-            self.state.store.deleteRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, id).map_err(error)?;
+            if !replacing {
+                self.state.store.deleteRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, id).map_err(error)?;
+            }
             self.setPeerActive(&pending.peerNodeId, true);
         }
         self.changed();
@@ -1115,6 +1274,7 @@ impl HostRuntimePeerService {
                         confirmationCode: Some(match &invitation { Some(invitation) => invitation.secret.clone(), None => crypto::pairingCode()? }),
                         qrJoinConsent: invitation.as_ref().map(|invitation| invitation.consent.clone()),
                         invitationId: hello.invitationId.clone(),
+                        relayInvitation: None,
                     }, currentTimeMillis(), self.state.limits.pendingPairings).map_err(error)?;
                     self.changed();
                 }
@@ -1168,12 +1328,16 @@ impl HostRuntimePeerService {
             let result = (|| {
                 let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 let pending = self.pending(true, &id)?;
-                if let Some(invitationId) = &pending.invitationId {
+                let reply = if let Some(invitationId) = &pending.invitationId {
                     let invitation = self.state.invitation.load_full();
-                    if !invitation.as_ref().is_some_and(|invite| &invite.id == invitationId && invite.consent.expiresAt > currentTimeMillis()) {
-                        return Err(error("Pairing invitation expired or was already used"));
+                    let invitation = invitation.as_ref()
+                        .filter(|invite| &invite.id == invitationId && invite.consent.expiresAt > currentTimeMillis())
+                        .ok_or_else(|| error("Pairing invitation expired or was already used"))?;
+                    match &invitation.relayEnrollment {
+                        Some(enrollment) => toCoreValue(enrollment).map_err(|_| error("Cannot encode pairing relay enrollment"))?,
+                        None => CoreValue::Null,
                     }
-                }
+                } else { CoreValue::Null };
                 // Only a peer that entered the same code derives this key; a
                 // wrong guess fails here after the attempt was already counted.
                 crypto::verify(&sessionSecret, id.as_bytes(), b"finish", &proof)?;
@@ -1198,7 +1362,7 @@ impl HostRuntimePeerService {
                 if pending.invitationId.is_some() {
                     self.state.invitation.store(None);
                 }
-                Ok(CoreValue::Null)
+                Ok(reply)
             })();
             if replacing {
                 // The confirmation channel is intentionally not tracked yet;
@@ -1395,6 +1559,7 @@ impl RuntimePeerService for HostRuntimePeerService {
 
     /// Applies a relay registration without changing local port bindings or Space membership.
     async fn configureRelay(&self, server: &str, accessToken: &str, discoveryToken: &str) -> Result<(), CoreLinkError> {
+        let _enrollment = self.state.enrollment.lock().await;
         let _lifecycle = self.state.lifecycle.lock().await;
         if server.trim().is_empty() {
             {
@@ -1437,22 +1602,40 @@ impl RuntimePeerService for HostRuntimePeerService {
 
     /// Starts manual pairing with a receiver-displayed confirmation code.
     async fn startPairing(&self, target: PeerEndpoint, transport: Option<PeerTransport>) -> Result<PendingPairing, CoreLinkError> {
-        self.startPairingWithInvitation(target, transport, None).await
+        self.startPairingWithInvitation(target, transport, None, None).await
     }
 
     /// Starts QR pairing using the receiver's invitation identity.
     async fn startQrPairing(&self, target: PeerEndpoint, transport: PeerTransport, invitationId: &str) -> Result<PendingPairing, CoreLinkError> {
-        self.startPairingWithInvitation(target, Some(transport), Some(invitationId)).await
+        self.startPairingWithInvitation(target, Some(transport), Some(invitationId), None).await
+    }
+
+    async fn startRelayQrPairing(&self, target: PeerEndpoint, invitationId: &str, relay: RelayInvitation) -> Result<PendingPairing, CoreLinkError> {
+        self.validateRelayInvitationTarget(&target.address, &relay)?;
+        self.startPairingWithInvitation(target, Some(PeerTransport::Relay), Some(invitationId), Some(relay)).await
     }
 
     /// Rotates the QR invitation and binds it to the displayed Space for five minutes.
     fn pairingInvitation(&self, spaceId: &str) -> Result<(String, String), CoreLinkError> {
-        let _mutation = self.state.mutation.lock().unwrap_or_else(|p| p.into_inner());
-        let id = uuid::Uuid::new_v4().to_string();
-        let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crypto::random()?);
-        let consent = QrJoinConsent { spaceId: spaceId.into(), expiresAt: currentTimeMillis() + PAIRING_LIFETIME_MS };
-        self.state.invitation.store(Some(Arc::new(PairingInvitation { id: id.clone(), secret: secret.clone(), consent })));
-        Ok((id, secret))
+        self.issuePairingInvitation(spaceId, None)
+    }
+
+    async fn pairingConnectionInvitation(&self, spaceId: &str) -> Result<(String, String, Option<RelayInvitation>), CoreLinkError> {
+        let _lifecycle = self.state.lifecycle.lock().await;
+        let Some(config) = self.state.store.relayConfig().map_err(error)? else {
+            let (id, secret) = self.pairingInvitation(spaceId)?;
+            return Ok((id, secret, None));
+        };
+        if !self.state.listeners.lock().await.contains_key(&PeerTransport::Relay) {
+            return Err(CoreLinkError::new("RELAY_UNAVAILABLE", "Relay receiving is not running"));
+        }
+        let enrollment = self.relayEnrollment(&config).await?;
+        let relay = enrollment.as_ref().map(|grant| {
+            let receiver = relay_wire::digest("receiver", &config.receiverKey);
+            grant.invitation(&receiver, (currentTimeMillis() + PAIRING_LIFETIME_MS) as u64 / 1000)
+        });
+        let (id, secret) = self.issuePairingInvitation(spaceId, enrollment)?;
+        Ok((id, secret, relay))
     }
 
     /// Reads QR admission consent only from the peer's current inbound credential.
@@ -1631,6 +1814,17 @@ impl RuntimePeerService for HostRuntimePeerService {
     /// Explicit retries override a cached protocol pause and start fresh negotiation.
     async fn connectPeer(&self, peerNodeId: &str) -> Result<(), CoreLinkError> {
         self.clearPeerProtocolFailure(peerNodeId);
+        self.requirePeerConnectionAllowed(peerNodeId)?;
+        if !self.hasLiveChannel(peerNodeId)
+            && self.hasPairing(peerNodeId, PairingDirection::Outbound)?
+            && self.state.store.relayConfig().map_err(error)?.is_some()
+            && !self.relayDiscoveryPeers().iter().any(|peer| peer.nodeId == peerNodeId)
+        {
+            // A foreground request should not have to wait for the next directory refresh.
+            // The dial still verifies the existing pairing before using discovered coordinates.
+            // Directory availability does not invalidate a saved or LAN address.
+            let _ = self.refreshRelayDiscovery(3_000).await;
+        }
         self.acquireChannel(peerNodeId).await?;
         Ok(())
     }
@@ -1687,6 +1881,15 @@ impl RuntimePeerService for HostRuntimePeerService {
         Ok(())
     }
     fn outboundPeerNodeIds(&self) -> Result<BTreeSet<String>, CoreLinkError> { Ok(self.pairedPeers()?.into_iter().filter(|p| p.outbound).map(|p| p.nodeId).collect()) }
+    fn pairingSessionId(&self, node: &str) -> Result<Option<String>, CoreLinkError> {
+        let _mutation = self.state.mutation.lock().unwrap_or_else(|p| p.into_inner());
+        let outbound = self.state.store.records::<StoredOutbound>(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH).map_err(error)?;
+        if let Some((id, _)) = outbound.into_iter().find(|(_, c)| c.peerNodeId == node && c.pairingServiceVersion == PAIRING_SERVICE_VERSION) {
+            return Ok(Some(id));
+        }
+        let inbound = self.state.store.records::<StoredInbound>(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH).map_err(error)?;
+        Ok(inbound.into_iter().find(|(_, c)| c.deviceId == node && c.pairingServiceVersion == PAIRING_SERVICE_VERSION).map(|(id, _)| id))
+    }
     fn activePeerNodeIds(&self) -> Result<BTreeSet<String>, CoreLinkError> { Ok((**self.state.active.load()).clone()) }
     /// Returns the same negotiation failures used to pause automatic dialing.
     fn peerProtocolFailures(&self) -> BTreeMap<String, CoreLinkError> {
@@ -2039,6 +2242,7 @@ mod single_channel_tests {
             lifecycle: AsyncMutex::new(()), mutation: Mutex::new(()),
             connectLocks: Default::default(),
             protocolFailures: Default::default(),
+            enrollment: AsyncMutex::new(()),
             discovery: discovery::DiscoveryState::default(),
             pairingThrottle: AsyncMutex::new(PairingThrottle::default()),
             invitation: Default::default(),

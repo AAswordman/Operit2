@@ -12,6 +12,9 @@ pub mod CoreNodeBindingStore;
 pub mod CoreNodeIdentityStore;
 #[path = "CoreSpaceStore.rs"]
 pub mod CoreSpaceStore;
+#[cfg(feature = "full")]
+#[path = "MossInterestStore.rs"]
+pub mod MossInterestStore;
 #[path = "NetworkControlReadModel.rs"]
 mod NetworkControlReadModel;
 #[path = "NetworkControlStore.rs"]

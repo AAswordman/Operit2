@@ -28,6 +28,11 @@ impl<T> ReverseStream<T> {
     pub async fn recv(&mut self) -> Option<T> {
         self.receiver.recv().await
     }
+
+    /// Reads a value already queued by the caller without waiting for another network turn.
+    pub fn try_recv(&mut self) -> Result<T, tokio::sync::mpsc::error::TryRecvError> {
+        self.receiver.try_recv()
+    }
 }
 
 impl<T> ReverseStreamSender<T> {

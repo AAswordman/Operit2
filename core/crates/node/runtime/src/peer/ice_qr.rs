@@ -409,10 +409,11 @@ impl HostRuntimePeerService {
                 String::new(),
                 PeerTransport::Ice,
                 Some(invitation),
+                None,
             )?;
             let pending = self.beginPairingConfirmation(&id, code)?;
-            let secret = match self.confirmPairing(&raw, &id, code, &pending.root).await {
-                Ok(secret) => secret,
+            let secret = match self.confirmPairing(&raw, &id, code, &pending.root, false).await {
+                Ok((secret, _)) => secret,
                 Err(failure) => {
                     self.cancelPairing(&id).await?;
                     return Err(failure);

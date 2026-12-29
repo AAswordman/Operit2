@@ -812,6 +812,11 @@ impl AsyncToolExecutor for ChatManagerToolExecutor {
 
     /// Creates local runtime futures on their owning scheduler and awaits only a Send receipt.
     fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, context: &'a ToolInvocationContext) -> ToolInvocationFuture<'a> {
+        if matches!(self.operation, ChatManagerToolOperation::GetChatMessages | ChatManagerToolOperation::GetChatMessagesRange) {
+            if let Err(error) = crate::tools::ToolRegistration::moss_inputs::history_access(context, &parameterValue(tool, "chat_id")) {
+                return Box::pin(async move { vec![toolError(tool, error)] });
+            }
+        }
         let tools = self.tools.clone();
         let operation = self.operation;
         let request = tool.clone();

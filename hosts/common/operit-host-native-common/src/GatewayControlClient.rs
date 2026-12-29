@@ -254,7 +254,8 @@ mod endpoint_tests {
 }
 
 /// Runs a bounded management exchange over the caller's platform Host transport.
-fn management_request(socket: &Path, request: ControlRequest, connector: &GatewayConnector) -> Result<ControlResponse, String> {
+/// Sends a narrow operation over the owner-local gateway control transport.
+pub fn management_request(socket: &Path, request: ControlRequest, connector: &GatewayConnector) -> Result<ControlResponse, String> {
     std::thread::scope(|scope| scope.spawn(|| {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
             .map_err(|error| error.to_string())?;
