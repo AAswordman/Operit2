@@ -10,11 +10,29 @@ import app.operit.embeddedshizuku.DirectProcessBinder
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.IOException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Owns real PTYs in a directly launched process without the Shizuku manager lifecycle. */
 internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
     companion object {
         const val DESCRIPTOR = "app.operit.AndroidTerminalProcess"
+
+        /**
+         * Long-lived PTY relays run on dedicated daemon threads, never on Host Service workers
+         * (limit 16). Idle threads retire after 60s and process exit reclaims them regardless.
+         */
+        private val relayThreads = AtomicInteger(0)
+        private val relayPool: java.util.concurrent.ThreadPoolExecutor = Executors.newCachedThreadPool { task ->
+            Thread(task, "pty-relay-${relayThreads.incrementAndGet()}").apply { isDaemon = true }
+        } as java.util.concurrent.ThreadPoolExecutor
+
+        private val relayExecutor: ExecutorService = relayPool.apply {
+            corePoolSize = 0
+            maximumPoolSize = 64
+        }
 
         /** Loads only the native Host, publishes to the owning app and runs the Binder endpoint. */
         @JvmStatic fun main(arguments: Array<String>) {
@@ -149,10 +167,8 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
             val pipeReader = ParcelFileDescriptor.AutoCloseInputStream(input[0])
             val pipeWriter = ParcelFileDescriptor.AutoCloseOutputStream(output[1])
             val session = Session(master, listOf(ptyReader, ptyWriter, pipeReader, pipeWriter))
-            HostTaskScheduler.executeServices(arrayOf(
-                Runnable { relay(pipeReader, ptyWriter) },
-                Runnable { relay(ptyReader, pipeWriter) },
-            ))
+            relayExecutor.execute { relay(pipeReader, ptyWriter) }
+            relayExecutor.execute { relay(ptyReader, pipeWriter) }
             sessions[pid] = session
             result.remove("fd")
             return result to listOf(output[0], input[1])
@@ -185,6 +201,10 @@ internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
     private fun relay(input: java.io.InputStream, output: java.io.OutputStream) {
         try { input.use { source -> output.use { destination -> source.copyTo(destination) } } }
         catch (_: IOException) { /* PTY hangup and session closure terminate the relay. */ }
+        finally {
+            runCatching { input.close() }
+            runCatching { output.close() }
+        }
     }
 
     /** Propagates native process failures rather than fabricating an app-shell session. */

@@ -15,6 +15,8 @@ class MainActivity : FlutterActivity() {
     val isExternalRuntime: Boolean get() = BuildConfig.OPERIT_EXTERNAL_RUNTIME
     companion object {
         private const val TAG = "OperitMainActivity"
+        private const val REFRESH_MODE_RETRY_INTERVAL_MS = 15_000L
+        private const val REFRESH_RATE_DROP_THRESHOLD_HZ = 20f
         const val NOTIFICATION_ACTIVATION_EXTRA = "app.operit.notificationActivation"
         @Volatile private var activeActivity: MainActivity? = null
 
@@ -29,6 +31,9 @@ class MainActivity : FlutterActivity() {
     internal val documentPickerRequest = DocumentPickerRequest()
     private var pendingNotificationActivation: Map<String, String>? = null
     private var notificationActivationReceiverReady = false
+    @Volatile private var appliedRefreshModeId: Int = 0
+    @Volatile private var lastAppliedModeListMaxHz: Float = 0f
+    @Volatile private var lastRefreshModeWriteAtMs: Long = 0L
     private var visibleBeforeLaunch = false
     private var returnAfterAssist = false
 
@@ -54,7 +59,7 @@ class MainActivity : FlutterActivity() {
         activeActivity = this
         recordLaunchActivation(intent)
         incomingFileChannel.receive(intent)
-        requestHighestRefreshRate()
+        requestHighestRefreshRate(fromResume = false)
     }
 
     /** Refreshes host activity state without overriding Flutter system bars. */
@@ -62,7 +67,7 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         visibleBeforeLaunch = true
         activeActivity = this
-        requestHighestRefreshRate()
+        requestHighestRefreshRate(fromResume = true)
     }
 
     override fun onDestroy() {
@@ -213,7 +218,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun requestHighestRefreshRate() {
+    private fun requestHighestRefreshRate(fromResume: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return
         }
@@ -229,13 +234,32 @@ class MainActivity : FlutterActivity() {
                 ?: return
 
         if (preferredMode.modeId == currentMode.modeId) {
+            appliedRefreshModeId = preferredMode.modeId
+            return
+        }
+
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val appliedModeUnchanged = appliedRefreshModeId != 0 &&
+            lastAppliedModeListMaxHz > 0f &&
+            lastAppliedModeListMaxHz == preferredMode.refreshRate &&
+            preferredMode.modeId == appliedRefreshModeId
+        val throttled = lastRefreshModeWriteAtMs != 0L &&
+            nowMs - lastRefreshModeWriteAtMs < REFRESH_MODE_RETRY_INTERVAL_MS
+        val mildlyDowngraded = appliedRefreshModeId != 0 &&
+            (preferredMode.refreshRate - currentMode.refreshRate) < REFRESH_RATE_DROP_THRESHOLD_HZ
+        if (fromResume && (appliedModeUnchanged || mildlyDowngraded || throttled)) {
             return
         }
 
         val attributes = window.attributes
         if (attributes.preferredDisplayModeId == preferredMode.modeId) {
+            appliedRefreshModeId = preferredMode.modeId
+            lastAppliedModeListMaxHz = preferredMode.refreshRate
             return
         }
+        lastRefreshModeWriteAtMs = nowMs
+        appliedRefreshModeId = preferredMode.modeId
+        lastAppliedModeListMaxHz = preferredMode.refreshRate
         attributes.preferredDisplayModeId = preferredMode.modeId
         window.attributes = attributes
         Log.i(
