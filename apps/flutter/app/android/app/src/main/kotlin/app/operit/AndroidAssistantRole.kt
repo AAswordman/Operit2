@@ -14,45 +14,41 @@ internal class AndroidAssistantRole(private val activity: Activity) {
 
     /** Reads the system selection each time the authorization page refreshes. */
     fun status(): String {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val isAssistant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val roles = activity.getSystemService(RoleManager::class.java)
-            return when {
-                roles == null || !roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT) -> "Unavailable"
-                roles.isRoleHeld(RoleManager.ROLE_ASSISTANT) -> "Satisfied"
-                else -> "Missing"
-            }
+            if (roles == null || !roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) return "Unavailable"
+            roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)
+        } else {
+            val assistant = Settings.Secure.getString(activity.contentResolver, "assistant")
+                ?.let(ComponentName::unflattenFromString)
+            assistant?.packageName == activity.packageName
         }
-        val assistant = Settings.Secure.getString(activity.contentResolver, "assistant")
-            ?.let(ComponentName::unflattenFromString)
         return when {
-            assistant?.packageName == activity.packageName -> "Satisfied"
-            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).resolveActivity(activity.packageManager) == null -> "Unavailable"
+            isAssistant -> "Satisfied"
+            assistantSettingsIntent().resolveActivity(activity.packageManager) == null -> "Unavailable"
             else -> "Missing"
         }
     }
 
-    /** Opens the Android role prompt or the pre-Android 10 assistant picker. */
+    /** Android marks the assistant role as non-requestable in the role prompt. */
+    private fun assistantSettingsIntent() = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+
+    /** Opens the system assistant picker for the user to choose a default. */
     fun request(result: MethodChannel.Result) {
         if (pending != null) {
             result.error("PERMISSION_REQUEST_ACTIVE", "Assistant selection is already open", null)
             return
         }
         try {
-            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val roles = checkNotNull(activity.getSystemService(RoleManager::class.java))
-                roles.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
-            } else {
-                Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
-            }
             pending = result
-            activity.startActivityForResult(intent, REQUEST_CODE)
+            activity.startActivityForResult(assistantSettingsIntent(), REQUEST_CODE)
         } catch (error: Exception) {
             pending = null
             result.error("ASSISTANT_REQUEST_ERROR", error.message, null)
         }
     }
 
-    /** Completes the prompt on either choice so Flutter can read the actual role holder. */
+    /** Lets Flutter refresh the role holder when the user leaves Settings. */
     fun onActivityResult(requestCode: Int): Boolean {
         if (requestCode != REQUEST_CODE) return false
         val result = pending
