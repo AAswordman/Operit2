@@ -686,7 +686,7 @@ class PluginNavigationDrawerItem extends StatelessWidget {
   /// Builds the navigation row inside its sidebar drag source.
   @override
   Widget build(BuildContext context) {
-    final shape = BorderRadius.circular(12);
+    final shape = BorderRadius.circular(9);
     final contentColor = selected
         ? appearance.selectedContentColor
         : appearance.itemColor;
@@ -694,7 +694,7 @@ class PluginNavigationDrawerItem extends StatelessWidget {
       padding: const EdgeInsetsDirectional.only(
         start: 12,
         end: _endPadding,
-        bottom: 3,
+        bottom: 2,
       ),
       child: ThemeSidebarButtonSurface(
         appearance: appearance,
@@ -706,23 +706,10 @@ class PluginNavigationDrawerItem extends StatelessWidget {
           borderRadius: shape,
           onTap: onClick,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
             child: Row(
               children: <Widget>[
-                Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: selected
-                        ? appearance.selectedContentColor.withValues(
-                            alpha: 0.14,
-                          )
-                        : appearance.buttonContainerColor,
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(entry.icon, size: 17, color: contentColor),
-                ),
+                Icon(entry.icon, size: 18, color: contentColor),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(

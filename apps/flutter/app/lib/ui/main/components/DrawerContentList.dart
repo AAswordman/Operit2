@@ -117,13 +117,15 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     final recent = _recentHistories(sections, searching);
     final rows = <_SidebarRow>[
       if (recent.isNotEmpty) ..._recentHistoryRows(recent, searching),
+      if (!widget.conversationsOnly && recent.isNotEmpty && sections.isNotEmpty)
+        _SidebarRow('workspace:divider', _sectionDivider),
       for (var index = 0; index < sections.length; index++)
         ..._workspaceSectionRows(
           sections[index],
           searching,
           topPadding: widget.conversationsOnly
               ? (index == 0 && recent.isEmpty ? 2 : 12)
-              : 0,
+              : (index == 0 ? 0 : 10),
         ),
     ];
     final indices = <String, int>{
@@ -359,7 +361,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
         _SidebarRow(
           'limit:$directoryKey',
           () => Padding(
-            padding: EdgeInsetsDirectional.only(start: groupIndent),
+            padding: EdgeInsetsDirectional.only(start: chatIndent),
             child: _HistoryLimitButton(
               key: ValueKey('history-limit:$directoryKey'),
               icon: expanded ? Icons.expand_less : Icons.expand_more,
@@ -368,8 +370,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
                   : AppLocalizationContext.current.uiDrawerContentListLabel(
                       (optional - extra).toString(),
                     ),
-              workspaceStyle: true,
-              flat: widget.conversationsOnly,
+              desktop: widget.conversationsOnly,
               appearance: widget.appearance,
               onClick: () => _advancePreview(directoryKey, expanded),
             ),
@@ -421,8 +422,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
               : AppLocalizationContext.current.uiDrawerContentListLabel2(
                   (histories.length - limit).toString(),
                 ),
-          workspaceStyle: true,
-          flat: true,
+          desktop: widget.conversationsOnly,
           appearance: widget.appearance,
           onClick: () => _advancePreview(null, expanded),
         ),
