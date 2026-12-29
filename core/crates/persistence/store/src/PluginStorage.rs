@@ -626,6 +626,15 @@ fn registerDatabase(
 }
 
 impl Database {
+    /// Verifies that a retained handle still points at its registered storage owner.
+    fn validateStorage(&self, storage: Arc<dyn RuntimeStorageHost>) -> Result<(), SqliteStoreError> {
+        resolveStoragePath(&self.path).map_err(failure)?;
+        if !storage.exists(&self.path)? || !ownsFile(storage, &self.path)? {
+            return Err(failure("Storage database has been removed"));
+        }
+        Ok(())
+    }
+
     /// Constructs the durable owner descriptor carried by every fine-grained operation.
     fn manifest(&self) -> Manifest {
         Manifest {
@@ -883,6 +892,41 @@ impl PluginStorageSession {
         }).await
     }
 
+    /// Reads optimistic write baselines without loading or decoding the stored object bodies.
+    pub fn objectVersions(
+        &self,
+        storage: Arc<dyn RuntimeStorageHost>,
+        handle: &str,
+        collection: &str,
+        keys: &[&str],
+    ) -> Result<BTreeMap<String, String>, SqliteStoreError> {
+        let Some(Handle::Database(database)) = self.handles.load().get(handle).cloned() else {
+            return Err(failure("Expected an active object database handle"));
+        };
+        database.validateStorage(storage)?;
+        validateCollection(&database, collection)?;
+        if !(1..=1000).contains(&keys.len()) {
+            return Err(failure("Object batch read requires 1..1000 keys"));
+        }
+        for key in keys {
+            validateObjectKey(key)?;
+        }
+        database.store.transaction(|tx| {
+            let mut versions = BTreeMap::new();
+            for page in keys.chunks(512) {
+                let placeholders = vec!["?"; page.len()].join(",");
+                let sql = format!("SELECT key,version FROM _operit_values
+                    WHERE collection=? AND key IN ({placeholders})");
+                let mut params = vec![SqliteValue::Text(collection.into())];
+                params.extend(page.iter().map(|key| SqliteValue::Text((*key).to_owned())));
+                for row in tx.queryRows(&sql, params)? {
+                    versions.insert(row.get(0)?, row.get(1)?);
+                }
+            }
+            Ok(versions)
+        })
+    }
+
     /// Performs one operation using only this session's owner-authenticated retained handles.
     pub fn request(
         &self,
@@ -970,10 +1014,7 @@ impl PluginStorageSession {
             }
             Handle::Database(database) => database,
         };
-        resolveStoragePath(&database.path).map_err(failure)?;
-        if !storage.exists(&database.path)? || !ownsFile(storage.clone(), &database.path)? {
-            return Err(failure("Storage database has been removed"));
-        }
+        database.validateStorage(storage)?;
         let request = match request {
             StorageRequest::Query { statement, .. } => {
                 validateStatement(&statement, true, database.sync)?;
@@ -1026,8 +1067,7 @@ impl PluginStorageSession {
                 if keys.is_empty() || keys.len() > 1000 {
                     return Err(failure("Object batch read requires 1..1000 keys"));
                 }
-                keys.iter().map(|key| readValue(tx, &collection, key))
-                    .collect::<Result<Vec<_>, _>>().map(StorageResponse::GetMany)
+                readValues(tx, &collection, &keys).map(StorageResponse::GetMany)
             }
             StorageRequest::List {collection,after,limit,..} => {
                 validateCollection(&database, &collection)?; bounded(limit)?;
@@ -1078,6 +1118,33 @@ fn readValue(
         value: serde_json::from_str(&row.get::<_, String>(0)?).map_err(|error| failure(error.to_string()))?,
         version: row.get::<_, String>(1)?,
     })).transpose()
+}
+
+/// Reads bounded sets, preserving input order, repeated keys and missing entries.
+fn readValues(
+    tx: &mut SqliteTransaction<'_>,
+    collection: &str,
+    keys: &[String],
+) -> Result<Vec<Option<StorageValueEntry>>, SqliteStoreError> {
+    for key in keys {
+        validateObjectKey(key)?;
+    }
+    let mut result = Vec::with_capacity(keys.len());
+    for page in keys.chunks(512) {
+        let placeholders = vec!["?"; page.len()].join(",");
+        let sql = format!("SELECT key,value,version FROM _operit_values
+            WHERE collection=? AND key IN ({placeholders})");
+        let mut params = vec![SqliteValue::Text(collection.into())];
+        params.extend(page.iter().cloned().map(SqliteValue::Text));
+        let mut entries = BTreeMap::new();
+        for row in tx.queryRows(&sql, params)? {
+            let value = serde_json::from_str(&row.get::<_, String>(1)?)
+                .map_err(|error| failure(error.to_string()))?;
+            entries.insert(row.get::<_, String>(0)?, StorageValueEntry { value, version: row.get(2)? });
+        }
+        result.extend(page.iter().map(|key| entries.get(key).cloned()));
+    }
+    Ok(result)
 }
 
 /// Enforces the same exact object-key contract for reads and writes.
@@ -1228,6 +1295,32 @@ fn objectChanges(database: &Database, tx: &mut SqliteTransaction<'_>, after: Opt
     Ok(StorageChangePage { cursor: cursor(last), reset: false, has_more: last < head, changes })
 }
 
+/// Checks the exact versions in the write transaction, including expected absence.
+fn checkObjectVersions(
+    tx: &mut SqliteTransaction<'_>,
+    mutations: &[StorageMutation],
+) -> Result<(), SqliteStoreError> {
+    let checked: Vec<_> = mutations.iter().filter(|mutation| mutation.check_version).collect();
+    for page in checked.chunks(300) {
+        let tuples = vec!["(?,?,?)"; page.len()].join(",");
+        let sql = format!("WITH expected(collection,key,version) AS (VALUES {tuples})
+            SELECT e.collection,e.key FROM expected e LEFT JOIN _operit_values v
+            ON v.collection=e.collection AND v.key=e.key WHERE e.version IS NOT v.version LIMIT 1");
+        let mut params = Vec::with_capacity(page.len() * 3);
+        for mutation in page {
+            params.push(SqliteValue::Text(mutation.collection.clone()));
+            params.push(SqliteValue::Text(mutation.key.clone()));
+            params.push(crate::SqliteStore::toSqliteValue(&mutation.expected_version));
+        }
+        if let Some(row) = tx.queryOne(&sql, params)? {
+            let collection: String = row.get(0)?;
+            let key: String = row.get(1)?;
+            return Err(failure(format!("Storage version conflict: {collection}/{key}")));
+        }
+    }
+    Ok(())
+}
+
 /// Checks all versions and stages all key mutations inside one transaction.
 fn commitValues(
     database: &Database,
@@ -1240,7 +1333,7 @@ fn commitValues(
     let mutations = redirectAliasedMutations(database, tx, mutations)?;
     let mut seen = BTreeSet::new();
     let mut changes = Vec::new();
-    for mutation in mutations {
+    for mutation in &mutations {
         validateCollection(database, &mutation.collection)?;
         if (mutation.deleted && !mutation.value.is_null())
             || (!mutation.check_version && mutation.expected_version.is_some())
@@ -1250,26 +1343,16 @@ fn commitValues(
             ));
         }
         validateObjectKey(&mutation.key)?;
-        if !seen.insert((mutation.collection.clone(), mutation.key.clone())) {
+        if !seen.insert((&mutation.collection, &mutation.key)) {
             return Err(failure("Duplicated mutation key"));
         }
+    }
+    checkObjectVersions(tx, &mutations)?;
+    for mutation in mutations {
         let args = vec![
             SqliteValue::Text(mutation.collection.clone()),
             SqliteValue::Text(mutation.key.clone()),
         ];
-        let current = tx
-            .queryOne(
-                "SELECT version FROM _operit_values WHERE collection=?1 AND key=?2",
-                args.clone(),
-            )?
-            .map(|r| r.get::<_, String>(0))
-            .transpose()?;
-        if mutation.check_version && current != mutation.expected_version {
-            return Err(failure(format!(
-                "Storage version conflict: {}/{}",
-                mutation.collection, mutation.key
-            )));
-        }
         if !mutation.deleted {
             let value = &mutation.value;
             tx.execute("INSERT INTO _operit_values VALUES(?1,?2,?3,'pending') ON CONFLICT(collection,key) DO UPDATE SET value=excluded.value,version=excluded.version",vec![args[0].clone(),args[1].clone(),SqliteValue::Text(serde_json::to_string(value).map_err(|e| failure(e.to_string()))?)])?;
