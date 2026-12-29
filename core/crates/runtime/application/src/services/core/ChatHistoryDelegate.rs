@@ -251,7 +251,7 @@ impl ChatHistoryDelegate {
         let chatHistoriesFlow = chatHistoryManager
             .chatHistoriesFlow()
             .expect("ChatHistoryManager.chatHistoriesFlow must succeed");
-        let chatHistoryListItemsFlow = chatHistoriesFlow.map(|histories| {
+        let chatHistoryListItemsFlow = chatHistoriesFlow.mapRef(|histories| {
             histories
                 .iter()
                 .map(ChatHistoryListItem::fromChatHistory)
@@ -348,9 +348,7 @@ impl ChatHistoryDelegate {
                 chat_flow_trace_summary(&messages)
             ),
         );
-        let flow = mutableStateFlow(messages);
-        let flow = snapshotEntry(&self.chatMessageFlowsByChatId, chatId, || flow);
-        flow
+        snapshotEntry(&self.chatMessageFlowsByChatId, chatId, || mutableStateFlow(messages))
     }
 
     /// Returns the independently addressable message-window flow for one chat id.
@@ -420,7 +418,7 @@ impl ChatHistoryDelegate {
         {
             return flow.asStateFlow();
         }
-        let messages = self.mutableChatMessageFlowForChat(chatId.clone()).value();
+        let messages = self.chatMessageFlowForChat(chatId.clone()).sharedValue();
         let hasOlder = messages
             .first()
             .map(|message| {
@@ -496,12 +494,11 @@ impl ChatHistoryDelegate {
     }
 
     /// Reads one already opened chat-flow snapshot without materializing a new flow.
-    fn openedChatMessageFlowSnapshot(&self, chatId: &str) -> Option<Vec<ChatMessage>> {
+    fn openedChatMessageFlowSnapshot(&self, chatId: &str) -> Option<Arc<Vec<ChatMessage>>> {
         self.chatMessageFlowsByChatId
             .load()
             .get(chatId)
-            .cloned()
-            .map(|flow| flow.value())
+            .map(|flow| flow.asStateFlow().sharedValue())
     }
 
     /// Publishes one message replacement to an already opened chat-scoped flow.
@@ -686,7 +683,7 @@ impl ChatHistoryDelegate {
     #[allow(non_snake_case)]
     /// Builds the main chat surface event using the shared chat runtime identifier.
     fn buildChatViewHookParams(&self, chatId: &str) -> ChatViewHookParams {
-        let histories = self.chatHistoriesFlow.value();
+        let histories = self.chatHistoriesFlow.sharedValue();
         let chat = histories.iter().find(|chat| chat.id == chatId);
         let workspacePath = chat.and_then(|chat| self.primaryWorkspacePathForChat(chat));
         let title = chat.map(|chat| chat.title.clone());
@@ -1307,10 +1304,7 @@ impl ChatHistoryDelegate {
         let (loaded, hasOlder, hasNewer) = if let Some(state) = self.reusableDisplayWindow(&chatId, revision) {
             (None, state.hasOlderDisplayHistory, state.hasNewerDisplayHistory)
         } else {
-            let mut messages = self.collectNewestDisplayPages(chatId.clone(), None)?;
-            if let Some(previous) = self.openedChatMessageFlowSnapshot(&chatId) {
-                preserveLiveMessageStreams(&previous, &mut messages, None);
-            }
+            let messages = self.latestChatMessagesSnapshot(&chatId)?;
             let hasOlder = messages.first().map(|message| {
                 self.chatHistoryManager.hasMessagesBefore(chatId.clone(), message.timestamp)
             }).transpose().map_err(|error| error.to_string())?.unwrap_or(false);
@@ -1718,11 +1712,9 @@ impl ChatHistoryDelegate {
         let chatId = self.currentChatIdFlow.value();
         statistics.setActiveChatId(chatId.clone());
         if let Some(chatId) = chatId {
-            if let Some(chat) = self.chatHistoriesFlow().value().into_iter()
-                .find(|chat| chat.id == chatId)
-            {
+            if let Some(chat) = self.chatHistoriesFlow.sharedValue().iter().find(|chat| chat.id == chatId) {
                 statistics.restoreChatCounters(
-                    chat.id, chat.inputTokens, chat.outputTokens, chat.currentWindowSize,
+                    chatId, chat.inputTokens, chat.outputTokens, chat.currentWindowSize,
                 );
             }
         }
@@ -2661,7 +2653,7 @@ impl ChatHistoryDelegate {
             return (0, 0);
         };
         self.chatHistoriesFlow
-            .value()
+            .sharedValue()
             .iter()
             .find(|chat| chat.id == chatId)
             .map(|chat| (chat.inputTokens, chat.outputTokens))

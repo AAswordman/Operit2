@@ -384,6 +384,26 @@ fn variantFixture(name: &str, alternateCount: i32) -> Arc<AppDatabase> {
     database
 }
 
+/// Paging reads only visible bodies while retaining variant counts and full archive access.
+#[test]
+fn snapshot_parts_follow_the_selected_revision() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let database = variantFixture("page-selected-revision", 2);
+    let dao = database.messageDao();
+    let read = |parts| dao.getSnapshot(CHAT_ID, "SELECT * FROM messages WHERE chatId = ?1",
+        sqliteParams![CHAT_ID], parts).unwrap();
+    let mut base = dao.getMessageByTimestamp(CHAT_ID, MESSAGE_TIMESTAMP).unwrap().unwrap();
+    for index in [2, 0, 1] {
+        base.selectedVariantIndex = index;
+        dao.updateMessage(base.clone()).unwrap();
+        let page = read(SnapshotParts::Selected);
+        assert_eq!(page.variants.len(), 2);
+        assert_eq!(page.parts.len(), 1);
+        assert_eq!(page.parts[0].variantIndex, index);
+    }
+    assert_eq!(read(SnapshotParts::All).parts.len(), 3);
+}
+
 /// Runs the exact persistence mutation used by the chat history manager.
 fn deleteRevision(database: &AppDatabase, index: i32) -> ChatHistoryManagerResult<()> {
     let base = database

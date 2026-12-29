@@ -1881,6 +1881,7 @@ class _CachedMessageRow {
 
 /// Reports whether one cached message row can be reused unchanged.
 bool _sameMessageForRender(ChatUiMessage left, ChatUiMessage right) {
+  if (identical(left, right)) return true;
   final contentStreamSame = identical(left.contentStream, right.contentStream);
   return const DeepCollectionEquality().equals(
         left.pluginExtensions,

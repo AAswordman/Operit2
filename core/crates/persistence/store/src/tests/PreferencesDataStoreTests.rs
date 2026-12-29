@@ -89,6 +89,27 @@ fn mutable_state_flow_update_publishes_one_changed_value() {
     assert_eq!(collected(&values), vec![vec![1], vec![1, 2]]);
 }
 
+/// An update during the first projection must be delivered once when subscription starts.
+#[test]
+fn borrowed_projection_catches_changes_during_subscription() {
+    let source = mutableStateFlow(vec![1]).asStateFlow();
+    let initial = source.sharedValue();
+    let writer = source.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let mapped = source.mapRef(move |items| {
+        assert!(std::ptr::eq(items, writer.sharedValue().as_ref()));
+        count.fetch_add(1, Ordering::SeqCst);
+        if items[0] == 1 { writer.set_value(vec![2]); }
+        items[0]
+    });
+    assert_eq!(initial[0], 1);
+    assert_eq!(mapped.value(), 2);
+    source.set_value(vec![3]);
+    assert_eq!(mapped.value(), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
 /// A concurrent publisher can finish while another publisher is running a subscriber.
 #[test]
 fn state_flow_delivers_pending_revision_without_waiting_for_subscriber() {

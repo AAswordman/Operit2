@@ -678,25 +678,8 @@ impl ChatServiceCore {
 
     #[allow(non_snake_case)]
     fn syncTokenStatisticsForCurrentChat(&mut self) {
-        let chatId = self.chatHistoryDelegate.currentChatIdFlow.value();
         if let Some(delegate) = self.messageCoordinationDelegate.as_mut() {
-            delegate
-                .tokenStatisticsDelegate
-                .setActiveChatId(chatId.clone());
-            if let Some(chatId) = chatId {
-                if let Some(chat) = self
-                    .chatHistoryDelegate
-                    .chatHistoriesFlow()
-                    .value()
-                    .into_iter()
-                    .find(|chat| chat.id == chatId)
-                {
-                    // Navigation restores counters without invalidating a computed context.
-                    delegate.tokenStatisticsDelegate.restoreChatCounters(
-                        chat.id, chat.inputTokens, chat.outputTokens, chat.currentWindowSize,
-                    );
-                }
-            }
+            self.chatHistoryDelegate.syncTokenStatisticsForCurrentChat(&mut delegate.tokenStatisticsDelegate);
         }
     }
 
@@ -2695,7 +2678,7 @@ impl ChatServiceCore {
         format: String,
         chunkSize: u32,
     ) -> impl std::future::Future<Output = Result<CoreValue, String>> + 'static {
-        let messages = self.localChatMessagesFlow(chatId).value();
+        let messages = self.localChatMessagesFlow(chatId).sharedValue();
         async move {
             use crate::services::media::images::{self, PixelFormat, PreviewOptions};
             authorizeChatImage(&messages, &imageId)?;
@@ -3136,7 +3119,7 @@ impl ChatServiceCore {
         let executionStateFlow = self
             .messageProcessingDelegate
             .executionStateByChatIdFlow()
-            .map({
+            .mapRef({
                 let selectedChatId = selectedChatId.clone();
                 move |states| {
                     states
@@ -3146,7 +3129,7 @@ impl ChatServiceCore {
                 }
             });
         // Resolve the persisted directory when chat metadata changes, not for each token.
-        let fileContextFlow = self.chatHistoryDelegate.chatHistoriesFlow().map({
+        let fileContextFlow = self.chatHistoryDelegate.chatHistoriesFlow().mapRef({
             let manager = self.chatHistoryDelegate.chatHistoryManager.clone();
             let selectedChatId = selectedChatId.clone();
             move |chats| {

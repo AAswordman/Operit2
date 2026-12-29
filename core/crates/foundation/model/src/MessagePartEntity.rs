@@ -29,16 +29,21 @@ pub struct MessagePartEntity {
 impl MessagePartEntity {
     /// Converts the stored row into the shared message-part model.
     pub fn toMessagePart(&self) -> MessagePart {
+        self.clone().intoMessagePart()
+    }
+
+    /// Moves an owned row's content and tool payload into the display model.
+    pub fn intoMessagePart(self) -> MessagePart {
         MessagePart {
-            partId: self.partId.clone(),
+            partId: self.partId,
             sequence: self.sequence,
-            kind: self.kind.clone(),
-            content: self.content.clone(),
-            toolCallId: self.toolCallId.clone(),
-            toolName: self.toolName.clone(),
-            attributes: self.attributes.clone(),
-            arguments: self.arguments.clone(),
-            providerData: self.providerData.clone(),
+            kind: self.kind,
+            content: self.content,
+            toolCallId: self.toolCallId,
+            toolName: self.toolName,
+            attributes: self.attributes,
+            arguments: self.arguments,
+            providerData: self.providerData,
             incomplete: self.incomplete,
         }
     }

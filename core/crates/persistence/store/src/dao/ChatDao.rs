@@ -62,6 +62,11 @@ impl ChatDao {
         Ok(messageCounts)
     }
 
+    /// Check the primary key without decoding the chat's metadata and plugin extensions.
+    pub fn chatExists(&self, chatId: &str) -> Result<bool, SqliteStoreError> {
+        self.store.queryScalar("SELECT EXISTS(SELECT 1 FROM chats WHERE id = ?1)", sqliteParams![chatId])
+    }
+
     pub fn getChatById(&self, chatId: &str) -> Result<Option<ChatEntity>, SqliteStoreError> {
         self.store
             .queryOne("SELECT * FROM chats WHERE id = ?1", sqliteParams![chatId])?

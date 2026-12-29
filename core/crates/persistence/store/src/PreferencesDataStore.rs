@@ -496,7 +496,7 @@ struct StateFlowDispatch<T> {
 }
 
 struct StateFlowSubscriber<T> {
-    callback: Box<dyn FnMut(T) + Send>,
+    callback: Box<dyn FnMut(&T) + Send>,
     lastVersion: Option<u64>,
 }
 
@@ -509,10 +509,10 @@ impl<T: Clone + PartialEq + Sync> StateFlowDispatch<T> {
                 return;
             };
             while self.pending.swap(false, Ordering::SeqCst) {
-                let (value, version) = flow.versionedValue();
-                if subscriber.lastVersion.is_none_or(|previous| previous < version) {
-                    subscriber.lastVersion = Some(version);
-                    (subscriber.callback)(value);
+                let snapshot = flow.inner.snapshot.load_full();
+                if subscriber.lastVersion.is_none_or(|previous| previous < snapshot.version) {
+                    subscriber.lastVersion = Some(snapshot.version);
+                    (subscriber.callback)(&snapshot.value);
                 }
             }
             drop(subscriber);
@@ -657,6 +657,11 @@ where
         self.inner.snapshot.load().value.as_ref().clone()
     }
 
+    /// Shares the current immutable value for readers that need only a few fields.
+    pub fn sharedValue(&self) -> Arc<T> {
+        self.inner.snapshot.load().value.clone()
+    }
+
     /// Reads a state value and publication revision from the same immutable snapshot.
     #[allow(non_snake_case)]
     pub fn versionedValue(&self) -> (T, u64) {
@@ -717,15 +722,21 @@ where
     }
 
     /// Subscribes to value changes and immediately emits the current value.
-    pub fn subscribe<F>(&self, subscriber: F) -> usize
+    pub fn subscribe<F>(&self, mut subscriber: F) -> usize
     where
         F: FnMut(T) + Send + 'static,
+    {
+        self.subscribeRef(None, move |value| subscriber(value.clone()))
+    }
+
+    /// Catch up from the revision already consumed by the caller, including changes during setup.
+    fn subscribeRef(&self, lastVersion: Option<u64>, subscriber: impl FnMut(&T) + Send + 'static) -> usize
     {
         let dispatch = Arc::new(StateFlowDispatch {
             pending: AtomicBool::new(false),
             subscriber: tokio::sync::Mutex::new(StateFlowSubscriber {
                 callback: Box::new(subscriber),
-                lastVersion: None,
+                lastVersion,
             }),
         });
         dispatch.notify(self);
@@ -756,16 +767,22 @@ where
         U: Clone + PartialEq + Send + Sync + 'static,
         F: Fn(T) -> U + Send + Sync + 'static,
     {
-        let initialValue = self.value();
-        let stateFlow = StateFlow::new(transform(initialValue.clone()));
+        self.mapRef(move |value| transform(value.clone()))
+    }
+
+    /// Projects each revision without copying or retaining the entire source value.
+    pub fn mapRef<U, F>(&self, transform: F) -> StateFlow<U>
+    where
+        T: Send + 'static,
+        U: Clone + PartialEq + Send + Sync + 'static,
+        F: Fn(&T) -> U + Send + Sync + 'static,
+    {
+        let initial = self.inner.snapshot.load_full();
+        let stateFlow = StateFlow::new(transform(&initial.value));
         let target = Arc::downgrade(&stateFlow.inner);
-        let mut latest = initialValue;
-        let subscriptionId = self.subscribe(move |value| {
+        let subscriptionId = self.subscribeRef(Some(initial.version), move |value| {
             if let Some(inner) = target.upgrade() {
-                if latest != value {
-                    latest = value.clone();
-                    StateFlow { inner }.set_value(transform(value));
-                }
+                StateFlow { inner }.set_value(transform(value));
             }
         });
         let source = self.clone();
@@ -786,12 +803,12 @@ fn subscribeCombinedSource<S, T>(
     T: Clone + PartialEq + Send + Sync + 'static,
 {
     let target = Arc::downgrade(&combined.inner);
-    let subscriptionId = source.subscribe(move |value| {
+    let subscriptionId = source.subscribeRef(None, move |value| {
         if let Some(inner) = target.upgrade() {
             StateFlow { inner }.updateSnapshot(|current| {
                 let mut next = current.clone();
                 let entry = field(&mut next);
-                if *entry == value {
+                if entry == value {
                     return None;
                 }
                 *entry = value.clone();

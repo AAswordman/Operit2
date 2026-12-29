@@ -14,7 +14,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::dao::ChatDao::ChatDao;
-use crate::dao::MessageDao::{insertMessageParams, insertMessageSql, mapMessageEntity, MessageDao, MessageSnapshot};
+use crate::dao::MessageDao::{insertMessageParams, insertMessageSql, mapMessageEntity, MessageDao, MessageSnapshot, SnapshotParts};
 use crate::dao::MessagePartDao::MessagePartDao;
 use crate::dao::MessageVariantDao::{insertVariantParams, insertVariantSql, MessageVariantDao};
 use crate::db::AppDatabase::{AppDatabase, AppDatabaseError};
@@ -460,47 +460,29 @@ impl ChatHistoryManager {
         variants: Vec<MessageVariantEntity>,
         partEntities: Vec<MessagePartEntity>,
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
-        let mut variantsByTimestamp = messageEntities
-            .iter()
-            .map(|message| (message.timestamp, Vec::<MessageVariantEntity>::new()))
-            .collect::<HashMap<_, _>>();
+        let mut variantsByTimestamp = HashMap::<i64, Vec<MessageVariantEntity>>::new();
         for variant in variants {
-            variantsByTimestamp
-                .entry(variant.messageTimestamp)
-                .or_insert_with(Vec::new)
-                .push(variant);
-        }
-        for variants in variantsByTimestamp.values_mut() {
-            variants.sort_by_key(|variant| variant.variantIndex);
+            variantsByTimestamp.entry(variant.messageTimestamp).or_default().push(variant);
         }
 
-        let mut partsByRevision = HashMap::<(i64, i32), Vec<MessagePart>>::new();
+        // The snapshot supplies only the selected revision for each timestamp.
+        let mut partsByTimestamp = HashMap::<i64, Vec<MessagePart>>::new();
         for part in partEntities {
-            partsByRevision
-                .entry((part.messageTimestamp, part.variantIndex))
-                .or_insert_with(Vec::new)
-                .push(part.toMessagePart());
-        }
-        for parts in partsByRevision.values_mut() {
-            parts.sort_by_key(|part| part.sequence);
+            partsByTimestamp.entry(part.messageTimestamp).or_default().push(part.intoMessagePart());
         }
 
         messageEntities
             .into_iter()
             .map(|messageEntity| {
-                let baseParts = partsByRevision
-                    .remove(&(messageEntity.timestamp, 0))
-                    .unwrap_or_default();
-                let baseMessage = messageEntity.toChatMessage(baseParts);
-                let messageVariants = variantsByTimestamp
-                    .remove(&messageEntity.timestamp)
-                    .expect("every message must initialize a variant list");
+                let mut parts = partsByTimestamp.remove(&messageEntity.timestamp).unwrap_or_default();
+                parts.sort_unstable_by_key(|part| part.sequence);
+                let messageVariants = variantsByTimestamp.remove(&messageEntity.timestamp).unwrap_or_default();
                 let variantCount = messageVariants.len() as i32 + 1;
                 if messageEntity.selectedVariantIndex == 0 {
                     Ok(ChatMessage {
                         selectedVariantIndex: 0,
                         variantCount,
-                        ..baseMessage
+                        ..messageEntity.toChatMessage(parts)
                     })
                 } else {
                     let selectedVariant = messageVariants
@@ -512,10 +494,7 @@ impl ChatHistoryManager {
                                 messageEntity.selectedVariantIndex, messageEntity.timestamp
                             ))
                         })?;
-                    let selectedParts = partsByRevision
-                        .remove(&(messageEntity.timestamp, selectedVariant.variantIndex))
-                        .unwrap_or_default();
-                    Ok(selectedVariant.applyTo(baseMessage, selectedParts, variantCount))
+                    Ok(selectedVariant.applyTo(messageEntity.toChatMessage(Vec::new()), parts, variantCount))
                 }
             })
             .collect()
@@ -529,7 +508,7 @@ impl ChatHistoryManager {
         params: Vec<SqliteValue>,
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
         let snapshot = operit_host_api::anr::run("chat.readMessageSnapshot", || {
-            self.messageDao.getSnapshot(chatId, sql, params)
+            self.messageDao.getSnapshot(chatId, sql, params, SnapshotParts::Selected)
         })?;
         operit_host_api::anr::run("chat.hydrateMessages", || {
             self.hydrateMessages(snapshot.messages, snapshot.variants, snapshot.parts)
@@ -543,7 +522,7 @@ impl ChatHistoryManager {
     ) -> ChatHistoryManagerResult<OperitArchivedChat> {
         let snapshot = self.messageDao.getSnapshot(&chatHistory.id,
             "SELECT * FROM messages WHERE chatId = ?1 ORDER BY timestamp ASC",
-            sqliteParams![chatHistory.id])?;
+            sqliteParams![chatHistory.id], SnapshotParts::All)?;
         let archivedMessages = Self::archiveMessageSnapshot(snapshot);
         OperitArchivedChat::fromChatHistory(chatHistory, archivedMessages)
             .map_err(ChatHistoryManagerError::IllegalState)
@@ -560,7 +539,7 @@ impl ChatHistoryManager {
                     groups
                         .entry((part.messageTimestamp, part.variantIndex))
                         .or_insert_with(Vec::new)
-                        .push(part.toMessagePart());
+                        .push(part.intoMessagePart());
                     groups
                 },
             );
@@ -787,7 +766,7 @@ impl ChatHistoryManager {
                         sqliteParams![chatId, timestamp, CHAT_ARCHIVE_BATCH_SIZE],
                     ),
                 };
-                let snapshot = MessageDao::getSnapshotInTransaction(transaction, chatId, sql, params)?;
+                let snapshot = MessageDao::getSnapshotInTransaction(transaction, chatId, sql, params, SnapshotParts::All)?;
                 let lastPage = snapshot.messages.len() < CHAT_ARCHIVE_BATCH_SIZE as usize;
                 for message in Self::archiveMessageSnapshot(snapshot) {
                     after = Some(message.baseMessage.timestamp);
@@ -1129,7 +1108,7 @@ impl ChatHistoryManager {
             )?.as_ref().map(mapMessageEntity).transpose()?;
             if let Some(expected) = expectedHistory {
                 let snapshot = MessageDao::getSnapshotInTransaction(
-                    transaction, chatId, RUNTIME_CHAT_MESSAGES_SQL, sqliteParams![chatId],
+                    transaction, chatId, RUNTIME_CHAT_MESSAGES_SQL, sqliteParams![chatId], SnapshotParts::Selected,
                 )?;
                 let current = self.hydrateMessages(snapshot.messages, snapshot.variants, snapshot.parts)
                     .map_err(|error| SqliteStoreError::Message(error.to_string()))?
@@ -1622,7 +1601,7 @@ impl ChatHistoryManager {
 
     /// Returns whether a chat id exists.
     pub fn chatExists(&self, chatId: String) -> ChatHistoryManagerResult<bool> {
-        Ok(self.chatDao.getChatById(&chatId)?.is_some())
+        Ok(self.chatDao.chatExists(&chatId)?)
     }
 
     /// Checks one conversation's committed deletion fact through its indexed lifecycle key.
