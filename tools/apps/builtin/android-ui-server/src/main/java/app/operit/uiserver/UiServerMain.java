@@ -192,7 +192,13 @@ public final class UiServerMain {
             return;
         }
         if (error == null && worker == captureWorker) {
-            worker.execute(() -> automation.capture(request, worker, (frame, failure) ->
+            // Only a whole hosted display can reuse its own fixed-size preview.
+            // The window map belongs to this Looper, not the encoding worker.
+            JSONObject params = request.optJSONObject("parameters");
+            DisplayWindow hosted = params == null || params.has("window_id") ? null
+                    : windows.get(params.optInt("display_id", -1));
+            DisplayWindow.Preview preview = hosted == null ? null : hosted.previewForCapture();
+            worker.execute(() -> automation.capture(request, worker, preview, (frame, failure) ->
                     automationResponse(request, output, lease, failure, frame)));
             return;
         }
