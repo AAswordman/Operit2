@@ -7,12 +7,17 @@ export function compareCardsByOrder(left: Card, right: Card): number {
   return left.sortOrder - right.sortOrder || left.createdAt - right.createdAt || left.id.localeCompare(right.id);
 }
 
+/** Gives each portrait its own editable frame transform. */
+function createAvatarDraft(): Card["userAvatar"] {
+  return { avatarUri: null, avatarSourceUri: null, avatarFrameUri: null, avatarFrameTransform: { ...defaultFrameTransform } };
+}
+
 /** Initializes an explicit new-character form using the canonical schema's creation values. */
 export function createCharacterDraft(): Card {
   return {
     id: "", name: "", description: "", characterSetting: "", openingStatement: "",
-    otherContentChat: "", otherContentVoice: "", avatarUri: null, avatarSourceUri: null, avatarFrameUri: null,
-    avatarFrameTransform: { ...defaultFrameTransform }, attachedTagIds: [],
+    otherContentChat: "", otherContentVoice: "", ...createAvatarDraft(), attachedTagIds: [],
+    userName: "", userAvatar: createAvatarDraft(),
     advancedCustomPrompt: "", marks: "", chatModelBindingMode: "FOLLOW_GLOBAL", chatModelId: null, chatProviderId: null,
     ttsConfigId: null, themeConfigId: null, memoryBindingMode: "CHARACTER", sharedMemoryId: null, sharedMemoryMounts: [],
     memoryRecallEnabled: true,
@@ -43,10 +48,16 @@ export function readCharacter(value: unknown, id = ""): Card {
       : supplied !== null && typeof supplied === typeof fallback;
     Object.assign(card, { [field]: valid ? supplied : fallback });
   }
-  const { scale, offsetX, offsetY } = card.avatarFrameTransform;
-  if (!Number.isInteger(scale) || scale < 50 || scale > 200
-    || !Number.isInteger(offsetX) || Math.abs(offsetX) > 50 || !Number.isInteger(offsetY) || Math.abs(offsetY) > 50)
-    throw new Error("头像框缩放或偏移超出范围");
+  card.userAvatar = { ...card.userAvatar };
+  for (const field of ["avatarUri", "avatarSourceUri", "avatarFrameUri"] as const) {
+    const uri = card.userAvatar[field];
+    if (uri !== null && (typeof uri !== "string" || !uri.trim())) throw new Error(`userAvatar.${field} 无效`);
+  }
+  for (const { scale, offsetX, offsetY } of [card.avatarFrameTransform, card.userAvatar.avatarFrameTransform]) {
+    if (!Number.isInteger(scale) || scale < 50 || scale > 200
+      || !Number.isInteger(offsetX) || Math.abs(offsetX) > 50 || !Number.isInteger(offsetY) || Math.abs(offsetY) > 50)
+      throw new Error("头像框缩放或偏移超出范围");
+  }
   card.id = typeof source.id === "string" ? source.id : id;
   if (card.themeConfigId?.trim() === "") card.themeConfigId = null;
   card.attachedTagIds = card.attachedTagIds.filter((tag): tag is string => typeof tag === "string");

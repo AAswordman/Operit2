@@ -150,3 +150,40 @@ test("avatar storage: Operit1 avatars use shared binary writes once the source i
   await env.reopen();
   assert.equal(env.disk.calls.filter(call => call.method === "writeBinary").length, 1);
 });
+
+
+/** Exercises private display edits through the public domain handlers and real avatar codec. */
+test("user avatar frames use the original portrait and stay out of prompts and shared cards", async t => {
+  const disk = await createDiskHarness(t);
+  const repository = await loadModule("src/storage/database.ts", disk.globals).DatabaseCharacterRepository.open();
+  const { executeDomain } = loadModule("src/operations.ts", disk.globals);
+  /** Runs one validated request in its own storage session. */
+  function call(operation, input) { return repository.run(host => executeDomain(operation, input, host)); }
+  const photo = disk.directory + "/private.png", frame = disk.directory + "/private.webp";
+  await disk.files.writeBinary(photo, image.toString("base64"));
+  await disk.files.writeBinary(frame, (await readFile(new URL("../resources/frames/moon.webp", import.meta.url))).toString("base64"));
+  const { id } = await call("character.create", { values: { name: "Role", characterSetting: "Setting", userName: " Private " } });
+  /** Patches just the requested user portrait fields. */
+  function edit(userAvatar) { return call("character.update", { id, changes: { userAvatar } }); }
+  await assert.rejects(edit({ avatarFrameUri: frame }), /先选择用户头像/);
+  await assert.rejects(edit({ avatarFrameTransform: { scale: 201, offsetX: 0, offsetY: 0 } }), /超出范围/);
+  const saved = await edit({ avatarUri: photo, avatarFrameUri: frame });
+  assert.equal(saved.userName, "Private");
+  assert.equal(saved.avatarUri, null);
+  assert.equal(saved.userAvatar.avatarSourceUri, photo);
+  assert.notEqual(saved.userAvatar.avatarUri, photo);
+  assert.deepEqual(plain((await call("character.get", { id })).userAvatar), plain(saved.userAvatar));
+  assert.equal((await call("character.combine", { id })).prompt, "Setting");
+  for (const format of ["operit", "tavern"]) {
+    const { content } = await call("character.export", { id, format });
+    assert.doesNotMatch(content, /userAvatar|userName|Private|private\.(png|webp)|\.image/);
+  }
+  const next = disk.directory + "/other.webp";
+  await disk.files.writeBinary(next, (await readFile(new URL("../resources/frames/koi.webp", import.meta.url))).toString("base64"));
+  const changed = await edit({ avatarFrameUri: next });
+  assert.equal(changed.userAvatar.avatarSourceUri, photo);
+  assert.notDeepEqual(await readFile(changed.userAvatar.avatarUri), await readFile(saved.userAvatar.avatarUri));
+  const cleared = await edit({ avatarFrameUri: null });
+  assert.equal(cleared.userAvatar.avatarUri, photo);
+  assert.equal(cleared.userAvatar.avatarSourceUri, null);
+});

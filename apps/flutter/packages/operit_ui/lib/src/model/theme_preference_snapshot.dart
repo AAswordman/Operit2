@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../render/theme_layout_metrics.dart';
 import 'theme_surface_style.dart';
 
 class ThemePreferenceSnapshot {
@@ -94,6 +95,8 @@ class ThemePreferenceSnapshot {
     this.aiMarkdownLineHeight = 1.6,
     this.aiMarkdownLetterSpacing = 0.35,
     required this.customUserAvatarUri,
+    this.userAvatarSize = themeBubbleAvatarSize,
+    this.aiAvatarSize = themeBubbleAvatarSize,
     required this.avatarShape,
     required this.avatarCornerRadius,
     required this.useCustomFont,
@@ -229,6 +232,8 @@ class ThemePreferenceSnapshot {
   final double aiMarkdownLineHeight;
   final double aiMarkdownLetterSpacing;
   final String? customUserAvatarUri;
+  final double userAvatarSize;
+  final double aiAvatarSize;
   final String avatarShape;
   final double avatarCornerRadius;
   final bool useCustomFont;
@@ -356,6 +361,8 @@ class ThemePreferenceSnapshot {
       'aiMarkdownLineHeight': aiMarkdownLineHeight,
       'aiMarkdownLetterSpacing': aiMarkdownLetterSpacing,
       'customUserAvatarUri': customUserAvatarUri,
+      'userAvatarSize': userAvatarSize,
+      'aiAvatarSize': aiAvatarSize,
       'avatarShape': avatarShape,
       'avatarCornerRadius': avatarCornerRadius,
       'useCustomFont': useCustomFont,
@@ -531,6 +538,12 @@ class ThemePreferenceSnapshot {
       aiMarkdownLetterSpacing:
           (json['aiMarkdownLetterSpacing'] as num?)?.toDouble() ?? 0.35,
       customUserAvatarUri: optionalString('customUserAvatarUri'),
+      userAvatarSize: json.containsKey('userAvatarSize')
+          ? requiredDouble('userAvatarSize')
+          : themeBubbleAvatarSize,
+      aiAvatarSize: json.containsKey('aiAvatarSize')
+          ? requiredDouble('aiAvatarSize')
+          : themeBubbleAvatarSize,
       avatarShape: requiredString('avatarShape'),
       avatarCornerRadius: requiredDouble('avatarCornerRadius'),
       useCustomFont: requiredBool('useCustomFont'),

@@ -27,6 +27,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/contributions/ChatAttachmentResult.dart';
 import '../../../common/contributions/EmbeddedContributionDialog.dart';
 import '../../../common/contributions/ContributionPresentationResult.dart';
+import '../../../common/ChatAvatarScope.dart';
 import '../../../common/contributions/ToolPkgChatUiCatalog.dart';
 import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../main/MainLayoutController.dart';
@@ -267,12 +268,7 @@ class _ChatContentData {
   final bool isLoadingDisplayWindow;
   final bool isMultiSelectMode;
   final Set<int> selectedMessageTimestamps;
-  final ({
-    core_proxy.ChatDisplayIdentity? identity,
-    ({core_proxy.ToolPkgUiRoute route, Object? input})? avatarAction,
-    String? backgroundUri,
-  })?
-  chatUiContext;
+  final ChatUiContext? chatUiContext;
   final bool isPreparingChatSwitch;
   final List<PendingQueueMessageItem> pendingQueueMessages;
   final bool isPendingQueueExpanded;
@@ -362,12 +358,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   late final MainLayoutAttachmentBuilder _workspaceMainLayoutAttachment =
       _buildWorkspaceMainLayoutAttachment;
   String _currentChatTitle = '';
-  ({
-    core_proxy.ChatDisplayIdentity? identity,
-    ({core_proxy.ToolPkgUiRoute route, Object? input})? avatarAction,
-    String? backgroundUri,
-  })?
-  _chatUiContext;
+  ChatUiContext? _chatUiContext;
   int _chatUiContextGeneration = 0;
   StreamSubscription<void>? _chatUiCatalogSubscription;
   String? _currentChatId;
@@ -519,7 +510,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     }
     _topBarController = TopBarScope.of(context);
     _mainLayoutController = MainLayoutScope.of(context);
+    final wasCurrent = _isCurrentMainScreen;
     _isCurrentMainScreen = MainScreenActivityScope.isCurrentScreenOf(context);
+    if (!wasCurrent && _isCurrentMainScreen) unawaited(_reloadChatUiContext());
     _updateIncomingAttachmentReceiver();
     if (_isCurrentMainScreen) {
       _scheduleTopBarActionsUpdate();
@@ -3516,7 +3509,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           loadEntries: _loadMessageLocatorEntries,
           onToggleFavorite: _setMessageFavorite,
           acceptsSidebarRequests: !widget.embedded && _isCurrentMainScreen,
-          child: content,
+          child: ChatAvatarScope(
+            profile: data.chatUiContext?.avatars ?? const ChatAvatarProfile(),
+            child: content,
+          ),
         );
       },
     );

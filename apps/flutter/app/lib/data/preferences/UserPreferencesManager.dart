@@ -246,6 +246,8 @@ class UserPreferencesManager {
     'aiMarkdownLineHeight': 'ai_markdown_line_height',
     'aiMarkdownLetterSpacing': 'ai_markdown_letter_spacing',
     'customUserAvatarUri': 'custom_user_avatar_uri',
+    'userAvatarSize': 'user_avatar_size',
+    'aiAvatarSize': 'ai_avatar_size',
     'avatarShape': 'avatar_shape',
     'avatarCornerRadius': 'avatar_corner_radius',
     'useCustomFont': 'use_custom_font',
@@ -679,6 +681,8 @@ class UserPreferencesManager {
     bool? showMessageTokenStats,
     bool? showMessageTimingStats,
     bool? showMessageTimestamp,
+    double? userAvatarSize,
+    double? aiAvatarSize,
     String? avatarShape,
     double? avatarCornerRadius,
     bool? showInputProcessingStatus,
@@ -817,6 +821,8 @@ class UserPreferencesManager {
         'showMessageTimingStats': showMessageTimingStats,
       if (showMessageTimestamp != null)
         'showMessageTimestamp': showMessageTimestamp,
+      if (userAvatarSize != null) 'userAvatarSize': userAvatarSize,
+      if (aiAvatarSize != null) 'aiAvatarSize': aiAvatarSize,
       if (avatarShape != null) 'avatarShape': avatarShape,
       if (avatarCornerRadius != null) 'avatarCornerRadius': avatarCornerRadius,
       if (showInputProcessingStatus != null)

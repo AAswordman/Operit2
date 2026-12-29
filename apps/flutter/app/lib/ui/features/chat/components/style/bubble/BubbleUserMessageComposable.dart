@@ -14,6 +14,7 @@ import '../../../../../../core/runtime/RuntimeBootstrapManager.dart';
 import '../../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../../../util/ChatMarkupRegex.dart';
 import '../../../../../common/ChatAvatarImage.dart';
+import '../../../../../common/ChatAvatarScope.dart';
 import '../../../../../theme/OperitTheme.dart';
 import '../../../../../theme/OperitThemeAssets.dart';
 import '../../attachments/ChatMessageImageAttachments.dart';
@@ -90,7 +91,8 @@ class _BubbleUserMessageComposableState
     final shouldShowAvatar = snapshot.bubbleShowAvatar;
     final resolvedDisplayName = isProxySender
         ? parseResult.proxySenderName!
-        : RuntimeBootstrapManager.instance.activeIdentity.name.trim();
+        : ChatAvatarScope.of(context).userName ??
+              RuntimeBootstrapManager.instance.activeIdentity.name.trim();
     final shouldShowResolvedName =
         (isProxySender || snapshot.showUserName) &&
         resolvedDisplayName.isNotEmpty;
@@ -140,8 +142,6 @@ class _BubbleUserMessageComposableState
                 avatarImagePath: isProxySender
                     ? widget.proxyAvatarImagePath
                     : snapshot.customUserAvatarUri,
-                avatarShape: snapshot.avatarShape,
-                avatarCornerRadius: snapshot.avatarCornerRadius,
                 bubbleShape: bubbleShape,
                 backgroundColor: backgroundColor,
                 textColor: textColor,
@@ -162,8 +162,6 @@ class _BubbleUserMessageComposableState
                 avatarImagePath: isProxySender
                     ? widget.proxyAvatarImagePath
                     : snapshot.customUserAvatarUri,
-                avatarShape: snapshot.avatarShape,
-                avatarCornerRadius: snapshot.avatarCornerRadius,
                 bubbleShape: bubbleShape,
                 backgroundColor: backgroundColor,
                 textColor: textColor,
@@ -355,8 +353,6 @@ class _WideUserBubbleLayout extends StatelessWidget {
     required this.resolvedDisplayName,
     required this.isProxySender,
     required this.avatarImagePath,
-    required this.avatarShape,
-    required this.avatarCornerRadius,
     required this.bubbleShape,
     required this.backgroundColor,
     required this.textColor,
@@ -373,8 +369,6 @@ class _WideUserBubbleLayout extends StatelessWidget {
   final String? resolvedDisplayName;
   final bool isProxySender;
   final String? avatarImagePath;
-  final String avatarShape;
-  final double avatarCornerRadius;
   final BorderRadius bubbleShape;
   final Color backgroundColor;
   final Color textColor;
@@ -416,8 +410,6 @@ class _WideUserBubbleLayout extends StatelessWidget {
                   _MessageAvatar(
                     imagePath: avatarImagePath,
                     isProxySender: isProxySender,
-                    avatarShape: avatarShape,
-                    cornerRadius: avatarCornerRadius,
                   ),
               ],
             ),
@@ -462,8 +454,6 @@ class _NormalUserBubbleLayout extends StatelessWidget {
     required this.resolvedDisplayName,
     required this.isProxySender,
     required this.avatarImagePath,
-    required this.avatarShape,
-    required this.avatarCornerRadius,
     required this.bubbleShape,
     required this.backgroundColor,
     required this.textColor,
@@ -480,8 +470,6 @@ class _NormalUserBubbleLayout extends StatelessWidget {
   final String? resolvedDisplayName;
   final bool isProxySender;
   final String? avatarImagePath;
-  final String avatarShape;
-  final double avatarCornerRadius;
   final BorderRadius bubbleShape;
   final Color backgroundColor;
   final Color textColor;
@@ -551,8 +539,6 @@ class _NormalUserBubbleLayout extends StatelessWidget {
             _MessageAvatar(
               imagePath: avatarImagePath,
               isProxySender: isProxySender,
-              avatarShape: avatarShape,
-              cornerRadius: avatarCornerRadius,
             ),
           ],
         ],
@@ -611,20 +597,23 @@ class _MessageAvatar extends StatelessWidget {
   const _MessageAvatar({
     required this.imagePath,
     required this.isProxySender,
-    required this.avatarShape,
-    required this.cornerRadius,
   });
 
   final String? imagePath;
   final bool isProxySender;
-  final String avatarShape;
-  final double cornerRadius;
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final square = avatarShape == UserPreferencesManager.AVATAR_SHAPE_SQUARE;
-    final avatarImagePath = imagePath;
+    final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
+    final square =
+        snapshot.avatarShape == UserPreferencesManager.AVATAR_SHAPE_SQUARE;
+    final profile = ChatAvatarScope.of(context);
+    final userPortrait = isProxySender ? null : profile.userAvatarUri;
+    final avatarImagePath = userPortrait ?? imagePath;
+    final size = isProxySender
+        ? snapshot.userAvatarSize
+        : profile.userSize(snapshot.userAvatarSize);
     final icon = isProxySender ? Icons.assistant : Icons.person;
     final backgroundColor = isProxySender
         ? colorScheme.secondaryContainer
@@ -633,19 +622,25 @@ class _MessageAvatar extends StatelessWidget {
         ? colorScheme.onSecondaryContainer
         : colorScheme.onPrimaryContainer;
     return Container(
-      width: themeBubbleAvatarSize,
-      height: themeBubbleAvatarSize,
+      width: size,
+      height: size,
       decoration: BoxDecoration(
         color: backgroundColor,
         shape: square ? BoxShape.rectangle : BoxShape.circle,
-        borderRadius: square ? BorderRadius.circular(cornerRadius) : null,
+        borderRadius: square
+            ? BorderRadius.circular(snapshot.avatarCornerRadius)
+            : null,
       ),
       clipBehavior: Clip.antiAlias,
-      child: isProxySender
+      child: isProxySender || userPortrait != null
           ? ChatAvatarImage(avatarUri: avatarImagePath, fit: BoxFit.cover)
           : avatarImagePath != null && avatarImagePath.isNotEmpty
           ? ThemeAssetImage(storagePath: avatarImagePath, fit: BoxFit.cover)
-          : Icon(icon, color: tint, size: 22),
+          : Icon(
+              icon,
+              color: tint,
+              size: 22 * size / themeBubbleAvatarSize,
+            ),
     );
   }
 }

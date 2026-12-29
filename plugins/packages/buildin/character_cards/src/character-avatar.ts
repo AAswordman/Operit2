@@ -13,7 +13,7 @@ export const avatarFrames = Object.entries({
 }));
 
 /** Returns the editable portrait behind the saved composite until the user replaces it. */
-export function avatarSource(saved: Card | undefined, uri = saved?.avatarUri ?? null): string | null {
+export function avatarSource(saved: Card["userAvatar"] | undefined, uri = saved?.avatarUri ?? null): string | null {
   return saved?.avatarFrameUri && uri === saved.avatarUri ? saved.avatarSourceUri : uri;
 }
 
@@ -42,13 +42,14 @@ async function composeAvatar(source: string | null, frameUri: string, transform:
 }
 
 /** Publishes one ordinary image URI and retains the exact inputs for further edits. */
-export async function prepareAvatar(draft: Card, saved?: Card): Promise<void> {
+export async function prepareAvatar(draft: Card | Card["userAvatar"], saved?: Card["userAvatar"]): Promise<void> {
+  const source = avatarSource(saved, draft.avatarUri);
+  if (draft.avatarFrameUri && !source && !("userAvatar" in draft)) throw new Error("请先选择用户头像再添加头像框");
+  draft.avatarSourceUri = draft.avatarFrameUri ? source : null;
   if (!draft.avatarFrameUri || avatarFrames.some(frame => frame.uri === draft.avatarFrameUri))
     draft.avatarFrameTransform = { ...defaultFrameTransform };
   const transform = draft.avatarFrameTransform, previous = saved?.avatarFrameTransform;
   if (saved && draft.avatarUri === saved.avatarUri && draft.avatarFrameUri === saved.avatarFrameUri
     && previous && transform.scale === previous.scale && transform.offsetX === previous.offsetX && transform.offsetY === previous.offsetY) return;
-  const source = avatarSource(saved, draft.avatarUri);
-  draft.avatarSourceUri = draft.avatarFrameUri ? source : null;
   draft.avatarUri = draft.avatarFrameUri ? await composeAvatar(source, draft.avatarFrameUri, transform) : source;
 }

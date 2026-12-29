@@ -68,7 +68,10 @@ export interface UiAction { routeId: string; input: JsonValue }
 /** Describes display-only title text and an explicitly avatar-scoped preview action. */
 export interface UiIdentity { title: string; avatarUri: string | null; avatarAction: UiAction }
 /** Returns only generic chat context presentation fields at the host boundary. */
-export interface ContextActions { identity: UiIdentity | null; backgroundUri: string | null }
+export interface ContextActions {
+  identity: UiIdentity | null; backgroundUri: string | null;
+  avatars?: { userName: string | null; userAvatarUri: string | null; userFramed: boolean; framedAiAvatarUris: string[] };
+}
 /** Uses the real generic Flutter chat history summary contract without legacy domain fields. */
 export interface ChatSummary {
   id: string; title: string; updatedAt: string; displayOrder: number;
@@ -164,11 +167,22 @@ export function requireUiCaller(caller: string): void {
 /** Publishes chat identity and background independently of the plugin-rendered input menu. */
 export function contextActions(routes: ChatUiRoutes, target: ContextSelection, directory: Pick<Snapshot, "cards" | "groups">): ContextActions {
   const selected = parseChatSelection(resolveChatSelection(target.selection, directory.cards, directory.groups));
-  const record = selected.kind === "model" ? null : (selected.kind === "card" ? directory.cards : directory.groups).find(record => record.id === selected.id)!;
-  return {
-    identity: selected.kind === "model" || record === null ? null : { title: record.name, avatarUri: record.avatarUri ?? null, avatarAction: previewAction(routes.editor, selected.kind, selected.id) },
+  if (selected.kind === "model") return { identity: null, backgroundUri: null };
+  const record = (selected.kind === "card" ? directory.cards : directory.groups).find(item => item.id === selected.id)!;
+  const actions: ContextActions = {
+    identity: { title: record.name, avatarUri: record.avatarUri ?? null, avatarAction: previewAction(routes.editor, selected.kind, selected.id) },
     backgroundUri: null,
   };
+  const card = "members" in record ? null : record;
+  const members = "members" in record ? new Set(record.members.map(member => member.characterCardId)) : null;
+  const framedAiAvatarUris = directory.cards.filter(item => (item === card || members?.has(item.id)) && item.avatarFrameUri && item.avatarUri)
+    .map(item => item.avatarUri!);
+  const userName = card?.userName?.trim() || null;
+  const userAvatarUri = card?.userAvatar?.avatarUri ?? null;
+  if (userName || userAvatarUri || framedAiAvatarUris.length) {
+    actions.avatars = { userName, userAvatarUri, userFramed: Boolean(card?.userAvatar?.avatarFrameUri), framedAiAvatarUris };
+  }
+  return actions;
 }
 
 /** Builds an opaque entity preview action without exposing its domain input to Flutter consumers. */

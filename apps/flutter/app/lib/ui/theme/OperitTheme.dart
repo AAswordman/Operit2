@@ -898,6 +898,8 @@ class OperitThemeController {
     double? chatSettingsButtonRightMargin,
     double? aiMarkdownLineHeight,
     double? aiMarkdownLetterSpacing,
+    double? userAvatarSize,
+    double? aiAvatarSize,
     double? fontScale,
   }) {
     // Keep slider previews local until their explicit save operation.
@@ -911,6 +913,8 @@ class OperitThemeController {
       chatSettingsButtonRightMargin: chatSettingsButtonRightMargin,
       aiMarkdownLineHeight: aiMarkdownLineHeight,
       aiMarkdownLetterSpacing: aiMarkdownLetterSpacing,
+      userAvatarSize: userAvatarSize,
+      aiAvatarSize: aiAvatarSize,
       fontScale: fontScale,
     );
     _themePreferenceSnapshot = snapshot;
@@ -965,6 +969,8 @@ class OperitThemeController {
     double? chatSettingsButtonRightMargin,
     double? aiMarkdownLineHeight,
     double? aiMarkdownLetterSpacing,
+    double? userAvatarSize,
+    double? aiAvatarSize,
     String? fontType,
     String? systemFontName,
     bool? useCustomFont,
@@ -1050,6 +1056,8 @@ class OperitThemeController {
       chatSettingsButtonRightMargin: chatSettingsButtonRightMargin,
       aiMarkdownLineHeight: aiMarkdownLineHeight,
       aiMarkdownLetterSpacing: aiMarkdownLetterSpacing,
+      userAvatarSize: userAvatarSize,
+      aiAvatarSize: aiAvatarSize,
       fontType: fontType,
       systemFontName: systemFontName,
       useCustomFont: useCustomFont,
@@ -1430,6 +1438,8 @@ ThemePreferenceSnapshot _themePreferenceSnapshotWith(
   double? chatSettingsButtonRightMargin,
   double? aiMarkdownLineHeight,
   double? aiMarkdownLetterSpacing,
+  double? userAvatarSize,
+  double? aiAvatarSize,
   double? fontScale,
 }) {
   return ThemePreferenceSnapshot(
@@ -1527,6 +1537,8 @@ ThemePreferenceSnapshot _themePreferenceSnapshotWith(
     aiMarkdownLetterSpacing:
         aiMarkdownLetterSpacing ?? snapshot.aiMarkdownLetterSpacing,
     customUserAvatarUri: snapshot.customUserAvatarUri,
+    userAvatarSize: userAvatarSize ?? snapshot.userAvatarSize,
+    aiAvatarSize: aiAvatarSize ?? snapshot.aiAvatarSize,
     avatarShape: snapshot.avatarShape,
     avatarCornerRadius: snapshot.avatarCornerRadius,
     useCustomFont: snapshot.useCustomFont,
