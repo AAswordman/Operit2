@@ -12,6 +12,19 @@
   },
   "category": "Draw",
   "env": [
+    {"name":"GEMINI_API_BASE_URL","description":{"zh":"Google Gemini 接口地址","en":"GEMINI API base URL"},"required":false},
+    {"name":"GEMINI_API_KEY","description":{"zh":"Google Gemini API Key","en":"GEMINI API Key"},"required":false},
+    {"name":"GEMINI_IMAGE_MODEL","description":{"zh":"Google Gemini 生图模型","en":"GEMINI image model"},"required":false},
+    {"name":"OPENROUTER_API_BASE_URL","description":{"zh":"OpenRouter 接口地址","en":"OPENROUTER API base URL"},"required":false},
+    {"name":"OPENROUTER_API_KEY","description":{"zh":"OpenRouter API Key","en":"OPENROUTER API Key"},"required":false},
+    {"name":"OPENROUTER_IMAGE_MODEL","description":{"zh":"OpenRouter 生图模型","en":"OPENROUTER image model"},"required":false},
+    {"name":"SILICONFLOW_API_BASE_URL","description":{"zh":"SiliconFlow 接口地址","en":"SILICONFLOW API base URL"},"required":false},
+    {"name":"SILICONFLOW_API_KEY","description":{"zh":"SiliconFlow API Key","en":"SILICONFLOW API Key"},"required":false},
+    {"name":"SILICONFLOW_IMAGE_MODEL","description":{"zh":"SiliconFlow 生图模型","en":"SILICONFLOW image model"},"required":false},
+    {"name":"ZHIPU_API_BASE_URL","description":{"zh":"智谱 接口地址","en":"ZHIPU API base URL"},"required":false},
+    {"name":"XAI_API_BASE_URL","description":{"zh":"xAI 接口地址","en":"XAI API base URL"},"required":false},
+    {"name":"IMAGE_WORKBENCH_SELECTION","description":{"zh":"工作台选用的生图服务和模型","en":"Image Workbench selection"},"required":false},
+    {"name":"IMAGE_MODEL_LIBRARY","description":{"zh":"各生图服务已添加的模型列表","en":"Saved image model lists by provider"},"required":false},
     {"name":"IMAGE_PROVIDER","description":{"zh":"默认生图服务","en":"Preferred image provider"},"required":false},
     {"name":"OPENAI_IMAGE_MODEL","description":{"zh":"OpenAI 生图和编辑模型","en":"OpenAI image model"},"required":false},
     {"name":"QWEN_IMAGE_MODEL","description":{"zh":"通义生图模型","en":"Qwen image model"},"required":false},
@@ -128,8 +141,8 @@
         {
           "name": "provider",
           "description": {
-            "zh": "生图方式：openai、qwen、zhipu、xai、minimax、nanobanana",
-            "en": "生图方式：openai、qwen、zhipu、xai、minimax、nanobanana"
+            "zh": "生图服务，见 list_methods (openai, gemini, openrouter, qwen, siliconflow, zhipu, xai, minimax, nanobanana)",
+            "en": "Provider, see list_methods (openai, gemini, openrouter, qwen, siliconflow, zhipu, xai, minimax, nanobanana)"
           },
           "type": "string",
           "required": false
@@ -164,8 +177,8 @@
         {
           "name": "size",
           "description": {
-            "zh": "像素尺寸，格式为宽x高，如1024x1024；OpenAI、Qwen、智谱、xAI、MiniMax支持",
-            "en": "像素尺寸，格式为宽x高，如1024x1024；OpenAI、Qwen、智谱、xAI、MiniMax支持"
+            "zh": "像素尺寸，例如 1024x1024，适用于 OpenAI、千问、智谱、MiniMax、硅基流动",
+            "en": "Width x height, e.g. 1024x1024 for OpenAI, Qwen, Zhipu, MiniMax or SiliconFlow"
           },
           "type": "string",
           "required": false
@@ -173,8 +186,8 @@
         {
           "name": "aspect_ratio",
           "description": {
-            "zh": "画面比例，例如16:9；MiniMax、Nano Banana支持",
-            "en": "画面比例，例如16:9；MiniMax、Nano Banana支持"
+            "zh": "画幅，例如 16:9，适用于 xAI、MiniMax、Nano Banana、Gemini、OpenRouter",
+            "en": "Aspect ratio, e.g. 16:9 for xAI, MiniMax, Nano Banana, Gemini or OpenRouter"
           },
           "type": "string",
           "required": false
@@ -182,17 +195,26 @@
         {
           "name": "resolution",
           "description": {
-            "zh": "Nano Banana分辨率：1K、2K、4K",
-            "en": "Nano Banana分辨率：1K、2K、4K"
+            "zh": "分辨率，例如 1K、2K，具体取值由模型决定",
+            "en": "Resolution tier such as 1K or 2K, subject to model support"
           },
           "type": "string",
           "required": false
         },
         {
+          "name": "quality",
+          "type": "string",
+          "required": false,
+          "description": {
+            "zh": "画质 auto、low、medium、high，xAI 不支持 high",
+            "en": "Quality: auto, low, medium or high. xAI excludes high"
+          }
+        },
+        {
           "name": "count",
           "description": {
-            "zh": "图片数量；Qwen为1-4，MiniMax为1-9",
-            "en": "图片数量；Qwen为1-4，MiniMax为1-9"
+            "zh": "张数，按 list_methods 与模型限制填写",
+            "en": "Image count, limited by provider and model"
           },
           "type": "number",
           "required": false
@@ -200,8 +222,8 @@
         {
           "name": "negative_prompt",
           "description": {
-            "zh": "负面提示词；Qwen支持",
-            "en": "负面提示词；Qwen支持"
+            "zh": "反向提示词，适用于千问、硅基流动",
+            "en": "Negative prompt for Qwen or SiliconFlow"
           },
           "type": "string",
           "required": false
@@ -227,8 +249,8 @@
         {
           "name": "seed",
           "description": {
-            "zh": "随机种子；MiniMax支持",
-            "en": "随机种子；MiniMax支持"
+            "zh": "随机种子，适用于 MiniMax、硅基流动、OpenRouter",
+            "en": "Seed for MiniMax, SiliconFlow or OpenRouter"
           },
           "type": "number",
           "required": false
@@ -236,8 +258,8 @@
         {
           "name": "reference_images",
           "description": {
-            "zh": "参考图片URL或VFS路径数组；MiniMax、Nano Banana支持。本地文件会上传到Beeimg，需要BEEIMG_API_KEY",
-            "en": "参考图片URL或VFS路径数组；MiniMax、Nano Banana支持。本地文件会上传到Beeimg，需要BEEIMG_API_KEY"
+            "zh": "参考图数组。Gemini 仅支持本地 VFS 文件，OpenRouter 支持 URL 或本地文件。MiniMax、Nano Banana 的本地文件会上传到 Beeimg，需要 BEEIMG_API_KEY",
+            "en": "Reference images. Gemini takes VFS files, OpenRouter takes URLs or VFS files. MiniMax and Nano Banana upload local files to Beeimg and require BEEIMG_API_KEY"
           },
           "type": "array",
           "required": false

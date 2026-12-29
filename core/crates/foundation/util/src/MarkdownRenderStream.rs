@@ -960,7 +960,7 @@ mod tests {
     /// XML plugins must retain attribute syntax through the ordinary shared dispatcher.
     #[test]
     fn xml_attributes_keep_image_markers_at_every_stream_split() {
-        for tag in ["tool_result", "details", "custom_plugin"] {
+        for tag in ["tool_result", "details", "custom_plugin", "image-workbench"] {
             let value = "{&quot;diffContent&quot;:&quot;assert.ok(!result.includes('!['));&quot;}";
             let source = format!("<{tag} data=\"{value}\"><content>written</content></{tag}>");
             for split in source

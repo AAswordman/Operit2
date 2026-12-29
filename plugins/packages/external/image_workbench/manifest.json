@@ -10,7 +10,7 @@
     "en": "Image Workbench", "ru": "Студия изображений"
   },
   "description": {
-    "zh": "在对话中生成图片，点开圈选后交给 AI 修改。支持六种生图服务、OpenAI 兼容编辑接口与空间作品库。",
+    "zh": "在对话中生成图片，点开圈选后交给 AI 修改。支持九种生图服务、OpenAI 兼容编辑接口与空间作品库。",
     "en": "Background image generation with live XML previews in chat, lasso editing, OpenAI-compatible edits and a synchronized gallery.", "ru": "Фоновая генерация с XML-превью в чате, выделение областей, редактирование через OpenAI и общая галерея."
   },
   "logo": "package_logo",

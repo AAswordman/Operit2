@@ -43,7 +43,7 @@ the latest published snapshot synchronously. In `2.0.1` those commands return pr
 
 `packages/external/proactive_messages/` provides optional AI proactive messages after user inactivity or at regular intervals, with per-chat follow-up limits, random delays and trigger probability. It uses the uniform typed `Tools.Chat.scheduleMessage`, `cancelScheduledMessage` and `listScheduledMessages` APIs; persistence, delivery, notifications and iOS resume reconciliation are owned by the host.
 
-`packages/external/image_workbench/` provides the optional official Image Workbench, available from "more plugins" and disabled by default. It owns the unified image-generation tools and six internal provider adapters.
+`packages/external/image_workbench/` provides the optional official Image Workbench, available from "more plugins" and disabled by default. It owns the unified image-generation tools and nine provider integrations.
 
 `packages/buildin/docs_editor/` provides the built-in Office documents editor for DOCX, PPTX and PDF. It is disabled by default and can be enabled in the current space.
 

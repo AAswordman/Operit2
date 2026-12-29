@@ -32,7 +32,7 @@ export async function bundles() {
   return files;
 }
 
-/** Packages one plugin owner with one public tool namespace and all six internal adapters. */
+/** Packages one plugin owner with one public tool namespace and the image provider adapters. */
 export async function buildPackage() {
   const files = await bundles();
   for (const name of ['manifest.json', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'README.md', ...await sources('src'), ...await sources('scripts'), ...await sources('resources')]) files[name] = new Uint8Array(await readFile(path.join(root, name)));
