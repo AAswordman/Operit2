@@ -135,6 +135,8 @@ class ThemeTopBarChrome extends StatelessWidget {
               ] else ...<Widget>[const SizedBox(width: 16)],
               Expanded(child: title),
               ...actions,
+              if (navIcon == null && actions.isNotEmpty)
+                const SizedBox(width: 8),
             ],
           ),
         ),

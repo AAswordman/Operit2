@@ -140,12 +140,19 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
           entries: where(ExtensionCatalogController.hasProblem),
         ),
         _Group(
+          id: 'paused',
+          title: context.l10n.extensionDependencySuspendedBy,
+          icon: Icons.pause_circle_outline_rounded,
+          entries: where((entry) => entry.runtimeState == 'paused'),
+        ),
+        _Group(
           id: 'enabled',
           title: context.l10n.uiExtensionEntryTilesLabel9,
           icon: Icons.toggle_on_outlined,
           entries: where(
             (entry) =>
                 !ExtensionCatalogController.hasProblem(entry) &&
+                entry.runtimeState != 'paused' &&
                 ExtensionCatalogController.isEnabled(entry),
           ),
         ),
@@ -477,12 +484,8 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
                             for (final diagnostic in diagnostics)
                               StoreListRow(
                                 leading: StoreRowGlyph(
-                                  icon: diagnostic.code == 'duplicate_scope'
-                                      ? Icons.warning_amber_rounded
-                                      : Icons.error_outline_rounded,
-                                  color: diagnostic.code == 'duplicate_scope'
-                                      ? theme.colorScheme.tertiary
-                                      : theme.colorScheme.error,
+                                  icon: Icons.error_outline_rounded,
+                                  color: theme.colorScheme.error,
                                 ),
                                 title: diagnostic.displayName,
                                 subtitle:
@@ -506,9 +509,7 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
   Widget _diagnosticAction(core_proxy.ExtensionCatalogDiagnostic diagnostic) {
     if (!diagnostic.canDelete) {
       return Tooltip(
-        message: diagnostic.code == 'duplicate_scope'
-            ? context.l10n.uiExtensionsPaneMessage
-            : diagnostic.packageKind == 'skill'
+        message: diagnostic.packageKind == 'skill'
             ? context.l10n.uiExtensionsPaneMessage2
             : context.l10n.uiExtensionsPaneMessage3,
         child: const Icon(Icons.info_outline_rounded),

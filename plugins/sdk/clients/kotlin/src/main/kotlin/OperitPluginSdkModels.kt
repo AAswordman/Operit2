@@ -1636,7 +1636,8 @@ data class ExtensionCatalogSnapshot(
     val revision: Int,
     val installed: List<ExtensionCatalogEntry>,
     val bundled_available: List<ExtensionCatalogCandidate>,
-    val diagnostics: List<ExtensionCatalogDiagnostic>
+    val diagnostics: List<ExtensionCatalogDiagnostic>,
+    val shadowed: List<ShadowedExtension>
 )
 
 fun decodeExtensionCatalogSnapshot(value: Any?): ExtensionCatalogSnapshot {
@@ -1646,6 +1647,7 @@ fun decodeExtensionCatalogSnapshot(value: Any?): ExtensionCatalogSnapshot {
         installed = (input["installed"] as List<*>).map { item -> decodeExtensionCatalogEntry(item) } as List<ExtensionCatalogEntry>,
         bundled_available = (input["bundledAvailable"] as List<*>).map { item -> decodeExtensionCatalogCandidate(item) } as List<ExtensionCatalogCandidate>,
         diagnostics = (input["diagnostics"] as List<*>).map { item -> decodeExtensionCatalogDiagnostic(item) } as List<ExtensionCatalogDiagnostic>,
+        shadowed = (input["shadowed"] as List<*>).map { item -> decodeShadowedExtension(item) } as List<ShadowedExtension>,
     )
 }
 
@@ -1655,6 +1657,26 @@ fun ExtensionCatalogSnapshot.toMessagePackValue(): Map<String, Any?> = mapOf(
     "installed" to this.installed.map { item -> item.toMessagePackValue() },
     "bundledAvailable" to this.bundled_available.map { item -> item.toMessagePackValue() },
     "diagnostics" to this.diagnostics.map { item -> item.toMessagePackValue() },
+    "shadowed" to this.shadowed.map { item -> item.toMessagePackValue() },
+)
+
+data class ShadowedExtension(
+    val kind: String,
+    val id: String
+)
+
+fun decodeShadowedExtension(value: Any?): ShadowedExtension {
+    val input = value as Map<*, *>
+    return ShadowedExtension(
+        kind = input["kind"] as String as String,
+        id = input["id"] as String as String,
+    )
+}
+
+/** Encodes a typed SDK model into its Link argument representation. */
+fun ShadowedExtension.toMessagePackValue(): Map<String, Any?> = mapOf(
+    "kind" to this.kind,
+    "id" to this.id,
 )
 
 data class ToolResult(

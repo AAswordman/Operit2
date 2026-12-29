@@ -529,6 +529,20 @@ class ExtensionCatalogController extends ChangeNotifier {
     }
   }
 
+  /// Removes only the confirmed device copies and refreshes once, even on failure.
+  Future<void> deleteLocalCopies(
+    Iterable<core_proxy.ShadowedExtension> copies,
+  ) {
+    return _mutate('shadowed', () async {
+      for (final copy in copies) {
+        await clients.application.deleteShadowedExtension(
+          kind: copy.kind,
+          id: copy.id,
+        );
+      }
+    }, reloadPluginCode: false);
+  }
+
   Future<void> deleteDiagnostic(
     core_proxy.ExtensionCatalogDiagnostic diagnostic,
   ) {

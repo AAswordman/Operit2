@@ -422,13 +422,12 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     final executions = slice.map((node) => node.backgroundExecution).nonNulls;
     // The reply stays live between a final tool receipt and the next part.
     _foreground = hasLiveXmlStream && isLastContentGroup;
-    final autoExpand = widget.mode == ToolDisplayMode.whileRunning;
-    final isExecutionActive = autoExpand
-        ? hasLiveXmlStream && slice.any(_isRunningTool)
-        : _foreground ||
-              hasLiveXmlStream &&
-                  executions.any((execution) => execution.running);
-    if (autoExpand && _wasRunning != isExecutionActive) {
+    final isExecutionActive =
+        _foreground ||
+        hasLiveXmlStream && executions.any((execution) => execution.running);
+    // Follow group transitions so a receipt cannot undo a manual toggle between calls.
+    if (widget.mode == ToolDisplayMode.whileRunning &&
+        _wasRunning != isExecutionActive) {
       _wasRunning = isExecutionActive;
       _expanded = isExecutionActive;
     }
@@ -726,13 +725,6 @@ class _ThinkToolsContentVisibilityState
     if (widget.visible) _body = widget.builder(context);
     return FadeTransition(opacity: _alpha, child: _body);
   }
-}
-
-/// Ends automatic expansion on the last tool receipt, even while the reply stays live.
-bool _isRunningTool(MarkdownNodeStable node) {
-  if (node.backgroundExecution case final execution?) return execution.running;
-  final tag = _extractXmlTagName(node);
-  return node.isStreaming && (tag == 'tool' || tag == 'search');
 }
 
 /// Keeps a complete Markdown part intact, including lists, code and paragraph breaks.

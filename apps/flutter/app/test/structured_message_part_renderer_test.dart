@@ -1643,7 +1643,7 @@ void main() {
   });
 
   testWidgets(
-    'switching to live expansion follows calls until the last receipt',
+    'live expansion keeps rows mounted between calls until the answer starts',
     (tester) async {
       final mode = UserPreferencesManager.toolDisplayMode;
       addTearDown(() => mode.value = ToolDisplayMode.standard);
@@ -1666,9 +1666,12 @@ void main() {
       mode.value = ToolDisplayMode.whileRunning;
       await tester.pump();
       expect(find.byType(ToolCallRow), findsOneWidget);
+      final rows = find.byType(ToolCallRow);
+      final firstRow = tester.state(rows.first);
       await publish(_toolResult);
-      expect(find.byType(ToolCallRow), findsNothing);
-      expect(find.textContaining('Completed'), findsOneWidget);
+      expect(tester.state(rows.first), same(firstRow));
+      expect(tester.widget<ToolCallRow>(rows.first).isStreaming, isFalse);
+      expect(find.textContaining('Executing'), findsOneWidget);
       await publish(
         MessagePart.fromJson({
           ...call.toJson(),
@@ -1677,10 +1680,31 @@ void main() {
           'sequence': 3,
         }),
       );
-      expect(find.byType(ToolCallRow), findsNWidgets(2));
+      expect(rows, findsNWidgets(2));
+      expect(tester.state(rows.first), same(firstRow));
       mode.value = ToolDisplayMode.standard;
       await tester.pump();
-      expect(find.byType(ToolCallRow), findsNothing);
+      expect(rows, findsNothing);
+      mode.value = ToolDisplayMode.whileRunning;
+      await tester.pump();
+      await publish(
+        MessagePart.fromJson({
+          ..._toolResult.toJson(),
+          'partId': 'receipt-2',
+          'toolCallId': 'call-2',
+          'sequence': 4,
+        }),
+      );
+      expect(rows, findsNWidgets(2));
+      await publish(
+        MessagePart.fromJson({
+          ..._activityPart(MessagePartKind.markdown).toJson(),
+          'partId': 'answer',
+          'sequence': 5,
+        }),
+      );
+      expect(rows, findsNothing);
+      expect(find.textContaining('Completed'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

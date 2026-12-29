@@ -1703,6 +1703,7 @@ export interface ExtensionCatalogSnapshot {
   readonly installed: Array<ExtensionCatalogEntry>;
   readonly bundled_available: Array<ExtensionCatalogCandidate>;
   readonly diagnostics: Array<ExtensionCatalogDiagnostic>;
+  readonly shadowed: Array<ShadowedExtension>;
 }
 
 export function decodeExtensionCatalogSnapshot(value: unknown): ExtensionCatalogSnapshot {
@@ -1712,6 +1713,7 @@ export function decodeExtensionCatalogSnapshot(value: unknown): ExtensionCatalog
     installed: (input['installed'] as unknown[]).map((item) => decodeExtensionCatalogEntry(item)) as Array<ExtensionCatalogEntry>,
     bundled_available: (input['bundledAvailable'] as unknown[]).map((item) => decodeExtensionCatalogCandidate(item)) as Array<ExtensionCatalogCandidate>,
     diagnostics: (input['diagnostics'] as unknown[]).map((item) => decodeExtensionCatalogDiagnostic(item)) as Array<ExtensionCatalogDiagnostic>,
+    shadowed: (input['shadowed'] as unknown[]).map((item) => decodeShadowedExtension(item)) as Array<ShadowedExtension>,
   };
 }
 
@@ -1722,6 +1724,28 @@ export function encodeExtensionCatalogSnapshot(value: ExtensionCatalogSnapshot):
     'installed': value.installed.map(item => encodeExtensionCatalogEntry(item)),
     'bundledAvailable': value.bundled_available.map(item => encodeExtensionCatalogCandidate(item)),
     'diagnostics': value.diagnostics.map(item => encodeExtensionCatalogDiagnostic(item)),
+    'shadowed': value.shadowed.map(item => encodeShadowedExtension(item)),
+  };
+}
+
+export interface ShadowedExtension {
+  readonly kind: string;
+  readonly id: string;
+}
+
+export function decodeShadowedExtension(value: unknown): ShadowedExtension {
+  const input = value as Record<string, unknown>;
+  return {
+    kind: input['kind'] as string,
+    id: input['id'] as string,
+  };
+}
+
+/** Encodes a typed SDK model into its Link argument representation. */
+export function encodeShadowedExtension(value: ShadowedExtension): Record<string, unknown> {
+  return {
+    'kind': value.kind,
+    'id': value.id,
   };
 }
 

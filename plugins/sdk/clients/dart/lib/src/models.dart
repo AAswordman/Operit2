@@ -2071,6 +2071,7 @@ class ExtensionCatalogSnapshot {
     required this.installed,
     required this.bundled_available,
     required this.diagnostics,
+    required this.shadowed,
   });
 
   /// Decodes `operit_runtime::core::application::ExtensionCatalogSupport::ExtensionCatalogSnapshot` from a MessagePack value map.
@@ -2079,6 +2080,7 @@ class ExtensionCatalogSnapshot {
     installed: (value['installed'] as List<Object?>).map((item) => ExtensionCatalogEntry.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     bundled_available: (value['bundledAvailable'] as List<Object?>).map((item) => ExtensionCatalogCandidate.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     diagnostics: (value['diagnostics'] as List<Object?>).map((item) => ExtensionCatalogDiagnostic.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
+    shadowed: (value['shadowed'] as List<Object?>).map((item) => ShadowedExtension.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
   );
 
   /// Encodes this model into a MessagePack-compatible value map.
@@ -2087,12 +2089,37 @@ class ExtensionCatalogSnapshot {
     'installed': installed.map((item) => item.toMessagePackValue()).toList(growable: false),
     'bundledAvailable': bundled_available.map((item) => item.toMessagePackValue()).toList(growable: false),
     'diagnostics': diagnostics.map((item) => item.toMessagePackValue()).toList(growable: false),
+    'shadowed': shadowed.map((item) => item.toMessagePackValue()).toList(growable: false),
   };
 
   final int revision;
   final List<ExtensionCatalogEntry> installed;
   final List<ExtensionCatalogCandidate> bundled_available;
   final List<ExtensionCatalogDiagnostic> diagnostics;
+  final List<ShadowedExtension> shadowed;
+}
+
+/// Generated SDK model for Rust type `operit_runtime::core::application::ExtensionCatalogSupport::ShadowedExtension`.
+class ShadowedExtension {
+  const ShadowedExtension({
+    required this.kind,
+    required this.id,
+  });
+
+  /// Decodes `operit_runtime::core::application::ExtensionCatalogSupport::ShadowedExtension` from a MessagePack value map.
+  factory ShadowedExtension.fromMessagePackValue(Map<String, Object?> value) => ShadowedExtension(
+    kind: value['kind'] as String,
+    id: value['id'] as String,
+  );
+
+  /// Encodes this model into a MessagePack-compatible value map.
+  Map<String, Object?> toMessagePackValue() => <String, Object?>{
+    'kind': kind,
+    'id': id,
+  };
+
+  final String kind;
+  final String id;
 }
 
 /// Generated SDK model for Rust type `operit_tools::ConversationMarkupManager::ToolResult`.

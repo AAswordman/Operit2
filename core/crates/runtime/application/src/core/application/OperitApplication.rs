@@ -685,6 +685,16 @@ impl OperitApplication {
         }
     }
 
+    /// Cleans up one inactive local copy without uninstalling the shared owner.
+    #[allow(non_snake_case)]
+    pub fn deleteShadowedExtension(&self, kind: String, id: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let store = self.extensionStore();
+        let sqlite = self.hostManager.runtimeSqliteHost.clone();
+        super::ExtensionCatalogSupport::run(self.toolHandler.clone(), "operit-delete-shadowed-extension", move |_| {
+            store.deleteShadowedExtension(&kind, &id, sqlite.ok_or("Extension mutation requires runtime SQLite")?)
+        })
+    }
+
     /// Lists explicit installation scopes, including subpackages that inherit their container scope.
     #[allow(non_snake_case)]
     pub fn getExtensionScopes(&self, kind: String) -> Result<BTreeMap<String, String>, String> {

@@ -6747,9 +6747,12 @@
   "uiExtensionsPaneLabel2": "By location",
   "uiExtensionsPaneLabel3": "By status",
   "uiExtensionsPaneChildren": "Load diagnostics",
-  "uiExtensionsPaneChildren2": "View load errors and duplicate installation warnings.",
+  "uiExtensionsPaneChildren2": "View extension load errors.",
   "uiExtensionsPaneChildren3": "All issues resolved.",
-  "uiExtensionsPaneMessage": "Using the device space version; local copy and data kept",
+  "extensionsManageCopies": "Manage duplicate copies",
+  "extensionInactiveCopy": "The device space version is in use. The local copy is inactive.",
+  "extensionDeleteLocalCopies": "Delete local copies",
+  "extensionDeleteLocalCopiesMessage": "This removes the selected local installations and their settings. Separately stored plugin data, the device space versions and other devices are unaffected.",
   "uiExtensionsPaneMessage2": "Skill scan errors are recalculated when the catalog refreshes",
   "uiExtensionsPaneMessage3": "This load error has no removable installation source",
   "uiExtensionsPaneTooltip": "Delete failure record",
@@ -6776,7 +6779,7 @@
       }
     }
   },
-  "uiExtensionsPaneSubtitle4": "View load errors and duplicate installation warnings",
+  "uiExtensionsPaneSubtitle4": "View extension load errors",
   "uiExtensionsPaneChildren4": "No extensions installed yet",
   "uiExtensionsPaneChildren5": "No results for \"{query}\"",
   "@uiExtensionsPaneChildren5": {

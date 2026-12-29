@@ -927,6 +927,17 @@ pub struct SdkExtensionCatalogSnapshot {
     pub bundled_available: Vec<SdkExtensionCatalogCandidate>,
     #[serde(rename = "diagnostics")]
     pub diagnostics: Vec<SdkExtensionCatalogDiagnostic>,
+    #[serde(rename = "shadowed")]
+    pub shadowed: Vec<SdkShadowedExtension>,
+}
+
+/// Generated SDK model for `operit_runtime::core::application::ExtensionCatalogSupport::ShadowedExtension`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SdkShadowedExtension {
+    #[serde(rename = "kind")]
+    pub kind: String,
+    #[serde(rename = "id")]
+    pub id: String,
 }
 
 /// Generated SDK model for `operit_tools::ConversationMarkupManager::ToolResult`.
