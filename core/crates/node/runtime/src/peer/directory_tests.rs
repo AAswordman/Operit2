@@ -17,7 +17,8 @@ impl ServiceDiscoveryHost for NoMulticast {
     fn subscribe(&self, _: &str, _: DiscoveryCallback) -> HostResult<Box<dyn DiscoverySubscription>> {
         Err(operit_host_api::HostError::new("Multicast unavailable"))
     }
-    fn discover(&self, _: &str, _: u64) -> HostResult<Vec<DiscoveredService>> {
+    /// Starts the discovery query for this Host.
+    fn startDiscovery<'a>(&'a self, _: &'a str) -> HostResult<DiscoverySnapshot<'a>> {
         Err(operit_host_api::HostError::new("Multicast unavailable"))
     }
 }
