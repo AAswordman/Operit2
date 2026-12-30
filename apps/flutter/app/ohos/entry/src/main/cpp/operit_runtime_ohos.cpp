@@ -24,6 +24,7 @@ using BridgeEmitRuntimeEvent = char* (*)(BridgeHandle, const char*);
 using BridgeRuntimeBootstrapRead = char* (*)(const char*);
 using BridgeRuntimeBootstrapWrite = char* (*)(const char*, const char*);
 using BridgeRetain = BridgeHandle (*)(BridgeHandle);
+using BridgeSwitchIdentity = char* (*)(BridgeHandle, const char*, const char*);
 using BridgeRenderPdf = char* (*)(BridgeHandle, const char*);
 using BridgeDataRescue = char* (*)(const char*, const char*);
 
@@ -61,10 +62,11 @@ class OperitBridgeLibrary {
         Load<BridgeRuntimeBootstrapWrite>("operit_flutter_bridge_runtime_bootstrap_write");
 
     retain_ = Load<BridgeRetain>("operit_flutter_bridge_ohos_retain");
+    switch_identity_ = Load<BridgeSwitchIdentity>("operit_flutter_bridge_switch_identity");
     render_pdf_ = Load<BridgeRenderPdf>("operit_flutter_bridge_ohos_render_pdf");
     free_string_ = Load<BridgeFreeString>("operit_flutter_bridge_free_string");
     if (create_with_storage_roots_ == nullptr || create_error_ == nullptr ||
-        destroy_ == nullptr || free_string_ == nullptr ||
+        destroy_ == nullptr || free_string_ == nullptr || switch_identity_ == nullptr ||
         emit_runtime_event_ == nullptr || runtime_bootstrap_read_ == nullptr ||
         runtime_bootstrap_write_ == nullptr || retain_ == nullptr || render_pdf_ == nullptr) {
       AssignError(error, "operit flutter bridge exports are incomplete");
@@ -110,6 +112,11 @@ class OperitBridgeLibrary {
 
   /// Retains one bridge reference before dispatching an asynchronous owner operation.
   BridgeHandle Retain(BridgeHandle handle) { return retain_(handle); }
+
+  /// Admits identity-specific storage on the retained Core bridge.
+  std::string SwitchIdentity(BridgeHandle handle, const std::string& runtime, const std::string& workspace) {
+    return TakeString(switch_identity_(handle, runtime.c_str(), workspace.c_str()));
+  }
 
   /// Renders a PDF through the OHOS runtime terminal host.
   std::string RenderPdf(BridgeHandle handle, const std::string& request) {
@@ -162,6 +169,7 @@ class OperitBridgeLibrary {
   BridgeRuntimeBootstrapRead runtime_bootstrap_read_ = nullptr;
   BridgeRuntimeBootstrapWrite runtime_bootstrap_write_ = nullptr;
   BridgeRetain retain_ = nullptr;
+  BridgeSwitchIdentity switch_identity_ = nullptr;
   BridgeRenderPdf render_pdf_ = nullptr;
   BridgeFreeString free_string_ = nullptr;
 };
@@ -296,13 +304,15 @@ napi_value ConnectCoreFfi(napi_env env, napi_callback_info info) {
   return StringValue(env, g_bridge_library.ConnectCoreFfi(handle));
 }
 
-enum class OwnerOperation { CreateRuntime, DataRescue, RenderPdf };
+enum class OwnerOperation { CreateRuntime, SwitchIdentity, DataRescue, RenderPdf };
 
-/// Admits only one immutable pair of roots for the lifetime of the native process.
+/// Admits only one immutable pair of roots for the storage profile across identity switches.
 class RuntimeRootsDomain {
  public:
   /// Atomically publishes the first roots and accepts subsequent identical roots.
-  bool Admit(const std::string& runtime, const std::string& workspace) {
+  bool Admit(const std::string& runtime_root, const std::string& workspace_root) {
+    const auto runtime = ProfileRoot(runtime_root);
+    const auto workspace = ProfileRoot(workspace_root);
     const Roots* existing = roots_.load(std::memory_order_acquire);
     if (existing == nullptr) {
       auto candidate = std::make_unique<Roots>(Roots{runtime, workspace});
@@ -318,6 +328,14 @@ class RuntimeRootsDomain {
   }
 
  private:
+  /// The channel pins the active identity. Native creation additionally pins both parent directories.
+  static std::string ProfileRoot(const std::string& root) {
+    const auto leaf = root.rfind('/');
+    if (leaf == std::string::npos || root.compare(leaf, 10, "/identity-") != 0) return root;
+    const auto parent = root.substr(0, leaf);
+    return parent.size() >= 11 && parent.compare(parent.size() - 11, 11, "/identities") == 0 ? parent : root;
+  }
+
   struct Roots { std::string runtime; std::string workspace; };
   static_assert(std::atomic<const Roots*>::is_always_lock_free, "Root publication must be lock-free");
   std::atomic<const Roots*> roots_{nullptr};
@@ -361,6 +379,9 @@ void ExecuteOwnerWork(napi_env, void* data) {
                                                work->system_language_code, work->device_model,
                                                work->bundle_name, work->files_dir, work->resources.release());
         if (work->handle == nullptr) work->error = g_bridge_library.CreateError();
+        break;
+      case OwnerOperation::SwitchIdentity:
+        work->response = g_bridge_library.SwitchIdentity(work->handle, work->root, work->workspace_root);
         break;
       case OwnerOperation::DataRescue:
         work->response = g_bridge_library.DataRescue(work->root, work->request);
@@ -423,6 +444,21 @@ napi_value Create(napi_env env, napi_callback_info info) {
   return QueueOwnerWork(env, std::move(work));
 }
 
+/// Keeps the native owner alive until the identity selection completes.
+napi_value SwitchIdentity(napi_env env, napi_callback_info info) {
+  if (!EnsureBridgeReady(env)) return nullptr;
+  auto args = CallbackArgs(env, info, 3);
+  if (args.size() != 3) return ThrowError(env, "switchRuntimeIdentity expects a handle and two roots");
+  BridgeHandle handle = ReadHandle(env, args[0]);
+  if (handle == nullptr) return nullptr;
+  auto work = std::make_unique<OwnerWork>();
+  work->operation = OwnerOperation::SwitchIdentity;
+  work->handle = g_bridge_library.Retain(handle);
+  work->root = ReadString(env, args[1]);
+  work->workspace_root = ReadString(env, args[2]);
+  return QueueOwnerWork(env, std::move(work));
+}
+
 /// Dispatches blocking maintenance without starting Core.
 napi_value DataRescue(napi_env env, napi_callback_info info) {
   if (!EnsureBridgeReady(env)) return nullptr;
@@ -460,7 +496,7 @@ void DefineFunction(napi_env env,
 
 /// Initializes the OpenHarmony native runtime module.
 napi_value Init(napi_env env, napi_value exports) {
-  napi_property_descriptor descriptors[8];
+  napi_property_descriptor descriptors[9];
   DefineFunction(env, exports, "create", Create, &descriptors[0]);
   DefineFunction(env, exports, "destroy", Destroy, &descriptors[1]);
   DefineFunction(env, exports, "emitRuntimeEvent", EmitRuntimeEvent, &descriptors[2]);
@@ -469,7 +505,8 @@ napi_value Init(napi_env env, napi_value exports) {
   DefineFunction(env, exports, "connectCoreFfi", ConnectCoreFfi, &descriptors[5]);
   DefineFunction(env, exports, "dataRescue", DataRescue, &descriptors[6]);
   DefineFunction(env, exports, "renderPdf", RenderPdf, &descriptors[7]);
-  napi_define_properties(env, exports, 8, descriptors);
+  DefineFunction(env, exports, "switchRuntimeIdentity", SwitchIdentity, &descriptors[8]);
+  napi_define_properties(env, exports, 9, descriptors);
   return exports;
 }
 

@@ -64,6 +64,31 @@ impl LocalHostRuntimeTaskSchedulerHost {
 }
 
 impl HostRuntimeTaskSchedulerHost for LocalHostRuntimeTaskSchedulerHost {
+    /// Local tasks share the native scheduler's process identity.
+    fn runtimeProcessId(&self) -> Option<u32> {
+        crate::NativeHostRuntimeTaskSchedulerHost.runtimeProcessId()
+    }
+
+    /// Checks native process ownership without waiting for process termination.
+    fn processHasExited(&self, pid: u32) -> bool {
+        crate::NativeHostRuntimeTaskSchedulerHost.processHasExited(pid)
+    }
+
+    /// Collects process data only for explicitly requested profiler samples.
+    fn performanceSample(&self, threads: bool) -> HostResult<operit_host_api::HostProcessSample> {
+        crate::performance::sample(threads)
+    }
+
+    /// Correlates a task poll with the actual executing OS thread.
+    fn performanceThreadId(&self) -> Option<u64> {
+        crate::performance::thread_id()
+    }
+
+    /// Uses the shared high-resolution monotonic timeline.
+    fn performanceMicros(&self) -> HostResult<u64> {
+        Ok(crate::performance::micros())
+    }
+
     /// Reads the process-wide monotonic timer clock.
     fn monotonicTimeMillis(&self) -> HostResult<u64> {
         crate::NativeHostRuntimeTaskSchedulerHost.monotonicTimeMillis()

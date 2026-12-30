@@ -1,5 +1,6 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter_windows.h>
 #include <knownfolders.h>
 #include <propkey.h>
 #include <propvarutil.h>
@@ -279,6 +280,32 @@ bool ForwardHeadlessSubcommandToOperitCli(
   return true;
 }
 
+/// Centers the main window in the primary monitor's work area before showing it.
+RECT InitialWindowBounds(bool main_window) {
+  const HMONITOR monitor = ::MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  const double scale = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
+  LONG width = static_cast<LONG>(1280 * scale);
+  LONG height = static_cast<LONG>(720 * scale);
+  if (!main_window) {
+    const LONG offset = static_cast<LONG>(10 * scale);
+    return {offset, offset, offset + width, offset + height};
+  }
+
+  MONITORINFO info{sizeof(info)};
+  if (!::GetMonitorInfo(monitor, &info)) {
+    throw std::runtime_error("Cannot read the desktop work area.");
+  }
+  const RECT& work = info.rcWork;
+  const LONG work_width = work.right - work.left;
+  const LONG work_height = work.bottom - work.top;
+  // Retain the desktop layout on smaller displays while leaving room to resize.
+  width = std::clamp(width, work_width * 90 / 100, work_width * 96 / 100);
+  height = std::clamp(height, work_height * 90 / 100, work_height * 96 / 100);
+  const LONG left = work.left + (work_width - width) / 2;
+  const LONG top = work.top + (work_height - height) / 2;
+  return {left, top, left + width, top + height};
+}
+
 /// Transfers one notification protocol URI to the existing main Operit window.
 bool ForwardNotificationActivationToExistingWindow(const std::string& uri) {
   HWND window = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", kOperitAppName);
@@ -352,36 +379,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       if (sdk_owner == nullptr) {
         throw std::runtime_error("Cannot create Operit Plugin SDK process identity");
       }
-      const bool existing_owner = ::GetLastError() == ERROR_ALREADY_EXISTS;
-      if (existing_owner) {
-        // A duplicate must not keep the old identity alive during a restart.
+      // All GUI processes retain this marker. Only SDK activation is a singleton.
+      if (::GetLastError() == ERROR_ALREADY_EXISTS && sdk_activation) {
         ::CloseHandle(sdk_owner);
-        sdk_owner = nullptr;
-        if (sdk_activation) {
-          ::CoUninitialize();
-          return EXIT_SUCCESS;
-        }
-        // A duplicate launch must not start a second Core with the same identity:
-        // a paired phone accepts one authenticated channel per peer, so two Cores
-        // evict each other in a sync retry loop. Hand off to the running instance,
-        // waiting briefly for its window while it finishes starting up.
-        const std::optional<std::string> pending_notification =
-            NotificationActivationArgument(command_line_arguments);
-        for (int attempt = 0; attempt < 100; ++attempt) {
-          if (pending_notification.has_value()) {
-            if (ForwardNotificationActivationToExistingWindow(*pending_notification)) {
-              break;
-            }
-          } else {
-            HWND window = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", kOperitAppName);
-            if (window != nullptr) {
-              ::ShowWindow(window, ::IsIconic(window) ? SW_RESTORE : SW_SHOW);
-              ::SetForegroundWindow(window);
-              break;
-            }
-          }
-          ::Sleep(100);
-        }
         ::CoUninitialize();
         return EXIT_SUCCESS;
       }
@@ -399,9 +399,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
     FlutterWindow window(project, data_rescue);
-    Win32Window::Point origin(10, 10);
-    Win32Window::Size size(1280, 720);
-    if (!window.Create(kOperitAppName, origin, size)) {
+    const RECT bounds = InitialWindowBounds(!data_rescue && !child_window);
+    if (!window.Create(kOperitAppName, bounds)) {
       return EXIT_FAILURE;
     }
     window.SetQuitOnClose(true);

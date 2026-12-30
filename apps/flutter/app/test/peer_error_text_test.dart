@@ -15,6 +15,31 @@ void main() {
     AppLocalizationsEn(),
     AppLocalizationsFr(),
   ]) {
+    test('${l10n.localeName} summarizes failed pairing addresses', () {
+      const report =
+          'COMMAND_ERROR: No address in the connection code could be paired:\n'
+          'http://10.0.0.1:45553: PAIRING_TIMEOUT: Connection timed out\n'
+          'ws://192.168.2.162:45553: PEER_PROTOCOL_MISMATCH: '
+          'PEER_PROTOCOL_MISMATCH';
+      for (final error in [
+        report,
+        const CoreLinkError(code: 'PEER_PAIRING_FAILED', message: report),
+        const CoreLinkError(code: 'PEER_PROTOCOL_MISMATCH', message: ''),
+      ]) {
+        expect(
+          pairingErrorText(error, l10n),
+          l10n.peerPairingProtocolIncompatible,
+        );
+      }
+      expect(
+        pairingErrorText('PAIRING_TIMEOUT', l10n),
+        l10n.peerPairTimeoutHint,
+      );
+      expect(
+        pairingErrorText('PEER_PAIRING_FAILED', l10n),
+        l10n.peerUnreachable,
+      );
+    });
     testWidgets('${l10n.localeName} localizes synchronization route failures', (
       tester,
     ) async {

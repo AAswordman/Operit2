@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:desktop_widgets/desktop_widgets.dart';
@@ -18,6 +19,7 @@ import 'ui/rescue/DataRescueApp.dart';
 import 'core/errors/UnhandledErrorReporter.dart';
 import 'core/logging/ClientLogger.dart';
 import 'core/notifications/NotificationActivationService.dart';
+import 'core/host/DesktopIdentityWindows.dart';
 import 'core/host/IncomingAttachmentService.dart';
 import 'core/host/HostInteractionProfile.dart';
 import 'core/runtime/RuntimeBootstrapManager.dart';
@@ -46,16 +48,27 @@ void main(List<String> arguments) async {
           await platformCoreProxy.dataRescue({'operation': 'launchMode'})
               as Map;
       final clientOnly = launch['clientOnly'] == true;
-      if (isDataRescueLaunch(
+      final rescueRequested = isDataRescueLaunch(
         arguments: arguments,
         route: PlatformDispatcher.instance.defaultRouteName,
         uri: Uri.base,
         hostRequested: launch['rescue'] == true,
-      )) {
+      );
+      final admission = rescueRequested
+          ? null
+          : await platformCoreProxy.dataRescue({
+              'operation': 'runtimeLease',
+              'checkBootstrap': true,
+            });
+      if (rescueRequested ||
+          (admission is Map && admission['rescue'] == true)) {
         runApp(
           OperitDesignCaptureScope(
             name: 'Operit Data Rescue',
             child: DataRescueApp(
+              startupError: admission is Map
+                  ? admission['reason'] as String?
+                  : null,
               canStopNormalProcess: launch['canStopNormalProcess'] == true,
               canManageFiles: launch['canManageFiles'] == true,
               canMoveSelectedFile: launch['canMoveSelectedFile'] == true,
@@ -66,7 +79,6 @@ void main(List<String> arguments) async {
         return;
       }
       fvp.registerWith();
-      await platformCoreProxy.dataRescue({'operation': 'runtimeLease'});
       consumeGitHubOAuthWebCallbackAtStartup();
       final bindingElapsedMs = bindingStopwatch.elapsedMilliseconds;
       final loggerStopwatch = Stopwatch()..start();
@@ -94,13 +106,21 @@ void main(List<String> arguments) async {
           _startsDetachedChatWindow(arguments) ||
           FloatingWindows.parseLaunch(arguments) != null ||
           DesktopWidgets.parseLaunch(arguments) != null;
+      final windows =
+          !clientOnly && !kIsWeb && HostInteraction.usesDesktopInteraction
+          ? DesktopIdentityWindows(
+              (await LocalRuntimeStorageBridge.defaultPaths()).runtimeRoot,
+            )
+          : null;
       if (startsDetachedChatWindow) {
         ClientLogger.v(
           'skip process-owned startup for detached chat window',
           tag: _appStartupLogTag,
           verboseLevel: VerboseLevel.level1,
         );
-        await RuntimeBootstrapManager.instance.initializeForDetachedWindow();
+        await RuntimeBootstrapManager.instance.initializeForDetachedWindow(
+          windows: windows,
+        );
         ClientLogger.v(
           'detached runtime bootstrap state loaded',
           tag: _appStartupLogTag,
@@ -110,7 +130,11 @@ void main(List<String> arguments) async {
         NotificationActivationService.instance.initialize(arguments);
         IncomingAttachmentService.instance.initialize();
         final runtimeStopwatch = Stopwatch()..start();
-        await RuntimeBootstrapManager.instance.initialize();
+        if (!await RuntimeBootstrapManager.instance.initialize(
+          windows: windows,
+        )) {
+          return;
+        }
         ClientLogger.v(
           'runtime bootstrap initialized elapsedMs=${runtimeStopwatch.elapsedMilliseconds}',
           tag: _appStartupLogTag,
@@ -156,6 +180,7 @@ void main(List<String> arguments) async {
                     SystemUiMode.edgeToEdge,
                   );
                   if (!clientOnly) {
+                    windows?.bind();
                     await OperitKeepAlive.instance.initialize(
                       KeepAliveOptions(
                         applicationName: operitAppDisplayName,
@@ -175,6 +200,7 @@ void main(List<String> arguments) async {
                   );
                   _runMainWindow();
                   applicationStarted = true;
+                  await windows?.ready();
                 case final DetachedChatWindowArguments detachedArguments:
                   _runDetachedChatWindow(detachedArguments);
                   applicationStarted = true;

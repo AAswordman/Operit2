@@ -82,10 +82,7 @@ pub(crate) fn registerPackageActivationTool(handler: &mut AIToolHandler) {
                     if let Err(error) = RuntimePackageManager::prepareMcpPackage(&usePackageManager, &packageName).await {
                         return toolErrorResult(tool, error);
                     }
-                    let (result, selectedPackage) = {
-                        let mut guard = usePackageManager
-                            .lock()
-                            .expect("package manager mutex poisoned");
+                    let (result, selectedPackage) = RuntimePackageManager::edit(&usePackageManager, |guard| {
                         let result = guard.executeUsePackageTool(&tool.name, &packageName);
                         let selectedPackage = if result.success {
                             guard
@@ -95,7 +92,7 @@ pub(crate) fn registerPackageActivationTool(handler: &mut AIToolHandler) {
                             None
                         };
                         (result, selectedPackage)
-                    };
+                    }).await;
                     if let Some(selectedPackage) = selectedPackage {
                         let mut usePackageHandler = usePackageHandler;
                         usePackageHandler.registerPackageTools(usePackageManager.clone(), selectedPackage);

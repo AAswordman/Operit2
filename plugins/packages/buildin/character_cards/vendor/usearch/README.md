@@ -28,8 +28,9 @@ The script downloads the pinned source to a temporary build cache, disables
 NumKong and OpenMP, enables WASM SIMD, and also refreshes the exercise module in
 `plugins/packages/examples/toolpkg_usearch_demo/modules/`. The script uses the
 repository's `.ci-tools/emsdk` compiler unless `EMXX` or an `em++` on PATH is set.
-The compiler must be installed before a clean build; the expected version is
-Emscripten 4.0.14. Generated WASM is ignored by Git. USearch and Emscripten
+For a clean local build, install Emscripten 4.0.14 first. On GitHub Actions,
+a missing compiler triggers installation of that version in `.ci-tools/emsdk`
+after verifying the pinned SDK revision. Generated WASM is ignored by Git. USearch and Emscripten
 license notices are included here and shipped in the plugin archive.
 
 The plugin uses `ToolPkg.wasm.open` for a persistent instance and typed byte

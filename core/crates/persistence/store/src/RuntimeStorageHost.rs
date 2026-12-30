@@ -1,5 +1,7 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use operit_host_api::{HostSecretStore, RuntimeSqliteHost, RuntimeStorageHost};
 use operit_util::RuntimeStorageLayout::{RUNTIME_ROOT_PATH_PREFIX, WORKSPACE_ROOT_PATH_PREFIX};
@@ -9,31 +11,19 @@ use crate::RuntimeStorePaths::RuntimeStorePaths;
 /// Registers the runtime storage host used by store helpers and repositories.
 #[allow(non_snake_case)]
 pub fn setDefaultRuntimeStorageHost(host: Arc<dyn RuntimeStorageHost>) {
-    let holder = DEFAULT_RUNTIME_STORAGE_HOST.get_or_init(|| Mutex::new(None));
-    let mut guard = holder
-        .lock()
-        .expect("default runtime storage host mutex poisoned");
-    *guard = Some(host);
+    DEFAULT_RUNTIME_STORAGE_HOST.store(Some(Arc::new(host)));
 }
 
 /// Registers the SQLite host used by database-backed runtime stores.
 #[allow(non_snake_case)]
 pub fn setDefaultRuntimeSqliteHost(host: Arc<dyn RuntimeSqliteHost>) {
-    let holder = DEFAULT_RUNTIME_SQLITE_HOST.get_or_init(|| Mutex::new(None));
-    let mut guard = holder
-        .lock()
-        .expect("default runtime sqlite host mutex poisoned");
-    *guard = Some(host);
+    DEFAULT_RUNTIME_SQLITE_HOST.store(Some(Arc::new(host)));
 }
 
 /// Registers the host secret store used by encrypted runtime stores.
 #[allow(non_snake_case)]
 pub fn setDefaultHostSecretStore(host: Arc<dyn HostSecretStore>) {
-    let holder = DEFAULT_HOST_SECRET_STORE.get_or_init(|| Mutex::new(None));
-    let mut guard = holder
-        .lock()
-        .expect("default host secret store mutex poisoned");
-    *guard = Some(host);
+    DEFAULT_HOST_SECRET_STORE.store(Some(Arc::new(host)));
 }
 
 /// Installs the runtime storage host only when the process default is still unowned.
@@ -44,34 +34,19 @@ pub fn setDefaultHostSecretStore(host: Arc<dyn HostSecretStore>) {
 /// [`setDefaultRuntimeStorageHost`] so a second identity never hijacks the first.
 #[allow(non_snake_case)]
 pub fn installDefaultRuntimeStorageHostIfAbsent(host: Arc<dyn RuntimeStorageHost>) -> bool {
-    let holder = DEFAULT_RUNTIME_STORAGE_HOST.get_or_init(|| Mutex::new(None));
-    let mut guard = holder
-        .lock()
-        .expect("default runtime storage host mutex poisoned");
-    if guard.is_some() {
-        return false;
-    }
-    *guard = Some(host);
-    true
+    DEFAULT_RUNTIME_STORAGE_HOST.compare_and_swap(&None::<Arc<Arc<dyn RuntimeStorageHost>>>, Some(Arc::new(host))).is_none()
 }
 
 /// Returns the registered runtime storage host.
 #[allow(non_snake_case)]
 pub fn defaultRuntimeStorageHost() -> Arc<dyn RuntimeStorageHost> {
-    let holder = DEFAULT_RUNTIME_STORAGE_HOST.get_or_init(|| Mutex::new(None));
-    let guard = holder
-        .lock()
-        .expect("default runtime storage host mutex poisoned");
-    match guard.as_ref() {
-        Some(host) => Arc::clone(host),
-        None => panic!("default runtime storage host is not registered"),
-    }
+    defaultRuntimeStorageHostOption().expect("default runtime storage host is not registered")
 }
 
 /// Returns the registered runtime storage host without requiring runtime initialization.
 #[allow(non_snake_case)]
 pub fn defaultRuntimeStorageHostOption() -> Option<Arc<dyn RuntimeStorageHost>> {
-    DEFAULT_RUNTIME_STORAGE_HOST.get()?.lock().ok()?.as_ref().map(Arc::clone)
+    DEFAULT_RUNTIME_STORAGE_HOST.load().as_deref().cloned()
 }
 
 /// Installs the runtime SQLite host only when the process default is still unowned.
@@ -80,34 +55,19 @@ pub fn defaultRuntimeStorageHostOption() -> Option<Arc<dyn RuntimeStorageHost>> 
 /// [`installDefaultRuntimeStorageHostIfAbsent`] for the ownership semantics.
 #[allow(non_snake_case)]
 pub fn installDefaultRuntimeSqliteHostIfAbsent(host: Arc<dyn RuntimeSqliteHost>) -> bool {
-    let holder = DEFAULT_RUNTIME_SQLITE_HOST.get_or_init(|| Mutex::new(None));
-    let mut guard = holder
-        .lock()
-        .expect("default runtime sqlite host mutex poisoned");
-    if guard.is_some() {
-        return false;
-    }
-    *guard = Some(host);
-    true
+    DEFAULT_RUNTIME_SQLITE_HOST.compare_and_swap(&None::<Arc<Arc<dyn RuntimeSqliteHost>>>, Some(Arc::new(host))).is_none()
 }
 
 /// Returns the registered runtime SQLite host.
 #[allow(non_snake_case)]
 pub fn defaultRuntimeSqliteHost() -> Arc<dyn RuntimeSqliteHost> {
-    let holder = DEFAULT_RUNTIME_SQLITE_HOST.get_or_init(|| Mutex::new(None));
-    let guard = holder
-        .lock()
-        .expect("default runtime sqlite host mutex poisoned");
-    match guard.as_ref() {
-        Some(host) => Arc::clone(host),
-        None => panic!("default runtime sqlite host is not registered"),
-    }
+    defaultRuntimeSqliteHostOption().expect("default runtime sqlite host is not registered")
 }
 
 /// Returns the registered SQLite capability when runtime assembly has supplied it.
 #[allow(non_snake_case)]
 pub fn defaultRuntimeSqliteHostOption() -> Option<Arc<dyn RuntimeSqliteHost>> {
-    DEFAULT_RUNTIME_SQLITE_HOST.get()?.lock().ok()?.as_ref().map(Arc::clone)
+    DEFAULT_RUNTIME_SQLITE_HOST.load().as_deref().cloned()
 }
 /// Installs the host secret store only when the process default is still unowned.
 ///
@@ -115,39 +75,19 @@ pub fn defaultRuntimeSqliteHostOption() -> Option<Arc<dyn RuntimeSqliteHost>> {
 /// [`installDefaultRuntimeStorageHostIfAbsent`] for the ownership semantics.
 #[allow(non_snake_case)]
 pub fn installDefaultHostSecretStoreIfAbsent(host: Arc<dyn HostSecretStore>) -> bool {
-    let holder = DEFAULT_HOST_SECRET_STORE.get_or_init(|| Mutex::new(None));
-    let mut guard = holder
-        .lock()
-        .expect("default host secret store mutex poisoned");
-    if guard.is_some() {
-        return false;
-    }
-    *guard = Some(host);
-    true
+    DEFAULT_HOST_SECRET_STORE.compare_and_swap(&None::<Arc<Arc<dyn HostSecretStore>>>, Some(Arc::new(host))).is_none()
 }
 
 /// Returns the registered host secret store.
 #[allow(non_snake_case)]
 pub fn defaultHostSecretStore() -> Arc<dyn HostSecretStore> {
-    let holder = DEFAULT_HOST_SECRET_STORE.get_or_init(|| Mutex::new(None));
-    let guard = holder
-        .lock()
-        .expect("default host secret store mutex poisoned");
-    match guard.as_ref() {
-        Some(host) => Arc::clone(host),
-        None => panic!("default host secret store is not registered"),
-    }
+    defaultHostSecretStoreOption().expect("default host secret store is not registered")
 }
 
 /// Returns the registered host secret store when one is available.
 #[allow(non_snake_case)]
 pub fn defaultHostSecretStoreOption() -> Option<Arc<dyn HostSecretStore>> {
-    let holder = DEFAULT_HOST_SECRET_STORE.get_or_init(|| Mutex::new(None));
-    holder
-        .lock()
-        .expect("default host secret store mutex poisoned")
-        .as_ref()
-        .map(Arc::clone)
+    DEFAULT_HOST_SECRET_STORE.load().as_deref().cloned()
 }
 
 /// Converts an absolute runtime path into the host-relative storage path.
@@ -173,9 +113,6 @@ pub fn runtimeStoragePath(path: &Path) -> String {
     )
 }
 
-static DEFAULT_RUNTIME_STORAGE_HOST: OnceLock<Mutex<Option<Arc<dyn RuntimeStorageHost>>>> =
-    OnceLock::new();
-static DEFAULT_RUNTIME_SQLITE_HOST: OnceLock<Mutex<Option<Arc<dyn RuntimeSqliteHost>>>> =
-    OnceLock::new();
-static DEFAULT_HOST_SECRET_STORE: OnceLock<Mutex<Option<Arc<dyn HostSecretStore>>>> =
-    OnceLock::new();
+static DEFAULT_RUNTIME_STORAGE_HOST: ArcSwapOption<Arc<dyn RuntimeStorageHost>> = ArcSwapOption::const_empty();
+static DEFAULT_RUNTIME_SQLITE_HOST: ArcSwapOption<Arc<dyn RuntimeSqliteHost>> = ArcSwapOption::const_empty();
+static DEFAULT_HOST_SECRET_STORE: ArcSwapOption<Arc<dyn HostSecretStore>> = ArcSwapOption::const_empty();

@@ -77,20 +77,14 @@ pub(crate) fn response(
         .httpHost
         .clone()
         .ok_or("Local gateway requires HttpHost")?;
-    let request = std::sync::Mutex::new(Some(request));
+    let request = super::ServiceSnapshot::AtomicTake::new(request);
     let source = CoreStreamSource::new(move |watch| {
-        let request = request
-            .lock()
-            .map_err(|_| {
-                operit_link::CoreLinkError::internal("Local gateway request lock poisoned")
-            })?
-            .take()
-            .ok_or_else(|| {
-                operit_link::CoreLinkError::new(
-                    "GATEWAY_STREAM_ALREADY_OPENED",
-                    "Local gateway responses can only be opened once",
-                )
-            })?;
+        let request = request.take().ok_or_else(|| {
+            operit_link::CoreLinkError::new(
+                "GATEWAY_STREAM_ALREADY_OPENED",
+                "Local gateway responses can only be opened once",
+            )
+        })?;
         let (sender, stream) = CoreEventStream::channel();
         let requestId = watch.requestId;
         let target = watch.target;

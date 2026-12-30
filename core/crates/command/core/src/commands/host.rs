@@ -1,9 +1,9 @@
 use crate::output::CoreCommandOutput;
-use operit_host_api::HostManager::HostManager;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
 
+/// Runs host information commands.
 pub fn run_host_command(
-    context: HostManager,
+    application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
@@ -16,7 +16,7 @@ pub fn run_host_command(
         "show" => {
             let targetOs = std::env::consts::OS;
             let targetArch = std::env::consts::ARCH;
-            let coreVersion = OperitApplication::newWithContext(context).coreVersion();
+            let coreVersion = application.coreVersion();
             output.push_stdout_line(format!("Target OS: {targetOs}"));
             output.push_stdout_line(format!("Target arch: {targetArch}"));
             output.push_stdout_line(format!("Core version: {coreVersion}"));

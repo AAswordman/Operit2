@@ -49,14 +49,14 @@ pub async fn run_chat_command(
         "lock" => update_chat_locked(application, &args[1..], output),
         "pin" => update_chat_pinned(application, &args[1..], output),
         "send" => send_chat_message_command(application, &args[1..], output).await,
-        "files" => chat_files(application, &args[1..], output),
+        "files" => chat_files(application, &args[1..], output).await,
         "stats" => show_chat_stats(&application.hostManager, output),
         _ => Err(format!("unknown chat command: {}", args[0])),
     }
 }
 
 /// Uses the same local preview/consent boundary as the graphical chat screen.
-fn chat_files(application: &OperitApplication, args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
+async fn chat_files(application: &OperitApplication, args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
     let (chatId, download) = match args {
         [id] => (id, false),
         [id, flag] if flag == "--download" => (id, true),
@@ -64,7 +64,7 @@ fn chat_files(application: &OperitApplication, args: &[String], output: &mut Cor
     };
     let service = application.workspaceService();
     let summary = service.chatDownloadSummary(chatId.clone())?;
-    if download { service.enableChatFileSync(chatId.clone())?; }
+    if download { service.enableChatFileSync(chatId.clone()).await?; }
     output.push_stdout_line(format!("Chat files: approximately {:.2} MB, {} files{}",
         summary.downloadBytes as f64 / 1_000_000.0, summary.fileCount,
         if download { "; automatic sync enabled on this device" } else { "" }));
@@ -101,30 +101,26 @@ async fn list_chats(
     Ok(())
 }
 
-/// Shows one chat and its messages.
+/// Reads one chat without changing the main window or its persisted selection.
 async fn show_chat(
-    application: &mut OperitApplication,
+    application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let chatId = args
-        .get(0)
-        .ok_or_else(|| "usage: operit2 chat show <chat-id> [--runtime]".to_string())?
-        .clone();
-    let (pending, history) = {
+        .first()
+        .ok_or_else(|| "usage: operit2 chat show <chat-id> [--runtime]".to_string())?;
+    let history = {
         let mut holder = operit_host_api::tracked_lock!("chatRuntimeHolder", application.chatRuntimeHolder);
-        let core = holder.getCore(ChatRuntimeSlot::MAIN);
-        let pending = core.switchChat(chatId.clone());
-        (pending, core.chatHistoryDelegate.clone_for_core())
+        holder.getCore(ChatRuntimeSlot::MAIN).chatHistoryDelegate.clone_for_core()
     };
-    pending.await?;
     let chat = history
         .chatHistoriesFlow()
         .value()
         .into_iter()
-        .find(|chat| chat.id == chatId)
-        .ok_or_else(|| format!("chat not found: {chatId}"))?;
-    let messages = history.chatMessagesSnapshotForChat(chatId);
+        .find(|chat| chat.id == *chatId)
+        .ok_or_else(|| format!("Chat does not exist: {chatId}"))?;
+    let messages = history.latestChatMessagesSnapshot(chatId)?;
     print_chat_history_header(&chat, output);
     for message in &messages {
         print_chat_message(&message, output);
@@ -233,7 +229,7 @@ async fn rollback_chat(
             "Rolled back {chatId} to message {messageTimestamp}"
         ));
     } else {
-        output.push_stdout_line("Rollback not applied: message must exist and be a user message, and its workspace snapshot must still be available (only the latest editing turn is kept; use Git for older changes)");
+        output.push_stdout_line("Rollback not applied: message must exist and be a user message");
     }
     output.setJsonStdout(json!({
         "chatId": chatId,

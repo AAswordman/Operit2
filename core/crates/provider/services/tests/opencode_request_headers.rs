@@ -107,6 +107,7 @@ fn config(provider_id: &str, model: &str, endpoint: &str) -> ResolvedModelConfig
         apiKeyPool: Vec::new(),
         currentKeyIndex: 0,
         keyRotationMode: "ROUND_ROBIN".into(),
+        httpOptions: Default::default(),
         customHeaders:
             r#"{"user-agent":"wrong-agent","X-OPENCODE-SESSION":"wrong-session","X-Custom":"keep"}"#
                 .into(),
@@ -240,6 +241,14 @@ async fn opencode_go_preserves_identity_headers_for_every_protocol() {
                         test_runtime_context(),
                     )
                     .unwrap();
+                    let gzip = provider_id == "profile-b";
+                    if gzip {
+                        provider.set_http_options(operit_model::ModelConfigData::ProviderHttpOptions {
+                            gzipRequestBody: true,
+                            connectTimeoutSeconds: 7,
+                            readTimeoutSeconds: 90,
+                        });
+                    }
                     let mut message =
                         send_request(vec![PromptTurn::new(PromptTurnKind::USER, "hi")]);
                     message.stream = stream;
@@ -261,6 +270,21 @@ async fn opencode_go_preserves_identity_headers_for_every_protocol() {
                         .unwrap()
                         .pop()
                         .expect("provider must dispatch a request");
+                    let timeouts = (request.connectTimeoutSeconds, request.readTimeoutSeconds);
+                    let body = if gzip {
+                        use std::io::Read;
+                        assert_eq!(timeouts, (7, 90));
+                        assert_header(&request, "Content-Encoding", "gzip");
+                        let mut bytes = Vec::new();
+                        flate2::read::GzDecoder::new(request.body.as_slice())
+                            .read_to_end(&mut bytes).unwrap();
+                        bytes
+                    } else {
+                        assert_eq!(timeouts, (60, 1000));
+                        assert!(!request.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-encoding")));
+                        request.body.clone()
+                    };
+                    assert!(serde_json::from_slice::<serde_json::Value>(&body).unwrap().is_object());
                     let suffix = if stream {
                         suffix.replace(":generateContent", ":streamGenerateContent?alt=sse")
                     } else {

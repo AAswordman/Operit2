@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as path;
 
 import '../bridge/PlatformCoreProxy.dart';
+import '../host/DesktopIdentityWindows.dart';
 import '../logging/ClientLogger.dart';
 import 'RuntimeBootstrapModels.dart';
 
@@ -76,6 +77,9 @@ class RuntimeBootstrapManager extends ChangeNotifier {
   ThemeMode _startupThemeMode = ThemeMode.system;
   Future<void>? _bootstrapWriteTail;
   String? _nextIdentityId;
+  int? _persistedUpdatedAt;
+  DesktopIdentityWindows? _windows;
+
   /// Releases owner subscriptions before dispatch changes identity.
   Future<void> Function()? prepareIdentitySwitch;
   /// Restores owner subscriptions after admission succeeds or fails.
@@ -96,31 +100,34 @@ class RuntimeBootstrapManager extends ChangeNotifier {
   /// Returns the client-cached theme mode used during startup rendering.
   ThemeMode get startupThemeMode => _startupThemeMode;
 
-  /// Loads persisted runtime storage configuration and applies local roots.
-  Future<void> initialize() async {
+  /// Reads or creates the registry while the desktop launcher owns admission.
+  Future<LocalRuntimeStorageConfig> _loadConfig() async {
+    final encoded = await platformCoreProxy.runtimeBootstrapRead();
+    if (encoded == null) {
+      _persistedUpdatedAt = null;
+      _startupThemeMode = ThemeMode.system;
+      final initial = LocalRuntimeStorageConfig.platformDefault();
+      await _serializeBootstrapWrite(() => _writeBootstrapConfig(initial));
+      return initial;
+    }
+    final decoded = jsonDecode(encoded) as Map<String, Object?>;
+    _startupThemeMode = _decodeStartupThemeMode(decoded[_startupThemeModeKey]);
+    return LocalRuntimeStorageConfig.fromJson(decoded);
+  }
+
+  /// Records a main-window exit before releasing its native runtime.
+  Future<void> leaveDesktopWindow() async => _windows?.leave();
+
+  /// Returns false when this launch was delivered to an existing desktop owner.
+  Future<bool> initialize({DesktopIdentityWindows? windows}) async {
     final stopwatch = Stopwatch()..start();
-    ClientLogger.v(
-      'initialize start',
-      tag: _logTag,
-      verboseLevel: VerboseLevel.level1,
-    );
     try {
       final readStopwatch = Stopwatch()..start();
-      final encoded = await platformCoreProxy.runtimeBootstrapRead();
-      final LocalRuntimeStorageConfig storedConfig;
-      if (encoded == null) {
-        _startupThemeMode = ThemeMode.system;
-        storedConfig = LocalRuntimeStorageConfig.platformDefault();
-        await _serializeBootstrapWrite(
-          () => _writeBootstrapConfig(storedConfig),
-        );
-      } else {
-        final decoded = jsonDecode(encoded) as Map<String, Object?>;
-        _startupThemeMode = _decodeStartupThemeMode(
-          decoded[_startupThemeModeKey],
-        );
-        storedConfig = LocalRuntimeStorageConfig.fromJson(decoded);
-      }
+      final storedConfig = windows == null
+          ? await _loadConfig()
+          : await windows.claim(_loadConfig);
+      if (storedConfig == null) return false;
+      _windows = windows;
       ClientLogger.v(
         'config read done localConfirmed=${storedConfig.confirmed} elapsedMs=${readStopwatch.elapsedMilliseconds}',
         tag: _logTag,
@@ -147,6 +154,7 @@ class RuntimeBootstrapManager extends ChangeNotifier {
         tag: _logTag,
         verboseLevel: VerboseLevel.level1,
       );
+      return true;
     } catch (error, stackTrace) {
       ClientLogger.e(
         'initialize failed elapsedMs=${stopwatch.elapsedMilliseconds}',
@@ -164,7 +172,9 @@ class RuntimeBootstrapManager extends ChangeNotifier {
   /// they must not apply storage roots or start the process-owned runtime a
   /// second time. They still need the persisted configuration in order to
   /// render the normal themed UI instead of the unconfigured bootstrap view.
-  Future<void> initializeForDetachedWindow() async {
+  Future<void> initializeForDetachedWindow({
+    DesktopIdentityWindows? windows,
+  }) async {
     final encoded = await platformCoreProxy.runtimeBootstrapRead();
     if (encoded == null) {
       await _apply(LocalRuntimeStorageConfig.platformDefault(), persist: false);
@@ -172,7 +182,13 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     }
     final decoded = jsonDecode(encoded) as Map<String, Object?>;
     _startupThemeMode = _decodeStartupThemeMode(decoded[_startupThemeModeKey]);
-    await _apply(LocalRuntimeStorageConfig.fromJson(decoded), persist: false);
+    final config = LocalRuntimeStorageConfig.fromJson(decoded);
+    await _apply(
+      windows == null
+          ? config
+          : config.copyWith(activeIdentityId: await windows.processIdentity()),
+      persist: false,
+    );
   }
 
   /// Returns native storage paths for the stored local runtime config.
@@ -263,6 +279,9 @@ class RuntimeBootstrapManager extends ChangeNotifier {
         );
       }
       return _config.copyWith(
+        chatBackupDirectories: Map.unmodifiable(
+          {..._config.chatBackupDirectories}..remove(identityId),
+        ),
         identities: identities
             .where((identity) => identity.id != identityId)
             .toList(growable: false),
@@ -290,7 +309,6 @@ class RuntimeBootstrapManager extends ChangeNotifier {
         );
         final roots = await LocalRuntimeStorageBridge.pathsForConfig(candidate);
         var applied = false;
-        _nextIdentityId = identityId;
         try {
           await prepareIdentitySwitch?.call();
           final switched = await platformCoreProxy.switchRuntimeIdentity(
@@ -299,6 +317,8 @@ class RuntimeBootstrapManager extends ChangeNotifier {
           );
           if (switched == null) {
             await _writeBootstrapConfig(candidate);
+            // Later writes must retain the saved selection until the new process starts.
+            _nextIdentityId = identityId;
             await platformCoreProxy.restartApplication();
             return;
           }
@@ -321,9 +341,9 @@ class RuntimeBootstrapManager extends ChangeNotifier {
             rethrow;
           }
           _config = candidate;
+          _nextIdentityId = null;
           applied = true;
         } finally {
-          _nextIdentityId = null;
           try {
             await finishIdentitySwitch?.call();
           } finally {
@@ -356,14 +376,11 @@ class RuntimeBootstrapManager extends ChangeNotifier {
       tag: _logTag,
       verboseLevel: VerboseLevel.level1,
     );
-    final localStorage = LocalRuntimeStorageConfig(
+    final localStorage = _config.copyWith(
       confirmed: true,
       runtimeRoot: normalizedRuntimeRoot,
       workspaceRoot: normalizedWorkspaceRoot,
-      identities: identities,
-      activeIdentityId: activeIdentity.id,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
-      chatBackupDirectory: _config.chatBackupDirectory,
     );
     await LocalRuntimeStorageBridge.apply(localStorage);
     await _apply(localStorage, persist: true);
@@ -388,14 +405,11 @@ class RuntimeBootstrapManager extends ChangeNotifier {
       tag: _logTag,
       verboseLevel: VerboseLevel.level1,
     );
-    final localStorage = LocalRuntimeStorageConfig(
+    final localStorage = _config.copyWith(
       confirmed: true,
       runtimeRoot: runtimeRoot.trim(),
       workspaceRoot: workspaceRoot.trim(),
-      identities: identities,
-      activeIdentityId: activeIdentity.id,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
-      chatBackupDirectory: _config.chatBackupDirectory,
     );
     await _apply(localStorage, persist: true);
     ClientLogger.attachPersistentStorage();
@@ -405,11 +419,20 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     );
   }
 
-  /// Persists a machine-local backup directory without changing runtime or workspace roots.
-  Future<void> saveChatBackupDirectory(String directory) async {
-    await _updateBootstrapConfig(
-      () => _config.copyWith(chatBackupDirectory: directory),
-    );
+  /// Saves a mount for its original owner, even when another bootstrap write is queued.
+  Future<void> saveChatBackupDirectory(String directory) {
+    final owner = activeIdentity.id;
+    return _updateBootstrapConfig(() {
+      _requireIdentity(owner);
+      return _config.copyWith(
+        chatBackupDirectories: Map.unmodifiable({
+          ..._config.chatBackupDirectories,
+          owner: directory,
+        }),
+        clearLegacyChatBackupDirectory:
+            directory == _config.legacyChatBackupDirectory,
+      );
+    });
   }
 
   /// Persists the theme mode needed before Core preferences become available.
@@ -448,6 +471,7 @@ class RuntimeBootstrapManager extends ChangeNotifier {
       );
     } else {
       _config = config;
+      _persistedUpdatedAt = config.updatedAt;
       _nextIdentityId = null;
       notifyListeners();
     }
@@ -498,9 +522,24 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     config.validate();
     final encodedConfig = <String, Object?>{
       ...config.toJson(),
+      // The Host checks this against the saved registry before replacing it.
+      'expectedUpdatedAt': _persistedUpdatedAt,
       _startupThemeModeKey: (startupThemeMode ?? _startupThemeMode).name,
     };
-    await platformCoreProxy.runtimeBootstrapWrite(jsonEncode(encodedConfig));
+
+    /// Writes the GUI default separately from the identity of this window.
+    Future<void> write(String preferred) {
+      encodedConfig['activeIdentityId'] = preferred;
+      return platformCoreProxy.runtimeBootstrapWrite(jsonEncode(encodedConfig));
+    }
+
+    final windows = _windows;
+    if (windows == null) {
+      await write(config.activeIdentityId);
+    } else {
+      await windows.save(config, write);
+    }
+    _persistedUpdatedAt = config.updatedAt;
   }
 }
 

@@ -42,6 +42,33 @@ class LinuxVideoCodecPackagingTests(unittest.TestCase):
             notices.assert_called_once()
             self.assertEqual(set(notices.call_args.args[0]), {path.resolve() for name, path in libs.items() if name != names[4]})
 
+    def test_excludes_webp_family_from_codec_bundle(self):
+        """libfvp's old-style RPATH lets a bundled webp family hijack the host libavif resolver."""
+        with tempfile.TemporaryDirectory(prefix="operit-fvp-runtime-") as temporary:
+            root = Path(temporary)
+            source = root / "system"
+            source.mkdir()
+            destination = root / "bundle/lib/fvp-codecs"
+            plugin = root / "bundle/lib/libfvp.so"
+            plugin.parent.mkdir(parents=True)
+            plugin.touch()
+            names = ["libavcodec.so.60", "libavutil.so.58", "libva.so.2", "libwebp.so.7", "libsharpyuv.so.0", "libwebpdemux.so.2"]
+            libs = {name: source / name for name in names}
+            for name, path in libs.items():
+                path.write_text(name, encoding="utf-8")
+            linked = [(name, libs[name]) for name in names[:3]]
+            with patch.object(runtime, "dependencies", side_effect=[
+                linked,
+                [(names[1], libs[names[1]]), *[(name, libs[name]) for name in names[3:]]],
+                [], [],
+                [(name, destination / name) for name in names[:3]],
+            ]), patch.object(runtime, "collect_notices"):
+                runtime.bundle_video_codec_runtime(plugin, destination)
+            for name in names[:3]:
+                self.assertTrue((destination / name).is_file())
+            for name in names[3:]:
+                self.assertFalse((destination / name).exists())
+
     def test_rejects_missing_codec_libraries(self):
         """Fail packaging if the linked plugin does not provide every required codec dependency."""
         with patch.object(runtime, "dependencies", return_value=[("libavcodec.so.60", Path("/usr/lib/libavcodec.so.60"))]):

@@ -727,6 +727,7 @@ mod tests {
             apiKeyPool: Vec::new(),
             currentKeyIndex: 0,
             keyRotationMode: String::new(),
+            httpOptions: Default::default(),
             customHeaders: String::new(),
             requestLimitPerMinute: 0,
             maxConcurrentRequests: 1,

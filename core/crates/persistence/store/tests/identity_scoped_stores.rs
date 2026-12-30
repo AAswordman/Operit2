@@ -75,8 +75,18 @@ fn two_identities_get_separate_database_handles() {
     let second = isolatedHost("db-second");
     let paths = RuntimeStorePaths::default();
 
-    let firstDatabase = AppDatabase::getDatabaseWithStorage(first.clone(), paths.clone())
-        .expect("first database must open");
+    let gate = std::sync::Barrier::new(2);
+    let open = || {
+        gate.wait();
+        AppDatabase::getDatabaseWithStorage(first.clone(), paths.clone()).unwrap()
+    };
+    let firstDatabase = std::thread::scope(|scope| {
+        let other = scope.spawn(open);
+        let database = open();
+        assert!(Arc::ptr_eq(&database, &other.join().unwrap()));
+        assert_eq!(database.store().getUserVersion().unwrap(), operit_store::db::AppDatabase::DATABASE_VERSION);
+        database
+    });
     let secondDatabase = AppDatabase::getDatabaseWithStorage(second, paths.clone())
         .expect("second database must open");
     assert!(!Arc::ptr_eq(&firstDatabase, &secondDatabase));

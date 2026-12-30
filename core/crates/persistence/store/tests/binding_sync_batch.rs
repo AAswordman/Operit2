@@ -217,8 +217,8 @@ fn identical_redelivery_does_not_rewrite_pending_originals_and_still_rejects_con
     assert_eq!(journal.pendingOperations().unwrap().len(), 1);
 }
 
-#[test]
-fn file_clock_batch_survives_reopen_without_acknowledging_missing_blobs() {
+#[tokio::test]
+async fn file_clock_batch_survives_reopen_without_acknowledging_missing_blobs() {
     use operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore;
     let f = Fixture::new();
     let files = RuntimeFileSyncStore::new(f.host.clone(), "runtime/sync");
@@ -237,7 +237,7 @@ fn file_clock_batch_survives_reopen_without_acknowledging_missing_blobs() {
     assert_eq!(f.host.clock_writes.load(Ordering::SeqCst), 1);
     assert_eq!(journal.localClock().unwrap().sequenceFor("remote"), 1);
     assert_eq!(journal.pendingOperations().unwrap().len(), 2);
-    assert!(RuntimeFileSyncStore::applySyncedOperation(f.host.clone(), "runtime/sync", &valid.entityId, &valid.operation, valid.payload.clone()).is_err());
+    assert!(RuntimeFileSyncStore::applySyncedOperation(f.host.clone(), "runtime/sync", &valid.entityId, &valid.operation, valid.payload.clone()).await.is_err());
     assert!(journal.shouldApplyOperation(&valid).unwrap());
     assert_eq!(journal.receipt().unwrap(), receipt);
     let reopened = SyncOperationStore::new(Fixture::host(&f.root), "runtime/sync");
@@ -301,4 +301,29 @@ fn business_clock_batch_preserves_pending_work_and_retries_failed_publication() 
     control.domain = "network_control".into();
     assert!(journal.observeOperations([&control]).is_err());
     assert_eq!(journal.currentLocalClock().unwrap().sequenceFor("remote"), 4);
+}
+
+/// Only one writer can replace the same generation, including after a cold reopen.
+#[test]
+fn competing_binding_changes_publish_one_durable_winner() {
+    let fixture = Fixture::new();
+    let store = CoreNodeBindingStore::new(fixture.host.clone()).unwrap();
+    store.create("chat", "original").unwrap();
+    let start = std::sync::Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let change = |target| {
+            start.wait();
+            store.compareAndSet("chat", "original", target)
+        };
+        let other = scope.spawn(move || change("other"));
+        [change("first"), other.join().unwrap()]
+    });
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert!(results.iter().find_map(|r| r.as_ref().err()).unwrap().starts_with("Binding conflict"));
+    let winner = results.into_iter().find_map(Result::ok).unwrap();
+    assert_eq!(winner.binding.generation, 2);
+    let owner = &winner.binding.nodeId;
+    assert_eq!(store.compareAndSet("chat", owner, owner).unwrap(), winner);
+    let reopened = CoreNodeBindingStore::new(Fixture::host(&fixture.root)).unwrap();
+    assert_eq!(reopened.binding("chat").unwrap(), winner.binding);
 }

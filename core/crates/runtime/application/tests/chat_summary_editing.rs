@@ -26,6 +26,9 @@ fn summary_memory_edits_are_persisted() {
             host.hostJavaScriptRuntimeHost = Some(Arc::new(operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new()));
             host.hostRuntimeTaskSchedulerHost = Some(Arc::new(operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
             let app = OperitApplication::newWithContext(host);
+            operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::reloadRegistry(
+                app.toolHandler.getOrCreatePackageManager(),
+            ).await.unwrap();
             let database = AppDatabase::getDatabaseWithStorage(storage, RuntimeStorePaths::default()).unwrap();
             database.chatDao().insertChat(ChatEntity::new("chat".into(), "Summary editing".into(), 1)).unwrap();
             let mut holder = app.chatRuntimeHolder.lock().await;
@@ -87,6 +90,28 @@ fn summary_memory_edits_are_persisted() {
                     .await
             );
 
+            // Editing one revision invalidates only its own delivered bubbles.
+            let key = operit_model::ChatMessagePresentation::PRESENTATION_EXTENSION;
+            let mut reply = ChatMessage::new_with_markdown_timestamp("ai".into(), "Old".into(), 150);
+            reply.pluginExtensions.insert(key.into(), serde_json::json!({"pending": false, "bubbles": [reply.parts]}));
+            reply.pluginExtensions.insert("actor".into(), serde_json::json!({"name": "Alice"}));
+            let manager = core.chatHistoryDelegate.chatHistoryManager.clone();
+            manager.addMessage("chat".into(), reply.clone()).unwrap();
+            manager.addMessageVariant("chat".into(), 150, reply.clone()).unwrap();
+            for (index, text) in [(0, "Edited"), (1, "")] {
+                manager.selectMessageVariant("chat".into(), 150, index).unwrap();
+                let opened = core.chatHistoryDelegate.loadLatestCurrentChatDisplayWindow();
+                assert_eq!(opened.last().unwrap().pluginExtensions, reply.pluginExtensions);
+                assert!(core.updateMessage("chat".into(), 150, text.into()).await);
+                let live = core.chatHistoryDelegate.currentChatMessagesSnapshot();
+                let saved = manager.loadChatMessageVariant("chat", 150, index).unwrap();
+                for message in [live.last().unwrap(), &saved] {
+                    assert_eq!(message.displayText(), text);
+                    assert!(!message.pluginExtensions.contains_key(key));
+                    assert_eq!(message.pluginExtensions["actor"], reply.pluginExtensions["actor"]);
+                }
+            }
+
             // An editor may outlive the display page that originally supplied its message.
             for timestamp in 200..260 {
                 core.chatHistoryDelegate.chatHistoryManager.addMessage(
@@ -101,6 +126,22 @@ fn summary_memory_edits_are_persisted() {
             assert!(core.previewWorkspaceChangesForMessage("chat".into(), 999).await.is_err());
             assert_eq!(core.chatHistoryDelegate.chatHistoryManager.loadChatMessageVariant("chat", 200, 0)
                 .unwrap().displayText(), "Input 200");
+
+            // A newer file snapshot must not prevent undoing the earlier message.
+            let workspace = root.join("workspaces/project");
+            let backup = workspace.join(".operit/backups/chat");
+            std::fs::create_dir_all(&backup).unwrap();
+            std::fs::write(workspace.join("keep.txt"), "latest").unwrap();
+            std::fs::write(backup.join("state.json"), r#"{"turnTimestamp":259,"workspacePath":"/operitapp/workspaces/project","files":{"keep.txt":{"before":null,"after":"new"}}}"#).unwrap();
+            core.bindChatToWorkspace("chat".into(), "/operitapp/workspaces/project".into()).unwrap();
+            assert_eq!(core.previewWorkspaceChangesForMessage("chat".into(), 200).await.unwrap(), None);
+            let rollback = core.rollbackToMessage("chat".into(), 200);
+            drop(holder);
+            assert_eq!(rollback.await.unwrap().as_deref(), Some("Input 200"));
+            assert!(database.messageDao().getMessageByTimestamp("chat", 123).unwrap().is_some());
+            assert!(database.messageDao().getMessageByTimestamp("chat", 200).unwrap().is_none());
+            assert!(database.messageDao().getMessageByTimestamp("chat", 259).unwrap().is_none());
+            assert_eq!(std::fs::read_to_string(workspace.join("keep.txt")).unwrap(), "latest");
         });
     }).unwrap().join().unwrap();
 }

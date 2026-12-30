@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
+import '../../../common/ChatAvatarScope.dart';
 import '../../../theme/OperitTheme.dart';
 import '../../chat/components/style/ThemedChatMessage.dart';
 import '../../chat/components/style/input/agent/AgentChatInputSection.dart';
@@ -73,7 +74,7 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
     );
   }
 
-  /// Renders ordinary appearance samples without loading any current actor or binding.
+  /// Renders the theme sample using the display profile supplied by the editor.
   @override
   Widget build(BuildContext context) {
     final controller = OperitTheme.of(context);
@@ -177,7 +178,7 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
                     child: _wrapHotspot(
                       widget.onTapInput,
                       IgnorePointer(
-                        child: ExcludeFocus(child: _buildInput(l10n, snapshot)),
+                        child: ExcludeFocus(child: _buildInput(snapshot)),
                       ),
                     ),
                   ),
@@ -225,7 +226,11 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
       ),
     ];
     return ChatUiMessage(
-      pluginExtensions: const {},
+      pluginExtensions: {
+        if (!isUser)
+          if (ChatAvatarScope.of(context).previewAiAvatarUri case final String uri)
+          'host.chat.identity': {'title': roleName, 'avatarUri': uri},
+      },
       sender: isUser ? 'user' : 'ai',
       parts: parts,
       timestamp: timestamp,
@@ -248,14 +253,9 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
   }
 
   /// Builds an inert production composer using the explicit preview appearance.
-  Widget _buildInput(AppLocalizations l10n, ThemePreferenceSnapshot snapshot) {
+  Widget _buildInput(ThemePreferenceSnapshot snapshot) {
     final viewModel = widget.viewModel ?? _defaultViewModel;
-    final inputState =
-        widget.showRichSamples && snapshot.showInputProcessingStatus
-        ? core_proxy.InputProcessingState.processing(
-            message: l10n.settingsAppearanceLivePreviewThinkingSample,
-          )
-        : core_proxy.InputProcessingState.idle();
+    final inputState = core_proxy.InputProcessingState.idle();
     switch (snapshot.inputStyle) {
       case UserPreferencesManager.INPUT_STYLE_AGENT:
         return AgentChatInputSection(

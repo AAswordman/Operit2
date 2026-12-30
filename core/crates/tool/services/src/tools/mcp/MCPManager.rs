@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Weak};
+
+use arc_swap::{ArcSwap, ArcSwapOption};
 
 use crate::tools::mcp_runtime::plugins::MCPBridgeClient::MCPBridgeClient;
 use operit_host_api::HostManager::HostManager;
@@ -7,9 +9,10 @@ use operit_tools::tools::mcp::MCPServerConfig::MCPServerConfig;
 
 #[derive(Clone)]
 pub struct MCPManager {
-    inner: Arc<Mutex<MCPManagerState>>,
+    inner: Arc<ArcSwap<MCPManagerState>>,
 }
 
+#[derive(Clone)]
 struct MCPManagerState {
     context: HostManager,
     clientCache: BTreeMap<String, MCPBridgeClient>,
@@ -17,34 +20,39 @@ struct MCPManagerState {
     connectionFailureReasons: BTreeMap<String, String>,
 }
 
-type RuntimeManagers = Vec<(Weak<dyn operit_host_api::RuntimeStorageHost>, Arc<Mutex<MCPManagerState>>)>;
-static INSTANCES: OnceLock<Mutex<RuntimeManagers>> = OnceLock::new();
+type RuntimeManagers = Vec<(Weak<dyn operit_host_api::RuntimeStorageHost>, Arc<ArcSwap<MCPManagerState>>)>;
+static INSTANCES: ArcSwapOption<RuntimeManagers> = ArcSwapOption::const_empty();
 
 impl MCPManager {
     /// Shares MCP state only between callers belonging to the same runtime storage owner.
     #[allow(non_snake_case)]
     pub fn getInstance(context: HostManager) -> Self {
         let owner = Arc::downgrade(context.runtimeStorageHost.as_ref().expect("MCP requires runtime storage"));
-        let mut managers = INSTANCES.get_or_init(|| Mutex::new(Vec::new())).lock().expect("MCP registry mutex poisoned");
-        if let Some((_, inner)) = managers.iter().find(|(key, _)| Weak::ptr_eq(key, &owner)) {
-            return Self { inner: inner.clone() };
+        let find = |managers: &RuntimeManagers| managers.iter()
+            .find(|(key, _)| Weak::ptr_eq(key, &owner)).map(|(_, inner)| inner.clone());
+        if let Some(inner) = INSTANCES.load().as_deref().and_then(&find) {
+            return Self { inner };
         }
-        let inner = Arc::new(Mutex::new(MCPManagerState {
+        let inner = Arc::new(ArcSwap::from_pointee(MCPManagerState {
             context,
             clientCache: BTreeMap::new(),
             serverConfigCache: BTreeMap::new(),
             connectionFailureReasons: BTreeMap::new(),
         }));
-        managers.push((owner, inner.clone()));
-        Self { inner }
+        let previous = INSTANCES.rcu(|current| {
+            if current.as_deref().and_then(&find).is_some() { return current.clone(); }
+            let mut managers = current.as_deref().cloned().unwrap_or_default();
+            managers.push((owner.clone(), inner.clone()));
+            Some(Arc::new(managers))
+        });
+        Self { inner: previous.as_deref().and_then(find).unwrap_or(inner) }
     }
 
     /// Returns whether a server name has been registered.
     #[allow(non_snake_case)]
     pub fn isServerRegistered(&self, serverName: &str) -> bool {
         self.inner
-            .lock()
-            .expect("mcp manager mutex poisoned")
+            .load()
             .serverConfigCache
             .contains_key(serverName)
     }
@@ -53,8 +61,7 @@ impl MCPManager {
     #[allow(non_snake_case)]
     pub fn getRegisteredServers(&self) -> BTreeMap<String, MCPServerConfig> {
         self.inner
-            .lock()
-            .expect("mcp manager mutex poisoned")
+            .load()
             .serverConfigCache
             .clone()
     }
@@ -63,8 +70,7 @@ impl MCPManager {
     #[allow(non_snake_case)]
     pub fn getLastConnectionFailureReason(&self, serverName: &str) -> Option<String> {
         self.inner
-            .lock()
-            .expect("mcp manager mutex poisoned")
+            .load()
             .connectionFailureReasons
             .get(serverName)
             .cloned()
@@ -72,7 +78,7 @@ impl MCPManager {
 
     /// Returns a metadata client without starting network I/O or waiting under a lock.
     pub fn getClientForMetadata(&self, serverName: &str) -> Option<MCPBridgeClient> {
-        let guard = self.inner.lock().expect("mcp manager mutex poisoned");
+        let guard = self.inner.load();
         if !guard.serverConfigCache.contains_key(serverName) { return None; }
         Some(guard.clientCache.get(serverName).cloned()
             .unwrap_or_else(|| MCPBridgeClient::new(guard.context.clone(), serverName.to_string())))
@@ -82,28 +88,29 @@ impl MCPManager {
     #[allow(non_snake_case)]
     pub async fn getOrCreateClient(&self, serverName: &str) -> Option<MCPBridgeClient> {
         let client = self.getClientForMetadata(serverName)?;
-        if client.connect().await {
-            let mut guard = self.inner.lock().expect("mcp manager mutex poisoned");
-            guard.clientCache.insert(serverName.into(), client.clone());
-            guard.connectionFailureReasons.remove(serverName);
-            return Some(client);
-        }
-        let mut guard = self.inner.lock().expect("mcp manager mutex poisoned");
-        guard.clientCache.remove(serverName);
-        guard.connectionFailureReasons.insert(serverName.into(), client.getLastConnectionFailureDetail()
+        let connected = client.connect().await;
+        let failure = (!connected).then(|| client.getLastConnectionFailureDetail()
             .unwrap_or_else(|| "MCP connection failed without diagnostics".into()));
-        None
+        self.update(|state| {
+            if let Some(failure) = &failure {
+                state.clientCache.remove(serverName);
+                state.connectionFailureReasons.insert(serverName.into(), failure.clone());
+            } else {
+                state.clientCache.insert(serverName.into(), client.clone());
+                state.connectionFailureReasons.remove(serverName);
+            }
+        });
+        connected.then_some(client)
     }
 
     /// Registers or replaces an MCP server configuration.
     #[allow(non_snake_case)]
     pub fn registerServer(&self, serverName: String, serverConfig: MCPServerConfig) {
-        let mut guard = self.inner.lock().expect("mcp manager mutex poisoned");
-        guard
-            .serverConfigCache
-            .insert(serverName.clone(), serverConfig);
-        guard.connectionFailureReasons.remove(&serverName);
-        guard.clientCache.remove(&serverName);
+        self.update(|state| {
+            state.serverConfigCache.insert(serverName.clone(), serverConfig.clone());
+            state.connectionFailureReasons.remove(&serverName);
+            state.clientCache.remove(&serverName);
+        });
     }
 
     /// Registers an MCP server from an endpoint URL and description.
@@ -129,10 +136,12 @@ impl MCPManager {
     /// Removes an MCP server and disconnects its cached client.
     #[allow(non_snake_case)]
     pub fn unregisterServer(&self, serverName: &str) {
-        let mut guard = self.inner.lock().expect("mcp manager mutex poisoned");
-        guard.serverConfigCache.remove(serverName);
-        guard.connectionFailureReasons.remove(serverName);
-        if let Some(client) = guard.clientCache.remove(serverName) {
+        let previous = self.update(|state| {
+            state.serverConfigCache.remove(serverName);
+            state.connectionFailureReasons.remove(serverName);
+            state.clientCache.remove(serverName);
+        });
+        if let Some(client) = previous.clientCache.get(serverName) {
             client.disconnect();
         }
     }
@@ -140,10 +149,19 @@ impl MCPManager {
     /// Disconnects all cached MCP bridge clients.
     #[allow(non_snake_case)]
     pub fn shutdown(&self) {
-        let mut guard = self.inner.lock().expect("mcp manager mutex poisoned");
-        for (_, client) in std::mem::take(&mut guard.clientCache) {
+        let previous = self.update(|state| state.clientCache.clear());
+        for client in previous.clientCache.values() {
             client.disconnect();
         }
+    }
+
+    /// Publishes an updated manager snapshot and returns the state it replaced.
+    fn update(&self, mut edit: impl FnMut(&mut MCPManagerState)) -> Arc<MCPManagerState> {
+        self.inner.rcu(|current| {
+            let mut state = (**current).clone();
+            edit(&mut state);
+            state
+        })
     }
 }
 

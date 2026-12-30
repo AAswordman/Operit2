@@ -28,8 +28,10 @@ The ActivityManager shell entry points launch apps and hand off Binder without
 presenting an unregistered application-thread token to system_server.
 
 Android 15 requires a registered application process when opening an IWindowSession.
-The existing Android owner supplies its window-session Binder during attach; the
-payload owns every View, Surface, input receiver and rendering operation. Window
+The existing Android owner supplies its window-session Binder during attach. On
+Android 11, the system checks the calling UID for overlay permission on every window
+addition, so the owner forwards its live UI server's window calls through that session.
+The payload owns every View, Surface, input receiver and rendering operation. Window
 app-op attribution uses the verified owner's package and existing overlay permission.
 Display creation, application launch and input injection still use shell UID 2000.
 The native chrome has no autofill or content-capture service: those features belong
@@ -68,8 +70,12 @@ Each application has its own `DisplayWindow` and opaque UUID window identity.
 Repeated launches of an app use its existing display. The server owns the handles,
 SurfaceView, VirtualDisplay and input injection. Each VirtualDisplay owns a permanent
 PRIVATE GPU buffer consumer. Buffers are acquired and released without reading
-pixels on the CPU. The SurfaceView parents a WindowManager display-layer mirror;
-destroying or hiding the preview removes only that mirror. The application's
+pixels on the CPU. On Android 12 and 12L the fixed-size SurfaceView receives a
+non-secure projection of the hosted display's logical layer stack. This uses the
+same source as still capture, since a WindowManager mirror can show a black
+preview even when application frames are present. Other versions parent a
+WindowManager display-layer mirror under the SurfaceView. Destroying or hiding
+the preview removes only its projection or mirror. The application's
 display output, tasks, snapshots and input remain available. Private Binder protocol 4 also accepts one native
 video consumer Surface for an exact hosted display. DisplayManager mirrors that
 display to the consumer without replacing the permanent GPU output. The
@@ -91,7 +97,7 @@ resolution fitted to the device's pixel dimensions. Minimize animates the live S
 into a preview below the system bars near the top-right edge. Tapping that
 preview restores the previous bounds, with the same display and window ID. MotionEvent copies
 retain all pointers, history and axes and transform coordinates into that exact
-display. Android's IME policy is local to the virtual display.
+display. Trusted displays use a local IME.
 
 ## Shell automation
 
@@ -125,10 +131,20 @@ authentication and secure-window capture restrictions.
 Private Binder protocol 4 appends executeAutomation to the existing endpoint;
 large trees and still snapshots travel through a pipe. Separate snapshot and input
 workers keep encoding off the native window Looper and input queue. Android 14+
-snapshots use WindowManager captureDisplay; Android 11-13 snapshots use an exact
-mirrored display and SurfaceControl captureLayers. Compositor buffers and mirror
-handles are released after capture. These are AI still snapshots; the remote
-video pipeline continues using its hardware encoder and Surface transport.
+snapshots use WindowManager captureDisplay. On Android 12/12L, whole-display
+requests for a hosted window with a live preview copy its fixed-size Surface
+using PixelCopy. This avoids creating and destroying another compositor display
+on every snapshot. The copy excludes the physical screen and window controls.
+A new Surface may have no queued buffer yet. The server waits asynchronously
+for its first frame within the same two-second deadline. A detached Surface or
+other copy error invalidates the read. Requests made while the
+preview is absent still work through the independent display output.
+For other snapshots Android 11-13 project the selected
+display's layer stack into a temporary non-secure ImageReader in logical screen
+coordinates. SurfaceFlinger on Android 11 and 12 rejects captureLayers on a
+detached mirror. A frame callback or a two-second deadline releases the projection
+and reader. Still images are cropped and encoded on the capture worker. Remote
+video continues using its hardware encoder and Surface transport.
 
 Display capture resolves its argument and listener classes from the running
 IWindowManager method signature. This follows framework class moves such as
@@ -195,13 +211,20 @@ virtual display, independent of the floating window's scale. The server scales
 human touch input; privileged native input targets the same display explicitly.
 This payload requires Android 11/API 30 or newer for multi-display accessibility
 and input routing. Native focus/flags and IME setup use the Android release's API.
-Android 12+ enforces `ADD_TRUSTED_DISPLAY`; AOSP grants this to shell from Android
-13. Android 12 devices need their firmware to grant that capability to shell.
-Denial of trusted displays, system windows, launch or input is reported as an
-error, including on older/vendor firmware; the process does not retain Root to
-bypass the shell permission boundary.
+Android 12+ enforces `ADD_TRUSTED_DISPLAY`. The UI server checks its shell UID's
+permission before requesting a trusted display, separate power group or local IME.
+On devices without that grant, hosted applications run on a public, own-content-only
+display using the system's default power and IME policies. Android may show the
+keyboard on the primary screen. Window creation, launch and input failures are
+reported directly. The server always runs as shell.
 
 ## Device verification
+
+On Android 12/12L compare a static, non-sensitive browser page in the expanded,
+docked and restored preview against a snapshot of that hosted display. Wait for
+the page to finish loading. Sample inside the card, excluding handles and rounded
+corners. Also recreate the preview Surface and close the window with its Surface
+still attached. A solid-color test overlay alone does not cover app content.
 
 Build the normal main application, grant UI automation in the existing onboarding
 flow, and authorize either Shizuku or Root. Test each authorization separately.

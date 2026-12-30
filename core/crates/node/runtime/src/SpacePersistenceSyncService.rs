@@ -6,6 +6,8 @@ use queue::{PeerQueue, Trigger, Turn};
 
 use crate::PeerSync::{PeerSyncMethod, SyncRequest, NODE_SYNC_TARGET};
 use futures_util::{stream, StreamExt};
+use operit_util::in_flight::{Claim, InFlight};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_link::{fromCoreValue, toCoreValue, CoreCallRequest, CorePushRequest, CoreValue};
@@ -24,7 +26,8 @@ use crate::SpaceSyncProgress::{SpaceSyncObservation, SpaceSyncProgress, SyncProg
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Weak};
+use arc_swap::{ArcSwap, ArcSwapOption};
 
 use crate::CoreNodeRouter::{CoreNodeLocalRuntime, CoreNodeRouter};
 
@@ -80,6 +83,10 @@ pub(crate) struct PeerSyncStatus {
 struct PeerSyncGate {
     /// Every caller uses the same peer pass, including route changes.
     execution: Arc<PeerQueue>,
+    /// The sender callback reports chunks to the current group, never to a later group.
+    fileProgress: Weak<AtomicI64>,
+    /// Offers and direct pulls share the receiver's data-stream budget for this peer.
+    downloadSlots: Option<Arc<Semaphore>>,
     /// Summarized remote clock observed at the last completed full pass.
     lastRemoteClockSummary: Option<String>,
     /// Local summary captured before the last verified empty-export boundary.
@@ -88,9 +95,11 @@ struct PeerSyncGate {
     consecutiveFailures: u32,
     /// Earliest wall-clock time the next full pass may run after a failure.
     nextFullSyncAllowedAt: i64,
-    /// Business failures keep receiving new data without arming connection failure backoff.
+    /// Unfinished delivery and new writes can schedule another turn.
     pendingWork: bool,
-    /// A correction error stays visible without suppressing the next pass.
+    /// Inputs of the current or failed pass, separate from the verified clocks.
+    attemptedState: Option<(String, String)>,
+    /// The failure remains visible until a new pass succeeds.
     correctionError: Option<String>,
 }
 
@@ -112,8 +121,16 @@ fn peerFullSyncBackoffMs(consecutiveFailures: u32) -> i64 {
     )
 }
 
-static SPACE_SYNC_SERVICES: OnceLock<Mutex<BTreeMap<String, Weak<SpacePersistenceSyncState>>>> =
-    OnceLock::new();
+static SPACE_SYNC_SERVICES: ArcSwapOption<BTreeMap<String, Weak<SpacePersistenceSyncState>>> =
+    ArcSwapOption::const_empty();
+
+/// Dropping one run cancels both receivers and detaches only its own subscription.
+#[derive(Default)]
+struct SyncRun {
+    subscription: ArcSwapOption<SyncMutationSubscription>,
+    peers: ArcSwapOption<tokio::sync::oneshot::Sender<()>>,
+    scanner: ArcSwapOption<tokio::sync::oneshot::Sender<()>>,
+}
 
 #[derive(Default)]
 struct SyncFailureContext {
@@ -173,14 +190,11 @@ struct SpacePersistenceSyncState {
     nodeRouter: CoreNodeRouter,
     spaceStore: CoreSpaceStore,
     synchronizationScheduled: AtomicBool,
-    active: AtomicBool,
-    mutationSubscription: Mutex<Option<SyncMutationSubscription>>,
-    peerChangesStop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    synchronizationRequested: AtomicBool,
-    synchronizationReasons: Mutex<BTreeSet<&'static str>>,
-    workspaceScanStop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    active: ArcSwapOption<SyncRun>,
+    synchronizationReasons: ArcSwap<BTreeSet<&'static str>>,
     workspaceScan: tokio::sync::Mutex<Weak<WorkspaceScanFlight>>,
-    peerGates: Mutex<BTreeMap<String, PeerSyncGate>>,
+    peerGates: ArcSwap<BTreeMap<String, PeerSyncGate>>,
+    downloads: BlobDownloads,
     progress: SyncProgressTracker,
 }
 
@@ -195,30 +209,47 @@ impl SpacePersistenceSyncService {
     pub fn new(
         localRuntime: Arc<CoreNodeLocalRuntime>,
         nodeRouter: CoreNodeRouter,
-            spaceStore: CoreSpaceStore,
+        spaceStore: CoreSpaceStore,
     ) -> Self {
-        let mut services = persistenceServices().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let nodeId = nodeRouter.localNodeId();
-        if let Some(state) = services.get(&nodeId).and_then(Weak::upgrade)
-            .filter(|state| state.localRuntime.sharesApplicationWith(&localRuntime)) {
-            return Self { state };
-        }
-        services.retain(|_, state| state.strong_count() > 0);
         let state = Arc::new(SpacePersistenceSyncState {
             localRuntime, nodeRouter, spaceStore,
             synchronizationScheduled: AtomicBool::new(false),
-            active: AtomicBool::new(false),
-            mutationSubscription: Mutex::new(None),
-            peerChangesStop: Mutex::new(None),
-            synchronizationRequested: AtomicBool::new(false),
-            synchronizationReasons: Mutex::new(BTreeSet::new()),
-            workspaceScanStop: Mutex::new(None),
+            active: Default::default(),
+            synchronizationReasons: Default::default(),
             workspaceScan: tokio::sync::Mutex::new(Weak::new()),
-            peerGates: Mutex::new(BTreeMap::new()),
+            peerGates: Default::default(),
+            downloads: Default::default(),
             progress: SyncProgressTracker::default(),
         });
-        services.insert(nodeId, Arc::downgrade(&state));
-        Self { state }
+        loop {
+            let current = SPACE_SYNC_SERVICES.load_full();
+            if let Some(existing) = current.as_ref().and_then(|map| map.get(&nodeId)).and_then(Weak::upgrade)
+                .filter(|existing| existing.localRuntime.sharesApplicationWith(&state.localRuntime)) {
+                return Self { state: existing };
+            }
+            let mut next = current.as_deref().cloned().unwrap_or_default();
+            next.retain(|_, entry| entry.strong_count() != 0);
+            next.insert(nodeId.clone(), Arc::downgrade(&state));
+            let previous = SPACE_SYNC_SERVICES.compare_and_swap(&current, Some(Arc::new(next)));
+            let installed = match (&*previous, &current) {
+                (None, None) => true,
+                (Some(old), Some(expected)) => Arc::ptr_eq(old, expected),
+                _ => false,
+            };
+            if installed { return Self { state }; }
+        }
+    }
+
+    /// Retries only pure updates and returns the value from the committed peer gate.
+    fn updateGate<T>(&self, peer: &str, edit: impl Fn(&mut PeerSyncGate) -> T) -> T {
+        let gates = &self.state.peerGates;
+        loop {
+            let current = gates.load_full();
+            let mut next = (*current).clone();
+            let result = edit(next.entry(peer.to_owned()).or_default());
+            if Arc::ptr_eq(&current, &gates.compare_and_swap(&current, Arc::new(next))) { return result; }
+        }
     }
 
     /// Returns the shared local progress without rebuilding topology projections.
@@ -251,16 +282,19 @@ impl SpacePersistenceSyncService {
                 currentTimeMillis() - startedAt
             ),
         );
-        if self.state.active.swap(true, Ordering::AcqRel) {
+        let run = Arc::new(SyncRun::default());
+        if self.state.active.compare_and_swap(&None::<Arc<SyncRun>>, Some(run.clone())).is_some() {
             return Ok(());
         }
         let registrationStartedAt = currentTimeMillis();
 
         let weakState = Arc::downgrade(&self.state);
+        let owner = Arc::downgrade(&run);
         let subscription = subscribeSyncMutations(move || {
             let Some(state) = weakState.upgrade() else {
                 return;
             };
+            if !state.active.load().as_ref().is_some_and(|active| Arc::as_ptr(active) == owner.as_ptr()) { return; }
             let service = SpacePersistenceSyncService { state };
             if let Err(error) = service.scheduleSynchronization("sync_mutation") {
                 operit_util::AppLogger::AppLogger::e(
@@ -269,16 +303,11 @@ impl SpacePersistenceSyncService {
                 );
             }
         });
-        *self
-            .state
-            .mutationSubscription
-            .lock()
-            .map_err(|error| format!("Space sync subscription lock poisoned: {error}"))? =
-            Some(subscription);
+        run.subscription.store(Some(Arc::new(subscription)));
 
         for (context, result) in [
-            ("workspace scanner", self.startWorkspaceScanner()),
-            ("peer change watcher", self.startPeerChangeWatcher()),
+            ("workspace scanner", self.startWorkspaceScanner(&run)),
+            ("peer change watcher", self.startPeerChangeWatcher(&run)),
         ] {
             if let Err(error) = result {
                 operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService", &format!("{context}: {error}"));
@@ -294,7 +323,7 @@ impl SpacePersistenceSyncService {
         let synchronizationStartedAt = currentTimeMillis();
 
         if let Err(error) = self.scheduleSynchronization("service_start") {
-            let _ = self.stop();
+            self.state.active.compare_and_swap(&Some(run), None);
             return Err(error);
         }
         operit_util::AppLogger::AppLogger::v(
@@ -309,26 +338,15 @@ impl SpacePersistenceSyncService {
 
     /// Stops this CoreNode's persistence synchronizer and detaches its mutation listener.
     pub fn stop(&self) -> Result<(), String> {
-        self.state.active.store(false, Ordering::Release);
-        if let Some(stop) = self.state.workspaceScanStop.lock().map_err(|e| e.to_string())?.take() {
-            let _ = stop.send(());
-        }
-        if let Some(stop) = self.state.peerChangesStop.lock()
-            .map_err(|error| format!("peer change subscription lock poisoned: {error}"))?.take() {
-            let _ = stop.send(());
-        }
-        self.state
-            .mutationSubscription
-            .lock()
-            .map_err(|error| format!("Space sync subscription lock poisoned: {error}"))?
-            .take();
+        self.state.active.store(None);
         self.state.progress.clear();
         Ok(())
     }
 
     /// Observe shell/editor changes even while peers are offline. Uses the Host scheduler
     /// so desktop, mobile and Web share one lifecycle and stop mechanism.
-    fn startWorkspaceScanner(&self) -> Result<(), String> {
+    fn startWorkspaceScanner(&self, run: &Arc<SyncRun>) -> Result<(), String> {
+        let owner = Arc::downgrade(run);
         let weakState = Arc::downgrade(&self.state);
         let (sender, mut stopped) = tokio::sync::oneshot::channel();
         defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeBlockingAsyncTask(
@@ -344,7 +362,7 @@ impl SpacePersistenceSyncService {
                         }
                     }
                     let Some(state) = weakState.upgrade() else { break; };
-                    if !state.active.load(Ordering::Acquire) { break; }
+                    if !state.active.load().as_ref().is_some_and(|active| Arc::as_ptr(active) == owner.as_ptr()) { break; }
                     let service = SpacePersistenceSyncService { state };
                     let changes = match service.scanWorkspace(WorkspaceDiscovery::Due).await {
                         Ok(changes) => changes,
@@ -380,7 +398,7 @@ impl SpacePersistenceSyncService {
                 }
             })),
         ).map_err(|e| e.to_string())?;
-        *self.state.workspaceScanStop.lock().map_err(|e| e.to_string())? = Some(sender);
+        run.scanner.store(Some(Arc::new(sender)));
         Ok(())
     }
 
@@ -406,23 +424,26 @@ impl SpacePersistenceSyncService {
 
     /// Move the cursor between finite Host file jobs. No executor poll waits for file IO.
     async fn runWorkspaceScan(&self, scope: WorkspaceDiscovery) -> Result<usize, String> {
-        let mut store = self.workspaceFiles();
+        let store = self.workspaceFiles();
         let mut pending = None;
         loop {
             let (sender, receiver) = tokio::sync::oneshot::channel();
+            let reservation = store.reserveInventory().await;
             defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeTask(
                 "core-node-workspace-file-batch",
                 Box::new(move || {
-                    let result = crate::fault_isolation::run("workspace file batch", || match scope {
-                        WorkspaceDiscovery::Due => store.scanDueBatch(&mut pending),
-                        WorkspaceDiscovery::Full => store.scanBatch(&mut pending),
+                    let result = crate::fault_isolation::run("workspace file batch", || {
+                        let mut store = reservation.begin();
+                        match scope {
+                            WorkspaceDiscovery::Due => store.scanDueBatch(&mut pending),
+                            WorkspaceDiscovery::Full => store.scanBatch(&mut pending),
+                        }
                     });
-                    let _ = sender.send((store, pending, result));
+                    let _ = sender.send((pending, result));
                 }),
             ).map_err(|error| error.to_string())?;
-            let (nextStore, nextPending, result) = receiver.await.map_err(|error| error.to_string())?;
+            let (nextPending, result) = receiver.await.map_err(|error| error.to_string())?;
             if let Some(changes) = result? { return Ok(changes); }
-            store = nextStore;
             pending = nextPending;
             tokio::task::yield_now().await;
         }
@@ -434,9 +455,8 @@ impl SpacePersistenceSyncService {
     }
 
     /// 只消费 runtime 的连接变化；不订阅发现端点，不读取或修改配对记录。
-    fn startPeerChangeWatcher(&self) -> Result<(), String> {
-        let mut stop = self.state.peerChangesStop.lock()
-            .map_err(|error| format!("peer change subscription lock poisoned: {error}"))?;
+    fn startPeerChangeWatcher(&self, run: &Arc<SyncRun>) -> Result<(), String> {
+        let owner = Arc::downgrade(run);
         let mut changes = self.state.nodeRouter.nodeServices()?.peers().subscribePeerChanges();
         let weakState = Arc::downgrade(&self.state);
         let (sender, mut stopped) = tokio::sync::oneshot::channel();
@@ -453,7 +473,7 @@ impl SpacePersistenceSyncService {
                         }
                     }
                     let Some(state) = weakState.upgrade() else { break; };
-                    if !state.active.load(Ordering::Acquire) { break; }
+                    if !state.active.load().as_ref().is_some_and(|active| Arc::as_ptr(active) == owner.as_ptr()) { break; }
                     if let Err(error) = (SpacePersistenceSyncService { state }).scheduleSynchronization("peer_connection_changed") {
                         operit_util::AppLogger::AppLogger::w(
                             "SpacePersistenceSyncService", &format!("Peer change sync scheduling failed: {error}"));
@@ -461,12 +481,18 @@ impl SpacePersistenceSyncService {
                 }
             })),
         ).map_err(|error| error.to_string())?;
-        *stop = Some(sender);
+        run.peers.store(Some(Arc::new(sender)));
         Ok(())
     }
 
     /// Exchanges Space projections through direct pairings, then synchronizes every reachable member.
     pub async fn synchronizeOnce(&self) -> Result<(), String> {
+        // A manual request can recheck storage repaired outside the journal.
+        self.state.peerGates.rcu(|gates| {
+            let mut next = (**gates).clone();
+            for gate in next.values_mut() { gate.pendingWork |= gate.correctionError.is_some(); }
+            Arc::new(next)
+        });
         self.synchronizeCycle(Some(WorkspaceDiscovery::Full)).await
     }
 
@@ -525,7 +551,7 @@ impl SpacePersistenceSyncService {
                 Ok(Some(sameSpace)) => sameSpace,
                 Ok(None) => continue,
                 Err(error) => {
-                    self.recordPeerFailure(&peerNodeId, networkFailure, &error).await;
+                    self.recordPeerFailure(&peerNodeId, networkFailure, &error);
                     cycleDecisions.insert(peerNodeId.clone(), false);
                     errors.push(format!("CoreNode {peerNodeId} Space projection exchange: {error}"));
                     continue;
@@ -552,11 +578,10 @@ impl SpacePersistenceSyncService {
                 self.state.progress.remove(&targetNodeId);
                 continue;
             }
-            if !self
-                .peerPassRequired(&targetNodeId, &localStateSummary, &mut cycleDecisions)
-                .await
-            {
-                continue;
+            match self.peerPassRequired(&targetNodeId, &localStateSummary, &mut cycleDecisions).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => { errors.push(format!("Peer {targetNodeId} sync probe: {error}")); continue; }
             }
             if let Err(error) = self
                 .synchronizeReachablePeerForReason(targetNodeId.clone(), MAX_SYNC_PAGE_OPERATIONS, Trigger::Background)
@@ -604,13 +629,12 @@ impl SpacePersistenceSyncService {
     ) -> Result<(), String> {
         if limit == 0 { return Err("sync limit must be greater than 0".into()); }
         if targetNodeId == self.state.nodeRouter.localNodeId() { return Ok(()); }
-        let execution = self.state.peerGates.lock().map_err(|error| error.to_string())?
-            .entry(targetNodeId.clone()).or_default().execution.clone();
+        let execution = self.updateGate(&targetNodeId, |gate| gate.execution.clone());
         let requestedAt = currentTimeMillis();
         let Some(mut turn) = execution.enter(reason).await else { return Ok(()); };
         let trigger = reason.label();
         if !reason.forced() && !self.peerPassRequired(
-            &targetNodeId, &self.localStateSummary().await?, &mut BTreeMap::new()).await {
+            &targetNodeId, &self.localStateSummary().await?, &mut BTreeMap::new()).await? {
             return Ok(());
         }
         let startedAt = currentTimeMillis();
@@ -637,7 +661,7 @@ impl SpacePersistenceSyncService {
         match &result {
             Ok(allowed) => {
                 self.recordPeerPassCompleted(&targetNodeId, *allowed).await?;
-                let pending = self.state.peerGates.lock().map_err(|error| error.to_string())?
+                let pending = self.state.peerGates.load()
                     .get(&targetNodeId).is_some_and(|gate| gate.pendingWork);
                 operit_util::AppLogger::AppLogger::i("SpacePersistenceSyncService", &format!(
                     "sync_pass.done target={targetNodeId} trigger={trigger} businessReplication={allowed} pending={pending} elapsedMs={}",
@@ -649,8 +673,8 @@ impl SpacePersistenceSyncService {
                 }
             }
             Err(error) => {
-                self.recordPeerFailure(&targetNodeId, networkFailure, error).await;
-                let retryAt = self.state.peerGates.lock().map_err(|error| error.to_string())?
+                self.recordPeerFailure(&targetNodeId, networkFailure, error);
+                let retryAt = self.state.peerGates.load()
                     .get(&targetNodeId).filter(|gate| gate.consecutiveFailures > 0).map(|gate| gate.nextFullSyncAllowedAt);
                 operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService", &format!(
                     "sync_pass.failed target={targetNodeId} trigger={trigger} retryAt={retryAt:?} elapsedMs={} error={error}",
@@ -711,12 +735,11 @@ impl SpacePersistenceSyncService {
         if storageReplicationAllowed && self.state.nodeRouter.localNodeId().as_str() > targetNodeId {
             let status = self.requestCoordinator(targetNodeId, limit, force).await?;
             if let Some(progress) = status.progress { self.state.progress.mirror(targetNodeId,&progress); }
-            let mut gates = self.state.peerGates.lock().map_err(|e|e.to_string())?;
-            let gate = gates.entry(targetNodeId.to_owned()).or_default();
-            gate.lastLocalStateSummary = status.remote;
-            gate.lastRemoteClockSummary = status.local;
-            gate.pendingWork = status.pending;
-            drop(gates);
+            self.updateGate(targetNodeId, |gate| {
+                gate.lastLocalStateSummary = status.remote.clone();
+                gate.lastRemoteClockSummary = status.local.clone();
+                gate.pendingWork = status.pending;
+            });
             return self.storageReplicationAllowed(targetNodeId);
         }
         // Authority updates must still reach non-storage members (including
@@ -822,7 +845,7 @@ impl SpacePersistenceSyncService {
         localStateSummary: &str,
         cycleDecisions: &mut BTreeMap<String, bool>,
     ) -> Result<bool, String> {
-        if self.state.peerGates.lock().map_err(|error| error.to_string())?
+        if self.state.peerGates.load()
             .get(peer).is_some_and(|gate| !gate.backoffElapsed(currentTimeMillis())) {
             cycleDecisions.insert(peer.to_owned(), false);
             return Ok(false);
@@ -839,7 +862,7 @@ impl SpacePersistenceSyncService {
             cycleDecisions.insert(peer.to_owned(), true);
             return Ok(true);
         }
-        Ok(self.peerPassRequired(peer, localStateSummary, cycleDecisions).await)
+        self.peerPassRequired(peer, localStateSummary, cycleDecisions).await
     }
 
     /// Decides once per cycle whether this cycle must run a full synchronization
@@ -849,36 +872,22 @@ impl SpacePersistenceSyncService {
         targetNodeId: &str,
         localStateSummary: &str,
         cycleDecisions: &mut BTreeMap<String, bool>,
-    ) -> bool {
+    ) -> Result<bool, String> {
         if let Some(decision) = cycleDecisions.get(targetNodeId) {
-            return *decision;
+            return Ok(*decision);
         }
-        let gate = self
-            .state
-            .peerGates
-            .lock()
-            .map_err(|error| format!("peer sync gate lock poisoned: {error}"))
-            .and_then(|gates| {
-                gates
-                    .get(targetNodeId)
-                    .cloned()
-                    .ok_or_else(|| "peer sync gate absent".to_string())
-            })
-            .unwrap_or_default();
+        let gate = self.state.peerGates.load().get(targetNodeId).cloned().unwrap_or_default();
         let mut reasons = Vec::new();
         let decision = if !gate.backoffElapsed(currentTimeMillis()) {
             false
         } else if gate.pendingWork {
             reasons.push("pending_work");
             true
-        } else if gate.consecutiveFailures > 0 {
+        } else if gate.consecutiveFailures > 0 && gate.correctionError.is_none() {
             // Retry the failed exchange after the backoff has elapsed.
             reasons.push("failure_retry");
             true
-        } else if !self
-            .storageReplicationAllowed(targetNodeId)
-            .unwrap_or(false)
-        {
+        } else if !self.storageReplicationAllowed(targetNodeId)? {
             // Non-storage members never enter replication traffic: probing
             // them would only draw a denial, so keep exchanging directly.
             reasons.push("authority_only");
@@ -887,18 +896,33 @@ impl SpacePersistenceSyncService {
             let (probe, networkFailure, _) = classifySync(self.probeRemoteClockSummary(targetNodeId)).await;
             match probe {
                 Ok(summary) => {
-                    if gate.lastRemoteClockSummary.is_none() { reasons.push("no_remote_baseline"); }
-                    else if gate.lastRemoteClockSummary.as_deref() != Some(summary.as_str()) { reasons.push("remote_clock_changed"); }
-                    if gate.lastLocalStateSummary.is_none() { reasons.push("no_local_baseline"); }
-                    else if gate.lastLocalStateSummary.as_deref() != Some(localStateSummary) { reasons.push("local_state_changed"); }
+                    let inputs = (localStateSummary.to_owned(), summary);
+                    if gate.correctionError.is_some() {
+                        if gate.attemptedState.as_ref().is_some_and(|previous| previous != &inputs) {
+                            reasons.push("failed_inputs_changed");
+                        }
+                    } else {
+                        if gate.lastRemoteClockSummary.is_none() { reasons.push("no_remote_baseline"); }
+                        else if gate.lastRemoteClockSummary.as_ref() != Some(&inputs.1) { reasons.push("remote_clock_changed"); }
+                        if gate.lastLocalStateSummary.is_none() { reasons.push("no_local_baseline"); }
+                        else if gate.lastLocalStateSummary.as_deref() != Some(localStateSummary) { reasons.push("local_state_changed"); }
+                    }
+                    // A pass can fail before the first receipt, including on the requesting peer.
+                    if !reasons.is_empty() || (gate.correctionError.is_some() && gate.attemptedState.is_none()) {
+                        self.updateGate(targetNodeId, |gate| {
+                            gate.attemptedState = Some(inputs.clone());
+                            if gate.correctionError.is_some() && !reasons.is_empty() { gate.pendingWork = true; }
+                        });
+                    }
                     !reasons.is_empty()
                 }
                 Err(error) => {
-                    self.recordPeerFailure(targetNodeId, networkFailure, &error).await;
+                    if !networkFailure { return Err(error); }
+                    self.recordPeerPassFailed(targetNodeId);
                     operit_util::AppLogger::AppLogger::w("SpacePersistenceSyncService", &format!(
                         "sync_gate.probe_failed target={targetNodeId} networkFailure={networkFailure} retryDelayMs={} error={error}",
-                        if networkFailure { peerFullSyncBackoffMs(gate.consecutiveFailures.saturating_add(1)) } else { 0 }));
-                    !networkFailure
+                        peerFullSyncBackoffMs(gate.consecutiveFailures.saturating_add(1))));
+                    false
                 }
             }
         };
@@ -908,7 +932,7 @@ impl SpacePersistenceSyncService {
                 reasons.join(","), gate.consecutiveFailures, gate.pendingWork));
         }
         cycleDecisions.insert(targetNodeId.to_string(), decision);
-        decision
+        Ok(decision)
     }
 
     /// Reads the constant-size clock digest used by the peer change gate.
@@ -928,12 +952,13 @@ impl SpacePersistenceSyncService {
 
     /// Resets retry state without promoting an unverified or pre-pass change probe.
     async fn recordPeerPassCompleted(&self, targetNodeId: &str, businessReplication: bool) -> Result<(), String> {
-        let mut gates = self.state.peerGates.lock().map_err(|error| error.to_string())?;
-        let gate = gates.entry(targetNodeId.to_string()).or_default();
-        if !businessReplication { gate.lastLocalStateSummary = None; gate.lastRemoteClockSummary = None; }
-        gate.consecutiveFailures = 0;
-        gate.nextFullSyncAllowedAt = 0;
-        gate.correctionError = None;
+        self.updateGate(targetNodeId, |gate| {
+            if !businessReplication { gate.lastLocalStateSummary = None; gate.lastRemoteClockSummary = None; }
+            gate.consecutiveFailures = 0;
+            gate.nextFullSyncAllowedAt = 0;
+            gate.correctionError = None;
+            gate.attemptedState = None;
+        });
         Ok(())
     }
 
@@ -943,7 +968,7 @@ impl SpacePersistenceSyncService {
         if self.state.nodeRouter.localNodeId() >= target { return Err(CoreLinkError::internal("Synchronization request targets the wrong coordinator")); }
         let result = Box::pin(self.synchronizeReachablePeerForReason(target.clone(), limit,
             if force { Trigger::PeerHandoff } else { Trigger::Peer })).await;
-        let gates = self.state.peerGates.lock().map_err(|e|CoreLinkError::internal(e.to_string()))?;
+        let gates = self.state.peerGates.load();
         let gate = gates.get(&target).ok_or_else(||CoreLinkError::internal("Synchronization gate missing"))?;
         if let Err(error) = result { return Err(CoreLinkError::new(if gate.consecutiveFailures > 0 { "PEER_SYNC_NETWORK_FAILED" } else { "PEER_SYNC_CORRECTION_FAILED" }, error)); }
         if gate.consecutiveFailures > 0 { return Err(CoreLinkError::new("PEER_SYNC_NETWORK_FAILED", "Peer synchronization is waiting for connection")); }
@@ -954,35 +979,29 @@ impl SpacePersistenceSyncService {
 
     /// Records one failed full pass and arms the exponential retry backoff.
     fn recordPeerPassFailed(&self, targetNodeId: &str) {
-        if let Ok(mut gates) = self.state.peerGates.lock() {
-            let gate = gates.entry(targetNodeId.to_string()).or_default();
+        let now = currentTimeMillis();
+        self.updateGate(targetNodeId, |gate| {
             gate.consecutiveFailures = gate.consecutiveFailures.saturating_add(1);
-            gate.nextFullSyncAllowedAt =
-                currentTimeMillis() + peerFullSyncBackoffMs(gate.consecutiveFailures);
-        }
+            gate.nextFullSyncAllowedAt = now + peerFullSyncBackoffMs(gate.consecutiveFailures);
+        });
     }
 
-    /// Only transport faults back off; correction failures remain eligible immediately.
-    async fn recordPeerFailure(&self, target: &str, network: bool, error: &str) {
+    /// Only a transport failure arms a timer. A failed business pass needs changed inputs.
+    fn recordPeerFailure(&self, target: &str, network: bool, error: &str) {
         if network { self.recordPeerPassFailed(target); return; }
-        if let Ok(mut gates) = self.state.peerGates.lock() {
-            let gate = gates.entry(target.to_owned()).or_default();
+        self.updateGate(target, |gate| {
             gate.correctionError = Some(error.to_owned());
-            gate.pendingWork = true;
+            gate.pendingWork = false;
             gate.consecutiveFailures = 0;
             gate.nextFullSyncAllowedAt = 0;
-        }
+        });
     }
 
     /// Test support: clears one peer's failure backoff so the retry path can
     /// be exercised without waiting out the real delay.
     #[cfg(test)]
     pub(crate) fn testExpirePeerSyncBackoff(&self, targetNodeId: &str) {
-        if let Ok(mut gates) = self.state.peerGates.lock() {
-            if let Some(gate) = gates.get_mut(targetNodeId) {
-                gate.nextFullSyncAllowedAt = 0;
-            }
-        }
+        self.updateGate(targetNodeId, |gate| gate.nextFullSyncAllowedAt = 0);
     }
 
     /// Keeps partially materialized work eligible without delaying healthy data behind it.
@@ -998,12 +1017,7 @@ impl SpacePersistenceSyncService {
             pendingOperationIds(report), if side == "local" || side == "remote" { pending } else { 0 },
             errors.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect());
         if pending > 0 || errors.is_some_and(|errors| !errors.is_empty()) {
-            if let Ok(mut gates) = self.state.peerGates.lock() {
-                gates
-                    .entry(targetNodeId.to_owned())
-                    .or_default()
-                    .pendingWork = true;
-            }
+            self.updateGate(targetNodeId, |gate| gate.pendingWork = true);
             operit_util::AppLogger::AppLogger::w(
                 "SpacePersistenceSyncService",
                 &format!(
@@ -1024,6 +1038,9 @@ impl SpacePersistenceSyncService {
             validateSyncReceipt(clock, side)?;
             self.recordPendingWork(peer, side, clock);
         }
+        // Capture before export. A write during a failed pass must still reopen the gate.
+        let inputs = (clockStateSummary(&pair.0)?, clockStateSummary(&pair.1)?);
+        self.updateGate(peer, |gate| gate.attemptedState = Some(inputs.clone()));
         Ok(pair)
     }
 
@@ -1034,14 +1051,7 @@ impl SpacePersistenceSyncService {
         if urgent && local["pending"] == 0 && remote["pending"] == 0 {
             return Ok(!left.is_empty() || !right.is_empty());
         }
-        match self.synchronizeRequestedBlobs(peer, left, right).await {
-            Ok(transferred) => Ok(transferred),
-            Err(error) => {
-                if SYNC_FAILURE.try_with(|failure| failure.borrow().network).unwrap_or(false) { return Err(error); }
-                self.recordPendingWork(peer, "pending blobs", &json!({"errors":[error]}));
-                Ok(true)
-            }
-        }
+        self.synchronizeRequestedBlobs(peer, left, right).await
     }
 
     /// Advances one independent group without acknowledging failures in another group.
@@ -1085,8 +1095,8 @@ impl SpacePersistenceSyncService {
                             ticket = turn.boundary();
                             let pair = self.exchangeClocks(targetNodeId).await?;
                             cleanClocks = pair.0["errors"] == json!([]) && pair.1["errors"] == json!([]);
-                            boundary = Some(pair.clone());
                             pendingBodies = self.syncPendingBodies(targetNodeId, &pair.0, &pair.1, turn.urgent()).await?;
+                            boundary = Some(pair.clone());
                             pair
                         }
                     };
@@ -1106,7 +1116,8 @@ impl SpacePersistenceSyncService {
                             }
                         },
                     );
-                    let (localPage, remotePage) = (localPage?, remotePage?);
+                    let (localPage, remotePage) = (localPage.inspect_err(|_| boundary = None)?,
+                        remotePage.inspect_err(|_| boundary = None)?);
                     if progress {
                         let backlog = localPage.report["remaining"].as_u64().zip(remotePage.report["remaining"].as_u64())
                             .map(|(a,b)|a.saturating_add(b));
@@ -1115,6 +1126,16 @@ impl SpacePersistenceSyncService {
                     }
                     self.recordPendingWork(targetNodeId, "local export", &localPage.report);
                     self.recordPendingWork(targetNodeId, "remote export", &remotePage.report);
+                    let mut errors = Vec::new();
+                    for (side, report) in [("local receipt", &local), ("remote receipt", &remote),
+                        ("local export", &localPage.report), ("remote export", &remotePage.report)] {
+                        for key in ["errors", "progressErrors"] {
+                            errors.extend(report[key].as_array().into_iter().flatten().filter_map(Value::as_str)
+                                .map(|error| format!("{side}: {error}")));
+                        }
+                    }
+                    // A partial inventory may deliver healthy records once, never seal a boundary.
+                    if !errors.is_empty() { boundary = None; }
                     let coveredPage = handoff && localPage.coversInventory() && remotePage.coversInventory();
                     let mut owners = BTreeMap::<String, String>::new();
                     for report in [&localPage.report, &remotePage.report] {
@@ -1124,14 +1145,18 @@ impl SpacePersistenceSyncService {
                     let remoteExported = exportedOperationIds(&remotePage.operations);
                     let operations = mergeSyncOperations(localPage.operations, remotePage.operations)?;
                     let empty = operations.is_empty();
-                    if !empty && !pageAddsNewOperations(&mut seen, &operations) {
+                    if empty && !errors.is_empty() { return Err(errors.join("; ")); }
+                    if errors.is_empty() && !empty && !pageAddsNewOperations(&mut seen, &operations) {
                         return Ok(if fresh { PageStep::Verify } else { PageStep::Continue });
                     }
-                    if empty && !fresh && !coveredPage { return Ok(PageStep::Continue); }
+                    if empty && !fresh && !coveredPage {
+                        drained = !force && !turn.urgent();
+                        return Ok(PageStep::Continue);
+                    }
 
                     // A fresh nonempty export after draining the batch is new work, not
                     // evidence of drift. Never repair or advance a gate on that boundary.
-                    if drained && fresh && !empty && !turn.urgent() && cleanClocks && failed.is_empty() {
+                    if drained && fresh && !empty && !turn.urgent() && errors.is_empty() && failed.is_empty() {
                         return Ok(PageStep::Pending);
                     }
                     let sizes = syncOperationWireSizes(&operations)?;
@@ -1141,7 +1166,7 @@ impl SpacePersistenceSyncService {
                     // Receiving edits on this page does not prevent staging immutable bodies for
                     // the next one. Only a confirmed page can advance the temporary export cursor.
                     let nextRemaining = remaining.map(|count| count.saturating_sub(operations.len() as u64));
-                    let readAhead = !urgent && cleanClocks && !force && pages < MAX_SYNC_PAGES_PER_PASS
+                    let readAhead = !urgent && errors.is_empty() && !force && pages < MAX_SYNC_PAGES_PER_PASS
                         && failed.is_empty() && !localExported.is_empty()
                         && nextRemaining.is_some_and(|count| count > 0);
                     let (applied, next) = tokio::join!(biased;
@@ -1167,6 +1192,10 @@ impl SpacePersistenceSyncService {
                             Ok(Some((receipt, page)))
                         },
                     );
+                    if !errors.is_empty() {
+                        if let Err(error) = applied { errors.push(error); }
+                        return Err(errors.join("; "));
+                    }
                     let confirmed = applied? && failed.is_empty();
                     let next = next.inspect_err(|_| boundary = None)?;
                     if coveredPage && confirmed { return Ok(PageStep::Handoff); }
@@ -1176,7 +1205,8 @@ impl SpacePersistenceSyncService {
                     remaining = nextRemaining;
                     // Counts only bound the turn. Completion still requires a fresh empty
                     // export and matching consistency reports on both endpoints.
-                    drained = confirmed && remaining == Some(0) && !force && !turn.urgent();
+                    // Unknown progress cannot authorize an unbounded series of fresh exports.
+                    drained = confirmed && remaining.is_none_or(|count| count == 0) && !force && !turn.urgent();
                     let more = remaining.is_some_and(|count| count > 0) || localExported.len() >= limit || remoteExported.len() >= limit;
                     if confirmed && more && !drained {
                         let remoteCursor = match next {
@@ -1210,7 +1240,8 @@ impl SpacePersistenceSyncService {
                             let failure = failure.borrow();
                             failure.network || failure.link.as_ref().is_some_and(|e| e.code == "PEER_SYNC_RECEIPT_INVALID")
                         }).unwrap_or(false);
-                        if abort || boundary.is_none() { return Err(error); }
+                        // Only identified, rejected originals have an owner that can be repaired.
+                        if abort || boundary.is_none() || failed.is_empty() { return Err(error); }
                         self.recordPendingWork(targetNodeId, "incremental exchange", &json!({"errors":[error]}));
                         break;
                     }
@@ -1237,13 +1268,13 @@ impl SpacePersistenceSyncService {
                 seen.clear();
                 continue;
             }
-            let mut gates = self.state.peerGates.lock().map_err(|e|e.to_string())?;
-            let gate = gates.entry(targetNodeId.to_owned()).or_default();
-            // Deferred bodies belong to the receiving node. Only work this pair can
-            // advance keeps its gate open; other holders are checked by their own pass.
-            gate.pendingWork = pendingBodies;
-            gate.lastLocalStateSummary = Some(clockStateSummary(&local)?);
-            gate.lastRemoteClockSummary = Some(clockStateSummary(&remote)?);
+            let localSummary = clockStateSummary(&local)?;
+            let remoteSummary = clockStateSummary(&remote)?;
+            self.updateGate(targetNodeId, |gate| {
+                gate.pendingWork = pendingBodies;
+                gate.lastLocalStateSummary = Some(localSummary.clone());
+                gate.lastRemoteClockSummary = Some(remoteSummary.clone());
+            });
             *covered = Some(ticket);
             return Ok(true);
         }
@@ -1252,9 +1283,8 @@ impl SpacePersistenceSyncService {
     /// Schedule another pass without advancing verified summaries or handoff tickets.
     fn deferSynchronization(&self, targetNodeId: &str) -> Result<bool, String> {
         if !self.storageReplicationAllowed(targetNodeId)? { return Ok(false); }
-        self.state.peerGates.lock().map_err(|e| e.to_string())?
-            .entry(targetNodeId.to_owned()).or_default().pendingWork = true;
-        if self.state.active.load(Ordering::Acquire) { self.scheduleSynchronization("pending_work")?; }
+        self.updateGate(targetNodeId, |gate| gate.pendingWork = true);
+        if self.state.active.load().is_some() { self.scheduleSynchronization("pending_work")?; }
         Ok(true)
     }
 
@@ -1501,15 +1531,14 @@ impl SpacePersistenceSyncService {
         for (reference, local) in pending {
             if local { to_remote.push(reference); } else { to_local.push(reference); }
         }
-        RuntimeFileSyncStore::new(self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH)
-            .prepareBlobReads(&to_remote)?;
-        let sent = AtomicI64::new(0);
+        let sent = Arc::new(AtomicI64::new(0));
+        self.updateGate(target, |gate| gate.fileProgress = Arc::downgrade(&sent));
         self.state.progress.beginFile(target, size);
-        let groups = blobBatches(&mut to_remote).map(|batch| (batch, true))
-            .chain(blobBatches(&mut to_local).map(|batch| (batch, false)));
-        let mut errors = stream::iter(groups)
-            .map(|(batch, source)| self.transferBlobBatch(target, batch, source, &sent))
-            .buffer_unordered(SYNC_BLOB_TRANSFER_CONCURRENCY)
+        // Offers carry metadata only. The receiver schedules actual streams after deduplication.
+        let groups = to_remote.chunks(512).map(|batch| (batch, true))
+            .chain(to_local.chunks(512).map(|batch| (batch, false)));
+        let mut errors = groups.map(|(batch, source)| self.transferBlobBatch(target, batch, source, &sent))
+            .collect::<stream::FuturesUnordered<_>>()
             .filter_map(|result| async move { result.err() }).collect::<Vec<_>>().await;
         let (remote, local) = tokio::join!(
             self.blobPresence(target, &to_remote, false),
@@ -1537,59 +1566,87 @@ impl SpacePersistenceSyncService {
         Ok(presence)
     }
 
-    /// Prepares local carriers and streams them back to the authenticated requesting peer.
-    pub(crate) async fn sendBlobsTo(&self, target: &str, references: &[RuntimeFileSyncReference]) -> Result<(), String> {
-        references.iter().try_fold(0i64, |size, reference|
-            size.checked_add(reference.size).ok_or("Synchronization blob batch size overflow"))?;
-        let references = references.iter().collect::<Vec<_>>();
-        RuntimeFileSyncStore::new(self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH)
-            .prepareBlobReads(&references)?;
-        self.transferBlobBatch(target, &references, true, &AtomicI64::new(0)).await
+    /// Both directions go through the receiver before the sender reads any file contents.
+    async fn transferBlobBatch(&self, peer: &str, batch: &[&RuntimeFileSyncReference], localSource: bool,
+        sent: &AtomicI64) -> Result<(), String> {
+        self.state.nodeRouter.requirePeerStorageProviders(&self.state.nodeRouter.localNodeId(), peer)
+            .map_err(|error| error.to_string())?;
+        let size = batch.iter().map(|reference| reference.size).sum::<i64>();
+        let transferred = if localSource {
+            callRemote::<i64>(&self.state.nodeRouter, peer, PeerSyncMethod::SyncOfferBlobs,
+                json!({"references": batch})).await?
+        } else {
+            let received = self.requestBlobsFrom(peer, batch).await?;
+            self.state.progress.fileOffset(peer, sent.fetch_add(received, Ordering::Relaxed) + received, false);
+            received
+        };
+        if !(0..=size).contains(&transferred) { return Err("Invalid synchronization transfer size".into()); }
+        if transferred < size { self.state.progress.reuseFileBytes(peer, size - transferred); }
+        Ok(())
     }
 
-    /// The file holder streams continuously instead of serving one remote call per chunk.
-    async fn transferBlobBatch(
-        &self,
-        targetNodeId: &str,
-        references: &[&RuntimeFileSyncReference],
-        localSource: bool,
-        sent: &AtomicI64,
-    ) -> Result<(), String> {
-        self.state.nodeRouter.requirePeerStorageProviders(&self.state.nodeRouter.localNodeId(), targetNodeId)
-            .map_err(|error| error.to_string())?;
-        if !localSource {
-            callRemote::<()>(&self.state.nodeRouter, targetNodeId, PeerSyncMethod::SyncSendBlobs,
-                json!({"references": references})).await?;
-            let size = references.iter().map(|reference| reference.size).sum::<i64>();
-            self.state.progress.fileOffset(targetNodeId, sent.fetch_add(size, Ordering::Relaxed) + size, false);
-            return Ok(());
+    /// Dispatch ready batches independently of batches that only subscribe to other peers.
+    pub(crate) async fn requestBlobsFrom(&self, peer: &str, batch: &[&RuntimeFileSyncReference]) -> Result<i64, String> {
+        let files = RuntimeFileSyncStore::new(self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH);
+        let slots = self.updateGate(peer, |gate| gate.downloadSlots
+            .get_or_insert_with(|| Arc::new(Semaphore::new(SYNC_BLOB_TRANSFER_CONCURRENCY))).clone());
+        let mut references = batch.to_vec();
+        let mut requests = blobBatches(&mut references)
+            .map(|group| self.requestBlobBatch(peer, &files, &slots, group))
+            .collect::<stream::FuturesUnordered<_>>();
+        let mut received = 0i64;
+        let mut errors = Vec::new();
+        while let Some(result) = requests.next().await {
+            match result {
+                Ok(bytes) => received = received.checked_add(bytes).ok_or("Synchronization blob batch size overflow")?,
+                Err(error) => errors.push(error),
+            }
         }
-        let offsets: Vec<i64> = if references.iter().any(|r| r.size > SYNC_BLOB_CHUNK_BYTES as i64) {
-            callRemote(&self.state.nodeRouter, targetNodeId, PeerSyncMethod::SyncBlobOffsets,
-                json!({"references":references})).await?
-        } else { vec![0; references.len()] };
-        if offsets.len() != references.len() { return Err("Blob resume response length differs".into()); }
-        let mut manifest = Vec::with_capacity(references.len());
-        for (&reference, offset) in references.iter().zip(offsets) {
-            let transfer = BlobTransfer { reference: reference.clone(), offset };
-            transfer.validate()?;
-            manifest.push(transfer);
+        if errors.is_empty() { Ok(received) } else { Err(errors.join("; ")) }
+    }
+
+    /// Recheck shared files after the current owner finishes or cancels.
+    async fn requestBlobBatch(&self, peer: &str, files: &RuntimeFileSyncStore, slots: &Semaphore,
+        batch: &[&RuntimeFileSyncReference]) -> Result<i64, String> {
+        let mut pending = batch.to_vec();
+        let mut received = 0i64;
+        while !pending.is_empty() {
+            let request = self.state.downloads.plan(files, slots, &pending).await?;
+            if !request.manifest.is_empty() {
+                self.state.nodeRouter.requirePeerStorageProviders(&self.state.nodeRouter.localNodeId(), peer)
+                    .map_err(|e| e.to_string())?;
+                callRemote::<()>(&self.state.nodeRouter, peer, PeerSyncMethod::SyncSendBlobs,
+                    json!({"references": request.manifest})).await?;
+                received = received.checked_add(request.bytes).ok_or("Synchronization blob batch size overflow")?;
+            }
+            pending = request.remaining().await;
         }
+        Ok(received)
+    }
+
+    /// Pin and stream only the verified receiver's missing ranges.
+    pub(crate) async fn sendBlobsTo(&self, targetNodeId: &str, manifest: &[BlobTransfer]) -> Result<(), String> {
+        let localFiles = RuntimeFileSyncStore::new(self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH);
+        let references = manifest.iter().map(|item| &item.reference).collect::<Vec<_>>();
+        localFiles.prepareBlobReads(&references)?;
+        let progress = self.state.peerGates.load().get(targetNodeId).and_then(|gate| gate.fileProgress.upgrade());
+        let report = |bytes| {
+            if let Some(sent) = &progress {
+                self.state.progress.fileOffset(targetNodeId, sent.fetch_add(bytes, Ordering::Relaxed) + bytes, false);
+            }
+        };
         let request = CorePushRequest::new(operit_link::nextCoreRouteRequestId("space-persistence-blob"), NODE_SYNC_TARGET, "syncReceiveBlobs")
             .withArgs(toCoreValue(json!({"references":manifest})).map_err(|error| error.to_string())?);
         let mut push = self.state.nodeRouter.openPushNode(targetNodeId.to_string(), request).await
             .map_err(syncLinkError)?;
-        let localFiles = RuntimeFileSyncStore::new(
-            self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH);
         let mut buffer = Vec::with_capacity(SYNC_BLOB_CHUNK_BYTES);
-        for transfer in &manifest {
+        for transfer in manifest {
             let reference = &transfer.reference;
             let path = localFiles.blobStoragePath(reference)?;
             let mut offset = transfer.offset;
             if offset > 0 {
                 operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
                     "sync_blobs.resume target={targetNodeId} hash={} offset={offset} remaining={}", reference.contentHash, reference.size - offset));
-                self.state.progress.fileOffset(targetNodeId, sent.fetch_add(offset, Ordering::Relaxed) + offset, false);
             }
             while offset < reference.size {
                 let chunk = self.state.localRuntime.runtimeStorageHost()
@@ -1606,8 +1663,7 @@ impl SpacePersistenceSyncService {
                     self.state.nodeRouter.requirePeerStorageProviders(&self.state.nodeRouter.localNodeId(), targetNodeId)
                         .map_err(|error| error.to_string())?;
                     push.send(CoreValue::Bytes(std::mem::take(&mut buffer).into())).await.map_err(syncLinkError)?;
-                    self.state.progress.fileOffset(targetNodeId,
-                        sent.fetch_add(SYNC_BLOB_CHUNK_BYTES as i64, Ordering::Relaxed) + SYNC_BLOB_CHUNK_BYTES as i64, false);
+                    report(SYNC_BLOB_CHUNK_BYTES as i64);
                 }
             }
         }
@@ -1616,7 +1672,7 @@ impl SpacePersistenceSyncService {
         if !buffer.is_empty() {
             let length = buffer.len() as i64;
             push.send(CoreValue::Bytes(buffer.into())).await.map_err(syncLinkError)?;
-            self.state.progress.fileOffset(targetNodeId, sent.fetch_add(length, Ordering::Relaxed) + length, false);
+            report(length);
         }
         push.close().await.map_err(syncLinkError)?;
         Ok(())
@@ -1624,8 +1680,12 @@ impl SpacePersistenceSyncService {
 
     /// Coalesces join, storage and connectivity changes into the existing worker.
     pub(crate) fn scheduleSynchronization(&self, reason: &'static str) -> Result<(), String> {
-        self.state.synchronizationReasons.lock().unwrap_or_else(|error| error.into_inner()).insert(reason);
-        self.state.synchronizationRequested.store(true, Ordering::Release);
+        let Some(run) = self.state.active.load_full() else { return Ok(()); };
+        self.state.synchronizationReasons.rcu(|current| {
+            let mut next = (**current).clone();
+            next.insert(reason);
+            next
+        });
         if self
             .state
             .synchronizationScheduled
@@ -1639,16 +1699,14 @@ impl SpacePersistenceSyncService {
             "core-node-space-persistence-sync",
             Box::new(move || {
                 Box::pin(async move {
-                    if !service.state.active.load(Ordering::Acquire) {
+                    if service.state.active.load().is_none() {
                         service
                             .state
                             .synchronizationScheduled
                             .store(false, Ordering::Release);
                         return;
                     }
-                    service.state.synchronizationRequested.store(false, Ordering::Release);
-                    let reasons = std::mem::take(&mut *service.state.synchronizationReasons.lock()
-                        .unwrap_or_else(|error| error.into_inner()));
+                    let reasons = service.state.synchronizationReasons.swap(Arc::default());
                     // Discovery runs on its own timer. Network changes and journal notifications
                     // exchange committed operations without repeating a filesystem walk.
                     let scanWorkspace = if reasons.contains("space_joined") {
@@ -1656,7 +1714,7 @@ impl SpacePersistenceSyncService {
                     } else if reasons.contains("service_start") {
                         Some(WorkspaceDiscovery::Due)
                     } else { None };
-                    let reasons = reasons.into_iter().collect::<Vec<_>>().join(",");
+                    let reasons = reasons.iter().copied().collect::<Vec<_>>().join(",");
                     let synchronizedRevision = syncMutationRevision();
                     let syncStartedAt = currentTimeMillis();
                     let localNodeId = service.state.nodeRouter.localNodeId();
@@ -1698,8 +1756,8 @@ impl SpacePersistenceSyncService {
                         .state
                         .synchronizationScheduled
                         .store(false, Ordering::Release);
-                    if service.state.active.load(Ordering::Acquire)
-                        && (service.state.synchronizationRequested.load(Ordering::Acquire)
+                    if service.state.active.load().is_some()
+                        && (!service.state.synchronizationReasons.load().is_empty()
                             || syncMutationRevision() != synchronizedRevision)
                     {
                         if let Err(error) = service.scheduleSynchronization("changes_during_pass") {
@@ -1716,7 +1774,7 @@ impl SpacePersistenceSyncService {
             self.state
                 .synchronizationScheduled
                 .store(false, Ordering::Release);
-            self.state.active.store(false, Ordering::Release);
+            self.state.active.compare_and_swap(&Some(run), None);
             return Err(error.to_string());
         }
         Ok(())
@@ -1747,10 +1805,6 @@ struct SyncOperationBatch<'a, T = Value> {
     operations: &'a [T],
 }
 
-/// Weak registration shares one worker across facades without extending its lifetime.
-fn persistenceServices() -> &'static Mutex<BTreeMap<String, Weak<SpacePersistenceSyncState>>> {
-    SPACE_SYNC_SERVICES.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
 
 /// Request exact inventory coverage only for an active handoff.
 fn exportClock(clock: &Value, progress: bool, handoff: bool) -> Value {
@@ -1913,6 +1967,71 @@ impl SyncOperationPage {
     }
 }
 
+/// All peers on this receiver share one claim per content hash.
+#[derive(Default)]
+struct BlobDownloads {
+    active: InFlight,
+}
+
+struct BlobRequest<'a, 'b> {
+    manifest: Vec<BlobTransfer>,
+    bytes: i64,
+    _slot: SemaphorePermit<'b>,
+    _owners: Vec<Claim<'b>>,
+    shared: Vec<(&'a RuntimeFileSyncReference, tokio::sync::watch::Receiver<()>)>,
+}
+
+impl BlobDownloads {
+    /// A queued batch cannot reserve hashes before it has room to start a transfer.
+    async fn plan<'a, 'b>(&'b self, files: &RuntimeFileSyncStore, slots: &'b Semaphore,
+        batch: &[&'a RuntimeFileSyncReference]) -> Result<BlobRequest<'a, 'b>, String> {
+        let slot = slots.acquire().await.map_err(|e| e.to_string())?;
+        let mut unique = BTreeMap::new();
+        for &reference in batch {
+            if unique.insert(&reference.contentHash, reference).is_some_and(|other| other.size != reference.size) {
+                return Err("Conflicting synchronization blob sizes".into());
+            }
+        }
+        let mut selected = Vec::new();
+        let mut owners = Vec::new();
+        let mut shared = Vec::new();
+        for reference in unique.into_values() {
+            match self.active.claim(&reference.contentHash) {
+                Ok(owner) => {
+                    owners.push(owner);
+                    selected.push(reference.clone());
+                }
+                Err(signal) => shared.push((reference, signal)),
+            }
+        }
+        let mut manifest = Vec::new();
+        let mut bytes = 0i64;
+        if !selected.is_empty() {
+            let presence = files.blobPresence(&selected)?;
+            for (reference, present) in selected.into_iter().zip(presence) {
+                if present? { continue; }
+                let offset = files.blobResumeOffset(&reference)?;
+                bytes = bytes.checked_add(reference.size - offset).ok_or("Synchronization blob batch size overflow")?;
+                manifest.push(BlobTransfer { reference, offset });
+            }
+        }
+        Ok(BlobRequest { manifest, bytes, _slot: slot, _owners: owners, shared })
+    }
+}
+
+impl<'a> BlobRequest<'a, '_> {
+    /// Release our slot and hashes before awaiting any other owner, including on mixed batches.
+    async fn remaining(mut self) -> Vec<&'a RuntimeFileSyncReference> {
+        let shared = std::mem::take(&mut self.shared);
+        drop(self);
+        let (pending, signals): (Vec<_>, Vec<_>) = shared.into_iter().unzip();
+        let mut events = signals.into_iter().map(|mut signal| async move { signal.changed().await })
+            .collect::<stream::FuturesUnordered<_>>();
+        let _ = events.next().await;
+        pending
+    }
+}
+
 /// Start long resumable streams first. Keep small files off their critical path and
 /// distribute them across the same bounded set of concurrent Link streams.
 fn blobBatches<'a, 'b>(files: &'a mut [&'b RuntimeFileSyncReference])
@@ -2030,6 +2149,55 @@ fn pageAddsNewOperations(
 #[cfg(test)]
 mod page_budget_tests {
     use super::*;
+
+    /// Overlapping peers share one download; cancellation releases the hash for a resumed request.
+    #[tokio::test]
+    async fn blob_requests_share_downloads_across_peers() {
+        use operit_host_api::RuntimeStorageHost;
+        use operit_host_native_storage::NativeRuntimeStorageHost;
+        use sha2::{Digest, Sha256};
+        let root = std::env::temp_dir().join(format!("sync-reserve-{}", uuid::Uuid::new_v4()));
+        let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
+        let files = RuntimeFileSyncStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH);
+        let other = RuntimeFileSyncStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH);
+        let data = vec![7; SYNC_BLOB_CHUNK_BYTES + 3];
+        let shared = RuntimeFileSyncReference { contentHash: format!("{:x}", Sha256::digest(&data)), size: data.len() as i64 };
+        let unique = RuntimeFileSyncReference { contentHash: "a".repeat(64), size: 4 };
+        let downloads = BlobDownloads::default();
+        let slots = Semaphore::new(1);
+        let other_slots = Semaphore::new(1);
+        let first = downloads.plan(&files, &slots, &[&shared]).await.unwrap();
+        assert_eq!(first.bytes, shared.size);
+        let second = downloads.plan(&other, &other_slots, &[&unique, &shared, &shared]).await.unwrap();
+        assert_eq!(second.bytes, unique.size);
+        assert_eq!(second.manifest.len(), 1);
+        assert_eq!(second.manifest[0].reference.contentHash, unique.contentHash);
+        let mut waiting = Box::pin(second.remaining());
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert_eq!(slots.available_permits(), 0);
+        assert_eq!(other_slots.available_permits(), 1);
+        assert!(!downloads.active.contains(&unique.contentHash));
+        let prefix = format!("{}/first.part", files.partialBlobDirectory(&shared).unwrap());
+        host.writeBytes(&prefix, &data[..SYNC_BLOB_CHUNK_BYTES]).unwrap();
+        drop(first);
+        let resumed = downloads.plan(&other, &other_slots, &waiting.await).await.unwrap();
+        assert_eq!(resumed.bytes, 3);
+        assert_eq!(resumed.manifest.len(), 1);
+        let args = toCoreValue(json!({"references": resumed.manifest})).unwrap();
+        let wire = PeerSyncMethod::SyncSendBlobs.request("test".into(), args.clone());
+        assert_eq!(PeerSyncMethod::fromRequest(&wire).unwrap(), PeerSyncMethod::SyncSendBlobs);
+        let invalid = PeerSyncMethod::SyncOfferBlobs.request("offer".into(), args);
+        assert!(PeerSyncMethod::fromRequest(&invalid).is_err());
+        let duplicate = downloads.plan(&files, &slots, &[&shared]).await.unwrap();
+        assert!(duplicate.manifest.is_empty());
+        let mut pending = Box::pin(duplicate.remaining());
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        other.writeBlob(&shared, &data).unwrap();
+        assert!(resumed.remaining().await.is_empty());
+        assert!(downloads.plan(&files, &slots, &pending.await).await.unwrap().manifest.is_empty());
+        drop((files, other, host));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn borrowed_application_batch_preserves_wire_arguments() {

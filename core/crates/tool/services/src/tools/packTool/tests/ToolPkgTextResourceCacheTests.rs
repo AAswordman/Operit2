@@ -3,28 +3,29 @@ use operit_host_api::{FileSystemHost,
     FileEntry, FileExistence, FileInfo, FindFilesRequest, GrepCodeRequest, GrepCodeResult,
     HostEnvironmentDescriptor, HostResult,
 };
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[test]
-fn sessions_share_resources_until_package_revision_changes() {
+#[tokio::test]
+async fn sessions_share_resources_until_package_revision_changes() {
     let cache = ToolPkgTextResourceCache::default();
     let (first, hit) = cache
-        .get_or_load("roles", "v1", || {
+        .get_or_load("roles", "v1", async || {
             Ok(BTreeMap::from([("screen.js".into(), "old".into())]))
-        })
+        }).await
         .unwrap();
     assert!(!hit);
     let (second, hit) = cache
-        .get_or_load("roles", "v1", || {
+        .get_or_load("roles", "v1", async || {
             panic!("repeat session must not reread files")
-        })
+        }).await
         .unwrap();
     assert!(hit);
     assert!(Arc::ptr_eq(&first, &second));
     let (updated, hit) = cache
-        .get_or_load("roles", "v2", || {
+        .get_or_load("roles", "v2", async || {
             Ok(BTreeMap::from([("screen.js".into(), "new".into())]))
-        })
+        }).await
         .unwrap();
     assert!(!hit);
     assert_eq!(updated["screen.js"], "new");
@@ -34,75 +35,65 @@ fn sessions_share_resources_until_package_revision_changes() {
     );
 }
 
-#[test]
-fn concurrent_sessions_build_one_package_snapshot() {
+#[tokio::test]
+async fn concurrent_sessions_build_one_package_snapshot() {
     let cache = ToolPkgTextResourceCache::default();
     let loads = AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        let tasks: Vec<_> = (0..8)
-            .map(|_| {
-                scope.spawn(|| {
-                    cache
-                        .get_or_load("roles", "v1", || {
-                            loads.fetch_add(1, Ordering::SeqCst);
-                            Ok(BTreeMap::new())
-                        })
-                        .unwrap()
-                        .0
-                })
-            })
-            .collect();
-        let snapshots: Vec<_> = tasks.into_iter().map(|task| task.join().unwrap()).collect();
-        assert!(snapshots
-            .iter()
-            .all(|snapshot| Arc::ptr_eq(snapshot, &snapshots[0])));
+    let tasks = (0..8).map(|_| async {
+        cache.get_or_load("roles", "v1", async || {
+            loads.fetch_add(1, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            Ok(BTreeMap::new())
+        }).await.unwrap().0
     });
+    let snapshots = futures_util::future::join_all(tasks).await;
+    assert!(snapshots.iter().all(|snapshot| Arc::ptr_eq(snapshot, &snapshots[0])));
     assert_eq!(loads.load(Ordering::SeqCst), 1);
 }
 
-#[test]
-fn invalidation_during_load_does_not_republish_old_resources() {
+#[tokio::test]
+async fn invalidation_during_load_does_not_republish_old_resources() {
     let cache = ToolPkgTextResourceCache::default();
     cache
-        .get_or_load("roles", "v1", || {
+        .get_or_load("roles", "v1", async || {
             cache.invalidate("roles");
             // Other packages can also load while this package's loader is running.
-            cache.get_or_load("other", "v1", || Ok(BTreeMap::new()))?;
+            cache.get_or_load("other", "v1", async || Ok(BTreeMap::new())).await?;
             Ok(BTreeMap::from([("screen.js".into(), "old".into())]))
-        })
+        }).await
         .unwrap();
     let (fresh, hit) = cache
-        .get_or_load("roles", "v1", || {
+        .get_or_load("roles", "v1", async || {
             Ok(BTreeMap::from([("screen.js".into(), "fresh".into())]))
-        })
+        }).await
         .unwrap();
     assert!(!hit);
     assert_eq!(fresh["screen.js"], "fresh");
     cache.retain_packages(&BTreeSet::from(["roles".into()]));
     assert!(
         !cache
-            .get_or_load("other", "v1", || Ok(BTreeMap::new()))
+            .get_or_load("other", "v1", async || Ok(BTreeMap::new())).await
             .unwrap()
             .1
     );
     cache.clear();
     assert!(
         !cache
-            .get_or_load("roles", "v1", || Ok(BTreeMap::new()))
+            .get_or_load("roles", "v1", async || Ok(BTreeMap::new())).await
             .unwrap()
             .1
     );
 }
 
-#[test]
-fn failed_load_is_retried_without_caching_partial_resources() {
+#[tokio::test]
+async fn failed_load_is_retried_without_caching_partial_resources() {
     let cache = ToolPkgTextResourceCache::default();
     assert!(cache
-        .get_or_load("roles", "v1", || Err("read failed".into()))
+        .get_or_load("roles", "v1", async || Err("read failed".into())).await
         .is_err());
     assert!(
         !cache
-            .get_or_load("roles", "v1", || Ok(BTreeMap::new()))
+            .get_or_load("roles", "v1", async || Ok(BTreeMap::new())).await
             .unwrap()
             .1
     );
@@ -231,20 +222,20 @@ impl FileSystemHost for ResourceHost {
     }
 }
 
-#[test]
-fn prepared_directory_reads_each_file_once_and_preserves_protected_resources() {
+#[tokio::test]
+async fn prepared_directory_reads_each_file_once_and_preserves_protected_resources() {
     let host = Arc::new(ResourceHost::default());
     let cache = ToolPkgTextResourceCache::default();
     let (resources, hit) = cache
-        .get_or_load("roles", "v1", || {
+        .get_or_load("roles", "v1", async || {
             read_text_resources(&operit_vfs::VisualFileSystem::VisualFileSystem::builtinOnly(host.clone(), "/".into(), "/workspaces".into()), Path::new("/operitapp/data/cache"))
-        })
+        }).await
         .unwrap();
     assert!(!hit);
     let (reopened, hit) = cache
-        .get_or_load("roles", "v1", || {
+        .get_or_load("roles", "v1", async || {
             read_text_resources(&operit_vfs::VisualFileSystem::VisualFileSystem::builtinOnly(host.clone(), "/".into(), "/workspaces".into()), Path::new("/operitapp/data/cache"))
-        })
+        }).await
         .unwrap();
     assert!(hit);
     assert!(Arc::ptr_eq(&resources, &reopened));

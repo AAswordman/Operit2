@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
+
+use arc_swap::ArcSwapOption;
 
 use crate::CoreNodeBindingStore::CoreNodeBindingStore;
 use crate::PreferencesDataStore::{
@@ -24,6 +26,7 @@ use operit_model::ChatEntity::ChatEntity;
 use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::ChatMessageLocatorPreview::ChatMessageLocatorPreview;
+use operit_model::ChatMessagePresentation::PRESENTATION_EXTENSION;
 use operit_model::MessageEntity::MessageEntity;
 use operit_model::MessagePart::MessagePart;
 use operit_model::MessagePartEntity::MessagePartEntity;
@@ -32,6 +35,7 @@ use operit_model::OperitChatArchive::{
     OperitArchivedChat, OperitArchivedMessage, OperitArchivedMessageVariant, OperitChatArchive,
     ARCHIVE_TYPE, CURRENT_FORMAT_VERSION,
 };
+use operit_model::PluginExtensionTarget::PluginExtensionTarget;
 use operit_model::Workspace::{Workspace, WorkspaceFolder};
 use serde::{Deserialize, Serialize};
 
@@ -293,6 +297,7 @@ pub struct ChatHistoryManager {
 
 /// Identifies one shared chat-history manager by its runtime storage host, so runtimes
 /// bound to distinct identity roots never share one manager.
+#[derive(Clone)]
 struct ChatHistoryManagerRegistryKey {
     storageHost: Weak<dyn RuntimeStorageHost>,
 }
@@ -313,9 +318,8 @@ impl std::hash::Hash for ChatHistoryManagerRegistryKey {
     }
 }
 
-static INSTANCES: std::sync::OnceLock<
-    Mutex<HashMap<ChatHistoryManagerRegistryKey, ChatHistoryManager>>,
-> = std::sync::OnceLock::new();
+static INSTANCES: ArcSwapOption<HashMap<ChatHistoryManagerRegistryKey, ChatHistoryManager>> =
+    ArcSwapOption::const_empty();
 
 /// Preference keys used by chat history state.
 pub struct PreferencesKeys;
@@ -360,16 +364,22 @@ impl ChatHistoryManager {
         let key = ChatHistoryManagerRegistryKey {
             storageHost: Arc::downgrade(&storageHost),
         };
-        let mut instances = INSTANCES
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .expect("ChatHistoryManager.INSTANCES mutex must not be poisoned");
-        if let Some(manager) = instances.get(&key) {
+        if let Some(manager) = INSTANCES.load().as_ref().and_then(|instances| instances.get(&key)) {
             return Ok(manager.clone());
         }
+        // Schema imports have transactional completion markers. Build outside the
+        // CAS so publication retries never rerun I/O or register another observer.
         let manager = Self::createWithStorage(storageHost, sqliteHost, paths)?;
-        instances.insert(key, manager.clone());
-        Ok(manager)
+        let previous = INSTANCES.rcu(|current| {
+            if current.as_ref().is_some_and(|instances| instances.contains_key(&key)) {
+                return current.clone();
+            }
+            let mut instances = current.as_deref().cloned().unwrap_or_default();
+            instances.insert(key.clone(), manager.clone());
+            Some(Arc::new(instances))
+        });
+        // Dropping an unpublished candidate detaches its flows from the database.
+        Ok(previous.as_ref().and_then(|instances| instances.get(&key)).cloned().unwrap_or(manager))
     }
 
     /// Opens database handles and the persisted current-chat selection flow.
@@ -798,7 +808,36 @@ impl ChatHistoryManager {
         read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
     ) -> Result<String, String> {
         let chat = ChatEntity::create(title);
-        self.syncStore.commitImportedChatMessageBatches(&chat, |writeBatch| {
+        self.writeMessageStream(&chat, false, read)?;
+        Ok(chat.id)
+    }
+
+    /// Restore Room order and original chat metadata while streaming messages from a separate database.
+    pub fn importArchivedChatStream(
+        &self,
+        metadata: &OperitArchivedChat,
+        read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if !metadata.messages.is_empty() {
+            return Err("Streamed import requires metadata without message bodies".into());
+        }
+        let chat = ChatEntity::fromChatHistory(&metadata.toChatHistory()?);
+        let exists = self.chatExists(chat.id.clone()).map_err(|error| error.to_string())?;
+        self.writeMessageStream(&chat, true, read)?;
+        if !exists {
+            self.createBinding(&chat.id).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Flush full batches without retaining previous messages or rereading the completed chat.
+    fn writeMessageStream(
+        &self,
+        chat: &ChatEntity,
+        restore: bool,
+        read: impl FnOnce(&mut dyn FnMut(OperitArchivedMessage) -> Result<(), String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.syncStore.commitImportedChatMessageBatches(chat, restore, |writeBatch| {
             let mut batch = ChatSyncPayload::default();
             let mut messageCount = 0_i64;
             let mut previousTimestamp = None;
@@ -809,7 +848,7 @@ impl ChatHistoryManager {
                 }
                 let result = (|| {
                     let timestamp = message.baseMessage.timestamp;
-                    if previousTimestamp.is_some_and(|previous| timestamp <= previous) {
+                    if !restore && previousTimestamp.is_some_and(|previous| timestamp <= previous) {
                         return Err(SqliteStoreError::Message(format!(
                             "Imported message timestamps must be strictly increasing: {timestamp}"
                         )));
@@ -840,10 +879,11 @@ impl ChatHistoryManager {
             if messageCount == 0 || !batch.messageRows.is_empty() {
                 writeBatch(batch)?;
             }
-            self.createBinding(&chat.id)
-                .map_err(|error| SqliteStoreError::Message(error.to_string()))
-        }).map_err(|error| error.to_string())?;
-        Ok(chat.id)
+            if !restore {
+                self.createBinding(&chat.id).map_err(|error| SqliteStoreError::Message(error.to_string()))?;
+            }
+            Ok(())
+        }).map_err(|error| error.to_string())
     }
 
     #[allow(non_snake_case)]
@@ -1136,6 +1176,18 @@ impl ChatHistoryManager {
                             sqliteParams![chatId, timestamp, crate::PluginExtensions::encodePluginExtensions(&live)?])?;
                     }
                 }
+            }
+            // A saved presentation describes only the parts of its own revision.
+            if messageToPersist.sender == "ai"
+                && !messageToPersist.pluginExtensions.contains_key(PRESENTATION_EXTENSION)
+                && existing.as_ref().is_some_and(|row| {
+                    variantIndex > 0 || row.pluginExtensions.contains_key(PRESENTATION_EXTENSION)
+                })
+            {
+                let target = PluginExtensionTarget::Message {
+                    chatId: chatId.into(), messageTimestamp: timestamp, variantIndex,
+                };
+                SqlChatSyncStore::setExtensionInTransaction(transaction, &target, PRESENTATION_EXTENSION, None)?;
             }
             MessagePartDao::replacePartsInTransaction(
                 transaction, chatId, timestamp, variantIndex,
@@ -1902,8 +1954,9 @@ impl ChatHistoryManager {
     /// Reads a validated tool page without loading inactive revisions or private part data.
     pub fn loadChatTranscriptRange(
         &self, chatId: &str, descending: bool, offset: i32, limit: i32,
+        filter: crate::dao::MessageDao::TranscriptFilter,
     ) -> ChatHistoryManagerResult<Vec<crate::dao::MessageDao::MessageTranscriptRow>> {
-        Ok(self.messageDao.transcriptRange(chatId, descending, offset, limit)?)
+        Ok(self.messageDao.transcriptRange(chatId, descending, offset, limit, filter)?)
     }
 
     /// Loads hydrated messages inside an inclusive zero-based index range.

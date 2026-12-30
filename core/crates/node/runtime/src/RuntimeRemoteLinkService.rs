@@ -1023,7 +1023,7 @@ impl RuntimeRemoteLinkService {
         snapshot: fn(&Self) -> Result<T, String>,
     ) -> Result<StateFlow<T>, String>
     where
-        T: Clone + PartialEq + Send + 'static,
+        T: Clone + PartialEq + Send + Sync + 'static,
     {
         let mut changes = self.nodeServices()?.peers().subscribePeerChanges();
         let state = StateFlow::new(snapshot(self)?);
@@ -1564,7 +1564,7 @@ fn validateSpaceJoin(current: &CoreSpace, peerNodeId: &str, proposal: &CoreSpace
 /// the sender even while the worker still owns and updates the source state.
 fn spaceOverviewSubscription<T>(source: &StateFlow<T>, stop: oneshot::Sender<()>) -> StateFlow<T>
 where
-    T: Clone + PartialEq + Send + 'static,
+    T: Clone + PartialEq + Send + Sync + 'static,
 {
     source.map(move |snapshot| {
         let _keepWorkerAlive = &stop;

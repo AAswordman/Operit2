@@ -1,5 +1,6 @@
+use crate::plugins::PluginSnapshot::PluginSnapshot;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc};
 
 use operit_host_api::{
     HostRuntimeEventSchedule, HostRuntimeEventScheduleFire, HostRuntimeEventScheduleKind,
@@ -15,22 +16,21 @@ use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 
 /// One host event state per assembled application runtime, keyed by its tool handler.
 struct HostEventState {
-    hooks: Mutex<Vec<ToolPkgHostEventRegistration>>,
+    hooks: PluginSnapshot<Vec<ToolPkgHostEventRegistration>>,
 }
 
-static HOST_EVENT_STATES: OnceLock<Mutex<HashMap<usize, Arc<HostEventState>>>> = OnceLock::new();
+static HOST_EVENT_STATES: PluginSnapshot<HashMap<usize, Arc<HostEventState>>> = PluginSnapshot::empty();
 
 /// Returns the state registered for this tool handler's runtime, creating it when absent.
 #[allow(non_snake_case)]
 fn stateForHandler(handler: &AIToolHandler) -> Arc<HostEventState> {
-    let states = HOST_EVENT_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let states = &HOST_EVENT_STATES;
     let key = handler.registryKey();
-    let mut states = states.lock().expect("toolpkg host event states mutex poisoned");
-    states.entry(key).or_insert_with(|| {
+    states.get_or_insert_with(key, || {
         Arc::new(HostEventState {
-            hooks: Mutex::new(Vec::new()),
+            hooks: PluginSnapshot::new(Vec::new()),
         })
-    }).clone()
+    })
 }
 
 pub struct ToolPkgHostEventHookBridge;
@@ -73,10 +73,8 @@ impl ToolPkgHostEventHookBridge {
             })
             .collect::<Vec<_>>();
         let hookCount = hooks.len();
-        *state
-            .hooks
-            .lock()
-            .expect("toolpkg host event hook mutex poisoned") = hooks;
+        state
+            .hooks.replace(hooks);
         ChainLogger::verbose_with_level(
             PLUGIN_CHAIN,
             "plugin.toolpkg.host_event.sync",
@@ -102,10 +100,7 @@ impl ToolPkgHostEventHookBridge {
                 let runtime = &runtime;
                 let source = &source;
                 let hooks = stateForHandler(&runtime.tool_handler())
-                        .hooks
-                        .lock()
-                        .expect("toolpkg host event hook mutex poisoned")
-                        .clone();
+                        .hooks.load().as_ref().clone();
 
                     let manager = runtime.package_manager();
                     for hook in hooks {
@@ -210,10 +205,7 @@ fn hostEventHookMatchesPayload(hook: &ToolPkgHostEventRegistration, payload: &Va
 #[allow(non_snake_case)]
 fn syncHostEventSchedules(runtime: &ToolPkgBridgeRuntime, state: &HostEventState) {
     let hooks = state
-        .hooks
-        .lock()
-        .expect("toolpkg host event hook mutex poisoned")
-        .clone();
+        .hooks.load().as_ref().clone();
 
     let schedules = hooks
         .iter()
@@ -291,9 +283,7 @@ fn hostEventScheduleId(hook: &ToolPkgHostEventRegistration) -> String {
 #[allow(non_snake_case)]
 fn dispatchScheduledHostEvent(runtime: &ToolPkgBridgeRuntime, fire: HostRuntimeEventScheduleFire) {
     let hook = stateForHandler(&runtime.tool_handler())
-        .hooks
-        .lock()
-        .expect("toolpkg host event hook mutex poisoned")
+        .hooks.load()
         .iter()
         .find(|hook| hook.enabled && hostEventScheduleId(hook) == fire.scheduleId)
         .cloned();

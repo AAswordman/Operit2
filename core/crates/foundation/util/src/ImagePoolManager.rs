@@ -1,7 +1,8 @@
 use operit_host_api::AtomicCounter::AtomicU64;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, OnceLock};
+use arc_swap::ArcSwapOption;
+use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
@@ -54,28 +55,34 @@ pub struct ImageData {
     pub height: i32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct PoolState {
     max_pool_size: usize,
-    image_pool: HashMap<String, ImageData>,
+    image_pool: HashMap<String, Arc<ImageData>>,
     order: VecDeque<String>,
 }
 
 impl Default for PoolState {
     fn default() -> Self {
         Self {
-            max_pool_size: 20,
+            max_pool_size: DEFAULT_POOL_SIZE,
             image_pool: HashMap::new(),
             order: VecDeque::new(),
         }
     }
 }
 
-static STATE: OnceLock<Mutex<PoolState>> = OnceLock::new();
+const DEFAULT_POOL_SIZE: usize = 20;
+static STATE: ArcSwapOption<PoolState> = ArcSwapOption::const_empty();
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
-fn state() -> &'static Mutex<PoolState> {
-    STATE.get_or_init(|| Mutex::new(PoolState::default()))
+/// Publishes a complete pool update, recomputing only when another update wins the race.
+fn update_state(mut update: impl FnMut(&mut PoolState)) {
+    STATE.rcu(|current| {
+        let mut next = current.as_deref().cloned().unwrap_or_default();
+        update(&mut next);
+        Some(Arc::new(next))
+    });
 }
 
 /// Process-wide image pool used by chat and tool execution.
@@ -90,10 +97,7 @@ impl ImagePoolManager {
     /// Sets the maximum number of images kept in memory.
     pub fn set_max_pool_size(value: usize) {
         if value > 0 {
-            state()
-                .lock()
-                .expect("ImagePool mutex poisoned")
-                .max_pool_size = value;
+            update_state(|state| state.max_pool_size = value);
             AppLogger::v_with_level(
                 TAG,
                 &format!("pool size limit updated: {value}"),
@@ -104,10 +108,7 @@ impl ImagePoolManager {
 
     /// Returns the maximum number of images retained in the pool.
     pub fn max_pool_size() -> usize {
-        state()
-            .lock()
-            .expect("ImagePool mutex poisoned")
-            .max_pool_size
+        STATE.load().as_ref().map_or(DEFAULT_POOL_SIZE, |state| state.max_pool_size)
     }
 
     /// Registers normalized model input; the encoded bytes determine the final MIME type.
@@ -188,16 +189,7 @@ impl ImagePoolManager {
 
     /// Returns registered image data by id.
     pub fn get_image(id: &str) -> Option<ImageData> {
-        if let Some(data) = state()
-            .lock()
-            .expect("ImagePool mutex poisoned")
-            .image_pool
-            .get(id)
-            .cloned()
-        {
-            return Some(data);
-        }
-        None
+        STATE.load().as_ref()?.image_pool.get(id).map(|data| (**data).clone())
     }
 
     /// Returns the MIME type for a registered image.
@@ -207,43 +199,39 @@ impl ImagePoolManager {
 
     /// Removes one image from the pool.
     pub fn remove_image(id: &str) {
-        let mut guard = state().lock().expect("ImagePool mutex poisoned");
-        guard.image_pool.remove(id);
-        guard.order.retain(|item| item != id);
+        update_state(|state| {
+            state.image_pool.remove(id);
+            state.order.retain(|item| item != id);
+        });
     }
 
     /// Clears all images from the pool and cache directory.
     pub fn clear() {
-        let mut guard = state().lock().expect("ImagePool mutex poisoned");
-        guard.image_pool.clear();
-        guard.order.clear();
+        update_state(|state| {
+            state.image_pool.clear();
+            state.order.clear();
+        });
     }
 
     /// Returns the current number of registered images.
     pub fn size() -> usize {
-        state()
-            .lock()
-            .expect("ImagePool mutex poisoned")
-            .image_pool
-            .len()
+        STATE.load().as_ref().map_or(0, |state| state.image_pool.len())
     }
 
     fn insert(data: ImageData) -> String {
         let id = new_id();
-        let mut guard = state().lock().expect("ImagePool mutex poisoned");
-        touch_locked(&mut guard, &id);
-        guard.image_pool.insert(id.clone(), data.clone());
-        trim_locked(&mut guard);
+        let data = Arc::new(data);
+        update_state(|state| {
+            state.order.push_back(id.clone());
+            state.image_pool.insert(id.clone(), data.clone());
+            trim(state);
+        });
         id
     }
 }
 
-fn touch_locked(state: &mut PoolState, id: &str) {
-    state.order.retain(|item| item != id);
-    state.order.push_back(id.to_string());
-}
-
-fn trim_locked(state: &mut PoolState) {
+/// Evicts the oldest registrations until the configured capacity is met.
+fn trim(state: &mut PoolState) {
     while state.image_pool.len() > state.max_pool_size {
         if let Some(id) = state.order.pop_front() {
             state.image_pool.remove(&id);

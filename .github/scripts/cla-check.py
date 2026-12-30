@@ -59,7 +59,8 @@ def api(method, path, data=None, params=None):
 
 
 def paged(path, params=None):
-    out, page = [], 1
+    """Stream comments and commits one page at a time."""
+    page = 1
     while True:
         p = dict(params or {})
         p["per_page"] = 100
@@ -67,75 +68,62 @@ def paged(path, params=None):
         batch = api("GET", path, params=p)
         if not batch:
             break
-        out.extend(batch)
+        yield from batch
         if len(batch) < 100:
             break
         page += 1
-    return out
 
 
 def is_bot(login):
     return (not login) or login.endswith("[bot]") or login in EXCLUDED_LOGINS
 
 
-def find_signature(comments, login):
-    """Find login's valid signature comment. Returns SHA, "" (malformed), or None."""
-    for c in comments:
-        if c.get("user", {}).get("login") != login:
-            continue
-        body = c.get("body") or ""
-        if SIGN_PHRASE not in body:
-            continue
-        if "CLA 文本提交" not in body or "签署范围" not in body or "签署人" not in body:
-            continue
-        m = SHA_RE.search(body)
-        return m.group(1) if m else ""
-    return None
+def signatures(authors, comments, cla_sha, since):
+    """Resolve all authors together, keeping valid signatures over invalid attempts."""
+    results = {login: ("missing", None) for login in authors}
+    pending = set(authors)
 
+    def check(comment, number):
+        """Record the strongest evidence for the commenting author."""
+        login = (comment.get("user") or {}).get("login")
+        if login not in pending:
+            return
+        body = comment.get("body") or ""
+        if not all(field in body for field in (SIGN_PHRASE, "CLA 文本提交", "签署范围", "签署人")):
+            return
+        match = SHA_RE.search(body)
+        if not match:
+            if results[login][0] == "missing":
+                results[login] = ("malformed", number)
+        elif match.group(1) != cla_sha:
+            if results[login][0] != "outdated":
+                results[login] = ("outdated", number)
+        else:
+            results[login] = ("signed", number)
+            pending.remove(login)
 
-def prior_signature(login, cla_sha):
-    """Look for login's earlier signature in PRs they opened themselves.
-    Returns (status, pr_number). Does not use the search API: the comment
-    search index lags (the #515 signature comment was still unindexed 30
-    minutes after posting), while reading the author's own PR list and
-    checking comments directly is reliable and real-time."""
+    for comment in comments:
+        check(comment, None)
+    if not pending:
+        return results
+
+    # Repository issue comments include PR conversations, even for co-authors.
+    # `since` filters by last update, so edited signatures are included too.
     try:
-        issues = paged(f"/repos/{REPO}/issues",
-                       params={"creator": login, "state": "all"})
-    except Exception:
-        return ("unknown", None)
-    first_outdated = first_malformed = None
-    scanned = 0
-    for issue in issues:
-        if "pull_request" not in issue:
-            continue
-        num = issue["number"]
-        if num == PR_NUMBER:
-            continue
-        scanned += 1
-        if scanned > 30:
-            break
-        try:
-            comments = paged(f"/repos/{REPO}/issues/{num}/comments")
-        except Exception:
-            continue
-        sha = find_signature(comments, login)
-        if sha is None:
-            continue
-        if sha == "":
-            if first_malformed is None:
-                first_malformed = num
-            continue
-        if cla_sha and sha != cla_sha:
-            if first_outdated is None:
-                first_outdated = num
-            continue
-        return ("signed", num)
-    if first_outdated is not None:
-        return ("outdated", first_outdated)
-    if first_malformed is not None:
-        return ("malformed", first_malformed)
-    return ("missing", None)
+        history = paged(f"/repos/{REPO}/issues/comments",
+                        {"since": since, "sort": "created", "direction": "desc"})
+        for comment in history:
+            match = re.search(r"/pull/(\d+)#issuecomment-", comment["html_url"])
+            if not match or int(match.group(1)) == PR_NUMBER:
+                continue
+            check(comment, int(match.group(1)))
+            if not pending:
+                break
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        print(f"CLA history query failed: {exc}", file=sys.stderr)
+        for login in pending:
+            results[login] = ("unknown", None)
+    return results
 
 
 def label(status, where):
@@ -181,14 +169,12 @@ def main():
     head_sha = pr["head"]["sha"]
     pr_url = pr["html_url"]
 
-    cla_sha = ""
-    try:
-        commits = api("GET", f"/repos/{REPO}/commits",
-                      params={"path": "CLA.md", "sha": "main", "per_page": 1})
-        if commits:
-            cla_sha = commits[0]["sha"]
-    except Exception:
-        pass
+    commits = api("GET", f"/repos/{REPO}/commits",
+                  params={"path": "CLA.md", "sha": "main", "per_page": 1})
+    if not commits:
+        raise RuntimeError("Cannot determine the current CLA version")
+    cla_sha = commits[0]["sha"]
+    since = commits[0]["commit"]["committer"]["date"]
 
     authors = set()
     unlinked = set()
@@ -205,26 +191,11 @@ def main():
             if name:
                 unlinked.add(name)
 
-    comments = paged(f"/repos/{REPO}/issues/{PR_NUMBER}/comments")
-
-    results = {}
-    for login in sorted(authors):
-        sha = find_signature(comments, login)
-        if sha is None:
-            status, ref = prior_signature(login, cla_sha)
-            results[login] = (status, ref)
-        elif sha == "":
-            results[login] = ("malformed", None)
-        elif cla_sha and sha != cla_sha:
-            results[login] = ("outdated", None)
-        else:
-            results[login] = ("signed", None)
+    comments = list(paged(f"/repos/{REPO}/issues/{PR_NUMBER}/comments"))
+    results = signatures(authors, comments, cla_sha, since)
 
     lines = [MARKER, "## CLA 签署状态", ""]
-    if cla_sha:
-        lines.append(f"当前 CLA 版本：`{cla_sha[:7]}`（main 上 `CLA.md` 的最新提交）")
-    else:
-        lines.append("当前 CLA 版本：无法读取（请检查 `CLA.md` 是否存在）")
+    lines.append(f"当前 CLA 版本：`{cla_sha[:7]}`（main 上 `CLA.md` 的最新提交）")
     lines.append("")
     if not results and not unlinked:
         lines.append("无需签署：本 PR 的作者为仓库维护者或机器人。")
@@ -239,13 +210,14 @@ def main():
             lines.append("无法关联 GitHub 账号的提交作者（请人工核对是否已签署）：")
             for name in sorted(unlinked):
                 lines.append(f"- {name}")
+    if any(status in {"missing", "malformed", "outdated"} for status, _ in results.values()):
         lines.append("")
         lines.append("### 如何签署")
         lines.append(f"按 [CLA.md](https://github.com/{REPO}/blob/main/CLA.md) 第 7 条，在本 PR 发表一条独立评论：")
         lines.append("")
         lines.append("```text")
         lines.append("我已阅读并同意 Operit2 贡献者许可协议（CLA）1.0，确认有权作出其中的授权，并同意其适用于下列贡献及我此后向项目提交的贡献。")
-        lines.append(f"CLA 文本提交：{cla_sha or '填写包含所阅读 CLA.md 的完整 Git 提交 SHA'}")
+        lines.append(f"CLA 文本提交：{cla_sha}")
         lines.append("签署范围：填写当前 PR 链接；如包含历史贡献，请逐项列出 PR 链接或提交 SHA")
         lines.append("签署人：填写姓名；代表组织签署时，同时填写组织全称及代表身份")
         lines.append("```")
@@ -261,6 +233,8 @@ def main():
         desc = "存在无法关联账号的提交作者，请人工核对"
     elif all_signed:
         desc = "所有作者均已签署 CLA"
+    elif any(s == "unknown" for s, _ in results.values()):
+        desc = "CLA 历史记录查询失败，请重新核验"
     else:
         n = sum(1 for s, _ in results.values() if s != "signed")
         desc = f"{n} 位作者尚未签署 CLA"

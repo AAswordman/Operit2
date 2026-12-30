@@ -588,9 +588,9 @@ Widget _withDirectModifierProps(
   if (padding != null) {
     current = Padding(padding: padding, child: current);
   }
-  // Put row ink above its decoration and inside its full padded hit region.
-  // Wrapping a decorated row afterwards hides the splash behind the background.
-  if (nodeType == 'Row' && _actionId(props['onClick']) != null) {
+  // Keep the full padded target interactive and its ink above the background.
+  if ((nodeType == 'Row' || nodeType == 'Column' || nodeType == 'Box') &&
+      _actionId(props['onClick']) != null) {
     final clipArgs =
         _modifierOpByToken(props['modifier'], 'clip')?['args']
             as List<Object?>?;
@@ -637,14 +637,17 @@ Widget _withDirectModifierProps(
   return current;
 }
 
-/// Resolves the vertical gradient brush supported by the shared DSL contract.
-Gradient _backgroundGradient(BuildContext context, Map<String, Object?> brush) {
-  if (_normalizeToken(_string(brush['type'])) != 'verticalgradient') {
-    throw FormatException('Unsupported Compose brush: ${brush['type']}');
-  }
+/// Resolves a gradient for a background or a border in the current theme.
+Gradient _backgroundGradient(
+  BuildContext context,
+  Map<String, Object?> brush,
+) => _composeGradient(Theme.of(context).colorScheme, brush);
+
+/// Shares color-stop decoding between layout modifiers and Canvas geometry.
+Gradient _composeGradient(ColorScheme scheme, Map<String, Object?> brush) {
   final colors = (brush['colors'] as List<Object?>)
       .map((value) {
-        final color = _color(context, value);
+        final color = _colorForScheme(scheme, value);
         if (color == null) {
           throw FormatException('Invalid Compose brush color: $value');
         }
@@ -654,11 +657,15 @@ Gradient _backgroundGradient(BuildContext context, Map<String, Object?> brush) {
   if (colors.length < 2) {
     throw const FormatException('A gradient requires at least two colors');
   }
-  return LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-    colors: colors,
-  );
+  return switch (_normalizeToken(_string(brush['type']))) {
+    'radialgradient' => RadialGradient(colors: colors),
+    'verticalgradient' => LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: colors,
+    ),
+    _ => throw FormatException('Unsupported Compose brush: ${brush['type']}'),
+  };
 }
 
 /// Strokes a Compose brush inside the bounding shape, leaving its center clear.

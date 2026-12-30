@@ -291,9 +291,29 @@ impl WorkspaceService {
         }
     }
 
-    /// Address arithmetic belongs to the file interface, including message-relative links.
-    pub fn resolveFileAddress(&self, path: String, directory: Option<String>) -> Result<String, String> {
-        VfsPath::resolveAddress(directory.as_deref(), &path)
+    /// Resolves a message link on its writing device using the same ownership rules as file reads.
+    pub fn resolveFileAddress(&self, path: String, directory: Option<String>, sourceNode: Option<String>,
+        liveChatId: Option<String>) -> Result<String, String> {
+        let address = VfsPath::resolveAddress(directory.as_deref(), &path)?;
+        if VfsPath::splitNodePath(&address).is_some() {
+            return Ok(address);
+        }
+        let source = match (sourceNode, liveChatId) {
+            (Some(node), _) => node,
+            (None, Some(chat)) => operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(
+                self.runtimeStorageHost.clone(),
+            )?.binding(&chat)?.nodeId,
+            (None, None) => return Ok(address),
+        };
+        let handler = &self.toolHandler;
+        let tools = ToolGetter::getFileSystemTools(&handler.getContext(), handler.runtimeSupport())
+            .ok_or("File system is unavailable")?;
+        let target = Self::fileTarget(address, Some(source), true);
+        let (owner, path) = tools.workspaceFileTarget(&target)?;
+        Ok(match owner {
+            Some(node) => VfsPath::nodePath(&node, &path),
+            None => path,
+        })
     }
 
     /// Opens a file through the shared routing chain on a host task.
@@ -324,6 +344,29 @@ impl WorkspaceService {
         }
     }
 
+    /// Limits policy operations to a complete shared workspace root.
+    fn sync_root(path: &str) -> Result<String, String> {
+        let path = VfsPath::normalizeVfsPath(path)?;
+        let root = VfsPath::managedStoragePath(&path).ok_or("Not a shared workspace")?;
+        if VfsPath::workspaceFolderSharing(&path) != Some(true)
+            || operit_store::WorkspaceFileSyncStore::managedDirectory(&root)? != root {
+            return Err("Select a shared workspace root".into());
+        }
+        Ok(root)
+    }
+
+    /// Reports local sync usage with the effective policy for this folder.
+    #[allow(non_snake_case)]
+    pub fn workspaceSyncUsage(&self, path: String) -> Result<operit_store::WorkspaceFileSyncStore::WorkspaceSyncUsage, String> {
+        self.workspaceSyncStore().syncUsage(&Self::sync_root(&path)?)
+    }
+
+    /// Saves edits to the same policy file consumed by background synchronization.
+    #[allow(non_snake_case)]
+    pub fn saveWorkspaceSyncPolicy(&self, path: String, policy: operit_store::FileSyncPolicy::FileSyncPolicy) -> Result<(), String> {
+        policy.save(self.runtimeStorageHost.as_ref(), &Self::sync_root(&path)?)
+    }
+
     /// Previews this device's first download without reading any remote file body.
     #[allow(non_snake_case)]
     pub fn chatDownloadSummary(&self, chatId: String) -> Result<operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary, String> {
@@ -333,27 +376,35 @@ impl WorkspaceService {
     /// Opens this chat's local file sync, automatically activating small downloads.
     /// The returned summary requests confirmation only when activation is still needed.
     #[allow(non_snake_case)]
-    pub fn prepareChatFileDownload(&self, chatId: String) -> Result<operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary, String> {
-        self.workspaceSyncStore().prepareDownload(&self.chatSyncRoots(&chatId)?)
+    pub fn prepareChatFileDownload(&self, chatId: String) -> impl std::future::Future<Output = Result<operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary, String>> + 'static {
+        let service = self.clone();
+        async move {
+            let inventory = service.workspaceSyncStore().inventory().await;
+            inventory.prepareDownload(&service.chatSyncRoots(&chatId)?)
+        }
     }
 
     /// Consent is local to this device and shared by chats using the same roots.
     #[allow(non_snake_case)]
-    pub fn enableChatFileSync(&self, chatId: String) -> Result<(), String> {
-        self.workspaceSyncStore().subscribe(&self.chatSyncRoots(&chatId)?)
+    pub fn enableChatFileSync(&self, chatId: String) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let service = self.clone();
+        async move {
+            let inventory = service.workspaceSyncStore().inventory().await;
+            inventory.subscribe(&service.chatSyncRoots(&chatId)?)
+        }
     }
 
     /// Used by Core handoff after metadata exchange, before committing the Binding.
     #[allow(non_snake_case)]
-    pub(crate) fn prepareChatFileSync(&self, chatId: String) -> Result<usize, String> {
+    pub(crate) async fn prepareChatFileSync(&self, chatId: String) -> Result<usize, String> {
         let roots = self.chatSyncRoots(&chatId)?;
         let store = self.workspaceSyncStore();
-        store.subscribe(&roots)?;
+        store.inventory().await.subscribe(&roots)?;
         store.pendingFileCount(&roots)
     }
 
-    pub(crate) fn chatFileSyncBoundary(&self, chatId: String) -> Result<serde_json::Value, String> {
-        serde_json::to_value(self.workspaceSyncStore().fileReceipt(&self.chatSyncRoots(&chatId)?)?)
+    pub(crate) async fn chatFileSyncBoundary(&self, chatId: String) -> Result<serde_json::Value, String> {
+        serde_json::to_value(self.workspaceSyncStore().inventory().await.fileReceipt(&self.chatSyncRoots(&chatId)?)?)
             .map_err(|e|e.to_string())
     }
 
@@ -566,6 +617,45 @@ impl WorkspaceService {
         self.workspaceStore.getAll().map_err(|error| error.to_string())
     }
 
+    /// Exposes only a local workspace item to the desktop file clipboard.
+    pub async fn copyWorkspaceFileToClipboard(&self, chatId: String, relativePath: String, cut: bool) -> Result<Option<i64>, String> {
+        let relative = VfsPath::normalizeRelativePath(&relativePath)?;
+        validateMutableEntryPath(&relative, self.boundWorkspace(&chatId)?.is_some(), cut)?;
+        let address = self.filePathForChat(&chatId, &relative)?;
+        let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.runtimeStorageHost.clone()).identity()?.nodeId;
+        let Some(path) = VfsPath::localPath(&address, Some(&node)) else { return Ok(None) };
+        let context = self.toolHandler.getContext();
+        let files = context.vfs()?;
+        if files.isVirtualDirectory(path)? { return Ok(None); }
+        let host = context.clipboardHost.as_ref().ok_or("Clipboard host is unavailable")?;
+        host.setClipboardFile(&files.file(path)?, cut).await.map(Some).map_err(|error| error.to_string())
+    }
+
+    /// Imports desktop file selections through the same VFS tools as tree mutations.
+    pub async fn pasteWorkspaceFiles(&self, chatId: String, relativePath: String, paths: Vec<String>, cut: bool) -> Result<(), String> {
+        let relative = VfsPath::normalizeRelativePath(&relativePath)?;
+        let directory = self.filePathForChat(&chatId, &relative)?;
+        let mut transfers = Vec::new();
+        let mut destinations = std::collections::HashSet::new();
+        for path in paths {
+            let source = VfsPath::nativePathToVfs(&path)?;
+            let name = source.rsplit('/').next().filter(|name| !name.is_empty()).ok_or("Missing clipboard file name")?;
+            let destination = joinFilePath(&directory, name)?;
+            let info = self.fileExists(&source).await?;
+            if !info.exists { return Err(format!("File or folder no longer exists: {name}")); }
+            if !destinations.insert(destination.clone()) || self.fileExists(&destination).await?.exists {
+                return Err(format!("A file or folder with this name already exists: {name}"));
+            }
+            transfers.push((source, destination, info.isDirectory));
+        }
+        for (source, destination, recursive) in transfers {
+            self.fileTool(if cut { "move_file" } else { "copy_file" }, &[
+                ("source", &source), ("destination", &destination), ("recursive", &recursive.to_string()),
+            ]).await?;
+        }
+        Ok(())
+    }
+
     /// Deletes, copies or moves an entry within the chat's workspace roots.
     #[allow(non_snake_case)]
     pub async fn mutateWorkspaceFile(
@@ -759,29 +849,33 @@ impl WorkspaceService {
 
     /// Deletes workspace folders that are not bound to any chat.
     #[allow(non_snake_case)]
-    pub fn deleteUnboundWorkspaces(&self, workspaceNames: Vec<String>) -> Result<i32, String> {
-        let summary = self.workspaceManagementSummary()?;
-        let unboundNames = summary
-            .unboundWorkspaces
-            .into_iter()
-            .map(|workspace| workspace.name)
-            .collect::<std::collections::HashSet<_>>();
-        let storage = self.runtimeStorageHost.clone();
-        let mut deletedCount = 0i32;
-        for workspaceName in workspaceNames {
-            validateWorkspaceName(&workspaceName)?;
-            if !unboundNames.contains(&workspaceName) {
-                return Err(format!(
-                    "workspace is not an unbound runtime workspace: {workspaceName}"
-                ));
+    pub fn deleteUnboundWorkspaces(&self, workspaceNames: Vec<String>) -> impl std::future::Future<Output = Result<i32, String>> + 'static {
+        let service = self.clone();
+        async move {
+            let inventory = service.workspaceSyncStore().inventory().await;
+            let summary = service.workspaceManagementSummary()?;
+            let unboundNames = summary
+                .unboundWorkspaces
+                .into_iter()
+                .map(|workspace| workspace.name)
+                .collect::<std::collections::HashSet<_>>();
+            let storage = service.runtimeStorageHost.clone();
+            let mut deletedCount = 0i32;
+            for workspaceName in workspaceNames {
+                validateWorkspaceName(&workspaceName)?;
+                if !unboundNames.contains(&workspaceName) {
+                    return Err(format!(
+                        "workspace is not an unbound runtime workspace: {workspaceName}"
+                    ));
+                }
+                let path = format!("{WORKSPACE_DIR_PATH}/{workspaceName}");
+                inventory.trackPaths(&[path.as_str()], || {
+                    storage.delete(&path, true).map_err(|error| error.to_string())
+                })?;
+                deletedCount += 1;
             }
-            let path = format!("{WORKSPACE_DIR_PATH}/{workspaceName}");
-            self.workspaceSyncStore().trackPaths(&[path.as_str()], || {
-                storage.delete(&path, true).map_err(|error| error.to_string())
-            })?;
-            deletedCount += 1;
+            Ok(deletedCount)
         }
-        Ok(deletedCount)
     }
 
     /// Returns the named workspace bound to a chat.

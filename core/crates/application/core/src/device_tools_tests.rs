@@ -155,12 +155,12 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
     handler.registerTool("disabled_device_probe:echo".into(), executor());
     {
         let manager = handler.getOrCreatePackageManager();
-        let mut manager = manager.lock().unwrap();
+        let mut snapshot = (**manager.load()).clone();
         for (name, enabled) in [
             ("enabled_device_probe", true),
             ("disabled_device_probe", false),
         ] {
-            manager.setAvailablePackage(
+            snapshot.setAvailablePackage(
                 name.into(),
                 operit_plugin_sdk::package::ToolPackage {
                     name: name.into(),
@@ -174,6 +174,7 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
                 },
             );
         }
+        manager.store(Arc::new(snapshot));
     }
     let hooks = Arc::new(BlockProbe::default());
     handler.addToolHook(hooks.clone());

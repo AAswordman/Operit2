@@ -3,6 +3,7 @@ package app.operit
 import app.operit.shizuku.EmbeddedShizukuActivity
 
 import android.Manifest
+import android.app.AlertDialog
 import android.app.AppOpsManager
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
@@ -31,6 +32,7 @@ class AndroidPlatformChannel(
 ) {
     private val storageAccess = AndroidStorageAccess(activity)
     private val localDirectories = AndroidLocalDirectoryAccess(activity, storageAccess::isGranted)
+    private val assistantRole = AndroidAssistantRole(activity)
     private val accessibilitySetup = AndroidAccessibilitySetup(activity)
     private val rootSetup = AndroidRootSetup(activity)
     private var pendingPermissionResult: MethodChannel.Result? = null
@@ -53,6 +55,7 @@ class AndroidPlatformChannel(
                         val command = org.json.JSONObject(request)
                         when (command.getString("operation")) {
                             "launchMode" -> result.success("{\"ok\":true,\"value\":{\"rescue\":false,\"canManageFiles\":true}}")
+                            "runtimeLease" -> acquireRuntimeLease(request, result)
                             "manageFiles" -> {
                                 OperitDocumentManagement.open(activity)
                                 result.success("{\"ok\":true,\"value\":null}")
@@ -76,7 +79,9 @@ class AndroidPlatformChannel(
             "localRuntimeStoragePaths" -> localRuntimeStoragePaths(call, result)
             "setLocalRuntimeStorage" -> setLocalRuntimeStorage(call, result)
             "startLocalCoreService" -> startLocalCoreService(result)
-            "switchRuntimeIdentity" -> result.success("{\"ok\":true,\"restartRequired\":true}")
+            "switchRuntimeIdentity" -> runtimeHost.runRuntime(result) {
+                runtimeHost.switchRuntimeIdentity(call.argument("runtimeRoot"), call.argument("workspaceRoot"))
+            }
             "restartApplication",
             "terminateApplication" -> terminateApplication(result)
             "localRuntimeStartupStatus" -> localRuntimeStartupStatus(result)
@@ -87,6 +92,47 @@ class AndroidPlatformChannel(
             else -> return false
         }
         return true
+    }
+
+    /** Acquires the native lease, coordinating an idle rescue release when it owns the lock. */
+    private fun acquireRuntimeLease(request: String, result: MethodChannel.Result, requestRelease: Boolean = true) {
+        runtimeHost.runBackground {
+            try {
+                val response = OperitRuntimeNative.dataRescue(runtimeHost.defaultRuntimeRootPath(), request, runtimeHost)
+                val outcome = org.json.JSONObject(response)
+                val blocked = DataRescueHandoff.runtimeBlockedByRescue(outcome)
+                activity.runOnUiThread {
+                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                    when {
+                        !blocked -> {
+                            if (outcome.getBoolean("ok") && outcome.isNull("value")) {
+                                DataRescueHandoff.listenForRescue(activity.applicationContext, runtimeHost)
+                            }
+                            result.success(response)
+                        }
+                        requestRelease -> DataRescueHandoff.requestRelease(activity.applicationContext) { released ->
+                            if (activity.isFinishing || activity.isDestroyed) return@requestRelease
+                            if (released) acquireRuntimeLease(request, result, requestRelease = false)
+                            else showRescueBusy(request, result)
+                        }
+                        else -> showRescueBusy(request, result)
+                    }
+                }
+            } catch (error: Throwable) {
+                activity.runOnUiThread { result.error("DATA_RESCUE_ERROR", error.message, null) }
+            }
+        }
+    }
+
+    /** Keeps bootstrap suspended while the user waits for rescue work or closes the launch. */
+    private fun showRescueBusy(request: String, result: MethodChannel.Result) {
+        AlertDialog.Builder(activity)
+            .setTitle(R.string.data_rescue_shortcut_short)
+            .setMessage(R.string.data_rescue_handoff_busy)
+            .setPositiveButton(R.string.data_rescue_handoff_retry) { _, _ -> acquireRuntimeLease(request, result) }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> activity.finishAndRemoveTask() }
+            .setOnCancelListener { activity.finishAndRemoveTask() }
+            .show()
     }
 
     /** Obtains shared-storage authorization before opening the in-application folder browser. */
@@ -420,6 +466,7 @@ class AndroidPlatformChannel(
                 hasBluetoothConnectPermission() && hasBluetoothScanPermission(),
             ),
             "android.overlay" to requirement("android.overlay", canDrawOverlays()),
+            "android.defaultAssistant" to requirementWithStatus("android.defaultAssistant", assistantRole.status()),
             "android.accessibility" to requirementWithStatus("android.accessibility", accessibilitySetup.status()),
             "android.batteryOptimization" to requirement(
                 "android.batteryOptimization",
@@ -457,6 +504,7 @@ class AndroidPlatformChannel(
                 openOverlayPermissionSettings()
                 result.success(null)
             }
+            "android.defaultAssistant" -> assistantRole.request(result)
             "android.batteryOptimization" -> openBackgroundTaskSettings(result)
             "android.shizuku" -> requestShizukuAuthorization(result)
             "android.accessibility" -> {
@@ -563,9 +611,10 @@ class AndroidPlatformChannel(
         }
     }
 
-    /** Routes settings completion to the pending install or file-management permission slot. */
+    /** Routes settings results to the authorization flow that launched them. */
     fun onActivityResult(requestCode: Int): Boolean =
-        accessibilitySetup.onActivityResult(requestCode) || storageAccess.onActivityResult(requestCode)
+        assistantRole.onActivityResult(requestCode) ||
+            accessibilitySetup.onActivityResult(requestCode) || storageAccess.onActivityResult(requestCode)
 
     /** Releases pending authorization setup when the runtime channel is detached. */
     fun clear() {

@@ -742,6 +742,10 @@ export namespace ToolPkg {
      */
     icon?: string;
     /**
+     * Refreshes this hook when the open input menu reads its cached state.
+     */
+    refreshOnRead?: boolean;
+    /**
      * Sets the current checked state of an input-menu toggle.
      */
     isChecked?: boolean;
@@ -849,14 +853,24 @@ export namespace ToolPkg {
   }
 
   /**
+   * Selects a presenter on started and reserves the original response for message details.
+   */
+  export interface ResponsePresenter {
+    /**
+     * When true, only the presenter's bubbles appear in the conversation.
+     */
+    bubblesOnly: boolean;
+  }
+
+  /**
    * Describes synchronous results of response presentation hooks.
    */
-  export type ChatResponseHookOutput = boolean | ResponsePresentationDelta | ResponseObservation | void;
+  export type ChatResponseHookOutput = boolean | ResponsePresentationDelta | ResponseObservation | ResponsePresenter | void;
 
   /**
    * Supports synchronous or asynchronous response presentation lifecycle callbacks.
    */
-  export type ChatResponseHookReturn = boolean | ResponsePresentationDelta | ResponseObservation | void | Promise<ChatResponseHookOutput>;
+  export type ChatResponseHookReturn = boolean | ResponsePresentationDelta | ResponseObservation | ResponsePresenter | void | Promise<ChatResponseHookOutput>;
 
   /**
    * Registers a generic presenter independent from message persistence notifications.
@@ -1281,6 +1295,10 @@ export namespace ToolPkg {
      */
     useEnglish?: boolean;
     /**
+     * Indicates whether this request allows model tools during composition and finalization, including estimates.
+     */
+    toolsEnabled?: boolean;
+    /**
      * Contains user input before prompt processing.
      */
     rawInput?: string;
@@ -1346,6 +1364,10 @@ export namespace ToolPkg {
      * Requests English prompt text from the host pipeline.
      */
     useEnglish?: boolean;
+    /**
+     * Indicates whether the request allows model tools.
+     */
+    toolsEnabled?: boolean;
     /**
      * Contains user input before prompt processing.
      */
@@ -1889,6 +1911,10 @@ export namespace ToolPkg {
      * Reports whether the chat is processing a request.
      */
     isProcessing?: boolean;
+    /**
+     * Indicates whether model tools are enabled when submission is requested.
+     */
+    toolsEnabled?: boolean;
     /**
      * Identifies the active chat input mode.
      */
@@ -3234,7 +3260,7 @@ export namespace ToolPkg {
   /**
    * Enumerates supported navigation surface values.
    */
-  export type NavigationSurface = "toolbox" | "main_sidebar_plugins" | "app_bar" | "chat_attachments" | "chat_sidebar_tabs" | "chat_input_menu" | "chat_input_menu_sections" | "chat_message_after" | "workspace" | "workspace_file" | "workspace_home";
+  export type NavigationSurface = "toolbox" | "main_sidebar_plugins" | "app_bar" | "system_assistant" | "chat_attachments" | "chat_sidebar_tabs" | "chat_input_menu" | "chat_input_menu_sections" | "chat_message_after" | "workspace" | "workspace_file" | "workspace_home";
 
   /**
    * Describes a plugin action exposed through a host navigation surface.
@@ -4615,6 +4641,10 @@ export namespace ToolPkg {
     state?: object;
     fill?: boolean;
     /**
+     * Requests a translucent window with compositor blur inside its bounds at creation.
+     */
+    backgroundBlur?: boolean;
+    /**
      * Applies supplied options without resetting other options or the UI session.
      */
     options?: FloatingWindowOptions;
@@ -4777,6 +4807,14 @@ export namespace ToolPkg {
      * Changes the window geometry without resetting the live UI or camera.
      */
     setFullscreen(id: string, fullscreen: boolean): Promise<void>;
+    /**
+     * Docks a full-display system window to the lower half without replacing its session.
+     */
+    setBottomHalf(id: string): Promise<void>;
+    /**
+     * Collapses a full-display system window into a movable bubble without ending its session.
+     */
+    setBubble(id: string): Promise<void>;
     /**
      * Captures a temporary file from a user-enabled camera; null while off, hidden or unsupported.
      */

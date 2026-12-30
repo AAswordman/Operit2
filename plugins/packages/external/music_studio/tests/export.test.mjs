@@ -62,3 +62,26 @@ test('web export validates the host response and never reports null or cancelled
     await assert.rejects(web.saveFile('project.operitmusic.json',bytes),/Write failed/);
   } finally {delete globalThis.window;}
 });
+test('an explicit destination writes straight to disk and skips the save dialog',async()=>{
+  const writes=[];
+  globalThis.Tools={Files:{mkdir:async(path,parent)=>{writes.push(['mkdir',path,parent]);return {successful:true,path,details:''};},writeBinary:async(path,content)=>{writes.push(['write',path,content]);return {successful:true,path,details:''};}}};
+  try {
+    const bridge=await nativeBridge(async()=>{throw new Error('save dialog must not open');});
+    assert.deepEqual(await bridge.saveFile(['ignored.wav','e30=','/music/暮光 · Dusklight.wav']),{cancelled:false,path:'/music/暮光 · Dusklight.wav'});
+    assert.deepEqual(writes,[['mkdir','/music',true],['write','/music/暮光 · Dusklight.wav','e30=']]);
+  } finally {delete globalThis.Tools;}
+});
+
+test('direct write validates the destination and reports host failures instead of faking success',async()=>{
+  const calls=[];
+  globalThis.Tools={Files:{mkdir:async()=>({successful:true,details:''}),writeBinary:async(path)=>{calls.push(path);return {successful:false,details:'Read-only file system'};}}};
+  try {
+    const bridge=await nativeBridge(async()=>({cancelled:false,path:'/dialog/fallback.wav'}));
+    for(const target of ['music/x.wav','relative.wav','.']) await assert.rejects(bridge.saveFile(['x.wav','e30=',target]),/绝对路径|不能是目录/);
+    assert.equal(calls.length,0);
+    await assert.rejects(bridge.saveFile(['x.wav','e30=','/music/x.wav']),/Read-only file system/);
+    const noDirectory=await nativeBridge(async()=>({cancelled:false,path:'/dialog/fallback.wav'}));
+    globalThis.Tools={Files:{mkdir:async()=>{throw new Error('cannot create export directory');},writeBinary:async()=>({successful:true,details:''})}};
+    try { await assert.rejects(noDirectory.saveFile(['x.wav','e30=','/deep/music/x.wav']),/cannot create export directory/); } finally {delete globalThis.Tools;}
+  } finally {delete globalThis.Tools;}
+});

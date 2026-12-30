@@ -17,7 +17,8 @@ use operit_util::PluginStoragePaths::storageNamespace;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use turso_parser::{
     ast::{
         fmt::{BlankContext, ToTokens, TokenStream},
@@ -66,7 +67,7 @@ const BUSINESS_TABLES: &str = "SELECT name FROM sqlite_master WHERE type='table'
 /// Owns all handles for one authenticated JavaScript execution host.
 #[derive(Clone, Default)]
 pub struct PluginStorageSession {
-    handles: Arc<Mutex<BTreeMap<String, Handle>>>,
+    handles: Arc<ArcSwap<BTreeMap<String, Handle>>>,
 }
 
 #[derive(Clone)]
@@ -472,6 +473,9 @@ fn openDatabase(
         }
         let existing = !tables.is_empty();
         for sql in DATABASE_SCHEMA.split(';').chain(crate::Transaction::compaction::SCHEMA.split(';')).filter(|sql| !sql.trim().is_empty()) { tx.execute(sql, Vec::new())?; }
+        if manifest.sync {
+            crate::Transaction::receipt_index::install(tx.raw(), "_operit_log", "origin", None)?;
+        }
         if manifest.kind == StorageKind::Objects { for sql in OBJECT_CHANGE_SCHEMA { tx.execute(sql, Vec::new())?; } }
         let manifestColumns = tx.queryRows("PRAGMA table_info(_operit_manifest)", Vec::new())?;
         if !manifestColumns.iter().any(|row| row.get::<_, String>(1).ok().as_deref() == Some("merge")) {
@@ -622,6 +626,15 @@ fn registerDatabase(
 }
 
 impl Database {
+    /// Verifies that a retained handle still points at its registered storage owner.
+    fn validateStorage(&self, storage: Arc<dyn RuntimeStorageHost>) -> Result<(), SqliteStoreError> {
+        resolveStoragePath(&self.path).map_err(failure)?;
+        if !storage.exists(&self.path)? || !ownsFile(storage, &self.path)? {
+            return Err(failure("Storage database has been removed"));
+        }
+        Ok(())
+    }
+
     /// Constructs the durable owner descriptor carried by every fine-grained operation.
     fn manifest(&self) -> Manifest {
         Manifest {
@@ -765,6 +778,24 @@ impl Database {
 }
 
 impl PluginStorageSession {
+    /// Makes a newly opened handle visible to requests on this session.
+    fn registerHandle(&self, id: &str, handle: Handle) {
+        self.handles.rcu(|current| {
+            let mut handles = (**current).clone();
+            handles.insert(id.to_owned(), handle.clone());
+            handles
+        });
+    }
+
+    /// Detaches a handle while allowing requests holding a snapshot to finish.
+    fn removeHandle(&self, id: &str) {
+        self.handles.rcu(|current| {
+            let mut handles = (**current).clone();
+            handles.remove(id);
+            handles
+        });
+    }
+
     /// Identifies native preference requests without requiring a SQLite host registration.
     pub fn isPreferencesRequest(&self, request: &StorageRequest) -> Result<bool, SqliteStoreError> {
         match request {
@@ -772,7 +803,7 @@ impl PluginStorageSession {
             | StorageRequest::PreferencesBeginEdit { .. } | StorageRequest::PreferencesFinishEdit { .. }
             | StorageRequest::PreferencesCancelEdit { .. } => Ok(true),
             StorageRequest::Close { handle } => {
-                let handles = self.handles.lock().map_err(|_| failure("Storage handles poisoned"))?;
+                let handles = self.handles.load();
                 let owned = handles.get(handle).ok_or_else(|| failure("Unknown or closed storage handle"))?;
                 Ok(matches!(owned, Handle::DataStore(_)))
             }
@@ -786,8 +817,7 @@ impl PluginStorageSession {
             let path = resolveStoragePath(path).map_err(failure)?;
             let store = Arc::new(data_store::DataStore::open(storage, &path, merge.as_ref())?);
             let handle = Uuid::new_v4().to_string();
-            self.handles.lock().map_err(|_| failure("Storage handles poisoned"))?
-                .insert(handle.clone(), Handle::DataStore(store));
+            self.registerHandle(&handle, Handle::DataStore(store));
             return Ok(StorageResponse::Open(StorageOpenResult { handle, path }));
         }
         let handle = match &request {
@@ -796,11 +826,11 @@ impl PluginStorageSession {
             | StorageRequest::PreferencesCancelEdit { handle, .. } => handle,
             _ => return Err(failure("Native preference requests require DataStore operations")),
         };
-        let owned = self.handles.lock().map_err(|_| failure("Storage handles poisoned"))?
+        let owned = self.handles.load()
             .get(handle).cloned().ok_or_else(|| failure("Unknown or closed storage handle"))?;
         let Handle::DataStore(store) = owned else { return Err(failure("Preference operations require a DataStore handle")); };
         if matches!(&request, StorageRequest::Close { .. }) {
-            self.handles.lock().map_err(|_| failure("Storage handles poisoned"))?.remove(handle);
+            self.removeHandle(handle);
             // Closing a handle writes nothing. Publishing here would schedule a
             // synchronization pass for every plugin read, and the pass itself
             // opens plugin databases, creating a self-sustaining idle loop.
@@ -817,17 +847,16 @@ impl PluginStorageSession {
         key: String,
         after: Option<StorageRecordWatchState>,
     ) -> Result<Option<StorageValueEntry>, SqliteStoreError> {
-        let wake = Arc::new(Mutex::new(None::<std::task::Waker>));
+        let wake = Arc::new(ArcSwapOption::<std::task::Waker>::const_empty());
         let listenerWake = wake.clone();
         let _subscription = subscribeSyncMutations(move || {
-            let waker = listenerWake.lock().expect("Storage record waker mutex is poisoned").take();
-            if let Some(waker) = waker { waker.wake(); }
+            let waker = listenerWake.swap(None);
+            if let Some(waker) = waker { waker.wake_by_ref(); }
         });
         std::future::poll_fn(|context| {
-            *wake.lock().expect("Storage record waker mutex is poisoned") = Some(context.waker().clone());
+            wake.store(Some(Arc::new(context.waker().clone())));
             let result = (|| {
-                let database = self.handles.lock()
-                    .map_err(|_| failure("Storage handle registry is poisoned"))?
+                let database = self.handles.load()
                     .get(&handle).cloned().ok_or_else(|| failure("Storage handle is not active"))?;
                 let database = match database {
                     Handle::DataStore(store) => {
@@ -861,6 +890,41 @@ impl PluginStorageSession {
                 Err(error) => std::task::Poll::Ready(Err(error)),
             }
         }).await
+    }
+
+    /// Reads optimistic write baselines without loading or decoding the stored object bodies.
+    pub fn objectVersions(
+        &self,
+        storage: Arc<dyn RuntimeStorageHost>,
+        handle: &str,
+        collection: &str,
+        keys: &[&str],
+    ) -> Result<BTreeMap<String, String>, SqliteStoreError> {
+        let Some(Handle::Database(database)) = self.handles.load().get(handle).cloned() else {
+            return Err(failure("Expected an active object database handle"));
+        };
+        database.validateStorage(storage)?;
+        validateCollection(&database, collection)?;
+        if !(1..=1000).contains(&keys.len()) {
+            return Err(failure("Object batch read requires 1..1000 keys"));
+        }
+        for key in keys {
+            validateObjectKey(key)?;
+        }
+        database.store.transaction(|tx| {
+            let mut versions = BTreeMap::new();
+            for page in keys.chunks(512) {
+                let placeholders = vec!["?"; page.len()].join(",");
+                let sql = format!("SELECT key,version FROM _operit_values
+                    WHERE collection=? AND key IN ({placeholders})");
+                let mut params = vec![SqliteValue::Text(collection.into())];
+                params.extend(page.iter().map(|key| SqliteValue::Text((*key).to_owned())));
+                for row in tx.queryRows(&sql, params)? {
+                    versions.insert(row.get(0)?, row.get(1)?);
+                }
+            }
+            Ok(versions)
+        })
     }
 
     /// Performs one operation using only this session's owner-authenticated retained handles.
@@ -910,10 +974,7 @@ impl PluginStorageSession {
                 })?;
             }
             let handle = Uuid::new_v4().to_string();
-            self.handles
-                .lock()
-                .map_err(|_| failure("Storage handles poisoned"))?
-                .insert(handle.clone(), Handle::Database(database));
+            self.registerHandle(&handle, Handle::Database(database));
             return Ok(StorageResponse::Open(StorageOpenResult { handle, path }));
         }
         let handle = match &request {
@@ -936,16 +997,12 @@ impl PluginStorageSession {
         };
         let database = self
             .handles
-            .lock()
-            .map_err(|_| failure("Storage handles poisoned"))?
+            .load()
             .get(handle)
             .cloned()
             .ok_or_else(|| failure("Unknown or closed storage handle"))?;
         if let StorageRequest::Close { handle } = &request {
-            self.handles
-                .lock()
-                .map_err(|_| failure("Storage handles poisoned"))?
-                .remove(handle);
+            self.removeHandle(handle);
             // See requestPreferences: a close has no data to publish, and
             // treating it as a mutation feeds every plugin read back into the
             // synchronization scheduler.
@@ -957,10 +1014,7 @@ impl PluginStorageSession {
             }
             Handle::Database(database) => database,
         };
-        resolveStoragePath(&database.path).map_err(failure)?;
-        if !storage.exists(&database.path)? || !ownsFile(storage.clone(), &database.path)? {
-            return Err(failure("Storage database has been removed"));
-        }
+        database.validateStorage(storage)?;
         let request = match request {
             StorageRequest::Query { statement, .. } => {
                 validateStatement(&statement, true, database.sync)?;
@@ -1013,8 +1067,7 @@ impl PluginStorageSession {
                 if keys.is_empty() || keys.len() > 1000 {
                     return Err(failure("Object batch read requires 1..1000 keys"));
                 }
-                keys.iter().map(|key| readValue(tx, &collection, key))
-                    .collect::<Result<Vec<_>, _>>().map(StorageResponse::GetMany)
+                readValues(tx, &collection, &keys).map(StorageResponse::GetMany)
             }
             StorageRequest::List {collection,after,limit,..} => {
                 validateCollection(&database, &collection)?; bounded(limit)?;
@@ -1065,6 +1118,33 @@ fn readValue(
         value: serde_json::from_str(&row.get::<_, String>(0)?).map_err(|error| failure(error.to_string()))?,
         version: row.get::<_, String>(1)?,
     })).transpose()
+}
+
+/// Reads bounded sets, preserving input order, repeated keys and missing entries.
+fn readValues(
+    tx: &mut SqliteTransaction<'_>,
+    collection: &str,
+    keys: &[String],
+) -> Result<Vec<Option<StorageValueEntry>>, SqliteStoreError> {
+    for key in keys {
+        validateObjectKey(key)?;
+    }
+    let mut result = Vec::with_capacity(keys.len());
+    for page in keys.chunks(512) {
+        let placeholders = vec!["?"; page.len()].join(",");
+        let sql = format!("SELECT key,value,version FROM _operit_values
+            WHERE collection=? AND key IN ({placeholders})");
+        let mut params = vec![SqliteValue::Text(collection.into())];
+        params.extend(page.iter().cloned().map(SqliteValue::Text));
+        let mut entries = BTreeMap::new();
+        for row in tx.queryRows(&sql, params)? {
+            let value = serde_json::from_str(&row.get::<_, String>(1)?)
+                .map_err(|error| failure(error.to_string()))?;
+            entries.insert(row.get::<_, String>(0)?, StorageValueEntry { value, version: row.get(2)? });
+        }
+        result.extend(page.iter().map(|key| entries.get(key).cloned()));
+    }
+    Ok(result)
 }
 
 /// Enforces the same exact object-key contract for reads and writes.
@@ -1215,6 +1295,32 @@ fn objectChanges(database: &Database, tx: &mut SqliteTransaction<'_>, after: Opt
     Ok(StorageChangePage { cursor: cursor(last), reset: false, has_more: last < head, changes })
 }
 
+/// Checks the exact versions in the write transaction, including expected absence.
+fn checkObjectVersions(
+    tx: &mut SqliteTransaction<'_>,
+    mutations: &[StorageMutation],
+) -> Result<(), SqliteStoreError> {
+    let checked: Vec<_> = mutations.iter().filter(|mutation| mutation.check_version).collect();
+    for page in checked.chunks(300) {
+        let tuples = vec!["(?,?,?)"; page.len()].join(",");
+        let sql = format!("WITH expected(collection,key,version) AS (VALUES {tuples})
+            SELECT e.collection,e.key FROM expected e LEFT JOIN _operit_values v
+            ON v.collection=e.collection AND v.key=e.key WHERE e.version IS NOT v.version LIMIT 1");
+        let mut params = Vec::with_capacity(page.len() * 3);
+        for mutation in page {
+            params.push(SqliteValue::Text(mutation.collection.clone()));
+            params.push(SqliteValue::Text(mutation.key.clone()));
+            params.push(crate::SqliteStore::toSqliteValue(&mutation.expected_version));
+        }
+        if let Some(row) = tx.queryOne(&sql, params)? {
+            let collection: String = row.get(0)?;
+            let key: String = row.get(1)?;
+            return Err(failure(format!("Storage version conflict: {collection}/{key}")));
+        }
+    }
+    Ok(())
+}
+
 /// Checks all versions and stages all key mutations inside one transaction.
 fn commitValues(
     database: &Database,
@@ -1227,7 +1333,7 @@ fn commitValues(
     let mutations = redirectAliasedMutations(database, tx, mutations)?;
     let mut seen = BTreeSet::new();
     let mut changes = Vec::new();
-    for mutation in mutations {
+    for mutation in &mutations {
         validateCollection(database, &mutation.collection)?;
         if (mutation.deleted && !mutation.value.is_null())
             || (!mutation.check_version && mutation.expected_version.is_some())
@@ -1237,26 +1343,16 @@ fn commitValues(
             ));
         }
         validateObjectKey(&mutation.key)?;
-        if !seen.insert((mutation.collection.clone(), mutation.key.clone())) {
+        if !seen.insert((&mutation.collection, &mutation.key)) {
             return Err(failure("Duplicated mutation key"));
         }
+    }
+    checkObjectVersions(tx, &mutations)?;
+    for mutation in mutations {
         let args = vec![
             SqliteValue::Text(mutation.collection.clone()),
             SqliteValue::Text(mutation.key.clone()),
         ];
-        let current = tx
-            .queryOne(
-                "SELECT version FROM _operit_values WHERE collection=?1 AND key=?2",
-                args.clone(),
-            )?
-            .map(|r| r.get::<_, String>(0))
-            .transpose()?;
-        if mutation.check_version && current != mutation.expected_version {
-            return Err(failure(format!(
-                "Storage version conflict: {}/{}",
-                mutation.collection, mutation.key
-            )));
-        }
         if !mutation.deleted {
             let value = &mutation.value;
             tx.execute("INSERT INTO _operit_values VALUES(?1,?2,?3,'pending') ON CONFLICT(collection,key) DO UPDATE SET value=excluded.value,version=excluded.version",vec![args[0].clone(),args[1].clone(),SqliteValue::Text(serde_json::to_string(value).map_err(|e| failure(e.to_string()))?)])?;
@@ -1413,15 +1509,7 @@ pub fn receipt(
         let result = (|| -> Result<(), SqliteStoreError> {
             let store = openSyncedDatabase(host.clone(), &path)?.store;
             crate::Transaction::compaction::prepare(&store)?;
-            store.visitRows(
-                "SELECT origin,sequence FROM _operit_log UNION SELECT origin,sequence FROM _operit_compacted ORDER BY origin,sequence",
-                Vec::new(), &mut |row| {
-                    receipt.observe(&row.valueAt(0)?.asString()?, row.valueAt(1)?.asI64()?);
-                    Ok(())
-                },
-            )?;
-            if let Some((_,origin,sequence)) = crate::Transaction::compaction::initialization_identity(&store)? { receipt.observe(&origin,sequence); }
-            crate::Transaction::compaction::observe_coverage(&store,&mut receipt)?;
+            receipt.merge(crate::Transaction::receipt_index::read(&store)?);
             Ok(())
         })();
         if let Err(error) = result {
@@ -1456,7 +1544,7 @@ fn withOpenDataset<R>(database: Database, path: &str, node: &str,
         node: node.into(), tables: &names,
         cleanup: "DELETE FROM _operit_dirty",
         migrations: &[], restore_schema: Some(restoreSnapshotSchema),
-        revisions: "SELECT origin || ':' || sequence,created_at,origin,sequence FROM _operit_log UNION SELECT id,business_time,origin,sequence FROM _operit_compacted" })
+        revisions: "SELECT origin || ':' || sequence,created_at,origin,sequence FROM _operit_log UNION ALL SELECT id,business_time,origin,sequence FROM _operit_compacted" })
 }
 
 /// Every catalog access performs the same identity checks and internal migrations as a plugin open.
@@ -1776,7 +1864,7 @@ pub fn planOperationsSince<K: SyncOperationKnowledge>(
                     vec![SqliteValue::Text(origin.clone()),SqliteValue::Integer(sequence)]).map_err(|error|error.to_string())?
                     .ok_or("Missing synchronization payload")?;
                 let payload: String = row.get(0).map_err(|error|error.to_string())?;
-                Ok(storageOperation(&origin, sequence, createdAt, serde_json::from_str(&payload).map_err(|error|error.to_string())?))
+                Ok(Some(storageOperation(&origin, sequence, createdAt, serde_json::from_str(&payload).map_err(|error|error.to_string())?)))
             }),
         });
     }

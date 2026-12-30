@@ -14,188 +14,84 @@ function implementation(start, end, dependencies, result) {
   return new Function(...Object.keys(dependencies), `${code}; return ${result};`)(...Object.values(dependencies));
 }
 
-/** Copies a virtual multi-gigabyte resource without creating a resource-sized allocation. */
-test('browser rescue publication copies a 5 GiB source in bounded ranges with actual progress', async () => {
-  const size = 5 * 1024 ** 3 + 17;
-  const scratch = new Uint8Array(65536);
-  let readOffset = 0;
-  let writeOffset = 0;
-  let flushed = false;
-  let closed = false;
-  const progress = { phase: 'publish', completed: 0, total: size, unit: 'bytes' };
+/** Runs the actual publication loop with virtual packed files. */
+function publication(size, truncated = false) {
+  const compaction = readFileSync(new URL('../../apps/flutter/app/web/runtime/src/runtime_storage_compaction.ts', import.meta.url), 'utf8');
+  const copy = compaction.slice(compaction.indexOf('function copyStorageRange('), compaction.indexOf('export class RuntimeStorageCompaction'));
+  const copyStorageRange = new Function(stripTypeScriptTypes(copy, {mode:'transform'}) + ';return copyStorageRange;')();
+  const state = {offset:0, progress:0, closed:false, flushed:false, published:false};
   const output = {
-    truncate(length) { assert.equal(length, 0); },
-    flush() { flushed = true; },
-    close() { closed = true; },
+    write(bytes, {at}) { assert.equal(at, state.offset); state.offset += bytes.length; return bytes.length; },
+    flush() { state.flushed = true; }, close() { state.closed = true; },
   };
-  const copy = implementation('async function copy(', '/** Enumerates origin files', {
-    read(_source, offset, length) {
-      assert.equal(offset, readOffset);
-      assert.ok(length > 0 && length <= 65536);
-      readOffset += length;
-      return scratch.subarray(0, length);
-    },
-    write(handle, offset, bytes) {
-      assert.equal(handle, output);
-      assert.equal(offset, writeOffset);
-      writeOffset += bytes.length;
-    },
-    advance(counter, amount) {
-      assert.ok(amount <= 65536);
-      assert.equal(counter.completed + amount, writeOffset);
-      counter.completed += amount;
-    },
-  }, 'copy');
-  await copy({ handle: { getSize() { return size; } } }, { async createSyncAccessHandle() { return output; } }, progress);
-  assert.equal(readOffset, size);
-  assert.equal(writeOffset, size);
-  assert.equal(progress.completed, size);
-  assert.equal(flushed, true);
-  assert.equal(closed, true);
+  const dir = {getFileHandle:async () => ({createSyncAccessHandle:async () => output})};
+  const publish = implementation('async function publish(', 'const packageRecordPath', {
+    copyStorageRange, readSecrets: () => ({}), identityDirectory: async id => { assert.equal(id,'identity-b'); return dir; },
+    packedStorage: async () => null, journalStarted:false, saveJournal:async () => {}, publicationReady:false,
+    publicationIndex:() => ({end:size,bytes:[]}),indexName:'index',dataName:'data',contract:{secretPath:'secret',secretKeys:[]},
+    reportProgress:()=>{},advance(counter, length){ counter.completed += length; state.progress = counter.completed; },
+    requireStaged:()=>({handle:{read(bytes,{at}){assert.equal(at,state.offset);assert.ok(bytes.length<=65536);return truncated ? 0 : bytes.length;}}}),
+    replaceFile: async () => { assert.ok(state.flushed && state.closed);state.published = true; },
+  }, 'publish');
+  return {state,run:()=>publish({identityId:'identity-b',manifest:{files:[{path:'runtime/file',byteLength:size}]}})};
+}
+
+/** Copies a virtual multi-gigabyte resource in bounded ranges. */
+test('browser rescue publishes 5 GiB in measured chunks to the selected identity', async () => {
+  const size=5*1024**3+17;
+  const {state,run}=publication(size);
+  assert.equal((await run()).identityId,'identity-b');
+  assert.deepEqual(state,{offset:size,progress:size,flushed:true,closed:true,published:true});
 });
 
-/** Fails a partial source before advancing its write progress or reporting a completed copy. */
-test('browser rescue publication rejects truncated chunks and closes its destination', async () => {
-  let closed = false;
-  let advanced = false;
-  const copy = implementation('async function copy(', '/** Enumerates origin files', {
-    read() { return new Uint8Array(3); },
-    write() { assert.fail('A truncated source must not be written'); },
-    advance() { advanced = true; },
-  }, 'copy');
-  const output = { truncate() {}, flush() { assert.fail('Truncated output must not be flushed'); }, close() { closed = true; } };
-  await assert.rejects(copy({ handle: { getSize() { return 65536; } } }, { async createSyncAccessHandle() { return output; } }, {}), /Truncated/);
-  assert.equal(closed, true);
-  assert.equal(advanced, false);
+/** Fails truncated reads without publishing a partial index. */
+test('browser rescue rejects partial copies and closes the output', async () => {
+  const {state,run}=publication(65000,true);
+  await assert.rejects(run(),/Incomplete OPFS/);
+  assert.deepEqual(state,{offset:0,progress:0,flushed:false,closed:true,published:false});
 });
 
-/** Reconstructs large Blob/File values with file references and zero payload reads. */
-test('browser rescue keeps a 5 GiB Blob on disk while decoding nested database records', async () => {
-  const size = 5 * 1024 ** 3;
-  let payloadReads = 0;
-  let closed = 0;
-  let reopened = 0;
-  const underlyingFile = { size };
-  const staged = {
-    handle: { close() { closed += 1; } },
-    file: {
-      async getFile() { assert.equal(closed, 1); return underlyingFile; },
-      async createSyncAccessHandle() { reopened += 1; return { close() {} }; },
-    },
-  };
-  class BlobReference {
-    constructor(parts, options) { this.parts = parts; this.type = options.type; }
-  }
-  class FileReference extends BlobReference {
-    constructor(parts, name, options) { super(parts, options); this.name = name; }
-  }
-  const decode = implementation('async function stagedBlob(', '/** Checks whether a decoded value', {
-    requireStaged(path) { assert.equal(path, 'browser/binary/large'); return staged; },
-    read() { payloadReads += 1; assert.fail('Blob payload must remain on disk'); },
-    reportProgress() {}, advance() {},
-    Blob: BlobReference, File: FileReference,
-  }, 'decode');
-  const record = await decode({ type: 'object', value: [['attachment', { type: 'binary', kind: 'Blob', path: 'browser/binary/large', mime: 'application/octet-stream' }]] });
-  assert.equal(record.attachment.parts[0], underlyingFile);
-  assert.equal(record.attachment.type, 'application/octet-stream');
-  assert.equal(payloadReads, 0);
-  assert.equal(closed, 1);
-  assert.equal(reopened, 1);
+const readIndex = implementation('async function readStorageIndex(', 'function processRescuePlugins(', {
+  decoder:new TextDecoder(),metadataLimit:16*1024*1024,
+},'readStorageIndex');
+
+/** Keeps large resources as extents instead of materializing their payloads. */
+test('browser rescue reads 5 GiB logical file metadata without reading the payload',async()=>{
+  const byteLength=5*1024**3;
+  const records=[['operit2.runtime.runtime/data/blob',{offset:5,byteLength,modifiedAt:1}]];
+  assert.deepEqual((await readIndex(new Blob([JSON.stringify({version:2,records})]),byteLength+5)).records,records);
 });
 
-/** Rejects a metadata-sized allocation before reading an oversized catalog or index. */
-test('browser rescue enforces a metadata bound before allocating', () => {
-  let reads = 0;
-  const metadataBytes = implementation('function metadataBytes(', '/** Opens a file-backed binary', {
-    metadataLimit: 16 * 1024 * 1024,
-    read() { reads += 1; assert.fail('Oversized metadata must not be read'); },
-    requireStaged() { assert.fail('Direct metadata source was supplied'); },
-  }, 'metadataBytes');
-  assert.throws(() => metadataBytes({ handle: { getSize() { return 5 * 1024 ** 3; } } }), /exceeds 16 MiB/);
-  assert.equal(reads, 0);
+/** Bounds the index before allocating its byte buffer. */
+test('browser rescue enforces the index metadata limit',async()=>{
+  await assert.rejects(readIndex({size:16*1024*1024+1,arrayBuffer:()=>assert.fail()},0),/exceeds/);
 });
 
-/** Verifies preference serialization handles a large record as bounded I/O rather than a large Host read. */
-test('browser rescue converts preference records larger than one chunk using bounded reads', async () => {
-  const size = 196625;
-  const preferenceKey = 'operit2.runtime.runtime/config/preferences/settings.json';
-  const indexPath = 'opfs/runtime/identities/identity-test/operit_runtime_storage.index';
-  const dataPath = 'opfs/runtime/identities/identity-test/operit_runtime_storage.data';
-  const index = { records: [[preferenceKey, { offset: 0, byteLength: size }]] };
-  const sources = new Map([[indexPath, { handle: { close() {} } }], [dataPath, { handle: { getSize() { return size; }, close() {} } }]]);
-  const reads = [];
-  const output = { truncate() {}, close() {}, flush() {} };
-  const convert = implementation('async function snapshotPortableRuntime(', '/** Captures database schemas', {
-    sources, snapshot: {}, decoder: new TextDecoder(), encoder: new TextEncoder(), metadataLimit: 16 * 1024 * 1024,
-    metadataBytes() { return new TextEncoder().encode(JSON.stringify(index)); },
-    async resource() { return { async createSyncAccessHandle() { return output; } }; },
-    read(_source, offset, count) {
-      assert.ok(count <= 65536);
-      reads.push([offset, count]);
-      return new Uint8Array(count);
-    },
-    preferenceStoragePath() { return 'runtime/config/preferences/settings.json'; },
-    portablePreferences(_path, bytes) { assert.equal(bytes.length, size); return new TextEncoder().encode('{}'); },
-    write(_output, _offset, bytes) { assert.equal(bytes.length, 2); },
-    async snapshotBytes() {}, reportProgress() {}, advance(progress, amount) { progress.completed += amount; },
-  }, 'snapshotPortableRuntime');
-  await convert();
-  assert.deepEqual(reads.map(([, count]) => count), [65536, 65536, 65536, 17]);
+/** Keeps ciphertext opaque, with no bytes from adjacent packed records. */
+test('browser rescue bounds preference reads to the selected extent',()=>{
+  const sources=new Map([['runtime/config/preferences/test.json',{source:{},extent:{offset:8,byteLength:65539}}]]);
+  const readPayload=implementation('function readPayload(', 'function result(', {
+    readingStaged:false,sources, read:(_,offset,length)=>[offset,length],
+  },'readPayload');
+  assert.deepEqual(readPayload('runtime/config/preferences/test.json',65536,65536),[65544,3]);
+  assert.deepEqual(readPayload('runtime/config/preferences/test.json',65539,65536),[65547,0]);
 });
 
-/** Refuses an oversized exported catalog before creating a snapshot that its importer cannot read. */
-test('browser rescue rejects oversized export metadata before opening a destination', async () => {
-  class VirtualBlob { constructor() { this.size = 32 * 1024 * 1024; } }
-  const snapshotBytes = implementation('async function snapshotBytes(', '/** Serializes structured database values', {
-    Blob: VirtualBlob, metadataLimit: 16 * 1024 * 1024,
-    resource() { assert.fail('Oversized metadata must fail before opening its output'); },
-  }, 'snapshotBytes');
-  await assert.rejects(snapshotBytes('browser/catalog.json', new VirtualBlob()), /exceeds 16 MiB/);
+/** Rejects invalid ranges before opening a publication destination. */
+test('browser rescue rejects invalid packed metadata',async()=>{
+  const records=[['operit2.runtime.runtime/data/record',{offset:4,byteLength:10}]];
+  await assert.rejects(readIndex(new Blob([JSON.stringify({records})]),5),/Invalid runtime OPFS extent/);
 });
 
-/** Excludes only the real browser archive namespace before any payload handle is opened. */
-test('browser rescue excludes identity staging and saved export copies from inventory', async () => {
-  const opened = [];
-  let recovered = false;
-  /** Creates a source file that records accidental reads of temporary payloads. */
-  function file(path) {
-    return { kind: 'file', async createSyncAccessHandle() { opened.push(path); return {}; } };
-  }
-  /** Exposes a deterministic OPFS directory tree to the production enumerator. */
-  function directory(entries) {
-    return { kind: 'directory', async *entries() { yield* entries; } };
-  }
-  const identity = directory([
-    ['operit_archive_staging.data', file('temporary archive container')],
-    ['operit_runtime_storage.compact.data', file('compaction data')],
-    ['operit_runtime_storage.compact.index', file('compaction index')],
-    ['operit_runtime_storage.compact.ready', file('compaction marker')],
-    ['snapshot_exports', directory([['old.zip', file('temporary export copy')]])],
-    ['operit_runtime_storage.data', file('runtime data')],
-    ['data', directory([['snapshot_exports', directory([['user.zip', file('user export')]])]])],
-  ]);
-  const root = directory([
-    ['runtime', directory([['identities', directory([['identity-test', identity]])]])],
-    ['workspaces', directory([['snapshot_exports', directory([['project.zip', file('workspace export')]])]])],
-    ['data-rescue', directory([['archive.zip', file('maintenance archive')]])],
-  ]);
-  const collect = implementation('async function collect(', '/** Converts a database request', {
-    reportProgress() {},
-    storageCompactionFiles: new Set(['operit_runtime_storage.compact.data', 'operit_runtime_storage.compact.index', 'operit_runtime_storage.compact.ready']),
-    recoverRuntimeStorageCompaction(base) {
-      assert.equal(base, identity);
-      assert.equal(opened.length, 0, 'recover before opening raw storage');
-      assert.equal(recovered, false);
-      recovered = true;
-    },
-  }, 'collect');
-  const inventory = new Map();
-  await collect(root, '', inventory);
-  assert.equal(recovered, true);
-  assert.deepEqual(opened, ['runtime data', 'user export', 'workspace export']);
-  assert.deepEqual([...inventory.keys()], [
-    'opfs/runtime/identities/identity-test/operit_runtime_storage.data',
-    'opfs/runtime/identities/identity-test/data/snapshot_exports/user.zip',
-    'opfs/workspaces/snapshot_exports/project.zip',
-  ]);
+/** Preserves private extents and omits stale portable data when replacing one identity. */
+test('browser rescue retains excluded records and replaces portable records',()=>{
+  const prefix='operit2.runtime.';
+  const plan=implementation('function publicationIndex(', 'async function replaceFile(', {
+    runtimeStoragePrefix:prefix,contract:{secretPath:'system/host-secrets.json'},metadataLimit:16*1024*1024,
+    runtimePaths:()=>['runtime/private','runtime/old'],excludedPaths:()=>new Set(['runtime/private']),codec:()=>[],encoder:new TextEncoder(),
+  },'publicationIndex');
+  const extent={offset:0,byteLength:4,modifiedAt:1};
+  const records=[[prefix+'runtime/private',extent],[prefix+'runtime/old',extent]];
+  const {bytes}=plan({baseSize:4,modifiedAt:2,manifest:{files:[{path:'runtime/new',byteLength:7}]}},{records});
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(bytes)).records,[records[0],[prefix+'runtime/new',{offset:4,byteLength:7,modifiedAt:2}]]);
 });

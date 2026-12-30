@@ -798,6 +798,22 @@ impl<'a> EmitContext<'a> {
         output.push_str(group.path.last().expect("type paths are non-empty"));
         output.push_str(&self.emit_item_generics(group, scope));
         output.push_str(" = ");
+        if item.rust_name() == "ComposeNodeFactory" {
+            // Infer keys alone so nested literals and callbacks retain their declared context.
+            // Parameters<T> sees the generic constraint instead of the keys of a particular call.
+            output.push_str(
+                r"<K extends PropertyKey>(
+  ...args: [
+    props: TProps & Partial<Record<K, unknown>> &
+      (PropertyKey extends K ? unknown : Record<Exclude<K, keyof TProps>, never>),
+    children?: ComposeChildren
+  ] | ({} extends TProps ? [props?: undefined, children?: ComposeChildren] : never)
+) => ComposeNode;
+
+",
+            );
+            return;
+        }
         if item.rust_name() == "ToolReturnType" {
             output.push_str(
                 "T extends keyof import(\"./tool-types\").ToolResultMap \

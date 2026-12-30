@@ -14,6 +14,7 @@ import 'package:operit2/core/proxy/ToolArguments.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../common/interactions/ChainedScrollController.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
+import '../style/input/common/ChatAttachmentImagePreview.dart';
 import 'ChatActivityDisclosure.dart';
 import 'ChatActivityRowStyle.dart';
 import 'FileDiffDisplay.dart';
@@ -326,6 +327,18 @@ class ToolPresentation {
       resultData != null ||
       fileDiffs.isNotEmpty;
 
+  static final _readImage = RegExp(
+    r'^Content of ([^\r\n]+):\r?\n<link type="image" id="([^"\s]+)"></link>$',
+  );
+
+  /// Matches only the complete direct-image response produced by read_file.
+  ({String path, String id})? get readFileImage {
+    if (toolName != 'read_file' || isSuccess == false) return null;
+    final match = _readImage.firstMatch(result);
+    if (match == null) return null;
+    return (path: match[1]!, id: match[2]!);
+  }
+
   bool get hasDirectoryListing =>
       display?.resultRenderer == ToolResultRenderer.directory &&
       isDirectoryListingData(resultData);
@@ -436,7 +449,9 @@ class ToolCallRow extends StatefulWidget {
     super.key,
     required this.presentation,
     required this.isStreaming,
+    this.autoExpandFileDiffs = true,
   });
+  final bool autoExpandFileDiffs;
   final ToolPresentation presentation;
   final bool isStreaming;
   @override
@@ -445,32 +460,22 @@ class ToolCallRow extends StatefulWidget {
 
 class _ToolCallRowState extends State<ToolCallRow>
     with AutomaticKeepAliveClientMixin {
-  bool _expanded = false;
-  bool _userToggled = false;
+  bool? _expandedByUser;
 
-  @override
-  bool get wantKeepAlive => _userToggled;
+  /// Keeps manual choices when a tool receives its result.
+  bool get _expanded =>
+      _expandedByUser ??
+      (widget.autoExpandFileDiffs && widget.presentation.fileDiffs.isNotEmpty);
 
+  /// Retains only rows that the user has explicitly toggled.
   @override
-  void initState() {
-    super.initState();
-    _expanded = widget.presentation.fileDiffs.isNotEmpty;
-  }
-
-  @override
-  void didUpdateWidget(covariant ToolCallRow oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!_userToggled &&
-        oldWidget.presentation.fileDiffs.isEmpty &&
-        widget.presentation.fileDiffs.isNotEmpty) {
-      _expanded = true;
-    }
-  }
+  bool get wantKeepAlive => _expandedByUser != null;
 
   @override
   Widget build(BuildContext context) {
     super.build(context);
     final presentation = widget.presentation;
+    final image = _expanded ? presentation.readFileImage : null;
     final theme = Theme.of(context);
     final l10n = context.l10n;
     final title =
@@ -490,10 +495,7 @@ class _ToolCallRowState extends State<ToolCallRow>
 
     /// Toggles details through the same action for pointer and accessibility input.
     void toggleDetails() {
-      setState(() {
-        _expanded = !_expanded;
-        _userToggled = true;
-      });
+      setState(() => _expandedByUser = !_expanded);
       updateKeepAlive();
     }
 
@@ -618,14 +620,32 @@ class _ToolCallRowState extends State<ToolCallRow>
                               presentation.resultData!['path'] !=
                               presentation.target,
                         ),
+                      if (image != null)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 240),
+                            child: ChatAttachmentImagePreview(
+                              attachmentPath: image.id,
+                              mediaPoolType: 'image',
+                              fileName: image.path,
+                              fit: BoxFit.contain,
+                            ),
+                          ),
+                        ),
                       if (presentation.result.isNotEmpty)
                         ToolInlineDetailSurface(
-                          title: l10n.toolResultLabel,
-                          text: presentation.result,
+                          title: image == null
+                              ? l10n.toolResultLabel
+                              : '${l10n.toolResultLabel} · ${l10n.settingsModelCapabilityImage}',
+                          text: image == null
+                              ? presentation.result
+                              : '${l10n.settingsModelCapabilityImage} · ${image.path}',
                           isSuccess: presentation.isSuccess,
                           initiallyCollapsed:
                               presentation.fileDiffs.isNotEmpty ||
-                              presentation.hasDirectoryListing,
+                              presentation.hasDirectoryListing ||
+                              image != null,
                         ),
                       if (presentation.result.isEmpty &&
                           presentation.resultData != null)

@@ -66,6 +66,10 @@ struct Subject {
     owner: Weak<Mutex<Subject>>, ready: Arc<AtomicBool>, live: Arc<AtomicUsize>, captures: usize,
 }
 impl Subject {
+    /// Tracks exclusive access in the fixture so reentrant polls can detect it.
+    async fn edit<T>(object: &Mutex<Self>, edit: impl FnOnce(&mut Self) -> T) -> T {
+        edit(&mut object.lock().unwrap())
+    }
     /// Creates an owned operation while recording mutation on the canonical receiver.
     fn run(&mut self, label: &str) -> impl Future<Output = ()> + 'static {
         self.captures += 1;

@@ -3,6 +3,7 @@
 /// Chains unused vertical page input to the owning Flutter scrollable.
 const composeWebViewScrollBridgeScript = r'''
 (function() {
+  window.__operitComposeScrollBridgeEnabled = true;
   if (window.__operitComposeScrollBridgeInstalled) return;
   window.__operitComposeScrollBridgeInstalled = true;
   var pending = 0;
@@ -38,7 +39,7 @@ const composeWebViewScrollBridgeScript = r'''
   }
   // Retain browser scrolling and forward only the amount outside its bounds.
   window.addEventListener('wheel', function(event) {
-    if (!window.__ComposeDslWebViewHostBridgeChannel__) return;
+    if (!window.__operitComposeScrollBridgeEnabled || !window.__ComposeDslWebViewHostBridgeChannel__) return;
     if (event.defaultPrevented || event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
     var style = getComputedStyle(event.target);
     var lineHeight = style.lineHeight === 'normal' ? parseFloat(style.fontSize) * 1.2 : parseFloat(style.lineHeight);
@@ -53,14 +54,14 @@ const composeWebViewScrollBridgeScript = r'''
   }, {passive: false});
   // Track one-finger scrolling without claiming taps, horizontal drags or pinch zoom.
   window.addEventListener('touchstart', function(event) {
-    if (!window.__ComposeDslWebViewHostBridgeChannel__) return;
+    if (!window.__operitComposeScrollBridgeEnabled || !window.__ComposeDslWebViewHostBridgeChannel__) return;
     if (event.touches.length !== 1) { touch = null; send('cancel', 0); return; }
     var point = event.touches[0];
     touch = {id: point.identifier, x: point.screenX, y: point.screenY};
     send('start', 0, event);
   }, {passive: true});
   window.addEventListener('touchmove', function(event) {
-    if (!touch || event.touches.length !== 1) return;
+    if (!window.__operitComposeScrollBridgeEnabled || !touch || event.touches.length !== 1) return;
     var point = event.touches[0];
     if (point.identifier !== touch.id) return;
     var delta = touch.y - point.screenY;

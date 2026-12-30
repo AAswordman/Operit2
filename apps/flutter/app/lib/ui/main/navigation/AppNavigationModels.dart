@@ -12,6 +12,7 @@ enum NavigationSurface {
   mainSidebarSystem,
   toolbox,
   appBar,
+  systemAssistant,
 }
 
 enum NavigationEntryKind { host, plugin }
@@ -148,6 +149,16 @@ class AppRouterState extends ChangeNotifier {
     _currentEntry = nextEntry;
     notifyListeners();
     return nextEntry;
+  }
+
+  /// Closes withdrawn routes, starting a new stack when its root was also closed.
+  void reconcileRoutes(AppNavigationModel model, RouteEntry Function() root) {
+    final previousLength = _stack.length;
+    _stack.removeWhere((entry) => !model.routesById.containsKey(entry.routeId));
+    if (_stack.length == previousLength) return;
+    if (_stack.isEmpty) _stack.add(root());
+    _currentEntry = _stack.last;
+    notifyListeners();
   }
 
   void resetTo(RouteEntry entry) {

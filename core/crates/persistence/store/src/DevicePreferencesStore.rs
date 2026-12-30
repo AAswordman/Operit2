@@ -2,7 +2,9 @@
 //! Each key is a Lamport register; deletions remain tombstones so a returning
 //! peer cannot resurrect them. Only the current bounded projection is stored.
 #![allow(non_snake_case)]
-use crate::PreferencesDataStore::{stringPreferencesKey, CoreNodeSecretStore};
+use crate::PreferencesDataStore::{
+    stringPreferencesKey, CoreNodeSecretStore, Preferences, PreferencesDataStoreError,
+};
 use operit_host_api::AtomicCounter::AtomicU64;
 use operit_host_api::RuntimeStorageHost;
 use serde::{Deserialize, Serialize};
@@ -10,11 +12,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub const MAX_DEVICE_PREFERENCES_BYTES: usize = 6144;
 const MAX_KEYS: usize = 24;
-static MUTATION: Mutex<()> = Mutex::new(());
 static PREFERENCE_MUTATION_REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// Process-local signal for sync gates; preferences never enter the business log.
@@ -88,34 +89,57 @@ impl DevicePreferencesStore {
             format!("runtime/node_preferences/{hash:x}.preferences.json"),
         )
     }
+    /// Reads the durable projection for one space and node.
     pub fn read(&self, space: &str, node: &str) -> Result<DevicePreferences, String> {
         let data = self.file(space, node).data().map_err(|e| e.to_string())?;
+        Self::state(&data, space, node).map_err(|e| e.to_string())
+    }
+
+    /// Validates the projection loaded by the owning preference transaction.
+    fn state(data: &Preferences, space: &str, node: &str)
+        -> Result<DevicePreferences, PreferencesDataStoreError>
+    {
         let state = match data.get(&stringPreferencesKey("state")) {
-            Some(value) => serde_json::from_value::<DevicePreferences>(value.clone())
-                .map_err(|e| e.to_string())?,
+            Some(value) => serde_json::from_value::<DevicePreferences>(value.clone())?,
             None => DevicePreferences {
                 spaceId: space.into(),
                 nodeId: node.into(),
                 entries: BTreeMap::new(),
             },
         };
-        state.validate()?;
+        state.validate().map_err(PreferencesDataStoreError::Message)?;
         if state.spaceId != space || state.nodeId != node {
-            return Err("Device preferences scope mismatch".into());
+            return Err(PreferencesDataStoreError::Message("Device preferences scope mismatch".into()));
         }
         Ok(state)
     }
-    fn write(&self, state: &DevicePreferences) -> Result<(), String> {
-        state.validate()?;
-        self.file(&state.spaceId, &state.nodeId)
-            .edit(|data| {
-                data.set(
-                    &stringPreferencesKey("state"),
-                    serde_json::to_value(state).expect("preference DTO"),
-                );
-            })
-            .map_err(|e| e.to_string())
+
+    /// Applies a projection update under the same transaction that reads and persists it.
+    fn update(
+        &self,
+        space: &str,
+        node: &str,
+        transform: impl FnOnce(&mut DevicePreferences) -> Result<(), PreferencesDataStoreError>,
+    ) -> Result<DevicePreferences, String> {
+        let (state, changed) = self.file(space, node).try_edit_result(|data| {
+            let previous = Self::state(data, space, node)?;
+            let mut state = previous.clone();
+            transform(&mut state)?;
+            let changed = state != previous;
+            if changed {
+                state.validate().map_err(PreferencesDataStoreError::Message)?;
+                data.set(&stringPreferencesKey("state"), serde_json::to_value(&state)?);
+            }
+            Ok::<_, PreferencesDataStoreError>((state, changed))
+        }).map_err(|error| error.to_string())?;
+        if changed {
+            PREFERENCE_MUTATION_REVISION.fetch_add(1, Ordering::AcqRel);
+            crate::SyncOperationStore::publishSyncMutation();
+        }
+        Ok(state)
     }
+
+    /// Assigns the next revision and writes the key in one preference transaction.
     pub fn set(
         &self,
         space: &str,
@@ -124,58 +148,40 @@ impl DevicePreferencesStore {
         key: &str,
         value: Option<Value>,
     ) -> Result<DevicePreferences, String> {
-        let _lock = MUTATION.lock().map_err(|e| e.to_string())?;
-        let mut state = self.read(space, node)?;
-        let revision = state
-            .entries
-            .values()
-            .map(|entry| entry.revision)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or("Preference revision exhausted")?;
-        state.entries.insert(
-            key.into(),
-            DevicePreferenceEntry {
+        self.update(space, node, |state| {
+            let revision = state.entries.values()
+                .map(|entry| entry.revision)
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or_else(|| PreferencesDataStoreError::Message("Preference revision exhausted".into()))?;
+            state.entries.insert(key.into(), DevicePreferenceEntry {
                 revision,
                 writer: writer.into(),
                 value,
-            },
-        );
-        self.write(&state)?;
-        PREFERENCE_MUTATION_REVISION.fetch_add(1, Ordering::AcqRel);
-        drop(_lock);
-        crate::SyncOperationStore::publishSyncMutation();
-        Ok(state)
+            });
+            Ok(())
+        })
     }
+
+    /// Merges a validated remote projection without overwriting a newer register.
     pub fn merge(&self, incoming: &DevicePreferences) -> Result<DevicePreferences, String> {
         incoming.validate()?;
-        let _lock = MUTATION.lock().map_err(|e| e.to_string())?;
-        let mut state = self.read(&incoming.spaceId, &incoming.nodeId)?;
-        let previous = state.clone();
-        for (key, next) in &incoming.entries {
-            if let Some(current) = state.entries.get(key) {
-                let order = (next.revision, &next.writer).cmp(&(current.revision, &current.writer));
-                if order.is_eq() && next != current {
-                    return Err("Conflicting preference revision".into());
+        self.update(&incoming.spaceId, &incoming.nodeId, |state| {
+            for (key, next) in &incoming.entries {
+                if let Some(current) = state.entries.get(key) {
+                    let order = (next.revision, &next.writer).cmp(&(current.revision, &current.writer));
+                    if order.is_eq() && next != current {
+                        return Err(PreferencesDataStoreError::Message("Conflicting preference revision".into()));
+                    }
+                    if !order.is_gt() {
+                        continue;
+                    }
                 }
-                if !order.is_gt() {
-                    continue;
-                }
+                state.entries.insert(key.clone(), next.clone());
             }
-            state.entries.insert(key.clone(), next.clone());
-        }
-        state.validate()?; // Validate the union before writing anything.
-        let changed = state != previous;
-        if changed {
-            self.write(&state)?;
-            PREFERENCE_MUTATION_REVISION.fetch_add(1, Ordering::AcqRel);
-        }
-        drop(_lock);
-        if changed {
-            crate::SyncOperationStore::publishSyncMutation();
-        }
-        Ok(state)
+            Ok(())
+        })
     }
 }
 

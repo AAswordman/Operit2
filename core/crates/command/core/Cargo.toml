@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+arc-swap = "1.9.5"
 operit-node-runtime = { path = "../../node/runtime" }
 uuid.workspace = true
 operit-vfs = { version = "0.1.0", path = "../../foundation/vfs" }

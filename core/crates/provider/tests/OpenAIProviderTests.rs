@@ -152,11 +152,10 @@ fn reported_zero_cache_and_output_replace_estimates() {
     use crate::chat::llmprovider::AIService::AIService;
     let mut provider = testProvider();
     let history = vec![("user".to_string(), "a sufficiently long repeated prompt".to_string())];
-    {
-        let mut state = provider.state.lock().unwrap();
+    provider.state.update(|state| {
         state.tokenCacheManager.calculate_input_tokens(&history, None, true);
         state.tokenCacheManager.calculate_input_tokens(&history, None, true);
-    }
+    });
     provider.set_estimated_output_tokens("estimated output");
     assert!(provider.cached_input_token_count() > 0);
     assert!(provider.reported_token_usage().is_none());
@@ -338,6 +337,50 @@ fn textResponseEmitsContentDeltasImmediately() {
         state.chunks,
         vec![operit_model::AiResponseStream::AiResponseEvent::text("\"quoted\" & <literal> response")]
     );
+}
+
+/// Keeps consecutive summaries in one live and persisted part while retaining each replay item.
+#[test]
+fn responses_consecutive_summaries_share_one_thinking_part() {
+    use crate::chat::llmprovider::OpenAIResponsesProvider::OpenAIResponsesPayloadAdapter;
+    use crate::chat::llmprovider::ProviderResponse::response_parts;
+    use operit_model::MessagePart::MessagePartKind;
+
+    let provider = testProvider().with_responses_api(true);
+    let mut state = streamingState();
+    let first = json!({"type":"reasoning", "id":"r1", "encrypted_content":"opaque1", "summary":[
+        {"type":"summary_text", "text":"**First**"}, {"type":"summary_text", "text":"Second"}
+    ]});
+    let second = json!({"type":"reasoning", "id":"r2", "encrypted_content":"opaque2", "summary":[
+        {"type":"summary_text", "text":"Third"}
+    ]});
+    let call = json!({"type":"function_call", "call_id":"call1", "name":"read_file", "arguments":"{}"});
+    for event in [
+        json!({"type":"response.reasoning_summary_text.delta", "item_id":"r1", "summary_index":0, "delta":"**Fi"}),
+        json!({"type":"response.reasoning_summary_text.delta", "item_id":"r1", "summary_index":0, "delta":"rst**"}),
+        json!({"type":"response.reasoning_summary_text.done", "item_id":"r1", "summary_index":0, "text":"**First**"}),
+        json!({"type":"response.reasoning_summary_text.done", "item_id":"r1", "summary_index":1, "text":"Second"}),
+        json!({"type":"response.output_item.done", "output_index":0, "item":first}),
+        json!({"type":"response.reasoning_summary_text.delta", "item_id":"r2", "summary_index":0, "delta":"Third"}),
+        json!({"type":"response.output_item.done", "output_index":1, "item":second}),
+        json!({"type":"response.output_item.added", "output_index":2, "item":call}),
+        json!({"type":"response.function_call_arguments.done", "output_index":2}),
+        json!({"type":"response.reasoning_summary_text.delta", "item_id":"r3", "summary_index":0, "delta":"After tool"}),
+    ] {
+        provider.processResponsesStreamingEvent(&event, &mut state, None).unwrap();
+    }
+    let buffered = OpenAIResponsesPayloadAdapter::parse_non_streaming_response(&json!({"output":[
+        first, second, call, {"type":"reasoning", "summary":[{"type":"summary_text", "text":"After tool"}]}
+    ]})).unwrap();
+    for events in [state.chunks, buffered.events] {
+        let parts = response_parts(events);
+        let thoughts: Vec<_> = parts.iter().filter(|part| part.kind == MessagePartKind::Thinking)
+            .map(|part| part.content.as_str()).collect();
+        assert_eq!(thoughts, ["**First**\n\nSecond\n\nThird", "After tool"]);
+        let replay: Vec<_> = parts.iter().flat_map(|part| &part.providerData.responsesReasoning)
+            .map(|record| (record.reasoning_id.as_str(), record.encrypted_content.as_deref())).collect();
+        assert_eq!(replay, [("r1", Some("opaque1")), ("r2", Some("opaque2"))]);
+    }
 }
 
 /// Verifies Responses stream completion closes protocol state and deduplicates search output.
@@ -550,9 +593,11 @@ async fn estimates_follow_chat_reasoning_and_model_content() {
         let body = provider.create_request_body(&request).unwrap();
         assert!(body["messages"][0].get("operit_provider_data").is_none());
         let text = if preserve { "reasoninganswer" } else { "answer" };
-        let estimate = provider.calculate_input_tokens(&request.chat_history, &[]).await.unwrap();
+        let input = provider.estimate_input(&request).await.unwrap();
+        assert_eq!(input.thinking, if preserve { ChatUtils::estimate_token_count("reasoning") } else { 0 });
+        let estimate = input.tokens;
         assert_eq!(estimate, ChatUtils::estimate_token_count(text));
-        assert_eq!(estimate, provider.estimate_request(&body));
+        assert_eq!(estimate, super::RequestTokenInput::estimate(&body, false).tokens);
         assert_eq!(provider.input_token_count(), 0);
     }
 }
@@ -560,14 +605,13 @@ async fn estimates_follow_chat_reasoning_and_model_content() {
 /// Large binary attachments and encrypted continuation state must not be counted as text.
 #[test]
 fn estimates_skip_binary_and_encrypted_content() {
-    let provider = testProvider().with_responses_api(true);
     let body = json!({"input":[
         {"role":"user","content":[{"type":"input_text","text":"hello"},
             {"type":"input_image","image_url":"x".repeat(10000)}]},
         {"type":"reasoning","encrypted_content":"y".repeat(10000),"summary":[]},
         {"type":"function_call_output","call_id":"call","output":[{"type":"input_text","text":"done"}]}
     ]});
-    assert_eq!(provider.estimate_request(&body), 3);
+    assert_eq!(super::RequestTokenInput::estimate(&body, true).tokens, 3);
 }
 
 /// Captures the gateway diagnostic with a generic code and rejects unrelated HTTP 400s.

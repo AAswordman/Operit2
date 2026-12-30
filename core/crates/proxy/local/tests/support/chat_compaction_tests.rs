@@ -57,7 +57,8 @@ async fn immediatelyReady<T>(future: impl std::future::Future<Output = T>) -> T 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_operations_keep_chat_and_model_reads_available() {
     let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    tokio::task::LocalSet::new().run_until(async {
+    // Keep the fixture off the stack while polling the nested chat routes.
+    tokio::task::LocalSet::new().run_until(Box::pin(async {
         let storage = register_test_runtime_roots();
         let scheduler = Arc::new(CompactionScheduler {
             native: NativeHostRuntimeTaskSchedulerHost::new(),
@@ -80,21 +81,21 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
         let mut model = ModelProfile::new("compact-model".into());
         model.custom = true;
         provider.models = vec![model];
-        models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![provider]).unwrap()).unwrap();
+        models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![provider]).unwrap()).await.unwrap();
         FunctionalConfigManager::withStorage(storage.clone()).setModelForFunction(
             FunctionType::CHAT, "compact-provider".into(), "compact-model".into(),
         ).unwrap();
         let database = AppDatabase::getDatabaseWithStorage(storage.clone(), RuntimeStorePaths::default()).unwrap();
 
-        for (method, throughSpace, abandon) in [
+        for (method, throughSpace, interrupt) in [
             ("compactChat", false, false), ("compactChat", false, true),
             ("compactChat", true, false), ("compactChat", true, true),
-            ("insertSummary", false, false),
+            ("insertSummary", false, false), ("insertSummary", false, true),
             ("resume", false, false), ("resume", true, false),
             ("chatConfigurationForParticipant", false, false),
             ("chatConfigurationForParticipant", true, false),
         ] {
-            let chatId = format!("{method}-{throughSpace}-{abandon}");
+            let chatId = format!("{method}-{throughSpace}-{interrupt}");
             database.chatDao().insertChat(ChatEntity::new(chatId.clone(), chatId.clone(), 1)).unwrap();
             holder.lock().await.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN)
                 .chatHistoryDelegate.addMessageToChat(
@@ -148,7 +149,22 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
                     }
                 }).await.unwrap();
             }
-            if abandon {
+            if method == "insertSummary" && interrupt {
+                // Cancel while configuration is still pending, before any provider can reply.
+                let cancel = CoreCallRequest::new("stop-summary", target, "cancelMessage", args.clone());
+                immediatelyReady(CoreLinkSharedClient::call(&proxy, cancel)).await.result.unwrap();
+                let response = immediatelyReady(pending).await;
+                assert!(!fromCoreValue::<bool>(response.result.unwrap()).unwrap());
+                let mut runtime = holder.lock().await;
+                let core = runtime.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN);
+                assert!(matches!(
+                    core.currentChatInputProcessingState(),
+                    operit_model::InputProcessingState::InputProcessingState::Idle,
+                ));
+                assert!(core.chatHistoryDelegate.getRuntimeChatHistory(chatId.clone()).iter()
+                    .all(|message| message.sender != "summary"));
+                scheduler.configurations.lock().unwrap().clear();
+            } else if interrupt {
                 drop(pending);
                 scheduler.configurations.lock().unwrap().clear();
             } else {
@@ -163,5 +179,5 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
             }
             database.store().beginChatExecution(&chatId).expect("failure and dropped requests must release execution").release().unwrap();
         }
-    }).await;
+    })).await;
 }

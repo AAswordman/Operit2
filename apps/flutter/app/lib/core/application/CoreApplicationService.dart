@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:operit_keep_alive/operit_keep_alive.dart';
 import 'package:flutter/widgets.dart';
 
+import '../backup/ChatBackupService.dart';
 import '../bridge/PlatformCoreProxy.dart';
 import '../bridge/ProxyCoreRuntimeBridge.dart';
 import '../host/RuntimeHostInteractionSubscriber.dart';
@@ -262,6 +263,7 @@ class CoreApplicationService with WidgetsBindingObserver {
 
   /// Retires old owner deliveries before the shared dispatch client changes identities.
   Future<void> _prepareIdentitySwitch() async {
+    await ChatBackupService.instance.prepareIdentitySwitch();
     await _runtimeServicesStart;
     await RuntimeHostInteractionSubscriber.retireIdentity();
     await AppNotificationService.instance.dispose();
@@ -270,6 +272,7 @@ class CoreApplicationService with WidgetsBindingObserver {
 
   /// Restores subscriptions against whichever identity owns dispatch after the transaction.
   Future<void> _finishIdentitySwitch() async {
+    ChatBackupService.instance.finishIdentitySwitch();
     if (!_runtimeManager.runtimeConfigured) return;
     RuntimeHostInteractionSubscriber.install();
     AppNotificationService.instance.initialize();
@@ -428,6 +431,7 @@ class CoreApplicationService with WidgetsBindingObserver {
     switch (action.mode) {
       case KeepAliveExitMode.stopCore:
         ClientLogger.i('tray exit requested mode=stopCore', tag: _logTag);
+        await _runtimeManager.leaveDesktopWindow();
         try {
           await platformCoreProxy.stopGateway();
         } catch (error) {

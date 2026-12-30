@@ -214,3 +214,29 @@ fn workspace_schema_one_failure_preserves_the_entire_previous_snapshot() {
     assert!(WorkspacePreferenceStore::withStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost()).getAll().is_err());
     assert_eq!(legacy.data().unwrap(), before);
 }
+
+/// Rebinds only workspace folders owned by the exporting node onto the local node,
+/// leaving peer-owned folders and every other field unchanged.
+#[test]
+fn rebind_folder_owner_rewrites_only_the_matching_node() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let _ = openTestStore("workspace-rebind-owner");
+    let store = WorkspacePreferenceStore::withStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost());
+    // External folders retain the device owner on persistence.
+    let mut local = workspaceFixture("workspace-local", "Local");
+    local.folders[0].path = "core-old-node://virtual/local/local".into();
+    let mut peer = workspaceFixture("workspace-peer", "Peer");
+    peer.folders[0].path = "peer-a://virtual/local/peer".into();
+    store.upsert(local.clone()).unwrap();
+    store.upsert(peer.clone()).unwrap();
+
+    assert_eq!(store.rebindFolderOwner("core-old-node", "core-new-node").unwrap(), 1);
+
+    let rebound = store.getById("workspace-local").unwrap().unwrap();
+    assert_eq!(rebound.folders[0].path, "core-new-node://virtual/local/local");
+    let untouched = store.getById("workspace-peer").unwrap().unwrap();
+    assert_eq!(untouched.folders[0].path, "peer-a://virtual/local/peer");
+    // Re-applying with the same source is a no-op after the owner changed.
+    assert_eq!(store.rebindFolderOwner("core-old-node", "core-new-node").unwrap(), 0);
+    assert_eq!(store.rebindFolderOwner("core-new-node", "core-new-node").unwrap(), 0);
+}

@@ -3,6 +3,7 @@
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../data/preferences/UserPreferencesManager.dart';
+import '../../common/contributions/ChatSidebarTabCatalog.dart';
 import 'ChatHistoryTree.dart';
 
 /// Inherits its workspace and only a visible root group from an unbound chat.
@@ -15,7 +16,12 @@ Future<({String? workspaceId, String? groupName})> sidebarNewChatLocation({
     clients: clients,
   ).loadChatSidebarTab();
   if (tabId != UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB) {
-    return (workspaceId: null, groupName: null);
+    final tabs = await loadChatSidebarTabs(
+      clients: clients,
+      useEnglish: false,
+      onlyId: tabId,
+    );
+    if (tabs.isNotEmpty) return (workspaceId: null, groupName: null);
   }
   for (final history in histories) {
     if (history.id != currentChatId) continue;

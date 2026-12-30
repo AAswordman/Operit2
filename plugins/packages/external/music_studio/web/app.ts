@@ -562,24 +562,42 @@ async function command(c: Command): Promise<void> {
     notify(String(error), true);
   } finally { updateTransport(); paintDirty = true; processing.delete(c.id); }
 }
+/** Consecutive transport failures before the heartbeat stops; a dead page must not spin forever. */
+let syncFailures = 0;
+const SYNC_FAILURE_LIMIT = 5;
 async function sync(): Promise<void> {
-  if (syncing || !engine) return; syncing = true;
+  if (syncing || !engine || syncFailures >= SYNC_FAILURE_LIMIT) return; syncing = true;
   try {
     const next = await request<Partial<Snapshot>>({ action: "sync", ...revision(), status: status() });
+    syncFailures = 0;
     if (next.project && next.projects) accept(next as Snapshot, "AI / 外部编辑已同步");
     const node = $("#transport-status"); if (node) node.textContent = `${hostMode() ? "AI 已连接" : "浏览器预览"} · 工程已自动保存\n${engine.unlocked ? "音频就绪" : "点击播放启用音频"}`;
     // Do not await a render here: heartbeat must continue while native offline rendering runs.
     for (const c of next.commands ?? []) if (!processing.has(c.id)) void command(c);
-  } catch (error) { const node = $("#transport-status"); if (node) node.textContent = `连接异常：${String(error).slice(0, 90)}`; }
+  } catch (error) {
+    syncFailures += 1;
+    const node = $("#transport-status");
+    if (node) node.textContent = syncFailures >= SYNC_FAILURE_LIMIT
+      ? `工作台连接已断开（${String(error).slice(0, 60)}）；请关闭并重新打开工作台`
+      : `连接异常：${String(error).slice(0, 90)}`;
+  }
   finally { syncing = false; }
+}
+/** Expands a render destination into a full file path: a trailing slash means "directory, name it after the project". */
+function resolveDestination(raw: string, p: Project): string {
+  if (!raw.endsWith("/")) return raw;
+  const name = p.name.trim().replace(/[\\/:*?"<>|]/g, "_").slice(0, 120) || p.id;
+  return `${raw}${name}.wav`;
 }
 async function exportAudio(command?: Command): Promise<string> {
   if (rendering) throw new Error("已有渲染任务进行中"); rendering = true; engine.pause(); audition.stopAll(); const p = copy(project());
+  const destination = command?.path ? resolveDestination(command.path, p) : undefined;
   const overlay = document.createElement("div"); overlay.className = "render-overlay"; overlay.setAttribute("role", "status"); overlay.innerHTML = '<div class="render-spinner"></div><h2>把灵感变成声音文件。</h2><div class="muted" id="render-progress">准备离线渲染…</div><div class="small muted">本地渲染 · 不上传任何音频</div>'; document.body.append(overlay);
   try {
     const result = await renderWav(p, message => { overlay.querySelector("#render-progress")!.textContent = message; });
     if (command) { const current = await request({ action: "get" }); if (current.project.id !== command.projectId || current.project.revision !== command.revision || !current.commands.some(c => c.id === command.id)) throw new Error("工程在渲染期间被修改，已取消导出；请重新渲染"); }
-    const path = await saveFile(`${p.id}_r${p.revision}_${Date.now()}.wav`, result.bytes);
+    // With a destination the bytes go straight to disk; otherwise the save dialog suggests the ASCII-safe legacy name.
+    const path = await saveFile(destination ? destination.split("/").pop()! : `${p.id}_r${p.revision}_${Date.now()}.wav`, result.bytes, destination);
     log(`WAV · ${(result.bytes.length / 1048576).toFixed(2)} MB · ${result.dropped ? `丢弃${result.dropped}个超限音符` : "完成"}`);
     notify(`WAV 已保存：${path}${result.dropped ? `（${result.dropped} 个音符超过声部上限）` : ""}`); return path;
   } finally { rendering = false; overlay.remove(); updateTransport(); }
@@ -590,7 +608,12 @@ async function initialize(): Promise<void> {
     let next: Snapshot | undefined; let lastError: unknown;
     for (let attempt = 0; attempt < 8; attempt++) { try { next = await request({ action: "get" }); break; } catch (e) { lastError = e; await new Promise(resolve => setTimeout(resolve, 400)); } }
     if (!next) throw lastError; accept(next, "工程就绪 · 音频在本地处理");
-    const schedulePoll = async (): Promise<void> => { await sync(); pollTimer = setTimeout(schedulePoll, document.hidden ? 2000 : 700); }; void schedulePoll();
+    const schedulePoll = async (): Promise<void> => {
+      await sync();
+      // A dead page must not poll forever: stop the heartbeat after repeated transport failures.
+      if (syncFailures >= SYNC_FAILURE_LIMIT) { log("工作台与宿主的连接已断开，已停止自动同步；请关闭并重新打开工作台"); return; }
+      pollTimer = setTimeout(schedulePoll, document.hidden ? 2000 : 700);
+    }; void schedulePoll();
     engine.onEnded = updateTransport;
     window.addEventListener("resize", () => { paintDirty = true; });
     new ResizeObserver(() => { paintDirty = true; }).observe(root);

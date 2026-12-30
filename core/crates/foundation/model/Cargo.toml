@@ -10,6 +10,7 @@ repository = "https://github.com/AAswordman/Operit2"
 documentation = "https://docs.rs/operit-model"
 
 [dependencies]
+once_cell = { version = "1", default-features = false, features = ["alloc", "race"] }
 base64.workspace = true
 chrono.workspace = true
 operit-host-api = { version = "0.1.0", path = "../host-api" }

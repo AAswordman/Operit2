@@ -1736,54 +1736,86 @@ void main() {
     );
   });
 
+  /// Opens a long, scrollable Markdown preview for pointer gestures.
+  Future<(WorkspaceTextDocument, ScrollController)> openDragPreview(
+    WidgetTester tester,
+    double scale,
+  ) async {
+    final document = WorkspaceTextDocument(
+      List.generate(200, (i) => 'Preview paragraph $i').join('\n\n'),
+    )..updateScale(scale);
+    await tester.pumpWidget(
+      _app(
+        _textPreview(
+          tab: _textTab(document, kind: WorkspaceFilePreviewKind.markdown),
+          onWriteWorkspaceFileBytes: (_, _) async {},
+          onOpenBrowser: ({url, localFilePath, workspaceHtmlPath}) {},
+          splitMarkdownContent: (_) async => [
+            for (var i = 0; i < 200; i++)
+              for (final type in [
+                'markdownBlockStart',
+                'markdownInlineStart',
+                'markdownInlineChunk',
+                'markdownBlockEnd',
+              ])
+                core_proxy.MarkdownStreamEvent(
+                  chatId: 'workspace-drag-preview',
+                  eventType: type,
+                  value: type == 'markdownInlineChunk'
+                      ? 'Preview paragraph $i'
+                      : null,
+                  id: null,
+                  blockId: i,
+                  inlineId: 0,
+                  parentBlockId: null,
+                  nodeType: null,
+                  headerLevel: null,
+                  xml: null,
+                ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _selectPresentation(tester, true);
+    await tester.pumpAndSettle();
+    final preview = find.byType(StreamMarkdownRenderer);
+    final scroll = tester
+        .widget<StreamMarkdownRenderer>(preview)
+        .scrollController!;
+    expect(scroll.position.maxScrollExtent, greaterThan(1000));
+    return (document, scroll);
+  }
+
+  testWidgets(
+    'Markdown scrollbar thumb moves the preview down when dragged down',
+    (tester) async {
+      final (_, scroll) = await openDragPreview(tester, 1.0);
+      scroll.jumpTo(1);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final viewport = tester.getRect(find.byType(CodeEditorViewport).last);
+      final thumb = await tester.startGesture(
+        viewport.topRight + const Offset(-6, 12),
+        kind: PointerDeviceKind.mouse,
+      );
+      await thumb.moveBy(const Offset(0, 20));
+      await tester.pump();
+      await thumb.moveBy(Offset(0, viewport.height / 3));
+      await tester.pump();
+      expect(scroll.offset, greaterThan(scroll.position.maxScrollExtent / 4));
+      await thumb.up();
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.mouse]) {
     for (final scale in [1.0, 2.0]) {
       testWidgets('Markdown drag retains inertia for $kind at scale $scale', (
         tester,
       ) async {
-        final document = WorkspaceTextDocument(
-          List.generate(200, (i) => 'Preview paragraph $i').join('\n\n'),
-        )..updateScale(scale);
-        await tester.pumpWidget(
-          _app(
-            _textPreview(
-              tab: _textTab(document, kind: WorkspaceFilePreviewKind.markdown),
-              onWriteWorkspaceFileBytes: (_, _) async {},
-              onOpenBrowser: ({url, localFilePath, workspaceHtmlPath}) {},
-              splitMarkdownContent: (_) async => [
-                for (var i = 0; i < 200; i++)
-                  for (final type in [
-                    'markdownBlockStart',
-                    'markdownInlineStart',
-                    'markdownInlineChunk',
-                    'markdownBlockEnd',
-                  ])
-                    core_proxy.MarkdownStreamEvent(
-                      chatId: 'workspace-drag-preview',
-                      eventType: type,
-                      value: type == 'markdownInlineChunk'
-                          ? 'Preview paragraph $i'
-                          : null,
-                      id: null,
-                      blockId: i,
-                      inlineId: 0,
-                      parentBlockId: null,
-                      nodeType: null,
-                      headerLevel: null,
-                      xml: null,
-                    ),
-              ],
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        await _selectPresentation(tester, true);
-        await tester.pumpAndSettle();
-        final preview = find.byType(StreamMarkdownRenderer);
-        final scroll = tester
-            .widget<StreamMarkdownRenderer>(preview)
-            .scrollController!;
-        expect(scroll.position.maxScrollExtent, greaterThan(1000));
+        final (document, scroll) = await openDragPreview(tester, scale);
         final origin = tester.getCenter(find.byType(CodeEditorViewport).last);
         final gesture = await tester.startGesture(origin, kind: kind);
         await gesture.moveBy(const Offset(0, -30));

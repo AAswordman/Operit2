@@ -1,15 +1,18 @@
-use operit_model::MessagePartData::MessageProviderData;
-use operit_model::MessagePart::MessagePartKind;
-use operit_model::MessagePartCodec::MessagePartCodec;
-use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
+use super::AIService::InputEstimate;
 use super::ApiKeyProvider::KeyGetter;
 use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::ProviderHttp::KeyAuthentication;
 use async_trait::async_trait;
-use base64::{engine::general_purpose, Engine as _};
-use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
-use serde_json::{json, Map, Value};
-use std::sync::{Arc, Mutex};
+use base64::{Engine as _, engine::general_purpose};
+use http::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use operit_model::AiResponseStream::{AiResponseEvent, AiResponseStream};
+use operit_model::MessagePart::MessagePartKind;
+use operit_model::MessagePartCodec::MessagePartCodec;
+use operit_model::MessagePartData::MessageProviderData;
+use serde_json::{Map, Value, json};
+use std::sync::Arc;
+
+use crate::snapshot::Snapshot;
 
 use super::StreamingResponseLines::SseDecoder;
 use super::StructuredToolCallBridge::StructuredToolCallBridge;
@@ -36,6 +39,7 @@ use operit_util::ChatMarkupRegex::{attr_value, tag_ranges, ChatMarkupRegex};
 pub struct GeminiProvider {
     pub api_endpoint: String,
     pub key_getter: KeyGetter,
+    http_options: operit_model::ModelConfigData::ProviderHttpOptions,
 
     pub model_name: String,
     pub provider_type: String,
@@ -43,12 +47,12 @@ pub struct GeminiProvider {
     pub builtin_tools: Vec<ModelBuiltinTool>,
     pub enable_tool_call: bool,
     pub api_key_header_name: Option<String>,
-    state: Arc<Mutex<GeminiProviderState>>,
-    cancel_signal: tokio::sync::watch::Sender<bool>,
+    state: Arc<Snapshot<GeminiProviderState>>,
+    cancel_signal: Arc<tokio::sync::Notify>,
     isInThinkingMode: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct GeminiProviderState {
     reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
     reportedUsageFields: Map<String, Value>,
@@ -98,6 +102,7 @@ impl GeminiProvider {
     ) -> Self {
         Self {
             api_endpoint,
+            http_options: Default::default(),
             key_getter,
             model_name,
             provider_type,
@@ -105,60 +110,51 @@ impl GeminiProvider {
             builtin_tools,
             enable_tool_call,
             api_key_header_name,
-            state: Arc::new(Mutex::new(GeminiProviderState::default())),
-            cancel_signal: tokio::sync::watch::channel(false).0,
+            state: Arc::new(Snapshot::new(GeminiProviderState::default())),
+            cancel_signal: Arc::new(tokio::sync::Notify::new()),
             isInThinkingMode: false,
         }
     }
 
     fn set_cancelled(&self, cancelled: bool) {
-        self.state
-            .lock()
-            .expect("GeminiProvider state mutex poisoned")
-            .cancelled = cancelled;
-        self.cancel_signal.send_replace(cancelled);
+        self.state.update(|state| state.cancelled = cancelled);
+        if cancelled {
+            self.cancel_signal.notify_waiters();
+        }
     }
 
     fn is_cancelled(&self) -> bool {
-        self.state
-            .lock()
-            .expect("GeminiProvider state mutex poisoned")
-            .cancelled
+        self.state.load().cancelled
     }
 
     fn set_token_counts(&self, token_counts: TokenCounts) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("GeminiProvider state mutex poisoned");
-        state.inputTokenCount = token_counts.input.max(0);
-        state.cachedInputTokenCount = token_counts.cached_input.max(0).min(state.inputTokenCount);
-        state.outputTokenCount = token_counts.output.max(0);
+        self.state.update(|state| {
+            state.inputTokenCount = token_counts.input.max(0);
+            state.cachedInputTokenCount =
+                token_counts.cached_input.max(0).min(state.inputTokenCount);
+            state.outputTokenCount = token_counts.output.max(0);
+        });
     }
 
     fn set_input_token_counts(&self, input: i64, cached_input: i64) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("GeminiProvider state mutex poisoned");
-        state.inputTokenCount = input.max(0);
-        state.cachedInputTokenCount = cached_input.max(0).min(state.inputTokenCount);
+        self.state.update(|state| {
+            state.inputTokenCount = input.max(0);
+            state.cachedInputTokenCount = cached_input.max(0).min(state.inputTokenCount);
+        });
     }
 
     fn add_output_tokens(&self, output: i64) {
-        self.state
-            .lock()
-            .expect("GeminiProvider state mutex poisoned")
-            .outputTokenCount += output;
+        self.state.update(|state| state.outputTokenCount += output);
     }
 
     /// Wakes blocked header and body reads immediately when cancellation is requested.
     async fn waitUntilCancelled(self) {
-        let mut receiver = self.cancel_signal.subscribe();
-        while !*receiver.borrow_and_update() {
-            if receiver.changed().await.is_err() {
-                break;
+        loop {
+            let cancelled = self.cancel_signal.notified();
+            if self.is_cancelled() {
+                return;
             }
+            cancelled.await;
         }
     }
 
@@ -166,7 +162,8 @@ impl GeminiProvider {
         &self,
         request: super::ProviderHttp::RequestBuilder,
     ) -> Result<super::ProviderHttp::Response, AiServiceError> {
-        let request = request.key_getter(self.key_getter.clone(), self.key_authentication());
+        let request = request.http_options(&self.http_options)
+            .key_getter(self.key_getter.clone(), self.key_authentication());
         if self.is_cancelled() {
             return Err(AiServiceError::RequestCancelled);
         }
@@ -227,10 +224,8 @@ impl GeminiProvider {
             })
     }
 
-    pub fn create_request_body(
-        &mut self,
-        request: &SendMessageRequest,
-    ) -> Result<Value, AiServiceError> {
+    /// Serializes the same system, tools and contents for preview and transmission.
+    fn model_input(&self, request: &SendMessageRequest) -> Result<(Map<String, Value>, i64), AiServiceError> {
         let mut root = Map::new();
         let mut tools = Vec::new();
         if self.external_tools_enabled() && !request.available_tools.is_empty() {
@@ -254,12 +249,21 @@ impl GeminiProvider {
             tools_json.as_deref(),
             request.preserve_think_in_history,
         )?;
-        self.set_input_token_counts(token_count, 0);
         if let Some(system_instruction) = system_instruction {
             root.insert("systemInstruction".to_string(), system_instruction);
         }
         root.insert("contents".to_string(), Value::Array(contents));
 
+        Ok((root, token_count))
+    }
+
+    /// Adds generation options to the model input and starts live accounting.
+    pub fn create_request_body(
+        &mut self,
+        request: &SendMessageRequest,
+    ) -> Result<Value, AiServiceError> {
+        let (mut root, token_count) = self.model_input(request)?;
+        self.set_input_token_counts(token_count, 0);
         root.insert("generationConfig".to_string(), Value::Object(Map::new()));
         let mut request_object = Value::Object(root);
         ThinkingDialect::Gemini.apply(&mut request_object, &request.thinking)?;
@@ -324,7 +328,10 @@ impl GeminiProvider {
             }
         }
         let system_instruction = (!system.is_empty()).then(|| json!({"parts": [{"text": system.join("\n\n")}]}));
-        let bytes = serde_json::to_vec(&contents).map_err(|error| AiServiceError::RequestFailed(error.to_string()))?.len() + tools_json.map(str::len).unwrap_or(0);
+        let bytes = serde_json::to_vec(&contents)
+            .map_err(|error| AiServiceError::RequestFailed(error.to_string()))?.len()
+            + system_instruction.as_ref().map_or(0, |system| system.to_string().len())
+            + tools_json.map_or(0, str::len);
         Ok((contents, system_instruction, ((bytes + 3) / 4) as i64))
     }
 
@@ -704,23 +711,24 @@ impl GeminiProvider {
         };
         let Some(fields) = usage.as_object() else { return; };
         {
-            let mut state = self.state.lock().expect("GeminiProvider state mutex poisoned");
-            state.reportedUsageFields.extend(fields.clone());
-            let accumulated = Value::Object(state.reportedUsageFields.clone());
-            let reported = super::ProviderUsageNormalizer::gemini(&accumulated);
-            state.reportedUsage = reported.clone();
-            if let Some(input) = reported.as_ref().and_then(|usage| usage.totalInputTokens) {
-                state.inputTokenCount = input;
-            }
-            if let Some(cached) = reported.as_ref().and_then(|usage| usage.cachedInputTokens) {
-                state.cachedInputTokenCount = cached.min(state.inputTokenCount);
-            }
-            if let Some(output) = reported.as_ref().and_then(|usage| usage.outputTokens) {
-                state.outputTokenCount = output;
-            }
-            if let Some(thoughts) = reported.as_ref().and_then(|usage| usage.reasoningTokens) {
-                state.reasoningTokenCount = thoughts;
-            }
+            self.state.update(|state| {
+                state.reportedUsageFields.extend(fields.clone());
+                let accumulated = Value::Object(state.reportedUsageFields.clone());
+                let reported = super::ProviderUsageNormalizer::gemini(&accumulated);
+                state.reportedUsage = reported.clone();
+                if let Some(input) = reported.as_ref().and_then(|usage| usage.totalInputTokens) {
+                    state.inputTokenCount = input;
+                }
+                if let Some(cached) = reported.as_ref().and_then(|usage| usage.cachedInputTokens) {
+                    state.cachedInputTokenCount = cached.min(state.inputTokenCount);
+                }
+                if let Some(output) = reported.as_ref().and_then(|usage| usage.outputTokens) {
+                    state.outputTokenCount = output;
+                }
+                if let Some(thoughts) = reported.as_ref().and_then(|usage| usage.reasoningTokens) {
+                    state.reasoningTokenCount = thoughts;
+                }
+            });
         }
     }
 }
@@ -728,34 +736,29 @@ impl GeminiProvider {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for GeminiProvider {
+    /// Applies the profile settings to the transport used for model requests.
+    fn set_http_options(&mut self, options: operit_model::ModelConfigData::ProviderHttpOptions) {
+        self.http_options = options;
+    }
+
     /// Returns cumulative server metadata independently of locally estimated counters.
-    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
-        self.state.lock().expect("GeminiProvider state mutex poisoned").reportedUsage.clone()
+    fn reported_token_usage(
+        &self,
+    ) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.state.load().reportedUsage.clone()
     }
 
     fn input_token_count(&self) -> i64 {
-        self.state
-            .lock()
-            .expect("GeminiProvider state mutex poisoned")
-            .inputTokenCount
+        self.state.load().inputTokenCount
     }
     fn cached_input_token_count(&self) -> i64 {
-        self.state
-            .lock()
-            .expect("GeminiProvider state mutex poisoned")
-            .cachedInputTokenCount
+        self.state.load().cachedInputTokenCount
     }
     fn output_token_count(&self) -> i64 {
-        self.state
-            .lock()
-            .expect("GeminiProvider state mutex poisoned")
-            .outputTokenCount
+        self.state.load().outputTokenCount
     }
     fn reasoning_token_count(&self) -> i64 {
-        self.state
-            .lock()
-            .expect("GeminiProvider state mutex poisoned")
-            .reasoningTokenCount
+        self.state.load().reasoningTokenCount
     }
     fn provider_model(&self) -> String {
         format!("{}:{}", self.provider_type, self.model_name)
@@ -767,11 +770,11 @@ impl AIService for GeminiProvider {
             cached_input: 0,
             output: 0,
         });
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             state.reasoningTokenCount = 0;
             state.reportedUsage = None;
             state.reportedUsageFields.clear();
-        }
+        });
         self.isInThinkingMode = false;
     }
 
@@ -811,21 +814,23 @@ impl AIService for GeminiProvider {
         Ok(Box::new(output))
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let tools_json = if self.external_tools_enabled() && !available_tools.is_empty() {
-            Some(Value::Array(self.build_tool_definitions_for_gemini(available_tools)).to_string())
-        } else if self.gemini_google_search_enabled() {
-            Some(json!([{"googleSearch": {}}]).to_string())
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let (root, tokens) = self.model_input(request)?;
+        let body = Value::Object(root);
+        let contents = body["contents"].as_array().expect("Gemini contents are an array");
+        let thinking = if self.enable_tool_call {
+            contents.iter().flat_map(|item| item["parts"].as_array().into_iter().flatten())
+                .filter(|part| part["thought"] == true)
+                .filter_map(|part| part["text"].as_str())
+                .map(operit_util::ChatUtils::ChatUtils::estimate_token_count)
+                .sum()
+        } else if request.preserve_think_in_history {
+            request.markup_thinking_tokens()
         } else {
-            None
+            0
         };
-        let (_, _, token_count) =
-            self.build_contents_and_count_tokens(chat_history, tools_json.as_deref(), false)?;
-        Ok(token_count)
+        Ok(InputEstimate::new(tokens, thinking, &body["systemInstruction"], &body["tools"], contents))
     }
 }
 

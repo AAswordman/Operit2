@@ -4,8 +4,17 @@ import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../features/chat/components/workspace/WorkspaceOverviewModels.dart';
+import '../ChatAvatarScope.dart';
 import 'ChatModelSelection.dart';
 import 'ChatWaitTrace.dart';
+
+/// Associates the public display contributions with one chat.
+typedef ChatUiContext = ({
+  core_proxy.ChatDisplayIdentity? identity,
+  ({core_proxy.ToolPkgUiRoute route, Object? input})? avatarAction,
+  String? backgroundUri,
+  ChatAvatarProfile avatars,
+});
 
 /// Reads registered display contracts without retaining plugin business records.
 class ToolPkgChatUiCatalog {
@@ -175,28 +184,23 @@ class ToolPkgChatUiCatalog {
   }
 
   /// Resolves selector, identity, and background display data from actual owners.
-  Future<
-    ({
-      core_proxy.ChatDisplayIdentity? identity,
-      ({core_proxy.ToolPkgUiRoute route, Object? input})? avatarAction,
-      String? backgroundUri,
-    })
-  >
-  loadContext({required String? chatId}) async {
+  Future<ChatUiContext> loadContext({required String? chatId}) async {
     const api = 'chat.context.actions';
     final owners = await _owners(api);
     final routes = await _routes();
     core_proxy.ChatDisplayIdentity? identity;
     ({core_proxy.ToolPkgUiRoute route, Object? input})? resolvedAvatarAction;
     String? backgroundUri;
+    var avatars = const ChatAvatarProfile();
     for (final owner in owners) {
       final data = _object(
         await _invoke(owner, api, <String, Object?>{'chatId': chatId}),
         'chat context',
       );
-      _fields(data, const <String>{
+      _fields(data, <String>{
         'identity',
         'backgroundUri',
+        if (data.containsKey('avatars')) 'avatars',
       }, 'chat context');
       final rawIdentity = data['identity'];
       if (rawIdentity != null) {
@@ -222,6 +226,30 @@ class ToolPkgChatUiCatalog {
             ? null
             : _action(avatarAction, owner, routes);
       }
+      if (data.containsKey('avatars')) {
+        if (rawIdentity == null) {
+          throw const FormatException('Chat avatars require a display identity.');
+        }
+        final profile = _object(data['avatars'], 'avatars');
+        _fields(profile, const {
+          'userName', 'userAvatarUri', 'userFramed', 'framedAiAvatarUris',
+        }, 'avatars');
+        final userAvatar = _nullableText(profile['userAvatarUri'], 'userAvatarUri');
+        final framed = profile['userFramed'];
+        if (framed is! bool || (framed && userAvatar == null)) {
+          throw const FormatException('Invalid user avatar frame.');
+        }
+        avatars = ChatAvatarProfile(
+          userName: _nullableText(profile['userName'], 'userName'),
+          userAvatarUri: userAvatar,
+          userFramed: framed,
+          framedAiAvatarUris: {
+            for (final uri in _list(profile['framedAiAvatarUris'], 'framedAiAvatarUris'))
+              _identity(uri, 'framed AI avatar'),
+          },
+          previewAiAvatarUri: identity!.avatarUri,
+        );
+      }
       final background = _nullableText(data['backgroundUri'], 'backgroundUri');
       if (background != null) {
         if (backgroundUri != null) {
@@ -233,6 +261,7 @@ class ToolPkgChatUiCatalog {
     return (
       identity: identity,
       avatarAction: resolvedAvatarAction,
+      avatars: avatars,
       backgroundUri: backgroundUri,
     );
   }

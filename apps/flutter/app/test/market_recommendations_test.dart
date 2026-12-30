@@ -18,6 +18,7 @@ MarketEntrySummary _entry(
   String? createdAt,
   String? updatedAt,
   String? apiVersion,
+  List<String>? platforms,
 }) => MarketEntrySummary.fromJson({
   'id': id,
   'type': type,
@@ -26,13 +27,48 @@ MarketEntrySummary _entry(
   'updatedAt':
       updatedAt ?? _now.subtract(Duration(days: days)).toIso8601String(),
   'downloads': downloads,
-  if (apiVersion != null) 'latestVersion': {'apiVersion': apiVersion},
+  if (apiVersion != null || platforms != null)
+    'latestVersion': {
+      if (apiVersion != null) 'apiVersion': apiVersion,
+      if (platforms != null) 'supportedPlatforms': platforms,
+    },
   'reactions': [
     {'reaction': '+1', 'total': likes},
   ],
 });
 
 void main() {
+  test('platform coverage rewards distinct hosts on the latest release', () {
+    final ids = marketPlatformLabels.keys.toList();
+    final all = _entry('z-all', platforms: ids);
+    final several = _entry(
+      'y-several',
+      type: 'script',
+      platforms: ids.take(3).toList(),
+    );
+    final one = _entry('b-one', platforms: ['web']);
+    final repeated = _entry('c-repeated', platforms: ['web', 'web', 'unknown']);
+    final legacy = MarketEntrySummary.fromJson({
+      ..._entry('a-legacy').toJson(),
+      'versions': [
+        {'supportedPlatforms': ids},
+      ],
+    });
+    final other = _entry('d-other', type: 'skill', platforms: ids);
+    expect(
+      marketRecommendations([
+        legacy,
+        repeated,
+        one,
+        several,
+        all,
+        other,
+      ], now: _now),
+      [all, several, one, repeated, legacy, other],
+    );
+    expect(marketPlatformNames(['ios', 'android', 'ios']), 'Android · iOS');
+  });
+
   for (final apiVersion in [
     '2.0.0',
     '2.0.0+build.1',

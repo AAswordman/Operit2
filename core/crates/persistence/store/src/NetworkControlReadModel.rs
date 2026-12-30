@@ -5,8 +5,9 @@
 //! dropping the host makes its entry eligible for removal.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
+use arc_swap::ArcSwap;
 use operit_host_api::RuntimeStorageHost;
 
 use crate::NetworkControlStore::{
@@ -15,9 +16,9 @@ use crate::NetworkControlStore::{
 };
 use crate::SyncOperationStore::{SyncOperation, SyncOperationOrder, SyncOperationStoreError};
 
-pub(crate) type SharedControlReadModel = Arc<Mutex<NetworkControlReadModel>>;
+pub(crate) type SharedControlReadModel = Arc<ArcSwap<NetworkControlReadModel>>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct NetworkControlReadModel {
     journal: BTreeMap<String, SyncOperation>,
     received: BTreeMap<String, SyncOperation>,
@@ -25,7 +26,7 @@ pub(crate) struct NetworkControlReadModel {
     commands: BTreeMap<String, Vec<SyncOperation>>,
     states: BTreeMap<String, Arc<NetworkControlState>>,
     errors: BTreeMap<String, String>,
-    recovery_error: Option<String>,
+    pub(crate) loaded: bool,
     pub(crate) projection_revision: u64,
     pub(crate) node_local_only: bool,
 }
@@ -82,12 +83,12 @@ impl NetworkControlReadModel {
         Ok(self.commands.get(space_id).cloned().unwrap_or_default())
     }
 
-    pub(crate) fn unavailable(&mut self, error: String) {
-        self.recovery_error = Some(error);
+    /// Invalidates the projection without changing its storage scope.
+    pub(crate) fn invalidated(&self) -> Self {
+        Self { node_local_only: self.node_local_only, ..Default::default() }
     }
 
     fn check(&self, space_id: &str) -> Result<(), String> {
-        if let Some(error) = &self.recovery_error { return Err(error.clone()); }
         match self.errors.get(space_id) {
             Some(error) => Err(error.clone()),
             None => Ok(()),
@@ -202,24 +203,24 @@ impl NetworkControlReadModel {
 
 }
 
+#[derive(Clone)]
 struct Entry {
     host: Weak<dyn RuntimeStorageHost>,
     root: String,
     model: SharedControlReadModel,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ControlReadModels {
     entries: Vec<Entry>,
 }
 
 impl ControlReadModels {
     pub(crate) fn get(
-        &mut self,
+        &self,
         host: &Arc<dyn RuntimeStorageHost>,
         root: &str,
     ) -> Option<SharedControlReadModel> {
-        self.entries.retain(|entry| entry.host.strong_count() > 0);
         let host = Arc::downgrade(host);
         self.entries
             .iter()
@@ -241,61 +242,54 @@ impl ControlReadModels {
     }
 }
 
-/// Initialization and control writes take this before any journal/receipt lock.
-/// Business writes never take it. Readers only lock their already-built model.
-pub(crate) fn lockControlReadModels(
-) -> Result<MutexGuard<'static, ControlReadModels>, SyncOperationStoreError> {
-    static MODELS: OnceLock<Mutex<ControlReadModels>> = OnceLock::new();
-    MODELS
-        .get_or_init(|| Mutex::new(ControlReadModels::default()))
-        .lock()
-        .map_err(|_| {
-            SyncOperationStoreError::Message("control read model registry mutex is poisoned".into())
-        })
+/// Returns the unique publication slot for a storage namespace. Empty slots also
+/// participate in compare-and-swap so a cold read cannot overwrite a durable edit.
+pub(crate) fn controlModelSlot(host: &Arc<dyn RuntimeStorageHost>, root: &str) -> SharedControlReadModel {
+    static MODELS: arc_swap::ArcSwapOption<ControlReadModels> = arc_swap::ArcSwapOption::const_empty();
+    let mut current = MODELS.load_full();
+    loop {
+        if let Some(model) = current.as_ref().and_then(|registry| registry.get(host, root)) {
+            return model;
+        }
+        let mut next = current.as_deref().cloned().unwrap_or_default();
+        next.entries.retain(|entry| entry.host.strong_count() > 0);
+        let model = Arc::new(ArcSwap::from_pointee(NetworkControlReadModel::default()));
+        next.insert(host, root, model.clone());
+        let previous = MODELS.compare_and_swap(&current, Some(Arc::new(next)));
+        if previous.as_ref().map(Arc::as_ptr) == current.as_ref().map(Arc::as_ptr) {
+            return model;
+        }
+        current = arc_swap::Guard::into_inner(previous);
+    }
 }
 
-pub(crate) fn lockControlReadModel(
-    model: &SharedControlReadModel,
-) -> Result<MutexGuard<'_, NetworkControlReadModel>, SyncOperationStoreError> {
-    model.lock().map_err(|_| {
-        SyncOperationStoreError::Message("control read model mutex is poisoned".into())
-    })
-}
-
-/// Keeps initialization from racing a durable control write. Publication is
-/// explicit so callers can release this before notifying sync subscribers.
 pub(crate) struct ControlWrite {
-    _registry: MutexGuard<'static, ControlReadModels>,
-    model: Option<SharedControlReadModel>,
+    slot: SharedControlReadModel,
+    base: Arc<NetworkControlReadModel>,
 }
 
 impl ControlWrite {
-    pub(crate) fn update(
-        &self,
-        update: impl FnOnce(&mut NetworkControlReadModel),
-    ) -> Result<(), SyncOperationStoreError> {
-        if let Some(model) = &self.model {
-            let mut model = lockControlReadModel(model)?;
-            update(&mut model);
+    /// Apply an incremental change only to the revision it was prepared against.
+    /// Overlapping durable commits must be read in journal order, not callback order.
+    pub(crate) fn update(&self, update: impl FnOnce(&mut NetworkControlReadModel)) -> Result<(), SyncOperationStoreError> {
+        let mut next = (*self.base).clone();
+        if next.loaded { update(&mut next); }
+        let previous = self.slot.compare_and_swap(&self.base, Arc::new(next));
+        if !Arc::ptr_eq(&previous, &self.base) {
+            self.slot.rcu(|state| state.invalidated());
         }
         Ok(())
     }
 }
 
+/// Captures the revision before writing to the durable control journal.
 pub(crate) fn beginControlWrite(
-    host: &Arc<dyn RuntimeStorageHost>,
-    root: &str,
-    controls: bool,
+    host: &Arc<dyn RuntimeStorageHost>, root: &str, controls: bool,
 ) -> Result<Option<ControlWrite>, SyncOperationStoreError> {
-    if !controls {
-        return Ok(None);
-    }
-    let mut registry = lockControlReadModels()?;
-    let model = registry.get(host, root);
-    Ok(Some(ControlWrite {
-        _registry: registry,
-        model,
-    }))
+    if !controls { return Ok(None); }
+    let slot = controlModelSlot(host, root);
+    let base = slot.load_full();
+    Ok(Some(ControlWrite { slot, base }))
 }
 
 #[cfg(test)]

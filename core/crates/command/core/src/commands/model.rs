@@ -74,7 +74,7 @@ pub async fn run_model_command(
         "capabilities-show" | "capabilities-set" | "request-show" | "request-set"
         | "provider-set" | "profile-show" | "profile-set" | "builtin-tools-show"
         | "builtin-tool-set" | "param-set" => {
-            let value = super::model_options::run_model_options_command(&context, args)?;
+            let value = super::model_options::run_model_options_command(&context, args).await?;
             output.push_stdout_line(
                 serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?,
             );
@@ -125,7 +125,7 @@ pub async fn run_model_command(
             let content = crate::commands::util::read_content_arg(&context, &args[1])?;
             let result = command
                 .modelManager()
-                .importAllProvidersFromBackupContent(&content)?;
+                .importAllProvidersFromBackupContent(&content).await?;
             output.push_stdout_line(
                 serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?,
             );
@@ -138,7 +138,7 @@ pub async fn run_model_command(
             .map_err(|error| error.to_string())?;
             let provider = command
                 .modelManager()
-                .updateProviderProfile(provider)
+                .updateProviderProfile(provider).await
                 .map_err(|error| error.to_string())?;
             print_provider_profile(&provider, output);
             output.setJsonStdout(provider_profile_json(&provider));
@@ -146,7 +146,7 @@ pub async fn run_model_command(
         "provider-delete" if args.len() == 2 => {
             command
                 .modelManager()
-                .deleteProvider(&args[1])
+                .deleteProvider(&args[1]).await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Deleted provider {}", args[1]));
             output.setJsonStdout(json!({"providerId": args[1], "deleted": true}));
@@ -324,7 +324,7 @@ pub async fn run_model_command(
             }
             provider.apiKey = api_key.to_string();
             let saved = manager
-                .updateProviderProfile(provider)
+                .updateProviderProfile(provider).await
                 .map_err(|error| error.to_string())?;
             if saved.apiKey != api_key {
                 return Err(format!("Core discarded the API key for provider {providerId}"));
@@ -356,7 +356,7 @@ pub async fn run_model_command(
                 .map_err(|error| error.to_string())?;
             provider.endpoint = endpoint.clone();
             manager
-                .updateProviderProfile(provider)
+                .updateProviderProfile(provider).await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Updated provider endpoint for {providerId}"));
             output.push_stdout_line(format!("Endpoint: {endpoint}"));

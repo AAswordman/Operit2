@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/features/chat/components/part/ChatActivityDisclosure.dart';
 import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.dart';
+import 'package:operit2/ui/features/chat/components/style/input/common/ChatAttachmentImagePreview.dart';
 
 const _directoryDisplay = ToolDisplayDeclaration(
   labels: {'en': 'List'},
@@ -58,6 +59,53 @@ ToolCallRow _directory({
 
 /// Guards tool expansion density, payload access, and narrow-screen layout.
 void main() {
+  testWidgets('only direct read_file images get a separate preview', (
+    tester,
+  ) async {
+    const result =
+        'Content of photo.jpg:\n<link type="image" id="pool-13"></link>';
+    expect(
+      ToolPresentation.fromResult(
+        'other',
+        result,
+        isSuccess: true,
+      ).readFileImage,
+      isNull,
+    );
+    expect(
+      ToolPresentation.fromResult(
+        'read_file',
+        '$result\ntail',
+        isSuccess: true,
+      ).readFileImage,
+      isNull,
+    );
+    await tester.pumpWidget(
+      _host(
+        ToolCallRow(
+          isStreaming: false,
+          presentation: ToolPresentation.fromResult(
+            'read_file',
+            result,
+            isSuccess: true,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('read_file'));
+    await tester.pump();
+    final preview = tester.widget<ChatAttachmentImagePreview>(
+      find.byType(ChatAttachmentImagePreview),
+    );
+    expect(preview.attachmentPath, 'pool-13');
+    expect(preview.mediaPoolType, 'image');
+    final detail = tester.widget<ToolInlineDetailSurface>(
+      find.byType(ToolInlineDetailSurface),
+    );
+    expect(detail.initiallyCollapsed, isTrue);
+    expect(detail.text, 'Image · photo.jpg');
+  });
+
   testWidgets('tool header exposes status and one accessible disclosure', (
     tester,
   ) async {

@@ -1030,7 +1030,7 @@ static ORTArm64TerminalSession *ORTStart(NSString *name, NSString *cwd, uint32_t
     const char *argv[] = {"/bin/sh", "-c", bootstrap, "operit-shell", shellCommand ? shellCommand.UTF8String : "", nullptr};
     const char *envp[] = {"TERM=xterm-256color", "HOME=/root", "USER=root", "LOGNAME=root",
       "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8", "NODE_OPTIONS=--jitless",
-      directory.UTF8String, processOwned ? "PS1=$PWD # " : prompt.UTF8String, "PS2=> ", nullptr};
+      directory.UTF8String, processOwned ? "PS1=$PWD # " : prompt.UTF8String, "PS2=> ", shellCommand ? "GIT_PAGER=cat" : nullptr, nullptr};
     if (ort_arm64_load(session.vm, "/bin/sh", argv, envp) != 0) {
       [session fail:ORTRuntimeError(session.vm, @"shell load failed")];
       return;

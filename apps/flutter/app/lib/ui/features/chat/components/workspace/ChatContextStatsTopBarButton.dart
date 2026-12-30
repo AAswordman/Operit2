@@ -404,8 +404,7 @@ class _ChatContextStatsTopBarButtonState
     } catch (error) {
       if (!mounted || epoch != _requestEpoch) return;
       setState(
-        () => _compactError = chatCompactionMessage(context.l10n, error) ??
-            context.l10n.chatCompactionFailed,
+        () => _compactError = chatCompactionFailure(context.l10n, error),
       );
     } finally {
       if (mounted && epoch == _requestEpoch) {

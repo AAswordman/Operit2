@@ -174,7 +174,7 @@ async fn pairing_scenario(ice: bool) {
             .pairedPeers("attacker")
             .unwrap()
             .is_empty());
-        assert!(receiver.state.invitation.lock().unwrap().is_some());
+        assert!(receiver.state.invitation.load().is_some());
         attacker.stop().await.unwrap();
         let pending = caller
             .startQrPairing(target.clone(), PeerTransport::Relay, &id)
@@ -186,7 +186,7 @@ async fn pairing_scenario(ice: bool) {
             .unwrap();
         assert_eq!(paired.nodeId, "receiver");
         assert!(paired.outbound && !paired.inbound);
-        assert!(receiver.state.invitation.lock().unwrap().is_none());
+        assert!(receiver.state.invitation.load().is_none());
         assert!(caller.discoverPeers(1000).await.unwrap().is_empty());
         assert_eq!(
             receiver.qrJoinConsent("caller").unwrap().unwrap().spaceId,

@@ -6,7 +6,7 @@ struct ParsedOperit1Snapshot {
 
 impl Operit1SnapshotImportManager {
     /// Imports valid providers independently of optional function bindings.
-    fn importAllModelConfigsFromParsed(
+    async fn importAllModelConfigsFromParsed(
         &self,
         parsed: &ParsedOperit1Snapshot,
         issues: &mut Vec<String>,
@@ -18,7 +18,7 @@ impl Operit1SnapshotImportManager {
             return Err("Operit1 快照中没有配置任何模型，无法迁移模型绑定".to_string());
         }
         let manager = ModelConfigManager::withStorage(self.storageHost.clone());
-        manager.importAllProvidersFromBackupContent(&serde_json::to_string(&providers).map_err(|error| error.to_string())?)?;
+        manager.importAllProvidersFromBackupContent(&serde_json::to_string(&providers).map_err(|error| error.to_string())?).await?;
         let mut result = Operit1ModelConfigImportResult {
             providerId: String::new(), providerTypeId: String::new(), providerName: String::new(), modelId: String::new(),
             importedModelCount: providers.iter().map(|provider| provider.models.len() as i32).sum(),

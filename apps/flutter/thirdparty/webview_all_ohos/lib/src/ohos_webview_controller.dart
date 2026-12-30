@@ -1096,6 +1096,19 @@ ${params.functionBody}
     return _webView.settings.setAllowFullScreenRotate(enabled);
   }
 
+  /// Applies the changed attributes to this ArkWeb instance.
+  @override
+  Future<Set<String>> applyBrowserSettings(Map<String, Object?> changes) async {
+    if (changes.isEmpty) {
+      return <String>{};
+    }
+    // ignore: invalid_use_of_visible_for_testing_member
+    return ohos_webview.WebView.api.applyBrowserSettings(
+      webViewIdentifier,
+      changes,
+    );
+  }
+
   /// Sets whether DOM storage is enabled.
   Future<void> setDomStorageEnabled(bool enabled) {
     return _webView.settings.setDomStorageEnabled(enabled);
@@ -1117,6 +1130,7 @@ ${params.functionBody}
   }
 
   /// Sets whether wide viewport support is enabled.
+  @override
   Future<void> setUseWideViewPort(bool use) {
     return _webView.settings.setUseWideViewPort(use);
   }
@@ -1163,6 +1177,7 @@ ${params.functionBody}
   /// Sets the text zoom of the page in percent.
   ///
   /// The default is 100.
+  @override
   Future<void> setTextZoom(int textZoom) =>
       _webView.settings.setTextZoom(textZoom);
 
@@ -1558,7 +1573,7 @@ class OhosWebViewWidgetCreationParams
     required super.controller,
     super.layoutDirection,
     super.gestureRecognizers,
-    this.displayWithHybridComposition = true,
+    this.displayWithHybridComposition = false,
     @visibleForTesting InstanceManager? instanceManager,
     @visibleForTesting
     this.platformViewsServiceProxy = const PlatformViewsServiceProxy(),
@@ -1569,7 +1584,7 @@ class OhosWebViewWidgetCreationParams
   /// [PlatformWebViewWidgetCreationParams].
   OhosWebViewWidgetCreationParams.fromPlatformWebViewWidgetCreationParams(
     PlatformWebViewWidgetCreationParams params, {
-    bool displayWithHybridComposition = true,
+    bool displayWithHybridComposition = false,
     @visibleForTesting InstanceManager? instanceManager,
     @visibleForTesting
     PlatformViewsServiceProxy platformViewsServiceProxy =
@@ -1604,7 +1619,7 @@ class OhosWebViewWidgetCreationParams
   /// Native display composition keeps ArkWeb in the ArkUI display and input
   /// trees. It requires the SDK's OHOS external-view embedder.
   ///
-  /// Defaults to true.
+  /// Defaults to false so Flutter composites the WebView texture.
   final bool displayWithHybridComposition;
 
   @override

@@ -404,7 +404,7 @@ mod reverse_stream_target_tests {
                 methods: vec![SourceMethod {
                     name: method.into(), sdk_exposed: false,
                     args: vec![SourceArg { name: "chunks".into(), ty: "ReverseStream<Vec<u8>>".into() }],
-                    rust_return_type: "Result<(), String>".into(), is_async: true, returns_owned_future: false,
+                    rust_return_type: "Result<(), String>".into(), is_async: true, returns_owned_future: schema == "chatRuntimeHolderMain",
                     cfg_attrs: vec![], doc_lines: vec![],
                     protocol: MethodProtocol::ReverseStream(ReverseStreamProtocol {
                         argument_name: "chunks".into(), item_type: "Vec<u8>".into(),

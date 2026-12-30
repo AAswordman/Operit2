@@ -10,7 +10,8 @@ use operit_util::GithubReleaseUtil::{
 use operit_util::IncrementalUpdate::{executeUpdate, planUpdateFromSource, UpdatePlan};
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use arc_swap::{ArcSwap, ArcSwapOption};
 
 /// Release presentation metadata without native package paths.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +83,7 @@ impl ApplicationUpdateInstallResult {
         }
     }
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct UpdateState {
     source: Option<String>,
     busy: bool,
@@ -90,10 +91,10 @@ struct UpdateState {
     release: Option<ReleaseInfo>,
     download: Option<HttpDownloadControl>,
     prepared: Option<PreparedUpdate>,
-    plan: Option<UpdatePlan>,
     installTiming: AppInstallTiming,
     target: Option<FullUpdateTarget>,
 }
+#[derive(Clone)]
 struct PreparedUpdate {
     version: String,
     receipt: String,
@@ -102,23 +103,26 @@ struct PreparedUpdate {
 }
 #[derive(Clone)]
 pub(super) struct ApplicationUpdateManager {
-    state: Arc<Mutex<UpdateState>>,
+    state: Arc<ArcSwap<UpdateState>>,
+    plan: Arc<ArcSwapOption<UpdatePlan>>,
     progress: StateFlow<ApplicationUpdateProgress>,
 }
-struct BusyGuard(Arc<Mutex<UpdateState>>);
+struct BusyGuard(Arc<ArcSwap<UpdateState>>);
 impl Drop for BusyGuard {
     /// Releases operation ownership and its active cancellation token.
     fn drop(&mut self) {
-        let mut state = self.0.lock().expect("update state");
+        let mut state = (**self.0.load()).clone();
         state.busy = false;
         state.download = None;
+        self.0.store(Arc::new(state));
     }
 }
 impl ApplicationUpdateManager {
     /// Creates empty update state and an observable progress value.
     pub fn new() -> Self {
         Self {
-            state: Arc::new(Mutex::new(UpdateState::default())),
+            state: Arc::new(ArcSwap::from_pointee(UpdateState::default())),
+            plan: Arc::new(ArcSwapOption::empty()),
             progress: StateFlow::new(ApplicationUpdateProgress {
                 stage: "idle".into(),
                 receivedBytes: 0,
@@ -128,12 +132,18 @@ impl ApplicationUpdateManager {
     }
     /// Serializes update operations until the returned guard is released.
     fn begin(&self) -> Result<BusyGuard, String> {
-        let mut state = self.state.lock().map_err(|e| e.to_string())?;
-        if state.busy {
+        let previous = self.state.rcu(|current| {
+            if current.busy { return current.clone(); }
+            Arc::new(UpdateState { busy: true, ..(**current).clone() })
+        });
+        if previous.busy {
             return Err("An application update operation is already active".into());
         }
-        state.busy = true;
         Ok(BusyGuard(self.state.clone()))
+    }
+    /// Transfers the plan and its file source to the sole active operation.
+    fn takePlan(&self) -> Option<UpdatePlan> {
+        self.plan.swap(None).and_then(Arc::into_inner)
     }
     /// Exposes presentation metadata without leaking package paths or URLs.
     fn info(release: &ReleaseInfo) -> ApplicationUpdateInfo {
@@ -151,7 +161,7 @@ impl ApplicationUpdateManager {
         context: HostManager,
     ) -> Result<Option<ApplicationUpdateInfo>, String> {
         let scheduler = {
-            let state = self.state.lock().map_err(|e| e.to_string())?;
+            let state = self.state.load();
             if state.busy || (state.prepared.is_some() && state.release.is_some()) {
                 return Ok(state.release.as_ref().map(Self::info));
             }
@@ -197,7 +207,7 @@ impl ApplicationUpdateManager {
             ),
             FullUpdateStatus::UpToDate => "No newer matching package found".into(),
         });
-        let mut state = self.state.lock().map_err(|e| e.to_string())?;
+        let mut state = (**self.state.load()).clone();
         state.installTiming = installTiming;
         state.target = Some(target);
         state.release = match result {
@@ -205,7 +215,9 @@ impl ApplicationUpdateManager {
             FullUpdateStatus::UpToDate => None,
         };
         state.checkedAt = Some(scheduler.monotonicTimeMillis().map_err(|e| e.to_string())?);
-        Ok(state.release.as_ref().map(Self::info))
+        let info = state.release.as_ref().map(Self::info);
+        self.state.store(Arc::new(state));
+        Ok(info)
     }
     /// Calculates both transfer routes once when the user requests this update.
     pub(super) async fn plan(
@@ -215,7 +227,7 @@ impl ApplicationUpdateManager {
     ) -> Result<ApplicationUpdatePlan, String> {
         let _busy = self.begin()?;
         let (release, currentAsset, control, source) = {
-            let mut state = self.state.lock().map_err(|e| e.to_string())?;
+            let mut state = (**self.state.load()).clone();
             let release = state
                 .release
                 .clone()
@@ -228,12 +240,14 @@ impl ApplicationUpdateManager {
                 .assetNameForVersion(crate::CORE_VERSION)?;
             let control = HttpDownloadControl::new();
             state.download = Some(control.clone());
-            state.plan = None;
-            (release, currentAsset, control, state.source.clone())
+            self.plan.store(None);
+            let source = state.source.clone();
+            self.state.store(Arc::new(state));
+            (release, currentAsset, control, source)
         };
         let plan = planUpdateFromSource(release, currentAsset, &context, control, source).await?;
         let result = ApplicationUpdatePlan::fromPlan(&plan);
-        self.state.lock().map_err(|e| e.to_string())?.plan = Some(plan);
+        self.plan.store(Some(Arc::new(plan)));
         Ok(result)
     }
 
@@ -246,48 +260,50 @@ impl ApplicationUpdateManager {
     ) -> Result<ApplicationUpdatePlan, String> {
         let _busy = self.begin()?;
         let (mut plan, control) = {
-            let mut state = self.state.lock().map_err(|e| e.to_string())?;
+            let mut state = (**self.state.load()).clone();
             if !state.release.as_ref().is_some_and(|r| r.version == version) {
                 return Err("Update selection expired".into());
             }
-            let plan = state.plan.take().ok_or("Update must be planned first")?;
+            let plan = self.takePlan().ok_or("Update must be planned first")?;
             let control = HttpDownloadControl::new();
             state.download = Some(control.clone());
+            self.state.store(Arc::new(state));
             (plan, control)
         };
         let result = plan
             .supplyBase(&sourcePath, &context, &control)
             .map(|()| ApplicationUpdatePlan::fromPlan(&plan));
-        self.state.lock().map_err(|e| e.to_string())?.plan = Some(plan);
+        self.plan.store(Some(Arc::new(plan)));
         result
     }
 
     /// Applies the no-original choice using the same full-package availability decision.
     pub(super) fn chooseFull(&self, version: String) -> Result<ApplicationUpdatePlan, String> {
         let _busy = self.begin()?;
-        let mut state = self.state.lock().map_err(|e| e.to_string())?;
+        let state = self.state.load();
         if !state.release.as_ref().is_some_and(|r| r.version == version) {
             return Err("Update selection expired".into());
         }
-        let plan = state.plan.as_mut().ok_or("Update must be planned first")?;
+        let mut plan = self.takePlan().ok_or("Update must be planned first")?;
         plan.chooseFull();
-        Ok(ApplicationUpdatePlan::fromPlan(plan))
+        let result = ApplicationUpdatePlan::fromPlan(&plan);
+        self.plan.store(Some(Arc::new(plan)));
+        Ok(result)
     }
 
     /// Pins the user's transport for subsequent package and patch transfers.
     pub(super) fn selectSource(&self, source: Option<String>) -> Result<(), String> {
         operit_util::UpdateSources::validateSource(source.as_deref())?;
-        let mut state = self.state.lock().map_err(|e| e.to_string())?;
-        if state.busy {
-            return Err("Stop the current update before changing its source".into());
-        }
+        let _busy = self.begin().map_err(|_| "Stop the current update before changing its source")?;
+        let mut state = (**self.state.load()).clone();
         state.source = source;
+        self.state.store(Arc::new(state));
         Ok(())
     }
 
     /// Resolves the exact installed-client full package for an external browser.
     pub(super) fn downloadUrl(&self, version: String, source: Option<String>) -> Result<String, String> {
-        let state = self.state.lock().map_err(|e| e.to_string())?;
+        let state = self.state.load();
         let release = state.release.as_ref().filter(|r| r.version == version)
             .ok_or("Update selection expired; check again")?;
         if !release.fullPackageAvailable {
@@ -307,7 +323,7 @@ impl ApplicationUpdateManager {
         let vfs = (&context).vfs()?;
         let _busy = self.begin()?;
         let (plan, control) = {
-            let mut state = self.state.lock().map_err(|e| e.to_string())?;
+            let mut state = (**self.state.load()).clone();
             if !state.release.as_ref().is_some_and(|r| r.version == version) {
                 return Err("Update selection expired; check again".into());
             }
@@ -320,13 +336,12 @@ impl ApplicationUpdateManager {
                     return Ok(prepared.receipt.clone());
                 }
             }
-            let mut plan = state
-                .plan
-                .take()
+            let mut plan = self.takePlan()
                 .ok_or("Update must be planned before downloading")?;
             plan.source = state.source.clone();
             let control = HttpDownloadControl::new();
             state.download = Some(control.clone());
+            self.state.store(Arc::new(state));
             (plan, control)
         };
         self.progress.set_value(ApplicationUpdateProgress {
@@ -369,17 +384,19 @@ impl ApplicationUpdateManager {
         })
         .await?;
         let receipt = uuid::Uuid::new_v4().to_string();
-        self.state.lock().map_err(|e| e.to_string())?.prepared = Some(PreparedUpdate {
+        let mut state = (**self.state.load()).clone();
+        state.prepared = Some(PreparedUpdate {
             version,
             receipt: receipt.clone(),
             vfsPath: VisualFileSystem::runtimePath(&path)?,
             installation: None,
         });
+        self.state.store(Arc::new(state));
         Ok(receipt)
     }
     /// Notifies the active request without holding application state across callbacks.
     pub(super) fn cancel(&self) {
-        let control = self.state.lock().expect("update state").download.clone();
+        let control = self.state.load().download.clone();
         if let Some(control) = control {
             control.cancel();
         }
@@ -396,7 +413,7 @@ impl ApplicationUpdateManager {
     ) -> Result<ApplicationUpdateInstallResult, String> {
         let busy = self.begin()?;
         let (source, timing) = {
-            let state = self.state.lock().map_err(|e| e.to_string())?;
+            let state = self.state.load();
             let prepared = state
                 .prepared
                 .as_ref()
@@ -437,9 +454,11 @@ impl ApplicationUpdateManager {
         if data.installState.is_none() {
             return Err("Application update preparation returned no installation state".into());
         }
-        if let Some(prepared) = &mut self.state.lock().map_err(|e| e.to_string())?.prepared {
+        let mut state = (**self.state.load()).clone();
+        if let Some(prepared) = &mut state.prepared {
             prepared.installation = Some(data.clone());
         }
+        self.state.store(Arc::new(state));
         Ok(ApplicationUpdateInstallResult::fromOperation(&data))
     }
 }
@@ -454,12 +473,12 @@ mod tests {
         let guard = manager.begin().unwrap();
         assert!(manager.begin().is_err());
         let control = HttpDownloadControl::new();
-        manager.state.lock().unwrap().download = Some(control.clone());
+        manager.state.store(Arc::new(UpdateState { busy: true, download: Some(control.clone()), ..UpdateState::default() }));
         manager.cancel();
         assert!(control.isCancelled());
         drop(guard);
-        assert!(!manager.state.lock().unwrap().busy);
-        assert!(manager.state.lock().unwrap().download.is_none());
+        assert!(!manager.state.load().busy);
+        assert!(manager.state.load().download.is_none());
         assert!(manager.begin().is_ok());
     }
     /// Reuses a receipt addressed through VFS without exposing the native storage root.
@@ -479,7 +498,7 @@ mod tests {
         operit_host_api::RuntimeStorageHost::writeBytes(storage.as_ref(), path, b"fixture")
             .unwrap();
         {
-            let mut state = manager.state.lock().unwrap();
+            let mut state = UpdateState::default();
             state.release = Some(ReleaseInfo {
                 version: "2.0.0".into(),
                 assetName: "native.pkg".into(),
@@ -497,6 +516,7 @@ mod tests {
                 vfsPath: VisualFileSystem::runtimePath(path).unwrap(),
                 installation: None,
             });
+            manager.state.store(Arc::new(state));
         }
         let info = manager.check(HostManager::new()).await.unwrap().unwrap();
         assert_eq!(info.version, "2.0.0");
@@ -518,7 +538,8 @@ mod tests {
     #[tokio::test]
     async fn restart_preparation_is_reused_without_another_host_request() {
         let manager = ApplicationUpdateManager::new();
-        manager.state.lock().unwrap().prepared = Some(PreparedUpdate {
+        let mut state = UpdateState::default();
+        state.prepared = Some(PreparedUpdate {
             version: "2.0.0".into(),
             receipt: "prepared-receipt".into(),
             vfsPath: "/operitapp/data/temp/application_updates/private-package.msi".into(),
@@ -530,6 +551,7 @@ mod tests {
                 details: "Update is ready".into(),
             }),
         });
+        manager.state.store(Arc::new(state));
         let result = manager
             .install("prepared-receipt".into(), HostManager::new())
             .await

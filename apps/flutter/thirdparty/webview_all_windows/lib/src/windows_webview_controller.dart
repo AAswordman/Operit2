@@ -30,6 +30,9 @@ enum WindowsPopupWindowPolicy {
 /// Pointer button accepted by a Windows browser compositor surface.
 enum WindowsBrowserSurfacePointerButton { none, primary, secondary, tertiary }
 
+/// Binary WebView2 screencast frame, separate from the on-demand raw capture.
+typedef WindowsBrowserStreamFrame = native_webview.WebviewStreamFrame;
+
 /// Browser compositor frame returned by the Windows WebView surface.
 class WindowsBrowserSurfaceFrame {
   /// Creates one browser compositor frame.
@@ -218,6 +221,7 @@ class WindowsWebViewController extends PlatformWebViewController {
   Future<void> resizeBrowserSurface(Size size, double scaleFactor) async {
     await _ensureInitialized();
     await _webviewController.setSurfaceSize(size, scaleFactor);
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   /// Moves the real WebView compositor cursor.
@@ -278,23 +282,27 @@ class WindowsWebViewController extends PlatformWebViewController {
     );
   }
 
-  /// Exposes browser-produced compressed frames to the owner Host.
-  Stream<String> get browserSurfaceStreamFrames =>
+  /// Exposes native JPEG frames to the owner Host.
+  Stream<WindowsBrowserStreamFrame> get browserSurfaceStreamFrames =>
       _webviewController.surfaceStreamFrames;
 
   /// Starts capture only after the real WebView is initialized.
   Future<void> startBrowserSurfaceStream() async {
     await _ensureInitialized();
     await _webviewController.startSurfaceStream();
+    // The engine commits the new DirectComposition content on its next frame.
+    WidgetsBinding.instance.scheduleFrame();
   }
 
-  /// Acknowledges local compositor output independently of remote presentation.
-  Future<void> acknowledgeBrowserSurfaceStream(int sessionId) =>
-      _webviewController.ackSurfaceStream(sessionId);
+  /// Adjusts the active encoder while retaining the same compositor target.
+  Future<void> setBrowserSurfaceMotion(bool motion) =>
+      _webviewController.setSurfaceMotion(motion);
 
   /// Releases continuous capture while preserving the browser session.
-  Future<void> stopBrowserSurfaceStream() =>
-      _webviewController.stopSurfaceStream();
+  Future<void> stopBrowserSurfaceStream() async {
+    await _webviewController.stopSurfaceStream();
+    WidgetsBinding.instance.scheduleFrame();
+  }
 
   /// Encodes an on-demand WebView2 viewport capture as PNG.
   @override
@@ -1008,10 +1016,58 @@ class WindowsWebViewController extends PlatformWebViewController {
     );
   }
 
+  bool _supportZoom = true;
+  bool? _builtInZoomControls;
+  late WindowsPopupWindowPolicy _popupPolicy = _windowsParams.popupWindowPolicy;
+  WindowsPopupWindowPolicy? _originalPopupPolicy;
+
+  /// Applies per-view WebView2 controls and restores the previous host policy.
   @override
-  Future<void> enableZoom(bool enabled) async {
+  Future<Set<String>> applyBrowserSettings(Map<String, Object?> changes) async {
+    final unsupported = <String>{};
+    for (final entry in changes.entries) {
+      final value = entry.value;
+      if (value != null && value is! bool) {
+        unsupported.add(entry.key);
+        continue;
+      }
+      switch (entry.key) {
+        case 'supportMultipleWindows':
+          if (value is bool) {
+            _originalPopupPolicy ??= _popupPolicy;
+            final singleWindow = _originalPopupPolicy == WindowsPopupWindowPolicy.deny
+                ? WindowsPopupWindowPolicy.deny
+                : WindowsPopupWindowPolicy.sameWindow;
+            await setPopupWindowPolicy(
+              value ? WindowsPopupWindowPolicy.allow : singleWindow,
+            );
+          } else if (_originalPopupPolicy case final policy?) {
+            await setPopupWindowPolicy(policy);
+            _originalPopupPolicy = null;
+          }
+        case 'builtInZoomControls':
+          _builtInZoomControls = value as bool?;
+          await _applyZoomControl();
+        default:
+          unsupported.add(entry.key);
+      }
+    }
+    return unsupported;
+  }
+
+  /// Keeps the independent zoom permission when the controls override is removed.
+  @override
+  Future<void> enableZoom(bool enabled) {
+    _supportZoom = enabled;
+    return _applyZoomControl();
+  }
+
+  /// WebView2 uses one switch for its built-in user zoom mechanisms.
+  Future<void> _applyZoomControl() async {
     await _ensureInitialized();
-    await _webviewController.setZoomControlEnabled(enabled);
+    await _webviewController.setZoomControlEnabled(
+      _supportZoom && _builtInZoomControls != false,
+    );
   }
 
   @override
@@ -1212,6 +1268,7 @@ class WindowsWebViewController extends PlatformWebViewController {
       WindowsPopupWindowPolicy.sameWindow =>
         native_types.WebviewPopupWindowPolicy.sameWindow,
     });
+    _popupPolicy = policy;
   }
 
   /// Sets the WebView2 zoom factor.

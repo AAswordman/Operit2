@@ -181,7 +181,33 @@ impl FileReference {
         let info = self.filesystem.fileExists(self.path.as_str()).ok()?;
         if !info.exists || !info.isDirectory { return None; }
         let path = FileSource::nativePath(self).ok()?;
-        url::Url::from_directory_path(path).ok().map(Into::into)
+        Self::nativeDirectoryUri(std::path::Path::new(&path))
+    }
+
+    /// Encode native path components individually so delimiters remain part of the filename.
+    fn nativeDirectoryUri(path: &std::path::Path) -> Option<String> {
+        use std::path::{Component, Prefix};
+        if !path.is_absolute() { return None; }
+        let mut uri = url::Url::parse("file:///").ok()?;
+        for component in path.components() {
+            match component {
+                Component::Prefix(prefix) => match prefix.kind() {
+                    Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+                        uri.path_segments_mut().ok()?.push(&format!("{}:", char::from(drive)));
+                    }
+                    Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                        uri.set_host(Some(server.to_str()?)).ok()?;
+                        uri.path_segments_mut().ok()?.push(share.to_str()?);
+                    }
+                    _ => return None,
+                },
+                Component::RootDir | Component::CurDir => {}
+                Component::Normal(name) => { uri.path_segments_mut().ok()?.push(name.to_str()?); }
+                Component::ParentDir => return None,
+            }
+        }
+        if !uri.path().ends_with('/') { uri.path_segments_mut().ok()?.push(""); }
+        Some(uri.into())
     }
 
     /// Captures a validated virtual file without resolving it to an operating-system path.
@@ -305,6 +331,18 @@ mod tests {
         assert_eq!(VfsPath::resolveAddress(None, &address).unwrap(), address);
         assert_eq!(files.localFilePath("peer-a://virtual/local/project/a.txt", Some("peer-b")).unwrap(), None);
         assert!(VfsPath::managedStoragePath("/app/workspaces/main/a.txt").is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Explicit directory exports preserve reserved characters and a trailing slash.
+    #[test]
+    fn directory_uri_encodes_the_native_mount_path() {
+        let (files, root) = filesystem();
+        let path = "/operitapp/data/files/a #100%";
+        files.makeDirectory(path, true).unwrap();
+        let directory = files.file(path).unwrap();
+        let expected = url::Url::from_directory_path(FileSource::nativePath(&directory).unwrap()).unwrap();
+        assert_eq!(directory.directoryUri().as_deref(), Some(expected.as_str()));
         std::fs::remove_dir_all(root).unwrap();
     }
 

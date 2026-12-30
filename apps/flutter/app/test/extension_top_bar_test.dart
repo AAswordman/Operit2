@@ -11,6 +11,60 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 
 /// Verifies the shell top bar shows only the current page's title and actions.
 void main() {
+  testWidgets('many app bar plugins share one scrollable phone menu', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final topBar = TopBarController();
+    final location = ValueNotifier(
+      _Location(
+        const _ListScreen(),
+        RouteEntry(instanceId: 'list', routeId: 'List'),
+      ),
+    );
+    addTearDown(topBar.dispose);
+    addTearDown(location.dispose);
+    final entries = List.generate(
+      24,
+      (i) => NavigationEntrySpec(
+        entryId: 'plugin.$i',
+        routeId: 'route.$i',
+        surface: NavigationSurface.appBar,
+        title: 'Plugin $i',
+        icon: Icons.mic,
+      ),
+    );
+    NavigationEntrySpec? selected;
+    await _pumpShell(
+      tester,
+      topBar,
+      location,
+      entries: entries,
+      onSelected: (entry) => selected = entry,
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Import'), findsOneWidget);
+    expect(find.byIcon(Icons.mic), findsNothing);
+    final menu = find.byIcon(Icons.extension_outlined);
+    expect(menu, findsOneWidget);
+    expect(
+      tester.getSize(find.byType(PopupMenuButton<NavigationEntrySpec>)).width,
+      36,
+    );
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    expect(find.text('Plugin 0').hitTestable(), findsOneWidget);
+    await tester.ensureVisible(find.text('Plugin 23'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Plugin 23'));
+    await tester.pumpAndSettle();
+    expect(selected, same(entries.last));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('updating an outgoing bar cannot clear the returning bar', (
     tester,
   ) async {
@@ -221,8 +275,10 @@ class _Location {
 Future<void> _pumpShell(
   WidgetTester tester,
   TopBarController topBar,
-  ValueNotifier<_Location> location,
-) async {
+  ValueNotifier<_Location> location, {
+  List<NavigationEntrySpec> entries = const [],
+  ValueChanged<NavigationEntrySpec>? onSelected,
+}) async {
   final layout = MainLayoutController();
   final router = AppRouterState(location.value.entry);
   addTearDown(layout.dispose);
@@ -252,10 +308,10 @@ Future<void> _pumpShell(
                 enableNavigationAnimation: true,
                 isNavigatingBack: current.navigatingBack,
                 topBarController: topBar,
-                appBarEntries: const <NavigationEntrySpec>[],
+                appBarEntries: entries,
                 onGoBack: () {},
                 onNavigationButtonPressed: () {},
-                onAppBarEntrySelected: (_) {},
+                onAppBarEntrySelected: (entry) => onSelected?.call(entry),
               ),
             ),
           ),

@@ -29,6 +29,7 @@ use operit_store::PreferencesDataStore::StateFlow;
 use operit_model::ChatTurnOptions::{ChatTurnContinuation, ChatTurnOptions};
 use operit_model::FunctionType::FunctionType;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
+use operit_store::dao::MessageDao::TranscriptFilter;
 use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
 use serde_json::{json, Value};
 
@@ -733,7 +734,19 @@ impl StandardChatManagerTool {
             Ok(None) => return toolError(tool, format!("Chat does not exist: {chatId}")),
             Err(error) => return toolError(tool, format!("Error loading chat: {error}")),
         }
-        match manager.loadChatTranscriptRange(&chatId, order == "desc", start, limit) {
+        let filter = match (optionalParameterValue(tool, "timestamps"), optionalParameterValue(tool, "through_timestamp")) {
+            (None, None) => TranscriptFilter::All,
+            (Some(keys), None) => match serde_json::from_str(&keys) {
+                Ok(timestamps) => TranscriptFilter::Timestamps(timestamps),
+                Err(error) => return toolError(tool, format!("Invalid timestamps: {error}")),
+            },
+            (None, Some(value)) => match value.parse() {
+                Ok(timestamp) => TranscriptFilter::Through(timestamp),
+                Err(error) => return toolError(tool, format!("Invalid through_timestamp: {error}")),
+            },
+            (Some(_), Some(_)) => return toolError(tool, "timestamps and through_timestamp are mutually exclusive".into()),
+        };
+        match manager.loadChatTranscriptRange(&chatId, order == "desc", start, limit, filter) {
             Ok(messages) => successData(
                 tool,
                 ToolResultData::ChatMessagesResultData(ChatMessagesResultData {

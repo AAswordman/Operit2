@@ -1,3 +1,4 @@
+use std::sync::Mutex;
 use super::*;
 use crate::UpdateHttp::tests::Callbacks;
 

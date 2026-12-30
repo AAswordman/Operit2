@@ -1,4 +1,7 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{json, Map, Value};
@@ -11,7 +14,7 @@ pub struct MCPBridgeClient {
     context: HostManager,
     serviceName: String,
     isConnected: AtomicBool,
-    lastConnectionFailureDetail: std::sync::Mutex<Option<String>>,
+    lastConnectionFailureDetail: ArcSwapOption<String>,
 }
 
 impl Clone for MCPBridgeClient {
@@ -20,9 +23,7 @@ impl Clone for MCPBridgeClient {
             context: self.context.clone(),
             serviceName: self.serviceName.clone(),
             isConnected: AtomicBool::new(self.isConnected.load(Ordering::SeqCst)),
-            lastConnectionFailureDetail: std::sync::Mutex::new(
-                self.getLastConnectionFailureDetail(),
-            ),
+            lastConnectionFailureDetail: ArcSwapOption::new(self.lastConnectionFailureDetail.load_full()),
         }
     }
 }
@@ -35,7 +36,7 @@ impl MCPBridgeClient {
             context,
             serviceName,
             isConnected: AtomicBool::new(false),
-            lastConnectionFailureDetail: std::sync::Mutex::new(None),
+            lastConnectionFailureDetail: ArcSwapOption::empty(),
         }
     }
 
@@ -308,25 +309,15 @@ impl MCPBridgeClient {
 
     #[allow(non_snake_case)]
     pub fn getLastConnectionFailureDetail(&self) -> Option<String> {
-        self.lastConnectionFailureDetail
-            .lock()
-            .expect("mcp client failure mutex poisoned")
-            .clone()
+        self.lastConnectionFailureDetail.load().as_deref().cloned()
     }
 
     #[allow(non_snake_case)]
     fn setLastConnectionFailureDetail(&self, detail: Option<String>) {
-        *self
-            .lastConnectionFailureDetail
-            .lock()
-            .expect("mcp client failure mutex poisoned") = detail.and_then(|text| {
-            let trimmed = text.trim().to_string();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed)
-            }
-        });
+        self.lastConnectionFailureDetail.store(detail.and_then(|text| {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| Arc::new(trimmed.to_owned()))
+        }));
     }
 
     #[allow(non_snake_case)]

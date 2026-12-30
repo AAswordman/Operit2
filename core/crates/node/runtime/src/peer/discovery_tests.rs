@@ -11,7 +11,7 @@ struct Discovery {
     scans: AtomicUsize,
     subscriptionAttempts: AtomicUsize,
     subscriptionFailures: Mutex<usize>,
-    scanGate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    snapshots: AtomicUsize,
 }
 struct Subscription(Arc<Mutex<Option<DiscoveryCallback>>>);
 impl DiscoverySubscription for Subscription {}
@@ -20,13 +20,14 @@ impl Drop for Subscription {
 }
 impl ServiceDiscoveryHost for Discovery {
     fn supportsAdvertisement(&self) -> bool { false }
-    fn discover(&self, service: &str, _: u64) -> HostResult<Vec<DiscoveredService>> {
+    /// Starts the discovery query for this Host.
+    fn startDiscovery<'a>(&'a self, service: &'a str) -> HostResult<DiscoverySnapshot<'a>> {
         assert_eq!(service, "_operit-link._tcp.local.");
         self.scans.fetch_add(1, Ordering::SeqCst);
-        if let Some(gate) = self.scanGate.lock().unwrap().as_ref() {
-            gate.recv_timeout(Duration::from_secs(10)).expect("blocked test scan released");
-        }
-        Ok(self.records.lock().unwrap().clone())
+        Ok(Box::new(|| {
+            self.snapshots.fetch_add(1, Ordering::SeqCst);
+            Ok(self.records.lock().unwrap().clone())
+        }))
     }
     fn subscribe(&self, service: &str, callback: DiscoveryCallback) -> HostResult<Box<dyn DiscoverySubscription>> {
         assert_eq!(service, "_operit-link._tcp.local.");
@@ -93,6 +94,27 @@ async fn waitUntil(mut ready: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !ready() { tokio::time::sleep(Duration::from_millis(20)).await; }
     }).await.expect("background reconnection completed");
+}
+
+/// The scan window yields to the caller and includes records arriving after query admission.
+#[tokio::test]
+async fn mdns_collects_records_during_async_window() {
+    let discovery = Arc::new(Discovery::default());
+    let client = service("client", Some(discovery.clone()));
+    assert!(client.discoverPeers(0).await.is_err());
+    assert_eq!(discovery.scans.load(Ordering::SeqCst), 0);
+    let scan = client.discoverPeers(200);
+    tokio::pin!(scan);
+    tokio::select! {
+        result = &mut scan => panic!("scan ended before collecting records: {result:?}"),
+        _ = waitUntil(|| discovery.scans.load(Ordering::SeqCst) == 1) => {}
+    }
+    assert_eq!(discovery.snapshots.load(Ordering::SeqCst), 0);
+    discovery.records.lock().unwrap().push(advertisement("server", "127.0.0.1:37195"));
+    let peers = scan.await.unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].nodeId, "server");
+    assert_eq!(discovery.snapshots.load(Ordering::SeqCst), 1);
 }
 
 /// A rejected handshake stops dialing all endpoints until the operator explicitly retries.
@@ -345,21 +367,19 @@ async fn mdns_does_not_refresh_for_a_live_peer() {
     server.stop().await.unwrap();
 }
 
-/// Stopping must not wait for a blocking scan or retain a subscription retried during that scan.
+/// Cancelling the collection window releases the subscription without reading a snapshot.
 #[tokio::test]
 async fn mdns_stop_during_refresh_releases_the_retried_subscription() {
     let discovery = Arc::new(Discovery::default());
     *discovery.subscriptionFailures.lock().unwrap() = 1;
-    let (release, gate) = std::sync::mpsc::channel();
-    *discovery.scanGate.lock().unwrap() = Some(gate);
     let client = service("client", Some(discovery.clone()));
     outbound(&client, "server");
     client.startAvailabilityWorker().unwrap();
     waitUntil(|| discovery.scans.load(Ordering::SeqCst) > 0).await;
     assert!(discovery.callback.lock().unwrap().is_some());
     let stopped = tokio::time::timeout(Duration::from_secs(1), client.stop()).await;
-    release.send(()).unwrap();
-    stopped.expect("stop must not wait for a blocking discovery scan").unwrap();
+    stopped.expect("stop must not wait for the discovery window").unwrap();
+    assert_eq!(discovery.snapshots.load(Ordering::SeqCst), 0);
     waitUntil(|| discovery.callback.lock().unwrap().is_none()).await;
 }
 

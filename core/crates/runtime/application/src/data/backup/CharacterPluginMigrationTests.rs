@@ -84,6 +84,47 @@ fn document(id: i64) -> (String, String, Value) {
     (collection, key, value)
 }
 
+/// The migration reads versions, not object bodies, and refuses stale writes.
+#[test]
+fn memory_page_reads_only_versions_and_rejects_a_stale_baseline() {
+    let fixture = Fixture::new();
+    let writer = fixture.writer();
+    let rows = [memory(1), memory(2)];
+    let initial = writer.pageMutations(&rows).unwrap();
+    assert!(initial.iter().all(|row| row.expected_version.is_none()));
+    writer.commit(initial).unwrap();
+    let page = writer.pageMutations(&rows).unwrap();
+    assert!(page.iter().all(|row| row.expected_version.is_some()));
+    let mut change = writer.pageMutations(&rows[..1]).unwrap();
+    change[0].value["record"]["title"] = json!("edited");
+    writer.commit(change).unwrap();
+    assert!(writer.commit(page).unwrap_err().contains("version conflict"));
+    assert_eq!(writer.get("memories", &rows[0].1).unwrap().unwrap()["value"]["record"]["title"], "edited");
+}
+
+/// Only successful chats are published; a conflicting destination keeps its draft.
+#[test]
+fn chat_binding_batches_preserve_conflicts_and_unfinished_chats() {
+    let fixture = Fixture::new();
+    let writer = fixture.writer();
+    let binding = json!({"cardId":"old"});
+    writer.stageChatDrafts(vec![("existing".into(), binding.clone())]).unwrap();
+    let mut issues = Vec::new();
+    writer.publishChatDrafts(&["existing".into()], &mut issues).unwrap();
+    let drafts = ["existing", "ready", "unfinished"].map(|id| (id.to_owned(), json!({"cardId":"new"})));
+    writer.stageChatDrafts(drafts.to_vec()).unwrap();
+    let conflicts = writer.stageChatDrafts(vec![("ready".into(), binding.clone())]).unwrap();
+    assert_eq!(conflicts, BTreeSet::from(["ready".to_owned()]));
+    writer.publishChatDrafts(&["existing".into(), "ready".into()], &mut issues).unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(writer.get("chat_bindings", "existing").unwrap().unwrap()["value"], binding);
+    assert!(writer.get("chat_drafts", "existing").unwrap().is_some());
+    assert!(writer.get("chat_drafts", "ready").unwrap().is_none());
+    assert!(writer.get("chat_bindings", "ready").unwrap().is_some());
+    assert!(writer.get("chat_bindings", "unfinished").unwrap().is_none());
+    assert!(writer.get("chat_drafts", "unfinished").unwrap().is_some());
+}
+
 /// Exercises actual bounded commits, exact identities, durable reopen, and once-only source adoption.
 #[test]
 fn json_owner_metadata_preserves_integer_counters_and_real_search_weights() {

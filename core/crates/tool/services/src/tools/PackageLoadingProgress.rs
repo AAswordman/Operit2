@@ -1,4 +1,6 @@
-use std::sync::{Mutex, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_store::PreferencesDataStore::{mutableStateFlow, MutableStateFlow, StateFlow};
@@ -14,13 +16,19 @@ pub const PLUGIN_LOAD_KIND_PACKAGE: &str = "package";
 pub const PLUGIN_LOAD_KIND_PLUGIN: &str = "plugin";
 pub const PLUGIN_LOAD_KIND_MCP: &str = "mcp";
 
-#[derive(Default)]
+#[derive(Clone, PartialEq)]
 struct PluginLoadingSessionState {
     generation: u64,
     active: bool,
 }
 
-static PLUGIN_LOADING_SESSION_STATE: OnceLock<Mutex<PluginLoadingSessionState>> = OnceLock::new();
+#[derive(Clone, PartialEq)]
+struct LoadingOverlay {
+    session: PluginLoadingSessionState,
+    progress: PluginLoadingProgress,
+}
+
+static LOADING_OVERLAY: ArcSwapOption<MutableStateFlow<LoadingOverlay>> = ArcSwapOption::const_empty();
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[allow(non_snake_case)]
@@ -64,12 +72,15 @@ impl PluginLoadingProgress {
     }
 }
 
-static PLUGIN_LOADING_PROGRESS_FLOW: OnceLock<MutableStateFlow<PluginLoadingProgress>> =
-    OnceLock::new();
-
-/// Returns the synchronized state for the current plugin loading session.
-fn pluginLoadingSessionState() -> &'static Mutex<PluginLoadingSessionState> {
-    PLUGIN_LOADING_SESSION_STATE.get_or_init(|| Mutex::new(PluginLoadingSessionState::default()))
+/// Returns the shared flow that publishes each session and its progress together.
+fn loadingOverlay() -> Arc<MutableStateFlow<LoadingOverlay>> {
+    if let Some(flow) = LOADING_OVERLAY.load_full() { return flow; }
+    let flow = Arc::new(mutableStateFlow(LoadingOverlay {
+        session: PluginLoadingSessionState { generation: 0, active: false },
+        progress: PluginLoadingProgress::idle(),
+    }));
+    LOADING_OVERLAY.rcu(|current| current.clone().or_else(|| Some(flow.clone())))
+        .unwrap_or(flow)
 }
 
 /// Returns the next unique generation for a plugin loading session.
@@ -91,20 +102,18 @@ fn canHideCompletedPluginLoadingSession(
         && (progress.phase == "complete_success" || progress.phase == "complete_with_failures")
 }
 
-fn pluginLoadingProgressFlow() -> &'static MutableStateFlow<PluginLoadingProgress> {
-    PLUGIN_LOADING_PROGRESS_FLOW.get_or_init(|| mutableStateFlow(PluginLoadingProgress::idle()))
-}
-
-fn updatePluginLoadingProgress<F>(update: F)
+/// Applies a progress mutation and derives its summary from the same snapshot.
+fn updatePluginLoadingProgress<F>(mut update: F)
 where
-    F: FnOnce(&mut PluginLoadingProgress),
+    F: FnMut(&mut PluginLoadingProgress),
 {
-    let mut current = pluginLoadingProgressFlow().value();
-    update(&mut current);
-    refreshDerivedCounts(&mut current);
-    pluginLoadingProgressFlow().set_value(current);
+    loadingOverlay().update(|overlay| {
+        update(&mut overlay.progress);
+        refreshDerivedCounts(&mut overlay.progress);
+    });
 }
 
+/// Derives counters and the current task from the rows in one progress update.
 fn refreshDerivedCounts(progress: &mut PluginLoadingProgress) {
     progress.pluginsTotal = progress.plugins.len() as i32;
     progress.pluginsStarted = progress
@@ -134,34 +143,25 @@ fn refreshDerivedCounts(progress: &mut PluginLoadingProgress) {
 
 /// Observes runtime package and plugin loading overlay state.
 pub fn observePluginLoadingProgress() -> StateFlow<PluginLoadingProgress> {
-    pluginLoadingProgressFlow().asStateFlow()
+    loadingOverlay().asStateFlow().map(|overlay| overlay.progress)
 }
 
 /// Returns whether a package/plugin load session is currently running.
 pub fn pluginLoadingSessionActive() -> bool {
-    pluginLoadingSessionState()
-        .lock()
-        .expect("plugin loading session mutex poisoned")
-        .active
+    loadingOverlay().value().session.active
 }
 
 /// Starts a visible loading session and returns its generation token.
 pub fn showPluginLoading() -> u64 {
-    let mut session = pluginLoadingSessionState()
-        .lock()
-        .expect("plugin loading session mutex poisoned");
-    session.generation = nextPluginLoadingGeneration(session.generation);
-    session.active = true;
-    let generation = session.generation;
-    pluginLoadingProgressFlow().set_value(PluginLoadingProgress {
-        visible: true,
-        forceExpanded: false,
-        progress: 0.0,
-        phase: "loading".to_string(),
-        currentTask: String::new(),
-        pluginsStarted: 0,
-        pluginsTotal: 0,
-        plugins: Vec::new(),
+    let mut generation = 0;
+    loadingOverlay().update(|overlay| {
+        generation = nextPluginLoadingGeneration(overlay.session.generation);
+        overlay.session = PluginLoadingSessionState { generation, active: true };
+        overlay.progress = PluginLoadingProgress {
+            visible: true,
+            phase: "loading".into(),
+            ..PluginLoadingProgress::idle()
+        };
     });
     AppLogger::trace("PluginLoading", &format!("event=session_start generation={generation}"));
     generation
@@ -169,9 +169,6 @@ pub fn showPluginLoading() -> u64 {
 
 /// Hides the overlay without stopping the in-flight load session.
 pub fn skipPluginLoading() {
-    let _session = pluginLoadingSessionState()
-        .lock()
-        .expect("plugin loading session mutex poisoned");
     updatePluginLoadingProgress(|current| {
         current.visible = false;
         current.forceExpanded = false;
@@ -282,70 +279,57 @@ pub fn appendPluginLoadingItemLog(id: &str, message: &str) {
 
 /// Finishes the matching load session and schedules its overlay hide.
 pub fn completePluginLoadingSession(generation: u64) {
-    let mut session = pluginLoadingSessionState()
-        .lock()
-        .expect("plugin loading session mutex poisoned");
-    if !session.active || session.generation != generation {
-        return;
-    }
-    session.active = false;
-    let current = pluginLoadingProgressFlow().value();
+    let mut completed = None;
+    let mut shouldHide = false;
+    loadingOverlay().update(|overlay| {
+        completed = None;
+        shouldHide = false;
+        if !overlay.session.active || overlay.session.generation != generation { return; }
+        overlay.session.active = false;
+        let progress = &mut overlay.progress;
+        completed = Some(progress.clone());
+        if !progress.visible { return; }
+        progress.forceExpanded = false;
+        if progress.plugins.is_empty() {
+            progress.visible = false;
+            return;
+        }
+        let hasFailures = progress.plugins.iter().any(|item| item.status == PLUGIN_LOAD_STATUS_FAILED);
+        progress.phase = if hasFailures { "complete_with_failures" } else { "complete_success" }.into();
+        refreshDerivedCounts(progress);
+        shouldHide = true;
+    });
+    let Some(current) = completed else { return; };
     AppLogger::trace("PluginLoading", &format!(
         "event=session_complete generation={generation} visible={} started={} total={} failures={}",
         current.visible, current.pluginsStarted, current.pluginsTotal,
         current.plugins.iter().filter(|item| item.status == PLUGIN_LOAD_STATUS_FAILED).count(),
     ));
-    if !current.visible {
-        return;
+    if shouldHide {
+        defaultHostRuntimeTaskSchedulerHost()
+            .scheduleDelayedHostRuntimeTask(
+                "plugin-loading-overlay-hide",
+                120,
+                Box::new(move || hidePluginLoadingIfSessionComplete(generation)),
+            )
+            .expect("plugin loading overlay hide task must be scheduled");
     }
-    let hasFailures = current
-        .plugins
-        .iter()
-        .any(|item| item.status == PLUGIN_LOAD_STATUS_FAILED);
-    if current.plugins.is_empty() {
-        updatePluginLoadingProgress(|progress| {
-            progress.visible = false;
-            progress.forceExpanded = false;
-        });
-        return;
-    }
-    updatePluginLoadingProgress(|progress| {
-        progress.progress = 1.0;
-        progress.currentTask = String::new();
-        if hasFailures {
-            progress.phase = "complete_with_failures".to_string();
-        } else {
-            progress.phase = "complete_success".to_string();
-        }
-        progress.forceExpanded = false;
-    });
-    defaultHostRuntimeTaskSchedulerHost()
-        .scheduleDelayedHostRuntimeTask(
-            "plugin-loading-overlay-hide",
-            120,
-            Box::new(move || hidePluginLoadingIfSessionComplete(generation)),
-        )
-        .expect("plugin loading overlay hide task must be scheduled");
 }
 
 /// Hides a completed session only while its generation still owns the overlay.
 fn hidePluginLoadingIfSessionComplete(generation: u64) {
-    let session = pluginLoadingSessionState()
-        .lock()
-        .expect("plugin loading session mutex poisoned");
-    let current = pluginLoadingProgressFlow().value();
-    if !canHideCompletedPluginLoadingSession(&session, &current, generation) {
-        AppLogger::trace("PluginLoading", &format!(
-            "event=hide_rejected generation={generation} currentGeneration={} active={} visible={} phase={}",
-            session.generation, session.active, current.visible, current.phase,
-        ));
-        return;
-    }
-    updatePluginLoadingProgress(|progress| {
-        progress.visible = false;
-        progress.forceExpanded = false;
+    let mut hidden = false;
+    loadingOverlay().update(|overlay| {
+        hidden = canHideCompletedPluginLoadingSession(&overlay.session, &overlay.progress, generation);
+        if hidden {
+            overlay.progress.visible = false;
+            overlay.progress.forceExpanded = false;
+            refreshDerivedCounts(&mut overlay.progress);
+        }
     });
-    AppLogger::trace("PluginLoading", &format!("event=overlay_hidden generation={generation}"));
+    if hidden {
+        AppLogger::trace("PluginLoading", &format!("event=overlay_hidden generation={generation}"));
+    }
 }
 
 #[cfg(test)]

@@ -41,7 +41,7 @@ def main():
         executable = work / 'smoke'
         runner = REPO / 'apps/flutter/app/ios/Runner'
         run(['xcrun', '--sdk', 'iphonesimulator', 'clang++', '-std=c++17', '-fobjc-arc', '-O2',
-             '-arch', 'arm64', '-mios-simulator-version-min=16.4', '-isysroot', sdk,
+             '-arch', 'arm64', '-mios-simulator-version-min=15.0', '-isysroot', sdk,
              '-I', REPO / 'hosts/common/operit-linux-runtime/backends/arm64/include', '-I', runner,
              REPO / 'tools/tests/fixtures/arm64_simulator_smoke.mm', runner / 'Arm64RootFilesystem.mm',
              library, '-lresolv', '-lz', '-framework', 'Foundation', '-o', executable])

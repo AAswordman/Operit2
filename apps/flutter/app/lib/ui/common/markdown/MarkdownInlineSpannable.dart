@@ -7,7 +7,9 @@ import 'package:flutter/gestures.dart';
 import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 
 import 'MarkdownCodeTypeface.dart';
+import 'MarkdownDialogScope.dart';
 import 'MarkdownFootnotes.dart';
+import 'MarkdownImageRenderer.dart';
 import 'MarkdownLatexBlock.dart';
 import 'MarkdownLink.dart';
 import 'MarkdownNodeGrouper.dart';
@@ -84,6 +86,19 @@ InlineSpan _inlineSpan(
   PlaceholderAlignment inlineMathAlignment, [
   String? linkUrl,
 ]) {
+  if (node.type == MarkdownNodeType.image) {
+    return WidgetSpan(
+      alignment: PlaceholderAlignment.middle,
+      // Bound intrinsic table measurements before the image loads.
+      child: SizedBox(
+        width: 180,
+        child: MarkdownImageRenderer(
+          imageMarkdown: node.content.trim(),
+          textColor: inherited.color ?? Colors.black,
+        ),
+      ),
+    );
+  }
   if (node.type == MarkdownNodeType.footnoteReference) {
     return WidgetSpan(
       alignment: PlaceholderAlignment.baseline,
@@ -158,31 +173,35 @@ InlineSpan _inlineSpan(
       ],
     );
   }
-  final scope = linkUrl == null ? null : MarkdownFileScope.maybeOf(context);
-  final file = linkUrl == null || scope == null
+  final file = linkUrl == null || MarkdownFileScope.maybeOf(context) == null
       ? null
       : markdownFileLinkPath(linkUrl);
   return TextSpan(
     text: node.type == MarkdownNodeType.htmlBreak ? '\n' : node.content,
     style: style,
-    recognizer: linkUrl == null
+    recognizer: linkUrl == null || !MarkdownDialogScope.enabledOf(context)
         ? null
         : gestures.recognizerFor(
             linkUrl,
-            (url) => openMarkdownFileLink(
-              url,
-              scope?.clients,
-              onLinkClick: onLinkClick,
-              onOpenFile: MarkdownLinkScope.maybeOf(context)?.onOpenFile,
-              basePath: scope?.basePath,
-              nodeId: scope?.nodeId,
-            ),
+            (url) {
+              // Cached spans can outlive the transition from live to saved parts.
+              final scope = MarkdownFileScope.maybeOf(context);
+              openMarkdownFileLink(
+                url,
+                scope?.clients,
+                onLinkClick: onLinkClick,
+                onOpenFile: MarkdownLinkScope.maybeOf(context)?.onOpenFile,
+                basePath: scope?.basePath,
+                nodeId: scope?.nodeId,
+                liveChatId: scope?.liveChatId,
+              );
+            },
             onSecondaryTapUp: file == null
                 ? null
                 : (details) => showMarkdownFileMenu(
                     context,
                     details.globalPosition,
-                    scope!,
+                    MarkdownFileScope.maybeOf(context)!,
                     file,
                   ),
           ),

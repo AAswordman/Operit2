@@ -125,6 +125,9 @@ fn decodeOperit1ObjectBoxKey(key: &[u8]) -> Result<Option<(u32, u32, Vec<i64>)>,
     Ok(Some((kind, model_id, ids)))
 }
 
+/// Groups pending extractions by source chat across all imported memory owners.
+type Operit1Candidates = BTreeMap<String, Vec<(String, Value)>>;
+
 /// Reads full Operit1 entities into plugin records instead of passing through the lossy portable memory export.
 #[allow(non_snake_case)]
 fn buildOperit1PluginMemoryRecords(
@@ -133,20 +136,16 @@ fn buildOperit1PluginMemoryRecords(
     length: u64,
     owner: &str,
     plan: &SnapshotFileImportPlan,
-    archive: &OperitChatArchive,
+    candidates: &mut Operit1Candidates,
     producerNodeId: &str,
 ) -> Result<(Vec<(String, String, Value)>, i32, i32), String> {
-    use crate::data::backup::CharacterPluginMigration::{
-        migrateCandidateTrigger, ownerRecord, CandidateSourceState,
-    };
+    use crate::data::backup::CharacterPluginMigration::ownerRecord;
     let mut memories = BTreeMap::<i64, Value>::new();
     let mut links = Vec::new();
     let mut tags = BTreeMap::<i64, Value>::new();
     let mut properties = BTreeMap::<i64, Value>::new();
     let mut chunks = Vec::<(i64, Value)>::new();
-    let mut candidates = Vec::new();
     let mut relations = BTreeSet::new();
-    let mut dropped_candidates = 0usize;
     // Native ObjectBox encodes (kind << 26) | (model ID << 2) | width/direction flags.
     // Treating kind 8 indexes as kind 2 relations mislabels MemoryLink IDs as property IDs.
     visitLmdbRecords(storage, path, length, &mut |key, bytes| {
@@ -196,28 +195,9 @@ fn buildOperit1PluginMemoryRecords(
                 let chat = table.requiredString(1, "MemoryAutoSaveCandidate.chatId")?;
                 let timestamp =
                     table.requiredI64(2, "MemoryAutoSaveCandidate.triggerMessageTimestamp")?;
-                let messages = archive
-                    .chats
-                    .iter()
-                    .filter(|entry| entry.id == chat)
-                    .flat_map(|entry| &entry.messages)
-                    .map(|message| (
-                        message.baseMessage.timestamp,
-                        i64::from(message.baseMessage.selectedVariantIndex),
-                        message.baseMessage.sender.clone(),
-                    ))
-                    .collect::<Vec<_>>();
-                let mut candidate = serde_json::json!({"id":table.requiredI64(0,"MemoryAutoSaveCandidate.id")?,"producerNodeId":producerNodeId,"chatId":chat,"triggerMessageTimestamp":timestamp,
+                let candidate = serde_json::json!({"id":table.requiredI64(0,"MemoryAutoSaveCandidate.id")?,"producerNodeId":producerNodeId,"chatId":chat,"triggerMessageTimestamp":timestamp,
                     "createdAt":table.requiredI64(3,"MemoryAutoSaveCandidate.createdAt")?,"updatedAt":table.requiredI64(4,"MemoryAutoSaveCandidate.updatedAt")?,"status":table.requiredString(5,"MemoryAutoSaveCandidate.status")?,"attemptCount":table.scalarI32(6,"MemoryAutoSaveCandidate.attemptCount")?,"lastError":table.requiredString(7,"MemoryAutoSaveCandidate.lastError")?,"sourceType":table.requiredString(8,"MemoryAutoSaveCandidate.sourceType")?});
-                // The retired app deleted chats without clearing their queued extractions, and the
-                // plugin requires a resolvable source revision, so stale queue records are dropped.
-                if migrateCandidateTrigger(&mut candidate, &messages)?
-                    == CandidateSourceState::Unresolvable
-                {
-                    dropped_candidates += 1;
-                } else {
-                    candidates.push(candidate);
-                }
+                candidates.entry(chat).or_default().push((owner.to_owned(), candidate));
             }
             (2, relation_id) => {
                 if !bytes.is_empty() { return Err("Invalid Operit1 ObjectBox relation value".to_string()); }
@@ -274,17 +254,14 @@ fn buildOperit1PluginMemoryRecords(
         chunk["memoryUuid"] = memory["uuid"].clone();
         records.push(ownerRecord("chunks", owner, chunk)?);
     }
-    if dropped_relationships > 0 || dropped_chunks > 0 || dropped_candidates > 0 {
+    if dropped_relationships > 0 || dropped_chunks > 0 {
         use operit_util::AppLogger::AppLogger;
         AppLogger::w(
             "Operit1SnapshotImport",
             &format!(
-                "owner={owner} dropped {dropped_relationships} relationships, {dropped_chunks} document chunks and {dropped_candidates} queued memory extractions whose legacy source was deleted"
+                "owner={owner} dropped {dropped_relationships} relationships and {dropped_chunks} document chunks whose legacy source was deleted"
             ),
         );
-    }
-    for candidate in candidates {
-        records.push(ownerRecord("candidates", owner, candidate)?);
     }
     for memory in memories.into_values() {
         records.push(ownerRecord("memories", owner, memory)?);

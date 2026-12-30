@@ -1,5 +1,5 @@
 //! Live files back content hashes; only received or otherwise unmaterialized bytes need a blob.
-use super::{journal::{Journal, text}, Revision};
+use super::journal::{Journal, text};
 use crate::SyncBlobIo::{RuntimeFileSyncReference, validateBlobReference};
 use crate::SyncOperationStore::{SyncOperation, SyncOperationStoreError as Error};
 use operit_host_api::{RuntimeSqliteTransaction, RuntimeStorageHost, SqliteValue};
@@ -58,6 +58,16 @@ impl Journal {
         })
     }
 
+    /// Only materialized files with no pending replay can originate external edits.
+    pub(crate) fn tracked_file_sources(&mut self) -> Result<Vec<FileSource>, Error> {
+        self.0.query("SELECT path,hash,size,modified_at FROM sync_file_sources s
+            WHERE NOT EXISTS (SELECT 1 FROM originals o JOIN journal_work w ON w.id=o.id
+                WHERE o.domain='runtime_file' AND o.target=s.path)", vec![])?
+            .iter().map(|row| Ok(FileSource { path: row.valueAt(0)?.asString()?,
+                reference: RuntimeFileSyncReference { contentHash: row.valueAt(1)?.asString()?, size: row.valueAt(2)?.asI64()? },
+                modified_at: row.valueAt(3)?.asI64()? })).collect()
+    }
+
     pub(crate) fn file_sources(&mut self, hash: &str) -> Result<Vec<FileSource>, Error> {
         self.0.query("SELECT path,size,modified_at FROM sync_file_sources WHERE hash=?1", vec![text(hash)])?
             .iter().map(|row| Ok(FileSource { path: row.valueAt(0)?.asString()?,
@@ -81,12 +91,37 @@ impl Journal {
     /// Complete replacement states cover older completed originals, never pending reception.
     pub(crate) fn compact_file(tx: &mut dyn RuntimeSqliteTransaction, operation: &SyncOperation) -> Result<(), Error> {
         if !crate::RuntimeFileSyncStore::RuntimeFileSyncStore::isCompleteState(operation) { return Ok(()); }
-        let order = Revision::fromOperation(operation);
-        let ids = tx.query("SELECT id FROM applied_originals WHERE domain='runtime_file' AND target=?1 AND id<>?2
-            AND (business_time,origin,sequence)<=(?3,?4,?5)", vec![text(&operation.entityId), text(&operation.opId),
-                SqliteValue::Integer(order.createdAt), text(&order.originDeviceId), SqliteValue::Integer(order.sequence)])?
-            .iter().map(|row| Ok(row.valueAt(0)?.asString()?)).collect::<Result<Vec<_>,Error>>()?;
+        Self::retire_superseded_files(tx, &operation.entityId)
+    }
+
+    /// Keep the highest applied revision regardless of arrival order, including tombstones.
+    fn retire_superseded_files(tx: &mut dyn RuntimeSqliteTransaction, path: &str) -> Result<(), Error> {
+        let rows = tx.query(
+            "SELECT id FROM applied_originals WHERE domain='runtime_file' AND target=?1
+                AND json_extract(original,'$.entityType')='file'
+                AND json_extract(original,'$.semantics')='entity_state'
+                AND json_extract(original,'$.operation') IN ('upsert','delete')
+             ORDER BY business_time DESC, origin DESC, sequence DESC LIMIT -1 OFFSET 1",
+            vec![text(path)],
+        )?;
+        let ids = rows.iter().map(|row| row.valueAt(0)?.asString()).collect::<Result<Vec<_>, _>>()?;
         Self::retire_ids(tx, ids)
+    }
+
+    /// Older journals could retain late arrivals even after a newer file was applied.
+    fn migrate_file_winners(&mut self) -> Result<(), Error> {
+        if !self.0.query("SELECT 1 FROM journal_meta WHERE key='file_winners'", vec![])?.is_empty() {
+            return Ok(());
+        }
+        self.transaction(|tx| {
+            let paths = tx.query("SELECT target FROM applied_originals WHERE domain='runtime_file'
+                GROUP BY target HAVING count(*) > 1", vec![])?;
+            for row in paths {
+                Self::retire_superseded_files(tx, &row.valueAt(0)?.asString()?)?;
+            }
+            tx.execute("INSERT INTO journal_meta VALUES('file_winners','1')", vec![])?;
+            Ok(())
+        })
     }
 
     /// Publish a local content pointer in the same SQL commit as its immutable operation.
@@ -115,6 +150,12 @@ impl Journal {
 
     /// Upgrade old snapshots once. Validate the live winner before discarding any of its copies.
     pub(crate) fn migrate_file_index(&mut self, host: &dyn RuntimeStorageHost) -> Result<(), Error> {
+        self.initialize_live_file_index(host)?;
+        self.migrate_file_winners()
+    }
+
+    /// Index legacy references and queue their carriers before any originals are retired.
+    fn initialize_live_file_index(&mut self, host: &dyn RuntimeStorageHost) -> Result<(), Error> {
         if !self.0.query("SELECT 1 FROM journal_meta WHERE key='live_file_index'", vec![])?.is_empty() { return Ok(()); }
         self.transaction(|tx| {
             tx.execute("INSERT OR IGNORE INTO sync_blob_references SELECT j.value,o.id FROM originals o,json_tree(o.original) j

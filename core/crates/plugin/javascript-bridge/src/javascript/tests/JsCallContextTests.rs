@@ -21,7 +21,7 @@ fn native_context(host: Arc<dyn JsExecutionHost>, owner: &str) -> engine::JsCall
         runtimeKind: None,
         intermediateCallback: engine::JsIntermediateCallback::Text(None),
         executionListener: None,
-        envOverrides: Arc::new(Mutex::new(BTreeMap::new())),
+        envOverrides: Arc::new(arc_swap::ArcSwap::from_pointee(BTreeMap::new())),
         environmentOwner: None,
         textResourceSource: engine::JsTextResourceSource::Snapshot(page_resources(owner)),
         ipcTiming: None,

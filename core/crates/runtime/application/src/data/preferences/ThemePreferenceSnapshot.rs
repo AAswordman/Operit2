@@ -508,6 +508,16 @@ pub(crate) const EXTENDED_SNAPSHOT_FIELDS: &[SnapshotField] = &[
         kind: FieldKind::Number { min: 0.0, max: 24.0 },
     },
     SnapshotField {
+        json_key: "userAvatarSize",
+        preference_key: "user_avatar_size",
+        kind: FieldKind::Number { min: 24.0, max: 64.0 },
+    },
+    SnapshotField {
+        json_key: "aiAvatarSize",
+        preference_key: "ai_avatar_size",
+        kind: FieldKind::Number { min: 24.0, max: 64.0 },
+    },
+    SnapshotField {
         json_key: "aiMarkdownLineHeight",
         preference_key: "ai_markdown_line_height",
         kind: FieldKind::Number { min: 1.0, max: 2.5 },
@@ -816,6 +826,8 @@ pub(crate) fn migrationThemeDefaults() -> Result<BTreeMap<String, Value>, Prefer
   "aiMarkdownLineHeight": 1.6,
   "aiMarkdownLetterSpacing": 0.35,
   "customUserAvatarUri": null,
+  "userAvatarSize": 32,
+  "aiAvatarSize": 32,
   "avatarShape": "circle",
   "avatarCornerRadius": 8,
   "useCustomFont": false,

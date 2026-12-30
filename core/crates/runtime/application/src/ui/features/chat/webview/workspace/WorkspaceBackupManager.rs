@@ -1,6 +1,7 @@
+use arc_swap::{ArcSwap, ArcSwapOption};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Weak};
 
 use operit_host_api::FindFilesRequest;
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,6 @@ use sha2::{Digest, Sha256};
 
 use crate::ui::features::chat::webview::workspace::process::GitIgnoreFilter::GitIgnoreFilter;
 use operit_host_api::HostManager::HostManager;
-use operit_vfs::VfsPath;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::AIToolHook::AIToolHook;
@@ -54,7 +54,7 @@ struct TurnFileSnapshot {
 }
 
 /// The only snapshot kept for a chat: the most recent turn that touched files.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct WorkspaceTurnSnapshot {
     turnTimestamp: i64,
     workspacePath: String,
@@ -92,11 +92,63 @@ pub struct WorkspaceBackupManager {
     context: HostManager,
 }
 
+#[derive(Clone, Default)]
+struct CapturedPaths {
+    files: BTreeMap<String, Capture>,
+    objects: BTreeMap<String, Arc<[u8]>>,
+}
+
+#[derive(Clone, Default)]
 struct WorkspaceToolHookState {
-    initialized: bool,
-    beforeFiles: BTreeMap<String, Capture>,
+    before: CapturedPaths,
     affectedPaths: BTreeSet<String>,
-    gitignoreRules: Vec<String>,
+    gitignoreRules: Option<Vec<String>>,
+}
+
+type BackupWrite = Arc<dyn Fn() + Send + Sync>;
+type BackupScopeKey = (usize, String);
+
+#[derive(Default)]
+struct BackupWrites {
+    draining: bool,
+    pending: Vec<BackupWrite>,
+}
+
+type BackupWriter = ArcSwap<BackupWrites>;
+static BACKUP_WRITERS: ArcSwapOption<BTreeMap<BackupScopeKey, Weak<BackupWriter>>> =
+    ArcSwapOption::const_empty();
+
+/// Queues a filesystem mutation. The first submitter drains accepted work in order.
+fn enqueueBackupWrite(key: BackupScopeKey, write: BackupWrite) {
+    let candidate = Arc::new(BackupWriter::from_pointee(BackupWrites::default()));
+    let mut writer = candidate.clone();
+    BACKUP_WRITERS.rcu(|current| {
+        let mut next = current.as_deref().cloned().unwrap_or_default();
+        next.retain(|_, entry| entry.strong_count() > 0);
+        writer = next.get(&key).and_then(Weak::upgrade).unwrap_or_else(|| candidate.clone());
+        next.insert(key.clone(), Arc::downgrade(&writer));
+        Some(Arc::new(next))
+    });
+    let before = writer.rcu(|current| {
+        let mut pending = current.pending.clone();
+        pending.push(write.clone());
+        BackupWrites { draining: true, pending }
+    });
+    if before.draining {
+        return;
+    }
+    loop {
+        let batch = writer.rcu(|current| BackupWrites {
+            draining: !current.pending.is_empty(),
+            pending: Vec::new(),
+        });
+        if batch.pending.is_empty() {
+            return;
+        }
+        for write in &batch.pending {
+            write();
+        }
+    }
 }
 
 pub struct WorkspaceToolHookSession {
@@ -106,7 +158,7 @@ pub struct WorkspaceToolHookSession {
     messageTimestamp: i64,
     chatScopeId: Option<String>,
     closed: AtomicBool,
-    state: Mutex<WorkspaceToolHookState>,
+    state: ArcSwapOption<WorkspaceToolHookState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,7 +183,7 @@ impl ToolHookRegistry for AIToolHandler {
 
 /// Owns one registration shared with the chat's explicit cancellation path.
 pub struct WorkspaceToolHookRegistration<R: ToolHookRegistry> {
-    session: Mutex<Option<(Arc<WorkspaceToolHookSession>, R)>>,
+    session: ArcSwapOption<(Arc<WorkspaceToolHookSession>, R)>,
 }
 
 impl<R: ToolHookRegistry> std::fmt::Debug for WorkspaceToolHookRegistration<R> {
@@ -144,8 +196,10 @@ impl<R: ToolHookRegistry> std::fmt::Debug for WorkspaceToolHookRegistration<R> {
 impl<R: ToolHookRegistry> WorkspaceToolHookRegistration<R> {
     /// Unregisters and finalizes once, serializing concurrent completion and cancellation.
     pub fn close(&self) {
-        let mut registration = self.session.lock().expect("workspace hook registration mutex poisoned");
-        if let Some((session, mut handler)) = registration.take() {
+        if let Some(registration) = self.session.swap(None) {
+            // Only this swap can obtain the sole owning reference.
+            let (session, mut handler) = Arc::into_inner(registration)
+                .expect("workspace hook registration has no other owners");
             handler.removeToolHook(session.hookId());
             session.close();
         }
@@ -162,7 +216,7 @@ impl<R: ToolHookRegistry> WorkspaceToolHookDropGuard<R> {
     pub fn new(session: Option<Arc<WorkspaceToolHookSession>>, handler: R) -> Self {
         Self {
             registration: Arc::new(WorkspaceToolHookRegistration {
-                session: Mutex::new(session.map(|session| (session, handler))),
+                session: ArcSwapOption::from_pointee(session.map(|session| (session, handler))),
             }),
         }
     }
@@ -206,12 +260,7 @@ impl WorkspaceBackupManager {
             messageTimestamp,
             chatScopeId: chatId,
             closed: AtomicBool::new(false),
-            state: Mutex::new(WorkspaceToolHookState {
-                initialized: false,
-                beforeFiles: BTreeMap::new(),
-                affectedPaths: BTreeSet::new(),
-                gitignoreRules: Vec::new(),
-            }),
+            state: ArcSwapOption::from_pointee(WorkspaceToolHookState::default()),
         })
     }
 
@@ -297,18 +346,22 @@ impl WorkspaceBackupManager {
             let _ = vfs.deleteFile(&targetPath, false);
         }
 
-        // Keep the timestamp as a watermark so older messages stay unavailable.
-        let _ = vfs.deleteFile(&objectsDir, true);
-        ensureDirectory(&vfs, &objectsDir);
-        self.saveTurnSnapshot(
-            &vfs,
-            chatId.as_deref(),
-            &WorkspaceTurnSnapshot {
-                turnTimestamp: snapshot.turnTimestamp,
-                workspacePath: snapshot.workspacePath,
-                files: BTreeMap::new(),
-            },
-        );
+        // Leave a watermark only if this is still the retained snapshot.
+        let manager = self.clone();
+        let key = self.backupScopeKey(&workspacePath, chatId.as_deref());
+        enqueueBackupWrite(key, Arc::new(move || {
+            let current = manager.loadTurnSnapshot(&vfs, &workspacePath, chatId.as_deref());
+            if current.as_ref() == Some(&snapshot) {
+                let watermark = WorkspaceTurnSnapshot {
+                    turnTimestamp: snapshot.turnTimestamp,
+                    workspacePath: snapshot.workspacePath.clone(),
+                    files: BTreeMap::new(),
+                };
+                if manager.saveTurnSnapshot(&vfs, chatId.as_deref(), &watermark).is_ok() {
+                    manager.removeUnusedObjects(&vfs, &objectsDir, &snapshot, &watermark);
+                }
+            }
+        }));
         WorkspaceRewindOutcome::Restored
     }
 
@@ -316,7 +369,18 @@ impl WorkspaceBackupManager {
     #[allow(non_snake_case)]
     pub fn deleteChatState(&self, workspacePath: String, chatId: Option<String>) {
         let vfs = self.vfs();
-        let _ = vfs.deleteFile(&self.chatBackupDir(&workspacePath, chatId.as_deref()), true);
+        let dir = self.chatBackupDir(&workspacePath, chatId.as_deref());
+        enqueueBackupWrite(self.backupScopeKey(&workspacePath, chatId.as_deref()), Arc::new(move || {
+            let _ = vfs.deleteFile(&dir, true);
+        }));
+    }
+
+    /// Identifies a chat's backup files within their owning storage namespace.
+    fn backupScopeKey(&self, workspacePath: &str, chatId: Option<&str>) -> BackupScopeKey {
+        let root = self.context.runtimeStorageHost.as_ref()
+            .map(|storage| Arc::as_ptr(storage) as *const () as usize)
+            .expect("workspace backup requires runtime storage");
+        (root, self.chatBackupDir(workspacePath, chatId))
     }
 
     fn vfs(&self) -> VisualFileSystem {
@@ -351,81 +415,78 @@ impl WorkspaceBackupManager {
         serde_json::from_str(&content).ok()
     }
 
+    /// Publishes a snapshot after every referenced object has been stored.
     fn saveTurnSnapshot(
         &self,
         vfs: &VisualFileSystem,
         chatId: Option<&str>,
         snapshot: &WorkspaceTurnSnapshot,
-    ) {
-        ensureDirectory(vfs, &self.chatBackupDir(&snapshot.workspacePath, chatId));
-        let content =
-            serde_json::to_string(snapshot).expect("WorkspaceTurnSnapshot must serialize");
-        let _ = vfs.writeFile(
-            &self.statePath(&snapshot.workspacePath, chatId),
-            &content,
-            false,
-        );
+    ) -> Result<(), String> {
+        let content = serde_json::to_string(snapshot).map_err(|error| error.to_string())?;
+        vfs.writeFile(&self.statePath(&snapshot.workspacePath, chatId), &content, false)
     }
 
-    /// Starts a new editing turn and discards the previous turn's snapshot.
-    fn beginTurn(
-        &self,
-        vfs: &VisualFileSystem,
-        workspacePath: &str,
-        messageTimestamp: i64,
-        chatId: Option<&str>,
-    ) -> Option<Vec<String>> {
-        let workspaceInfo = vfs.fileExists(workspacePath).ok()?;
-        if !workspaceInfo.exists || !workspaceInfo.isDirectory {
-            return None;
-        }
-        let objectsDir = self.objectsDir(workspacePath, chatId);
-        let _ = vfs.deleteFile(&objectsDir, true);
-        ensureDirectory(vfs, &objectsDir);
-        self.saveTurnSnapshot(
-            vfs,
-            chatId,
-            &WorkspaceTurnSnapshot {
-                turnTimestamp: messageTimestamp,
-                workspacePath: normalizeWorkspacePath(workspacePath),
-                files: BTreeMap::new(),
-            },
-        );
-        Some(self.loadGitignoreRulesProvider(vfs, workspacePath))
+    /// Reads the workspace configuration lazily without changing the retained snapshot.
+    fn beginTurn(&self, vfs: &VisualFileSystem, workspacePath: &str) -> Option<Vec<String>> {
+        let workspace = vfs.fileExists(workspacePath).ok()?;
+        (workspace.exists && workspace.isDirectory)
+            .then(|| self.loadGitignoreRulesProvider(vfs, workspacePath))
     }
 
-    /// Captures after-state once, when the turn ends, and persists the changes.
+    /// Persists the closed turn and retires only objects absent from the committed manifest.
     fn finalizeTurn(
         &self,
-        vfs: &VisualFileSystem,
-        workspacePath: &str,
-        messageTimestamp: i64,
-        chatId: Option<&str>,
-        gitignoreRules: &[String],
-        beforeFiles: &BTreeMap<String, Capture>,
-        affectedPaths: &BTreeSet<String>,
+        vfs: VisualFileSystem,
+        chatId: Option<String>,
+        snapshot: WorkspaceTurnSnapshot,
+        before: CapturedPaths,
+        after: CapturedPaths,
     ) {
-        let objectsDir = self.objectsDir(workspacePath, chatId);
-        let mut afterFiles = BTreeMap::new();
-        for path in affectedPaths {
-            self.capturePath(
-                vfs,
-                workspacePath,
-                path,
-                gitignoreRules,
-                &objectsDir,
-                &mut afterFiles,
-            );
+        let manager = self.clone();
+        let key = self.backupScopeKey(&snapshot.workspacePath, chatId.as_deref());
+        enqueueBackupWrite(key, Arc::new(move || {
+            let chatId = chatId.as_deref();
+            let previous = manager.loadTurnSnapshot(&vfs, &snapshot.workspacePath, chatId);
+            if previous.as_ref().is_some_and(|previous| previous.turnTimestamp > snapshot.turnTimestamp) {
+                return;
+            }
+            let objectsDir = manager.objectsDir(&snapshot.workspacePath, chatId);
+            ensureDirectory(&vfs, &objectsDir);
+            for hash in snapshotHashes(&snapshot) {
+                let target = joinPath(&objectsDir, hash);
+                if vfs.fileExists(&target).is_ok_and(|info| info.exists) {
+                    continue;
+                }
+                let bytes = before.objects.get(hash).or_else(|| after.objects.get(hash))
+                    .expect("retained hashes come from captured objects");
+                if let Err(error) = vfs.writeFileBytes(&target, bytes) {
+                    operit_util::AppLogger::AppLogger::e("WorkspaceBackupManager", &error);
+                    return;
+                }
+            }
+            match manager.saveTurnSnapshot(&vfs, chatId, &snapshot) {
+                Ok(()) => {
+                    if let Some(previous) = previous {
+                        manager.removeUnusedObjects(&vfs, &objectsDir, &previous, &snapshot);
+                    }
+                }
+                Err(error) => { operit_util::AppLogger::AppLogger::e("WorkspaceBackupManager", &error); }
+            }
+        }));
+    }
+
+    /// Removes objects superseded by a successful commit after checking current references.
+    fn removeUnusedObjects(
+        &self,
+        vfs: &VisualFileSystem,
+        objectsDir: &str,
+        previous: &WorkspaceTurnSnapshot,
+        current: &WorkspaceTurnSnapshot,
+    ) {
+        let retained = snapshotHashes(current);
+        for hash in snapshotHashes(previous).difference(&retained) {
+            let _ = vfs.deleteFile(&joinPath(objectsDir, hash), false);
         }
-        self.saveTurnSnapshot(
-            vfs,
-            chatId,
-            &WorkspaceTurnSnapshot {
-                turnTimestamp: messageTimestamp,
-                workspacePath: normalizeWorkspacePath(workspacePath),
-                files: mergeTurnFiles(beforeFiles, &afterFiles),
-            },
-        );
     }
 
     /// Captures one affected path; the first capture of a file wins in a turn.
@@ -435,8 +496,7 @@ impl WorkspaceBackupManager {
         workspacePath: &str,
         targetPath: &str,
         gitignoreRules: &[String],
-        objectsDir: &str,
-        captures: &mut BTreeMap<String, Capture>,
+        captures: &mut CapturedPaths,
     ) {
         let normalizedTargetPath = targetPath.trim().trim_end_matches('/');
         let Some(relativeTarget) = makeRelativePath(workspacePath, normalizedTargetPath) else {
@@ -458,14 +518,10 @@ impl WorkspaceBackupManager {
                 let Some(relativeChildPath) = makeRelativePath(workspacePath, &childPath) else {
                     continue;
                 };
-                if captures.contains_key(&relativeChildPath) {
+                if captures.files.contains_key(&relativeChildPath) {
                     continue;
                 }
-                let capture = match self.snapshotFile(vfs, &childPath, objectsDir) {
-                    Some(hash) => Capture::Present(hash),
-                    None => Capture::Unknown,
-                };
-                captures.insert(relativeChildPath, capture);
+                captureFile(vfs, &childPath, relativeChildPath, captures);
             }
             return;
         }
@@ -478,14 +534,10 @@ impl WorkspaceBackupManager {
         {
             return;
         }
-        if captures.contains_key(&relativeTarget) {
+        if captures.files.contains_key(&relativeTarget) {
             return;
         }
-        let capture = match self.snapshotFile(vfs, normalizedTargetPath, objectsDir) {
-            Some(hash) => Capture::Present(hash),
-            None => Capture::Unknown,
-        };
-        captures.insert(relativeTarget, capture);
+        captureFile(vfs, normalizedTargetPath, relativeTarget, captures);
     }
 
     fn listWorkspaceTextFilesUnderPathProvider(
@@ -519,28 +571,6 @@ impl WorkspaceBackupManager {
                     && !GitIgnoreFilter::shouldIgnore(&relative, fileName, false, gitignoreRules)
             })
             .collect()
-    }
-
-    fn snapshotFile(
-        &self,
-        vfs: &VisualFileSystem,
-        filePath: &str,
-        objectsDir: &str,
-    ) -> Option<String> {
-        let bytes = vfs.readFileBytes(filePath).ok()?;
-        let hash = format!("{:x}", Sha256::digest(&bytes));
-        let objectPath = joinPath(objectsDir, &hash);
-        let objectExists = vfs
-            .fileExists(&objectPath)
-            .map(|value| value.exists)
-            .unwrap_or(false);
-        if !objectExists {
-            ensureDirectory(vfs, objectsDir);
-            if vfs.writeFileBytes(&objectPath, &bytes).is_err() {
-                return None;
-            }
-        }
-        Some(hash)
     }
 
     fn loadGitignoreRulesProvider(
@@ -654,103 +684,108 @@ impl WorkspaceToolHookSession {
         &self.id
     }
 
+    /// Takes the session once and captures after-state before queuing persistence.
     pub fn close(&self) {
-        let state = self.state.lock().expect("WorkspaceToolHookSession mutex poisoned");
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        if !state.initialized {
-            return;
-        }
+        let Some(state) = self.state.swap(None) else { return; };
+        self.closed.store(true, Ordering::SeqCst);
+        let Some(gitignoreRules) = &state.gitignoreRules else { return; };
         let vfs = self.manager.vfs();
-        self.manager.finalizeTurn(
-            &vfs,
-            &self.workspacePath,
-            self.messageTimestamp,
-            self.chatScopeId.as_deref(),
-            &state.gitignoreRules,
-            &state.beforeFiles,
-            &state.affectedPaths,
-        );
+        let mut after = CapturedPaths::default();
+        for path in &state.affectedPaths {
+            self.manager.capturePath(&vfs, &self.workspacePath, path, gitignoreRules, &mut after);
+        }
+        let snapshot = WorkspaceTurnSnapshot {
+            turnTimestamp: self.messageTimestamp,
+            workspacePath: normalizeWorkspacePath(&self.workspacePath),
+            files: mergeTurnFiles(&state.before.files, &after.files),
+        };
+        self.manager.finalizeTurn(vfs, self.chatScopeId.clone(), snapshot, state.before.clone(), after);
     }
 }
 
 impl AIToolHook for WorkspaceToolHookSession {
+    /// Identifies this turn's hook registration.
     fn id(&self) -> &str {
         &self.id
     }
 
-    /// Captures before-state immediately before each mutating tool runs.
+    /// Reads before-state before the tool can mutate files, then atomically merges the capture.
     fn onToolExecutionStarted(&self, tool: &AITool) {
-        if self.closed.load(Ordering::SeqCst) || !isWorkspaceMutatingTool(&tool.name) {
+        if !isWorkspaceMutatingTool(&tool.name) {
             return;
         }
         let affectedPaths = extractWorkspaceAffectedPaths(tool, &self.workspacePath);
         if affectedPaths.is_empty() {
             return;
         }
-
-        let mut state = self.state.lock().expect("WorkspaceToolHookSession mutex poisoned");
-        if self.closed.load(Ordering::SeqCst) {
-            return;
-        }
-        if !state.initialized {
-            let vfs = self.manager.vfs();
-            let Some(gitignoreRules) = self.manager.beginTurn(
-                &vfs,
-                &self.workspacePath,
-                self.messageTimestamp,
-                self.chatScopeId.as_deref(),
-            ) else {
-                return;
-            };
-            state.gitignoreRules = gitignoreRules;
-            state.initialized = true;
-        }
-
+        let Some(previous) = self.state.load_full() else { return; };
         let vfs = self.manager.vfs();
-        let objectsDir = self
-            .manager
-            .objectsDir(&self.workspacePath, self.chatScopeId.as_deref());
-        let gitignoreRules = state.gitignoreRules.clone();
-        for path in affectedPaths {
-            // A path first touched later in the same turn must keep its original
-            // before-state; paths created by an earlier tool have no before blob.
-            let shouldCapture = !isCoveredByAffectedPath(&state.affectedPaths, &path);
-            state.affectedPaths.insert(path.clone());
-            if shouldCapture {
-                self.manager.capturePath(
-                    &vfs,
-                    &self.workspacePath,
-                    &path,
-                    &gitignoreRules,
-                    &objectsDir,
-                    &mut state.beforeFiles,
-                );
+        let Some(rules) = previous.gitignoreRules.clone()
+            .or_else(|| self.manager.beginTurn(&vfs, &self.workspacePath)) else { return; };
+        let mut before = CapturedPaths::default();
+        for path in &affectedPaths {
+            if !isCoveredByAffectedPath(&previous.affectedPaths, path) {
+                self.manager.capturePath(&vfs, &self.workspacePath, path, &rules, &mut before);
             }
         }
+
+        self.state.rcu(|current| {
+            let mut next = current.as_deref()?.clone();
+            for (path, capture) in &before.files {
+                if isCoveredByAffectedPath(&next.affectedPaths, &joinPath(&self.workspacePath, path))
+                    || next.before.files.contains_key(path) {
+                    continue;
+                }
+                if let Capture::Present(hash) = capture {
+                    next.before.objects.entry(hash.clone()).or_insert_with(|| before.objects[hash].clone());
+                }
+                next.before.files.insert(path.clone(), capture.clone());
+            }
+            next.affectedPaths.extend(affectedPaths.iter().cloned());
+            next.gitignoreRules.get_or_insert_with(|| rules.clone());
+            Some(Arc::new(next))
+        });
     }
 
+    /// Adds successful tool paths only while the initialized session remains open.
     fn onToolExecutionResult(&self, tool: &AITool, result: &ToolResult) {
-        if self.closed.load(Ordering::SeqCst)
-            || !result.success
-            || !isWorkspaceMutatingTool(&tool.name)
-        {
+        if !result.success || !isWorkspaceMutatingTool(&tool.name) {
             return;
         }
         let affectedPaths = extractWorkspaceAffectedPaths(tool, &self.workspacePath);
         if affectedPaths.is_empty() {
             return;
         }
-
-        let mut state = self.state.lock().expect("WorkspaceToolHookSession mutex poisoned");
-        if self.closed.load(Ordering::SeqCst) || !state.initialized {
-            return;
-        }
-        for path in affectedPaths {
-            state.affectedPaths.insert(path);
-        }
+        self.state.rcu(|current| {
+            let current = current.as_ref()?;
+            if current.gitignoreRules.is_none() {
+                return Some(current.clone());
+            }
+            let mut next = (**current).clone();
+            next.affectedPaths.extend(affectedPaths.iter().cloned());
+            Some(Arc::new(next))
+        });
     }
+}
+
+/// Captures bytes without writing backup files or overwriting an earlier capture.
+fn captureFile(vfs: &VisualFileSystem, path: &str, relative: String, captures: &mut CapturedPaths) {
+    let capture = match vfs.readFileBytes(path) {
+        Ok(bytes) => {
+            let hash = format!("{:x}", Sha256::digest(&bytes));
+            captures.objects.entry(hash.clone()).or_insert_with(|| Arc::from(bytes));
+            Capture::Present(hash)
+        }
+        Err(_) => Capture::Unknown,
+    };
+    captures.files.insert(relative, capture);
+}
+
+/// Collects the object hashes referenced by the snapshot's before and after records.
+fn snapshotHashes(snapshot: &WorkspaceTurnSnapshot) -> BTreeSet<&str> {
+    snapshot.files.values()
+        .flat_map(|entry| [entry.before.as_deref(), entry.after.as_deref()])
+        .flatten().collect()
 }
 
 fn isWorkspaceMutatingTool(toolName: &str) -> bool {
@@ -1010,6 +1045,7 @@ fn isTextBasedFileName(fileName: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use operit_host_native_filesystem::PosixFileSystemHost;
     use operit_host_native_storage::NativeRuntimeStorageHost;
     use operit_tools::ToolExecutionManager::ToolParameter;

@@ -1,4 +1,6 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use crate::snapshot::Snapshot;
 
 use super::enhance::MultiServiceManager::SharedAIServiceHandle;
 use super::llmprovider::AIService::TokenCounts;
@@ -24,19 +26,20 @@ pub struct TurnTokenSnapshot {
 
 /// Shares one turn's accounting with its producer and the message persistence owner.
 #[derive(Clone, Debug, Default)]
-pub struct TurnTokenUsage(Arc<Mutex<TurnTokenUsageState>>);
+pub struct TurnTokenUsage(Arc<Snapshot<TurnTokenUsageState>>);
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct TurnTokenUsageState {
     snapshot: TurnTokenSnapshot,
     lastRequestTokens: Option<(i64, i64)>,
-    request: Option<Arc<RequestTokenUsage>>,
 }
 
 /// Serializes settlement of a physical request across completion and cancellation.
+#[derive(Clone)]
 struct RequestExecutionTelemetry {
     startedAtMs: i64,
     firstOutputAtMs: Option<i64>,
+    measuredInput: Option<i64>,
     stream: bool,
     status: UsageRequestStatus,
     providerId: String,
@@ -49,17 +52,54 @@ pub(super) struct RequestTokenUsage {
     functionType: FunctionType,
     source: UsageRequestSource,
     chatId: Option<String>,
-    telemetry: Mutex<RequestExecutionTelemetry>,
+    telemetry: Snapshot<RequestExecutionTelemetry>,
     result: tokio::sync::Mutex<Option<TokenCounts>>,
 }
 
 impl RequestTokenUsage {
+    /// Constructs accounting for a physical provider request.
+    pub(super) fn new(
+        service: SharedAIServiceHandle,
+        functionType: FunctionType,
+        source: UsageRequestSource,
+        chatId: Option<String>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            service,
+            functionType,
+            source,
+            chatId,
+            telemetry: Snapshot::new(RequestExecutionTelemetry {
+                startedAtMs: currentTimeMillis(),
+                firstOutputAtMs: None,
+                measuredInput: None,
+                stream: false,
+                status: UsageRequestStatus::COMPLETED,
+                providerId: String::new(),
+                keyId: String::new(),
+                keyFingerprint: String::new(),
+            }),
+            result: tokio::sync::Mutex::new(None),
+        })
+    }
+
+    /// Identifies the service that supplied this request's measurement.
+    pub(super) fn service(&self) -> &SharedAIServiceHandle {
+        &self.service
+    }
+
+    /// Returns a single prompt measurement, excluding aggregate retry charges.
+    pub(super) fn measured_input(&self) -> Option<i64> {
+        self.telemetry.load().measuredInput
+    }
+
     pub(super) fn markFirstOutput(&self) {
-        if let Ok(mut telemetry) = self.telemetry.lock() {
+        let firstOutputAtMs = currentTimeMillis();
+        self.telemetry.update(|telemetry| {
             if telemetry.firstOutputAtMs.is_none() {
-                telemetry.firstOutputAtMs = Some(currentTimeMillis());
+                telemetry.firstOutputAtMs = Some(firstOutputAtMs);
             }
-        }
+        });
     }
 
     pub(super) fn setAttribution(
@@ -69,24 +109,24 @@ impl RequestTokenUsage {
         keyId: String,
         keyFingerprint: String,
     ) {
-        if let Ok(mut telemetry) = self.telemetry.lock() {
+        self.telemetry.update(|telemetry| {
             telemetry.stream = stream;
             if !providerId.is_empty() {
-                telemetry.providerId = providerId;
+                telemetry.providerId = providerId.clone();
             }
             if !keyId.is_empty() {
-                telemetry.keyId = keyId;
+                telemetry.keyId = keyId.clone();
             }
             if !keyFingerprint.is_empty() {
-                telemetry.keyFingerprint = keyFingerprint;
+                telemetry.keyFingerprint = keyFingerprint.clone();
             }
-        }
+        });
     }
 
     pub(super) fn markStatus(&self, status: UsageRequestStatus) {
-        if let Ok(mut telemetry) = self.telemetry.lock() {
+        self.telemetry.update(|telemetry| {
             telemetry.status = status;
-        }
+        });
     }
 }
 
@@ -104,36 +144,32 @@ impl std::fmt::Debug for RequestTokenUsage {
 impl TurnTokenUsage {
     /// Returns this turn's settled totals, independently of any newer turn.
     pub fn snapshot(&self) -> TurnTokenSnapshot {
-        self.0
-            .lock()
-            .expect("turn token usage mutex poisoned")
-            .snapshot
-            .clone()
+        self.0.load().snapshot.clone()
     }
 
     /// Sets explicit totals when resuming an already-accounted turn.
     pub(super) fn setSnapshot(&self, snapshot: TurnTokenSnapshot) {
-        let mut state = self.0.lock().expect("turn token usage mutex poisoned");
-        state.lastRequestTokens = Some((snapshot.inputTokens, snapshot.outputTokens));
-        state.snapshot = snapshot;
+        self.0.update(|state| {
+            state.lastRequestTokens = Some((snapshot.inputTokens, snapshot.outputTokens));
+            state.snapshot = snapshot.clone();
+        });
     }
 
     /// Clears displayed totals without detaching an active request from its turn owner.
     pub(super) fn reset(&self) {
-        let mut state = self.0.lock().expect("turn token usage mutex poisoned");
-        state.snapshot = TurnTokenSnapshot::default();
-        state.lastRequestTokens = None;
+        self.0.update(|state| {
+            state.snapshot = TurnTokenSnapshot::default();
+            state.lastRequestTokens = None;
+        });
     }
 
     /// Returns the latest settled physical request's input and output counters.
     pub(super) fn perRequestTokens(&self) -> Option<(i64, i64)> {
-        self.0
-            .lock()
-            .expect("turn token usage mutex poisoned")
-            .lastRequestTokens
+        self.0.load().lastRequestTokens
     }
 
     /// Registers a request while its provider handle is locked and its execution is active.
+    #[cfg(test)]
     pub(super) fn beginRequest(
         &self,
         service: SharedAIServiceHandle,
@@ -141,39 +177,14 @@ impl TurnTokenUsage {
         source: UsageRequestSource,
         chatId: Option<String>,
     ) -> Arc<RequestTokenUsage> {
-        let request = Arc::new(RequestTokenUsage {
-            service,
-            functionType,
-            source,
-            chatId,
-            telemetry: Mutex::new(RequestExecutionTelemetry {
-                startedAtMs: currentTimeMillis(),
-                firstOutputAtMs: None,
-                stream: false,
-                status: UsageRequestStatus::COMPLETED,
-                providerId: String::new(),
-                keyId: String::new(),
-                keyFingerprint: String::new(),
-            }),
-            result: tokio::sync::Mutex::new(None),
-        });
-        let mut state = self.0.lock().expect("turn token usage mutex poisoned");
-        state.lastRequestTokens = None;
-        state.request = Some(request.clone());
+        let request = RequestTokenUsage::new(service, functionType, source, chatId);
+        self.resetRequestTokens();
         request
     }
 
-    /// Settles the current request before cancellation hands its totals to persistence.
-    pub(super) async fn finishCurrentRequest(&self, runtime: &dyn ProviderRuntimeSupport) {
-        let request = self
-            .0
-            .lock()
-            .expect("turn token usage mutex poisoned")
-            .request
-            .clone();
-        if let Some(request) = request {
-            self.finishRequest(&request, runtime).await;
-        }
+    /// Clears the completed request totals as the next physical request starts.
+    pub(super) fn resetRequestTokens(&self) {
+        self.0.update(|state| state.lastRequestTokens = None);
     }
 
     /// Records one physical request once, even when cancellation races its collector.
@@ -199,10 +210,7 @@ impl TurnTokenUsage {
                 }
             }
             let completedAtMs = currentTimeMillis();
-            let telemetry = request
-                .telemetry
-                .lock()
-                .expect("request telemetry mutex poisoned");
+            let telemetry = request.telemetry.load();
             let totalDurationMs = (completedAtMs - telemetry.startedAtMs).max(0);
             let waitDurationMs = telemetry
                 .firstOutputAtMs
@@ -284,12 +292,20 @@ impl TurnTokenUsage {
             (service.provider_model(), service.reported_token_usage())
         };
         let tokens = TokenCounts::from_reported(reportedUsage.as_ref());
+        let measured = reportedUsage.as_ref()
+            .filter(|usage| usage.attemptCount.is_none_or(|attempts| attempts == 1))
+            .and_then(|usage| usage.totalInputTokens)
+            .filter(|&input| input > 0);
+        request.telemetry.update(|telemetry| telemetry.measuredInput = measured);
         {
-            let mut state = self.0.lock().expect("turn token usage mutex poisoned");
-            state.snapshot.inputTokens += tokens.input;
-            state.snapshot.outputTokens += tokens.output;
-            state.snapshot.cachedInputTokens += tokens.cached_input;
-            state.lastRequestTokens = reportedUsage.as_ref().map(|_| (tokens.input, tokens.output));
+            self.0.update(|state| {
+                state.snapshot.inputTokens += tokens.input;
+                state.snapshot.outputTokens += tokens.output;
+                state.snapshot.cachedInputTokens += tokens.cached_input;
+                state.lastRequestTokens = reportedUsage
+                    .as_ref()
+                    .map(|_| (tokens.input, tokens.output));
+            });
         }
         if let Err(error) = record(&providerModel, &tokens, reportedUsage.as_ref()) {
             AppLogger::w(
@@ -308,7 +324,7 @@ mod tests {
     use crate::chat::llmprovider::AIService::AIService;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct CounterService(Option<Arc<Mutex<TokenCounts>>>);
+    struct CounterService(Option<Arc<Snapshot<TokenCounts>>>);
 
     impl AIService for CounterService {
         /// Exposes a local estimate distinct from every server report.
@@ -318,7 +334,7 @@ mod tests {
 
         /// Returns the current request's report independently of the estimate.
         fn reported_token_usage(&self) -> Option<ProviderUsageSnapshot> {
-            let counts = self.0.as_ref()?.lock().unwrap();
+            let counts = self.0.as_ref()?.load();
             Some(ProviderUsageSnapshot {
                 totalInputTokens: Some(counts.input),
                 cachedInputTokens: Some(counts.cached_input),
@@ -339,8 +355,8 @@ mod tests {
         input: i64,
         output: i64,
         cached: i64,
-    ) -> (SharedAIServiceHandle, Arc<Mutex<TokenCounts>>) {
-        let counters = Arc::new(Mutex::new(TokenCounts {
+    ) -> (SharedAIServiceHandle, Arc<Snapshot<TokenCounts>>) {
+        let counters = Arc::new(Snapshot::new(TokenCounts {
             input,
             output,
             cached_input: cached,
@@ -430,11 +446,11 @@ mod tests {
             None,
         );
         usage.finishRequestWith(&first, |_, _| Ok(())).await;
-        *counters.lock().unwrap() = TokenCounts {
+        counters.store(TokenCounts {
             input: 150,
             output: 12,
             cached_input: 80,
-        };
+        });
         let second = usage.beginRequest(
             service,
             FunctionType::CHAT,
@@ -476,11 +492,11 @@ mod tests {
             None,
         );
         old.finishRequestWith(&first, |_, _| Ok(())).await;
-        *counters.lock().unwrap() = TokenCounts {
+        counters.store(TokenCounts {
             input: 200,
             output: 50,
             cached_input: 20,
-        };
+        });
         let second = new.beginRequest(
             service,
             FunctionType::CHAT,
@@ -514,11 +530,11 @@ mod tests {
             (tokens.input, tokens.output, tokens.cached_input),
             (20, 7, 3)
         );
-        *counters.lock().unwrap() = TokenCounts {
+        counters.store(TokenCounts {
             input: 100,
             output: 50,
             cached_input: 10,
-        };
+        });
         assert_eq!(
             usage
                 .finishRequestWith(&request, |_, _| panic!(
@@ -586,11 +602,11 @@ mod tests {
         usage
             .finishRequestWith(&first, |_, _| Err("storage unavailable".into()))
             .await;
-        *counters.lock().unwrap() = TokenCounts {
+        counters.store(TokenCounts {
             input: 100,
             output: 50,
             cached_input: 10,
-        };
+        });
         let second = usage.beginRequest(
             service,
             FunctionType::CHAT,

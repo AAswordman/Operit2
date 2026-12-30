@@ -294,6 +294,19 @@ pub fn gateway_attach(socket: &Path, identity: &str, connector: &GatewayConnecto
     Ok(PathBuf::from(metadata["linkEndpoint"].as_str().ok_or("Gateway admission omitted its Link endpoint")?))
 }
 
+/// Reads the device owner's process ID from its local status response.
+pub fn gateway_process_id(socket: &Path, connector: &GatewayConnector) -> Result<u32, String> {
+    let response = management_request(socket, ControlRequest {
+        op: "status".into(), argv: Vec::new(), identityId: None,
+    }, connector)?;
+    if !response.ok {
+        return Err(response.error.ok_or("Gateway status failed without an error")?);
+    }
+    response.payload.and_then(|status| status["pid"].as_u64())
+        .and_then(|pid| u32::try_from(pid).ok()).filter(|pid| *pid != 0)
+        .ok_or_else(|| "Gateway status omitted its process ID".into())
+}
+
 /// Probes the configured owner through the same carrier used for admission and Link.
 pub fn gateway_control_probe(socket: &Path, identity: &str, connector: &GatewayConnector) -> bool {
     management_request(socket, ControlRequest {

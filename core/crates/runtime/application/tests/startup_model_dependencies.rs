@@ -355,7 +355,7 @@ async fn startup_and_plain_chat_do_not_require_owner_or_missing_auxiliary_models
     model.capabilitiesOverride.directImage = Some(true);
     model.capabilitiesOverride.directAudio = Some(true);
     model.capabilitiesOverride.directVideo = Some(false);
-    models.updateProviderProfile(provider).unwrap();
+    models.updateProviderProfile(provider).await.unwrap();
     for role in [
         FunctionType::IMAGE_RECOGNITION,
         FunctionType::AUDIO_RECOGNITION,

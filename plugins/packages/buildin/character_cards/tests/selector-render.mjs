@@ -55,7 +55,7 @@ export function mountRegisteredComposeRoute(plugin, presentation, routeId, hostS
   }
   vm.runInContext(wrapComposeScript(), context);
   composeStreamFixture(context).adapt();
-  const options = { theme: fixture().theme, state: { "character-ui-size": { width: 390, height: 844 }, ...hostState, presentation }, packageName: "com.operit.character_cards", toolPkgId: "com.operit.character_cards", uiModuleId: routeId, routeInstanceId: "native-selector-test", executionContextKey: "selector-test" };
+  const options = { theme: fixture().theme, state: { ...hostState, presentation }, packageName: "com.operit.character_cards", toolPkgId: "com.operit.character_cards", uiModuleId: routeId, routeInstanceId: "native-selector-test", executionContextKey: "selector-test" };
   const first = module.exports.__operit_render_compose_dsl(options);
   return {
     first,

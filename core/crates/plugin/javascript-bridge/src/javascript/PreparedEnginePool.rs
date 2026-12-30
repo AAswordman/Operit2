@@ -1,5 +1,8 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use super::AtomicState::{TakeOnce, update};
 
 use operit_host_api::HostRuntimeTask;
 use tokio::sync::oneshot;
@@ -9,24 +12,36 @@ type Schedule = Arc<dyn Fn(HostRuntimeTask) -> Result<(), String> + Send + Sync>
 type Create<T> = Arc<dyn Fn() -> Result<T, String> + Send + Sync>;
 
 /// Keeps one execution wave of pristine resources ready using bounded Host tasks.
-pub(super) struct PreparedEnginePool<T> {
-    state: Mutex<PoolState<T>>,
+pub(super) struct PreparedEnginePool<T: Send> {
+    state: ArcSwap<PoolState<T>>,
     create: Create<T>,
     schedule: Schedule,
 }
 
-struct PoolState<T> {
-    ready: VecDeque<T>,
+struct PoolState<T: Send> {
+    ready: VecDeque<Arc<TakeOnce<T>>>,
     creating: usize,
-    waiters: VecDeque<oneshot::Sender<Result<T, String>>>,
+    waiters: VecDeque<Arc<TakeOnce<oneshot::Sender<Result<T, String>>>>>,
     error: Option<String>,
+}
+
+impl<T: Send> Clone for PoolState<T> {
+    /// Shares resources and waiters between competing immutable snapshots.
+    fn clone(&self) -> Self {
+        Self {
+            ready: self.ready.clone(),
+            creating: self.creating,
+            waiters: self.waiters.clone(),
+            error: self.error.clone(),
+        }
+    }
 }
 
 impl<T: Send + 'static> PreparedEnginePool<T> {
     /// Starts bounded preparation immediately without binding any package owner.
     pub(super) fn new(create: Create<T>, schedule: Schedule) -> Arc<Self> {
         let pool = Arc::new(Self {
-            state: Mutex::new(PoolState {
+            state: ArcSwap::from_pointee(PoolState {
                 ready: VecDeque::new(),
                 creating: 0,
                 waiters: VecDeque::new(),
@@ -42,23 +57,20 @@ impl<T: Send + 'static> PreparedEnginePool<T> {
     /// Takes one ready resource or queues a cancellable asynchronous request.
     pub(super) fn request(self: &Arc<Self>) -> oneshot::Receiver<Result<T, String>> {
         let (sender, receiver) = oneshot::channel();
-        let immediate = {
-            let mut state = self
-                .state
-                .lock()
-                .expect("Prepared engine pool mutex poisoned");
+        let sender = Arc::new(TakeOnce::new(sender));
+        let immediate = update(&self.state, |state| {
             if let Some(error) = &state.error {
-                Some((sender, Err(error.clone())))
+                Some(Err(error.clone()))
             } else if let Some(engine) = state.ready.pop_front() {
-                Some((sender, Ok(engine)))
+                Some(Ok(engine))
             } else {
-                state.waiters.push_back(sender);
+                state.waiters.push_back(sender.clone());
                 None
             }
-        };
-        if let Some((sender, result)) = immediate {
-            // A dropped receiver owns and destroys any undelivered resource.
-            let _ = sender.send(result);
+        });
+        if let Some(result) = immediate {
+            let result = result.map(|engine| engine.take().expect("Reserved prepared engine"));
+            let _ = sender.take().expect("Unqueued prepared engine request").send(result);
         }
         self.replenish();
         receiver
@@ -66,18 +78,14 @@ impl<T: Send + 'static> PreparedEnginePool<T> {
 
     /// Reserves creation slots before scheduling, so simultaneous requests cannot overfill.
     fn replenish(self: &Arc<Self>) {
-        let slots = {
-            let mut state = self
-                .state
-                .lock()
-                .expect("Prepared engine pool mutex poisoned");
+        let slots = update(&self.state, |state| {
             if state.error.is_some() {
-                return;
+                return 0;
             }
             let slots = READY_ENGINE_COUNT - state.ready.len() - state.creating;
             state.creating += slots;
             slots
-        };
+        });
         for _ in 0..slots {
             let weak = Arc::downgrade(self);
             let scheduled = (self.schedule)(Box::new(move || {
@@ -94,40 +102,52 @@ impl<T: Send + 'static> PreparedEnginePool<T> {
 
     /// Delivers a prepared resource in FIFO order and replenishes after every consumption.
     fn complete(self: &Arc<Self>, result: Result<T, String>) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("Prepared engine pool mutex poisoned");
-        state.creating -= 1;
-        if state.error.is_some() {
-            return;
-        }
-        match result {
+        let engine = match result {
+            Ok(engine) => Arc::new(TakeOnce::new(engine)),
             Err(error) => {
-                state.error = Some(error.clone());
-                let waiters = std::mem::take(&mut state.waiters);
-                let ready = std::mem::take(&mut state.ready);
-                drop(state);
-                // Native runtime destruction must never execute under the pool lock.
-                drop(ready);
-                for waiter in waiters {
-                    let _ = waiter.send(Err(error.clone()));
-                }
-            }
-            Ok(mut engine) => {
-                // Cancelled waiters do not consume a resource or a refill slot.
-                while let Some(waiter) = state.waiters.pop_front() {
-                    match waiter.send(Ok(engine)) {
-                        Ok(()) => {
-                            drop(state);
-                            self.replenish();
-                            return;
-                        }
-                        Err(Ok(returned)) => engine = returned,
-                        Err(Err(_)) => unreachable!("Only successful resources are delivered here"),
+                let (ready, waiters) = update(&self.state, |state| {
+                    state.creating -= 1;
+                    if state.error.is_some() {
+                        return (VecDeque::new(), VecDeque::new());
                     }
+                    state.error = Some(error.clone());
+                    (std::mem::take(&mut state.ready), std::mem::take(&mut state.waiters))
+                });
+                for engine in ready {
+                    drop(engine.take());
                 }
-                state.ready.push_back(engine);
+                for waiter in waiters {
+                    let _ = waiter.take().expect("Queued prepared engine request").send(Err(error.clone()));
+                }
+                return;
+            }
+        };
+        self.deliver(engine);
+    }
+
+    /// Assigns the reserved resource to one waiter or publishes it to the ready queue.
+    fn deliver(self: &Arc<Self>, mut engine: Arc<TakeOnce<T>>) {
+        loop {
+            let waiter = update(&self.state, |state| {
+                if state.error.is_none() {
+                    if let Some(waiter) = state.waiters.pop_front() {
+                        return Some(waiter);
+                    }
+                    state.ready.push_back(engine.clone());
+                }
+                state.creating -= 1;
+                None
+            });
+            let Some(waiter) = waiter else { return; };
+            let sender = waiter.take().expect("Reserved prepared engine request");
+            match sender.send(Ok(engine.take().expect("Reserved prepared engine"))) {
+                Ok(()) => {
+                    update(&self.state, |state| state.creating -= 1);
+                    self.replenish();
+                    return;
+                }
+                Err(Ok(returned)) => engine = Arc::new(TakeOnce::new(returned)),
+                Err(Err(_)) => unreachable!("Only successful resources are delivered here"),
             }
         }
     }
@@ -136,6 +156,7 @@ impl<T: Send + 'static> PreparedEnginePool<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Fixture {
@@ -189,7 +210,7 @@ mod tests {
         assert_eq!(request.try_recv().unwrap().unwrap(), 0);
         assert_eq!(fixture.tasks.lock().unwrap().len(), 1);
         fixture.run();
-        let state = fixture.pool.state.lock().unwrap();
+        let state = fixture.pool.state.load();
         assert_eq!(state.ready.len(), READY_ENGINE_COUNT);
         assert_eq!(state.creating, 0);
     }
@@ -211,7 +232,7 @@ mod tests {
             fixture.run();
         }
         assert_eq!(fixture.creations.load(Ordering::SeqCst), READY_ENGINE_COUNT + 2);
-        assert_eq!(fixture.pool.state.lock().unwrap().ready.len(), READY_ENGINE_COUNT);
+        assert_eq!(fixture.pool.state.load().ready.len(), READY_ENGINE_COUNT);
     }
 
     /// Preparation failures reject current and future requests without hidden retries.
@@ -238,7 +259,7 @@ mod tests {
             task();
         }
         assert!(tasks.lock().unwrap().is_empty());
-        assert_eq!(pool.state.lock().unwrap().creating, 0);
+        assert_eq!(pool.state.load().creating, 0);
     }
 
     /// Host scheduling errors are surfaced before any request can become stranded.
@@ -252,7 +273,7 @@ mod tests {
             pool.request().try_recv().unwrap().unwrap_err(),
             "scheduler stopped"
         );
-        assert_eq!(pool.state.lock().unwrap().creating, 0);
+        assert_eq!(pool.state.load().creating, 0);
     }
 
     struct DropProbe(Arc<AtomicUsize>);

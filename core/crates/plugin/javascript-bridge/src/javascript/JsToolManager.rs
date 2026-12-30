@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -16,7 +18,7 @@ use operit_plugin_sdk::toolpkg::ToolPkgManager::ToolPkgExecutionEngineFactory;
 /// Executes JavaScript-backed package tools through reusable JS engines.
 pub struct JsToolManager {
     packageRuntime: Arc<dyn JsPackageRuntime>,
-    enginePool: Arc<Mutex<Vec<Arc<dyn JsExecutionEngine>>>>,
+    enginePool: Arc<ArcSwapOption<Vec<Arc<dyn JsExecutionEngine>>>>,
     executionEngineFactory: Arc<dyn ToolPkgExecutionEngineFactory>,
     enginePermits: Arc<Semaphore>,
 }
@@ -24,20 +26,24 @@ pub struct JsToolManager {
 /// Returns an engine to its pool before releasing its asynchronous permit.
 struct JsEngineLease {
     engine: Arc<dyn JsExecutionEngine>,
-    pool: Arc<Mutex<Vec<Arc<dyn JsExecutionEngine>>>>,
+    pool: Arc<ArcSwapOption<Vec<Arc<dyn JsExecutionEngine>>>>,
     _permit: OwnedSemaphorePermit,
 }
 
 impl Drop for JsEngineLease {
     /// Returns the leased engine when execution completes or is cancelled.
     fn drop(&mut self) {
-        let mut pool = self.pool.lock().expect("JsToolManager engine pool mutex poisoned");
-        if self._permit.semaphore().is_closed() {
-            drop(pool);
-            self.engine.destroy();
-        } else {
-            pool.push(self.engine.clone());
+        let mut previous = self.pool.load_full();
+        while let Some(engines) = previous.as_ref() {
+            let mut next = (**engines).clone();
+            next.push(self.engine.clone());
+            let observed = self.pool.compare_and_swap(&previous, Some(Arc::new(next)));
+            if observed.as_ref().is_some_and(|observed| Arc::ptr_eq(engines, observed)) {
+                return;
+            }
+            previous = arc_swap::Guard::into_inner(observed);
         }
+        self.engine.destroy();
     }
 }
 
@@ -55,7 +61,7 @@ impl JsToolManager {
     ) -> Self {
         Self {
             packageRuntime,
-            enginePool: Arc::new(Mutex::new(Vec::new())),
+            enginePool: Arc::new(ArcSwapOption::from_pointee(Vec::new())),
             executionEngineFactory,
             enginePermits: Arc::new(Semaphore::new(MAX_CONCURRENT_ENGINES)),
         }
@@ -73,11 +79,15 @@ impl JsToolManager {
             .acquire_owned()
             .await
             .map_err(|_| JsExecutionError::worker_unavailable("JavaScript tool manager is closed"))?;
-        let idleEngine = self
-            .enginePool
-            .lock()
-            .expect("JsToolManager engine pool mutex poisoned")
-            .pop();
+        let mut idleEngine = None;
+        self.enginePool.rcu(|pool| {
+            idleEngine = None;
+            pool.as_ref().map(|engines| {
+                let mut next = (**engines).clone();
+                idleEngine = next.pop();
+                Arc::new(next)
+            })
+        });
         let engine = match idleEngine {
             Some(engine) => engine,
             None => self.executionEngineFactory.createExecutionEngine()
@@ -407,8 +417,9 @@ impl JsToolManager {
     /// Releases JavaScript tool manager resources.
     pub fn destroy(&self) {
         self.enginePermits.close();
-        let engines = std::mem::take(&mut *self.enginePool.lock().expect("JsToolManager engine pool mutex poisoned"));
-        for engine in engines { engine.destroy(); }
+        if let Some(engines) = self.enginePool.swap(None) {
+            for engine in engines.iter() { engine.destroy(); }
+        }
     }
 }
 
@@ -638,13 +649,13 @@ mod tests {
         }
 
         /// Rejects package removal in manager tests.
-        fn remove_package(&self, _package_name: &str) -> Result<String, String> {
-            Err("Package removal is not part of this test".to_string())
+        fn remove_package(&self, _package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<String, String>> {
+            Box::pin(async { Err("Package removal is not part of this test".to_string()) })
         }
 
         /// Rejects package activation in manager tests.
-        fn use_package(&self, _package_name: &str) -> Result<String, String> {
-            Err("Package activation is not part of this test".to_string())
+        fn use_package(&self, _package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<String, String>> {
+            Box::pin(async { Err("Package activation is not part of this test".to_string()) })
         }
 
         /// Returns the empty imported package list used by manager tests.
@@ -1466,7 +1477,7 @@ mod tests {
             let result = manager.register_toolpkg(script, "registerToolPkg", &params, None).await;
             if index == 12 { assert!(result.is_err()); }
             else { assert_eq!(result.unwrap().publicApis.len(), 1); }
-            let pool = manager.enginePool.lock().unwrap();
+            let pool = manager.enginePool.load_full().unwrap_or_default();
             assert_eq!(pool.len(), 1);
             assert!(Arc::ptr_eq(&first, &pool[0]));
         }
@@ -1496,13 +1507,13 @@ mod tests {
         };
         // Keep another idle engine while the leased instance is still active.
         let other = manager.withEngine(|engine| Box::pin(async move { Ok(engine) })).await.unwrap();
-        assert_eq!(manager.enginePool.lock().unwrap().len(), 1);
+        assert_eq!(manager.enginePool.load_full().unwrap_or_default().len(), 1);
         manager.destroy();
         manager.destroy();
-        assert!(manager.enginePool.lock().unwrap().is_empty());
+        assert!(manager.enginePool.load_full().unwrap_or_default().is_empty());
         resume.send(()).unwrap();
         execution.await.unwrap();
-        assert!(manager.enginePool.lock().unwrap().is_empty());
+        assert!(manager.enginePool.load_full().unwrap_or_default().is_empty());
         for engine in [idle, active, other] {
             assert!(engine.execute_script_function("exports.run = () => 42;", "run",
                 &BTreeMap::new(), &BTreeMap::new(), None, false).await.is_err());

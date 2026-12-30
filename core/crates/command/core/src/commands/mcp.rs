@@ -36,7 +36,7 @@ pub async fn run_mcp_command(
         Some("enable") => set_mcp_enabled(context, args, true, output),
         Some("disable") => set_mcp_enabled(context, args, false, output),
         Some("start") => start_mcp_server(application, args, output).await,
-        Some("kill") => kill_mcp_server(application, args, output),
+        Some("kill") => kill_mcp_server(application, args, output).await,
         Some("tools") => print_mcp_tools(context, args, output),
         Some("config") => print_mcp_config(context, args, output),
         Some("config-set") => save_mcp_config(context, args, output),
@@ -274,7 +274,7 @@ async fn start_mcp_server(
 }
 
 /// Stops one MCP server and unregisters its tools.
-fn kill_mcp_server(
+async fn kill_mcp_server(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -289,7 +289,7 @@ fn kill_mcp_server(
     MCPManager::getInstance(context.clone()).unregisterServer(id);
     let mut toolHandler = application.toolHandler.clone();
     let removedTools = toolHandler.unregisterMcpServerTools(id);
-    let removedPackage = toolHandler.unregisterMcpServerPackage(id);
+    let removedPackage = toolHandler.unregisterMcpServerPackage(id).await;
     mcp_local_server(&context).recordStop(id.into())?;
     output.push_stdout_line(format!("MCP server stopped: {id}"));
     output.push_stdout_line(format!("Unregistered tools: {removedTools}"));

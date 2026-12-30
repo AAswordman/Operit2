@@ -180,6 +180,7 @@ class ToolPackage {
   const ToolPackage({
     required this.name,
     required this.api_version,
+    required this.supported_platforms,
     required this.description,
     required this.tools,
     required this.states,
@@ -195,6 +196,7 @@ class ToolPackage {
   factory ToolPackage.fromMessagePackValue(Map<String, Object?> value) => ToolPackage(
     name: value['name'] as String,
     api_version: value['api_version'] as String,
+    supported_platforms: value['supported_platforms'] == null ? null : (value['supported_platforms'] as List<Object?>).map((item) => item as String).toList(growable: false),
     description: LocalizedText.fromMessagePackValue(value['description'] as Map<String, Object?>),
     tools: (value['tools'] as List<Object?>).map((item) => PackageTool.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     states: (value['states'] as List<Object?>).map((item) => ToolPackageState.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
@@ -210,6 +212,7 @@ class ToolPackage {
   Map<String, Object?> toMessagePackValue() => <String, Object?>{
     'name': name,
     'api_version': api_version,
+    'supported_platforms': supported_platforms == null ? null : supported_platforms!.map((item) => item).toList(growable: false),
     'description': description.toMessagePackValue(),
     'tools': tools.map((item) => item.toMessagePackValue()).toList(growable: false),
     'states': states.map((item) => item.toMessagePackValue()).toList(growable: false),
@@ -223,6 +226,7 @@ class ToolPackage {
 
   final String name;
   final String api_version;
+  final List<String>? supported_platforms;
   final LocalizedText description;
   final List<PackageTool> tools;
   final List<ToolPackageState> states;
@@ -855,6 +859,9 @@ class ToolPkgContainerRuntime {
     required this.description,
     required this.version,
     required this.apiVersion,
+    required this.supportedPlatforms,
+    required this.deprecated,
+    required this.replacement,
     required this.publicApi,
     required this.publicApis,
     required this.requires,
@@ -917,6 +924,9 @@ class ToolPkgContainerRuntime {
     description: LocalizedText.fromMessagePackValue(value['description'] as Map<String, Object?>),
     version: value['version'] as String,
     apiVersion: value['apiVersion'] as String,
+    supportedPlatforms: value['supportedPlatforms'] == null ? null : (value['supportedPlatforms'] as List<Object?>).map((item) => item as String).toList(growable: false),
+    deprecated: value['deprecated'] as bool,
+    replacement: value['replacement'] == null ? null : value['replacement'] as String,
     publicApi: value['publicApi'] == null ? null : value['publicApi'] as String,
     publicApis: (value['publicApis'] as List<Object?>).map((item) => ToolPkgRegisteredFunctionHook.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     requires: (value['requires'] as List<Object?>).map((item) => ToolPkgManifestRequirement.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
@@ -979,6 +989,9 @@ class ToolPkgContainerRuntime {
     'description': description.toMessagePackValue(),
     'version': version,
     'apiVersion': apiVersion,
+    'supportedPlatforms': supportedPlatforms == null ? null : supportedPlatforms!.map((item) => item).toList(growable: false),
+    'deprecated': deprecated,
+    'replacement': replacement == null ? null : replacement!,
     'publicApi': publicApi == null ? null : publicApi!,
     'publicApis': publicApis.map((item) => item.toMessagePackValue()).toList(growable: false),
     'requires': requires.map((item) => item.toMessagePackValue()).toList(growable: false),
@@ -1039,6 +1052,9 @@ class ToolPkgContainerRuntime {
   final LocalizedText description;
   final String version;
   final String apiVersion;
+  final List<String>? supportedPlatforms;
+  final bool deprecated;
+  final String? replacement;
   final String? publicApi;
   final List<ToolPkgRegisteredFunctionHook> publicApis;
   final List<ToolPkgManifestRequirement> requires;
@@ -1850,11 +1866,15 @@ class ExtensionCatalogCandidate {
     required this.kind,
     required this.display_name,
     required this.description,
+    required this.deprecated,
+    required this.replacement,
     required this.version,
     required this.authors,
     required this.category,
     required this.required_scope,
     required this.tool_count,
+    required this.supported_platforms,
+    required this.api_version,
     required this.subpackage_count,
   });
 
@@ -1864,11 +1884,15 @@ class ExtensionCatalogCandidate {
     kind: value['kind'] as String,
     display_name: value['displayName'] as String,
     description: value['description'] as String,
+    deprecated: value['deprecated'] as bool,
+    replacement: value['replacement'] == null ? null : value['replacement'] as String,
     version: value['version'] as String,
     authors: (value['authors'] as List<Object?>).map((item) => item as String).toList(growable: false),
     category: value['category'] as String,
     required_scope: value['requiredScope'] == null ? null : value['requiredScope'] as String,
     tool_count: (value['toolCount'] as num).toInt(),
+    supported_platforms: (value['supportedPlatforms'] as List<Object?>).map((item) => item as String).toList(growable: false),
+    api_version: value['apiVersion'] as String,
     subpackage_count: (value['subpackageCount'] as num).toInt(),
   );
 
@@ -1878,11 +1902,15 @@ class ExtensionCatalogCandidate {
     'kind': kind,
     'displayName': display_name,
     'description': description,
+    'deprecated': deprecated,
+    'replacement': replacement == null ? null : replacement!,
     'version': version,
     'authors': authors.map((item) => item).toList(growable: false),
     'category': category,
     'requiredScope': required_scope == null ? null : required_scope!,
     'toolCount': tool_count,
+    'supportedPlatforms': supported_platforms.map((item) => item).toList(growable: false),
+    'apiVersion': api_version,
     'subpackageCount': subpackage_count,
   };
 
@@ -1890,11 +1918,15 @@ class ExtensionCatalogCandidate {
   final String kind;
   final String display_name;
   final String description;
+  final bool deprecated;
+  final String? replacement;
   final String version;
   final List<String> authors;
   final String category;
   final String? required_scope;
   final int tool_count;
+  final List<String> supported_platforms;
+  final String api_version;
   final int subpackage_count;
 }
 
@@ -1949,6 +1981,8 @@ class ExtensionCatalogEntry {
     required this.source,
     required this.display_name,
     required this.description,
+    required this.deprecated,
+    required this.replacement,
     required this.version,
     required this.authors,
     required this.category,
@@ -1976,6 +2010,8 @@ class ExtensionCatalogEntry {
     source: value['source'] as String,
     display_name: value['displayName'] as String,
     description: value['description'] as String,
+    deprecated: value['deprecated'] as bool,
+    replacement: value['replacement'] == null ? null : value['replacement'] as String,
     version: value['version'] as String,
     authors: (value['authors'] as List<Object?>).map((item) => item as String).toList(growable: false),
     category: value['category'] as String,
@@ -2003,6 +2039,8 @@ class ExtensionCatalogEntry {
     'source': source,
     'displayName': display_name,
     'description': description,
+    'deprecated': deprecated,
+    'replacement': replacement == null ? null : replacement!,
     'version': version,
     'authors': authors.map((item) => item).toList(growable: false),
     'category': category,
@@ -2028,6 +2066,8 @@ class ExtensionCatalogEntry {
   final String source;
   final String display_name;
   final String description;
+  final bool deprecated;
+  final String? replacement;
   final String version;
   final List<String> authors;
   final String category;
@@ -2055,6 +2095,7 @@ class ExtensionCatalogSnapshot {
     required this.installed,
     required this.bundled_available,
     required this.diagnostics,
+    required this.shadowed,
   });
 
   /// Decodes `operit_runtime::core::application::ExtensionCatalogSupport::ExtensionCatalogSnapshot` from a MessagePack value map.
@@ -2063,6 +2104,7 @@ class ExtensionCatalogSnapshot {
     installed: (value['installed'] as List<Object?>).map((item) => ExtensionCatalogEntry.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     bundled_available: (value['bundledAvailable'] as List<Object?>).map((item) => ExtensionCatalogCandidate.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     diagnostics: (value['diagnostics'] as List<Object?>).map((item) => ExtensionCatalogDiagnostic.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
+    shadowed: (value['shadowed'] as List<Object?>).map((item) => ShadowedExtension.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
   );
 
   /// Encodes this model into a MessagePack-compatible value map.
@@ -2071,12 +2113,37 @@ class ExtensionCatalogSnapshot {
     'installed': installed.map((item) => item.toMessagePackValue()).toList(growable: false),
     'bundledAvailable': bundled_available.map((item) => item.toMessagePackValue()).toList(growable: false),
     'diagnostics': diagnostics.map((item) => item.toMessagePackValue()).toList(growable: false),
+    'shadowed': shadowed.map((item) => item.toMessagePackValue()).toList(growable: false),
   };
 
   final int revision;
   final List<ExtensionCatalogEntry> installed;
   final List<ExtensionCatalogCandidate> bundled_available;
   final List<ExtensionCatalogDiagnostic> diagnostics;
+  final List<ShadowedExtension> shadowed;
+}
+
+/// Generated SDK model for Rust type `operit_runtime::core::application::ExtensionCatalogSupport::ShadowedExtension`.
+class ShadowedExtension {
+  const ShadowedExtension({
+    required this.kind,
+    required this.id,
+  });
+
+  /// Decodes `operit_runtime::core::application::ExtensionCatalogSupport::ShadowedExtension` from a MessagePack value map.
+  factory ShadowedExtension.fromMessagePackValue(Map<String, Object?> value) => ShadowedExtension(
+    kind: value['kind'] as String,
+    id: value['id'] as String,
+  );
+
+  /// Encodes this model into a MessagePack-compatible value map.
+  Map<String, Object?> toMessagePackValue() => <String, Object?>{
+    'kind': kind,
+    'id': id,
+  };
+
+  final String kind;
+  final String id;
 }
 
 /// Generated SDK model for Rust type `operit_tools::ConversationMarkupManager::ToolResult`.

@@ -79,10 +79,10 @@ impl TtsCatalog {
     }
 }
 
-// The bundled directory is immutable; parse it once and clone only the requested entry.
+/// Publishes the first completed parse of the immutable provider directory.
 fn providerCatalog() -> Result<&'static Vec<TtsProviderCatalogEntry>, String> {
-    static CATALOG: std::sync::OnceLock<Result<Vec<TtsProviderCatalogEntry>, String>> = std::sync::OnceLock::new();
-    CATALOG.get_or_init(|| dataLines(TTS_CATALOG_PROVIDER_ROWS).map(parseProviderRow).collect())
+    static CATALOG: once_cell::race::OnceBox<Result<Vec<TtsProviderCatalogEntry>, String>> = once_cell::race::OnceBox::new();
+    CATALOG.get_or_init(|| Box::new(dataLines(TTS_CATALOG_PROVIDER_ROWS).map(parseProviderRow).collect()))
         .as_ref().map_err(Clone::clone)
 }
 

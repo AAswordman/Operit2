@@ -1,9 +1,10 @@
+import { memoryIssue, LookupUnavailable } from "./failures";
 import type { CharacterRepository, CharacterRepositoryOwner } from "../canonical";
 import { memoryJobProducer } from "./producer";
 import type { MemoryCandidate, MemoryChatMessage, MemoryRebuild, MemoryRebuildProgress, MemoryRebuildTask } from "../model";
 import { assertInteger, assertObject, assertStrings, requireId } from "../validation";
 import { extractMessages } from "./analysis";
-import { chatParticipants, planWindows, primaryOwner, readMessages, requireChat, requireChatOwner, requireMessageOwner, requireMessagesOwner, currentMessageMemoryAccess } from "./chat";
+import { chatParticipants, planWindows, primaryOwner, readMessages, readChatMetadata, requireChatOwner, requireMessageOwner, requireMessagesOwner, currentMessageMemoryAccess } from "./chat";
 import { writeNextAutoSaveRun } from "../storage/device-schedule";
 
 export type CandidateSource = "reply_finalized_auto" | "selected_user_message";
@@ -55,12 +56,11 @@ export async function enqueueCandidate(input: CandidateRequest, repository: Char
   if (input.sourceType === "reply_finalized_auto" && !(await repository.readGlobalMemoryPreferences()).autoUpdateEnabled) return { owners: [], candidateIds: [] };
   assertInteger(input.timestamp, "candidate message timestamp", 0); assertInteger(input.variantIndex, "candidate variant index", 0);
   if (input.variantIndex > 2147483647) throw new Error("Candidate variant exceeds the host range");
-  const messages = await readMessages(input.chatId), matches = messages.filter(
-    /** Resolves the message by its genuine persisted timestamp. */
-    message => message.timestamp === input.timestamp && message.variantIndex === input.variantIndex,
-  );
-  if (matches.length !== 1) throw new Error("Candidate does not identify exactly one source message");
-  const message = matches[0];
+  const chat = await readChatMetadata(input.chatId);
+  const [message] = await readMessages(chat, { timestamps: [input.timestamp] });
+  if (!message || message.timestamp !== input.timestamp || message.variantIndex !== input.variantIndex) {
+    throw new Error("Candidate does not identify exactly one source message");
+  }
   switch (input.sourceType) {
     case "reply_finalized_auto": if (message.sender !== "ai" && message.sender !== "assistant") throw new Error("Automatic candidate requires an assistant reply"); break;
     case "selected_user_message": if (message.sender !== "user") throw new Error("Selected candidate requires a user message"); break;
@@ -77,7 +77,7 @@ export async function enqueueCandidate(input: CandidateRequest, repository: Char
       /** Authorizes only the exact submitted resource through the already-read current author permissions. */
       resource => resource.key === ownerKey && resource.writable,
     )) throw new Error("Current message author cannot write this memory owner: " + ownerKey);
-    await repository.readMemoryJobState(ownerKey); owners.add(ownerKey);
+    owners.add(ownerKey);
   } else if (input.ownerKey !== null) {
     await requireChatOwner(input.chatId, input.ownerKey, repository); owners.add(input.ownerKey);
   } else {
@@ -121,7 +121,9 @@ export async function startMemoryRebuild(ownerKey: string, rebuild: MemoryRebuil
   const task: MemoryRebuildTask = { id: await repository.allocateRecordId(), producerNodeId: await memoryJobProducer(), windows: [], nextWindow: 0 }, ids = new Set<string>();
   for (const id of rebuild.chatIds) {
     requireId(id, "rebuild chat id"); if (ids.has(id)) throw new Error("Duplicate selected rebuild chat: " + id); ids.add(id);
-    const chat = await requireChat(id), messages = await readMessages(id); await requireMessagesOwner(id, messages, ownerKey, repository);
+    const chat = await readChatMetadata(id);
+    const messages = await readMessages(chat);
+    await requireMessagesOwner(id, messages, ownerKey, repository);
     const windows = planWindows(chat, messages, rebuild);
     for (const window of windows) await requireMessagesOwner(id, window.messages, ownerKey, repository);
     task.windows.push(...windows);
@@ -156,13 +158,15 @@ async function processRebuildWindow(ownerKey: string, taskId: string, owner: Cha
         if (space.rebuildProgress.status === "cancelled") return;
         if (space.rebuildProgress.status !== "preparing" && space.rebuildProgress.status !== "running") throw new Error("Rebuild task is not runnable");
         const window = task.windows[task.nextWindow]; if (window === undefined) throw new Error("Rebuild cursor has no source window");
-        const currentMessages = await readMessages(window.chatId);
+        const chat = await readChatMetadata(window.chatId);
+        const timestamps = window.messages.map(source => source.timestamp);
+        const current = await readMessages(chat, { timestamps });
+        const byTimestamp = new Map(current.map(message => [message.timestamp, message]));
         for (const source of window.messages) {
-          const present = currentMessages.filter(
-            /** Matches the exact planned revision before trusting its original extraction content. */
-            message => message.timestamp === source.timestamp && message.variantIndex === source.variantIndex,
-          );
-          if (present.length !== 1 || !sameMessageRevision(present[0], source)) throw new Error("A planned rebuild source message revision changed or was deleted: " + window.chatId + " at " + source.timestamp + "/" + source.variantIndex);
+          const present = byTimestamp.get(source.timestamp);
+          if (!present || !sameMessageRevision(present, source)) {
+            throw new Error("A planned rebuild source message revision changed or was deleted: " + window.chatId + " at " + source.timestamp + "/" + source.variantIndex);
+          }
         }
         await requireMessagesOwner(window.chatId, window.messages, ownerKey, repository);
         await extractMessages(ownerKey, window.messages, repository);
@@ -181,7 +185,9 @@ async function processRebuildWindow(ownerKey: string, taskId: string, owner: Cha
           const space = await repository.readMemoryJobState(ownerKey);
           if (space.rebuildTask === null || space.rebuildTask.id !== taskId) throw new Error("Failed rebuild task identity changed");
           if (space.rebuildProgress.status === "cancelled") return;
-          space.rebuildProgress.failedWindows += 1; space.rebuildProgress.lastError = errorText(error);
+          space.rebuildProgress.failedWindows += 1;
+          space.rebuildProgress.lastError = errorText(error);
+          space.rebuildProgress.issue = memoryIssue(error);
           advanceRebuildWindow(space.rebuildTask, space.rebuildProgress);
           await repository.writeMemoryJobState(ownerKey, space);
         },
@@ -192,10 +198,14 @@ async function processRebuildWindow(ownerKey: string, taskId: string, owner: Cha
 
 /** Bounds how long a claimed record may stay processing before a surviving runtime may reclaim it. */
 const CANDIDATE_PROCESSING_LEASE_MS = 30 * 60 * 1000;
+const AUTO_CONTEXT_MESSAGES = 48;
 
 /** Retains one failed candidate with its exact cause and the time it was processed. */
-function failCandidate(candidate: MemoryCandidate, error: string): void {
-  candidate.status = "failed"; candidate.lastError = error; candidate.updatedAt = Date.now();
+function failCandidate(candidate: MemoryCandidate, error: unknown): void {
+  candidate.status = "failed";
+  candidate.lastError = errorText(error);
+  candidate.issue = memoryIssue(error);
+  candidate.updatedAt = Date.now();
 }
 
 /** Extracts valid candidates while retaining individual source failures and isolating batch errors. */
@@ -205,40 +215,38 @@ async function processCandidates(ownerKey: string, candidates: MemoryCandidate[]
     await owner.run(
       /** Validates each source independently before committing valid extraction and failed metadata together. */
       async repository => {
-        let messages = await readMessages(chatId);
+        const chat = await readChatMetadata(chatId);
+        const timestamps = candidates.map(candidate => candidate.triggerMessageTimestamp);
+        const sources = await readMessages(chat, { timestamps });
+        const byTimestamp = new Map(sources.map(source => [source.timestamp, source]));
         const valid: MemoryCandidate[] = [], excludedTimestamps = new Set<number>();
         for (const candidate of candidates) {
           try {
-            const source = messages.filter(
-              /** Resolves only the queued revision rather than substituting another message. */
-              message => message.timestamp === candidate.triggerMessageTimestamp && message.variantIndex === candidate.triggerVariantIndex,
-            );
-            if (source.length === 0) throw new Error("源消息已删除或所选版本已变化，已跳过该候选：" + candidate.id);
-            if (source.length !== 1) throw new Error("源消息无法唯一定位，已跳过该候选：" + candidate.id);
-            const sender = source[0].sender;
+            const source = byTimestamp.get(candidate.triggerMessageTimestamp);
+            if (!source || source.variantIndex !== candidate.triggerVariantIndex) {
+              throw new Error("源消息已删除或所选版本已变化，已跳过该候选：" + candidate.id);
+            }
+            const sender = source.sender;
             if (candidate.sourceType === "selected_user_message" ? sender !== "user" : sender !== "ai" && sender !== "assistant") throw new Error("源消息的发送者已变化，已跳过该候选：" + candidate.id);
-            if (candidate.sourceType === "reply_finalized_auto") await requireMessageOwner(chatId, source[0], ownerKey, repository);
+            if (candidate.sourceType === "reply_finalized_auto") await requireMessageOwner(chatId, source, ownerKey, repository);
             else await requireChatOwner(chatId, ownerKey, repository);
             valid.push(candidate);
           } catch (error) {
             failures.set(candidate.id, errorText(error)); excludedTimestamps.add(candidate.triggerMessageTimestamp);
           }
         }
-        const completed = new Set<string>();
-        for (const candidate of valid) { completed.add(candidate.id); excludedTimestamps.delete(candidate.triggerMessageTimestamp); }
+        const completed = new Set(valid.map(candidate => candidate.id));
         if (valid.length !== 0) {
+          const accepted = new Set(valid.map(candidate => candidate.triggerMessageTimestamp));
+          for (const timestamp of accepted) excludedTimestamps.delete(timestamp);
+          let messages: MemoryChatMessage[];
           if (valid[0].sourceType === "selected_user_message") {
-            const timestamps = new Set<number>(); for (const candidate of valid) timestamps.add(candidate.triggerMessageTimestamp);
-            messages = messages.filter(
-              /** Extracts only the selected user messages that passed source validation. */
-              message => message.sender === "user" && timestamps.has(message.timestamp),
-            );
+            messages = sources.filter(message => accepted.has(message.timestamp));
           } else {
-            let lastTimestamp = 0; for (const candidate of valid) lastTimestamp = Math.max(lastTimestamp, candidate.triggerMessageTimestamp);
-            messages = messages.filter(
-              /** Keeps bounded context while excluding rejected sources and their changed revisions. */
-              message => message.timestamp <= lastTimestamp && !excludedTimestamps.has(message.timestamp),
-            ).slice(-48);
+            const through = Math.max(...accepted);
+            // Leave room for rejected revisions before applying the context budget.
+            const context = await readMessages(chat, { through, limit: AUTO_CONTEXT_MESSAGES + excludedTimestamps.size });
+            messages = context.filter(message => !excludedTimestamps.has(message.timestamp)).slice(-AUTO_CONTEXT_MESSAGES);
           }
           await extractMessages(ownerKey, messages, repository);
         }
@@ -255,7 +263,7 @@ async function processCandidates(ownerKey: string, candidates: MemoryCandidate[]
       },
     );
   } catch (error) {
-    for (const candidate of candidates) if (!failures.has(candidate.id)) failures.set(candidate.id, errorText(error));
+    const batchIds = new Set(candidates.map(candidate => candidate.id));
     await publishJobFailure(error,
       /** Commits this batch's failures before continuing independent batches and owners. */
       () => owner.run(
@@ -263,14 +271,42 @@ async function processCandidates(ownerKey: string, candidates: MemoryCandidate[]
         async repository => {
           const space = await repository.readMemoryJobState(ownerKey);
           for (const candidate of space.candidates) {
+            if (!batchIds.has(candidate.id)) continue;
             const failure = failures.get(candidate.id);
             if (failure !== undefined) failCandidate(candidate, failure);
+            else if (error instanceof LookupUnavailable && candidate.attemptCount === 1) {
+              candidate.status = "pending";
+              candidate.updatedAt = Date.now();
+              candidate.lastError = error.message;
+            } else failCandidate(candidate, error);
           }
           await repository.writeMemoryJobState(ownerKey, space);
         },
       ),
     );
   }
+}
+
+/** Batches due work per chat, preserving the twenty-message cap and the selected/automatic partition. */
+function candidateBatches(pending: MemoryCandidate[]): MemoryCandidate[][] {
+  const grouped = new Map<string, MemoryCandidate[]>();
+  for (const candidate of pending) {
+    // Let retries finish small batches without admitting unrelated new messages early.
+    if (pending.length < 5 && candidate.attemptCount === 0) continue;
+    const chat = grouped.get(candidate.chatId);
+    if (chat) chat.push(candidate);
+    else grouped.set(candidate.chatId, [candidate]);
+  }
+  const batches: MemoryCandidate[][] = [];
+  for (const chat of grouped.values()) {
+    chat.sort((a, b) => a.triggerMessageTimestamp - b.triggerMessageTimestamp || a.createdAt - b.createdAt);
+    const due = chat.slice(0, 20);
+    for (const type of ["selected_user_message", "reply_finalized_auto"]) {
+      const batch = due.filter(candidate => candidate.sourceType === type);
+      if (batch.length) batches.push(batch);
+    }
+  }
+  return batches;
 }
 
 interface MemoryJobReport {
@@ -313,7 +349,7 @@ export class MemoryJobRunner {
 
   /** Advances one owner's rebuild window and due candidate batches. */
   private async runOwner(ownerKey: string, producerNodeId: string, report: MemoryJobReport): Promise<void> {
-    const runnable = await this.owner.run(
+    const { taskId, hasPending } = await this.owner.run(
       /** Recovers this device's interrupted work and exposes released tasks with unknown provenance. */
       async repository => {
         // Older builds kept this device-local cursor in the synchronized record; move it out first.
@@ -334,49 +370,26 @@ export class MemoryJobRunner {
           changed = true;
         }
         if (changed) await repository.writeMemoryJobState(ownerKey, space);
-        return (task !== null && task.producerNodeId === producerNodeId && active)
-          || space.candidates.some(/** Selects only runnable requests created on this device. */ candidate => candidate.producerNodeId === producerNodeId && candidate.status === "pending");
+        return {
+          taskId: active && task?.producerNodeId === producerNodeId ? task.id : null,
+          hasPending: space.candidates.some(candidate => candidate.producerNodeId === producerNodeId && candidate.status === "pending"),
+        };
       },
     );
-    if (!runnable) return;
-    const taskId = await this.owner.run(
-      /** Reads a persisted runnable rebuild identity without fabricating a job. */
-      async repository => {
-        const space = await repository.readMemoryJobState(ownerKey);
-        return space.rebuildTask !== null && space.rebuildTask.producerNodeId === producerNodeId && (space.rebuildProgress.status === "preparing" || space.rebuildProgress.status === "running") ? space.rebuildTask.id : null;
-      },
-    );
-    if (taskId !== null) { await processRebuildWindow(ownerKey, taskId, this.owner); report.rebuildWindows += 1; }
+    if (taskId !== null) {
+      await processRebuildWindow(ownerKey, taskId, this.owner);
+      report.rebuildWindows += 1;
+    }
+    if (!hasPending) return;
     const batches = await this.owner.run(
-      /** Claims only due pending records; failed attempts are never automatically retried. */
+      /** Selects due work while retaining terminal model and source failures. */
       async repository => {
         if (!(await repository.readGlobalMemoryPreferences()).autoUpdateEnabled) return [] as MemoryCandidate[][];
         const space = await repository.readMemoryJobState(ownerKey), now = Date.now();
         if (space.settings.autoSaveIntervalMinutes === 0 || now < space.settings.nextAutoSaveRunAtMs) return [] as MemoryCandidate[][];
-        const pending = space.candidates.filter(
-          /** Selects genuinely pending records, not terminal failures. */
-          candidate => candidate.producerNodeId === producerNodeId && candidate.status === "pending",
-        );
-        const batches: MemoryCandidate[][] = [];
-        if (pending.length >= 5) {
-          const grouped = new Map<string, MemoryCandidate[]>();
-          for (const candidate of pending) { const list = grouped.get(candidate.chatId); if (list === undefined) grouped.set(candidate.chatId, [candidate]); else list.push(candidate); }
-          for (const records of grouped.values()) {
-            const capped = records.sort(
-              /** Applies the Kotlin oldest-source order before the per-chat twenty-record cap. */
-              (left, right) => left.triggerMessageTimestamp - right.triggerMessageTimestamp || left.createdAt - right.createdAt,
-            ).slice(0, 20);
-            for (const sourceType of ["selected_user_message", "reply_finalized_auto"] as const) {
-              const batch = capped.filter(
-                /** Preserves the original selected/automatic source partition. */
-                candidate => candidate.sourceType === sourceType,
-              );
-              if (batch.length !== 0) batches.push(batch);
-            }
-          }
-        }
+        const pending = space.candidates.filter(candidate => candidate.producerNodeId === producerNodeId && candidate.status === "pending");
         await writeNextAutoSaveRun(ownerKey, now + space.settings.autoSaveIntervalMinutes * 60000);
-        return batches;
+        return candidateBatches(pending);
       },
     );
     for (const batch of batches) {
@@ -389,7 +402,12 @@ export class MemoryJobRunner {
           let count = 0;
           for (const candidate of space.candidates) if (ids.has(candidate.id)) {
             if (candidate.producerNodeId !== producerNodeId || candidate.status !== "pending") throw new Error("Candidate is no longer pending on this device: " + candidate.id);
-            candidate.status = "processing"; candidate.attemptCount += 1; candidate.updatedAt = Date.now(); count += 1;
+            candidate.status = "processing";
+            candidate.lastError = "";
+            delete candidate.issue;
+            candidate.attemptCount += 1;
+            candidate.updatedAt = Date.now();
+            count += 1;
           }
           if (count !== batch.length) throw new Error("A selected candidate no longer exists");
           await repository.writeMemoryJobState(ownerKey, space); return true;

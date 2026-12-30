@@ -24,6 +24,7 @@ constexpr UINT kTrayId = 1;
 constexpr UINT kOpen = 1;
 constexpr UINT kExit = 2;
 constexpr UINT kExitKeepCore = 3;
+constexpr UINT kNewWindow = 4;
 constexpr UINT kWorkBase = 100;
 constexpr UINT kMaxTrayRetries = 3;
 constexpr UINT kTrayRetryDelaysMs[] = {250, 750, 1500};
@@ -221,6 +222,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
     const auto open = Wide(String(arguments, "openLabel"));
     const auto exit_keep_core = Wide(String(arguments, "exitKeepCoreLabel"));
     const auto exit = Wide(String(arguments, "exitLabel"));
+    new_window_ = Wide(String(arguments, "newWindowLabel"));
     open_ = open;
     exit_keep_core_ = exit_keep_core;
     exit_ = exit;
@@ -273,6 +275,11 @@ class KeepAlivePlugin final : public flutter::Plugin {
     work_revision_ = -1;
     closing_ = false;
     initialized_ = true;
+  }
+
+  /// Reports only main-window actions to the identity session.
+  void WindowAction(const char* action) {
+    channel_->InvokeMethod("windowAction", std::make_unique<Value>(action));
   }
 
   /// Restores the retained window and foregrounds its existing Flutter engine.
@@ -349,6 +356,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
     TrayMenu menu(dpi);
     const auto root = menu.root();
     menu.Add(root, kOpen, open_, 0xE8A7);
+    menu.Add(root, kNewWindow, new_window_, 0xE78B);
     if (!works.empty()) {
       const auto tasks = menu.Submenu(root, work_summary_, 0xE9D9);
       for (size_t i = 0; i < works.size(); ++i) {
@@ -370,7 +378,8 @@ class KeepAlivePlugin final : public flutter::Plugin {
     active_menu_ = nullptr;
     PostMessageW(window_, WM_NULL, 0, 0);
     if (selected == kOpen) Open();
-    if (selected == kExitKeepCore) Exit();
+    if (selected == kNewWindow) WindowAction("newWindow");
+    if (selected == kExitKeepCore) WindowAction("exit");
     if (selected == kExit) ExitStoppingCore();
     if (selected >= kWorkBase) {
       const auto index = (selected - kWorkBase) / 2;
@@ -391,9 +400,11 @@ class KeepAlivePlugin final : public flutter::Plugin {
     }
     if (!initialized_) return std::nullopt;
     try {
+      if (message == WM_SHOWWINDOW && wparam && !closing_) WindowAction("shown");
       if (message == WM_CLOSE && !closing_) {
         if (!tray_added_) throw std::runtime_error("Tray icon is unavailable; the Core window must remain open");
         ShowWindow(window_, SW_HIDE);
+        WindowAction("hidden");
         return 0;
       }
       if (message == WM_TIMER) {
@@ -457,10 +468,26 @@ class KeepAlivePlugin final : public flutter::Plugin {
         return;
       }
       if (method == "workActionsReady") { result->Success(); return; }
-      if (method == "quit") {
-        // Dart stops the gateway before calling this; close the window last.
+      if (method == "launchWindow") {
+        wchar_t executable[32768];
+        const DWORD length = GetModuleFileNameW(nullptr, executable, 32768);
+        if (!length || length == 32768) throw std::runtime_error("Cannot resolve the desktop executable");
+        STARTUPINFOW startup{};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessW(executable, nullptr, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
+          throw std::runtime_error("Cannot start a new desktop window");
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
         result->Success();
-        Exit();
+        return;
+      }
+      if (method == "showWindow") { Open(); result->Success(); return; }
+      if (method == "quit") {
+        // Forwarding launchers finish before the tray is initialized.
+        result->Success();
+        if (initialized_) Exit();
+        else PostQuitMessage(0);
         return;
       }
       if (method == "updateMenuLabels") {
@@ -521,7 +548,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
   bool trayRecoveryActive_ = false;
   bool trayRetryInProgress_ = false;
   bool trayFailureReported_ = false;
-  std::wstring title_, open_, exit_keep_core_, exit_;
+  std::wstring title_, open_, new_window_, exit_keep_core_, exit_;
   std::set<std::string> leases_;
   int64_t work_revision_ = -1;
   std::vector<WorkItem> work_items_;

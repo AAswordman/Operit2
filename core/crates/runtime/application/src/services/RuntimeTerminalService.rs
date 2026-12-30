@@ -1,8 +1,10 @@
 use operit_link::CoreBuffer;
-use arc_swap::ArcSwap;
+use arc_swap::ArcSwapOption;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use super::ServiceSnapshot::ServiceSnapshot;
 
 use operit_host_api::TerminalProfiles::{
     TerminalDistribution, TerminalDistributionStorage, TerminalInstallProgressCallback, TerminalProfileSettings,
@@ -80,18 +82,15 @@ pub struct RuntimeTerminalInstall {
     pub error: Option<String>,
 }
 
+#[derive(Clone)]
 struct TerminalInstallJob {
     host: std::sync::Weak<dyn TerminalHost>,
     control: operit_host_api::HttpDownloadControl,
     snapshot: RuntimeTerminalInstall,
+    cancellationRequested: bool,
 }
 
-static TERMINAL_INSTALL_JOBS: OnceLock<Mutex<Vec<TerminalInstallJob>>> = OnceLock::new();
-
-/// Returns the bounded host-owned installation registry shared by service handles.
-fn terminal_install_jobs() -> &'static Mutex<Vec<TerminalInstallJob>> {
-    TERMINAL_INSTALL_JOBS.get_or_init(|| Mutex::new(Vec::new()))
-}
+static TERMINAL_INSTALL_JOBS: ServiceSnapshot<Vec<TerminalInstallJob>> = ServiceSnapshot::empty();
 
 impl TerminalInstallJob {
     /// Reports whether this attempt has released its installation resources.
@@ -131,18 +130,17 @@ impl Stream for RuntimeTerminalPtyOutputStream {
     }
 }
 
-static TERMINAL_PTY_OUTPUT_STREAMS: OnceLock<ArcSwap<HashMap<String, RuntimeTerminalPtyOutputStream>>> =
-    OnceLock::new();
-static TERMINAL_SESSIONS_FLOW: OnceLock<MutableStateFlow<Vec<RuntimeTerminalSessionInfo>>> =
-    OnceLock::new();
+static TERMINAL_PTY_OUTPUT_STREAMS: ServiceSnapshot<HashMap<String, RuntimeTerminalPtyOutputStream>> =
+    ServiceSnapshot::empty();
+static TERMINAL_SESSIONS_FLOW: ArcSwapOption<MutableStateFlow<Vec<RuntimeTerminalSessionInfo>>> =
+    ArcSwapOption::const_empty();
 
-/// Returns lock-free snapshots so output reads cannot wait for session registration or teardown.
-fn terminal_pty_output_streams() -> &'static ArcSwap<HashMap<String, RuntimeTerminalPtyOutputStream>> {
-    TERMINAL_PTY_OUTPUT_STREAMS.get_or_init(|| ArcSwap::from_pointee(HashMap::new()))
-}
-
-fn terminal_sessions_flow() -> &'static MutableStateFlow<Vec<RuntimeTerminalSessionInfo>> {
-    TERMINAL_SESSIONS_FLOW.get_or_init(|| mutableStateFlow(Vec::new()))
+/// Returns the shared terminal session flow.
+fn terminal_sessions_flow() -> Arc<MutableStateFlow<Vec<RuntimeTerminalSessionInfo>>> {
+    if let Some(flow) = TERMINAL_SESSIONS_FLOW.load_full() { return flow; }
+    let flow = Arc::new(mutableStateFlow(Vec::new()));
+    let previous = TERMINAL_SESSIONS_FLOW.compare_and_swap(&None::<Arc<_>>, Some(flow.clone()));
+    previous.as_ref().cloned().unwrap_or(flow)
 }
 
 fn runtime_terminal_session_info(session: TerminalSessionListEntry) -> RuntimeTerminalSessionInfo {
@@ -194,12 +192,8 @@ pub fn publish_terminal_sessions_for_host(
 
 /// Releases the presentation stream only after the session owner has closed the host.
 pub(crate) fn close_terminal_pty_output_stream(sessionId: &str) {
-    let previous = terminal_pty_output_streams().rcu(|streams| {
-        let mut streams = HashMap::clone(streams);
-        streams.remove(sessionId);
-        streams
-    });
-    if let Some(entry) = previous.get(sessionId) {
+    let previous = TERMINAL_PTY_OUTPUT_STREAMS.update(|streams| streams.remove(sessionId));
+    if let Some(entry) = previous {
         entry.upstream.close();
     }
 }
@@ -207,17 +201,13 @@ pub(crate) fn close_terminal_pty_output_stream(sessionId: &str) {
 /// Registers command output before publishing a session, with the observer as its sole reader.
 pub(crate) fn register_terminal_command_output(sessionId: &str, command: &str) {
     let entry = RuntimeTerminalPtyOutputStream { upstream: MutableSharedStreamImpl::new(512), command: Some(command.into()) };
-    terminal_pty_output_streams().rcu(|streams| {
-        let mut streams = HashMap::clone(streams);
-        streams.insert(sessionId.into(), entry.clone());
-        streams
-    });
+    TERMINAL_PTY_OUTPUT_STREAMS.update(|streams| streams.insert(sessionId.into(), entry.clone()));
 }
 
 /// Fans out the observer's original bytes without consuming another host output channel.
 pub(crate) fn publish_terminal_command_output(sessionId: &str, bytes: &[u8]) {
     if bytes.is_empty() { return; }
-    let entry = terminal_pty_output_streams().load()
+    let entry = TERMINAL_PTY_OUTPUT_STREAMS.read()
         .get(sessionId).filter(|entry| entry.command.is_some()).cloned();
     if let Some(entry) = entry {
         entry.upstream.emit(CoreBuffer(bytes.to_vec().into()));
@@ -446,10 +436,7 @@ impl RuntimeTerminalService {
             error: None,
         };
         let control = operit_host_api::HttpDownloadControl::new();
-        {
-            let mut jobs = terminal_install_jobs()
-                .lock()
-                .map_err(|_| "Terminal installation registry is poisoned")?;
+        TERMINAL_INSTALL_JOBS.update(|jobs| {
             jobs.retain(|job| job.host.strong_count() > 0);
             let host = Arc::downgrade(&self.terminalHost);
             if jobs.iter().any(|job| {
@@ -471,21 +458,22 @@ impl RuntimeTerminalService {
                 host,
                 control: control.clone(),
                 snapshot: snapshot.clone(),
+                cancellationRequested: false,
             });
-        }
+            Ok::<(), String>(())
+        })?;
         let progressId = installId.clone();
         let progress: TerminalInstallProgressCallback = Arc::new(move |value| {
-            let mut jobs = terminal_install_jobs()
-                .lock()
-                .expect("Terminal installation registry is poisoned");
-            if let Some(job) = jobs
-                .iter_mut()
-                .find(|job| job.snapshot.installId == progressId)
-            {
-                job.snapshot.state = value.state;
-                job.snapshot.downloadedBytes = value.downloadedBytes;
-                job.snapshot.totalBytes = value.totalBytes;
-            }
+            TERMINAL_INSTALL_JOBS.update(|jobs| {
+                if let Some(job) = jobs
+                    .iter_mut()
+                    .find(|job| job.snapshot.installId == progressId)
+                {
+                    job.snapshot.state = value.state.clone();
+                    job.snapshot.downloadedBytes = value.downloadedBytes;
+                    job.snapshot.totalBytes = value.totalBytes;
+                }
+            });
         });
         let host = self.terminalHost.clone();
         let workerId = installId.clone();
@@ -499,36 +487,32 @@ impl RuntimeTerminalService {
                     control.clone(),
                     progress,
                 );
-                let mut jobs = terminal_install_jobs()
-                    .lock()
-                    .expect("Terminal installation registry is poisoned");
-                if let Some(job) = jobs
-                    .iter_mut()
-                    .find(|job| job.snapshot.installId == workerId)
-                {
-                    match result {
-                        Ok(profile) => {
-                            job.snapshot.state = "completed".into();
-                            job.snapshot.profileId = Some(profile.id);
-                        }
-                        Err(error) => {
-                            job.snapshot.state = if control.isCancelled() {
-                                "cancelled"
-                            } else {
-                                "failed"
+                TERMINAL_INSTALL_JOBS.update(|jobs| {
+                    if let Some(job) = jobs
+                        .iter_mut()
+                        .find(|job| job.snapshot.installId == workerId)
+                    {
+                        match &result {
+                            Ok(profile) => {
+                                job.snapshot.state = "completed".into();
+                                job.snapshot.profileId = Some(profile.id.clone());
                             }
-                            .into();
-                            job.snapshot.error = Some(error.message);
+                            Err(error) => {
+                                job.snapshot.state = if job.cancellationRequested || control.isCancelled() {
+                                    "cancelled"
+                                } else {
+                                    "failed"
+                                }
+                                .into();
+                                job.snapshot.error = Some(error.message.clone());
+                            }
                         }
                     }
-                }
+                });
             }),
         );
         if let Err(error) = result {
-            terminal_install_jobs()
-                .lock()
-                .map_err(|_| "Terminal installation registry is poisoned")?
-                .retain(|job| job.snapshot.installId != installId);
+            TERMINAL_INSTALL_JOBS.update(|jobs| jobs.retain(|job| job.snapshot.installId != installId));
             return Err(error.message);
         }
         Ok(snapshot)
@@ -536,10 +520,7 @@ impl RuntimeTerminalService {
 
     /// Reads this host's installation attempts in start order, including terminal errors.
     pub fn terminalDistributionInstalls(&self) -> Result<Vec<RuntimeTerminalInstall>, String> {
-        let jobs = terminal_install_jobs()
-            .lock()
-            .map_err(|_| "Terminal installation registry is poisoned")?;
-        Ok(jobs
+        Ok(TERMINAL_INSTALL_JOBS.read()
             .iter()
             .filter(|job| std::sync::Weak::ptr_eq(&job.host, &Arc::downgrade(&self.terminalHost)))
             .map(|job| job.snapshot.clone())
@@ -548,18 +529,18 @@ impl RuntimeTerminalService {
 
     /// Requests cancellation while retaining the job until download and staging cleanup finish.
     pub fn cancelTerminalDistributionInstall(&self, installId: String) -> Result<(), String> {
-        let jobs = terminal_install_jobs()
-            .lock()
-            .map_err(|_| "Terminal installation registry is poisoned")?;
-        let job = jobs
-            .iter()
-            .find(|job| job.snapshot.installId == installId)
-            .filter(|job| std::sync::Weak::ptr_eq(&job.host, &Arc::downgrade(&self.terminalHost)))
-            .ok_or("Terminal installation does not exist")?;
-        if job.isFinished() {
-            return Err("Terminal installation has already finished".into());
-        }
-        job.control.cancel();
+        let host = Arc::downgrade(&self.terminalHost);
+        let control = TERMINAL_INSTALL_JOBS.update(|jobs| {
+            let job = jobs.iter_mut()
+                .find(|job| job.snapshot.installId == installId && job.host.ptr_eq(&host))
+                .ok_or("Terminal installation does not exist")?;
+            if job.isFinished() {
+                return Err("Terminal installation has already finished");
+            }
+            job.cancellationRequested = true;
+            Ok(job.control.clone())
+        })?;
+        control.cancel();
         Ok(())
     }
 
@@ -785,20 +766,17 @@ impl RuntimeTerminalService {
         &self,
         sessionId: String,
     ) -> RuntimeTerminalPtyOutputStream {
-        if let Some(entry) = terminal_pty_output_streams().load().get(&sessionId) {
+        if let Some(entry) = TERMINAL_PTY_OUTPUT_STREAMS.read().get(&sessionId) {
             return entry.clone();
         }
         let stream = RuntimeTerminalPtyOutputStream { upstream: MutableSharedStreamImpl::new(512), command: None };
-        let previous = terminal_pty_output_streams().rcu(|streams| {
-            let mut streams = HashMap::clone(streams);
-            streams.entry(sessionId.clone()).or_insert_with(|| stream.clone());
-            streams
+        let existing = TERMINAL_PTY_OUTPUT_STREAMS.update(|streams| {
+            if let Some(existing) = streams.get(&sessionId) { return Some(existing.clone()); }
+            streams.insert(sessionId.clone(), stream.clone());
+            None
         });
-        if let Some(entry) = previous.get(&sessionId) { return entry.clone(); }
-        let taskScheduler = self
-            .context
-            .hostRuntimeTaskSchedulerHost
-            .clone()
+        if let Some(entry) = existing { return entry; }
+        let taskScheduler = self.context.hostRuntimeTaskSchedulerHost.clone()
             .expect("RuntimeTerminalService requires a HostRuntimeTaskSchedulerHost");
         start_terminal_pty_output_reader(
             self.terminalHost.clone(),
@@ -838,7 +816,7 @@ mod binary_output_tests {
         let id = format!("command-view-{}", uuid::Uuid::new_v4());
         register_terminal_command_output(&id, "printf first\nprintf second");
         publish_terminal_command_output(&id, b"first\r\n");
-        let mut first = terminal_pty_output_streams().load().get(&id).unwrap().clone();
+        let mut first = TERMINAL_PTY_OUTPUT_STREAMS.read().get(&id).unwrap().clone();
         let mut reopened = first.clone();
         let (mut received, mut replayed) = (Vec::new(), Vec::new());
         let mut collect_first = |bytes: CoreBuffer| received.extend_from_slice(bytes.as_ref());
@@ -856,7 +834,7 @@ mod binary_output_tests {
         expected.extend_from_slice(&[0, 255, 195, 169, 27, 0, 255, 195, 169, 27]);
         assert_eq!(received, expected);
         assert_eq!(replayed, expected);
-        assert!(!terminal_pty_output_streams().load().contains_key(&id));
+        assert!(!TERMINAL_PTY_OUTPUT_STREAMS.read().contains_key(&id));
     }
 
     /// Verifies the actual stream item serializes as binary rather than an integer array.

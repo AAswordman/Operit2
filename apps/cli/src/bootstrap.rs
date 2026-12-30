@@ -41,16 +41,16 @@ use operit_host_windows_native::{
 };
 use operit_proxy_local::LocalCoreProxy;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
-use serde::{Deserialize, Serialize};
+use operit_host_data_rescue::bootstrap::desktop::{self, CliProfile};
+pub(crate) use operit_host_data_rescue::bootstrap::Identity as CliIdentity;
 use uuid::Uuid;
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 compile_error!("operit2 CLI host is implemented for Windows, Linux, and macOS.");
 
 /// Creates the CLI host manager with the configured runtime and workspace roots.
-pub(crate) fn create_cli_host_manager() -> HostManager {
-    let (_, runtimeRoot, workspaceRoot) = active_cli_identity();
-    create_cli_host_manager_for_roots_with_toast_host(runtimeRoot, workspaceRoot, Arc::new(console_toast))
+pub(crate) fn create_cli_host_manager() -> Result<HostManager, String> {
+    create_cli_host_manager_with_toast_host(Arc::new(console_toast))
 }
 
 /// Creates the CLI host manager for one explicit identity's storage roots.
@@ -131,9 +131,9 @@ fn cli_plugin_sdk_instance_name(stable: &str, ownerProcess: bool) -> String {
 }
 
 /// Creates the CLI host manager with frontend-owned toast presentation.
-fn create_cli_host_manager_with_toast_host(toastHost: Arc<dyn ToastHost>) -> HostManager {
-    let (_, runtimeRoot, workspaceRoot) = active_cli_identity();
-    create_cli_host_manager_for_roots_with_toast_host(runtimeRoot, workspaceRoot, toastHost)
+fn create_cli_host_manager_with_toast_host(toastHost: Arc<dyn ToastHost>) -> Result<HostManager, String> {
+    let (_, runtimeRoot, workspaceRoot) = active_cli_identity()?;
+    Ok(create_cli_host_manager_for_roots_with_toast_host(runtimeRoot, workspaceRoot, toastHost))
 }
 
 /// Creates the CLI host manager for explicit storage roots; every caller that
@@ -187,8 +187,9 @@ fn create_cli_host_manager_for_roots_with_toast_host(
 }
 
 /// Creates the CLI application with the configured runtime and workspace roots.
+#[cfg(test)]
 pub(crate) fn create_cli_application() -> OperitApplication {
-    OperitApplication::newWithContext(create_cli_host_manager())
+    OperitApplication::newWithContext(create_cli_host_manager().unwrap())
 }
 
 /// Starts the unified Core application tree for CLI commands.
@@ -196,7 +197,7 @@ pub(crate) async fn create_cli_core_application(
     deviceName: &str,
 ) -> Result<CoreApplication, String> {
     let mut config = CoreApplicationConfig::new(
-        create_cli_host_manager(),
+        create_cli_host_manager()?,
         cliDeviceInfo(deviceName),
     );
     // A short-lived CLI Core running next to the gateway/TUI must not claim
@@ -220,7 +221,7 @@ pub(crate) async fn create_cli_core_application_with_node_services(
     services: Option<operit_node_runtime::NodeServices::NodeServices>,
 ) -> Result<CoreApplication, String> {
     let mut config = CoreApplicationConfig::new(
-        create_cli_host_manager(), cliDeviceInfo(deviceName),
+        create_cli_host_manager()?, cliDeviceInfo(deviceName),
     ).withSpaceSync(false);
     if let Some(services) = services { config = config.withNodeServices(services); }
     CoreApplication::start(config).await
@@ -233,7 +234,7 @@ pub(crate) async fn create_cli_core_application_configured(
 ) -> Result<CoreApplication, String> {
     CoreApplication::start(
         CoreApplicationConfig::new(
-            create_cli_host_manager(),
+            create_cli_host_manager()?,
             cliDeviceInfo(deviceName),
         )
         .withLocalClientConfigurator(configurator),
@@ -267,7 +268,7 @@ pub(crate) async fn create_cli_core_application_configured_with_toast_host(
 ) -> Result<CoreApplication, String> {
     CoreApplication::start(
         CoreApplicationConfig::new(
-            create_cli_host_manager_with_toast_host(toastHost),
+            create_cli_host_manager_with_toast_host(toastHost)?,
             cliDeviceInfo(deviceName),
         )
         .withLocalClientConfigurator(configurator),
@@ -275,123 +276,77 @@ pub(crate) async fn create_cli_core_application_configured_with_toast_host(
     .await
 }
 
-/// Describes one isolated CLI identity stored outside the active runtime root.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct CliIdentity {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) createdAt: i64,
+/// Creates the first complete profile only for a new installation.
+fn initial_profile() -> CliProfile {
+    let identity = newCliIdentity("Operit".into()).expect("valid initial identity name");
+    CliProfile {
+        runtime_root: NativeRuntimeStorageHost::defaultRuntimeRoot(),
+        workspace_root: NativeRuntimeStorageHost::defaultWorkspaceRoot(),
+        active_identity_id: identity.id.clone(),
+        identities: vec![identity],
+    }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct CliStorageConfig {
-    runtimeRoot: PathBuf,
-    workspaceRoot: PathBuf,
-    activeIdentityId: String,
-    identities: Vec<CliIdentity>,
+/// Keeps explicitly supplied profiles outside the installed device catalog.
+fn isolated_config_dir() -> Option<PathBuf> {
+    env::var_os("OPERIT_CLI_CONFIG_DIR").filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
-impl CliStorageConfig {
-    /// Reads the CLI storage configuration used for local runtime startup.
-    fn read() -> Self {
-        if let Some(profile) = env::var_os("OPERIT_GATEWAY_PROFILE") {
-            let config: Self = serde_json::from_str(&profile.into_string()
-                .expect("Gateway profile must be UTF-8"))
-                .expect("Gateway profile must contain explicit identity and storage roots");
-            assert!(config.identities.iter().any(|identity| identity.id == config.activeIdentityId),
-                "Gateway profile must name its configured identity");
-            return config;
+/// Applies mutations to the latest saved state instead of writing an earlier CLI snapshot.
+fn update_profile(edit: impl FnOnce(&mut CliProfile) -> Result<(), String>) -> Result<CliProfile, String> {
+    if let Some(raw) = env::var_os("OPERIT_GATEWAY_PROFILE") {
+        let mut profile: CliProfile = serde_json::from_str(raw.to_str().ok_or("Gateway profile must be UTF-8")?)
+            .map_err(|error| error.to_string())?;
+        let original = profile.clone();
+        edit(&mut profile)?;
+        if profile != original {
+            return Err("An explicit gateway profile cannot change device identities".into());
         }
-        let path = cli_storage_config_path();
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let config = Self::current();
-                write_cli_storage_config(&config).unwrap_or_else(|writeError| {
-                    panic!(
-                        "write initial CLI storage config failed at {}: {writeError}",
-                        path.display()
-                    )
-                });
-                return config;
-            }
-            Err(error) => {
-                panic!(
-                    "read CLI storage config failed at {}: {error}",
-                    path.display()
-                )
-            }
+        return Ok(profile);
+    }
+    if let Some(dir) = isolated_config_dir() {
+        let path = dir.join("storage.json");
+        let saved = match fs::read(&path) {
+            Ok(bytes) => Some(serde_json::from_slice::<CliProfile>(&bytes).map_err(|e| e.to_string())?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
         };
-        serde_json::from_str(&content).unwrap_or_else(|error| {
-            panic!(
-                "parse CLI storage config failed at {}: {error}",
-                path.display()
-            )
-        })
-    }
-
-    /// Builds the current platform storage root configuration.
-    fn current() -> Self {
-        let runtimeRoot = NativeRuntimeStorageHost::defaultRuntimeRoot();
-        let workspaceRoot = NativeRuntimeStorageHost::defaultWorkspaceRoot();
-        let dataRoot = runtimeRoot
-            .parent()
-            .expect("default runtime root must have a parent")
-            .to_path_buf();
-        assert_eq!(
-            workspaceRoot.parent(),
-            Some(dataRoot.as_path()),
-            "default runtime and workspace roots must share one data root"
-        );
-        let identity =
-            newCliIdentity("Operit".to_string()).expect("initial CLI identity name must be valid");
-        Self {
-            runtimeRoot,
-            workspaceRoot,
-            activeIdentityId: identity.id.clone(),
-            identities: vec![identity],
+        let mut profile = saved.clone().unwrap_or_else(initial_profile);
+        edit(&mut profile)?;
+        if saved.as_ref() != Some(&profile) {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            fs::write(path, serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
         }
+        return Ok(profile);
     }
+    let runtime = NativeRuntimeStorageHost::defaultRuntimeRoot();
+    desktop::update_cli(&runtime, &desktop::cli_config_dir(&runtime), initial_profile, edit)
+}
 
-    /// Returns the active identity after validating the persisted selection.
-    #[allow(non_snake_case)]
-    fn activeIdentity(&self) -> &CliIdentity {
-        let identityId = self.activeIdentityId.clone();
-        self.identities
-            .iter()
-            .find(|identity| identity.id == identityId)
-            .unwrap_or_else(|| panic!("active CLI identity does not exist: {identityId}"))
-    }
-
-    /// Resolves runtime and workspace roots owned by the active identity.
-    #[allow(non_snake_case)]
-    fn activeRoots(&self) -> (PathBuf, PathBuf) {
-        let identityId = &self.activeIdentity().id;
-        (
-            identityRoot(&self.runtimeRoot, identityId),
-            identityRoot(&self.workspaceRoot, identityId),
-        )
-    }
+/// Reads the current frontend profile without requesting a mutation.
+fn read_profile() -> Result<CliProfile, String> {
+    update_profile(|_| Ok(()))
 }
 
 /// Returns every configured CLI identity and the active identity id.
-pub(crate) fn cli_identities() -> (Vec<CliIdentity>, String) {
-    let config = CliStorageConfig::read();
-    (config.identities, config.activeIdentityId)
+pub(crate) fn cli_identities() -> Result<(Vec<CliIdentity>, String), String> {
+    let config = read_profile()?;
+    Ok((config.identities, config.active_identity_id))
 }
 
 /// Returns the explicit base roots that define one gateway storage profile.
-pub(crate) fn cli_storage_base_roots() -> (PathBuf, PathBuf) {
-    let config = CliStorageConfig::read();
-    (config.runtimeRoot, config.workspaceRoot)
+pub(crate) fn cli_storage_base_roots() -> Result<(PathBuf, PathBuf), String> {
+    let config = read_profile()?;
+    Ok((config.runtime_root, config.workspace_root))
 }
 
 /// Installs process-owned gateway logs outside every hosted identity's storage.
-pub(crate) fn configure_gateway_logging(root: PathBuf) -> Result<(), String> {
+pub(crate) async fn configure_gateway_logging(root: PathBuf) -> Result<(), String> {
     let filesystem = operit_vfs::VisualFileSystem::VisualFileSystem::builtinOnly(
         Arc::new(NativeFileSystemHost::new()), root.clone(), root.join("workspace"));
     operit_util::AppLogger::AppLogger::configure_log_files(Arc::new(filesystem),
-        "/operitapp/data/logs/gateway.log".into(), "/operitapp/data/logs/toolpkg.log".into())
+        "/operitapp/data/logs/gateway.log".into(), "/operitapp/data/logs/toolpkg.log".into()).await
 }
 
 /// Resolves one identity by id with the storage roots it owns, for the
@@ -410,13 +365,13 @@ pub(crate) fn resolve_cli_identity(identityId: &str) -> Result<(CliIdentity, Pat
         || identityId.chars().any(|ch| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_') {
         return Err("Identity id must be one safe storage component".into());
     }
-    let config = CliStorageConfig::read();
-    let runtimeRoot = identityRoot(&config.runtimeRoot, identityId);
-    let workspaceRoot = identityRoot(&config.workspaceRoot, identityId);
+    let config = read_profile()?;
+    let runtimeRoot = identityRoot(&config.runtime_root, identityId);
+    let workspaceRoot = identityRoot(&config.workspace_root, identityId);
     let identity = CliIdentity {
         id: identityId.to_string(),
         name: identityId.to_string(),
-        createdAt: 0,
+        created_at: 0,
     };
     if let Some(configured) = config.identities.iter().find(|identity| identity.id == identityId) {
         return Ok((configured.clone(), runtimeRoot, workspaceRoot));
@@ -431,52 +386,49 @@ pub(crate) fn resolve_cli_identity(identityId: &str) -> Result<(CliIdentity, Pat
 }
 
 /// Returns the selected identity and the runtime/workspace roots it owns.
-pub(crate) fn active_cli_identity() -> (CliIdentity, PathBuf, PathBuf) {
-    let config = CliStorageConfig::read();
-    let identity = config.activeIdentity().clone();
-    let (runtimeRoot, workspaceRoot) = config.activeRoots();
-    (identity, runtimeRoot, workspaceRoot)
+pub(crate) fn active_cli_identity() -> Result<(CliIdentity, PathBuf, PathBuf), String> {
+    let config = read_profile()?;
+    let id = &config.active_identity_id;
+    let identity = config.identities.into_iter().find(|item| item.id == *id)
+        .ok_or("Select an identity with operit2 cli identity use <id>")?;
+    Ok((identity, identityRoot(&config.runtime_root, id), identityRoot(&config.workspace_root, id)))
 }
 
 /// Creates one isolated CLI identity without changing the active process identity.
 pub(crate) fn create_cli_identity(name: String) -> Result<CliIdentity, String> {
     let identity = newCliIdentity(name)?;
-    let mut config = CliStorageConfig::read();
-    config.identities.push(identity.clone());
-    write_cli_storage_config(&config)?;
+    update_profile(|config| {
+        config.identities.push(identity.clone());
+        Ok(())
+    })?;
     Ok(identity)
 }
 
-/// Renames one CLI identity while preserving its storage directory id.
+/// Renames one identity while preserving its storage directory id.
 pub(crate) fn rename_cli_identity(identityId: &str, name: String) -> Result<(), String> {
     validateIdentityName(&name)?;
-    let mut config = CliStorageConfig::read();
-    let identity = config
-        .identities
-        .iter_mut()
-        .find(|identity| identity.id == identityId)
-        .ok_or_else(|| format!("CLI identity does not exist: {identityId}"))?;
-    identity.name = name.trim().to_string();
-    write_cli_storage_config(&config)
+    update_profile(|config| {
+        let identity = config.identities.iter_mut().find(|item| item.id == identityId)
+            .ok_or_else(|| format!("CLI identity does not exist: {identityId}"))?;
+        identity.name = name.trim().to_string();
+        Ok(())
+    }).map(|_| ())
 }
 
-/// Selects the CLI identity used by subsequent commands.
+/// Selects an identity for CLI commands without switching the GUI.
 pub(crate) fn select_cli_identity(identityId: &str) -> Result<(), String> {
-    let mut config = CliStorageConfig::read();
-    if !config
-        .identities
-        .iter()
-        .any(|identity| identity.id == identityId)
-    {
-        return Err(format!("CLI identity does not exist: {identityId}"));
-    }
-    config.activeIdentityId = identityId.to_string();
-    write_cli_storage_config(&config)
+    update_profile(|config| {
+        if !config.identities.iter().any(|item| item.id == identityId) {
+            return Err(format!("CLI identity does not exist: {identityId}"));
+        }
+        config.active_identity_id = identityId.into();
+        Ok(())
+    }).map(|_| ())
 }
 
 /// Returns the physical runtime root owned by the active CLI identity.
-pub(crate) fn active_cli_runtime_root() -> PathBuf {
-    CliStorageConfig::read().activeRoots().0
+pub(crate) fn active_cli_runtime_root() -> Result<PathBuf, String> {
+    Ok(active_cli_identity()?.1)
 }
 
 /// Rewrites local storage migration targets into the active identity directories.
@@ -486,7 +438,14 @@ pub(crate) fn scope_cli_storage_command_args(args: &[String]) -> Result<Vec<Stri
     {
         return Ok(args.to_vec());
     }
-    let identityId = CliStorageConfig::read().activeIdentity().id.clone();
+    let config = read_profile()?;
+    if isolated_config_dir().is_none() && config.identities.len() > 1 {
+        return Err("A single-identity storage move cannot relocate a shared device registry".into());
+    }
+    let identityId = config.active_identity_id;
+    if !config.identities.iter().any(|entry| entry.id == identityId) {
+        return Err("Select an identity with operit2 cli identity use <id>".into());
+    }
     let mut scoped = args.to_vec();
     let mut index = 2usize;
     while index < scoped.len() {
@@ -511,14 +470,6 @@ pub(crate) fn scope_cli_storage_command_args(args: &[String]) -> Result<Vec<Stri
     Ok(scoped)
 }
 
-/// Persists storage roots emitted by the core storage migrate command.
-pub(crate) fn persist_cli_storage_config(stdout: &str) -> Result<(), String> {
-    let Some(config) = parse_storage_migration_output(stdout)? else {
-        return Ok(());
-    };
-    write_cli_storage_config(&config)
-}
-
 /// Persists storage roots returned by structured JSON migration output.
 pub(crate) fn persist_cli_storage_config_json(stdout: &str) -> Result<(), String> {
     let value = serde_json::from_str::<serde_json::Value>(stdout.trim())
@@ -541,15 +492,24 @@ pub(crate) fn persist_cli_storage_config_json(stdout: &str) -> Result<(), String
         .get("workspaceRoot")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| "storage migrate JSON output missed workspaceRoot".to_string())?;
-    let mut config = CliStorageConfig::read();
-    let identityId = config.activeIdentity().id.clone();
-    config.runtimeRoot = identityBaseRoot(crate::cli::host_ops::storage_target_native_path(runtimeRoot)?, &identityId)?;
-    config.workspaceRoot = identityBaseRoot(crate::cli::host_ops::storage_target_native_path(workspaceRoot)?, &identityId)?;
-    write_cli_storage_config(&config)
+    save_migrated_roots(runtimeRoot, workspaceRoot)
 }
 
-/// Parses storage command output into a startup storage configuration.
-fn parse_storage_migration_output(stdout: &str) -> Result<Option<CliStorageConfig>, String> {
+/// Rebinds only roots returned by the migration of this exact identity.
+fn save_migrated_roots(runtime: &str, workspace: &str) -> Result<(), String> {
+    // Resolving VFS locations opens a Host and reads the profile. Do it outside the write lock.
+    let runtime = crate::cli::host_ops::storage_target_native_path(runtime)?;
+    let workspace = crate::cli::host_ops::storage_target_native_path(workspace)?;
+    update_profile(|config| {
+        let id = &config.active_identity_id;
+        config.runtime_root = identityBaseRoot(runtime, id)?;
+        config.workspace_root = identityBaseRoot(workspace, id)?;
+        Ok(())
+    }).map(|_| ())
+}
+
+/// Persists storage roots emitted by the core storage migrate command.
+pub(crate) fn persist_cli_storage_config(stdout: &str) -> Result<(), String> {
     let mut runtimeRoot = None;
     let mut workspaceRoot = None;
     let mut changed = false;
@@ -564,25 +524,11 @@ fn parse_storage_migration_output(stdout: &str) -> Result<Option<CliStorageConfi
             _ => {}
         }
     }
-    if !changed {
-        return Ok(None);
-    }
-    let current = CliStorageConfig::read();
-    let identityId = current.activeIdentity().id.clone();
-    let runtimeRoot = identityBaseRoot(
-        crate::cli::host_ops::storage_target_native_path(&runtimeRoot.ok_or_else(|| "storage migrate output missed runtimeRoot".to_string())?)?,
-        &identityId,
-    )?;
-    let workspaceRoot = identityBaseRoot(
-        crate::cli::host_ops::storage_target_native_path(&workspaceRoot.ok_or_else(|| "storage migrate output missed workspaceRoot".to_string())?)?,
-        &identityId,
-    )?;
-    Ok(Some(CliStorageConfig {
-        runtimeRoot,
-        workspaceRoot,
-        activeIdentityId: current.activeIdentityId,
-        identities: current.identities,
-    }))
+    if !changed { return Ok(()); }
+    save_migrated_roots(
+        runtimeRoot.as_deref().ok_or("storage migrate output missed runtimeRoot")?,
+        workspaceRoot.as_deref().ok_or("storage migrate output missed workspaceRoot")?,
+    )
 }
 
 /// Creates one validated CLI identity record.
@@ -592,7 +538,7 @@ fn newCliIdentity(name: String) -> Result<CliIdentity, String> {
     Ok(CliIdentity {
         id: format!("identity-{}", Uuid::new_v4().simple()),
         name: name.trim().to_string(),
-        createdAt: operit_host_api::TimeUtils::currentTimeMillis(),
+        created_at: operit_host_api::TimeUtils::currentTimeMillis(),
     })
 }
 
@@ -603,7 +549,7 @@ fn validateIdentityName(name: &str) -> Result<(), String> {
     if normalized.is_empty() {
         return Err("CLI identity name must not be empty".to_string());
     }
-    if normalized.chars().count() > 80 {
+    if normalized.encode_utf16().count() > 80 {
         return Err("CLI identity name must not exceed 80 characters".to_string());
     }
     if normalized.chars().any(char::is_control) {
@@ -642,51 +588,9 @@ fn identityBaseRoot(identityPath: PathBuf, identityId: &str) -> Result<PathBuf, 
         .ok_or_else(|| "identity storage path has no base root".to_string())
 }
 
-/// Writes the CLI storage configuration file.
-fn write_cli_storage_config(config: &CliStorageConfig) -> Result<(), String> {
-    let path = cli_storage_config_path();
-    let parent = path
-        .parent()
-        .expect("CLI storage config path must include parent directory");
-    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    let content = serde_json::to_string_pretty(config).map_err(|error| error.to_string())?;
-    fs::write(path, content).map_err(|error| error.to_string())
-}
-
-/// Returns the CLI storage configuration file path.
-fn cli_storage_config_path() -> PathBuf {
-    cli_config_dir().join("storage.json")
-}
-
-/// Returns the CLI configuration directory.
+/// Returns the configuration directory belonging to this CLI invocation.
 fn cli_config_dir() -> PathBuf {
-    // Isolate CLI profiles without changing HOME (which also selects the
-    // macOS login Keychain and unrelated platform credentials).
-    if let Some(path) = env::var_os("OPERIT_CLI_CONFIG_DIR").filter(|path| !path.is_empty()) {
-        return PathBuf::from(path);
-    }
-    #[cfg(windows)]
-    {
-        let appdata = env::var_os("APPDATA").expect("APPDATA is required for Operit2 CLI config");
-        return PathBuf::from(appdata).join("Operit2").join("cli");
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(xdg_config_home) = env::var_os("XDG_CONFIG_HOME") {
-            return PathBuf::from(xdg_config_home).join("operit2");
-        }
-        let home = env::var_os("HOME").expect("HOME is required for Operit2 CLI config");
-        return PathBuf::from(home).join(".config").join("operit2");
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let home = env::var_os("HOME").expect("HOME is required for Operit2 CLI config");
-        return PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join("Operit2")
-            .join("cli");
-    }
+    isolated_config_dir().unwrap_or_else(|| desktop::cli_config_dir(&NativeRuntimeStorageHost::defaultRuntimeRoot()))
 }
 
 #[cfg(test)]
@@ -699,7 +603,7 @@ mod tests {
     /// Leaves command lifecycle ownership to the unified Core instead of restarting it per call.
     #[test]
     fn cli_hosts_do_not_override_the_live_core_command_executor() {
-        let hosts = create_cli_host_manager();
+        let hosts = create_cli_host_manager().unwrap();
         assert!(hosts.coreCommandExecutor.is_none(),
             "LocalCoreProxy must install the executor that shares its application services");
     }
@@ -802,9 +706,7 @@ pub(crate) fn rescue_default_runtime() -> PathBuf { NativeRuntimeStorageHost::de
 
 /// Reads explicit CLI storage roots without creating missing configuration or identities.
 pub(crate) fn rescue_roots() -> Result<operit_host_data_rescue::RescueRoots, String> {
-    let bytes = fs::read(cli_storage_config_path()).map_err(|error| error.to_string())?;
-    let config: CliStorageConfig = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    Ok(operit_host_data_rescue::RescueRoots { runtime_root: config.runtimeRoot, workspace_root: config.workspaceRoot, cli_config_root: Some(cli_config_dir()) })
+    desktop::rescue_roots(&rescue_default_runtime(), &cli_config_dir())
 }
 
 /// Returns the CLI configuration directory for an explicitly selected damaged-config rescue.

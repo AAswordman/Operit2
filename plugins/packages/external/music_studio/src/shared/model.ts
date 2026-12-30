@@ -40,7 +40,7 @@ export interface Project {
 export interface Preset { id: string; name: string; category: string; description: string; synth: Synth }
 export interface Operation { type: string; [key: string]: unknown }
 export interface Request { action: string; [key: string]: unknown }
-export interface Command { id: string; type: "play" | "pause" | "stop" | "seek" | "render"; beat?: number; projectId: string; revision: number; createdAt: number }
+export interface Command { id: string; type: "play" | "pause" | "stop" | "seek" | "render"; beat?: number; path?: string; projectId: string; revision: number; createdAt: number }
 export interface PlaybackStatus { connected: boolean; unlocked: boolean; playing: boolean; beat: number; peak: number; voices: number; dropped: number; updatedAt: number; projectId: string }
 export interface Receipt { id: string; state: "queued" | "done" | "failed"; message: string; path?: string }
 export interface Snapshot { project: Project; projects: { id: string; name: string; revision: number }[]; status: PlaybackStatus; commands: Command[]; receipts: Receipt[] }

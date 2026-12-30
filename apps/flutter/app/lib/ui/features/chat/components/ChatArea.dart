@@ -45,6 +45,7 @@ class ChatArea extends StatefulWidget {
     required this.messages,
     required this.isLoading,
     required this.errorMessage,
+    this.replyStatus,
     required this.scrollController,
     required this.currentChatId,
     this.fileDirectory,
@@ -88,6 +89,7 @@ class ChatArea extends StatefulWidget {
   final List<ChatUiMessage> messages;
   final bool isLoading;
   final String? errorMessage;
+  final Widget? replyStatus;
   final ScrollController scrollController;
   final String? currentChatId;
   final String? fileDirectory;
@@ -167,6 +169,7 @@ class _ChatAreaState extends State<ChatArea>
   late final Ticker _bottomFollowTicker;
   int? _bottomFollowLastFrameMicroseconds;
   bool _bottomFollowCompleting = false;
+  bool _restoringBottomSnapshot = false;
   double? _lastScrollMaxExtent;
   int? _pendingJumpToMessageTimestamp;
   bool _pendingScrollToBottom = false;
@@ -258,10 +261,10 @@ class _ChatAreaState extends State<ChatArea>
         (themeSnapshot.backgroundImageUri?.trim().isNotEmpty ?? false);
     final showEmptyWordmark =
         !widget.hasCustomBackground && !hasThemeBackground;
-    final showLoadingIndicator = _shouldShowLoadingIndicator();
-    final itemCount =
-        widget.messages.length +
-        (showLoadingIndicator || widget.errorMessage != null ? 1 : 0);
+    final showTail = widget.errorMessage != null ||
+        widget.replyStatus != null ||
+        _shouldShowLoadingIndicator();
+    final itemCount = widget.messages.length + (showTail ? 1 : 0);
 
     if (itemCount == 0) {
       _disposeRowExtents();
@@ -300,6 +303,8 @@ class _ChatAreaState extends State<ChatArea>
     final centerIndex = anchorIndex < 0 ? 0 : anchorIndex;
     _layoutOriginTopPadding = centerIndex == 0 ? 16 : 0;
     if (centerIndex == 0) _leadingScrollExtent = 0;
+    // Reset sliver indices when the origin moves, keeping the active drag and fling.
+    final listKey = ValueKey(_layoutAnchorTimestamp);
     // A sidebar width animation changes constraints, not message data. Reuse
     // this viewport so LayoutBuilder does not recreate the scroll view's delegate and
     // rebuild all visible rows on every animation frame.
@@ -349,6 +354,7 @@ class _ChatAreaState extends State<ChatArea>
                           0,
                         ),
                         sliver: ChatMessageSliverList(
+                          key: listKey,
                           extents: rowExtents
                               .take(centerIndex)
                               .toList()
@@ -369,6 +375,7 @@ class _ChatAreaState extends State<ChatArea>
                         16 + widget.bottomContentInset,
                       ),
                       sliver: ChatMessageSliverList(
+                        key: listKey,
                         extents: rowExtents.skip(centerIndex).toList(),
                         preserveViewport: _shouldPreserveManualViewport,
                         itemBuilder: (context, index) =>
@@ -459,6 +466,8 @@ class _ChatAreaState extends State<ChatArea>
       }
     } else if (widget.errorMessage != null) {
       child = _StatusMessage(text: widget.errorMessage!, isError: true);
+    } else if (widget.replyStatus case final status?) {
+      child = status;
     } else {
       child = const Padding(
         padding: EdgeInsets.only(left: 16, top: 2, bottom: 2),
@@ -473,10 +482,15 @@ class _ChatAreaState extends State<ChatArea>
         padding: EdgeInsets.only(bottom: index == itemCount - 1 ? 0 : 8),
         child: SizeChangedLayoutNotifier(
           key: rowKey,
-          child: _LiveBottomStreamSizeObserver(
-            observesGrowth: observesLiveBottomGrowth,
-            onSizeGrown: _scheduleBottomFollow,
-            child: _ChatAreaContentColumn(child: child),
+          child: NotificationListener<MarkdownSnapshotLayoutNotification>(
+            onNotification: observesLiveBottomGrowth
+                ? _handleBottomSnapshot
+                : null,
+            child: _LiveBottomStreamSizeObserver(
+              observesGrowth: observesLiveBottomGrowth,
+              onSizeGrown: _scheduleBottomFollow,
+              child: _ChatAreaContentColumn(child: child),
+            ),
           ),
         ),
       ),
@@ -788,10 +802,21 @@ class _ChatAreaState extends State<ChatArea>
         _activeUserScrollPointers.isNotEmpty;
   }
 
-  /// Aligns static history before paint without taking over live output following.
+  /// The restored parts and their buffered Markdown can lay out in separate frames.
+  bool _handleBottomSnapshot(MarkdownSnapshotLayoutNotification notification) {
+    if (!_restoringBottomSnapshot) {
+      _restoringBottomSnapshot = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _restoringBottomSnapshot = false;
+      });
+    }
+    return true;
+  }
+
+  /// Aligns restored content before paint and animates only subsequent output.
   bool _shouldAlignBottomDuringLayout() {
     return _ownsBottomScroll() &&
-        !_hasLiveBottomStream() &&
+        (!_hasLiveBottomStream() || _restoringBottomSnapshot) &&
         !_isCompletingBottomFollow();
   }
 
@@ -1062,6 +1087,32 @@ class _ChatAreaState extends State<ChatArea>
     return const ValueKey<String>('row-status');
   }
 
+  /// Transfers the layout origin to a surviving visible row when its page retires.
+  void _rebaseWindow(Set<int> timestamps) {
+    _layoutAnchorTimestamp = null;
+    _layoutAnchorAtBottom = false;
+    _initialLayoutOriginChosen = false;
+    _lastScrollMaxExtent = null;
+    final viewport = _viewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (!_ownsBottomScroll() &&
+        _layoutScrollController.hasClients &&
+        viewport != null &&
+        viewport.hasSize) {
+      for (final timestamp in timestamps) {
+        final row = _messageKeys[timestamp]?.currentContext?.findRenderObject()
+            as RenderBox?;
+        if (row == null || !row.attached || !row.hasSize) continue;
+        final top = row.localToGlobal(Offset.zero, ancestor: viewport).dy;
+        if (top + row.size.height <= 0 || top >= viewport.size.height) continue;
+        _layoutAnchorTimestamp = timestamp;
+        final padding = timestamp == widget.messages.first.timestamp ? 16.0 : 0.0;
+        _layoutScrollController.position.nextOriginOffset = padding - top;
+        return;
+      }
+    }
+    _scrollLayoutKey = UniqueKey();
+  }
+
   /// Refreshes cached rows and anchors after the message window changes.
   @override
   void didUpdateWidget(ChatArea oldWidget) {
@@ -1102,22 +1153,18 @@ class _ChatAreaState extends State<ChatArea>
     if (_bottomStreamCompleted(oldWidget)) {
       _beginBottomFollowCompletion();
     }
-    final messagesChanged =
-        chatChanged ||
-        oldWidget.messages.length != widget.messages.length ||
-        oldWidget.messages.firstOrNull?.timestamp !=
-            widget.messages.firstOrNull?.timestamp ||
-        oldWidget.messages.lastOrNull?.timestamp !=
-            widget.messages.lastOrNull?.timestamp;
-    if (_layoutAnchorTimestamp != null &&
-        !widget.messages.any(
-          (message) => message.timestamp == _layoutAnchorTimestamp,
-        )) {
-      _layoutAnchorTimestamp = null;
-      _layoutAnchorAtBottom = false;
-      _initialLayoutOriginChosen = false;
-      _scrollLayoutKey = UniqueKey();
+    final firstChanged = oldWidget.messages.firstOrNull?.timestamp !=
+        widget.messages.firstOrNull?.timestamp;
+    final lastChanged = oldWidget.messages.lastOrNull?.timestamp !=
+        widget.messages.lastOrNull?.timestamp;
+    final messagesChanged = chatChanged || firstChanged || lastChanged ||
+        oldWidget.messages.length != widget.messages.length;
+    final timestamps = widget.messages.map((message) => message.timestamp).toSet();
+    if (_layoutAnchorTimestamp != null && !timestamps.contains(_layoutAnchorTimestamp)) {
+      _rebaseWindow(timestamps);
     }
+    if (firstChanged) _requestedOlderBoundary = null;
+    if (lastChanged) _requestedNewerBoundary = null;
     _applyPendingNavigation();
     final bottomInsetChanged =
         oldWidget.bottomContentInset != widget.bottomContentInset;
@@ -1126,14 +1173,24 @@ class _ChatAreaState extends State<ChatArea>
       _scheduleMessageAnchorCollection();
     } else if (oldWidget.isLoading != widget.isLoading ||
         oldWidget.errorMessage != widget.errorMessage ||
+        (oldWidget.replyStatus == null) != (widget.replyStatus == null) ||
         oldWidget.hasNewerDisplayHistory != widget.hasNewerDisplayHistory ||
         oldWidget.isLoadingDisplayWindow != widget.isLoadingDisplayWindow) {
       _scheduleHistoryLoad(_historyLoadDirection);
       _scheduleMessageAnchorCollection();
     }
-    final timestamps = widget.messages
-        .map((message) => message.timestamp)
-        .toSet();
+    if (messagesChanged && widget.messages.isNotEmpty) {
+      // Keep only measurements from this window and the immediately previous one.
+      final previous = oldWidget.messages.map((message) => message.timestamp).toSet();
+      final retired = <ChatMessageExtent>[];
+      _rowExtents.removeWhere((key, extent) {
+        if (key is! ValueKey<int> || timestamps.contains(key.value)) return false;
+        if (previous.contains(key.value)) return false;
+        retired.add(extent);
+        return true;
+      });
+      _releaseRowExtents(retired);
+    }
     _messageKeys.removeWhere(
       (timestamp, key) => !timestamps.contains(timestamp),
     );
@@ -1225,6 +1282,7 @@ class _ChatAreaState extends State<ChatArea>
           colorScheme: colorScheme,
           key: ValueKey<String>(_messageWidgetKey(message)),
           message: displayMessage,
+          chatAvatarUri: widget.identityAvatarUri,
           onIdentityTap: widget.onIdentityTap,
           splitMarkdownContent: widget.splitMarkdownContent,
           onDeleteMessage: widget.onDeleteMessage,
@@ -1253,6 +1311,7 @@ class _ChatAreaState extends State<ChatArea>
           MarkdownFileScope.forParts(
             parts: message.parts,
             fallbackBasePath: widget.fileDirectory,
+            liveChatId: isStreaming ? currentChatId : null,
             clients: widget.clients,
             child: chatMessage,
           ),
@@ -1439,9 +1498,9 @@ class _ChatLayoutScrollController extends ScrollController {
   /// The active layout origin. A replaced viewport stays registered until it
   /// unmounts, so [positions] can briefly contain that deactivated origin.
   @override
-  ScrollPosition get position {
+  _ChatLayoutScrollPosition get position {
     final origin = _origin;
-    if (origin == null) {
+    if (origin is! _ChatLayoutScrollPosition) {
       throw StateError('ScrollController not attached to any scroll views.');
     }
     return origin;
@@ -1512,6 +1571,29 @@ class _ChatLayoutScrollPosition extends ScrollPositionWithSingleContext {
   final ValueGetter<double> layoutOriginTopPadding;
   double? _previousOriginTopPadding;
   bool _bottomAlignmentRequested = false;
+  double? nextOriginOffset;
+
+  /// Transfers window geometry along with the drag when Flutter renews the position.
+  @override
+  void absorb(ScrollPosition other) {
+    super.absorb(other);
+    if (other is _ChatLayoutScrollPosition) {
+      _previousOriginTopPadding = other._previousOriginTopPadding;
+      nextOriginOffset = other.nextOriginOffset;
+    }
+  }
+
+  /// Places the surviving row at its old screen position before laying out the new window.
+  @override
+  bool applyViewportDimension(double viewportDimension) {
+    final offset = nextOriginOffset;
+    if (offset != null) {
+      nextOriginOffset = null;
+      _previousOriginTopPadding = null;
+      correctBy(offset - pixels);
+    }
+    return super.applyViewportDimension(viewportDimension);
+  }
 
   /// Reuses this coordinate system and resolves its bottom before painting.
   void alignBottom() {

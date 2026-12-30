@@ -26,7 +26,21 @@ public class WebViewFlutterPlugin: NSObject, FlutterPlugin {
     proxyApiRegistrar?.setUp()
     themeChannel = FlutterMethodChannel(name: "operit/webview_theme", binaryMessenger: binaryMessenger)
     // Updates only browser views so the Flutter system-theme source remains unchanged.
-    themeChannel?.setMethodCallHandler { call, result in
+    themeChannel?.setMethodCallHandler { [weak self] call, result in
+      if call.method == "applyBrowserSettings" {
+        guard let arguments = call.arguments as? [String: Any],
+          let identifier = arguments["viewIdentifier"] as? NSNumber,
+          let changes = arguments["changes"] as? [String: Any],
+          let view: WebViewImpl = self?.proxyApiRegistrar?.instanceManager.instance(
+            forIdentifier: identifier.int64Value)
+        else {
+          result(FlutterError(code: "invalid_browser_settings",
+            message: "Expected a registered WebView and changes.", details: nil))
+          return
+        }
+        result(view.applyBrowserSettings(changes))
+        return
+      }
       guard call.method == "setPreferredColorScheme" else {
         result(FlutterMethodNotImplemented)
         return

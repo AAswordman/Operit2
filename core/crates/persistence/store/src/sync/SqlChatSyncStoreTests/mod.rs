@@ -147,6 +147,52 @@ fn insertChatMessage(database: &AppDatabase, chatId: &str, timestamp: i64, conte
     messageId
 }
 
+/// Sparse, retired and legacy IDs must produce the same CAS evidence as a full snapshot.
+#[test]
+fn indexed_chat_manifest_tracks_receipts_and_retirement() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, db, chat) = openTestStore("receipt-index");
+    for seq in [1, 3, 2, 5] { chat.applyOperation(&upsertOperation(seq, "hello")).unwrap(); }
+    let receipt = chat.receipt().unwrap();
+    assert_eq!(receipt.ranges["remote-sql"], [[1, 3], [5, 5]]);
+    let store = db.store();
+    assert_eq!(store.queryScalar::<i64>("SELECT count(*) FROM _operit_receipt_ranges", vec![]).unwrap(), 2);
+    let before = chat.syncManifest().unwrap();
+    assert_eq!(before.token, chat.syncSnapshot().unwrap().token().unwrap());
+    store.executeBatch("INSERT INTO _operit_compacted VALUES('legacy-op','older',8,1,'',1);
+        DELETE FROM _operit_compacted WHERE id='remote-sql:2';").unwrap();
+    let receipt = chat.receipt().unwrap();
+    assert_eq!(receipt.ranges["remote-sql"], [[1, 1], [3, 3], [5, 5]]);
+    assert_eq!(receipt.ranges["older"], [[8, 8]]);
+    let after = chat.syncManifest().unwrap();
+    assert_ne!(after.token, before.token);
+    assert_eq!(after.token, chat.syncSnapshot().unwrap().token().unwrap());
+    assert_eq!(after.revision, before.revision);
+}
+
+/// Retired outbox rows are obsolete. Damage to a live original is a hard export error.
+#[test]
+fn planned_chat_export_distinguishes_retirement_from_corruption() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, db, chat) = openTestStore("planned-retirement");
+    insertChatMessage(&db, "active", 1, "first");
+    chat.recordChatSnapshot("active").unwrap();
+    let plan = || chat.planOperationsSince(&SyncReceipt::default(), &[], 10).unwrap();
+    let read = |entries| crate::SyncOperationStore::readPlannedSyncOperations(entries, 10, usize::MAX, Ok).unwrap();
+    let earlier = plan();
+    assert_eq!(earlier.len(), 1);
+    chat.recordChatSnapshot("active").unwrap();
+    assert_eq!(read(earlier), (vec![], vec![]));
+    let (page, errors) = read(plan());
+    assert!(errors.is_empty());
+    assert_eq!(page.len(), 1);
+    db.store().executeBatch("UPDATE sync_sql_message_part_rows SET content='tampered'").unwrap();
+    let (page, errors) = read(plan());
+    assert!(page.is_empty());
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("fingerprint"), "{errors:?}");
+}
+
 /// A correction must not delete matching rows or cascade through an updated parent.
 #[test]
 fn chat_partition_repair_keeps_shared_rows_and_checks_the_root() {
@@ -329,7 +375,7 @@ fn incident_sized_chat_stream_and_replay() {
     eprintln!("committed");
     for _ in 0..50 { store.applyOperation(&incoming).unwrap(); }
     let planned = store.planOperationsSince(&SyncClock::empty(), &[], 10).unwrap().remove(0);
-    assert_eq!((planned.read)(std::slice::from_ref(&planned.id)).unwrap(), incoming);
+    assert_eq!((planned.read)(std::slice::from_ref(&planned.id)).unwrap(), Some(incoming.clone()));
     assert_eq!(sqlOperationCount(&database), 1);
     assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM message_parts", vec![]).unwrap(), 78361);
     assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM messages", vec![]).unwrap(), 1273);
@@ -374,7 +420,7 @@ fn memory_regression_chat_blob_is_bounded_and_atomic() {
     store.applyOperation(&incoming).unwrap();
     assert_eq!(store.operationsSince(&SyncClock::empty(), &[], 10).unwrap(), vec![original]);
     let planned = store.planOperationsSince(&SyncClock::empty(), &[], 10).unwrap().remove(0);
-    assert_eq!((planned.read)(std::slice::from_ref(&planned.id)).unwrap(), incoming);
+    assert_eq!((planned.read)(std::slice::from_ref(&planned.id)).unwrap(), Some(incoming.clone()));
     assert_eq!(database.store().queryScalar::<i64>("SELECT COUNT(*) FROM message_parts", vec![]).unwrap(), 193);
     assert!(store.applyOperation(&forged).is_err());
     let mut large = upsertOperation(2, &"x".repeat(9 * 1024 * 1024));
@@ -1282,6 +1328,31 @@ fn older_merged_upsert_does_not_revert_newer_state() {
     AppDatabase::closeDatabase();
 }
 
+/// A stale author clock must not reuse a sealed identity or a subsequent live edit.
+#[test]
+fn deletion_advances_past_sealed_and_live_sql_identities() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, db, source) = openTestStore("stale-clock");
+    let id = "rewind";
+    let origin = &source.originDeviceId;
+    insertChatMessage(&db, id, 1, "keep");
+    insertChatMessage(&db, id, 2, "remove");
+    for _ in 0..40 { source.recordChatMetadata(id).unwrap(); }
+    assert!(source.sealExpiredTransactions(i64::MAX).unwrap());
+    assert!(source.receipt().unwrap().containsSequence(origin, 40));
+    db.store().execute("UPDATE sync_sql_clocks SET sequence=39 WHERE originDeviceId=?1",
+        sqliteParams![origin]).unwrap();
+    source.recordMessagesFromDeletion(id, 2).unwrap();
+    assert_eq!(source.localClock().unwrap().sequenceFor(origin), 41);
+    let messages = db.messageDao().getMessagesForChatAsc(id, 10).unwrap();
+    assert_eq!(messages.iter().map(|row| row.timestamp).collect::<Vec<_>>(), [1]);
+    db.store().execute("DELETE FROM sync_sql_clocks WHERE originDeviceId=?1",
+        sqliteParams![origin]).unwrap();
+    source.recordChatMetadata(id).unwrap();
+    assert_eq!(source.localClock().unwrap().sequenceFor(origin), 42);
+    assert!(source.receipt().unwrap().containsSequence(origin, 40));
+}
+
 /// A partially covered batch must survive until the last outstanding message is explicitly deleted.
 #[test]
 fn deletion_releases_only_fully_covered_chat_batches() {
@@ -1778,6 +1849,29 @@ fn incremental_messages_with_different_local_ids_have_equal_content_digests() {
     AppDatabase::closeDatabase();
 }
 
+/// A writer can change an already indexed key between batches without exposing an intermediate root.
+#[test]
+fn chat_manifest_releases_dirty_batches_before_publishing() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, db, chat) = openTestStore("chat-manifest-batches");
+    let store = db.store();
+    store.executeBatch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<150)
+        INSERT INTO sync_sql_versions SELECT 'messages','chat',i,-1,i,'writer',i FROM n").unwrap();
+    let dataset = chat.dataset();
+    store.transaction(|tx| {
+        let manifest = crate::Transaction::sql_state::manifest_step(tx, &dataset.owner, dataset.tables)
+            .map_err(SqliteStoreError::Message)?;
+        assert!(manifest.is_none());
+        Ok(())
+    }).unwrap();
+    assert_eq!(store.queryScalar::<i64>("SELECT count(*) FROM _operit_state_dirty", vec![]).unwrap(), 22);
+    store.executeBatch("DELETE FROM sync_sql_versions WHERE timestamp=1").unwrap();
+    let manifest = chat.syncManifest().unwrap();
+    let full = chat.syncSnapshot().unwrap();
+    assert_eq!(manifest, full.manifest_with_content(SqlChatSyncStore::snapshotContentSummary(&full).unwrap()).unwrap());
+    AppDatabase::closeDatabase();
+}
+
 /// Indexed manifests retain full CAS semantics across direct writes, journal updates and rollback.
 #[test]
 fn indexed_manifest_matches_snapshot_after_sql_mutations() {
@@ -1877,6 +1971,7 @@ fn restored_database_baseline_overrides_peers_and_rejects_old_history() {
     restored.establishRestoreBaseline(None).unwrap();
     assert_eq!(restored_db.store().queryScalar::<i64>("SELECT count(*) FROM _operit_transaction_initialization", vec![]).unwrap(), 0);
     let baseline = restored.syncSnapshot().unwrap();
+    assert_eq!(restored.syncManifest().unwrap().token, baseline.token().unwrap());
     let initializers = restored.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
     assert_eq!(initializers.len(), 1);
     assert_eq!(initializers[0].operation, "initialize");

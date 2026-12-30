@@ -305,6 +305,18 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
 
       // A valid draft reaches Core with integer fields and can also be saved.
+      final gzip = find.text('gzip');
+      await tester.ensureVisible(gzip);
+      await tester.tap(gzip);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextFormField, l10n.settingsModelConnectTimeout),
+        '7',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, l10n.settingsModelReadTimeout),
+        '90',
+      );
       await tester.enterText(limitField, '12');
       await tester.enterText(concurrentField, '3');
       FocusManager.instance.primaryFocus?.unfocus();
@@ -323,6 +335,11 @@ void main() {
       expect(bridge.savedProvider, isNotNull);
       expect(bridge.savedProvider!.requestLimitPerMinute, 12);
       expect(bridge.savedProvider!.maxConcurrentRequests, 3);
+      for (final profile in [bridge.testedProvider!, bridge.savedProvider!]) {
+        expect(profile.httpOptions.gzipRequestBody, isTrue);
+        expect(profile.httpOptions.connectTimeoutSeconds, 7);
+        expect(profile.httpOptions.readTimeoutSeconds, 90);
+      }
     },
   );
 }
@@ -426,6 +443,11 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
     currentKeyIndex: 0,
     keyRotationMode: 'ROUND_ROBIN',
     customHeaders: '{}',
+    httpOptions: const core.ProviderHttpOptions(
+      gzipRequestBody: false,
+      connectTimeoutSeconds: 60,
+      readTimeoutSeconds: 1000,
+    ),
     requestLimitPerMinute: 0,
     maxConcurrentRequests: 1,
 
@@ -447,6 +469,11 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
     currentKeyIndex: 0,
     keyRotationMode: provider.keyRotationMode,
     customHeaders: '{}',
+    httpOptions: const core.ProviderHttpOptions(
+      gzipRequestBody: false,
+      connectTimeoutSeconds: 60,
+      readTimeoutSeconds: 1000,
+    ),
     requestLimitPerMinute: 0,
     maxConcurrentRequests: 1,
 

@@ -517,6 +517,22 @@ void main() {
     await unmount(tester, bridge);
   });
 
+  /// Opens the space menu and locates the current retention policy.
+  Future<Finder> openRetention(
+    WidgetTester tester,
+    AppLocalizations l10n,
+    int days,
+  ) async {
+    await tester.tap(find.byIcon(Icons.more_horiz_rounded).first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final item = find.text(
+      '${l10n.settingsRuntimeTransactionRetention} · ${l10n.settingsRuntimeTransactionRetentionDays(days)}',
+    );
+    expect(item, findsOneWidget);
+    return item;
+  }
+
   testWidgets('transaction retention defaults to seven days and saves a u32', (
     tester,
   ) async {
@@ -529,10 +545,11 @@ void main() {
       tester.element(find.byType(RuntimeSettingsPanel)),
     )!;
     expect(
-      find.text(l10n.settingsRuntimeTransactionRetentionDays(7)),
-      findsOne,
+      find.textContaining(l10n.settingsRuntimeTransactionRetention),
+      findsNothing,
     );
-    await tester.tap(find.text(l10n.settingsRuntimeTransactionRetention));
+    await tester.tap(await openRetention(tester, l10n, 7));
+    await tester.pump();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     final input = find.descendant(
@@ -557,10 +574,7 @@ void main() {
     expect(bridge.control['policies'], {
       'sync.transactionRetentionDays': '4294967295',
     });
-    expect(
-      find.text(l10n.settingsRuntimeTransactionRetentionDays(4294967295)),
-      findsOne,
-    );
+    await openRetention(tester, l10n, 4294967295);
     await unmount(tester, bridge);
   });
 
@@ -577,23 +591,17 @@ void main() {
       final l10n = AppLocalizations.of(
         tester.element(find.byType(RuntimeSettingsPanel)),
       )!;
-      final row = find.widgetWithText(
-        ListTile,
-        l10n.settingsRuntimeTransactionRetention,
-      );
-      expect(tester.widget<ListTile>(row).onTap, isNull);
-      expect(
-        find.text(l10n.settingsRuntimeTransactionRetentionDays(14)),
-        findsOne,
-      );
-
+      final item = await openRetention(tester, l10n, 14);
+      await tester.tap(item, warnIfMissed: false);
+      await tester.pump();
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tapAt(const Offset(8, 8));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       policies['sync.transactionRetentionDays'] = '28';
       bridge.emitDeviceSpaceSnapshot();
       await tester.pump();
-      expect(
-        find.text(l10n.settingsRuntimeTransactionRetentionDays(28)),
-        findsOne,
-      );
+      await openRetention(tester, l10n, 28);
       await unmount(tester, bridge);
     },
   );
@@ -830,7 +838,7 @@ void main() {
       expect(find.textContaining('未配对 · 2 跳 · 空间成员'), findsWidgets);
       expect(
         find.textContaining('路径: 本机 → relay-linux → android-tablet'),
-        findsWidgets,
+        findsNothing,
       );
       // Link-layer pairing is not a Space capability: a relayed member offers
       // the direct-link entry even without any management capability, and

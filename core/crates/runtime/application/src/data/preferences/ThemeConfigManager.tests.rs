@@ -159,8 +159,8 @@ fn theme_assets_follow_committed_references() {
     let dir = RUNTIME_THEME_ASSETS_DIR_PATH;
     let video = format!("{dir}/0123456789abcdef.mp4");
     let image = format!("{dir}/abcdef0123456789.png");
-    files.writeBytes(&video, b"video").unwrap();
-    files.writeBytes(&image, b"image").unwrap();
+    files.writeOrdinaryBytes(&video, b"video").unwrap();
+    files.writeOrdinaryBytes(&image, b"image").unwrap();
     let theme = changedSnapshot("backgroundImageUri", json!(video));
     let saved = manager.create("saved".into(), theme.clone()).unwrap();
     manager.useCustomAppearance(theme).unwrap();
@@ -188,7 +188,7 @@ fn theme_assets_startup_reclaims_only_unreferenced_paths() {
     let abandoned = format!("{dir}/fedcba9876543210.jpg");
     fixture.host.writeBytes(&abandoned, b"abandoned").unwrap();
     for path in [&font, &old, &missing] {
-        files.writeBytes(path, b"shared bytes").unwrap();
+        files.writeOrdinaryBytes(path, b"shared bytes").unwrap();
     }
     fixture.manager().create("inactive".into(), changedSnapshot("customFontPath", json!(font))).unwrap();
     fixture.host.delete(&missing, false).unwrap();

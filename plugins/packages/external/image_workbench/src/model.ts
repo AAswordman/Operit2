@@ -1,12 +1,15 @@
-export type ProviderId = 'openai' | 'qwen' | 'zhipu' | 'xai' | 'minimax' | 'nanobanana';
-export type ImageOption = 'size' | 'aspect_ratio' | 'resolution' | 'count' | 'negative_prompt' | 'optimize_prompt' | 'watermark' | 'seed' | 'reference_images';
+export type ProviderId = 'openai' | 'qwen' | 'zhipu' | 'xai' | 'minimax' | 'nanobanana' | 'gemini' | 'openrouter' | 'siliconflow';
+export type ImageOption = 'size' | 'aspect_ratio' | 'resolution' | 'count' | 'negative_prompt' | 'optimize_prompt' | 'watermark' | 'seed' | 'reference_images' | 'quality';
 
 export interface Provider {
   id: ProviderId;
   model: string;
   apiKey: string;
-  endpointKey?: string;
-  endpoint?: string;
+  endpointKey: string;
+  endpoint: string;
+  models: string[];
+  modelList?: string;
+  maxCount?: number;
   options: ImageOption[];
 }
 
@@ -18,6 +21,7 @@ export interface ImageRequest {
   aspect_ratio?: string;
   resolution?: string;
   count?: number;
+  quality?: string;
   negative_prompt?: string;
   optimize_prompt?: boolean;
   watermark?: boolean;

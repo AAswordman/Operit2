@@ -1,5 +1,8 @@
 pub mod AndroidUserPathUtils;
+mod OrderedCallbacks;
+
 pub mod AnrMonitor;
+pub mod performance;
 pub mod AppLogger;
 pub mod ArchiveUtil;
 pub mod AssetCopyUtils;
@@ -22,6 +25,7 @@ pub mod HtmlParserUtil;
 pub mod HttpMultiPartDownloader;
 pub mod ImageBitmapLimiter;
 pub mod ImagePoolManager;
+pub mod in_flight;
 pub mod IntRangeSerializer;
 pub mod LocalDateTimeSerializer;
 pub mod LocaleUtils;

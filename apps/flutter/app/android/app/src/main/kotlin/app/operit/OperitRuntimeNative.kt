@@ -22,6 +22,8 @@ object OperitRuntimeNative {
         host: AndroidRuntimeHost,
     ): Long
     @JvmStatic external fun createError(): String
+    /** Admits a new embedded identity on the existing process bridge. */
+    @JvmStatic external fun switchRuntimeIdentity(handle: Long, runtimeRoot: String, workspaceRoot: String): String
     /** Executes offline data rescue using only storage and secret-store Host adapters. */
     @JvmStatic external fun dataRescue(defaultRuntimeRoot: String, request: String, host: AndroidRuntimeHost): String
     /** Reads the client bootstrap record before the native Runtime is created. */

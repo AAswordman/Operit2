@@ -68,7 +68,7 @@ function rule(field) {
   const kind = /^FieldKind::(\w+)/.exec(field.rule);
   assert.ok(kind, field.name);
   if (kind[1] === 'Number') {
-    const range = /min:\s*([\d.]+),\s*max:\s*([\d.]+|f64::MAX)/.exec(field.rule);
+    const range = /min:\s*(-?[\d.]+),\s*max:\s*([\d.]+|f64::MAX)/.exec(field.rule);
     assert.ok(range, field.name);
     return { kind: kind[1], min: Number(range[1]), max: range[2] === 'f64::MAX' ? Number.MAX_VALUE : Number(range[2]) };
   }

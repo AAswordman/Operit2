@@ -8,8 +8,8 @@ use operit_util::RuntimeStorageLayout::{
 };
 
 /// Exercises the same repository calls used by Flutter, with a real storage Host.
-#[test]
-fn application_zoom_is_persistent_and_does_not_create_a_sync_log() {
+#[tokio::test]
+async fn application_zoom_is_persistent_and_does_not_create_a_sync_log() {
     let root = std::env::temp_dir().join(format!("operit-zoom-{}", uuid::Uuid::new_v4()));
     let runtime = root.join("runtime");
     setDefaultRuntimeStorageHost(Arc::new(NativeRuntimeStorageHost::new(
@@ -24,7 +24,7 @@ fn application_zoom_is_persistent_and_does_not_create_a_sync_log() {
         RuntimeStorageOwnership::CoreNode
     );
     assert_eq!(store.readText(path.clone()).unwrap(), None);
-    store.writeText(path.clone(), "1.3".into()).unwrap();
+    store.writeText(path.clone(), "1.3".into()).await.unwrap();
     assert_eq!(
         RuntimeStorageRepository::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
             .readText(path.clone())
@@ -39,7 +39,7 @@ fn application_zoom_is_persistent_and_does_not_create_a_sync_log() {
         !runtime.join("sync").exists(),
         "local zoom must not produce sync metadata or operations"
     );
-    store.writeText(path, "1.0".into()).unwrap();
+    store.writeText(path, "1.0".into()).await.unwrap();
     assert!(!runtime.join("sync").exists());
     std::fs::remove_dir_all(root).unwrap();
 }

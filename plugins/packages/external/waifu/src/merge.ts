@@ -1,8 +1,18 @@
+import { text as label } from "./lang.js";
 import { modeForChat } from "./mode.js";
 import { identifier } from "./settings.js";
 
 type Request = Parameters<typeof Tools.Chat.sendMessage>[0];
-interface Batch { chatId: string; runtime: Request["runtime"]; notifyReply: boolean; text: string[]; timer: number; deadline: number; size: number }
+interface Batch {
+  runtime: Request["runtime"];
+  notifyReply: boolean;
+  participantId: string;
+  userMessageTimestamp?: number;
+  timer: number;
+  deadline: number;
+  count: number;
+  size: number;
+}
 interface Delivery { cancelled: boolean; completion: Promise<void> }
 const MAX_BATCH_WAIT_MS = 15000;
 const MAX_BATCH_MESSAGES = 20;
@@ -11,25 +21,33 @@ const batches = new Map<string, Batch>();
 const operations = new Map<string, Promise<unknown>>();
 const deliveries = new Map<string, Delivery>();
 
-/** Executes accepted requests in chat order outside the synchronous input-hook deadline. */
-async function deliver(request: Request): Promise<void> {
-  const delivery = deliveries.get(request.chatId) ?? { cancelled: false, completion: Promise.resolve() };
+/** Serializes user records and replies so a continuation follows its last record. */
+async function deliver(chatId: string, work: () => Promise<void>): Promise<void> {
+  const delivery = deliveries.get(chatId) ?? { cancelled: false, completion: Promise.resolve() };
   const previous = delivery.completion;
   const operation = (async () => {
     // A failed earlier send must not discard a later accepted user message.
     try { await previous; } catch { /* prior failure was already reported */ }
-    if (delivery.cancelled) return;
-    const receipt = await Tools.Chat.sendMessage(request);
-    if (delivery.cancelled && receipt.outcome.type === "committed" && receipt.outcome.status === "cancelled") return;
-    if (receipt.outcome.type !== "committed" || receipt.outcome.status !== "completed") throw new Error(`Waifu queued send did not complete: ${JSON.stringify(receipt.outcome)}`);
+    if (!delivery.cancelled) await work();
   })();
   delivery.completion = operation;
-  deliveries.set(request.chatId, delivery);
+  deliveries.set(chatId, delivery);
   try { await operation; }
-  finally { if (delivery.completion === operation && deliveries.get(request.chatId) === delivery) deliveries.delete(request.chatId); }
+  finally { if (delivery.completion === operation && deliveries.get(chatId) === delivery) deliveries.delete(chatId); }
 }
 
-/** Drops unsent batches and awaits cancellation of accepted delivery work before native history truncation. */
+/** Saves the real host timestamp of each successfully recorded user bubble. */
+async function send(request: Request, batch?: Batch): Promise<void> {
+  const { outcome } = await Tools.Chat.sendMessage(request);
+  if (deliveries.get(request.chatId)?.cancelled && "status" in outcome && outcome.status === "cancelled") return;
+  if (outcome.type !== "committed" || outcome.status !== "completed") throw new Error(`Waifu send did not complete: ${JSON.stringify(outcome)}`);
+  if (batch === undefined) return;
+  const timestamp = outcome.userMessageTimestamp;
+  if (timestamp === undefined || !Number.isSafeInteger(timestamp) || timestamp < 1) throw new Error("Waifu requires a committed user message timestamp");
+  batch.userMessageTimestamp = timestamp;
+}
+
+/** Cancels pending replies and drains accepted delivery work before native history truncation. */
 export async function beforeHistoryTruncate(event: ToolPkg.ChatLifecycleHookEvent): Promise<ToolPkg.ChatLifecycleHookResult> {
   if (event.eventName === "before_create") return { extension: null };
   const payload = event.eventPayload;
@@ -51,19 +69,21 @@ export async function beforeHistoryTruncate(event: ToolPkg.ChatLifecycleHookEven
   return { extension: null };
 }
 
-/** Reports the actual native error for one accepted delivery without retrying model execution. */
-function submit(request: Request): void {
-  void deliver(request).catch(error => Tools.System.toast(`Waifu 合并发送失败：${error instanceof Error ? error.message : String(error)}`));
+/** Reports a failure after the input hook has already released the composer. */
+function reportFailure(error: unknown): void {
+  void Tools.System.toast(`Waifu 合并发送失败：${error instanceof Error ? error.message : String(error)}`);
 }
 
-/** Removes one timer and transfers the exact accepted text batch to native delivery. */
+/** Replies once to the last recorded bubble without resubmitting any text. */
 function flush(chatId: string): void {
   const batch = batches.get(chatId);
   if (batch === undefined) return;
   batches.delete(chatId); clearTimeout(batch.timer); clearTimeout(batch.deadline);
-  submit({ kind: "submit", chatId: batch.chatId, runtime: batch.runtime,
-    input: { text: batch.text.join("\n"), attachments: [], replyToMessageTimestamp: null },
-    turn: { kind: "execute" }, notifyReply: batch.notifyReply });
+  void deliver(chatId, async () => {
+    const { userMessageTimestamp, runtime, participantId, notifyReply } = batch;
+    if (userMessageTimestamp === undefined) return;
+    await send({ kind: "continue", chatId, runtime, userMessageTimestamp, participantId, notifyReply, summaryPolicy: "after_reply" });
+  }).catch(reportFailure);
 }
 
 /** Preserves human submission data while batching only compatible plain-text input. */
@@ -71,33 +91,46 @@ async function accept(event: ToolPkg.ChatInputHookEvent): Promise<ToolPkg.ChatIn
   const payload = event.eventPayload, chatId = payload.chatId;
   if (chatId === undefined) throw new Error("Waifu input requires a native chat identity");
   const mode = await modeForChat(chatId);
+  if (mode?.replyMode === "ai" && payload.toolsEnabled === false) return { action: "Block", message: label("toolsRequired") };
+  // Group input and speaker planning belong to the character plugin.
+  if (mode?.selection.startsWith("group:")) return;
   const pending = batches.has(chatId) || deliveries.has(chatId);
   const merging = mode !== null && mode.mergeSend;
   if (!merging && !pending) return;
-  if (payload.attachments === null || payload.attachments === undefined) throw new Error("Waifu input requires actual attachment records");
-  if (typeof payload.text !== "string") throw new Error("Waifu input requires the original text");
-  if (payload.runtime !== "main" && payload.runtime !== "floating") throw new Error("Waifu input requires an actual native runtime");
-  if (!merging || payload.attachments.length > 0 || payload.replyToMessageTimestamp !== null) {
+  const { runtime, notifyReply, text, attachments, replyToMessageTimestamp } = payload;
+  if (attachments === null || attachments === undefined) throw new Error("Waifu input requires actual attachment records");
+  if (typeof text !== "string") throw new Error("Waifu input requires the original text");
+  if (runtime !== "main" && runtime !== "floating") throw new Error("Waifu input requires an actual native runtime");
+  if (!merging || attachments.length > 0 || replyToMessageTimestamp !== null) {
     if (!pending) return;
     flush(chatId);
-    submit({ kind: "submit", chatId, runtime: payload.runtime,
-      input: { text: payload.text, attachments: payload.attachments, replyToMessageTimestamp: payload.replyToMessageTimestamp },
-      turn: { kind: "execute" }, notifyReply: payload.notifyReply });
+    void deliver(chatId, () => send({ kind: "submit", chatId, runtime, notifyReply,
+      input: { text, attachments, replyToMessageTimestamp }, turn: { kind: "execute" } })).catch(reportFailure);
     return { action: "Consume", clearInput: true, metadata: { waifuQueued: true } };
   }
-  if (payload.text.trim() === "") return;
+  if (text.trim() === "") return;
+  const participantId = mode.selection === "model:chat" ? mode.selection : identifier(mode.selection.slice("card:".length), "card id");
   let batch = batches.get(chatId);
-  if (batch !== undefined && (batch.runtime !== payload.runtime || batch.notifyReply !== payload.notifyReply)) { flush(chatId); batch = undefined; }
+  if (batch !== undefined && (batch.runtime !== runtime || batch.notifyReply !== notifyReply || batch.participantId !== participantId)) {
+    flush(chatId);
+    batch = undefined;
+  }
   if (batch === undefined) {
-    batch = { chatId, runtime: payload.runtime, notifyReply: payload.notifyReply, text: [], timer: 0, deadline: 0, size: 0 };
+    batch = { runtime, notifyReply, participantId, count: 0, size: 0, timer: 0, deadline: 0 };
     batches.set(chatId, batch);
-    // A continuous stream of short messages must not postpone the first reply forever.
     batch.deadline = setTimeout(() => flush(chatId), MAX_BATCH_WAIT_MS);
   }
-  clearTimeout(batch.timer); batch.text.push(payload.text); batch.size += payload.text.length;
-  const queuedMessages = batch.text.length;
+  clearTimeout(batch.timer);
+  batch.size += text.length;
+  const queuedMessages = ++batch.count;
+  const queued = deliveries.has(chatId);
+  const recording = deliver(chatId, () => send({ kind: "submit", chatId, runtime, notifyReply: false,
+    input: { text, attachments, replyToMessageTimestamp }, turn: { kind: "record_only" } }, batch));
   if (queuedMessages >= MAX_BATCH_MESSAGES || batch.size >= MAX_BATCH_CHARS) flush(chatId);
-  else batch.timer = setTimeout(() => flush(chatId), mode!.mergeDelayMs);
+  else batch.timer = setTimeout(() => flush(chatId), mode.mergeDelayMs);
+  // Confirm persistence before clearing the draft without holding the input hook open for a prior AI reply.
+  if (queued) void recording.catch(reportFailure);
+  else await recording;
   return { action: "Consume", clearInput: true, metadata: { waifuMerged: true, queuedMessages } };
 }
 

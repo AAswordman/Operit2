@@ -142,7 +142,7 @@ test("memory info reads fresh queue status on demand without background polling"
   assert.deepEqual(clock.pending, []);
 });
 
-test("manual menu action runs real extraction while automatic updates are off and reports original snackbar text", async t => {
+test("manual menu action runs real extraction while automatic updates are off and keeps provider errors out of the snackbar", async t => {
   const clock = timers(), harness = await createMemoryJobsHarness(t), runtime = harness.openRuntime(clock.globals);
   await runtime.initialize(); await runtime.bind();
   await runtime.web({ action: "writeGlobalMemoryPreference", key: "autoUpdateEnabled", value: false });
@@ -155,7 +155,7 @@ test("manual menu action runs real extraction while automatic updates are off an
   assert.equal(texts(keyedNode(ui.render().tree, "memory-manual"))[0], "整理本次对话");
   harness.queueExecutionError(new Error("controlled extraction failure"));
   const failed = await ui.dispatch(keyedNode(ui.render().tree, "memory-manual").props.onClick);
-  assert.match(failed.actionResult.message, /^记忆提取失败：.*controlled extraction failure/);
+  assert.equal(failed.actionResult.message, "这次没能整理记忆，请稍后重试。");
   assert.equal(texts(keyedNode(ui.render().tree, "memory-manual"))[0], "整理本次对话");
 });
 

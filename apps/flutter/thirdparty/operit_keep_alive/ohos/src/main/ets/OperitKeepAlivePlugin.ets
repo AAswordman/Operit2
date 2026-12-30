@@ -4,6 +4,8 @@ import {
 } from '@ohos/flutter_ohos';
 import window from '@ohos.window';
 import common from '@ohos.app.ability.common';
+import wantConstant from '@ohos.app.ability.wantConstant';
+import Want from '@ohos.app.ability.Want';
 import deviceInfo from '@ohos.deviceInfo';
 import backgroundTaskManager from '@ohos.resourceschedule.backgroundTaskManager';
 import wantAgent, { WantAgent } from '@ohos.app.ability.wantAgent';
@@ -38,6 +40,53 @@ export default class OperitKeepAlivePlugin implements FlutterPlugin, AbilityAwar
   private actionsReady: boolean = false;
   private static workOwner: OperitKeepAlivePlugin | null = null;
   private static pendingActions: WorkActivation[] = [];
+
+  private desktopWindow: window.Window | null = null;
+
+  /** Requests an independent application process with the same application data. */
+  private static windowWant(context: common.UIAbilityContext): Want {
+    const parameters: Record<string, Object> = {};
+    parameters[wantConstant.Params.CREATE_APP_INSTANCE_KEY] = true;
+    return { bundleName: context.abilityInfo.bundleName, abilityName: context.abilityInfo.name, parameters };
+  }
+
+  /** Uses the same desktop launcher for home activations and restoration. */
+  static async launchWindow(context: common.UIAbilityContext): Promise<void> {
+    await context.startAbility(OperitKeepAlivePlugin.windowWant(context));
+  }
+
+  /** Commits a close before the system tears down the Flutter engine. */
+  private closing = async (): Promise<boolean> => {
+    const channel = this.channel;
+    if (channel === null) throw new Error('Desktop window channel is unavailable');
+    return new Promise<boolean>((resolve, reject): void => {
+      channel.invokeMethod('windowAction', 'closing', {
+        success: (): void => { resolve(false); },
+        error: (code: string, message: string): void => { reject(new Error(`${code}: ${message}`)); },
+        notImplemented: (): void => { reject(new Error('Missing window owner')); }
+      });
+    });
+  };
+
+  /** Exposes the new-window command on the OHOS system notification surface. */
+  private async publishWindowAction(call: MethodCall): Promise<void> {
+    if (this.context === null) throw new Error('Desktop ability is unavailable');
+    if (!await notificationManager.isNotificationEnabled()) return;
+    const agent = await wantAgent.getWantAgent({
+      wants: [OperitKeepAlivePlugin.windowWant(this.context)],
+      operationType: wantAgent.OperationType.START_ABILITY,
+      requestCode: 2403,
+      wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+    });
+    const label = this.string(call, 'newWindowLabel');
+    await notificationManager.publish({
+      id: 2403, slotType: notification.SlotType.SERVICE_INFORMATION,
+      content: { contentType: notification.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: { title: this.string(call, 'applicationName'), text: label } },
+      wantAgent: agent, actionButtons: [{ title: label, wantAgent: agent }],
+      isOngoing: true, isAlertOnce: true
+    });
+  }
 
   /** Queues cold-start and existing-ability actions without depending on Flutter readiness. */
   static receiveWorkActivation(encoded: string): void {
@@ -136,6 +185,8 @@ export default class OperitKeepAlivePlugin implements FlutterPlugin, AbilityAwar
 
   /** Ends owned resources after pending method operations complete. */
   async onDetachedFromEngine(binding: FlutterPluginBinding): Promise<void> {
+    this.desktopWindow?.off('windowWillClose', this.closing);
+    this.desktopWindow = null;
     this.channel?.setMethodCallHandler(null);
     await this.operations;
     if (this.screenWindow !== null) {
@@ -197,6 +248,21 @@ export default class OperitKeepAlivePlugin implements FlutterPlugin, AbilityAwar
     this.operations = this.operations.then(async (): Promise<void> => {
       try {
         switch (call.method) {
+          case 'launchWindow':
+            if (this.context === null) throw new Error('Desktop ability is unavailable');
+            await OperitKeepAlivePlugin.launchWindow(this.context);
+            result.success(null);
+            return;
+          case 'showWindow':
+            if (this.desktopWindow === null) throw new Error('Desktop window is unavailable');
+            await this.desktopWindow.showWindow();
+            result.success(null);
+            return;
+          case 'quit':
+            if (this.context === null) throw new Error('Desktop ability is unavailable');
+            await this.context.terminateSelf();
+            result.success(null);
+            return;
           case 'workCapabilities': {
             const capabilities = new Map<string, Object>();
             capabilities.set('updatesOwner', 'client');
@@ -233,6 +299,12 @@ export default class OperitKeepAlivePlugin implements FlutterPlugin, AbilityAwar
             if (OperitKeepAlivePlugin.workOwner !== null && OperitKeepAlivePlugin.workOwner !== this) throw new Error('Another engine owns work presentation');
             OperitKeepAlivePlugin.workOwner = this;
             if (!this.initialized && deviceInfo.deviceType === '2in1') {
+              if (this.context === null) throw new Error('Desktop ability is unavailable');
+              this.desktopWindow = await window.getLastWindow(this.context);
+              this.desktopWindow.on('windowWillClose', this.closing);
+              this.publishWindowAction(call).catch((error: Error): void => {
+                console.error(error.message);
+              });
               backgroundTaskManager.on('continuousTaskCancel', this.cancelled);
               this.subscribed = true;
               this.detail = 'OHOS computing residency is available after an execution lease is acquired.';

@@ -77,6 +77,8 @@ export class StudioService {
       const c: Command = { id: uid("cmd"), type, projectId: p.id, revision: p.revision, createdAt: Date.now() };
       if (r.beat !== undefined) c.beat = number(r.beat, 0, p.bars * p.beatsPerBar - 0.001, "beat");
       if (type === "seek" && c.beat === undefined) throw new Error("seek requires beat");
+      // An explicit destination lets the WebView write straight to disk; omitting it keeps the native save dialog.
+      if (r.path !== undefined) { if (type !== "render") throw new Error("path is only valid for render commands"); c.path = text(r.path, "path", 1024); }
       this.commands.push(c); const receipt: Receipt = { id: c.id, state: "queued", message: "Queued for WebView; get returns completion/error, queued does not mean completed" }; this.receipts = [...this.receipts, receipt].slice(-30); return copy(receipt);
     }
     if (action === "export") return { filename: `${p.id}.operitmusic.json`, json: JSON.stringify(p, null, 2) };

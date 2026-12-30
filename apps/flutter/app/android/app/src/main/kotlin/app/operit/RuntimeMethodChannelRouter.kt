@@ -19,9 +19,20 @@ class RuntimeMethodChannelRouter(
         runtimeChannel = MethodChannel(messenger, "operit/runtime").also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when {
+                    call.method == "recentCrashFiles" -> collectCrashFiles(activity.applicationContext, result)
                     externalRuntimeChannel?.handle(call, result) == true -> Unit
                     call.method == "notificationActivationInitial" ->
                         result.success(activity.takeNotificationActivation())
+                    call.method == "beginOverlayMicrophone" ->
+                        OverlayMicrophoneService.begin(activity, result)
+                    call.method == "endOverlayMicrophone" -> {
+                        OverlayMicrophoneService.end(activity)
+                        result.success(null)
+                    }
+                    call.method == "assistantOverlayShown" -> {
+                        activity.assistantOverlayShown()
+                        result.success(null)
+                    }
                     call.method == "notificationActivationReady" -> {
                         activity.markNotificationActivationReceiverReady()
                         result.success(null)

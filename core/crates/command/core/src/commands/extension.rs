@@ -89,7 +89,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
 }
 
 /// Manages extension ownership through the same application facade used by Flutter.
-pub fn run_extension_command(
+pub async fn run_extension_command(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -178,7 +178,7 @@ pub fn run_extension_command(
                     "{warning} Repeat the command with --yes to confirm."
                 ));
             }
-            application.setExtensionScope(kind.clone(), id, scope.clone())?;
+            application.setExtensionScope(kind.clone(), id, scope.clone()).await?;
             let updated = store.record(&kind, &record.id)?;
             output.push_stdout_line(format!(
                 "{} {}: {} -> {}",
@@ -258,7 +258,7 @@ fn summary(record: &ExtensionRecord) -> Value {
 }
 
 /// Adds a discoverable shortcut to the existing plugin/package/skill/MCP command families.
-pub fn run_scope_command(
+pub async fn run_scope_command(
     application: &OperitApplication,
     family: &str,
     args: &[String],
@@ -274,7 +274,7 @@ pub fn run_scope_command(
         }
     };
     command.extend_from_slice(args);
-    run_extension_command(application, &command, output)
+    run_extension_command(application, &command, output).await
 }
 
 #[cfg(test)]

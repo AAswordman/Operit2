@@ -89,6 +89,38 @@ fn mutable_state_flow_update_publishes_one_changed_value() {
     assert_eq!(collected(&values), vec![vec![1], vec![1, 2]]);
 }
 
+/// A concurrent publisher can finish while another publisher is running a subscriber.
+#[test]
+fn state_flow_delivers_pending_revision_without_waiting_for_subscriber() {
+    let state = mutableStateFlow(0).asStateFlow();
+    let (observed, events) = channel();
+    let (release, parked) = channel();
+    let wait = Duration::from_secs(2);
+    let subscription = state.subscribe(move |value| {
+        observed.send(value).unwrap();
+        if value == 1 {
+            parked.recv_timeout(2 * wait).unwrap();
+        }
+    });
+    assert_eq!(events.recv_timeout(wait).unwrap(), 0);
+    let first = state.clone();
+    let publisher = thread::spawn(move || first.set_value(1));
+    assert_eq!(events.recv_timeout(wait).unwrap(), 1);
+    let second = state.clone();
+    let (finished, done) = channel();
+    let later = thread::spawn(move || {
+        second.set_value(2);
+        finished.send(()).unwrap();
+    });
+    let returned = done.recv_timeout(wait);
+    let _ = release.send(());
+    returned.expect("publisher must return while the subscriber is still busy");
+    assert_eq!(events.recv_timeout(wait).unwrap(), 2);
+    publisher.join().unwrap();
+    later.join().unwrap();
+    state.unsubscribe(subscription);
+}
+
 #[test]
 fn combine5_keeps_latest_values_from_all_sources() {
     let first = mutableStateFlow("a".to_string());
@@ -1424,11 +1456,11 @@ fn preference_sync_replay_skips_unchanged_files_and_notifications() {
     let schema = fixture_merge_schema(&[MODEL_CONFIGS_PREFERENCES_PATH]);
     crate::PreferenceMerge::applyOperations(host.clone(), &schema, &[], &operations, |_, _| true).unwrap();
     let writes = host.writeCount();
-    let version = *store.changeSignal.version.lock().unwrap();
+    let version = store.changeSignal.version.load(Ordering::Acquire);
     crate::PreferenceMerge::applyOperations(host.clone(), &schema, &[], &operations, |_, _| true).unwrap();
     crate::PreferenceMerge::applyOperations(host.clone(), &schema, &[], &[], |_, _| true).unwrap();
     assert_eq!(host.writeCount(), writes);
-    assert_eq!(*store.changeSignal.version.lock().unwrap(), version);
+    assert_eq!(store.changeSignal.version.load(Ordering::Acquire), version);
 }
 
 /// Historical encrypted operations remain replayable after the owner switches to plaintext.
@@ -1697,8 +1729,8 @@ fn preference_transaction_owner_retirement_preserves_active_entries() {
 }
 
 /// Internal conflict history retains local provenance even after the Space export boundary advances.
-#[test]
-fn preference_replay_history_is_independent_of_the_export_floor() {
+#[tokio::test]
+async fn preference_replay_history_is_independent_of_the_export_floor() {
     let path = "runtime/config/preferences/export-floor.preferences.json";
     let host = Arc::new(MemoryStorageHost::default());
     let data = PreferencesDataStore::newWithStorage(host.clone(), path);
@@ -1709,7 +1741,7 @@ fn preference_replay_history_is_independent_of_the_export_floor() {
     .unwrap();
     let journal = SyncOperationStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH);
     let history = journal.preferenceHistory().unwrap();
-    journal.markLocalOperationsUnexportable().unwrap();
+    journal.markLocalOperationsUnexportable().await.unwrap();
     assert!(journal
         .operationsSince(&SyncClock::empty(), &["preferences".into()], 100)
         .unwrap()
@@ -3646,4 +3678,52 @@ fn typed_node_records_keep_cached_edits_migrations_and_numeric_map_keys() {
         assert!(store.typedEntries::<Record>().is_err());
         assert_eq!(host.writeCount(), afterEdit, "typed reads must not republish a current snapshot");
     }
+}
+
+/// Constrained node readers must see the durable record during a private edit.
+#[test]
+fn constrained_node_reads_do_not_reenter_the_writer() {
+    let host = Arc::new(MemoryStorageHost { releasePreferencesCache: true, ..Default::default() });
+    let store = super::CoreNodeStateStore::newWithStorage(host, "runtime/node/read-during-edit.preferences.json");
+    store.setTypedEntry("record", &1).unwrap();
+    store.edit(|prefs| {
+        prefs.set(&stringPreferencesKey("record"), 2);
+        assert_eq!(store.typedEntry::<i32>("record").unwrap(), Some(1));
+        assert_eq!(store.withEncodedEntries(|entries| entries["record"].get() == "1").unwrap(), true);
+        assert_eq!(store.data().unwrap().get(&stringPreferencesKey("record")), Some(&json!(1)));
+    }).unwrap();
+    assert_eq!(store.typedEntry::<i32>("record").unwrap(), Some(2));
+}
+
+/// A reader inside an edit must see the committed identity without waiting on itself.
+#[test]
+fn core_node_identity_reads_committed_record_during_edit() {
+    let owner = CoreNodeIdentityStore::new(Arc::new(MemoryStorageHost::default()));
+    let identity = owner.initialize().unwrap();
+    let store = owner.dataStore();
+    store.edit(|preferences| {
+        preferences.set(&stringPreferencesKey("record"), json!({"deviceId":"core-next", "name":"desktop"}));
+        assert_eq!(owner.identity().unwrap(), identity);
+    }).unwrap();
+    assert_eq!(owner.identity().unwrap().nodeId, "core-next");
+    owner.writeNodeId("core-final".into()).unwrap();
+    assert_eq!(store.typedEntry::<Value>("record").unwrap().unwrap(), json!({"deviceId":"core-final", "name":"desktop"}));
+}
+
+/// A schema notification may edit the same file after its migrated snapshot is visible.
+#[test]
+fn preferences_schema_observer_can_edit_after_migration() {
+    let host = Arc::new(MemoryStorageHost::default());
+    let store = super::CoreNodeStateStore::newWithStorage(host, "runtime/node/schema-notice.preferences.json")
+        .withSchema(1, |_, _| Ok(()));
+    let writer = store.clone();
+    let thread = std::thread::current().id();
+    let entered = std::sync::atomic::AtomicBool::new(false);
+    let _subscription = crate::SyncOperationStore::subscribeSyncMutations(move || {
+        if std::thread::current().id() == thread && !entered.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            writer.edit(|values| values.set(&stringPreferencesKey("after"), true)).unwrap();
+        }
+    });
+    assert_eq!(store.schemaVersion().unwrap(), 1);
+    assert_eq!(store.typedEntry::<bool>("after").unwrap(), Some(true));
 }

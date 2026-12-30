@@ -56,8 +56,8 @@ impl Fixture {
 }
 
 /// Detects deleted destinations instead of recreating them, and preserves unrelated files.
-#[test]
-fn backup_directory_publication_and_missing_directory_checks() {
+#[tokio::test]
+async fn backup_directory_publication_and_missing_directory_checks() {
     let fixture = Fixture::new();
     let selected = fixture.root.join("user-backups");
     std::fs::create_dir(&selected).unwrap();
@@ -73,11 +73,17 @@ fn backup_directory_publication_and_missing_directory_checks() {
     assert!(fixture.backup.checkDirectory(selected.to_string_lossy().into_owned()).is_err());
     let name = "operit-chats-source-2026-11-19-123.sqlite";
     std::fs::write(selected.join(name), b"incomplete database").unwrap();
-    assert!(fixture.backup.createBackup(directory.clone(), name.into()).is_err());
+    assert!(fixture.backup.createBackup(directory.clone(), name.into()).await.is_err());
     let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(fixture.storage.clone(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
     database.chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new("backup-chat".into(),"Snapshot".into(),1)).unwrap();
     let valid = "operit-chats-source-2026-11-19-456.sqlite.gz";
-    let info = fixture.backup.createBackup(directory.clone(),valid.into()).unwrap();
+    // A backup must see the committed WAL and leave the live connection (including TEMP state) intact.
+    database.store().executeBatch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        CREATE TEMP TABLE live_connection(id INTEGER); UPDATE chats SET title='WAL snapshot';").unwrap();
+    let active = database.store().beginChatExecution("backup-chat").unwrap();
+    let info = fixture.backup.createBackup(directory.clone(), valid.into()).await.unwrap();
+    active.release().unwrap();
+    assert_eq!(database.store().queryScalar::<i64>("SELECT count(*) FROM temp.live_connection", vec![]).unwrap(), 0);
     assert_eq!(info.createdAt, 456);
     assert_eq!(fixture.backup.listBackups(directory.clone()).unwrap().len(), 3);
     let compressed = std::fs::read(selected.join(valid)).unwrap();
@@ -142,7 +148,7 @@ fn backup_directory_publication_and_missing_directory_checks() {
     fixture.backup.restoreSelectedFile(picked.clone(), preview).unwrap();
     assert!(!fixture.vfs.fileExists(&picked).unwrap().exists);
     assert!(selected.join(valid).exists());
-    assert_eq!(database.store().queryScalar::<String>("SELECT title FROM chats", vec![]).unwrap(), "Snapshot");
+    assert_eq!(database.store().queryScalar::<String>("SELECT title FROM chats", vec![]).unwrap(), "WAL snapshot");
     assert!(operit_store::sync::SqlChatSyncStore::SqlChatSyncStore::newWithStorage(fixture.storage.clone(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &database).unwrap().restoration().unwrap().is_some());
     assert_eq!(database.store().queryScalar::<i64>("SELECT count(*) FROM _operit_transaction_initialization", vec![]).unwrap(), 0);
     let manager = operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(
@@ -157,7 +163,7 @@ fn backup_directory_publication_and_missing_directory_checks() {
     restore().unwrap();
     assert_eq!(manager.currentChatIdFlow().unwrap().as_deref(), Some("backup-chat"));
     assert!(fixture.backup.removeBackup(directory.clone(), "unrelated.txt".into()).is_err());
-    assert!(fixture.backup.createBackup(directory.clone(), "operit-chats-../escape.sqlite".into()).is_err());
+    assert!(fixture.backup.createBackup(directory.clone(), "operit-chats-../escape.sqlite".into()).await.is_err());
     std::fs::rename(&selected, fixture.root.join("moved-backups")).unwrap();
     assert!(fixture.backup.checkDirectory(directory).is_err());
     assert!(!selected.exists());
@@ -193,7 +199,7 @@ async fn restore_refreshes_open_chat_with_unchanged_id() {
         let draft = manager.newChatDraft("Same chat".into(), Default::default(), None, None).unwrap();
         let id = manager.commitChatDraft(draft, None).unwrap().id;
         manager.addMessage(id.clone(), ChatMessage::new_with_markdown_timestamp("user".into(), "before".into(), 123)).unwrap();
-        fixture.backup.createBackup(directory.clone(), name.into()).unwrap();
+        fixture.backup.createBackup(directory.clone(), name.into()).await.unwrap();
         manager.addMessage(id.clone(), ChatMessage::new_with_markdown_timestamp("user".into(), "after".into(), 456)).unwrap();
         history.openChatHistory(id.clone(), true).unwrap();
         history.chatMessageFlowForChat(id)

@@ -80,6 +80,16 @@ function renderPanel(panel, goal) {
   });
 }
 
+test('valid preflight never routes or reads the slot; only invalid text needs its state', async () => {
+  const { plugin, service } = runtime();
+  let reads = 0;
+  service.inputEnabled = async () => { reads++; return false; };
+  assert.equal(await plugin.onChatInput(input('submit_requested', 'ordinary text')), null);
+  assert.equal(reads, 0);
+  assert.equal(await plugin.onChatInput(input('submit_requested', '   ')), null);
+  assert.equal(reads, 1);
+});
+
 test('armed input creates the durable goal on submitted, injects supervision and exposes composer controls', async () => {
   const { plugin, service, panel } = runtime();
   assert.equal(await service.read(chatId), null);

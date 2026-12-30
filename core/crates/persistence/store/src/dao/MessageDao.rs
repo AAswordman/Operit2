@@ -9,6 +9,13 @@ use operit_model::MessageEntity::{ChatMessageCount, MessageEntity};
 use operit_model::MessagePartEntity::MessagePartEntity;
 use operit_model::MessageVariantEntity::MessageVariantEntity;
 
+/// Restricts the transcript before paging without hydrating inactive revisions.
+pub enum TranscriptFilter {
+    All,
+    Timestamps(Vec<i64>),
+    Through(i64),
+}
+
 /// Text and attribution of the selected revision, without structured tool payloads.
 pub struct MessageTranscriptRow {
     pub sender: String,
@@ -50,7 +57,7 @@ impl MessageDao {
         })
     }
 
-    /// Reads a hydrated snapshot without opening a nested transaction.
+    /// Reads one unfiltered, timestamp-ordered interval of a single chat in this transaction.
     pub(crate) fn getSnapshotInTransaction(
         transaction: &mut SqliteTransaction<'_>,
         chatId: &str,
@@ -59,19 +66,21 @@ impl MessageDao {
     ) -> Result<MessageSnapshot, SqliteStoreError> {
         let messages = transaction.queryRows(sql, params)?
             .iter().map(mapMessageEntity).collect::<Result<Vec<_>, _>>()?;
-        if messages.is_empty() {
+        let (Some(first), Some(last)) = (messages.first(), messages.last()) else {
             return Ok(MessageSnapshot { messages, variants: Vec::new(), parts: Vec::new() });
-        }
-        let placeholders = messages.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-        let mut params = sqliteParams![chatId];
-        params.extend(messages.iter().map(|message| crate::SqliteStore::toSqliteValue(&message.timestamp)));
+        };
+        // Snapshot queries select a contiguous page in either timestamp order.
+        let lower = first.timestamp.min(last.timestamp);
+        let upper = first.timestamp.max(last.timestamp);
         let variants = transaction.queryRows(
-            &format!("SELECT * FROM message_variants WHERE chatId = ? AND messageTimestamp IN ({placeholders}) ORDER BY messageTimestamp, variantIndex"),
-            params.clone(),
+            "SELECT * FROM message_variants WHERE chatId = ?1 AND messageTimestamp BETWEEN ?2 AND ?3
+             ORDER BY messageTimestamp, variantIndex",
+            sqliteParams![chatId, lower, upper],
         )?.iter().map(mapMessageVariantEntity).collect::<Result<_, _>>()?;
         let parts = transaction.queryRows(
-            &format!("SELECT * FROM message_parts WHERE chatId = ? AND messageTimestamp IN ({placeholders}) ORDER BY messageTimestamp, variantIndex, sequence"),
-            params,
+            "SELECT * FROM message_parts WHERE chatId = ?1 AND messageTimestamp BETWEEN ?2 AND ?3
+             ORDER BY messageTimestamp, variantIndex, sequence",
+            sqliteParams![chatId, lower, upper],
         )?.iter().map(mapMessagePartEntity).collect::<Result<_, _>>()?;
         Ok(MessageSnapshot { messages, variants, parts })
     }
@@ -135,11 +144,22 @@ impl MessageDao {
                 SELECT ROW_NUMBER() OVER (ORDER BY timestamp) - 1 AS messageIndex,
                     timestamp, sender, displayMode, isFavorite, selectedVariantIndex,
                     CASE WHEN sender = 'ai' AND json_type(identityJson, '$."host.chat.identity".title') = 'text'
-                        THEN json_extract(identityJson, '$."host.chat.identity".title') ELSE '' END AS displayName
+                        THEN json_extract(identityJson, '$."host.chat.identity".title') ELSE '' END AS displayName,
+                    -- NULL selects canonical text. An empty presentation has zero searchable characters.
+                    CASE WHEN json_extract(identityJson, '$."host.response.presentation".bubblesOnly') = 1 THEN (
+                        SELECT COALESCE(GROUP_CONCAT(body, CHAR(10)), '') FROM (
+                            SELECT GROUP_CONCAT(json_extract(part.value, '$.content'), '') AS body
+                            FROM json_each(identityJson, '$."host.response.presentation".bubbles') AS bubble,
+                                 json_each(bubble.value) AS part
+                            WHERE json_extract(part.value, '$.kind') = 'markdown'
+                            GROUP BY bubble.key ORDER BY bubble.key
+                        )
+                    ) END AS bubbleText
                 FROM identities
             ), previews AS (
                 SELECT messageIndex, timestamp, sender, displayMode, isFavorite,
-                    CASE WHEN sender = 'user' AND displayMode = 'HIDDEN_PLACEHOLDER' THEN '' ELSE (
+                    CASE WHEN sender = 'user' AND displayMode = 'HIDDEN_PLACEHOLDER' THEN ''
+                         WHEN bubbleText IS NOT NULL THEN bubbleText ELSE (
                     SELECT GROUP_CONCAT(CASE WHEN ?2 = '' THEN SUBSTR(content, 1, ?3) ELSE content END, '') FROM (
                         SELECT content FROM message_parts
                         WHERE message_parts.chatId = ?1
@@ -149,7 +169,8 @@ impl MessageDao {
                         ORDER BY sequence ASC
                     )
                     ) END AS content,
-                    CASE WHEN sender = 'user' AND displayMode = 'HIDDEN_PLACEHOLDER' THEN 0 ELSE (
+                    CASE WHEN sender = 'user' AND displayMode = 'HIDDEN_PLACEHOLDER' THEN 0
+                         WHEN bubbleText IS NOT NULL THEN LENGTH(bubbleText) ELSE (
                         SELECT COALESCE(SUM(LENGTH(content)), 0) FROM message_parts
                         WHERE chatId = ?1 AND messageTimestamp = indexed.timestamp
                             AND variantIndex = indexed.selectedVariantIndex
@@ -196,15 +217,31 @@ impl MessageDao {
         )
     }
 
-    /// Pages before filtering summaries and reads only visible parts in one SQLite snapshot.
+    /// Keeps raw page offsets for history browsing and counts only visible rows for context.
     pub(crate) fn transcriptRange(
         &self, chatId: &str, descending: bool, offset: i32, limit: i32,
+        filter: TranscriptFilter,
     ) -> Result<Vec<MessageTranscriptRow>, SqliteStoreError> {
+        let mut params = sqliteParams![chatId, limit, offset];
+        let predicate = match filter {
+            TranscriptFilter::All => "",
+            TranscriptFilter::Timestamps(timestamps) => {
+                let keys = serde_json::to_string(&timestamps)
+                    .map_err(|error| SqliteStoreError::Message(error.to_string()))?;
+                params.push(crate::SqliteStore::toSqliteValue(&keys));
+                "AND timestamp IN (SELECT value FROM json_each(?4))"
+            }
+            TranscriptFilter::Through(timestamp) => {
+                params.push(crate::SqliteStore::toSqliteValue(&timestamp));
+                "AND timestamp <= ?4 AND sender <> 'summary'"
+            }
+        };
         let direction = if descending { "DESC" } else { "ASC" };
         let sql = format!(r#"
             WITH page AS (
                 SELECT chatId, timestamp, sender, selectedVariantIndex, provider, modelName
-                FROM messages WHERE chatId = ?1 ORDER BY timestamp {direction} LIMIT ?2 OFFSET ?3
+                FROM messages WHERE chatId = ?1 {predicate}
+                ORDER BY timestamp {direction} LIMIT ?2 OFFSET ?3
             )
             SELECT m.sender, m.timestamp, m.selectedVariantIndex,
                 1 + (SELECT COUNT(*) FROM message_variants
@@ -221,7 +258,7 @@ impl MessageDao {
                 AND v.messageTimestamp = m.timestamp AND v.variantIndex = m.selectedVariantIndex
             WHERE m.sender <> 'summary' ORDER BY m.timestamp {direction}
         "#);
-        self.store.queryRows(&sql, sqliteParams![chatId, limit, offset])?
+        self.store.queryRows(&sql, params)?
             .into_iter().map(|row| {
                 let timestamp: i64 = row.get("timestamp")?;
                 let variantIndex: i32 = row.get("selectedVariantIndex")?;

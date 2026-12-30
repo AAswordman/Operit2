@@ -116,7 +116,12 @@ Future<_LogSource> _readSource(
   Future<String> Function() read,
 ) async {
   try {
-    return _LogSource(name, await read());
+    final text = await read();
+    const limit = 1024 * 1024;
+    return _LogSource(
+      name,
+      text.length > limit ? text.substring(text.length - limit) : text,
+    );
   } catch (error) {
     return _LogSource(name, '', error.toString());
   }

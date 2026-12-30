@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Weak};
+
+use arc_swap::ArcSwapOption;
 
 use operit_host_api::{HostManager::defaultHostRuntimeTaskSchedulerHost, HostRuntimeTaskSchedulerHost};
 use operit_plugin_sdk::javascript::JsExecutionEngine;
@@ -41,8 +43,8 @@ struct ComposeSessionState {
     id: String,
     engine: Arc<dyn JsExecutionEngine>,
     resources: Arc<BTreeMap<String, String>>,
-    sender: Mutex<Option<mpsc::UnboundedSender<ToolPkgComposeDslEvent>>>,
-    receiver: Mutex<Option<mpsc::UnboundedReceiver<ToolPkgComposeDslEvent>>>,
+    sender: ArcSwapOption<mpsc::UnboundedSender<ToolPkgComposeDslEvent>>,
+    receiver: ArcSwapOption<mpsc::UnboundedReceiver<ToolPkgComposeDslEvent>>,
     closed: AtomicBool,
     cancellation: Notify,
     commandOwner: AtomicBool,
@@ -83,10 +85,14 @@ impl ToolPkgComposeDslSession {
         let (sender, receiver) = mpsc::unbounded_channel();
         let state = Arc::new(ComposeSessionState {
             id: uuid::Uuid::new_v4().to_string(), engine, resources,
-            sender: Mutex::new(Some(sender)), receiver: Mutex::new(Some(receiver)),
+            sender: ArcSwapOption::from_pointee(sender), receiver: ArcSwapOption::from_pointee(receiver),
             closed: AtomicBool::new(false), cancellation: Notify::new(), commandOwner: AtomicBool::new(false),
         });
-        sessionRegistry().lock().expect("Compose registry mutex poisoned").insert(state.id.clone(), Arc::downgrade(&state));
+        sessionRegistry().rcu(|current| {
+            let mut sessions = current.as_deref().cloned().unwrap_or_default();
+            sessions.insert(state.id.clone(), Arc::downgrade(&state));
+            Some(Arc::new(sessions))
+        });
         Self { state }
     }
 
@@ -99,15 +105,15 @@ impl ToolPkgComposeDslSession {
 
     /// Resolves a live page-owned session without extending registry ownership.
     pub fn resolve(id: &str) -> Result<Self, String> {
-        let state = sessionRegistry().lock().map_err(|error| error.to_string())?
-            .get(id).and_then(Weak::upgrade).ok_or("Compose session does not exist or has closed")?;
+        let state = sessionRegistry().load().as_ref()
+            .and_then(|sessions| sessions.get(id)).and_then(Weak::upgrade).ok_or("Compose session does not exist or has closed")?;
         if state.closed.load(Ordering::Acquire) { return Err("Compose session has closed".into()); }
         Ok(Self { state })
     }
 
     /// Attaches the session's single typed update consumer before submitting UI commands.
     pub fn updates(&self) -> Result<ToolPkgComposeDslEventStream, String> {
-        let receiver = self.state.receiver.lock().map_err(|error| error.to_string())?.take().ok_or("Compose session updates have already been attached")?;
+        let receiver = self.state.receiver.swap(None).and_then(Arc::into_inner).ok_or("Compose session updates have already been attached")?;
         Ok(ToolPkgComposeDslEventStream { receiver })
     }
 
@@ -136,14 +142,14 @@ impl ToolPkgComposeDslSession {
     /// Cancels owned work and closes the update stream when its page context is released.
     pub fn close(&self) {
         if self.state.closed.swap(true, Ordering::AcqRel) { return; }
-        sessionRegistry().lock().expect("Compose registry mutex poisoned").remove(&self.state.id);
-        self.state.sender.lock().expect("Compose sender mutex poisoned").take();
+        removeSession(&self.state.id);
+        self.state.sender.store(None);
         self.state.cancellation.notify_waiters();
     }
 
     /// Emits one event while the execution context still owns its stream.
     fn emit(&self, event: ToolPkgComposeDslEvent) {
-        let sent = self.state.sender.lock().expect("Compose sender mutex poisoned").as_ref().map(|sender| sender.send(event));
+        let sent = self.state.sender.load().as_ref().map(|sender| sender.send(event));
         if matches!(sent, Some(Err(_))) { self.close(); }
     }
 
@@ -212,15 +218,26 @@ impl Drop for ComposeCommandOwner {
 }
 
 /// Stores non-owning capabilities so stream proxies cannot leak execution contexts.
-fn sessionRegistry() -> &'static Mutex<BTreeMap<String, Weak<ComposeSessionState>>> {
-    static REGISTRY: OnceLock<Mutex<BTreeMap<String, Weak<ComposeSessionState>>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
+fn sessionRegistry() -> &'static ArcSwapOption<BTreeMap<String, Weak<ComposeSessionState>>> {
+    static REGISTRY: ArcSwapOption<BTreeMap<String, Weak<ComposeSessionState>>> = ArcSwapOption::const_empty();
+    &REGISTRY
+}
+
+/// Removes the page capability without extending the lifetime of the session.
+fn removeSession(id: &str) {
+    sessionRegistry().rcu(|current| {
+        current.as_deref().map(|current| {
+            let mut sessions = current.clone();
+            sessions.remove(id);
+            Arc::new(sessions)
+        })
+    });
 }
 
 impl Drop for ComposeSessionState {
     /// Removes an abandoned capability when its last real owner is released.
     fn drop(&mut self) {
-        sessionRegistry().lock().expect("Compose registry mutex poisoned").remove(&self.id);
+        removeSession(&self.id);
     }
 }
 

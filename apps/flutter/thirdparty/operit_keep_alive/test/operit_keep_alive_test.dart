@@ -9,6 +9,7 @@ const options = KeepAliveOptions(
   androidServiceClassName: 'test.CoreService',
   menuLabels: (
     openLabel: 'Open',
+    newWindowLabel: 'Open New Window',
     exitKeepCoreLabel: 'Quit keeping the core',
     exitLabel: 'Quit',
   ),
@@ -66,12 +67,14 @@ void main() {
     final lease = await keepAlive.acquire(reason: 'work');
     await keepAlive.updateMenuLabels((
       openLabel: 'Ouvrir',
+      newWindowLabel: 'Nouvelle fenetre',
       exitKeepCoreLabel: 'Fermer en gardant le noyau actif',
       exitLabel: 'Quitter',
     ));
     expect(calls.last.method, 'updateMenuLabels');
     expect(calls.last.arguments, {
       'openLabel': 'Ouvrir',
+      'newWindowLabel': 'Nouvelle fenetre',
       'exitKeepCoreLabel': 'Fermer en gardant le noyau actif',
       'exitLabel': 'Quitter',
     });

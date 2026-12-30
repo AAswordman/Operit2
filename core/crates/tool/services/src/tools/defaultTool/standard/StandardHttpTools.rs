@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -54,7 +56,7 @@ pub struct HttpToolExecutor {
     pub operation: HttpToolOperation,
 }
 
-static COOKIE_STORE: OnceLock<Mutex<HashMap<String, Vec<CookieRecord>>>> = OnceLock::new();
+static COOKIE_STORE: ArcSwapOption<HashMap<String, Vec<CookieRecord>>> = ArcSwapOption::const_empty();
 
 const USER_AGENT_VALUE: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 
@@ -96,11 +98,11 @@ impl StandardHttpTools {
         match action.as_str() {
             "get" => {
                 let cookies = {
-                    let store = cookieStore().lock().expect("cookie store mutex poisoned");
+                    let store = COOKIE_STORE.load();
                     if domain.trim().is_empty() {
-                        store.values().flatten().cloned().collect::<Vec<_>>()
+                        store.iter().flat_map(|store| store.values().flatten()).cloned().collect::<Vec<_>>()
                     } else {
-                        store.get(domain.trim()).cloned().unwrap_or_default()
+                        store.as_ref().and_then(|store| store.get(domain.trim())).cloned().unwrap_or_default()
                     }
                 };
                 let mut object = Map::new();
@@ -132,10 +134,7 @@ impl StandardHttpTools {
                 match parseCookies(&cookiesJson, &format!("https://{}", domain.trim())) {
                     Some(cookies) => {
                         let count = cookies.len();
-                        cookieStore()
-                            .lock()
-                            .expect("cookie store mutex poisoned")
-                            .insert(domain.trim().to_string(), cookies);
+                        setDomainCookies(domain.trim().to_string(), cookies);
                         success(
                             tool,
                             format!(
@@ -153,16 +152,14 @@ impl StandardHttpTools {
             }
             "clear" => {
                 if domain.trim().is_empty() {
-                    cookieStore()
-                        .lock()
-                        .expect("cookie store mutex poisoned")
-                        .clear();
+                    COOKIE_STORE.store(None);
                     success(tool, "Cleared all cookies".to_string())
                 } else {
-                    cookieStore()
-                        .lock()
-                        .expect("cookie store mutex poisoned")
-                        .remove(domain.trim());
+                    COOKIE_STORE.rcu(|current| current.as_deref().map(|current| {
+                        let mut cookies = current.clone();
+                        cookies.remove(domain.trim());
+                        Arc::new(cookies)
+                    }));
                     success(
                         tool,
                         format!("Cleared cookies for domain {}", domain.trim()),
@@ -680,10 +677,7 @@ fn applyCustomCookies(tool: &AITool, useCookies: bool, url: &str) {
                     .ok()
                     .and_then(|parsed| parsed.host_str().map(str::to_string))
                 {
-                    cookieStore()
-                        .lock()
-                        .expect("cookie store mutex poisoned")
-                        .insert(host, cookies);
+                    setDomainCookies(host, cookies);
                 }
             }
         }
@@ -707,10 +701,7 @@ fn saveResponseCookies(url: &str, headers: &[(String, String)]) {
         }
     }
     if !cookies.is_empty() {
-        cookieStore()
-            .lock()
-            .expect("cookie store mutex poisoned")
-            .insert(host.to_string(), cookies);
+        setDomainCookies(host.to_string(), cookies);
     }
 }
 
@@ -765,10 +756,7 @@ fn cookiesForUrl(url: &str) -> Vec<CookieRecord> {
     else {
         return Vec::new();
     };
-    cookieStore()
-        .lock()
-        .expect("cookie store mutex poisoned")
-        .get(&host)
+    COOKIE_STORE.load().as_ref().and_then(|store| store.get(&host))
         .cloned()
         .unwrap_or_default()
 }
@@ -855,8 +843,13 @@ fn buildHttpResponseData(
 }
 
 #[allow(non_snake_case)]
-fn cookieStore() -> &'static Mutex<HashMap<String, Vec<CookieRecord>>> {
-    COOKIE_STORE.get_or_init(|| Mutex::new(HashMap::new()))
+/// Replaces the cookies for one domain while retaining concurrent updates to other domains.
+fn setDomainCookies(domain: String, cookies: Vec<CookieRecord>) {
+    COOKIE_STORE.rcu(|current| {
+        let mut store = current.as_deref().cloned().unwrap_or_default();
+        store.insert(domain.clone(), cookies.clone());
+        Some(Arc::new(store))
+    });
 }
 
 #[allow(non_snake_case)]

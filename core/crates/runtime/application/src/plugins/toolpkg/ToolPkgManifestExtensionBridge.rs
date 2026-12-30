@@ -1,5 +1,6 @@
+use crate::plugins::PluginSnapshot::PluginSnapshot;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgManifestExtensionRegistration;
 use operit_plugin_sdk::toolpkg::ToolPkgParser::{
@@ -14,25 +15,23 @@ use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 
 /// One manifest extension state per assembled application runtime, keyed by its tool handler.
 struct ManifestExtensionState {
-    handlers: Mutex<Vec<ToolPkgManifestExtensionRegistration>>,
-    dispatched: Mutex<BTreeSet<String>>,
+    handlers: PluginSnapshot<Vec<ToolPkgManifestExtensionRegistration>>,
+    dispatched: PluginSnapshot<BTreeSet<String>>,
 }
 
-static MANIFEST_EXTENSION_STATES: OnceLock<Mutex<HashMap<usize, Arc<ManifestExtensionState>>>> =
-    OnceLock::new();
+static MANIFEST_EXTENSION_STATES: PluginSnapshot<HashMap<usize, Arc<ManifestExtensionState>>> = PluginSnapshot::empty();
 
 /// Returns the state registered for this tool handler's runtime, creating it when absent.
 #[allow(non_snake_case)]
 fn stateForHandler(handler: &AIToolHandler) -> Arc<ManifestExtensionState> {
-    let states = MANIFEST_EXTENSION_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let states = &MANIFEST_EXTENSION_STATES;
     let key = handler.registryKey();
-    let mut states = states.lock().expect("toolpkg manifest extension states mutex poisoned");
-    states.entry(key).or_insert_with(|| {
+    states.get_or_insert_with(key, || {
         Arc::new(ManifestExtensionState {
-            handlers: Mutex::new(Vec::new()),
-            dispatched: Mutex::new(BTreeSet::new()),
+            handlers: PluginSnapshot::new(Vec::new()),
+            dispatched: PluginSnapshot::new(BTreeSet::new()),
         })
-    }).clone()
+    })
 }
 
 /// Bridges manifest extension declarations into their required ToolPkg owners.
@@ -66,10 +65,8 @@ impl ToolPkgManifestExtensionBridge {
                     })
             })
             .collect::<Vec<_>>();
-        *state
-            .handlers
-            .lock()
-            .expect("toolpkg manifest extension mutex poisoned") = handlers.clone();
+        state
+            .handlers.replace(handlers.clone());
 
         let targets = activeContainers;
         for handler in handlers {
@@ -125,9 +122,7 @@ fn dispatchManifestExtension(
                 {
                     let state = stateForHandler(&runtime.tool_handler());
                     let dispatched = state
-                        .dispatched
-                        .lock()
-                        .expect("toolpkg manifest extension dispatch mutex poisoned");
+                        .dispatched.load();
                     if dispatched.contains(&dispatchKey) {
                         return;
                     }
@@ -181,10 +176,7 @@ fn dispatchManifestExtension(
                 {
                     Ok(_) => {
                         stateForHandler(&runtime.tool_handler())
-                            .dispatched
-                            .lock()
-                            .expect("toolpkg manifest extension dispatch mutex poisoned")
-                            .insert(dispatchKey);
+                            .dispatched.update(|dispatched| dispatched.insert(dispatchKey.clone()));
                         ChainLogger::verbose_with_level(
                             PLUGIN_CHAIN,
                             "plugin.toolpkg.manifest_extension.dispatch.done",

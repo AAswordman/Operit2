@@ -57,7 +57,7 @@ impl ToolPkgProviderUsageService {
             );
         };
         let outcome = async {
-            let payload = auth.binding_base_payload(&profile.id)?;
+            let payload = auth.binding_base_payload(&profile.id).await?;
             let value = auth
                 .invokeProviderHook(&profile.id, handler, TOOLPKG_EVENT_AI_PROVIDER_USAGE, payload)
                 .await?;

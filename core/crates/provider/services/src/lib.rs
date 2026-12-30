@@ -6,3 +6,5 @@ pub mod tts;
 
 pub use chat::llmprovider::AIService::*;
 pub use runtime_support::*;
+
+mod snapshot;

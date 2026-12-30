@@ -159,11 +159,24 @@ fn assert_display_window_boundaries(delegate: &mut ChatHistoryDelegate) {
     assert!(!delegate.revealMessageForCurrentChat(1005));
     assert_eq!(delegate.currentChatMessagesSnapshot(), window);
     assert!(!delegate.isLoadingDisplayWindow);
-    for (older, count, first, last) in [(true,40,710,1100), (false,60,710,1300)] {
+    for (older, count, first, last) in [
+        (true,40,710,1100), (true,40,510,900), (false,40,710,1100), (false,40,910,1300),
+    ] {
         assert!(if older { delegate.loadOlderMessagesForCurrentChat() } else { delegate.loadNewerMessagesForCurrentChat() });
         let window = delegate.currentChatMessagesSnapshot();
         assert_eq!((window.len(), window[0].timestamp, window.last().unwrap().timestamp), (count,first,last));
     }
+    let page = delegate.currentChatMessagesSnapshot();
+    delegate.publishChatMessage("long-chat", latest.last().unwrap().clone());
+    assert_eq!(delegate.currentChatMessagesSnapshot(), page);
+    delegate.loadLatestCurrentChatDisplayWindow();
+    assert!(delegate.loadOlderMessagesForCurrentChat());
+    let full = delegate.currentChatMessagesSnapshot();
+    let next = ChatMessage::new_with_markdown_timestamp("user".into(), "live".into(), 4020);
+    delegate.publishChatMessage("long-chat", next.clone());
+    let shifted = delegate.currentChatMessagesSnapshot();
+    assert_eq!(&shifted[..39], &full[1..]);
+    assert_eq!(shifted.last(), Some(&next));
     for (target, count, older, newer) in [(10,11,false,true), (4010,10,true,false)] {
         assert!(delegate.revealMessageForCurrentChat(target));
         let window = delegate.currentChatMessagesSnapshot();

@@ -6,6 +6,8 @@ import 'package:pub_semver/pub_semver.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../components/StoreVisuals.dart';
+import 'ArtifactMarketSupport.dart';
+import 'MarketFilters.dart' show marketTypeHasApi;
 
 final _preferredToolPkgApiVersion = Version(2, 0, 0);
 
@@ -19,7 +21,7 @@ bool _hasPreferredToolPkgApi(String? apiVersion) {
   }
 }
 
-/// Weights recent updates with bounded feedback and ToolPkg API version boosts.
+/// Ranks recent updates by feedback, API version and declared platform coverage.
 List<core_proxy.MarketEntrySummary> marketRecommendations(
   Iterable<core_proxy.MarketEntrySummary> entries, {
   DateTime? now,
@@ -47,13 +49,21 @@ List<core_proxy.MarketEntrySummary> marketRecommendations(
     final apiWeight = _hasPreferredToolPkgApi(entry.latestVersion?.apiVersion)
         ? 1.5
         : 1.0;
+    final platformCount = marketTypeHasApi(entry.type)
+        ? marketPlatformIds(
+            entry.latestVersion?.supportedPlatforms ?? const [],
+          ).length
+        : 0;
+    final platformWeight =
+        1 + 0.5 * platformCount / marketPlatformLabels.length;
     ranked.add((
       entry: entry,
-      // Seven-day half-life, up to 50% feedback boost, and 50% API version boost.
+      // Seven-day half-life and up to 50% each for feedback, API and coverage.
       score:
           math.pow(0.5, days / 7).toDouble() *
           (1 + 0.5 * feedback / (feedback + 10)) *
-          apiWeight,
+          apiWeight *
+          platformWeight,
     ));
   }
   ranked.sort((a, b) {

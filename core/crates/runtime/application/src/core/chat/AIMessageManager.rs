@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::{Mutex, OnceLock};
+use arc_swap::{ArcSwap, ArcSwapOption};
+use crate::services::core::updateSnapshot;
 
 use crate::core::chat::plugins::MessageProcessingPluginRegistry::MessageProcessingHookParams;
 use crate::core::chat::ChatEnvironment;
@@ -108,6 +109,7 @@ pub struct StableContextWindowRequest<'a> {
 }
 
 /// Owns the cancellation handle and response stream for the same send operation.
+#[derive(Clone)]
 struct ActiveChatOperation {
     cancellationToken: MessageCancellationToken,
     enhancedAiService: EnhancedAIService,
@@ -115,6 +117,7 @@ struct ActiveChatOperation {
 }
 
 /// Prevents a completed or cancelled send from cleaning up a newer send for its chat.
+#[derive(Clone)]
 struct ChatOperationRegistry<T> {
     nextOperationId: u64,
     operations: HashMap<String, (u64, T)>,
@@ -138,6 +141,11 @@ impl<T> ChatOperationRegistry<T> {
         let operationId = self.nextOperationId;
         self.operations.insert(chatKey, (operationId, operation));
         operationId
+    }
+
+    /// Checks whether the specified generation still owns this chat key.
+    fn contains(&self, chatKey: &str, operationId: u64) -> bool {
+        self.operations.get(chatKey).is_some_and(|(id, _)| *id == operationId)
     }
 
     fn get_mut(&mut self, chatKey: &str, operationId: u64) -> Option<&mut T> {
@@ -168,25 +176,30 @@ impl<T> ChatOperationRegistry<T> {
 
 /// One chat-operation state per assembled application runtime, keyed by its tool handler.
 struct ChatManagerState {
-    operations: Mutex<ChatOperationRegistry<ActiveChatOperation>>,
-    lastActiveChatKey: Mutex<String>,
+    operations: ArcSwap<ChatOperationRegistry<ActiveChatOperation>>,
+    lastActiveChatKey: ArcSwap<String>,
 }
 
-static CHAT_MANAGER_STATES: OnceLock<Mutex<HashMap<usize, Arc<ChatManagerState>>>> =
-    OnceLock::new();
+static CHAT_MANAGER_STATES: ArcSwapOption<HashMap<usize, Arc<ChatManagerState>>> =
+    ArcSwapOption::const_empty();
 
-/// Returns the chat manager state for this tool handler's runtime, creating it when absent.
+/// Returns the canonical chat manager state for this tool handler's runtime.
 #[allow(non_snake_case)]
 fn chatManagerState(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Arc<ChatManagerState> {
-    let states = CHAT_MANAGER_STATES.get_or_init(|| Mutex::new(HashMap::new()));
     let key = handler.registryKey();
-    let mut states = states.lock().expect("chat manager states mutex poisoned");
-    states.entry(key).or_insert_with(|| {
-        Arc::new(ChatManagerState {
-            operations: Mutex::new(ChatOperationRegistry::default()),
-            lastActiveChatKey: Mutex::new(DEFAULT_CHAT_KEY.to_string()),
-        })
-    }).clone()
+    if let Some(state) = CHAT_MANAGER_STATES.load().as_ref().and_then(|states| states.get(&key)) {
+        return state.clone();
+    }
+    let state = Arc::new(ChatManagerState {
+        operations: ArcSwap::from_pointee(ChatOperationRegistry::default()),
+        lastActiveChatKey: ArcSwap::from_pointee(DEFAULT_CHAT_KEY.to_string()),
+    });
+    let previous = CHAT_MANAGER_STATES.rcu(|current| {
+        let mut states = current.as_deref().cloned().unwrap_or_default();
+        states.entry(key).or_insert_with(|| state.clone());
+        Some(Arc::new(states))
+    });
+    previous.and_then(|states| states.get(&key).cloned()).unwrap_or(state)
 }
 
 pub fn messageTimingNow() -> MessageTiming {
@@ -350,18 +363,14 @@ impl AIMessageManager {
             return Err(AiServiceError::RequestCancelled);
         }
         let managerState = chatManagerState(&request.enhancedAiService.tool_handler);
-        let operationId = managerState
-            .operations
-            .lock()
-            .expect("active chat operations mutex poisoned")
-            .register(
-                chatKey.clone(),
-                ActiveChatOperation {
-                    cancellationToken: cancellationToken.clone(),
-                    enhancedAiService: request.enhancedAiService.clone(),
-                    responseStream: None,
-                },
-            );
+        let operation = ActiveChatOperation {
+            cancellationToken: cancellationToken.clone(),
+            enhancedAiService: request.enhancedAiService.clone(),
+            responseStream: None,
+        };
+        let operationId = updateSnapshot(&managerState.operations, |operations| {
+            operations.register(chatKey.clone(), operation.clone())
+        });
         Self::setLastActiveChatKey(&managerState, chatKey.clone());
         ChainLogger::verbose_with_level(
             SEND_CHAIN,
@@ -477,12 +486,7 @@ impl AIMessageManager {
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
         // A pre-send hook may have yielded while the user cancelled this operation.
-        if managerState
-            .operations
-            .lock()
-            .expect("active chat operations mutex poisoned")
-            .get_mut(&chatKey, operationId)
-            .is_none()
+        if !managerState.operations.load().contains(&chatKey, operationId)
         {
             return Err(AiServiceError::RequestCancelled);
         }
@@ -505,18 +509,14 @@ impl AIMessageManager {
             Ok(stream) => {
                 // Register before scheduling cleanup: an already-closed stream can be
                 // collected immediately, and a cancelled send must never re-register itself.
-                let registered = {
-                    let mut operations = managerState
-                        .operations
-                        .lock()
-                        .expect("active chat operations mutex poisoned");
+                let registered = updateSnapshot(&managerState.operations, |operations| {
                     if let Some(operation) = operations.get_mut(&chatKey, operationId) {
                         operation.responseStream = Some(stream.clone());
                         true
                     } else {
                         false
                     }
-                };
+                });
                 if !registered {
                     stream.close();
                     return Err(AiServiceError::RequestCancelled);
@@ -1017,19 +1017,11 @@ impl AIMessageManager {
     }
 
     fn setLastActiveChatKey(managerState: &ChatManagerState, chatKey: String) {
-        let mut guard = managerState
-            .lastActiveChatKey
-            .lock()
-            .expect("last active chat key mutex poisoned");
-        *guard = chatKey;
+        managerState.lastActiveChatKey.store(Arc::new(chatKey));
     }
 
     fn finishOperation(managerState: &ChatManagerState, chatKey: &str, operationId: u64) {
-        managerState
-            .operations
-            .lock()
-            .expect("active chat operations mutex poisoned")
-            .remove(chatKey, operationId);
+        updateSnapshot(&managerState.operations, |operations| operations.remove(chatKey, operationId));
     }
 
     /// Applies the media window directly to structured text without rewriting tool identities or arguments.
@@ -1067,7 +1059,7 @@ impl AIMessageManager {
     #[allow(non_snake_case)]
     pub async fn cancelCurrentOperation(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Result<(), AiServiceError> {
         let state = chatManagerState(handler);
-        let key = state.lastActiveChatKey.lock().expect("last active chat key mutex poisoned").clone();
+        let key = state.lastActiveChatKey.load_full();
         Self::cancelOperationForId(&state, &key, None).await
     }
 
@@ -1080,13 +1072,12 @@ impl AIMessageManager {
 
     /// Takes a send from its exact owner before stopping response delivery.
     async fn cancelOperationForId(state: &ChatManagerState, chatKey: &str, expectedOperationId: Option<u64>) -> Result<(), AiServiceError> {
-        let operation = {
-            let mut operations = state.operations.lock().expect("active chat operations mutex poisoned");
+        let operation = updateSnapshot(&state.operations, |operations| {
             match expectedOperationId {
                 Some(id) => operations.remove(chatKey, id).map(|operation| (id, operation)),
                 None => operations.take(chatKey),
             }
-        };
+        });
         let Some((operationId, mut operation)) = operation else {
             return Ok(());
         };
@@ -1124,7 +1115,7 @@ impl AIMessageManager {
     #[allow(non_snake_case)]
     pub async fn cancelAllOperations(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Result<(), AiServiceError> {
         let state = chatManagerState(handler);
-        let operations = state.operations.lock().expect("active chat operations mutex poisoned").snapshot();
+        let operations = state.operations.load().snapshot();
         let mut errors = Vec::new();
         for (chatKey, operationId) in operations {
             if let Err(error) = Self::cancelOperationForId(&state, &chatKey, Some(operationId)).await {
@@ -1509,7 +1500,7 @@ mod tests {
         let original = "same\r\n\r\ndesktop only";
         let target = "same\n  \nphone only\n\nphone only\n\nlast";
         let initial = submit(&desktop, &[], "Windows");
-        assert!(initial.prepare(&mut original.to_owned()).unwrap().is_none());
+        assert!(initial.prepare(&mut original.to_owned(), true).unwrap().is_none());
         let mut reply = ChatMessage::new_with_markdown("ai".into(), "work so far".into());
         desktop.chatHistoryManager.addMessage("chat".into(), reply.clone()).unwrap();
         initial.attachBaseline(&mut reply);
@@ -1519,16 +1510,17 @@ mod tests {
         phone.chatHistoryManager.addMessage("chat".into(), committed).unwrap();
         let source = phone.getRuntimeChatHistory("chat".into());
         drop(submit(&phone, &source, "Android"));
-        assert!(submit(&desktop, &source, "Windows").prepare(&mut original.to_owned()).unwrap().is_none());
+        assert!(submit(&desktop, &source, "Windows").prepare(&mut original.to_owned(), true).unwrap().is_none());
         assert_eq!(phone.getRuntimeChatHistory("chat".into()).len(), 1);
 
         let manual = submit(&phone, &source, "Android");
         let user = ChatMessage::new_with_markdown("user".into(), "next".into());
         phone.chatHistoryManager.addMessage("chat".into(), user).unwrap();
         let mut system = target.to_owned();
-        let delta = manual.prepare(&mut system).unwrap().unwrap();
+        let delta = manual.prepare(&mut system, true).unwrap().unwrap();
         assert_eq!(system, original);
         assert_eq!(delta.kind, PromptTurnKind::SWITCH);
+        assert!(delta.metadata.contains_key(operit_model::ChatMessage::SWITCH_EXTENSION));
         assert!(delta.content.contains("Windows → Android"));
         assert!(delta.content.ends_with("phone only\n\nlast"));
         assert!(!delta.content.contains("same"));
@@ -1537,7 +1529,7 @@ mod tests {
         assert_eq!(switched.iter().map(|message| message.sender.as_str()).collect::<Vec<_>>(), ["ai", "switch", "user"]);
         assert_eq!(manual.committedSwitch().as_deref(), Some(&switched[1]));
         assert!(!switched[1].displayText().contains("phone only"));
-        assert!(submit(&phone, &switched, "Android").prepare(&mut target.to_owned()).unwrap().is_none());
+        assert!(submit(&phone, &switched, "Android").prepare(&mut target.to_owned(), true).unwrap().is_none());
         let first = AIMessageManager::getMemoryFromMessages(switched.clone(), &configuration).unwrap();
         assert_eq!(first[0].content, original);
         assert_eq!(first[2], delta);
@@ -1552,7 +1544,7 @@ mod tests {
         assert_eq!(saved[1].displayText(), "PC → A → Phone");
         assert_eq!(saved[1].pluginExtensions, switched[1].pluginExtensions);
         assert_eq!(ChatEnvironment::switchInstruction(&saved[1]).unwrap(), "custom handoff");
-        assert!(submit(&phone, &saved, "Android").prepare(&mut target.to_owned()).unwrap().is_none());
+        assert!(submit(&phone, &saved, "Android").prepare(&mut target.to_owned(), true).unwrap().is_none());
         let replay = AIMessageManager::getMemoryFromMessages(saved, &configuration).unwrap();
         assert_eq!(replay[0], first[0]);
         assert_eq!(replay[2], PromptTurn::new(PromptTurnKind::SWITCH, "custom handoff"));
@@ -1597,7 +1589,7 @@ mod tests {
         for message in switched { desktop.chatHistoryManager.addMessage("chat".into(), message).unwrap(); }
         desktop.chatHistoryManager.addMessage("chat".into(), ChatMessage::new_with_markdown("ai".into(), "tool result".into())).unwrap();
         let resume = submit(&desktop, &desktop.getRuntimeChatHistory("chat".into()), "Windows");
-        let returned = resume.prepare(&mut original.to_owned()).unwrap().unwrap();
+        let returned = resume.prepare(&mut original.to_owned(), true).unwrap().unwrap();
         assert!(returned.content.ends_with("desktop only"));
         let mut messages = desktop.getRuntimeChatHistory("chat".into());
         let replayed = AIMessageManager::getMemoryFromMessages(messages.clone(), &configuration).unwrap();
@@ -1609,7 +1601,15 @@ mod tests {
         messages.push(summary);
         let compacted = AIMessageManager::getMemoryFromMessages(messages.clone(), &configuration).unwrap();
         assert_eq!(compacted, [PromptTurn::new(PromptTurnKind::SUMMARY, "checkpoint")]);
-        assert!(submit(&desktop, &messages, "Windows").prepare(&mut original.to_owned()).unwrap().is_none());
+        assert!(submit(&desktop, &messages, "Windows").prepare(&mut original.to_owned(), true).unwrap().is_none());
+
+        // A tool-free request records a switch without reusing the previous device's prompt.
+        let tablet = node("tablet");
+        let offline = submit(&tablet, &messages, "Android");
+        let mut fresh = "character only".to_owned();
+        assert!(offline.prepare(&mut fresh, false).unwrap().is_none());
+        assert_eq!(fresh, "character only");
+        assert_eq!(ChatEnvironment::switchInstruction(&offline.committedSwitch().unwrap()).unwrap(), "");
 
         // A different configuration still records the device change, but must not inherit its prompt.
         let checkpoint = messages.last().unwrap().clone();
@@ -1621,7 +1621,7 @@ mod tests {
         let resumed = ChatEnvironment::Submission::new(&phone, "chat", &source, &changed, "Android".into()).unwrap();
         let flow = phone.chatMessageFlowForChat("chat".into());
         let mut system = "current configuration prompt".to_string();
-        assert!(resumed.prepare(&mut system).unwrap().is_none());
+        assert!(resumed.prepare(&mut system, true).unwrap().is_none());
         assert_eq!(system, "current configuration prompt");
         let marker = resumed.committedSwitch().unwrap();
         assert!(flow.value().iter().any(|message| message == marker.as_ref()));
@@ -1633,7 +1633,7 @@ mod tests {
         let projected = AIMessageManager::getMemoryFromMessages(history.clone(), &changed).unwrap();
         assert!(projected.iter().all(|turn| !matches!(turn.kind, PromptTurnKind::SYSTEM | PromptTurnKind::SWITCH)));
         assert!(ChatEnvironment::Submission::new(&phone, "chat", &history, &changed, "Android".into()).unwrap()
-            .prepare(&mut system).unwrap().is_none());
+            .prepare(&mut system, true).unwrap().is_none());
 
         // Empty edits disable an earlier pinned prefix as well, without hiding the marker.
         let mut turns = first.clone();

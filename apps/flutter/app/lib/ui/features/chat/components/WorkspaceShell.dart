@@ -74,18 +74,15 @@ class WorkspaceShell extends StatelessWidget {
 
   /// Opens resolved message paths even while the workspace panel is unmounted.
   Future<void> _openLinkedFile(String path, String language) async {
-    final resolved = await _clients.application
-        .workspaceService()
-        .resolveFileAddress(path: path, directory: fileDirectory);
     await workspaceSession.openFile(
-      path: resolved,
-      relativePath: resolved,
-      inspect: () => WorkspaceFileAccess.inspect(_clients, resolved),
+      path: path,
+      relativePath: path,
+      inspect: () => WorkspaceFileAccess.inspect(_clients, path),
       readText: onReadWorkspaceTextFile,
       resolveOpeners: () => PluginWorkspacePresentation.forFile(
         clients: _clients,
-        path: resolved,
-        relativePath: resolved,
+        path: path,
+        relativePath: path,
         language: language,
         chatId: currentChatId,
       ),

@@ -1,6 +1,8 @@
 #![allow(non_snake_case)]
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use operit_host_api::HostRuntimeEventRegistration;
 use serde_json::Value;
@@ -31,10 +33,14 @@ pub struct RuntimeEventIngressService {
 impl RuntimeEventIngressService {
     /// Observes local connectivity and explicit unmetered Wi-Fi or Ethernet eligibility.
     pub fn updateNetworkFlow() -> StateFlow<ApplicationUpdateNetwork> {
-        static NETWORK: OnceLock<StateFlow<ApplicationUpdateNetwork>> = OnceLock::new();
-        NETWORK
-            .get_or_init(|| StateFlow::new(ApplicationUpdateNetwork::default()))
-            .clone()
+        static NETWORK: ArcSwapOption<StateFlow<ApplicationUpdateNetwork>> =
+            ArcSwapOption::const_empty();
+        if let Some(network) = NETWORK.load_full() {
+            return (*network).clone();
+        }
+        let network = Arc::new(StateFlow::new(ApplicationUpdateNetwork::default()));
+        let previous = NETWORK.compare_and_swap(&None::<Arc<_>>, Some(network.clone()));
+        previous.as_deref().unwrap_or(&network).clone()
     }
 
     /// Creates the runtime event ingress service for the supplied host context.
@@ -96,6 +102,20 @@ impl RuntimeEventIngressService {
         // Raw platform/Flutter lifecycle is diagnostic data. Only the owner's
         // product visibility changes foreground/background, never blur or detach.
         let lifecycleEvent = appLifecycleEventName(&event.topic, &event.payload);
+        let point = match event.topic {
+            RuntimeEventTopic::AppVisibilityChanged => event.payload["visibility"].as_str(),
+            RuntimeEventTopic::AppLifecycleResumed => Some("resumed"),
+            RuntimeEventTopic::AppLifecycleInactive => Some("inactive"),
+            RuntimeEventTopic::AppLifecyclePaused => Some("paused"),
+            RuntimeEventTopic::AppLifecycleHidden => Some("lifecycleHidden"),
+            RuntimeEventTopic::AppLifecycleDetached => Some("detached"),
+            RuntimeEventTopic::AppLifecycleLowMemory => Some("lowMemory"),
+            RuntimeEventTopic::AppLifecycleTrimMemory => Some("trimMemory"),
+            _ => None,
+        };
+        if let Some(point) = point {
+            operit_util::performance::lifecycle(point, event.occurredAtMillis);
+        }
         match lifecycleEvent {
             Some(TOOLPKG_EVENT_APPLICATION_ON_FOREGROUND) => self
                 .toolpkg_runtime

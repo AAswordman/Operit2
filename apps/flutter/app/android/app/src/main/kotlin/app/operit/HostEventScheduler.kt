@@ -6,10 +6,18 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import kotlin.coroutines.coroutineContext
 
 internal data class AndroidHostEventSchedule(
     val scheduleId: String,
@@ -118,6 +126,65 @@ object AndroidHostEventScheduler {
     private const val scheduleScheme = "operit-host-event"
     private const val scheduleAuthority = "schedule"
     private val lock = Any()
+    private var localTimer: Job? = null
+    private var startWait: ((AndroidHostEventSchedule) -> Job)? = null
+
+    /** Only the running foreground service can accept a firing without a service start. */
+    internal fun startLocalTimer(
+        context: Context,
+        scope: CoroutineScope = CoroutineScope(Dispatchers.IO),
+        deliver: (AndroidHostEventSchedule, Long) -> Unit,
+    ) {
+        val applicationContext = context.applicationContext
+        synchronized(lock) {
+            startWait = { next -> scope.launch { awaitFire(applicationContext, next, deliver) } }
+            // Restore persisted deadlines off the service's main thread.
+            localTimer?.cancel()
+            localTimer = scope.launch { awaitFire(applicationContext, null, deliver) }
+        }
+    }
+
+    internal fun stopLocalTimer() {
+        synchronized(lock) {
+            startWait = null
+            localTimer?.cancel()
+            localTimer = null
+        }
+    }
+
+    /** Keep a single in-process wait alongside the system alarms. Called under lock. */
+    private fun armLocalTimer(schedules: Map<String, AndroidHostEventSchedule>) {
+        localTimer?.cancel()
+        localTimer = null
+        val start = startWait ?: return
+        val next = schedules.values.minByOrNull { it.nextFireAtMillis } ?: return
+        localTimer = start(next)
+    }
+
+    private suspend fun awaitFire(
+        context: Context,
+        scheduled: AndroidHostEventSchedule?,
+        deliver: (AndroidHostEventSchedule, Long) -> Unit,
+    ) {
+        try {
+            val job = coroutineContext[Job]!!
+            val next = scheduled ?: synchronized(lock) {
+                if (localTimer !== job) return
+                readSchedules(context).values.minByOrNull { it.nextFireAtMillis }
+            } ?: return
+            while (true) {
+                val remaining = next.nextFireAtMillis - System.currentTimeMillis()
+                if (remaining <= 0L) break
+                delay(remaining)
+            }
+            val fired = consumeFire(context, next.scheduleId, next.nextFireAtMillis, job)
+            if (fired != null) deliver(fired, System.currentTimeMillis())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.e(logTag, "Local host event timer failed", error)
+        }
+    }
 
     /** Replaces the complete set of ToolPkg system schedules owned by Core. */
     fun replaceSchedules(context: Context, schedulesJson: String) {
@@ -143,6 +210,7 @@ object AndroidHostEventScheduler {
                 }
             }
             writeSchedules(applicationContext, reconciled)
+            armLocalTimer(reconciled)
             pruneDeliveryFailureCountsLocked(applicationContext, reconciled.keys)
             for (schedule in reconciled.values) {
                 scheduleAlarm(applicationContext, schedule)
@@ -150,12 +218,21 @@ object AndroidHostEventScheduler {
         }
     }
 
-    /** Consumes one system alarm and persists the next interval occurrence before dispatch. */
-    internal fun consumeFire(context: Context, scheduleId: String): AndroidHostEventSchedule? {
+    /** Both clocks claim the same persisted occurrence before dispatch. */
+    internal fun consumeFire(
+        context: Context,
+        scheduleId: String,
+        expectedAt: Long? = null,
+        localJob: Job? = null,
+    ): AndroidHostEventSchedule? {
         val applicationContext = context.applicationContext
         synchronized(lock) {
+            if (localJob != null && localTimer !== localJob) return null
             val schedules = readSchedules(applicationContext).toMutableMap()
             val schedule = schedules[scheduleId] ?: return null
+            val now = System.currentTimeMillis()
+            if (expectedAt != null && expectedAt != schedule.nextFireAtMillis) return null
+            if (now < schedule.nextFireAtMillis) return null
             if (schedule.kind == "timer") {
                 schedules.remove(scheduleId)
             } else {
@@ -168,7 +245,7 @@ object AndroidHostEventScheduler {
                 val nextFireAtMillis = nextIntervalTime(
                     schedule.nextFireAtMillis,
                     intervalMs,
-                    System.currentTimeMillis(),
+                    now,
                 )
                 val failures = readDeliveryFailureCounts(applicationContext)[scheduleId] ?: 0
                 val backoffMillis = deliveryBackoffMillis(intervalMs, failures)
@@ -182,6 +259,16 @@ object AndroidHostEventScheduler {
                 scheduleAlarm(applicationContext, nextSchedule)
             }
             writeSchedules(applicationContext, schedules)
+            if (localJob != null) localTimer = null
+            armLocalTimer(schedules)
+            if (localJob != null && schedule.kind == "timer") {
+                try {
+                    cancelAlarm(applicationContext, scheduleId)
+                } catch (error: RuntimeException) {
+                    // The stored occurrence is gone, so a stale broadcast is harmless.
+                    Log.w(logTag, "Failed to cancel completed alarm $scheduleId", error)
+                }
+            }
             return schedule
         }
     }
@@ -389,11 +476,27 @@ object AndroidHostEventScheduler {
     /** Registers one wakeup alarm with Android's system AlarmManager. */
     private fun scheduleAlarm(context: Context, schedule: AndroidHostEventSchedule) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        alarmManager.setAndAllowWhileIdle(
-            AlarmManager.RTC_WAKEUP,
-            schedule.nextFireAtMillis,
-            pendingIntent(context, schedule.scheduleId),
-        )
+        val operation = pendingIntent(context, schedule.scheduleId, schedule.nextFireAtMillis)
+        scheduleWakeup(alarmManager, schedule.nextFireAtMillis, operation)
+    }
+
+    internal fun scheduleWakeup(
+        manager: AlarmManager,
+        at: Long,
+        operation: PendingIntent,
+        exactAllowed: () -> Boolean = {
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S || manager.canScheduleExactAlarms()
+        },
+    ) {
+        try {
+            if (exactAllowed()) {
+                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, operation)
+                return
+            }
+        } catch (_: SecurityException) {
+            // Exact alarm access can be revoked between the check and registration.
+        }
+        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, operation)
     }
 
     /** Cancels one previously registered Android system alarm. */
@@ -403,7 +506,7 @@ object AndroidHostEventScheduler {
     }
 
     /** Builds the stable PendingIntent identity for one ToolPkg schedule. */
-    private fun pendingIntent(context: Context, scheduleId: String): PendingIntent {
+    private fun pendingIntent(context: Context, scheduleId: String, at: Long? = null): PendingIntent {
         val intent = Intent(context, HostEventScheduleReceiver::class.java)
             .setData(
                 Uri.Builder()
@@ -413,6 +516,7 @@ object AndroidHostEventScheduler {
                     .build(),
             )
             .putExtra("scheduleId", scheduleId)
+        if (at != null) intent.putExtra("scheduledAtMillis", at)
         return PendingIntent.getBroadcast(
             context,
             0,
@@ -451,7 +555,8 @@ class HostEventScheduleReceiver : BroadcastReceiver() {
                 return
             }
             val schedule = try {
-                AndroidHostEventScheduler.consumeFire(context, scheduleId)
+                val expectedAt = intent.getLongExtra("scheduledAtMillis", -1L).takeIf { it >= 0L }
+                AndroidHostEventScheduler.consumeFire(context, scheduleId, expectedAt)
             } catch (error: Exception) {
                 val failure = when (error) {
                     is IllegalArgumentException -> "Invalid host event schedule"
@@ -464,7 +569,7 @@ class HostEventScheduleReceiver : BroadcastReceiver() {
                 return
             }
             if (schedule == null) {
-                Log.w(LOG_TAG, "No stored host event schedule for scheduleId=$scheduleId; dropping broadcast")
+                // The running service may already have delivered this occurrence.
                 return
             }
             val retain: (UndeliveredHostEventFire) -> Unit = { fire ->

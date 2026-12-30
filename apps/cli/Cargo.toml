@@ -1,6 +1,6 @@
 [package]
 name = "operit-cli"
-version = "2.0.0-rc.2"
+version = "2.0.0-rc.4"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -29,7 +29,7 @@ futures-util = "0.3"
 gethostname = "1.1"
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["png"] }
-mdns-sd = "0.12"
+mdns-sd = "0.13.11"
 operit-proxy-edge = { path = "../../edge/sdk/proxy" }
 operit-proxy-local = { path = "../../core/crates/proxy/local" }
 operit-node-runtime = { path = "../../core/crates/node/runtime" }

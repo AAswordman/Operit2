@@ -8,6 +8,10 @@ import 'package:operit2/ui/features/chat/components/workspace/file_preview/Works
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
+import 'package:operit2/core/link/CoreLinkCodec.dart';
+import 'package:operit2/core/link/CoreLinkProtocol.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
@@ -16,6 +20,31 @@ import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileBrows
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileIcon.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspacePathBar.dart';
 import 'package:operit2/ui/features/chat/viewmodel/WorkspaceFileModels.dart';
+
+class _SyncBridge extends Fake implements OperitRuntimeBridge {
+  /// Returns usage only for the synced folder, never the selected mount.
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    expectSync(request.methodName, 'workspaceSyncUsage');
+    expectSync(
+      (request.args as Map)['path'],
+      '/operitapp/workspaces/shared-folder',
+    );
+    return encodeCoreLink({
+      'Ok': {
+        'usedBytes': 1048576,
+        'blockedFiles': 0,
+        'policy': {
+          'version': 1,
+          'maxFileBytes': 16777216,
+          'maxTotalBytes': 268435456,
+          'exclude': <String>[],
+          'ignoreFiles': <String>[],
+        },
+      },
+    });
+  }
+}
 
 WorkspaceFileEntry _entry(String path, {bool folder = false}) =>
     WorkspaceFileEntry(
@@ -70,11 +99,14 @@ void main() {
     WorkspaceFileMutation? mutate,
     WorkspaceFileClipboard? clipboard,
     bool protectWorkspaceRoots = false,
+    String expandedPath = '',
     ValueListenable<int>? fileChanges,
   }) async {
     await tester.pumpWidget(
       _app(
         WorkspaceFileBrowserContent(
+          clients: GeneratedCoreProxyClients(_SyncBridge()),
+          initiallyExpandedPath: expandedPath,
           rootLabel: '/workspace/demo',
           rootRelativePath: '',
           onListWorkspaceFiles: list ?? (path) async => fixtures[path] ?? [],
@@ -91,32 +123,50 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('invalid workspace sync warning clears on repair', (
+  testWidgets('workspace sync usage follows the shared root from every mount', (
     tester,
   ) async {
     final changes = ValueNotifier(0);
     addTearDown(changes.dispose);
+
+    /// Lists one shared root alongside local and external mounts.
+    Future<List<WorkspaceFileEntry>> list(String path) async => path.isNotEmpty
+        ? []
+        : [
+            _entry('external', folder: true),
+            _entry('local', folder: true),
+            WorkspaceFileEntry(
+              name: 'shared-folder',
+              path: '/operitapp/workspaces/shared-folder',
+              relativePath: 'shared-folder',
+              isDirectory: true,
+              size: 0,
+              lastModified: '',
+              syncPolicyValid: changes.value > 0,
+            ),
+          ];
     await mount(
       tester,
       protectWorkspaceRoots: true,
       fileChanges: changes,
-      list: (_) async => [
-        WorkspaceFileEntry(
-          name: 'shared-folder',
-          path: '/operitapp/workspaces/shared-folder',
-          relativePath: 'shared-folder',
-          isDirectory: true,
-          size: 0,
-          lastModified: '',
-          syncPolicyValid: changes.value > 0,
-        ),
-      ],
+      list: list,
     );
     expect(find.textContaining('.operit/sync.json'), findsOneWidget);
     expect(find.text('shared-folder'), findsOneWidget);
     changes.value++;
     await tester.pumpAndSettle();
     expect(find.textContaining('.operit/sync.json'), findsNothing);
+    expect(find.text('1 MiB / 256 MiB'), findsOneWidget);
+    for (final path in ['external', 'local', 'shared-folder']) {
+      await mount(
+        tester,
+        protectWorkspaceRoots: true,
+        list: list,
+        expandedPath: path,
+      );
+      expect(find.text('1 MiB / 256 MiB'), findsOneWidget);
+      expect(find.byTooltip('同步设置'), findsOneWidget);
+    }
   });
   testWidgets('an unavailable preview displays the file operation error', (
     tester,
@@ -343,6 +393,84 @@ void main() {
     expect(calls, ['copy:README.md:README（副本 2）.md']);
   });
 
+  testWidgets(
+    'desktop clipboard follows keyboard selection and Explorer changes',
+    (tester) async {
+      const channel = MethodChannel('operit/runtime');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var revision = 1;
+      var cut = false;
+      var paths = <String>[];
+      final events = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'readWorkspaceClipboard') {
+          return {'revision': revision, 'paths': paths, 'cut': cut};
+        }
+        expect(call.method, 'clearClipboardCut');
+        expect(call.arguments, {'revision': revision});
+        events.add('clear');
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final clipboard = WorkspaceFileClipboard(
+        publishFile: (path, move) async {
+          events.add('publish:$path:$move');
+          paths = ['/project/$path'];
+          cut = move;
+          return ++revision;
+        },
+        importFiles: (directory, files, move) async {
+          events.add('import:$directory:${files.join(',')}:$move');
+        },
+      );
+      addTearDown(clipboard.dispose);
+      await mount(
+        tester,
+        clipboard: clipboard,
+        mutate: (operation, path, destination) async {
+          events.add('${operation.name}:$path:$destination');
+        },
+      );
+
+      /// Sends a single desktop shortcut to the focused tree.
+      Future<void> shortcut(LogicalKeyboardKey key) async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(key);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.text('README.md'));
+      await tester.pumpAndSettle();
+      await shortcut(LogicalKeyboardKey.keyC);
+      await shortcut(LogicalKeyboardKey.keyX);
+      await tester.tap(find.text('src'));
+      await tester.pumpAndSettle();
+      await shortcut(LogicalKeyboardKey.keyV);
+      expect(events, [
+        'publish:README.md:false',
+        'publish:README.md:true',
+        'move:README.md:src/README.md',
+        'clear',
+      ]);
+      await tester.tap(find.text('README.md'));
+      await tester.pumpAndSettle();
+      await shortcut(LogicalKeyboardKey.keyC);
+      revision++;
+      paths = ['/external/a', '/external/b'];
+      cut = true;
+      await tester.tap(find.text('assets'), buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('粘贴'));
+      await tester.pumpAndSettle();
+      expect(events.sublist(5), [
+        'import:assets:/external/a,/external/b:true',
+        'clear',
+      ]);
+      expect(clipboard.value, isNull);
+    },
+  );
+
   testWidgets('cut pastes into folder and clears shared clipboard', (
     tester,
   ) async {
@@ -453,6 +581,7 @@ void main() {
       list: (_) async => [_entry('project', folder: true)],
       mutate: (_, _, _) async {},
     );
+    expect(find.byTooltip('同步设置'), findsNothing);
     await tester.longPress(find.text('project'));
     await tester.pumpAndSettle();
     for (final label in ['重命名', '剪切', '删除', '粘贴']) {
@@ -619,7 +748,7 @@ void main() {
       );
       await tester.tap(find.text('src'));
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Bad state: Permission denied'), findsOneWidget);
+      expect(find.text('Bad state: Permission denied'), findsOneWidget);
       await tester.tap(find.text('重试'));
       await tester.pumpAndSettle();
       expect(

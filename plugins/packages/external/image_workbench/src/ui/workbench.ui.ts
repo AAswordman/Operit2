@@ -1,18 +1,20 @@
 import type { ComposeDslContext, ComposeNode } from '../../../../../types/v200/compose-dsl';
-import { imageRequestFromFields, modelKey, PACKAGE_NAME, PROVIDERS, providerById } from '../catalog';
+import { imageRequestFromFields, PACKAGE_NAME, providerById, usesBeeimg } from '../catalog';
 import { galleryIds, loadRecord } from '../gallery';
-import { format, providerName, providerSummary, text, type Label } from '../lang';
+import { providerName, text, type Label } from '../lang';
 import type { GenerationResult, GenerationTicket, ProviderId, ToolResponse } from '../model';
 import { useEditor } from './editor';
 import { previews, useProgress } from './preview';
 import { useJob } from './job';
-import { readSetting } from '../settings';
+import { useModels } from './models';
 
 type Fields = Record<string, string>;
 
 /** Keeps creation, service setup and the space gallery within one native screen. */
 export default function Workbench(ctx: ComposeDslContext): ComposeNode {
   const { UI, Modifier: modifiers } = ctx, colors = ctx.MaterialTheme.colorScheme;
+  const [width, setWidth] = ctx.useState('viewport-width', 0);
+  const wide = width >= 820;
   const [providerId, setProviderId] = ctx.useState<ProviderId>('provider', 'openai');
   const provider = providerById(providerId);
   const [video, setVideo] = ctx.useState('video', false);
@@ -20,11 +22,6 @@ export default function Workbench(ctx: ComposeDslContext): ComposeNode {
   const [forms, setForms] = ctx.useState<Record<string, Fields>>('forms', { xai_video: { model: 'grok-imagine-video' } });
   const formKey = video ? 'xai_video' : providerId, fields = forms[formKey];
   const [advanced, setAdvanced] = ctx.useState('advanced', false);
-  const [settings, setSettings] = ctx.useState('settings', false);
-  const [custom, setCustom] = ctx.useState('custom', false);
-  const [values, setValues] = ctx.useState<Fields>('credentials', {});
-  const [loaded, setLoaded] = ctx.useState('loaded', '');
-  const [configured, setConfigured] = ctx.useState('configured', false);
   const [operation, setBusy] = ctx.useState('busy', '');
   const lock = ctx.useRef('operation', false);
   const [error, setError] = ctx.useState('error', '');
@@ -36,29 +33,16 @@ export default function Workbench(ctx: ComposeDslContext): ComposeNode {
   const task = useJob(ctx, taskId);
   const busy = operation || (task.pending ? 'generate' : '');
   const references = provider.options.includes('reference_images');
-  const keys = [provider.apiKey, ...(provider.endpointKey ? [provider.endpointKey] : []), ...(references ? ['BEEIMG_API_KEY'] : [])];
   const editor = useEditor(ctx, { onTask: item => { setGallery(false); setNotice(''); setError(''); setTaskId(item.id); } });
-  const progress = useProgress(ctx, task.pending && !task.error ? task.job : null);
+  const progress = useProgress(ctx, task.pending && !task.error ? task.job : null, true);
 
-  ctx.useEffect('load-service', () => {
-    let active = true;
-    /** Resolves the saved service once and keeps each provider's unsent form separate. */
-    async function load(): Promise<void> {
-      if (!loaded) {
-        const preferred = await readSetting('IMAGE_PROVIDER');
-        if (!active) return;
-        if (preferred && preferred !== providerId) { setProviderId(providerById(preferred).id); return; }
-      }
-      const entries = await Promise.all([...keys, modelKey(provider)].map(async key => [key, await readSetting(key)]));
-      if (!active) return;
-      const env = Object.fromEntries(entries), connected = !!env[provider.apiKey].trim();
-      setCustom(connected || !!(provider.endpointKey && env[provider.endpointKey]));
-      if (!forms[providerId]) setForms({ ...forms, [providerId]: { model: env[modelKey(provider)] || provider.model } });
-      setValues(env); setConfigured(connected); setSettings(!connected); setLoaded(providerId);
-    }
-    void load().catch(cause => { if (active) setError(String(cause)); });
-    return () => { active = false; };
-  }, [providerId]);
+  const models = useModels(ctx, wide, busy, run, activate, setError);
+
+  /** Changes only the workbench model, keeping each provider's image options separate. */
+  function activate(id: ProviderId, model: string): void {
+    setProviderId(id); setVideo(false); setAdvanced(false); setError(''); setNotice('');
+    setForms({ ...forms, [id]: { ...forms[id], model } });
+  }
 
   /** Serializes paid actions and presents errors at the point of interaction. */
   async function run(action: string, work: () => Promise<void>): Promise<void> {
@@ -73,18 +57,6 @@ export default function Workbench(ctx: ComposeDslContext): ComposeNode {
     const next = { ...fields, [key]: value };
     if (providerId === 'minimax' && (key === 'size' || key === 'aspect_ratio')) delete next[key === 'size' ? 'aspect_ratio' : 'size'];
     setForms({ ...forms, [formKey]: next });
-  }
-
-  /** Publishes the default only after saving the selected service and model. */
-  async function save(): Promise<void> {
-    await run('save', async () => {
-      const endpoint = provider.endpointKey && values[provider.endpointKey].trim();
-      if (endpoint && !/^https?:\/\/[^\s?#]+$/.test(endpoint)) throw new Error(text('invalidEndpoint'));
-      for (const key of keys) await Tools.SoftwareSettings.writeEnvironmentVariable(PACKAGE_NAME, key, values[key].trim());
-      await Tools.SoftwareSettings.writeEnvironmentVariable(PACKAGE_NAME, modelKey(provider), fields.model.trim());
-      await Tools.SoftwareSettings.writeEnvironmentVariable(PACKAGE_NAME, 'IMAGE_PROVIDER', providerId);
-      setConfigured(true); setSettings(false); setNotice(format('configSaved', providerName(providerId)));
-    });
   }
 
   /** Reads a bounded page of independent manifests, including generations made in chat. */
@@ -120,17 +92,19 @@ export default function Workbench(ctx: ComposeDslContext): ComposeNode {
     });
   }
 
-  /** Selects the provider and loads its settings before enabling submission. */
-  function choose(id: ProviderId): void {
-    if (id === providerId) return;
-    setProviderId(id); setVideo(false); setAdvanced(false); setNotice(''); setError('');
+  /** Uses compact controls with a single highlighted selection. */
+  function choice(label: string, selected: boolean, action: () => void, weight?: number): ComposeNode {
+    const props = { enabled: !busy, onClick: action, shape: { cornerRadius: 10 }, height: 42,
+      contentPadding: { horizontal: 10, vertical: 10 }, ...(weight ? { weight } : {}) };
+    return UI.Button({ ...props, text: label,
+      containerColor: selected ? colors.primaryContainer : colors.surface,
+      contentColor: selected ? colors.onPrimaryContainer : colors.onSurfaceVariant,
+      border: { width: 1, color: selected ? colors.primary : colors.outlineVariant } });
   }
 
-  /** Builds compact native choices with a single selected state. */
-  function choice(label: string, selected: boolean, action: () => void, weight?: number): ComposeNode {
-    const props = { enabled: !busy, onClick: action, ...(weight ? { weight } : {}) };
-    return selected ? UI.Button({ text: label, ...props }) : UI.OutlinedButton(props, UI.Text({ text: label }));
-  }
+  const decoration = { cornerRadius: 12, filled: true, fillColor: colors.surfaceContainerLowest,
+    borderColor: colors.outlineVariant, focusedBorderColor: colors.primary };
+  const button = { fillMaxWidth: true, height: 46, shape: { cornerRadius: 12 } };
 
   /** Keeps optional settings and provider-specific toggles out of the prompt area. */
   function field(key: string): ComposeNode {
@@ -138,29 +112,28 @@ export default function Workbench(ctx: ComposeDslContext): ComposeNode {
       UI.Text({ text: text(key), style: 'labelLarge' }),
       ...[['', text('default')], ['true', text('on')], ['false', text('off')]].map(([value, label]) => choice(label, (fields[key] ?? '') === value, () => edit(key, value))),
     ]);
-    return UI.TextField({ label: text(key as Label), value: fields[key] ?? '', onValueChange: value => edit(key, value),
+    if (key === 'quality') {
+      const values = ['', 'auto', 'low', 'medium', ...(providerId === 'xai' ? [] : ['high'])];
+      return UI.DropdownMenu({ label: text('quality'), text: fields.quality || text('default'), enabled: !busy, fillMaxWidth: true,
+        onClick: index => edit('quality', values[index]) }, values.map(value => UI.Text({ text: value || text('default'), paddingVertical: 6 })));
+    }
+    const label = providerId === 'gemini' && key === 'reference_images' ? text('localReferences') : text(key as Label);
+    return UI.TextField({ decoration, label, value: fields[key] ?? '', onValueChange: value => edit(key, value),
       singleLine: !['reference_images', 'negative_prompt'].includes(key), maxLines: 4, readOnly: !!busy, fillMaxWidth: true });
   }
 
-  /** Groups inputs in a single low-contrast surface. */
+  /** Keeps controls and preview aligned to the same surface inset. */
   function panel(content: ComposeNode[]): ComposeNode {
-    return UI.Surface({ fillMaxWidth: true, color: colors.surfaceContainerLow, shape: { cornerRadius: 22 } },
-      UI.Column({ fillMaxWidth: true, horizontalAlignment: 'start', padding: 16, spacing: 12 }, content));
+    const shape = { cornerRadius: 18 };
+    return UI.Surface({ fillMaxWidth: true, containerColor: colors.surfaceContainerLowest, shape },
+      UI.Column({ fillMaxWidth: true, horizontalAlignment: 'start', padding: wide ? 20 : 14, spacing: 14 }, content));
   }
 
-  /** Offers named services, one required secret and prefilled model and address. */
-  function setup(): ComposeNode {
-    return panel([
-      UI.Column({ spacing: 4, fillMaxWidth: true }, [0, 2, 4].map(index => UI.Row({ spacing: 8, fillMaxWidth: true },
-        PROVIDERS.slice(index, index + 2).map(item => choice(providerName(item.id), item.id === providerId, () => choose(item.id), 1))))),
-      UI.Text({ text: providerSummary(providerId), style: 'bodySmall', color: colors.onSurfaceVariant }),
-      ...keys.filter(key => key !== provider.endpointKey || custom).map(key => UI.TextField({ label: key === provider.apiKey ? `${providerName(providerId)} API Key` : key === 'BEEIMG_API_KEY' ? text('beeimgKeyLabel') : text('endpointLabel'),
-        value: values[key], onValueChange: value => setValues({ ...values, [key]: value }), isPassword: key.endsWith('_API_KEY'),
-        singleLine: true, fillMaxWidth: true, readOnly: !!busy, ...(key === provider.endpointKey ? { placeholder: provider.endpoint } : {}) })),
-      UI.TextButton({ text: text(custom ? 'hideMoreOptions' : 'connectionOptions'), enabled: !busy, onClick: () => setCustom(!custom) }),
-      ...(custom ? [field('model')] : []),
-      ...(references ? [UI.Text({ text: text('beeimgHint'), style: 'bodySmall', color: colors.onSurfaceVariant })] : []),
-      UI.Button({ text: text('saveDefault'), enabled: !busy && !!values[provider.apiKey].trim() && !!fields.model.trim(), onClick: save, fillMaxWidth: true }),
+  /** Places related sections side by side only when each has room for its controls. */
+  function sections(left: ComposeNode, right: ComposeNode): ComposeNode {
+    if (!wide) return UI.Column({ fillMaxWidth: true, spacing: 14 }, [left, right]);
+    return UI.Row({ fillMaxWidth: true, spacing: 20, verticalAlignment: 'start' }, [
+      UI.Box({ weight: 4 }, left), UI.Box({ weight: 5 }, right),
     ]);
   }
 
@@ -169,68 +142,115 @@ export default function Workbench(ctx: ComposeDslContext): ComposeNode {
     const ratio = video || provider.options.includes('aspect_ratio');
     const key = ratio ? 'aspect_ratio' : 'size';
     const presets = ratio ? [['1:1', '1:1'], ['16:9', '16:9'], ['9:16', '9:16']] :
+      providerId === 'siliconflow' && fields.model === 'Qwen/Qwen-Image' ? [['1:1', '1328x1328'], ['16:9', '1664x928'], ['9:16', '928x1664']] :
       [['1:1', '1024x1024'], ['3:2', '1536x1024'], ['2:3', '1024x1536']];
-    return UI.FlowRow({ spacing: 6, runSpacing: 6 }, [[text('default'), ''], ...presets].map(([label, value]) =>
-      choice(label, (fields[key] ?? '') === value && !(ratio && fields.size), () => edit(key, value))));
+    return UI.Row({ fillMaxWidth: true, spacing: 6 }, [[text('default'), ''], ...presets].map(([label, value]) =>
+      choice(label, (fields[key] ?? '') === value && !(ratio && fields.size), () => edit(key, value), 1)));
   }
 
-  /** Places the prompt and main action before any optional controls. */
+  /** Keeps the service, prompt and framing controls together. */
   function composer(): ComposeNode {
     const options = video ? ['aspect_ratio', 'resolution', 'duration', 'reference_image', 'reference_video'] : provider.options;
     return panel([
-      ...(providerId === 'xai' ? [UI.FlowRow({ spacing: 6 }, [choice(text('generateImageChoice'), !video, () => setVideo(false)), choice(text('generateVideoChoice'), video, () => setVideo(true))])] : []),
-      UI.TextField({ label: text('promptLabel'), placeholder: text('promptPlaceholder'), value: prompt, onValueChange: setPrompt, minLines: 4, maxLines: 8, fillMaxWidth: true, readOnly: !!busy }),
+      models.picker(providerId, fields.model, video),
+      ...(providerId === 'xai' ? [UI.Row({ fillMaxWidth: true, spacing: 6 }, [
+        choice(text('generateImageChoice'), !video, () => setVideo(false), 1), choice(text('generateVideoChoice'), video, () => setVideo(true), 1),
+      ])] : []),
+      UI.Text({ text: text('promptLabel'), style: 'labelLarge', color: colors.onSurfaceVariant }),
+      UI.TextField({ key: 'prompt', decoration, placeholder: text('promptPlaceholder'), value: prompt,
+        onValueChange: setPrompt, minLines: wide ? 5 : 4, maxLines: 9, fillMaxWidth: true, readOnly: !!busy }),
+      UI.Text({ text: text('preset'), style: 'labelLarge', color: colors.onSurfaceVariant }),
       formats(),
       UI.FlowRow({ spacing: 8, runSpacing: 4 }, [
         ...(video || references ? [UI.TextButton({ text: text('chooseReference'), enabled: !busy, onClick: () => pick(false) })] : []),
         ...(!video && providerId === 'openai' ? [UI.TextButton({ text: text('chooseSource'), enabled: !busy, onClick: () => pick(true) })] : []),
         UI.TextButton({ text: text(advanced ? 'hideMoreOptions' : 'moreOptions'), enabled: !busy, onClick: () => setAdvanced(!advanced) }),
       ]),
-      ...(references ? [UI.Text({ text: text('beeimgHint'), style: 'bodySmall', color: colors.onSurfaceVariant })] : []),
+      ...(usesBeeimg(providerId) ? [UI.Text({ text: text('beeimgHint'), style: 'bodySmall', color: colors.onSurfaceVariant })] : []),
       ...options.filter(key => advanced || key === 'duration' || (key === 'reference_images' || key === 'reference_image') && !!fields[key]).map(field),
-      ...(advanced ? [field('model'), field('file_name')] : []),
-      UI.Button({ text: text(video ? 'startGenerateVideo' : 'startGenerateImage'), enabled: !busy && !!prompt.trim(), onClick: generate, fillMaxWidth: true }),
+      ...(advanced ? [...(video ? [field('model')] : []), field('file_name')] : []),
+      UI.Button({ ...button, text: text(video ? 'startGenerateVideo' : 'startGenerateImage'), enabled: !busy && !!prompt.trim(), onClick: generate }),
     ]);
   }
 
-  /** Reuses the same tap-to-edit image node as the inline chat card. */
+  /** Keeps the original image proportions and its actions together. */
   function work(item: GenerationResult): ComposeNode {
     return panel([
-      ...previews(ctx, item, editor.open, gallery ? undefined : task.job?.ratio),
-      UI.Text({ text: item.prompt, maxLines: 3, style: 'bodyMedium' }),
-      UI.Text({ text: `${providerName(item.provider)} · ${item.model}`, style: 'labelMedium', color: colors.onSurfaceVariant }),
+      ...(!gallery ? [UI.Text({ text: text('saved'), style: 'labelLarge', color: colors.primary })] : []),
+      ...previews(ctx, item, editor.open, gallery ? 'gallery' : 'workbench'),
+      UI.Column({ fillMaxWidth: true, horizontalAlignment: 'start', spacing: 4 }, [
+        UI.Text({ text: item.prompt, maxLines: 3, style: 'bodyMedium' }),
+        UI.Text({ text: `${providerName(item.provider)} · ${item.model}`, style: 'labelMedium', color: colors.onSurfaceVariant }),
+      ]),
       UI.FlowRow({ spacing: 4, runSpacing: 4 }, [
-        ...(item.kind === 'image' ? [UI.TextButton({ text: text('editImage'), enabled: !busy, onClick: () => editor.open(item.assets[0].uri) })] : []),
-        UI.TextButton({ text: text('reusePrompt'), enabled: !busy, onClick: () => { setPrompt(item.prompt); setGallery(false); } }),
-        UI.TextButton({ text: text('copyReference'), enabled: !busy, onClick: () => run('copy', async () => { await Tools.System.setClipboardText(item.markdown); setNotice(text('referenceCopied')); }) }),
+        ...(item.kind === 'image' ? [UI.TextButton({ compact: true, text: text('editImage'), enabled: !busy, onClick: () => editor.open(item.assets[0].uri) })] : []),
+        UI.TextButton({ compact: true, text: text('reusePrompt'), enabled: !busy, onClick: () => { setPrompt(item.prompt); setGallery(false); } }),
+        UI.TextButton({ compact: true, text: text('copyReference'), enabled: !busy, onClick: () => run('copy', async () => { await Tools.System.setClipboardText(item.markdown); setNotice(text('referenceCopied')); }) }),
       ]),
     ]);
   }
 
-  const content: ComposeNode[] = [UI.Row({ fillMaxWidth: true, verticalAlignment: 'center', spacing: 10 }, [
-    UI.Box({ width: 40, height: 40, contentAlignment: 'center', modifier: modifiers.background({ type: 'VerticalGradient', colors: ['#8F72FF', '#4C45BC'] }, { cornerRadius: 14 }) }, UI.Icon({ name: 'AutoAwesome', tint: '#FFFFFF', size: 24 })),
+  /** Shows an illustrated empty canvas until a generation has started. */
+  function emptyCanvas(hint: string): ComposeNode {
+    return UI.Box({ fillMaxWidth: true, height: wide ? 420 : 180, contentAlignment: 'center',
+      modifier: modifiers.background(colors.surfaceContainerLow, { cornerRadius: 14 }) },
+      UI.Column({ spacing: 12, padding: 12, horizontalAlignment: 'center' }, [
+        UI.Svg({ width: wide ? 214 : 124, height: wide ? 154 : 88, source: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 170">
+          <rect x="39" y="20" width="161" height="120" rx="12" fill="#B8B5EC" transform="rotate(10 120 80)"/>
+          <g transform="rotate(-7 120 85)">
+            <rect x="31" y="24" width="174" height="126" rx="12" fill="#FFFDF7" stroke="#CBC9DD"/>
+            <path fill="#DBE7FA" d="M41 34h154v98H41z"/><circle cx="147" cy="67" r="21" fill="#FFBC70"/>
+            <path fill="#91BABA" d="M41 93l33-21 43 28 46-18 32 17v33H41Z"/>
+            <path fill="#467C86" d="M41 116l50-21 53 21 51-9v25H41Z"/>
+            <path fill="#2E526D" d="M41 112q28 0 74 15 40-23 80-32v37H41Z"/>
+          </g>
+          <path fill="#9984DF" d="M209 15q0 17 16 18-16 0-16 18 0-18-16-18 16-1 16-18Z"/>
+        </svg>` }),
+        UI.Text({ text: hint, style: 'bodyMedium', textAlign: 'center', color: colors.onSurfaceVariant }),
+      ]));
+  }
+
+  /** Uses fixed column widths even when the final row is incomplete. */
+  function galleryRows(): ComposeNode[] {
+    if (!history.length) return [emptyCanvas(text('resultsHint'))];
+    const columns = width >= 1040 ? 3 : width >= 680 ? 2 : 1;
+    const rows: ComposeNode[] = [];
+    for (let index = 0; index < history.length; index += columns) {
+      const cells = history.slice(index, index + columns).map(item => UI.Box({ weight: 1, key: item.id }, work(item)));
+      while (cells.length < columns) cells.push(UI.Spacer({ weight: 1 }));
+      rows.push(UI.Row({ fillMaxWidth: true, spacing: 16, verticalAlignment: 'start' }, cells));
+    }
+    return rows;
+  }
+
+  const content = [UI.Row({ fillMaxWidth: true, verticalAlignment: 'center', spacing: 8 }, [
     UI.Text({ text: text(gallery ? 'gallery' : 'pageTitle'), style: 'titleLarge', weight: 1, fontWeight: '700' }),
-    UI.TextButton({ text: text(gallery ? 'create' : 'gallery'), enabled: !busy, onClick: () => gallery ? setGallery(false) : browse(true) }),
+    ...(gallery ? [UI.TextButton({ text: text('refresh'), onClick: () => browse(true), enabled: !busy })] : []),
+    UI.Button({ text: text(gallery ? 'create' : 'gallery'), shape: { cornerRadius: 12 }, enabled: !busy,
+      containerColor: colors.secondaryContainer, contentColor: colors.onSecondaryContainer,
+      onClick: () => gallery ? setGallery(false) : browse(true) }),
   ])];
-  if (error || task.error) content.push(UI.SelectionContainer({}, UI.Text({ text: error || task.error, color: colors.error })));
+  if (error) content.push(UI.SelectionContainer({}, UI.Text({ text: error, color: colors.error })));
   if (notice) content.push(UI.Text({ text: notice, color: colors.primary }));
   if (gallery) {
-    content.push(UI.TextButton({ text: text('refresh'), onClick: () => browse(true), enabled: !busy }), ...history.map(work));
-    if (!history.length) content.push(UI.Text({ text: text('resultsHint'), color: colors.onSurfaceVariant }));
+    content.push(...galleryRows());
     if (history.length < ids.length) content.push(UI.TextButton({ text: text('more'), enabled: !busy, onClick: () => browse(false) }));
-  } else if (loaded !== providerId) content.push(UI.LinearProgressIndicator({ fillMaxWidth: true }));
-  else {
-    content.push(UI.Row({ fillMaxWidth: true, verticalAlignment: 'center' }, [
-      UI.Text({ text: configured ? `${providerName(providerId)}  ·  ${fields.model}` : text('firstUseApiKey'), weight: 1, maxLines: 2, color: colors.onSurfaceVariant }),
-      ...(configured ? [UI.TextButton({ text: text(settings ? 'close' : 'services'), enabled: !busy, onClick: () => { setVideo(false); setSettings(!settings); } })] : []),
-    ]));
-    if (settings) content.push(setup());
-    else {
-      content.push(composer());
-      if (progress.length) content.push(panel(progress));
-      else if (task.result) content.push(work(task.result));
-    }
+  } else if (!models.profiles.length) {
+    if (!error) content.push(UI.LinearProgressIndicator({ fillMaxWidth: true }));
+  } else if (models.settings) {
+    content.push(models.page(models.profiles.some(item => item.provider.id === providerId && item.configured)));
+  } else {
+    const preview = task.result ? work(task.result) : panel([
+      UI.Text({ text: text('resultsCardTitle'), style: 'titleMedium', fontWeight: '600' }),
+      ...(task.error ? [UI.SelectionContainer({}, UI.Text({ text: task.error, color: colors.error }))]
+        : task.pending ? progress : [emptyCanvas(text('previewHint'))]),
+    ]);
+    content.push(sections(composer(), preview));
   }
-  return UI.ScrollArea({ fillMaxSize: true }, UI.Box({ fillMaxWidth: true, contentAlignment: 'topCenter', padding: 16 },
-    UI.Column({ modifier: modifiers.widthIn(0, 760), fillMaxWidth: true, spacing: 12, horizontalAlignment: 'start' }, [...content, ...editor.dialog()])));
+  return UI.Box({ modifier: modifiers.fillMaxSize().background(colors.surfaceContainerLow).onSizeChanged(size => {
+    if (width !== size.width) setWidth(size.width);
+  }), contentAlignment: 'topCenter' }, UI.ScrollArea({ fillMaxSize: true },
+    UI.Box({ fillMaxWidth: true, contentAlignment: 'topCenter', padding: wide ? 24 : 12 },
+      UI.Column({ modifier: modifiers.widthIn(0, gallery ? 1160 : 1080), fillMaxWidth: true, spacing: wide ? 20 : 14,
+        horizontalAlignment: 'start' }, [...content, ...editor.dialog()]))));
 }

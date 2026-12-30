@@ -1,4 +1,5 @@
 import type { ImageRequest, ProviderId } from '../model';
+import { providerById } from '../catalog';
 import { readSetting } from '../settings';
 
 export type ResolvedImageRequest = ImageRequest & { model: string };
@@ -12,21 +13,28 @@ export async function apiKey(name: string): Promise<string> {
   return value;
 }
 
-/** Resolves a documented API base or exact endpoint into one canonical endpoint. */
-export async function endpoint(key: string, defaultBase: string, prefix: string, resource: string): Promise<string> {
-  const configured = (await readSetting(key)).trim();
-  let base = (configured ? configured : defaultBase).replace(/\/+$/, '');
-  if (key === 'OPENAI_API_BASE_URL') base = base.replace(/\/v1\/images\/(?:generations|edits)$/, '');
-  if (!/^https?:\/\/[^\s?#]+$/.test(base)) throw new Error(`接口地址无效：${key}`);
-  const suffix = `${prefix}/${resource}`;
-  if (base.endsWith(suffix)) return base;
-  return base.endsWith(prefix) ? `${base}/${resource}` : `${base}${suffix}`;
+/** Builds the same resource URL for a draft connection and a saved provider. */
+export function resourceUrl(id: ProviderId, address: string, resource: string): string {
+  let base = address.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\/[^\s/?#@]+(?:\/[^\s?#]*)?$/.test(base)) throw new Error('接口地址无效。');
+  const prefix = id === 'gemini' ? '/v1beta' : id === 'qwen' ? '/api/v1' : id === 'zhipu' ? '/api/paas/v4' : '/v1';
+  if (id === 'openai' || id === 'xai' || id === 'siliconflow') base = base.replace(/\/v1\/images\/(?:generations|edits)$/, '');
+  if (id === 'openrouter') base = base.replace(/\/v1\/images(?:\/generations)?$/, '');
+  if (id === 'qwen') base = base.replace(/\/api\/v1\/services\/aigc\/(?:text2image\/image-synthesis|multimodal-generation\/generation)$/, '');
+  if (base.endsWith(`${prefix}/${resource}`)) return base;
+  return `${base.endsWith(prefix) ? base : base + prefix}/${resource}`;
+}
+
+/** Reads the endpoint for the selected service only. */
+export async function endpoint(id: ProviderId, resource: string): Promise<string> {
+  const provider = providerById(id);
+  return resourceUrl(id, (await readSetting(provider.endpointKey)).trim() || provider.endpoint, resource);
 }
 
 /** Sends one JSON request through the platform-neutral Host HTTP client. */
-export async function request<T>(url: string, key: string, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
+export async function request<T>(url: string, key: string | null, body?: unknown, headers: Record<string, string> = {}): Promise<T> {
   const client = OkHttp.newBuilder().connectTimeout(600000).readTimeout(600000).writeTimeout(600000).build();
-  const builder = client.newRequest().url(url).method(body === undefined ? 'GET' : 'POST').headers({ accept: 'application/json', 'content-type': 'application/json', Authorization: `Bearer ${key}`, ...headers });
+  const builder = client.newRequest().url(url).method(body === undefined ? 'GET' : 'POST').headers({ accept: 'application/json', 'content-type': 'application/json', ...(key === null ? {} : { Authorization: `Bearer ${key}` }), ...headers });
   if (body !== undefined) builder.body(JSON.stringify(body), 'json');
   const response = await builder.build().execute();
   if (!response.isSuccessful()) throw new Error(`生成服务请求失败（HTTP ${response.statusCode}）：${response.content}`);
@@ -66,7 +74,7 @@ function fileName(custom: string | undefined, extension: string): string {
 }
 
 /** Saves one explicitly encoded image into the current plugin's VFS output tree. */
-export async function saveBase64(provider: ProviderId, content: string, extension: 'png' | 'jpeg', custom?: string): Promise<SavedFile> {
+export async function saveBase64(provider: ProviderId, content: string, extension: 'png' | 'jpeg' | 'webp', custom?: string): Promise<SavedFile> {
   requiredString(content, '图片内容');
   const path = `${await directory(provider)}/${fileName(custom, extension)}`;
   const written = await Tools.Files.writeBinary(path, content);
@@ -75,7 +83,7 @@ export async function saveBase64(provider: ProviderId, content: string, extensio
 }
 
 /** Downloads one remote asset directly into VFS through the existing Host file tool. */
-export async function saveRemote(provider: ProviderId, url: string, extension: 'png' | 'jpeg' | 'mp4', custom?: string): Promise<SavedFile> {
+export async function saveRemote(provider: ProviderId, url: string, extension: 'png' | 'jpeg' | 'webp' | 'mp4', custom?: string): Promise<SavedFile> {
   requiredString(url, '文件 URL');
   if (!/^https?:\/\//.test(url)) throw new Error('生成服务返回了无效的文件 URL。');
   const path = `${await directory(provider)}/${fileName(custom, extension)}`;
@@ -105,4 +113,21 @@ export async function referenceUrls(images: string[] = []): Promise<string[]> {
     urls.push(requiredString(value.files.url, '参考图 URL'));
   }
   return urls;
+}
+
+/** Maps a provider-declared image MIME type to the saved VFS extension. */
+export function imageExtension(mime: string): 'png' | 'jpeg' | 'webp' {
+  switch (mime) {
+    case 'image/png': return 'png';
+    case 'image/jpeg': return 'jpeg';
+    case 'image/webp': return 'webp';
+    default: throw new Error(`不支持返回的图片格式：${mime}`);
+  }
+}
+
+/** Encodes local references directly for APIs that accept inline media. */
+export async function dataUrl(uri: string): Promise<string> {
+  if (/^https?:\/\//.test(uri)) return uri;
+  const content = await Tools.Files.readBinary(uri);
+  return `data:${imageMime(uri)};base64,${requiredString(content.contentBase64, '参考图片内容')}`;
 }

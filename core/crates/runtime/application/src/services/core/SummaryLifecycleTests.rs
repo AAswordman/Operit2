@@ -66,7 +66,7 @@ fn generated_summary_follows_source_chat_and_rejects_edited_history() {
             let mut model = ModelProfile::new("fixture-model".into());
             model.custom = true;
             provider.models.push(model);
-            models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![provider]).unwrap()).unwrap();
+            models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![provider]).unwrap()).await.unwrap();
             let functions = FunctionalConfigManager::withStorage(storage.clone());
             for function in [FunctionType::CHAT, FunctionType::SUMMARY] {
                 functions.setModelForFunction(function, "fixture".into(), "fixture-model".into()).unwrap();

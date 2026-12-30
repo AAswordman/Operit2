@@ -50,9 +50,20 @@ test("static: creation parser rejects duplicate, malformed and legacy arguments"
 test("static: switch, deletion and branching await the real async host methods", () => {
   assert.match(core, /pub async fn deleteChatHistory\(/u);
   assert.match(functionSource("delete_chat"), /deleteChatHistory\(chatId\.clone\(\)\)\.await/u);
-  assert.match(functionSource("show_chat"), /switchChat\(chatId\.clone\(\)\)\.await\?/u);
   assert.match(functionSource("switch_chat_command"), /switchChat\(chatId\.clone\(\)\)\.await/u);
   assert.match(functionSource("create_chat_branch"), /createBranch\(upToMessageTimestamp\)\.await/u);
+});
+
+/** Keeps background reads independent of the conversation selected by the user. */
+test("static: chat show reads by id without switching the main chat", () => {
+  const show = functionSource("show_chat");
+  assert.match(show, /latestChatMessagesSnapshot\(chatId\)/u);
+  assert.doesNotMatch(show, /switchChat|openChatHistory|setCurrentChatId/u);
+  const shell = readFileSync(new URL("../../../../../apps/cli/src/chat_runtime.rs", import.meta.url), "utf8");
+  const shellShow = shell.match(/async fn show_chat_with_core\([^]*?\n\}/u);
+  assert.ok(shellShow);
+  assert.match(shellShow[0], /chatMessagesFlowSnapshot\(chatId\.clone\(\)\)/u);
+  assert.doesNotMatch(shellShow[0], /switchChat/u);
 });
 
 /** Verifies neutral statistics no longer obtain data from retired character/group managers. */

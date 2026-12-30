@@ -312,9 +312,6 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
       }
     }
     await _runOperation('delete:${manifest.id}@${manifest.version}', () async {
-      if (manifest.kind == core_proxy.LocalModelKind.chat) {
-        await widget.clients.servicesLocalModelService.unloadChatModel();
-      }
       await widget.clients.servicesLocalModelService.deleteModel(
         modelId: manifest.id,
         version: manifest.version,
@@ -1865,13 +1862,15 @@ class _LocalChatInferenceDialog extends StatefulWidget {
       _LocalChatInferenceDialogState();
 }
 
+enum _ChatOperation { loading, saving, generating, stopping, unloading }
+
 class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
   final _prompt = TextEditingController();
   final _threads = TextEditingController(text: '4');
   final _context = TextEditingController(text: '2048');
   final _batch = TextEditingController(text: '512');
-  bool _busy = false;
-  bool _loading = true;
+  _ChatOperation? _operation = _ChatOperation.loading;
+  Object? _activeRun;
   String? _error;
   String? _output;
   core_proxy.LocalModelRuntimeSettings? _saved;
@@ -1882,6 +1881,7 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
     _load();
   }
 
+  /// Loads the saved profile before enabling the model controls.
   Future<void> _load() async {
     try {
       // Without a local-models provider nothing is saved yet: the fields keep
@@ -1899,7 +1899,7 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
     } catch (error) {
       if (mounted) _error = '$error';
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() => _operation = null);
     }
   }
 
@@ -1954,10 +1954,13 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
     });
   }
 
+  /// Keeps late results from a stopped request out of the next run.
   Future<void> _run() async {
     if (_prompt.text.trim().isEmpty) return;
+    final run = Object();
     setState(() {
-      _busy = true;
+      _activeRun = run;
+      _operation = _ChatOperation.generating;
       _error = null;
       _output = null;
     });
@@ -1969,17 +1972,29 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
             prompt: _prompt.text,
             settings: _settings(),
           );
-      if (mounted) setState(() => _output = result.text);
+      if (_activeRun == run && _operation == _ChatOperation.generating) {
+        _output = result.text;
+      }
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (_activeRun == run && _operation == _ChatOperation.generating) {
+        _error = '$error';
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && _activeRun == run) {
+        setState(() {
+          _activeRun = null;
+          _operation = _operation == _ChatOperation.stopping
+              ? _ChatOperation.unloading
+              : null;
+        });
+      }
     }
   }
 
+  /// Saves the model profile and selects it for chat.
   Future<void> _useForChat() async {
     setState(() {
-      _busy = true;
+      _operation = _ChatOperation.saving;
       _error = null;
     });
     try {
@@ -2022,21 +2037,29 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
     } catch (error) {
       if (mounted) setState(() => _error = '$error');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _operation = null);
     }
   }
 
+  /// Allows release during generation and waits for the engine to free its cache.
   Future<void> _unload() async {
     setState(() {
-      _busy = true;
+      _operation = _activeRun == null
+          ? _ChatOperation.unloading
+          : _ChatOperation.stopping;
       _error = null;
     });
     try {
       await widget.clients.servicesLocalModelService.unloadChatModel();
+      _activeRun = null;
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      _error = '$error';
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _operation = _activeRun == null ? null : _ChatOperation.generating;
+        });
+      }
     }
   }
 
@@ -2052,6 +2075,14 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final progress = switch (_operation) {
+      _ChatOperation.loading => l10n.loading,
+      _ChatOperation.saving => l10n.localModelsSavingChat,
+      _ChatOperation.generating => l10n.localModelsGenerating,
+      _ChatOperation.stopping => l10n.localModelsStopping,
+      _ChatOperation.unloading => l10n.localModelsUnloading,
+      null => null,
+    };
     return AlertDialog(
       title: Text(widget.status.manifest.displayName),
       content: SizedBox(
@@ -2065,7 +2096,7 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
               const SizedBox(height: 16),
               TextField(
                 controller: _threads,
-                enabled: !_busy && !_loading,
+                enabled: progress == null,
                 keyboardType: TextInputType.number,
                 decoration: InputDecoration(
                   labelText: l10n.localModelsThreads,
@@ -2076,7 +2107,7 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
                 const SizedBox(height: 12),
                 TextField(
                   controller: _context,
-                  enabled: !_busy && !_loading,
+                  enabled: progress == null,
                   keyboardType: TextInputType.number,
                   decoration: InputDecoration(
                     labelText: l10n.localModelsContextSize,
@@ -2086,7 +2117,7 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
                 const SizedBox(height: 12),
                 TextField(
                   controller: _batch,
-                  enabled: !_busy && !_loading,
+                  enabled: progress == null,
                   keyboardType: TextInputType.number,
                   decoration: InputDecoration(
                     labelText: l10n.localModelsBatchSize,
@@ -2097,7 +2128,7 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
               const SizedBox(height: 16),
               TextField(
                 controller: _prompt,
-                enabled: !_busy && !_loading,
+                enabled: progress == null,
                 minLines: 3,
                 maxLines: 6,
                 decoration: InputDecoration(
@@ -2105,11 +2136,11 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
                   border: const OutlineInputBorder(),
                 ),
               ),
-              if (_busy || _loading) ...<Widget>[
+              if (progress != null) ...<Widget>[
                 const SizedBox(height: 16),
                 const LinearProgressIndicator(),
                 const SizedBox(height: 8),
-                Text(l10n.localModelsGenerating),
+                Text(progress),
               ],
               if (_error != null) ...<Widget>[
                 const SizedBox(height: 16),
@@ -2128,15 +2159,17 @@ class _LocalChatInferenceDialogState extends State<_LocalChatInferenceDialog> {
       ),
       actions: <Widget>[
         TextButton(
-          onPressed: _busy || _loading ? null : _unload,
+          onPressed: progress == null || _operation == _ChatOperation.generating
+              ? _unload
+              : null,
           child: Text(l10n.localModelsUnload),
         ),
         TextButton(
-          onPressed: _busy || _loading ? null : _useForChat,
+          onPressed: progress == null ? _useForChat : null,
           child: Text(l10n.localModelsUseForChat),
         ),
         FilledButton.icon(
-          onPressed: _busy || _loading ? null : _run,
+          onPressed: progress == null ? _run : null,
           icon: const Icon(Icons.play_arrow),
           label: Text(l10n.localModelsGenerate),
         ),

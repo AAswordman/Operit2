@@ -1,3 +1,5 @@
+import { satinControls } from "./ui-satin";
+import { uiFeedback } from "./ui-feedback";
 import type { ActivePrompt } from "./model";
 import type { PresentationCancel, PresentationComplete, SelectScreen } from "./presentation";
 import { createUiScreenSession, chatIdentity, type UiPresentation, type UiScreenSession, callMainDomain, encodeSelection } from "./ui-contributions";
@@ -108,7 +110,7 @@ export function createSelectorController(input: SelectorInput, session: UiScreen
           }).catch(() => {});
         },
         /** Keeps a real source failure visible and propagates the same original error to the host. */
-        failure => { update({ loading: false, error: String(failure) }); throw failure; },
+        failure => { update({ loading: false, error: uiFeedback(failure, "characterLoadFailed") }); throw failure; },
       );
       return loading;
     },
@@ -125,7 +127,7 @@ export function createSelectorController(input: SelectorInput, session: UiScreen
       try {
         const complete = await session.completeScreen({ mode: "select", selection: options[0].selection });
         assertOwner(); update({ finished: true }); return complete;
-      } catch (failure) { update({ error: String(failure) }); throw failure; }
+      } catch (failure) { update({ error: uiFeedback(failure, "characterSwitchFailed") }); throw failure; }
       finally { update({ switchingKey: null }); }
     },
     /** Closes only this request and never commits a staged choice or modifies another selector. */
@@ -161,7 +163,7 @@ export function selectorRow(ctx: ComposeDslContext, option: SelectorOption, stat
   const enabled = state.switchingKey === null && !state.finished, colors = ctx.MaterialTheme.colorScheme;
   const titleColor = active ? colors.primary : enabled ? colors.onSurface : colors.onSurfaceVariant.copy({ alpha: 0.65 });
   const descriptionColor = enabled ? colors.onSurfaceVariant : colors.onSurfaceVariant.copy({ alpha: 0.5 });
-  const props = { key: option.key, semantics: { selected: active }, fillMaxWidth: true, paddingStart: 10, paddingTop: 7, paddingEnd: 8, paddingBottom: 7, verticalAlignment: "center" as const, spacing: 8 };
+  const props = { key: option.key, ...satinControls(ctx, enabled).rowStyle(active), semantics: { selected: active }, fillMaxWidth: true, paddingStart: 10, paddingTop: 7, paddingEnd: 8, paddingBottom: 7, verticalAlignment: "center" as const, spacing: 8 };
   const contents = [
     selectorAvatar(ctx, option),
     ctx.UI.Column({ weight: 1, horizontalAlignment: "start" }, [
@@ -183,7 +185,9 @@ export function selectorRow(ctx: ComposeDslContext, option: SelectorOption, stat
 export function selectorView(ctx: ComposeDslContext, input: SelectorInput, state: SelectorState, controller: SelectorController): ComposeNode {
   const title = input.kind === "card" ? (text("switchCharacterCard")) : input.kind === "group" ? (text("switchGroup")) : (text("switchCharacterCardOrGroup"));
   const colors = ctx.MaterialTheme.colorScheme;
-  const header = ctx.UI.Row({ fillMaxWidth: true, paddingStart: 16, paddingTop: 8, paddingEnd: 8, paddingBottom: 4, verticalAlignment: "center" }, [
+  const ui = satinControls(ctx, state.switchingKey === null && !state.finished);
+  const header = ctx.UI.Row({ fillMaxWidth: true, paddingStart: 16, paddingTop: 10, paddingEnd: 10, paddingBottom: 8, verticalAlignment: "center", spacing: 8 }, [
+    ui.badge(input.kind === "group" ? "GroupsOutlined" : "BadgeOutlined", 26),
     ctx.UI.Text({ text: title, style: "titleSmall", fontWeight: "700", weight: 1 }),
     ...(state.data === null ? [] : [ctx.UI.Text({ text: format("items", state.data.options.length), style: "labelSmall", color: colors.onSurfaceVariant }), ctx.UI.Spacer({ width: 2 })]),
     ctx.UI.IconButton({ key: "selector-close", semantics: { label: text("close"), mergeDescendants: true }, enabled: state.switchingKey === null && !state.finished, width: 32, height: 32,
@@ -199,21 +203,20 @@ export function selectorView(ctx: ComposeDslContext, input: SelectorInput, state
     const options = state.data.options;
     const items = ctx.lazyItems({ key: "selector-records", itemCount: options.length, itemExtent: 56, initialItemCount: 24 },
       /** Builds one keyed row only when it enters the materialized viewport window. */
-      index => ctx.UI.Column({ key: "selector-item:" + options[index].key, fillMaxWidth: true }, [
+      index => ctx.UI.Column({ key: "selector-item:" + options[index].key, fillMaxWidth: true, paddingBottom: 6 }, [
         selectorRow(ctx, options[index], state, controller),
-        ...(index + 1 === options.length ? [] : [ctx.UI.HorizontalDivider({ thickness: 1, color: colors.outlineVariant.copy({ alpha: 0.45 }) })]),
       ]),
     );
-    body = ctx.UI.LazyColumn({ key: "selector-records", weight: 1, fillMaxWidth: true, paddingStart: 8, paddingTop: 4, paddingEnd: 8, paddingBottom: 8, ...items });
+    body = ctx.UI.LazyColumn({ key: "selector-records", weight: 1, fillMaxWidth: true, paddingStart: 12, paddingTop: 10, paddingEnd: 12, paddingBottom: 8, ...items });
   }
-  return ctx.UI.Dialog({ key: "character-selection", containerColor: "surfaceContainerHigh", shape: { cornerRadius: 28 }, closeOnDismissRequest: false,
+  return ctx.UI.Dialog({ key: "character-selection", containerColor: ui.surface, shape: { cornerRadius: 20 }, closeOnDismissRequest: false,
     properties: { usePlatformDefaultWidth: false, dismissOnBackPress: state.switchingKey === null, dismissOnClickOutside: state.switchingKey === null },
     /** Loads once through the main domain IPC; a rerender cannot initialize another store or retry a failed read. */
     onLoad: () => controller.load(),
     /** Returns explicit V1 cancellation for host dismissal rather than changing a global active selection. */
     onDismissRequest: () => selectorResultJson(controller.cancel()),
   }, ctx.UI.Column({ fillMaxWidth: true, height: 420, modifier: ctx.Modifier.widthIn({ maxWidth: 360 }).heightIn({ minHeight: 420, maxHeight: 420 }) }, [
-    header, ctx.UI.HorizontalDivider({ thickness: 1 }), body,
+    header, ui.divider(), body,
     ...(state.error === "" || state.data === null ? [] : [ctx.UI.Text({ key: "selector-commit-error", text: state.error, color: colors.error, style: "bodySmall", paddingHorizontal: 16, paddingVertical: 8 })]),
   ]));
 }

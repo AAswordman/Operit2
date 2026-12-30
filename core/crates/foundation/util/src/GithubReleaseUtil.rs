@@ -1,10 +1,11 @@
-use crate::UpdateHttp::{request as requestUpdateHttp, requestOptional, UpdateHttpEvent};
+use crate::UpdateHttp::{requestResource, UpdateHttpEvent};
 use operit_host_api::HostManager::{defaultHttpHost, HostManager};
 use operit_host_api::{
     ApplicationUpdatePackage, HttpDownloadControl, HttpRequestData, RuntimeStorageHost,
     RuntimeStorageWriteSession, SystemOperationHost,
 };
-use std::sync::{Arc, Mutex};
+use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -275,21 +276,16 @@ impl GithubReleaseUtil {
             if let Some(header) = authorizationHeader {
                 request.headers.push(("Authorization".into(), header.to_string()));
             }
-            let bytes = Arc::new(Mutex::new(Vec::new()));
-            let body = bytes.clone();
-            requestUpdateHttp(defaultHttpHost(), request, HttpDownloadControl::new(), move |event| {
+            let (_, bytes) = requestResource(defaultHttpHost(), request, HttpDownloadControl::new(), false, Vec::new(), |bytes, event| {
                 if let UpdateHttpEvent::Bytes(chunk) = event {
-                    let mut bytes = body.lock().map_err(|error| error.to_string())?;
                     if bytes.len().saturating_add(chunk.len()) > 16 * 1024 * 1024 {
                         return Err("Release metadata exceeds the response size limit".into());
                     }
                     bytes.extend_from_slice(&chunk);
                 }
-                Ok(())
+                Ok(ControlFlow::Continue(()))
             }).await?;
-            let releases: Vec<GitHubRelease> = serde_json::from_slice(
-                &bytes.lock().map_err(|error| error.to_string())?
-            ).map_err(|error| error.to_string())?;
+            let releases: Vec<GitHubRelease> = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
             Ok(releases)
         }).await.map_err(|error| format!("{repoOwner}/{repoName}: {error}"))
     }
@@ -401,24 +397,23 @@ impl GithubReleaseUtil {
         request
             .headers
             .push(("Accept".into(), "application/vnd.github+json".into()));
-        let body = Arc::new(Mutex::new(Vec::new()));
-        let sink = body.clone();
-        let present = requestOptional(
+        let (present, body) = requestResource(
             context
                 .httpHost
                 .clone()
                 .ok_or("HttpHost is required for updates")?,
             request,
             control,
-            move |event| {
+            true,
+            Vec::new(),
+            |body, event| {
                 if let UpdateHttpEvent::Bytes(bytes) = event {
-                    let mut body = sink.lock().map_err(|error| error.to_string())?;
                     if body.len().saturating_add(bytes.len()) > 4 * 1024 * 1024 {
                         return Err("Historical release metadata exceeds size limit".into());
                     }
                     body.extend_from_slice(&bytes);
                 }
-                Ok(())
+                Ok(ControlFlow::Continue(()))
             },
         )
         .await?;
@@ -426,7 +421,7 @@ impl GithubReleaseUtil {
             return Ok(None);
         }
         let release: GitHubRelease =
-            serde_json::from_slice(&body.lock().map_err(|error| error.to_string())?)
+            serde_json::from_slice(&body)
                 .map_err(|error| error.to_string())?;
         if release.draft {
             return Ok(None);
@@ -1253,7 +1248,7 @@ where
         .hostRuntimeTaskSchedulerHost
         .clone()
         .ok_or("Host clock is required for updates")?;
-    let state = Arc::new(Mutex::new(StagedUpdate {
+    let state = StagedUpdate {
         writer: Some(
             writes
                 .createWriteSession(out)
@@ -1263,16 +1258,14 @@ where
         received: 0,
         total: 0,
         hash: Sha256::new(),
-    }));
-    let sink = state.clone();
+    };
     let mut lastTime = scheduler
         .monotonicTimeMillis()
         .map_err(|error| error.to_string())?;
     let active = control.clone();
     let asset = crate::UpdateSources::AssetRequest::Full(expectedSize);
-    let consume = move |event| {
+    let consume = move |state: &mut StagedUpdate, event| {
         ensureDownloadActive(&active)?;
-        let mut state = sink.lock().map_err(|error| error.to_string())?;
         match event {
             UpdateHttpEvent::Head(head) => {
                 state.total = asset.length(&head)?;
@@ -1306,24 +1299,18 @@ where
                     totalBytes: state.total,
                     speedBytesPerSec: speed,
                 };
-                drop(state);
                 onEvent(event);
             }
         }
-        Ok(())
+        Ok(ControlFlow::Continue(()))
     };
     let request = asset.get(url);
-    let present = if optional {
-        crate::UpdateHttp::requestOptional(http, request, control.clone(), consume).await?
-    } else {
-        requestUpdateHttp(http, request, control.clone(), consume).await?;
-        true
-    };
+    let (present, mut state) =
+        requestResource(http, request, control.clone(), optional, state, consume).await?;
     ensureDownloadActive(&control)?;
     if !present {
         return Ok(false);
     }
-    let mut state = state.lock().map_err(|error| error.to_string())?;
     if state.received != state.total || state.total == 0 {
         return Err("Update package is incomplete".into());
     }

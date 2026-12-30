@@ -1,7 +1,10 @@
-//! Async update requests over the Host's existing ordered HTTP callbacks.
+//! Async update requests over the Host's ordered HTTP callbacks.
+use crate::OrderedCallbacks::OrderedCallbacks;
+use crossbeam_utils::atomic::AtomicCell;
 use operit_host_api::{HttpDownloadControl, HttpHost, HttpRequestData, HttpResponseHead};
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 use tokio::sync::oneshot;
 
 static NEXT_REQUEST: AtomicUsize = AtomicUsize::new(0);
@@ -11,173 +14,149 @@ pub(crate) enum UpdateHttpEvent {
     Bytes(Vec<u8>),
 }
 
-type Consumer = Box<dyn FnMut(UpdateHttpEvent) -> Result<(), String> + Send>;
-struct RequestState {
-    consumer: Option<Consumer>,
-    completion: Option<oneshot::Sender<Result<bool, String>>>,
-    receivedHead: bool,
-    optional: bool,
-}
-
-impl RequestState {
-    /// Releases the sink before notifying the waiting caller, including file handles.
-    fn finish(&mut self, result: Result<bool, String>) {
-        self.consumer = None;
-        if let Some(sender) = self.completion.take() {
-            let _ = sender.send(result);
-        }
-    }
-
-    /// Validates response ordering and delivers each chunk directly to its consumer.
-    fn deliver(&mut self, event: UpdateHttpEvent) {
-        if self.consumer.is_none() {
-            return;
-        }
-        if let UpdateHttpEvent::Head(head) = &event {
-            if !self.receivedHead && self.optional && matches!(head.statusCode, 404 | 410) {
-                self.finish(Ok(false));
-                return;
-            }
-        }
-        let error = match &event {
-            UpdateHttpEvent::Head(_) if self.receivedHead => {
-                Some("HTTP Host sent duplicate headers".into())
-            }
-            UpdateHttpEvent::Head(head) if !(200..300).contains(&head.statusCode) => {
-                Some(format!("HTTP {}: {}", head.statusCode, head.statusMessage))
-            }
-            UpdateHttpEvent::Head(_) => {
-                self.receivedHead = true;
-                None
-            }
-            UpdateHttpEvent::Bytes(_) if !self.receivedHead => {
-                Some("HTTP Host sent bytes before headers".into())
-            }
-            _ => None,
-        };
-        let result = match error {
-            Some(error) => Err(error),
-            None => self.consumer.as_mut().expect("active HTTP consumer")(event),
-        };
-        if let Err(error) = result {
-            self.finish(Err(error));
-        }
-    }
+enum Callback {
+    Event(UpdateHttpEvent),
+    Close(Result<(), String>),
+    Abort,
 }
 
 struct RequestGuard {
     host: Arc<dyn HttpHost>,
     id: String,
-    state: Weak<Mutex<RequestState>>,
+    abort: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Drop for RequestGuard {
     /// Cancels header and body reads when the future completes or is dropped.
     fn drop(&mut self) {
-        if let Some(state) = self.state.upgrade() {
-            state
-                .lock()
-                .expect("update HTTP state")
-                .finish(Err("Update request dropped".into()));
-        }
+        (self.abort)();
         let _ = self.host.closeHttpByteStream(&self.id);
     }
 }
 
-/// Awaits Host completion without a worker, timer, blocking request or body queue.
+/// Awaits a required response, consuming each callback in publication order.
+#[cfg(test)]
 pub(crate) async fn request(
     host: Arc<dyn HttpHost>,
     request: HttpRequestData,
     control: HttpDownloadControl,
-    consume: impl FnMut(UpdateHttpEvent) -> Result<(), String> + Send + 'static,
+    mut consume: impl FnMut(UpdateHttpEvent) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    requestResource(host, request, control, false, consume)
-        .await
-        .map(|_| ())
+    requestResource(host, request, control, false, (), move |_, event| {
+        consume(event).map(ControlFlow::Continue)
+    })
+    .await
+    .map(|_| ())
 }
 
-/// Treats only HTTP 404 and 410 as an absent resource, never transport or integrity failures.
-pub(crate) async fn requestOptional(
-    host: Arc<dyn HttpHost>,
-    request: HttpRequestData,
-    control: HttpDownloadControl,
-    consume: impl FnMut(UpdateHttpEvent) -> Result<(), String> + Send + 'static,
-) -> Result<bool, String> {
-    requestResource(host, request, control, true, consume).await
-}
-
-/// Shares ordered streaming and cancellation for required and optional resources.
-async fn requestResource(
+/// Streams a response into owned state and returns that state on successful completion.
+/// Only an optional request treats HTTP 404 and 410 as an absent resource.
+pub(crate) async fn requestResource<S: Send + 'static>(
     host: Arc<dyn HttpHost>,
     request: HttpRequestData,
     control: HttpDownloadControl,
     optional: bool,
-    consume: impl FnMut(UpdateHttpEvent) -> Result<(), String> + Send + 'static,
-) -> Result<bool, String> {
+    state: S,
+    consume: impl FnMut(&mut S, UpdateHttpEvent) -> Result<ControlFlow<()>, String> + Send + 'static,
+) -> Result<(bool, S), String> {
     if control.isCancelled() {
         return Err("UPDATE_CANCELLED".into());
     }
-    let (sender, receiver) = oneshot::channel();
-    let state = Arc::new(Mutex::new(RequestState {
-        consumer: Some(Box::new(consume)),
-        completion: Some(sender),
-        receivedHead: false,
-        optional,
+    let (sender, mut receiver) = oneshot::channel();
+    let mut active = Some((state, sender, consume));
+    let mut receivedHead = false;
+    let callbacks = Arc::new(OrderedCallbacks::new(move |callback| {
+        let Some((state, _, consume)) = active.as_mut() else {
+            return;
+        };
+        let result = match callback {
+            Callback::Event(UpdateHttpEvent::Head(head))
+                if !receivedHead && optional && matches!(head.statusCode, 404 | 410) =>
+            {
+                Ok(false)
+            }
+            Callback::Event(UpdateHttpEvent::Head(_)) if receivedHead => {
+                Err("HTTP Host sent duplicate headers".into())
+            }
+            Callback::Event(UpdateHttpEvent::Head(head))
+                if !(200..300).contains(&head.statusCode) =>
+            {
+                Err(format!("HTTP {}: {}", head.statusCode, head.statusMessage))
+            }
+            Callback::Event(UpdateHttpEvent::Bytes(_)) if !receivedHead => {
+                Err("HTTP Host sent bytes before headers".into())
+            }
+            Callback::Event(event) => {
+                receivedHead = true;
+                match consume(state, event) {
+                    Ok(ControlFlow::Continue(())) => return,
+                    Ok(ControlFlow::Break(())) => Ok(true),
+                    Err(error) => Err(error),
+                }
+            }
+            Callback::Close(result) => result.and_then(|()| {
+                if receivedHead {
+                    Ok(true)
+                } else {
+                    Err("HTTP Host closed without headers".into())
+                }
+            }),
+            Callback::Abort => Err("Update request dropped".into()),
+        };
+        if let Some((state, sender, consume)) = active.take() {
+            drop(consume);
+            let completion = match result {
+                Ok(present) => Ok((present, state)),
+                Err(error) => {
+                    drop(state);
+                    Err(error)
+                }
+            };
+            let _ = sender.send(completion);
+        }
     }));
+    let abort = Arc::downgrade(&callbacks);
     let guard = RequestGuard {
         host,
         id: format!(
             "update-http-{}",
             NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
         ),
-        state: Arc::downgrade(&state),
+        abort: Box::new(move || {
+            if let Some(callbacks) = abort.upgrade() {
+                callbacks.submit(Callback::Abort);
+            }
+        }),
     };
-    let headState = state.clone();
-    let bytesState = state.clone();
-    let closeState = state.clone();
+    let head = callbacks.clone();
+    let bytes = callbacks.clone();
     guard
         .host
         .openHttpResponseStream(
             guard.id.clone(),
             request,
-            Arc::new(move |head| {
-                headState
-                    .lock()
-                    .expect("update HTTP state")
-                    .deliver(UpdateHttpEvent::Head(head))
-            }),
-            Arc::new(move |bytes| {
-                bytesState
-                    .lock()
-                    .expect("update HTTP state")
-                    .deliver(UpdateHttpEvent::Bytes(bytes))
-            }),
-            Arc::new(move |result| {
-                let mut state = closeState.lock().expect("update HTTP state");
-                let result = result.and_then(|()| {
-                    if state.receivedHead {
-                        Ok(true)
-                    } else {
-                        Err("HTTP Host closed without headers".into())
-                    }
-                });
-                state.finish(result);
-            }),
+            Arc::new(move |value| head.submit(Callback::Event(UpdateHttpEvent::Head(value)))),
+            Arc::new(move |value| bytes.submit(Callback::Event(UpdateHttpEvent::Bytes(value)))),
+            Arc::new(move |result| callbacks.submit(Callback::Close(result))),
         )
         .map_err(|error| error.to_string())?;
-    drop(state);
-    // Notification does not acquire request state: progress callbacks may cancel.
+
     let (cancelSender, cancelled) = oneshot::channel();
-    let cancelSender = Mutex::new(Some(cancelSender));
+    const { assert!(AtomicCell::<Option<Box<oneshot::Sender<()>>>>::is_lock_free()) };
+    let cancelSender = AtomicCell::new(Some(Box::new(cancelSender)));
     let _subscription = control.onCancel(Arc::new(move || {
-        if let Some(sender) = cancelSender.lock().expect("update cancellation").take() {
+        if let Some(sender) = cancelSender.take() {
             let _ = sender.send(());
         }
     }));
     tokio::select! {
         biased;
-        _ = cancelled => Err("UPDATE_CANCELLED".into()),
-        result = receiver => result.map_err(|_| "HTTP Host disconnected without completion".to_string())?,
+        _ = cancelled => {
+            (guard.abort)();
+            let _ = receiver.await;
+            Err("UPDATE_CANCELLED".into())
+        },
+        result = &mut receiver => result.map_err(|_| "HTTP Host disconnected without completion".to_string())?,
     }
 }
 

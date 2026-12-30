@@ -33,7 +33,7 @@ fn transferBlob(source: &CoreNodeRouter, target: &CoreNodeRouter, operation: &Sy
 }
 
 /// Exercises store conflict resolution and materialization in the same order as the application service.
-fn materializeFileOperation(
+async fn materializeFileOperation(
     target: &CoreNodeRouter,
     operation: &SyncOperation,
 ) -> Result<(), String> {
@@ -48,7 +48,7 @@ fn materializeFileOperation(
             &operation.entityId,
             &operation.operation,
             operation.payload.clone(),
-        )?;
+        ).await?;
         store
             .recordAppliedOperation(operation)
             .map_err(|e| e.to_string())?;
@@ -66,27 +66,27 @@ async fn binary_file_updates_and_deletion_converge_over_three_store_hops() {
     let (c, _) = approvalService("files-c");
     let path = "runtime/data/user_assets/chain.bin";
     let bytes = [0, 1, 128, 255, 10, 0, 45];
-    fileStore(&a).writeBytes(path, &bytes).unwrap();
+    fileStore(&a).writeBytes(path, &bytes).await.unwrap();
     let upsert = fileOperations(&a).pop().unwrap();
     transferBlob(&a, &b, &upsert);
-    materializeFileOperation(&b, &upsert).unwrap();
+    materializeFileOperation(&b, &upsert).await.unwrap();
     transferBlob(&b, &c, &upsert);
-    materializeFileOperation(&c, &upsert).unwrap();
+    materializeFileOperation(&c, &upsert).await.unwrap();
     for node in [&a, &b, &c] {
         assert_eq!(
             node.localCore.runtimeStorageHost().readBytes(path).unwrap(),
             bytes
         );
     }
-    fileStore(&a).delete(path).unwrap();
+    fileStore(&a).delete(path).await.unwrap();
     let deletion = fileOperations(&a)
         .into_iter()
         .find(|op| op.operation == "delete")
         .unwrap();
     for node in [&b, &c] {
-        materializeFileOperation(node, &deletion).unwrap();
-        materializeFileOperation(node, &deletion).unwrap();
-        materializeFileOperation(node, &upsert).unwrap();
+        materializeFileOperation(node, &deletion).await.unwrap();
+        materializeFileOperation(node, &deletion).await.unwrap();
+        materializeFileOperation(node, &upsert).await.unwrap();
         assert!(!node.localCore.runtimeStorageHost().exists(path).unwrap());
         assert!(!operationStore(node).shouldApplyOperation(&upsert).unwrap());
         assert_eq!(
@@ -107,7 +107,7 @@ async fn missing_truncated_and_corrupt_blob_delivery_preserve_file_and_clock() {
     let (a, _) = approvalService("blob-source");
     let (b, _) = approvalService("blob-target");
     let path = "runtime/data/user_assets/verified.bin";
-    fileStore(&a).writeBytes(path, b"verified").unwrap();
+    fileStore(&a).writeBytes(path, b"verified").await.unwrap();
     let operation = fileOperations(&a).pop().unwrap();
     let reference = RuntimeFileSyncStore::requiredBlob(&operation)
         .unwrap()
@@ -115,7 +115,7 @@ async fn missing_truncated_and_corrupt_blob_delivery_preserve_file_and_clock() {
     let host = b.localCore.runtimeStorageHost();
     host.writeBytes(path, b"existing").unwrap();
     let beforeClock = operationStore(&b).localClock().unwrap();
-    assert!(materializeFileOperation(&b, &operation).is_err());
+    assert!(materializeFileOperation(&b, &operation).await.is_err());
     assert!(fileStore(&b).writeBlob(&reference, b"short").is_err());
     assert!(fileStore(&b).writeBlob(&reference, b"corrupt!").is_err());
     assert!(!fileStore(&b).hasBlob(&reference).unwrap());
@@ -123,7 +123,7 @@ async fn missing_truncated_and_corrupt_blob_delivery_preserve_file_and_clock() {
     assert_eq!(operationStore(&b).localClock().unwrap(), beforeClock);
     assert!(operationStore(&b).shouldApplyOperation(&operation).unwrap());
     transferBlob(&a, &b, &operation);
-    materializeFileOperation(&b, &operation).unwrap();
+    materializeFileOperation(&b, &operation).await.unwrap();
     assert_eq!(host.readBytes(path).unwrap(), b"verified");
 }
 
@@ -135,8 +135,8 @@ async fn concurrent_file_writers_converge_for_every_two_operation_permutation() 
     let (a, _) = approvalService("conflict-source-a");
     let (b, _) = approvalService("conflict-source-b");
     let path = "runtime/data/user_assets/conflict.bin";
-    fileStore(&a).writeBytes(path, b"content-a").unwrap();
-    fileStore(&b).writeBytes(path, b"content-b").unwrap();
+    fileStore(&a).writeBytes(path, b"content-a").await.unwrap();
+    fileStore(&b).writeBytes(path, b"content-b").await.unwrap();
     let mut left = fileOperations(&a).pop().unwrap();
     let mut right = fileOperations(&b).pop().unwrap();
     // Pin event time to exercise the production origin-id tie breaker deterministically.
@@ -154,7 +154,7 @@ async fn concurrent_file_writers_converge_for_every_two_operation_permutation() 
         transferBlob(&b, &target, &right);
         let operations = [&left, &right];
         for index in order.into_iter().chain(order) {
-            materializeFileOperation(&target, operations[index]).unwrap();
+            materializeFileOperation(&target, operations[index]).await.unwrap();
         }
         assert_eq!(
             target
@@ -188,7 +188,7 @@ async fn file_sync_rejects_node_local_and_path_escape_entities_without_writes() 
         "../outside.bin",
     ] {
         assert!(
-            fileStore(&node).writeBytes(path, b"forbidden").is_err(),
+            fileStore(&node).writeBytes(path, b"forbidden").await.is_err(),
             "accepted {path}"
         );
         assert!(RuntimeFileSyncStore::applySyncedOperation(
@@ -197,7 +197,7 @@ async fn file_sync_rejects_node_local_and_path_escape_entities_without_writes() 
             path,
             "delete",
             serde_json::Value::Null
-        )
+        ).await
         .is_err());
     }
     assert_eq!(durableFiles(&node), before);

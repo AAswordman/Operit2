@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwap;
+use tokio::sync::Mutex;
 
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use operit_plugin_sdk::toolpkg::{ToolPkgParser::ToolPkgArchiveParser, ToolPkgProtection};
@@ -18,30 +21,32 @@ struct CachedResources {
 /// Shares revision-scoped text resources, never JavaScript state, across package callers.
 #[derive(Default)]
 pub(super) struct ToolPkgTextResourceCache {
-    packages: Mutex<BTreeMap<String, PackageResources>>,
+    packages: ArcSwap<BTreeMap<String, PackageResources>>,
 }
 
 impl ToolPkgTextResourceCache {
     /// Captures a package slot so invalidation also detaches requests already loading.
-    fn package_slot(&self, package: &str) -> Result<PackageResources, String> {
-        Ok(self
-            .packages
-            .lock()
-            .map_err(|error| error.to_string())?
-            .entry(package.into())
-            .or_default()
-            .clone())
+    fn package_slot(&self, package: &str) -> PackageResources {
+        if let Some(slot) = self.packages.load().get(package) { return slot.clone(); }
+        let slot = PackageResources::default();
+        let previous = self.packages.rcu(|current| {
+            if current.contains_key(package) { return current.clone(); }
+            let mut packages = (**current).clone();
+            packages.insert(package.into(), slot.clone());
+            Arc::new(packages)
+        });
+        previous.get(package).cloned().unwrap_or(slot)
     }
 
     /// Loads the complete snapshot only for callers that explicitly request all resources.
-    pub(super) fn get_or_load(
+    pub(super) async fn get_or_load(
         &self,
         package: &str,
         signature: &str,
-        load: impl FnOnce() -> Result<BTreeMap<String, String>, String>,
+        load: impl AsyncFnOnce() -> Result<BTreeMap<String, String>, String>,
     ) -> Result<(TextResources, bool), String> {
-        let slot = self.package_slot(package)?;
-        let mut entry = slot.lock().map_err(|error| error.to_string())?;
+        let slot = self.package_slot(package);
+        let mut entry = slot.lock().await;
         if let Some(cached) = &*entry {
             if cached.signature == signature {
                 if let Some(resources) = &cached.snapshot {
@@ -49,7 +54,7 @@ impl ToolPkgTextResourceCache {
                 }
             }
         }
-        let resources = Arc::new(load()?);
+        let resources = Arc::new(load().await?);
         *entry = Some(CachedResources {
             signature: signature.into(),
             texts: BTreeMap::new(),
@@ -59,15 +64,15 @@ impl ToolPkgTextResourceCache {
     }
 
     /// Loads exactly one requested text while sharing revision and invalidation with full snapshots.
-    pub(super) fn get_or_load_text(
+    pub(super) async fn get_or_load_text(
         &self,
         package: &str,
         signature: &str,
         path: &str,
-        load: impl FnOnce() -> Result<String, String>,
+        load: impl AsyncFnOnce() -> Result<String, String>,
     ) -> Result<(String, bool), String> {
-        let slot = self.package_slot(package)?;
-        let mut entry = slot.lock().map_err(|error| error.to_string())?;
+        let slot = self.package_slot(package);
+        let mut entry = slot.lock().await;
         if let Some(cached) = &*entry {
             if cached.signature == signature {
                 if let Some(resources) = &cached.snapshot {
@@ -81,7 +86,7 @@ impl ToolPkgTextResourceCache {
                 }
             }
         }
-        let text = load()?;
+        let text = load().await?;
         if !entry
             .as_ref()
             .is_some_and(|cached| cached.signature == signature)
@@ -102,26 +107,25 @@ impl ToolPkgTextResourceCache {
 
     /// Detaches in-flight loads too, so they cannot republish an invalidated snapshot.
     pub(super) fn invalidate(&self, package: &str) {
-        self.packages
-            .lock()
-            .expect("text resource cache mutex poisoned")
-            .remove(package);
+        self.packages.rcu(|current| {
+            let mut packages = (**current).clone();
+            packages.remove(package);
+            packages
+        });
     }
 
     /// Removes every cached read form for packages no longer owned by the registry.
     pub(super) fn retain_packages(&self, packages: &BTreeSet<String>) {
-        self.packages
-            .lock()
-            .expect("text resource cache mutex poisoned")
-            .retain(|name, _| packages.contains(name));
+        self.packages.rcu(|current| {
+            let mut retained = (**current).clone();
+            retained.retain(|name, _| packages.contains(name));
+            retained
+        });
     }
 
     /// Invalidates both individual texts and full snapshots during registry reload.
     pub(super) fn clear(&self) {
-        self.packages
-            .lock()
-            .expect("text resource cache mutex poisoned")
-            .clear();
+        self.packages.store(Arc::new(BTreeMap::new()));
     }
 }
 

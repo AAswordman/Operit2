@@ -133,9 +133,15 @@ fn tableRows(store: &SqliteStore) -> BTreeMap<String, Vec<SqliteRow>> {
     tableNames(store)
         .into_iter()
         .map(|table| {
+            // Coverage tables use WITHOUT ROWID. Compare their full composite keys.
+            let order = match table.as_str() {
+                "_operit_initialization_coverage" => "id",
+                "_operit_initialization_coverage_ranges" => "origin,first",
+                _ => "rowid",
+            };
             let rows = store
                 .queryRows(
-                    &format!("SELECT * FROM \"{table}\" ORDER BY rowid"),
+                    &format!("SELECT * FROM \"{table}\" ORDER BY {order}"),
                     Vec::new(),
                 )
                 .unwrap();
@@ -295,10 +301,11 @@ fn opening_version27_atomically_upgrades_records_and_reopens_current_version() {
             ]);
         }
     }
+    // The current schema removes the redundant index covered by the UNIQUE constraint.
     let indexes = old
         .store
         .queryRows(
-            "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='index' ORDER BY name",
+            "SELECT name,tbl_name,sql FROM sqlite_master WHERE type='index' AND name <> 'index_message_parts_chatId_messageTimestamp' ORDER BY name",
             Vec::new(),
         )
         .unwrap();

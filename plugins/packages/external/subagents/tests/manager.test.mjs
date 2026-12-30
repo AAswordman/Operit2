@@ -30,8 +30,9 @@ test("configured concurrency controls simultaneous starts, lowering, and subsequ
   assert.equal((await h.manager.capacity()).available, 1);
   assert.equal(h.repository.limit, 1);
   await assert.rejects(h.manager.setLimit(0), /integer/);
-  await assert.rejects(h.manager.setLimit(9), /integer/);
+  await assert.rejects(h.manager.setLimit(65), /integer/);
   assert.equal(h.repository.limit, 1);
+  assert.equal((await h.manager.setLimit(64)).limit, 64);
 });
 
 /** A restarted manager retains capacity for native turns it can no longer observe. */
@@ -264,20 +265,20 @@ for (const restarted of [false, true]) {
 }
 
 /** Reserves concurrent creation capacity before the host can resolve any of the creates. */
-test("concurrent creation and follow-up turns share the eight-agent capacity limit", async () => {
+test("concurrent creation and follow-up turns share the default capacity limit", async () => {
   const h = harness();
   let release;
   h.chat.createGate = new Promise(resolve => { release = resolve; });
-  const pending = Array.from({ length: 8 }, () => h.spawn());
+  const pending = Array.from({ length: 64 }, () => h.spawn());
   await flush();
-  await assert.rejects(h.spawn(), /concurrency limit reached \(8\)/);
-  assert.equal(h.chat.created.length, 8);
+  await assert.rejects(h.spawn(), /concurrency limit reached \(64\)/);
+  assert.equal(h.chat.created.length, 64);
   release(); const agents = await Promise.all(pending);
   h.chat.complete(agents[0].id); await flush();
   const extra = await h.spawn();
-  assert.equal(extra.id, "child-9");
-  await assert.rejects(h.request("send", { agentId: agents[0].id, message: "new turn", interrupt: false }), /concurrency limit reached \(8\)/);
-  assert.equal(h.chat.sends.length, 9);
+  assert.equal(extra.id, "child-65");
+  await assert.rejects(h.request("send", { agentId: agents[0].id, message: "new turn", interrupt: false }), /concurrency limit reached \(64\)/);
+  assert.equal(h.chat.sends.length, 65);
 });
 
 /** Keeps the parent alive while a child creation is still waiting for its host acknowledgement. */

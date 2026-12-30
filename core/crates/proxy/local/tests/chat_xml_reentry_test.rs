@@ -156,9 +156,7 @@ async fn pending_xml_plugin_releases_chat_holder() {
         hosts,
     ));
     let packages = application.packageManager();
-    assert!(packages
-        .lock()
-        .unwrap()
+    assert!(packages.load_full()
         .claimInitialPackageRegistryLoad()
         .unwrap());
     RuntimePackageManager::reloadRegistry(packages.clone())
@@ -196,16 +194,12 @@ async fn pending_xml_plugin_releases_chat_holder() {
     )
     .unwrap();
     zip.finish().unwrap();
-    let import = packages
-        .lock()
-        .unwrap()
+    let import = packages.load_full()
         .addPackageFileFromExternalStorageResult(&archive.to_string_lossy());
     import.await.unwrap();
-    let enable = packages.lock().unwrap().enablePackage("test.slow_xml");
+    let enable = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&packages, |owner| owner.enablePackage("test.slow_xml")).await;
     enable.await;
-    let runtimes = packages
-        .lock()
-        .unwrap()
+    let runtimes = packages.load_full()
         .getEnabledToolPkgContainerRuntimes();
     assert!(runtimes
         .iter()

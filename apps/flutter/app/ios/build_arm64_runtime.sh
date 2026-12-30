@@ -23,7 +23,7 @@ output_dir="${DERIVED_FILE_DIR:?Xcode DERIVED_FILE_DIR is required}/Arm64Runtime
 mkdir -p "$output_dir"
 export OPERIT_ARM64_BUILD_DIR="$output_dir/build"
 export OPERIT_ARM64_BUILD_TYPE=Release
-export OPERIT_ARM64_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.4}"
+export OPERIT_ARM64_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
 # Xcode adds this to its script environment; nested CMake/Make must not inherit it.
 unset SDKROOT
 aot_profile="${OPERIT_ARM64_GUEST_AOT_PROFILE:-}"

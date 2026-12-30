@@ -1,5 +1,7 @@
+use crate::plugins::PluginSnapshot::PluginSnapshot;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
@@ -14,27 +16,25 @@ pub trait OperitPlugin: Send + Sync {
 
 /// One plugin registry per assembled application runtime, keyed by its tool handler.
 struct PluginRegistryState {
-    plugins: Mutex<Vec<Arc<dyn OperitPlugin>>>,
-    installedIds: Mutex<BTreeSet<String>>,
-    builtinsInitialized: Mutex<bool>,
+    plugins: PluginSnapshot<Vec<Arc<dyn OperitPlugin>>>,
+    installedIds: PluginSnapshot<BTreeSet<String>>,
+    builtinsInitialized: AtomicBool,
 }
 
-static PLUGIN_REGISTRY_STATES: OnceLock<Mutex<HashMap<usize, Arc<PluginRegistryState>>>> =
-    OnceLock::new();
+static PLUGIN_REGISTRY_STATES: PluginSnapshot<HashMap<usize, Arc<PluginRegistryState>>> = PluginSnapshot::empty();
 
 /// Returns the registry state for this runtime's tool handler, creating it when absent.
 #[allow(non_snake_case)]
 fn stateForHandler(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Arc<PluginRegistryState> {
-    let states = PLUGIN_REGISTRY_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let states = &PLUGIN_REGISTRY_STATES;
     let key = handler.registryKey();
-    let mut states = states.lock().expect("plugin registry states mutex poisoned");
-    states.entry(key).or_insert_with(|| {
+    states.get_or_insert_with(key, || {
         Arc::new(PluginRegistryState {
-            plugins: Mutex::new(Vec::new()),
-            installedIds: Mutex::new(BTreeSet::new()),
-            builtinsInitialized: Mutex::new(false),
+            plugins: PluginSnapshot::new(Vec::new()),
+            installedIds: PluginSnapshot::empty(),
+            builtinsInitialized: AtomicBool::new(false),
         })
-    }).clone()
+    })
 }
 
 /// Per-runtime registry for built-in runtime plugins.
@@ -51,9 +51,10 @@ impl PluginRegistry {
     pub fn register(runtime: &ToolPkgBridgeRuntime, plugin: Arc<dyn OperitPlugin>) {
         let state = Self::stateFor(runtime);
         let pluginId = plugin.id().to_string();
-        let mut guard = state.plugins.lock().expect("plugin registry mutex poisoned");
-        guard.retain(|registered| registered.id() != plugin.id());
-        guard.push(plugin);
+        state.plugins.update(|plugins| {
+            plugins.retain(|registered| registered.id() != pluginId);
+            plugins.push(plugin.clone());
+        });
         ChainLogger::verbose_with_level(
             PLUGIN_CHAIN,
             "plugin.registry.register",
@@ -66,15 +67,8 @@ impl PluginRegistry {
     /// Registers and installs all built-in plugins exactly once per runtime.
     pub fn initializeBuiltins(toolpkg_runtime: ToolPkgBridgeRuntime) {
         let state = Self::stateFor(&toolpkg_runtime);
-        {
-            let mut guard = state
-                .builtinsInitialized
-                .lock()
-                .expect("plugin registry initialized mutex poisoned");
-            if *guard {
-                return;
-            }
-            *guard = true;
+        if state.builtinsInitialized.swap(true, Ordering::AcqRel) {
+            return;
         }
 
         Self::register(&toolpkg_runtime, Arc::new(
@@ -93,10 +87,7 @@ impl PluginRegistry {
     pub fn installAll(toolpkg_runtime: &ToolPkgBridgeRuntime) {
         let state = Self::stateFor(toolpkg_runtime);
         let plugins = state
-            .plugins
-            .lock()
-            .expect("plugin registry mutex poisoned")
-            .clone();
+            .plugins.load().as_ref().clone();
         ChainLogger::verbose_with_level(
             PLUGIN_CHAIN,
             "plugin.registry.install.scan",
@@ -104,13 +95,8 @@ impl PluginRegistry {
             operit_util::AppLogger::VERBOSE_LEVEL_4,
         );
         for plugin in plugins {
-            let mut installed = state
-                .installedIds
-                .lock()
-                .expect("plugin registry installed ids mutex poisoned");
-            if installed.insert(plugin.id().to_string()) {
-                let pluginId = plugin.id().to_string();
-                drop(installed);
+            let pluginId = plugin.id().to_string();
+            if state.installedIds.update(|installed| installed.insert(pluginId.clone())) {
                 ChainLogger::verbose_with_level(
                     PLUGIN_CHAIN,
                     "plugin.registry.install.start",

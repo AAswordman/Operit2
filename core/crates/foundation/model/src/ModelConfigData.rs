@@ -834,6 +834,21 @@ pub struct ProviderRateWindow {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[allow(non_snake_case)]
+pub struct ProviderHttpOptions {
+    pub gzipRequestBody: bool,
+    pub connectTimeoutSeconds: u32,
+    pub readTimeoutSeconds: u32,
+}
+
+impl Default for ProviderHttpOptions {
+    /// Retains the original provider transport settings for existing profiles.
+    fn default() -> Self {
+        Self { gzipRequestBody: false, connectTimeoutSeconds: 60, readTimeoutSeconds: 1000 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(non_snake_case)]
 pub struct ProviderProfile {
     pub id: String,
     pub name: String,
@@ -849,6 +864,8 @@ pub struct ProviderProfile {
     pub currentKeyIndex: i32,
     pub keyRotationMode: String,
     pub customHeaders: String,
+    #[serde(default)]
+    pub httpOptions: ProviderHttpOptions,
     pub requestLimitPerMinute: i32,
     pub maxConcurrentRequests: i32,
     /// Default for models without an explicit cache policy.
@@ -877,6 +894,7 @@ impl ProviderProfile {
             currentKeyIndex: 0,
             keyRotationMode: "STICKY_FAILOVER".to_string(),
             customHeaders: "{}".to_string(),
+            httpOptions: ProviderHttpOptions::default(),
             requestLimitPerMinute: 0,
             maxConcurrentRequests: 0,
             anthropicPromptCachePolicy: AnthropicPromptCachePolicy::default(),
@@ -902,6 +920,8 @@ pub struct ResolvedModelConfig {
     pub currentKeyIndex: i32,
     pub keyRotationMode: String,
     pub customHeaders: String,
+    #[serde(default)]
+    pub httpOptions: ProviderHttpOptions,
     pub requestLimitPerMinute: i32,
     pub maxConcurrentRequests: i32,
     pub pricing: Option<ModelPricing>,

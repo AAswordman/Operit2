@@ -1,3 +1,5 @@
+use super::AIService::InputEstimate;
+use super::OpenAIProvider::RequestTokenInput;
 use super::ApiKeyProvider::KeyGetter;
 use async_trait::async_trait;
 use serde_json::Value;
@@ -74,6 +76,11 @@ impl OpenRouterProvider {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for OpenRouterProvider {
+    /// Applies the profile settings to the transport used for model requests.
+    fn set_http_options(&mut self, options: operit_model::ModelConfigData::ProviderHttpOptions) {
+        self.inner.set_http_options(options);
+    }
+
     /// Forwards server usage independently of the live display counters.
     fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
         self.inner.reported_token_usage()
@@ -116,13 +123,9 @@ impl AIService for OpenRouterProvider {
             .send_prepared_request(request, request_body)
             .await
     }
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[operit_model::PromptTurn::PromptTurn],
-        available_tools: &[operit_model::ToolPrompt::ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        self.inner
-            .calculate_input_tokens(chat_history, available_tools)
-            .await
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let body = self.create_request_body(request)?;
+        Ok(RequestTokenInput::estimate(&body, false))
     }
 }

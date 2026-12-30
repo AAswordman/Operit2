@@ -189,6 +189,20 @@ struct EncoderEvents : implements<EncoderEvents, IMFAsyncCallback> {
     }
 };
 
+/// Reads the active Windows input desktop name, including Winlogon while locked.
+static std::wstring readInputDesktopName() {
+    HDESK desktop = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (!desktop) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()),
+        L"Windows denied access to the active input desktop; grant administrator authorization for the lock screen");
+    wchar_t name[256]{}; DWORD needed = 0;
+    if (!GetUserObjectInformationW(desktop, UOI_NAME, name, sizeof(name), &needed)) {
+        const DWORD error = GetLastError(); CloseDesktop(desktop);
+        throw hresult_error(HRESULT_FROM_WIN32(error));
+    }
+    CloseDesktop(desktop);
+    return name;
+}
+
 /// Owns the native graphics device, capture pool and hardware encoder as one session.
 class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
     com_ptr<ID3D11Device> device;
@@ -205,6 +219,10 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
     com_ptr<EncoderEvents> encoderEvents;
     com_ptr<IMFShutdown> encoderShutdown;
     com_ptr<ICodecAPI> codec;
+    bool gdiCapture = false;
+    HDESK captureDesktop = nullptr;
+    std::wstring captureDesktopName;
+    com_ptr<ID3D11Texture2D> gdiTexture;
     GraphicsCaptureItem item{nullptr};
     Direct3D11CaptureFramePool pool{nullptr};
     GraphicsCaptureSession capture{nullptr};
@@ -238,6 +256,71 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
     void property(GUID const& name, uint32_t value) {
         VARIANT variant{}; variant.vt = VT_UI4; variant.ulVal = value;
         check_hresult(codec->SetValue(&name, &variant));
+    }
+
+    /// Attaches this capture thread to the active input desktop, switching when Windows locks or unlocks.
+    void syncInputDesktop() {
+        const auto name = readInputDesktopName();
+        if (name == captureDesktopName && captureDesktop) return;
+        HDESK desktop = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+        if (!desktop) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()),
+            L"Windows denied access to the active input desktop; grant administrator authorization for the lock screen");
+        if (!SetThreadDesktop(desktop)) {
+            const DWORD error = GetLastError(); CloseDesktop(desktop);
+            throw hresult_error(HRESULT_FROM_WIN32(error), L"Cannot attach capture to the active input desktop");
+        }
+        if (captureDesktop) CloseDesktop(captureDesktop);
+        captureDesktop = desktop;
+        captureDesktopName = name;
+    }
+
+    /// Creates the BGRA desktop surface uploaded by GDI capture on the shared graphics device.
+    void createGdiTexture() {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = sourceWidth; desc.Height = sourceHeight; desc.MipLevels = 1; desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; desc.SampleDesc = {1, 0};
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+        check_hresult(device->CreateTexture2D(&desc, nullptr, gdiTexture.put()));
+    }
+
+    /// Copies the active desktop, including the lock screen, into the shared GPU texture.
+    com_ptr<IMFSample> captureDesktopFrame(uint64_t pts) {
+        HDC screen = GetDC(nullptr);
+        if (!screen) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()), L"Cannot read the active Windows desktop");
+        HDC memory = CreateCompatibleDC(screen);
+        BITMAPINFO format{}; format.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        format.bmiHeader.biWidth = static_cast<LONG>(sourceWidth);
+        format.bmiHeader.biHeight = -static_cast<LONG>(sourceHeight);
+        format.bmiHeader.biPlanes = 1; format.bmiHeader.biBitCount = 32; format.bmiHeader.biCompression = BI_RGB;
+        void* pixels = nullptr;
+        HBITMAP bitmap = memory ? CreateDIBSection(memory, &format, DIB_RGB_COLORS, &pixels, nullptr, 0) : nullptr;
+        if (!memory || !bitmap) {
+            const DWORD error = GetLastError();
+            if (bitmap) DeleteObject(bitmap);
+            if (memory) DeleteDC(memory);
+            ReleaseDC(nullptr, screen);
+            throw hresult_error(HRESULT_FROM_WIN32(error), L"Cannot allocate the desktop capture surface");
+        }
+        auto previous = SelectObject(memory, bitmap);
+        const BOOL copied = BitBlt(memory, 0, 0, static_cast<int>(sourceWidth), static_cast<int>(sourceHeight),
+            screen, captureBounds.left, captureBounds.top, SRCCOPY | CAPTUREBLT);
+        const DWORD error = copied ? ERROR_SUCCESS : GetLastError();
+        if (copied) context->UpdateSubresource(gdiTexture.get(), 0, nullptr, pixels, sourceWidth * 4, 0);
+        SelectObject(memory, previous); DeleteObject(bitmap); DeleteDC(memory); ReleaseDC(nullptr, screen);
+        if (!copied) throw hresult_error(HRESULT_FROM_WIN32(error), L"Cannot copy the active Windows desktop");
+        return convert(gdiTexture.get(), pts);
+    }
+
+    /// Moves a live WGC session onto GDI capture when Windows switches to the secure desktop.
+    void switchToGdiCapture() {
+        try { if (item) item.Closed(closedToken); } catch (hresult_error const&) {}
+        if (capture) { try { capture.Close(); } catch (hresult_error const&) {} capture = nullptr; }
+        if (pool) { pool.FrameArrived(frameReadyToken); pool.Close(); pool = nullptr; }
+        item = nullptr;
+        gdiCapture = true;
+        syncInputDesktop();
+        createGdiTexture();
     }
 
     /// Creates the hardware encoder on the same DXGI adapter as capture and conversion.
@@ -471,7 +554,8 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
     /// Runs capture pacing and asynchronous hardware transform work outside the UI/input threads.
     void run(std::stop_token stop) {
         init_apartment(apartment_type::multi_threaded);
-        auto start = std::chrono::steady_clock::now(), next = start, nextCursor = start;
+        if (gdiCapture) syncInputDesktop();
+        auto start = std::chrono::steady_clock::now(), next = start, nextCursor = start, nextDesktopCheck = start;
         UINT inputCredits = 0; uint32_t currentBitrate = bitrate.load();
         bool expired = false;
         try {
@@ -486,10 +570,23 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
                 if (currentBitrate != bitrate.load()) { currentBitrate = bitrate.load(); property(CODECAPI_AVEncCommonMeanBitRate, currentBitrate * 1000); }
                 if (forceKey.exchange(false)) property(CODECAPI_AVEncVideoForceKeyFrame, 1);
                 auto now = std::chrono::steady_clock::now();
+                if (now >= nextDesktopCheck) {
+                    if (gdiCapture) syncInputDesktop();
+                    else if (readInputDesktopName() != L"Default") switchToGdiCapture();
+                    nextDesktopCheck = now + 400ms;
+                }
                 if (now >= nextCursor) { sampleCursor(); nextCursor = now + 16ms; }
                 bool capacity;
                 { std::lock_guard lock(outputMutex); capacity = output.size() + pendingInputs < 3; }
                 if (!paused.load() && capacity && inputCredits && now >= next) {
+                    if (gdiCapture) {
+                        const uint64_t pts = std::chrono::duration_cast<std::chrono::microseconds>(now - start).count();
+                        auto sample = captureDesktopFrame(pts);
+                        check_hresult(encoder->ProcessInput(0, sample.get(), 0));
+                        ++pendingInputs; --inputCredits;
+                        const auto interval = std::chrono::microseconds(1000000 / fps.load());
+                        next += interval; if (next <= now) next = now + interval;
+                    } else {
                     // The encoder worker alone owns capture frames; drain stale frames at its cadence.
                     auto frame = pool.TryGetNextFrame();
                     for (unsigned pending = 1; frame && pending < 3; ++pending) {
@@ -511,6 +608,7 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
                         const auto interval = std::chrono::microseconds(1000000 / fps.load());
                         next += interval;
                         if (next <= now) next = now + interval;
+                    }
                     }
                 }
                 std::chrono::nanoseconds wait = pendingInputs ? 2ms : 4ms;
@@ -549,6 +647,8 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
         if (encoderShutdown) encoderShutdown->Shutdown();
         encoderEvents = nullptr; encoderShutdown = nullptr; codec = nullptr; encoder = nullptr;
         outputViews.clear();
+        gdiTexture = nullptr;
+        if (captureDesktop) { CloseDesktop(captureDesktop); captureDesktop = nullptr; }
         if (allocator) allocator->UninitializeSampleAllocator();
         allocator = nullptr; processor = nullptr; processorEnum = nullptr;
     }
@@ -567,7 +667,9 @@ public:
         auto factory = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
         auto target = parameters.GetNamedValue(L"target_window_id");
         const auto identity = target.ValueType() == JsonValueType::Null ? std::wstring{} : std::wstring(target.GetString());
-        if (target.ValueType() == JsonValueType::Null || identity.starts_with(L"display:")) {
+        const bool monitorTarget = target.ValueType() == JsonValueType::Null || identity.starts_with(L"display:");
+        if (monitorTarget) gdiCapture = readInputDesktopName() != L"Default";
+        if (monitorTarget) {
             HMONITOR monitor = nullptr;
             if (target.ValueType() == JsonValueType::Null) monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTONULL);
             else {
@@ -579,14 +681,17 @@ public:
             MONITORINFO monitorInfo{}; monitorInfo.cbSize = sizeof(monitorInfo);
             if (!GetMonitorInfoW(monitor, &monitorInfo)) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
             captureBounds = monitorInfo.rcMonitor;
-            check_hresult(factory->CreateForMonitor(monitor, guid_of<GraphicsCaptureItem>(), put_abi(item)));
+            if (gdiCapture) {
+                sourceWidth = static_cast<uint32_t>(captureBounds.right - captureBounds.left);
+                sourceHeight = static_cast<uint32_t>(captureBounds.bottom - captureBounds.top);
+            } else check_hresult(factory->CreateForMonitor(monitor, guid_of<GraphicsCaptureItem>(), put_abi(item)));
         } else {
             HWND window = reinterpret_cast<HWND>(std::stoull(to_string(target.GetString())));
             if (!IsWindow(window) || IsIconic(window)) throw hresult_error(E_INVALIDARG, L"The requested window is missing or minimized");
             cursorWindow = window;
             check_hresult(factory->CreateForWindow(window, guid_of<GraphicsCaptureItem>(), put_abi(item)));
         }
-        auto size = item.Size(); sourceWidth = size.Width; sourceHeight = size.Height;
+        if (item) { auto size = item.Size(); sourceWidth = size.Width; sourceHeight = size.Height; }
         width = std::min(sourceWidth, number(config, L"maxWidth")) & ~1u;
         height = std::max(2u, static_cast<uint32_t>(static_cast<uint64_t>(sourceHeight) * width / sourceWidth) & ~1u);
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC conversion{};
@@ -610,23 +715,27 @@ public:
         videoContext->VideoProcessorSetOutputTargetRect(processor.get(), TRUE, &destinationRect);
 
         createEncoder(bitrate.load());
-        com_ptr<IInspectable> directDevice;
-        check_hresult(CreateDirect3D11DeviceFromDXGIDevice(device.as<IDXGIDevice>().get(), directDevice.put()));
-        pool = Direct3D11CaptureFramePool::CreateFreeThreaded(directDevice.as<IDirect3DDevice>(), DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, size);
         frameReady = std::make_shared<winrt::handle>(CreateEventW(nullptr, FALSE, FALSE, nullptr));
         if (!*frameReady) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
-        // Capture callbacks only wake the owner; they neither acquire frames nor hold application locks.
-        frameReadyToken = pool.FrameArrived([signal = frameReady](auto const&, auto const&) { SetEvent(signal->get()); });
-        capture = pool.CreateCaptureSession(item);
-        auto closed = [owner = weak_from_this()](auto const&, auto const&) {
-            if (auto video = owner.lock()) {
-                std::lock_guard lock(video->outputMutex);
-                video->failure = "The captured window or monitor has closed; refresh the device surface";
-                video->outputReady.notify_all();
-            }
-        };
-        closedToken = item.Closed(closed);
-        capture.IsCursorCaptureEnabled(false); capture.StartCapture();
+        if (gdiCapture) {
+            createGdiTexture();
+        } else {
+            com_ptr<IInspectable> directDevice;
+            check_hresult(CreateDirect3D11DeviceFromDXGIDevice(device.as<IDXGIDevice>().get(), directDevice.put()));
+            pool = Direct3D11CaptureFramePool::CreateFreeThreaded(directDevice.as<IDirect3DDevice>(), DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, item.Size());
+            // Capture callbacks only wake the owner; they neither acquire frames nor hold application locks.
+            frameReadyToken = pool.FrameArrived([signal = frameReady](auto const&, auto const&) { SetEvent(signal->get()); });
+            capture = pool.CreateCaptureSession(item);
+            auto closed = [owner = weak_from_this()](auto const&, auto const&) {
+                if (auto video = owner.lock()) {
+                    std::lock_guard lock(video->outputMutex);
+                    video->failure = "The captured window or monitor has closed; refresh the device surface";
+                    video->outputReady.notify_all();
+                }
+            };
+            closedToken = item.Closed(closed);
+            capture.IsCursorCaptureEnabled(false); capture.StartCapture();
+        }
         pacingTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (!pacingTimer) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
         lastReadMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();

@@ -616,8 +616,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn missing_bindings_persist_default_provider_model_and_editable_bindings() {
+    #[tokio::test]
+    async fn missing_bindings_persist_default_provider_model_and_editable_bindings() {
         use super::ModelConfigManager;
         use operit_model::ModelConfigData::ProviderProfile;
         use operit_store::PreferencesDataStore::stringPreferencesKey;
@@ -638,7 +638,7 @@ mod tests {
                 .unwrap();
             manager
                 .modelConfigManager
-                .deleteProvider(ModelConfigManager::DEFAULT_PROVIDER_ID)
+                .deleteProvider(ModelConfigManager::DEFAULT_PROVIDER_ID).await
                 .unwrap();
             let store = fixture.modelStore();
             let key = stringPreferencesKey(&format!(
@@ -672,7 +672,7 @@ mod tests {
                 .any(|value| value.id == chat.providerId));
 
             provider.apiKey = "test-persisted-key".into();
-            model_manager.updateProviderProfile(provider).unwrap();
+            model_manager.updateProviderProfile(provider).await.unwrap();
             let before = manager
                 .functionalConfigDataStore
                 .syncSnapshot()
@@ -777,8 +777,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn missing_default_model_is_persisted_without_resetting_provider_settings() {
+    #[tokio::test]
+    async fn missing_default_model_is_persisted_without_resetting_provider_settings() {
         use super::ModelConfigManager;
 
         let fixture = ConfigFixture::new();
@@ -789,7 +789,7 @@ mod tests {
             .unwrap();
         provider.apiKey = "test-existing-key".into();
         provider.endpoint = "https://example.test/v1/chat/completions".into();
-        model_manager.updateProviderProfile(provider).unwrap();
+        model_manager.updateProviderProfile(provider).await.unwrap();
         model_manager
             .deleteModel(
                 ModelConfigManager::DEFAULT_PROVIDER_ID,
@@ -831,8 +831,8 @@ mod tests {
     }
 
     /// Backup import preserves dormant plugin profiles in the ordinary model preference owner.
-    #[test]
-    fn dormant_plugin_profiles_use_the_existing_model_store() {
+    #[tokio::test]
+    async fn dormant_plugin_profiles_use_the_existing_model_store() {
         use operit_model::ModelConfigData::{ApiProviderType, ModelProfile, ProviderProfile};
         use operit_store::PreferencesDataStore::stringPreferencesKey;
 
@@ -844,7 +844,7 @@ mod tests {
         provider.providerTypeId = "toolpkg:uninstalled-package:chat".into();
         provider.models = vec![ModelProfile::new("saved-model".into())];
         let backup = serde_json::to_string(&vec![provider.clone()]).unwrap();
-        fixture.manager.modelConfigManager.importAllProvidersFromBackupContent(&backup).unwrap();
+        fixture.manager.modelConfigManager.importAllProvidersFromBackupContent(&backup).await.unwrap();
         let values = fixture.modelStore().data().unwrap();
         assert_eq!(values.get(&stringPreferencesKey("provider_dormant-profile")),
             Some(&serde_json::to_value(&provider).unwrap()));

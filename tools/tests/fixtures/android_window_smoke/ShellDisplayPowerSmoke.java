@@ -62,22 +62,20 @@ public final class ShellDisplayPowerSmoke {
         DisplayInput input = new DisplayInput();
         automation = new ShellUiAutomation(context, input);
         main.postDelayed(() -> finish(new IllegalStateException("Display-power regression timed out")), 20000);
-        session.run("video", () -> main.postDelayed(() -> worker.execute(() -> {
-            try {
-                evidence.put("firstScreenshotColors", capture(0, "primary-start"));
-                input.key(0, KeyEvent.KEYCODE_TAB);
-                evidence.put("primaryInputAccepted", true);
-                automation.execute(new JSONObject().put("operation", "tap").put("parameters",
-                        new JSONObject().put("x", 300).put("y", 500)));
-                main.postDelayed(() -> worker.execute(() -> {
-                    try {
-                        checkTap(0);
-                        evidence.put("primaryTapReachedActivity", true);
-                        main.post(ShellDisplayPowerSmoke::checkVideoMirror);
-                    } catch (Exception error) { main.post(() -> finish(error)); }
-                }), 300);
-            } catch (Exception error) { main.post(() -> finish(error)); }
-        }), 400), ShellDisplayPowerSmoke::finish);
+        session.run("video", () -> main.postDelayed(() -> worker.execute(() ->
+                capture(0, "primary-start", "firstScreenshotColors", () -> {
+                    input.key(0, KeyEvent.KEYCODE_TAB);
+                    evidence.put("primaryInputAccepted", true);
+                    automation.execute(new JSONObject().put("operation", "tap").put("parameters",
+                            new JSONObject().put("x", 300).put("y", 500)));
+                    main.postDelayed(() -> worker.execute(() -> {
+                        try {
+                            checkTap(0);
+                            evidence.put("primaryTapReachedActivity", true);
+                            main.post(ShellDisplayPowerSmoke::checkVideoMirror);
+                        } catch (Exception error) { main.post(() -> finish(error)); }
+                    }), 300);
+                })), 400), ShellDisplayPowerSmoke::finish);
         Looper.loop();
         worker.shutdownNow();
         System.exit(evidence.optBoolean("passed") ? 0 : 1);
@@ -122,16 +120,32 @@ public final class ShellDisplayPowerSmoke {
         finally { if (videoFrames != null) { videoFrames.close(); videoFrames = null; } }
     }
 
+    /** Continues the device regression on the worker after an asynchronous capture. */
+    private interface AfterCapture { void run() throws Exception; }
+
+    /** Checks display power and delivers the same capture result used by the production endpoint. */
+    private static void capture(int display, String name, String key, AfterCapture next) {
+        try {
+            Process compositor = new ProcessBuilder("dumpsys", "SurfaceFlinger").start();
+            String dump = new String(compositor.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String expected = "powerMode=On";
+            if (compositor.waitFor() != 0 || dump.lines().noneMatch(line -> line.trim().equals(expected)))
+                throw new IllegalStateException("Unexpected physical panel power during capture: " + expected);
+            evidence.put("physicalPanelOn", true);
+            JSONObject request = new JSONObject().put("operation", "capture_screenshot")
+                    .put("parameters", new JSONObject().put("display_id", display));
+            automation.capture(request, worker, null, (frame, failure) -> {
+                try {
+                    if (failure != null) throw failure;
+                    evidence.put(key, verifyFrame(frame, name));
+                    next.run();
+                } catch (Exception error) { main.post(() -> finish(error)); }
+            });
+        } catch (Exception error) { main.post(() -> finish(error)); }
+    }
+
     /** Verifies real compositor output instead of treating successful encoding of black pixels as success. */
-    private static int capture(int display, String name) throws Exception {
-        Process compositor = new ProcessBuilder("dumpsys", "SurfaceFlinger").start();
-        String dump = new String(compositor.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-        String expected = "powerMode=On";
-        if (compositor.waitFor() != 0 || dump.lines().noneMatch(line -> line.trim().equals(expected)))
-            throw new IllegalStateException("Unexpected physical panel power during capture: " + expected);
-        evidence.put("physicalPanelOn", true);
-        JSONObject frame = automation.execute(new JSONObject().put("operation", "capture_screenshot")
-                .put("parameters", new JSONObject().put("display_id", display)));
+    private static int verifyFrame(JSONObject frame, String name) throws Exception {
         byte[] bytes = Base64.decode(frame.getString("pngBase64"), Base64.NO_WRAP);
         try (java.io.FileOutputStream output = new java.io.FileOutputStream(new java.io.File(evidenceDirectory, name + ".png"))) {
             output.write(bytes);
@@ -167,16 +181,14 @@ public final class ShellDisplayPowerSmoke {
             Intent activity = new Intent(Intent.ACTION_MAIN).setComponent(new ComponentName("app.operit.windowsmoke", "app.operit.windowsmoke.SmokeActivity"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
             context.launch(activity, ActivityOptions.makeBasic().setLaunchDisplayId(id).toBundle());
-            main.postDelayed(() -> worker.execute(() -> {
-                try {
-                    evidence.put("headlessScreenshotColors", capture(id, "headless-start"));
-                    Process clear = new ProcessBuilder("run-as", "app.operit.windowsmoke", "rm", "-f", "files/background-clicks").start();
-                    if (clear.waitFor() != 0) throw new IllegalStateException("Cannot reset the test activity click record");
-                    automation.execute(new JSONObject().put("operation", "tap").put("parameters",
-                            new JSONObject().put("display_id", id).put("x", 240).put("y", 360)));
-                    main.postDelayed(() -> worker.execute(ShellDisplayPowerSmoke::checkHeadlessInput), 250);
-                } catch (Exception error) { main.post(() -> finish(error)); }
-            }), 1000);
+            main.postDelayed(() -> worker.execute(() ->
+                    capture(id, "headless-start", "headlessScreenshotColors", () -> {
+                        Process clear = new ProcessBuilder("run-as", "app.operit.windowsmoke", "rm", "-f", "files/background-clicks").start();
+                        if (clear.waitFor() != 0) throw new IllegalStateException("Cannot reset the test activity click record");
+                        automation.execute(new JSONObject().put("operation", "tap").put("parameters",
+                                new JSONObject().put("display_id", id).put("x", 240).put("y", 360)));
+                        main.postDelayed(() -> worker.execute(ShellDisplayPowerSmoke::checkHeadlessInput), 250);
+                    })), 1000);
         } catch (Exception error) { finish(error); }
     }
 
@@ -216,13 +228,10 @@ public final class ShellDisplayPowerSmoke {
             evidence.put("manualSurvivedVideoClose", true);
             PowerManager.class.getMethod("goToSleep", long.class, int.class, int.class)
                     .invoke(power, SystemClock.uptimeMillis(), 0, 0);
-            main.postDelayed(() -> session.run("manual", () -> worker.execute(() -> {
-                try {
-                    evidence.put("afterSleepScreenshotColors", capture(0, "primary-after-sleep"));
-                    evidence.put("headlessAfterSleepColors", capture(virtual.getDisplay().getDisplayId(), "headless-after-sleep"));
-                    main.post(() -> finish(null));
-                } catch (Exception error) { main.post(() -> finish(error)); }
-            }), ShellDisplayPowerSmoke::finish), 1000);
+            main.postDelayed(() -> session.run("manual", () -> worker.execute(() ->
+                    capture(0, "primary-after-sleep", "afterSleepScreenshotColors", () ->
+                            capture(virtual.getDisplay().getDisplayId(), "headless-after-sleep", "headlessAfterSleepColors",
+                                    () -> main.post(() -> finish(null))))), ShellDisplayPowerSmoke::finish), 1000);
         } catch (Exception error) { finish(error); }
     }
 

@@ -8,12 +8,16 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -58,6 +62,7 @@ class AndroidHostEventSchedulerTest {
 
     @After
     fun tearDown() {
+        AndroidHostEventScheduler.stopLocalTimer()
         logs.close()
     }
 
@@ -225,7 +230,7 @@ class AndroidHostEventSchedulerTest {
 
     @Test
     fun waitingForStorageSkipsDeliveryWithoutRetentionAndCountsTowardBackoff() {
-        val fireAt = System.currentTimeMillis() + 60_000L
+        val fireAt = System.currentTimeMillis() - 1L
         stored["schedules"] = """[{"scheduleId":"hook-1","kind":"interval","delayMs":1000,"intervalMs":60000,"nextFireAtMillis":$fireAt}]"""
         withAlarms {
             receive("hook-1", storageReady = false)
@@ -254,7 +259,7 @@ class AndroidHostEventSchedulerTest {
 
     @Test
     fun consumeFireDelaysTheNextIntervalFireAfterRecordedFailures() {
-        val fireAt = System.currentTimeMillis() + 60_000L
+        val fireAt = System.currentTimeMillis() - 1L
         stored["schedules"] = """[{"scheduleId":"hook-1","kind":"interval","delayMs":1000,"intervalMs":60000,"nextFireAtMillis":$fireAt}]"""
         withAlarms {
             repeat(AndroidHostEventScheduler.deliveryBackoffThreshold) {
@@ -271,7 +276,7 @@ class AndroidHostEventSchedulerTest {
 
     @Test
     fun deliverySuccessClearsRecordedFailuresSoTheNextFireKeepsTheRegularBoundary() {
-        val fireAt = System.currentTimeMillis() + 60_000L
+        val fireAt = System.currentTimeMillis() - 1L
         stored["schedules"] = """[{"scheduleId":"hook-1","kind":"interval","delayMs":1000,"intervalMs":60000,"nextFireAtMillis":$fireAt}]"""
         AndroidHostEventScheduler.recordDeliveryFailure(context, "hook-1")
         AndroidHostEventScheduler.recordDeliveryFailure(context, "hook-1")
@@ -308,6 +313,109 @@ class AndroidHostEventSchedulerTest {
         assertEquals("""{"hook-1":1}""", stored["delivery_failure_counts"])
     }
 
+    @Test
+    fun usesExactWakeupWhenAllowedAndFallsBackWhenDeniedOrRevoked() {
+        val alarms = Mockito.mock(AlarmManager::class.java)
+        val operation = Mockito.mock(PendingIntent::class.java)
+        AndroidHostEventScheduler.scheduleWakeup(alarms, 100L, operation) { true }
+        Mockito.verify(alarms).setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, 100L, operation)
+        AndroidHostEventScheduler.scheduleWakeup(alarms, 200L, operation) { false }
+        Mockito.verify(alarms).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, 200L, operation)
+        Mockito.doThrow(SecurityException("revoked")).`when`(alarms)
+            .setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, 300L, operation)
+        AndroidHostEventScheduler.scheduleWakeup(alarms, 300L, operation) { true }
+        Mockito.verify(alarms).setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, 300L, operation)
+        Mockito.verify(alarms).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, 300L, operation)
+        Mockito.verifyNoMoreInteractions(alarms)
+    }
+
+    @Test
+    fun localTimerFiresOnceAndIgnoresLateSystemBroadcast() {
+        withAlarms {
+            runBlocking {
+                val delivered = CompletableDeferred<AndroidHostEventSchedule>()
+                AndroidHostEventScheduler.startLocalTimer(context, this) { schedule, at ->
+                    assertTrue(at >= schedule.nextFireAtMillis)
+                    assertTrue(delivered.complete(schedule))
+                }
+                AndroidHostEventScheduler.replaceSchedules(
+                    context,
+                    """[{"scheduleId":"hook-1","kind":"timer","delayMs":25}]""",
+                )
+                val timer = withTimeout(2000L) { delivered.await() }
+                assertEquals("hook-1", timer.scheduleId)
+                assertEquals("[]", stored["schedules"])
+                receive(timer.scheduleId)
+                Mockito.verify(context, Mockito.never()).startService(Mockito.any(Intent::class.java))
+                Mockito.verify(context, Mockito.never()).startForegroundService(Mockito.any(Intent::class.java))
+            }
+        }
+    }
+
+    @Test
+    fun serviceRestartRestoresOriginalDeadlineAndIgnoresReplacedAlarm() {
+        val due = System.currentTimeMillis() - 1L
+        stored["schedules"] = """[{"scheduleId":"restored","kind":"timer","delayMs":60000,"nextFireAtMillis":$due}]"""
+        withAlarms {
+            receive("restored", scheduledAtMillis = due - 1L)
+            runBlocking {
+                val delivered = CompletableDeferred<Long>()
+                AndroidHostEventScheduler.startLocalTimer(context, this) { schedule, _ ->
+                    delivered.complete(schedule.nextFireAtMillis)
+                }
+                assertEquals(due, withTimeout(2000L) { delivered.await() })
+            }
+            assertEquals("[]", stored["schedules"])
+        }
+    }
+
+    @Test
+    fun systemAlarmCanWinAndOldOccurrenceCannotConsumeNextInterval() {
+        val due = System.currentTimeMillis() - 1L
+        stored["schedules"] = """[{"scheduleId":"hook-1","kind":"interval","delayMs":1000,"intervalMs":60000,"nextFireAtMillis":$due}]"""
+        withAlarms {
+            runBlocking {
+                AndroidHostEventScheduler.startLocalTimer(context, this) { _, _ -> throw AssertionError("duplicate delivery") }
+                try {
+                    assertNull(AndroidHostEventScheduler.consumeFire(context, "hook-1", due - 60000L))
+                    assertNotNull(AndroidHostEventScheduler.consumeFire(context, "hook-1", due))
+                    assertNull(AndroidHostEventScheduler.consumeFire(context, "hook-1", due))
+                    assertNull(AndroidHostEventScheduler.consumeFire(context, "hook-1"))
+                    assertEquals(due + 60000L, JSONArray(stored["schedules"]!!).getJSONObject(0).getLong("nextFireAtMillis"))
+                } finally {
+                    AndroidHostEventScheduler.stopLocalTimer()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun localIntervalRearmsAndRemovedSchedulesStopFiring() {
+        withAlarms {
+            runBlocking {
+                val twice = CompletableDeferred<Unit>()
+                val deadlines = mutableListOf<Long>()
+                AndroidHostEventScheduler.startLocalTimer(context, this) { schedule, _ ->
+                    deadlines.add(schedule.nextFireAtMillis)
+                    if (deadlines.size == 2) twice.complete(Unit)
+                }
+                try {
+                    AndroidHostEventScheduler.replaceSchedules(
+                        context,
+                        """[{"scheduleId":"tick","kind":"interval","delayMs":10,"intervalMs":50}]""",
+                    )
+                    withTimeout(2000L) { twice.await() }
+                    AndroidHostEventScheduler.replaceSchedules(context, "[]")
+                    assertEquals(2, deadlines.size)
+                    assertTrue(deadlines.last() > deadlines.first())
+                    assertEquals(0L, (deadlines.last() - deadlines.first()) % 50L)
+                } finally {
+                    AndroidHostEventScheduler.stopLocalTimer()
+                }
+            }
+        }
+    }
+
     /** Installs alarm-manager, PendingIntent, Intent, and Uri.Builder test doubles for scheduling code paths. */
     private fun withAlarms(block: () -> Unit) {
         val alarmManager = Mockito.mock(AlarmManager::class.java)
@@ -339,6 +447,7 @@ class AndroidHostEventSchedulerTest {
     private fun receive(
         scheduleId: String?,
         storageReady: Boolean = true,
+        scheduledAtMillis: Long = -1L,
     ) {
         val receiver = Mockito.mock(HostEventScheduleReceiver::class.java, Mockito.CALLS_REAL_METHODS)
         val pending = Mockito.mock(BroadcastReceiver.PendingResult::class.java)
@@ -347,6 +456,7 @@ class AndroidHostEventSchedulerTest {
         Mockito.doReturn(storageReady).`when`(receiver).storageConfigured(context)
         Mockito.`when`(intent.getStringExtra("scheduleId")).thenReturn(scheduleId)
 
+        Mockito.`when`(intent.getLongExtra("scheduledAtMillis", -1L)).thenReturn(scheduledAtMillis)
         receiver.onReceive(context, intent)
 
         Mockito.verify(pending, Mockito.times(1)).finish()

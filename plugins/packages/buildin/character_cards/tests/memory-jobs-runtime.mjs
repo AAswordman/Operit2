@@ -60,7 +60,8 @@ export async function createMemoryJobsHarness(testContext, producerNodeId = "con
   const controlledChat = strictCapability("Tools.Chat", {
     /** Enumerates the sole explicit generic host conversation without a file-backed association mirror. */
     async listChats(options) {
-      assert.deepEqual(plain(options), { chat_ids: [chat.id], limit: 200 });
+      assert.deepEqual(plain(options.chat_ids), [chat.id]);
+      assert.ok(options.limit === 1 || options.limit === 200);
       return { totalCount: 1, currentChatId: chat.id, chats: [plain(chat)],
         /** Formats only the controlled generic directory response. */
         toString() { return "Controlled chat directory"; },
@@ -99,13 +100,17 @@ export async function createMemoryJobsHarness(testContext, producerNodeId = "con
     },
     /** Enforces the audited mandatory inclusive i32 range and returns only explicitly present source messages. */
     async getMessagesRange(chatId, options) {
-      assert.equal(chatId, chat.id); assert.deepEqual(Object.keys(options).sort(), ["end", "order", "start"]);
-      assert.equal(options.order, "asc"); assert.equal(options.start, 0);
-      assert.ok(Number.isSafeInteger(options.end) && options.end >= 0 && options.end < 2147483647, "Host range requires an explicit inclusive i32 end");
-      const selected = [];
-      for (const message of history.slice(options.start, options.end + 1)) if (message.sender !== "summary") selected.push(plain(message));
+      assert.equal(chatId, chat.id);
+      const context = options.through_timestamp !== undefined;
+      assert.equal(options.order, context ? "desc" : "asc");
+      assert.equal(options.start, 0);
+      assert.ok(Number.isSafeInteger(options.end) && options.end >= 0 && options.end < 2147483647);
+      let page = history;
+      if (options.timestamps) page = page.filter(message => options.timestamps.includes(message.timestamp));
+      if (context) page = page.filter(message => message.timestamp <= options.through_timestamp && message.sender !== "summary").reverse();
+      const selected = page.slice(options.start, options.end + 1).filter(message => message.sender !== "summary").map(plain);
       rangeCalls.push({ chatId, ...plain(options) });
-      const result = { chatId, order: "asc", start: options.start, end: options.end, limit: options.end - options.start + 1, messages: selected };
+      const result = { chatId, order: options.order, start: options.start, end: options.end, limit: options.end - options.start + 1, messages: selected };
       const effect = nextRangeEffect; nextRangeEffect = null;
       if (effect !== null) effect();
       return result;

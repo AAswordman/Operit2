@@ -72,49 +72,41 @@ impl CoreNodeIdentityStore {
         self.initializeMissing()
     }
 
+    /// Recheck the record inside the edit so concurrent creators share one identity.
     #[inline(never)]
     fn initializeMissing(&self) -> Result<CoreNodeIdentity, String> {
-        let store = self.dataStore();
-        let mut preferences = store.data().map_err(|error| error.to_string())?;
-        if let Some(encoded) = preferences.get(&stringPreferencesKey(CORE_NODE_IDENTITY_RECORD_KEY))
-        {
-            if let Ok(identity) = serde_json::from_value::<IdentityRecord>(encoded.clone()).map_err(|error| error.to_string()).and_then(IdentityRecord::identity) { return Ok(identity); }
-        }
-        let identity = CoreNodeIdentity {
-            nodeId: format!("core-{}-{}", currentTimeMillis(), Uuid::new_v4().simple()),
-        };
-        let key = stringPreferencesKey(CORE_NODE_IDENTITY_RECORD_KEY);
-        let mut record = preferences.get(&key).and_then(serde_json::Value::as_object).cloned().unwrap_or_default();
-        record.insert("deviceId".into(), serde_json::Value::String(identity.nodeId.clone()));
-        preferences.set(&key, serde_json::Value::Object(record));
-        store
-            .replace(preferences)
-            .map_err(|error| error.to_string())?;
-        Ok(identity)
+        self.dataStore().edit_result(|preferences| {
+            let key = stringPreferencesKey(CORE_NODE_IDENTITY_RECORD_KEY);
+            if let Some(encoded) = preferences.get(&key) {
+                if let Ok(record) = IdentityRecord::deserialize(encoded) {
+                    if let Ok(identity) = record.identity() { return identity; }
+                }
+            }
+            let identity = CoreNodeIdentity {
+                nodeId: format!("core-{}-{}", currentTimeMillis(), Uuid::new_v4().simple()),
+            };
+            let mut record = preferences.get(&key).and_then(serde_json::Value::as_object).cloned().unwrap_or_default();
+            record.insert("deviceId".into(), serde_json::Value::String(identity.nodeId.clone()));
+            preferences.set(&key, serde_json::Value::Object(record));
+            identity
+        }).map_err(|error| error.to_string())
     }
 
-    /// Rewrites the shared identity record while preserving Link Access presentation metadata.
+    /// Rewrites only the identifier in the latest Link Access presentation record.
     pub fn writeNodeId(&self, nodeId: String) -> Result<(), String> {
         validateNodeId(&nodeId)?;
-        let store = self.dataStore();
-        let mut preferences = store.data().map_err(|error| error.to_string())?;
-        let key = stringPreferencesKey(CORE_NODE_IDENTITY_RECORD_KEY);
-        let mut record = match preferences.get(&key) {
-            Some(encoded) => serde_json::from_value::<serde_json::Value>(encoded.clone())
-                .map_err(|error| error.to_string())?,
-            None => serde_json::json!({}),
-        };
-        let object = record
-            .as_object_mut()
-            .ok_or_else(|| "CoreNode identity record must be a JSON object".to_string())?;
-        object.insert("deviceId".to_string(), serde_json::Value::String(nodeId));
-        preferences.set(
-            &key,
-            serde_json::to_value(&record).map_err(|error| error.to_string())?,
-        );
-        store
-            .replace(preferences)
-            .map_err(|error| error.to_string())
+        self.dataStore().try_edit_result(|preferences| {
+            let key = stringPreferencesKey(CORE_NODE_IDENTITY_RECORD_KEY);
+            let mut record = match preferences.get(&key) {
+                Some(encoded) => encoded.as_object().cloned().ok_or_else(|| {
+                    PreferencesDataStoreError::Message("CoreNode identity record must be a JSON object".into())
+                })?,
+                None => serde_json::Map::new(),
+            };
+            record.insert("deviceId".into(), serde_json::Value::String(nodeId));
+            preferences.set(&key, serde_json::Value::Object(record));
+            Ok(())
+        }).map_err(|error: PreferencesDataStoreError| error.to_string())
     }
 
     /// Creates the node-local datastore that contains identity and Link Access presentation data.

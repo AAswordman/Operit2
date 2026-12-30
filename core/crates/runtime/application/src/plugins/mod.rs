@@ -10,3 +10,6 @@ pub mod BundledExternalSkillAssets;
 pub mod toolbox;
 
 pub mod toolpkg;
+
+#[path = "PluginSnapshot.rs"]
+pub(crate) mod PluginSnapshot;

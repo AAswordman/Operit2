@@ -1,19 +1,17 @@
-import { apiKey, imageMime, poll, request, requiredString, saveRemote } from './shared';
+import { apiKey, dataUrl, endpoint, poll, request, requiredString, saveRemote } from './shared';
 import type { ProviderResult, ResolvedImageRequest } from './shared';
 import type { VideoRequest } from '../model';
 
-/** Generates one xAI image with the shared input and output contract. */
+/** Uses Grok Imagine's native batch, aspect ratio and quality fields. */
 export async function generateImage(input: ResolvedImageRequest): Promise<ProviderResult> {
-  const response = await request<{ data?: { url?: string }[] }>('https://api.x.ai/v1/images/generations', await apiKey('XAI_API_KEY'), { model: input.model, prompt: input.prompt, ...(input.size ? { size: input.size } : {}) });
-  const file = await saveRemote('xai', requiredString(response.data?.[0]?.url, '图片 URL'), 'jpeg', input.file_name);
-  return { prompt: input.prompt, model: input.model, files: [file] };
-}
-
-/** Encodes a selected local image for xAI without uploading it to a separate image host. */
-async function videoImage(uri: string): Promise<string> {
-  if (/^https?:\/\//.test(uri)) return uri;
-  const content = await Tools.Files.readBinary(uri);
-  return `data:${imageMime(uri)};base64,${requiredString(content.contentBase64, '参考图片内容')}`;
+  const response = await request<{ data?: { url?: string }[] }>(await endpoint('xai', 'images/generations'), await apiKey('XAI_API_KEY'), {
+    model: input.model, prompt: input.prompt, n: input.count, aspect_ratio: input.aspect_ratio,
+    resolution: input.resolution?.toLowerCase(), quality: input.quality, response_format: 'url',
+  });
+  if (!response.data?.length) throw new Error('xAI 未返回图片。');
+  const files = [];
+  for (const image of response.data) files.push(await saveRemote('xai', requiredString(image.url, '图片 URL'), 'jpeg', input.file_name));
+  return { prompt: input.prompt, model: input.model, files };
 }
 
 /** Preserves text-to-video, image-to-video and video editing through one xAI job transport. */
@@ -23,10 +21,11 @@ export async function generateVideo(input: VideoRequest & { model: string }): Pr
   if (input.resolution && !['480p', '720p'].includes(input.resolution)) throw new Error('视频分辨率应为 480p 或 720p。');
   if (input.duration !== undefined && (!Number.isInteger(input.duration) || input.duration < 1 || input.duration > 15)) throw new Error('视频时长应为 1–15 秒的整数。');
   const key = await apiKey('XAI_API_KEY');
-  const body = { model: input.model, prompt: input.prompt, ...(input.reference_image ? { image: { url: await videoImage(input.reference_image) } } : {}), ...(input.reference_video ? { video_url: input.reference_video } : { aspect_ratio: input.aspect_ratio === undefined ? '16:9' : input.aspect_ratio, resolution: input.resolution === undefined ? '480p' : input.resolution, duration: input.duration === undefined ? 5 : input.duration }) };
-  const created = await request<{ request_id?: string }>('https://api.x.ai/v1/videos/generations', key, body);
+  const body = { model: input.model, prompt: input.prompt, ...(input.reference_image ? { image: { url: await dataUrl(input.reference_image) } } : {}), ...(input.reference_video ? { video_url: input.reference_video } : { aspect_ratio: input.aspect_ratio === undefined ? '16:9' : input.aspect_ratio, resolution: input.resolution === undefined ? '480p' : input.resolution, duration: input.duration === undefined ? 5 : input.duration }) };
+  const created = await request<{ request_id?: string }>(await endpoint('xai', 'videos/generations'), key, body);
   const id = requiredString(created.request_id, 'request_id');
-  const completed = await poll(() => request<{ status: string; video?: { url?: string } }>(`https://api.x.ai/v1/videos/${encodeURIComponent(id)}`, key), value => {
+  const statusUrl = await endpoint('xai', `videos/${encodeURIComponent(id)}`);
+  const completed = await poll(() => request<{ status: string; video?: { url?: string } }>(statusUrl, key), value => {
     switch (value.status) {
       case 'done': return 'done';
       case 'pending': case 'processing': return 'pending';

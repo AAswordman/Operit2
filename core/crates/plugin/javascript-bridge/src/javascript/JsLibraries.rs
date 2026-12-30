@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use once_cell::race::OnceBox;
 
 use crate::javascript::JsAssetLoader::{
     loadAndroidUtilsJs, loadOkHttp3Js, loadPluginConfigJs, loadRuntimeContextJs, loadUINodeJs,
@@ -183,8 +183,8 @@ pub fn getJsThirdPartyLibraries() -> String {
 #[allow(non_snake_case)]
 /// Builds the host-backed JavaScript bootstrap and scoped runtime services.
 pub fn buildRuntimeBootstrapScript() -> &'static str {
-    static SOURCE: OnceLock<String> = OnceLock::new();
-    SOURCE.get_or_init(assembleRuntimeBootstrapScript).as_str()
+    static SOURCE: OnceBox<String> = OnceBox::new();
+    SOURCE.get_or_init(|| Box::new(assembleRuntimeBootstrapScript())).as_str()
 }
 
 /// Assembles immutable runtime sources once, independently of page identity and host bindings.

@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
+use arc_swap::{ArcSwap, ArcSwapOption};
+use operit_host_api::AtomicCounter::AtomicU64;
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::RuntimeStorageHost;
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
@@ -150,14 +152,11 @@ pub struct FlowCancellation {
     inner: Arc<FlowCancellationInner>,
 }
 
-struct FlowCancellationInner {
-    cancelled: AtomicBool,
-    hooks: Mutex<FlowCancellationHooks>,
-}
+type FlowCancellationCallback = Arc<dyn Fn() + Send + Sync>;
 
-struct FlowCancellationHooks {
-    nextId: usize,
-    callbacks: HashMap<usize, Arc<dyn Fn() + Send + Sync>>,
+struct FlowCancellationInner {
+    nextId: AtomicUsize,
+    hooks: arc_swap::ArcSwapOption<HashMap<usize, FlowCancellationCallback>>,
 }
 
 /// Guard that unregisters a flow cancellation hook when dropped.
@@ -205,11 +204,8 @@ impl FlowCancellation {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(FlowCancellationInner {
-                cancelled: AtomicBool::new(false),
-                hooks: Mutex::new(FlowCancellationHooks {
-                    nextId: 0,
-                    callbacks: HashMap::new(),
-                }),
+                nextId: AtomicUsize::new(0),
+                hooks: arc_swap::ArcSwapOption::from_pointee(HashMap::new()),
             }),
         }
     }
@@ -218,19 +214,8 @@ impl FlowCancellation {
     ///
     /// Calling this more than once has no additional effect.
     pub fn cancel(&self) {
-        if self.inner.cancelled.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let callbacks = self
-            .inner
-            .hooks
-            .lock()
-            .expect("FlowCancellation hooks mutex must not be poisoned")
-            .callbacks
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        for callback in callbacks {
+        let callbacks = self.inner.hooks.swap(None);
+        for callback in callbacks.iter().flat_map(|hooks| hooks.values()) {
             callback();
         }
     }
@@ -238,7 +223,7 @@ impl FlowCancellation {
     #[allow(non_snake_case)]
     /// Returns whether this collector lifetime has been cancelled.
     pub fn isCancelled(&self) -> bool {
-        self.inner.cancelled.load(Ordering::SeqCst)
+        self.inner.hooks.load().is_none()
     }
 
     #[allow(non_snake_case)]
@@ -251,26 +236,22 @@ impl FlowCancellation {
         &self,
         callback: impl Fn() + Send + Sync + 'static,
     ) -> FlowCancellationHook {
-        let callback = Arc::new(callback);
-        let mut hooks = self
-            .inner
-            .hooks
-            .lock()
-            .expect("FlowCancellation hooks mutex must not be poisoned");
-        if self.isCancelled() {
-            drop(hooks);
+        let callback: FlowCancellationCallback = Arc::new(callback);
+        let id = self.inner.nextId.fetch_add(1, Ordering::Relaxed);
+        let previous = self.inner.hooks.rcu(|current| {
+            let mut hooks = current.as_deref().cloned()?;
+            hooks.insert(id, callback.clone());
+            Some(Arc::new(hooks))
+        });
+        let id = if previous.is_some() {
+            Some(id)
+        } else {
             callback();
-            return FlowCancellationHook {
-                cancellation: Arc::downgrade(&self.inner),
-                id: None,
-            };
-        }
-        let id = hooks.nextId;
-        hooks.nextId += 1;
-        hooks.callbacks.insert(id, callback);
+            None
+        };
         FlowCancellationHook {
             cancellation: Arc::downgrade(&self.inner),
-            id: Some(id),
+            id,
         }
     }
 }
@@ -283,12 +264,11 @@ impl Drop for FlowCancellationHook {
         let Some(inner) = self.cancellation.upgrade() else {
             return;
         };
-        {
-            let hooks = inner.hooks.lock();
-            if let Ok(mut hooks) = hooks {
-                hooks.callbacks.remove(&id);
-            }
-        }
+        inner.hooks.rcu(|current| {
+            let mut hooks = current.as_deref().cloned()?;
+            hooks.remove(&id);
+            Some(Arc::new(hooks))
+        });
     }
 }
 
@@ -449,7 +429,7 @@ impl<T> Flow<T> {
         initialValue: T,
     ) -> StateFlow<T>
     where
-        T: Clone + PartialEq + Send + 'static,
+        T: Clone + PartialEq + Send + Sync + 'static,
     {
         let stateFlow = StateFlow::new(initialValue);
         let cancellation = FlowCancellation::new();
@@ -493,39 +473,54 @@ pub struct StateFlow<T> {
 }
 
 struct StateFlowInner<T> {
-    value: Mutex<T>,
-    projections: Mutex<HashMap<(&'static str, std::any::TypeId), StateProjection<T>>>,
-    version: Mutex<u64>,
-    subscribers: Mutex<StateFlowSubscribers<T>>,
-    upstreamSubscription: Mutex<Option<FlowSubscription>>,
-    upstreamStateSubscriptions: Mutex<Vec<StateFlowUpstreamSubscription>>,
+    snapshot: ArcSwap<StateFlowSnapshot<T>>,
+    nextSubscriberId: AtomicUsize,
+    subscribers: ArcSwap<HashMap<usize, Arc<StateFlowDispatch<T>>>>,
+    upstreamSubscription: ArcSwapOption<tokio::sync::Mutex<FlowSubscription>>,
+    upstreamStateSubscriptions: ArcSwap<Vec<Arc<tokio::sync::Mutex<StateFlowUpstreamSubscription>>>>,
 }
 
-/// Rebuilds an owner's immutable projection when its source revision changes.
-struct StateProjection<T> {
-    value: Box<dyn std::any::Any + Send + Sync>,
-    project: Box<dyn Fn(&T) -> Box<dyn std::any::Any + Send + Sync> + Send + Sync>,
+type StateProjectionKey = (&'static str, std::any::TypeId);
+type StateProjectionValue = Arc<dyn std::any::Any + Send + Sync>;
+type StateProjector<T> = Arc<dyn Fn(&T) -> StateProjectionValue + Send + Sync>;
+
+struct StateFlowSnapshot<T> {
+    value: Arc<T>,
+    version: u64,
+    projections: HashMap<StateProjectionKey, (StateProjectionValue, StateProjector<T>)>,
 }
 
-struct StateFlowSubscribers<T> {
-    nextId: usize,
-    callbacks: HashMap<usize, Arc<Mutex<StateFlowSubscriber<T>>>>,
+struct StateFlowDispatch<T> {
+    pending: AtomicBool,
+    subscriber: tokio::sync::Mutex<StateFlowSubscriber<T>>,
 }
 
-/// Serializes one observer without retaining another copy of its state value.
 struct StateFlowSubscriber<T> {
     callback: Box<dyn FnMut(T) + Send>,
     lastVersion: Option<u64>,
 }
 
-impl<T> StateFlowSubscriber<T> {
-    /// Delivers a snapshot only when this observer has not received its revision.
-    fn emit(&mut self, (value, version): (T, u64)) {
-        if self.lastVersion.is_some_and(|previous| previous >= version) {
-            return;
+impl<T: Clone + PartialEq + Sync> StateFlowDispatch<T> {
+    /// Delivers pending state revisions serially without waiting for an active callback.
+    fn notify(&self, flow: &StateFlow<T>) {
+        self.pending.store(true, Ordering::SeqCst);
+        loop {
+            let Ok(mut subscriber) = self.subscriber.try_lock() else {
+                return;
+            };
+            while self.pending.swap(false, Ordering::SeqCst) {
+                let (value, version) = flow.versionedValue();
+                if subscriber.lastVersion.is_none_or(|previous| previous < version) {
+                    subscriber.lastVersion = Some(version);
+                    (subscriber.callback)(value);
+                }
+            }
+            drop(subscriber);
+            // A notifier can publish while the last owner is releasing its callback.
+            if !self.pending.load(Ordering::SeqCst) {
+                return;
+            }
         }
-        self.lastVersion = Some(version);
-        (self.callback)(value);
     }
 }
 
@@ -534,14 +529,14 @@ struct StateFlowUpstreamSubscription {
 }
 
 impl StateFlowUpstreamSubscription {
+    /// Retains an upstream subscription until its derived state is dropped.
     fn new(cancel: impl FnOnce() + Send + 'static) -> Self {
-        Self {
-            cancel: Some(Box::new(cancel)),
-        }
+        Self { cancel: Some(Box::new(cancel)) }
     }
 }
 
 impl Drop for StateFlowUpstreamSubscription {
+    /// Detaches the upstream subscription.
     fn drop(&mut self) {
         if let Some(cancel) = self.cancel.take() {
             cancel();
@@ -551,47 +546,55 @@ impl Drop for StateFlowUpstreamSubscription {
 
 impl<T> StateFlow<T>
 where
-    T: Clone + PartialEq,
+    T: Clone + PartialEq + Sync,
 {
     /// Creates a state flow with an initial value.
     pub fn new(initialValue: T) -> Self {
         Self {
             inner: Arc::new(StateFlowInner {
-                value: Mutex::new(initialValue),
-                projections: Mutex::new(HashMap::new()),
-                version: Mutex::new(0),
-                subscribers: Mutex::new(StateFlowSubscribers {
-                    nextId: 0,
-                    callbacks: HashMap::new(),
+                snapshot: ArcSwap::from_pointee(StateFlowSnapshot {
+                    value: Arc::new(initialValue),
+                    version: 0,
+                    projections: HashMap::new(),
                 }),
-                upstreamSubscription: Mutex::new(None),
-                upstreamStateSubscriptions: Mutex::new(Vec::new()),
+                nextSubscriberId: AtomicUsize::new(0),
+                subscribers: ArcSwap::from_pointee(HashMap::new()),
+                upstreamSubscription: ArcSwapOption::const_empty(),
+                upstreamStateSubscriptions: ArcSwap::from_pointee(Vec::new()),
             }),
         }
     }
 
+    /// Replaces the collector whose lifetime is bound to this derived flow.
     #[allow(non_snake_case)]
     fn setUpstreamSubscription(&self, subscription: FlowSubscription) {
-        *self
-            .inner
-            .upstreamSubscription
-            .lock()
-            .expect("StateFlow upstream subscription mutex must not be poisoned") =
-            Some(subscription);
+        self.inner.upstreamSubscription.store(Some(Arc::new(tokio::sync::Mutex::new(subscription))));
     }
 
+    /// Give external sources a non-owning target and detach them with the last reader.
+    pub(crate) fn weakTarget(&self) -> impl Fn() -> Option<Self> + Send + Sync + 'static
+    where T: Send + 'static {
+        let target = Arc::downgrade(&self.inner);
+        move || target.upgrade().map(|inner| Self { inner })
+    }
+
+    /// Tie an external observation to this flow rather than to its source's lifetime.
+    pub(crate) fn onDetach(&self, cancel: impl FnOnce() + Send + 'static) {
+        self.addUpstreamStateSubscription(StateFlowUpstreamSubscription::new(cancel));
+    }
+
+    /// Retains an upstream observation until the derived flow is dropped.
     #[allow(non_snake_case)]
     fn addUpstreamStateSubscription(&self, subscription: StateFlowUpstreamSubscription) {
-        self.inner
-            .upstreamStateSubscriptions
-            .lock()
-            .expect("StateFlow upstream state subscription mutex must not be poisoned")
-            .push(subscription);
+        let subscription = Arc::new(tokio::sync::Mutex::new(subscription));
+        self.inner.upstreamStateSubscriptions.rcu(|current| {
+            let mut subscriptions = (**current).clone();
+            subscriptions.push(subscription.clone());
+            subscriptions
+        });
     }
 
     /// Binds an upstream collector's cancellation to this derived state's owner.
-    /// Uses the same subscription ownership as `Flow::stateIn`; the returned
-    /// callback updates the state without keeping an abandoned sharing job alive.
     #[allow(non_snake_case)]
     pub fn upstreamCollector(
         &self,
@@ -621,45 +624,44 @@ where
         self
     }
 
-    /// Reuses a named projection of the current revision without cloning its source value.
+    /// Reuses a named projection of the current revision.
     /// A projection key and result type must identify one context-free transformation.
     #[allow(non_snake_case)]
     pub fn cachedProjection<R: Clone + Send + Sync + 'static>(
         &self, key: &'static str, project: impl Fn(&T) -> R + Send + Sync + 'static,
     ) -> R {
-        let value = self.inner.value.lock().expect("StateFlow value mutex must not be poisoned");
-        let mut projections = self.inner.projections.lock().expect("StateFlow projection mutex must not be poisoned");
-        projections.entry((key, std::any::TypeId::of::<R>()))
-            .or_insert_with(|| StateProjection {
-                value: Box::new(project(&value)),
-                project: Box::new(move |value| Box::new(project(value))),
-            })
-            .value.downcast_ref::<R>().expect("projection result type must match its key").clone()
+        let key = (key, std::any::TypeId::of::<R>());
+        let project: StateProjector<T> = Arc::new(move |value| Arc::new(project(value)));
+        loop {
+            let current = self.inner.snapshot.load_full();
+            if let Some((value, _)) = current.projections.get(&key) {
+                return value.downcast_ref::<R>().expect("projection result type must match its key").clone();
+            }
+            let value = project(&current.value);
+            let mut projections = current.projections.clone();
+            projections.insert(key, (value.clone(), project.clone()));
+            let next = Arc::new(StateFlowSnapshot {
+                value: current.value.clone(),
+                version: current.version,
+                projections,
+            });
+            let previous = self.inner.snapshot.compare_and_swap(&current, next);
+            if Arc::ptr_eq(&previous, &current) {
+                return value.downcast_ref::<R>().expect("projection result type must match its key").clone();
+            }
+        }
     }
 
     /// Returns the current state value.
     pub fn value(&self) -> T {
-        self.inner
-            .value
-            .lock()
-            .expect("StateFlow value mutex must not be poisoned")
-            .clone()
+        self.inner.snapshot.load().value.as_ref().clone()
     }
 
-    /// Reads a value and its publication revision under the writer's lock order.
+    /// Reads a state value and publication revision from the same immutable snapshot.
     #[allow(non_snake_case)]
     pub fn versionedValue(&self) -> (T, u64) {
-        let value = self
-            .inner
-            .value
-            .lock()
-            .expect("StateFlow value mutex must not be poisoned");
-        let version = *self
-            .inner
-            .version
-            .lock()
-            .expect("StateFlow version mutex must not be poisoned");
-        (value.clone(), version)
+        let snapshot = self.inner.snapshot.load();
+        (snapshot.value.as_ref().clone(), snapshot.version)
     }
 
     /// Reads the current state value.
@@ -672,90 +674,45 @@ where
     where
         P: Fn(&T) -> bool,
     {
-        let value = self.first()?;
-        if predicate(&value) {
-            Ok(Some(value))
-        } else {
-            Ok(None)
-        }
+        let value = self.value();
+        Ok(predicate(&value).then_some(value))
     }
 
     /// Updates the current value and notifies collectors when it changed.
     pub fn set_value(&self, value: T) {
-        let mut guard = self
-            .inner
-            .value
-            .lock()
-            .expect("StateFlow value mutex must not be poisoned");
-        if *guard == value {
-            return;
-        }
-        for projection in self.inner.projections.lock().expect("StateFlow projection mutex must not be poisoned").values_mut() {
-            projection.value = (projection.project)(&value);
-        }
-        *guard = value;
-        let mut version = self
-            .inner
-            .version
-            .lock()
-            .expect("StateFlow version mutex must not be poisoned");
-        *version += 1;
-        drop(version);
-        drop(guard);
-        let subscribers = self
-            .inner
-            .subscribers
-            .lock()
-            .expect("StateFlow subscribers mutex must not be poisoned")
-            .callbacks
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
-        for subscriber in subscribers {
-            if let Ok(mut subscriber) = subscriber.lock() {
-                // A later writer may have published while this callback was busy.
-                subscriber.emit(self.versionedValue());
-            }
-        }
+        let value = Arc::new(value);
+        self.updateSnapshot(|current| (current != value.as_ref()).then(|| value.clone()));
     }
 
     /// Updates the current value only when the current value equals `expect`.
     pub fn compare_and_set(&self, expect: T, update: T) -> bool {
-        let mut guard = self
-            .inner
-            .value
-            .lock()
-            .expect("StateFlow value mutex must not be poisoned");
-        if *guard == expect {
-            for projection in self.inner.projections.lock().expect("StateFlow projection mutex must not be poisoned").values_mut() {
-                projection.value = (projection.project)(&update);
-            }
-            *guard = update;
-            let mut version = self
-                .inner
-                .version
-                .lock()
-                .expect("StateFlow version mutex must not be poisoned");
-            *version += 1;
-            drop(version);
-            drop(guard);
-            let subscribers = self
-                .inner
-                .subscribers
-                .lock()
-                .expect("StateFlow subscribers mutex must not be poisoned")
-                .callbacks
-                .values()
-                .cloned()
-                .collect::<Vec<_>>();
-            for subscriber in subscribers {
-                if let Ok(mut subscriber) = subscriber.lock() {
-                    subscriber.emit(self.versionedValue());
+        let update = Arc::new(update);
+        self.updateSnapshot(|current| (current == &expect).then(|| update.clone()))
+    }
+
+    /// Atomically applies a retryable snapshot transformation and then observes the publication.
+    fn updateSnapshot(&self, update: impl Fn(&T) -> Option<Arc<T>>) -> bool {
+        loop {
+            let current = self.inner.snapshot.load_full();
+            let Some(value) = update(&current.value) else {
+                return false;
+            };
+            let projections = current.projections.iter()
+                .map(|(key, (_, project))| (*key, (project(&value), project.clone())))
+                .collect();
+            let next = Arc::new(StateFlowSnapshot {
+                value,
+                version: current.version + 1,
+                projections,
+            });
+            let previous = self.inner.snapshot.compare_and_swap(&current, next);
+            if Arc::ptr_eq(&previous, &current) {
+                let subscribers = self.inner.subscribers.load_full();
+                for subscriber in subscribers.values() {
+                    subscriber.notify(self);
                 }
+                return true;
             }
-            true
-        } else {
-            false
         }
     }
 
@@ -764,68 +721,52 @@ where
     where
         F: FnMut(T) + Send + 'static,
     {
-        let callback = Arc::new(Mutex::new(StateFlowSubscriber {
-            callback: Box::new(subscriber),
-            lastVersion: None,
-        }));
-        if let Ok(mut subscriber) = callback.lock() {
-            subscriber.emit(self.versionedValue());
-        }
-        let mut subscribers = self
-            .inner
-            .subscribers
-            .lock()
-            .expect("StateFlow subscribers mutex must not be poisoned");
-        let id = subscribers.nextId;
-        subscribers.nextId += 1;
-        subscribers.callbacks.insert(id, callback.clone());
-        drop(subscribers);
-        // Reconcile after registration so an update during the initial callback
-        // cannot leave a live observer permanently holding the old snapshot.
-        if let Ok(mut subscriber) = callback.lock() {
-            subscriber.emit(self.versionedValue());
-        }
+        let dispatch = Arc::new(StateFlowDispatch {
+            pending: AtomicBool::new(false),
+            subscriber: tokio::sync::Mutex::new(StateFlowSubscriber {
+                callback: Box::new(subscriber),
+                lastVersion: None,
+            }),
+        });
+        dispatch.notify(self);
+        let id = self.inner.nextSubscriberId.fetch_add(1, Ordering::Relaxed);
+        self.inner.subscribers.rcu(|current| {
+            let mut subscribers = (**current).clone();
+            subscribers.insert(id, dispatch.clone());
+            subscribers
+        });
+        // Reconcile a publication made during the initial callback.
+        dispatch.notify(self);
         id
     }
 
     /// Removes a previously registered state-flow subscriber.
     pub fn unsubscribe(&self, subscriptionId: usize) {
-        let mut subscribers = self
-            .inner
-            .subscribers
-            .lock()
-            .expect("StateFlow subscribers mutex must not be poisoned");
-        subscribers.callbacks.remove(&subscriptionId);
+        self.inner.subscribers.rcu(|current| {
+            let mut subscribers = (**current).clone();
+            subscribers.remove(&subscriptionId);
+            subscribers
+        });
     }
 
     /// Derives a new state flow by transforming each source value.
     pub fn map<U, F>(&self, transform: F) -> StateFlow<U>
     where
         T: Send + 'static,
-        U: Clone + PartialEq + Send + 'static,
+        U: Clone + PartialEq + Send + Sync + 'static,
         F: Fn(T) -> U + Send + Sync + 'static,
     {
-        let transform = Arc::new(transform);
         let initialValue = self.value();
-        let latest = Arc::new(Mutex::new(initialValue.clone()));
-        let stateFlow = StateFlow::new(transform(initialValue));
+        let stateFlow = StateFlow::new(transform(initialValue.clone()));
         let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
+        let mut latest = initialValue;
         let subscriptionId = self.subscribe(move |value| {
-            let Some(inner) = target.upgrade() else {
-                return;
-            };
-            {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow map latest mutex must not be poisoned");
-                if *latest == value {
-                    return;
+            if let Some(inner) = target.upgrade() {
+                if latest != value {
+                    latest = value.clone();
+                    StateFlow { inner }.set_value(transform(value));
                 }
-                *latest = value.clone();
             }
-            StateFlow { inner }.set_value(transformForSubscriber(value));
         });
         let source = self.clone();
         stateFlow.addUpstreamStateSubscription(StateFlowUpstreamSubscription::new(move || {
@@ -835,26 +776,32 @@ where
     }
 }
 
-fn setCombinedStateFlowValue<T>(target: &Weak<StateFlowInner<T>>, value: T)
-where
-    T: Clone + PartialEq,
+/// Records a combined input when its source publishes a different value.
+fn subscribeCombinedSource<S, T>(
+    combined: &StateFlow<T>,
+    source: &StateFlow<S>,
+    field: impl Fn(&mut T) -> &mut S + Send + 'static,
+) where
+    S: Clone + PartialEq + Send + Sync + 'static,
+    T: Clone + PartialEq + Send + Sync + 'static,
 {
-    let Some(inner) = target.upgrade() else {
-        return;
-    };
-    StateFlow { inner }.set_value(value);
-}
-
-fn subscribeCombinedSource<S, R, F>(stateFlow: &StateFlow<R>, source: &StateFlow<S>, subscriber: F)
-where
-    S: Clone + PartialEq + Send + 'static,
-    R: Clone + PartialEq,
-    F: FnMut(S) + Send + 'static,
-{
-    let subscriptionId = source.subscribe(subscriber);
-    let sourceForSubscription = source.clone();
-    stateFlow.addUpstreamStateSubscription(StateFlowUpstreamSubscription::new(move || {
-        sourceForSubscription.unsubscribe(subscriptionId);
+    let target = Arc::downgrade(&combined.inner);
+    let subscriptionId = source.subscribe(move |value| {
+        if let Some(inner) = target.upgrade() {
+            StateFlow { inner }.updateSnapshot(|current| {
+                let mut next = current.clone();
+                let entry = field(&mut next);
+                if *entry == value {
+                    return None;
+                }
+                *entry = value.clone();
+                Some(Arc::new(next))
+            });
+        }
+    });
+    let source = source.clone();
+    combined.addUpstreamStateSubscription(StateFlowUpstreamSubscription::new(move || {
+        source.unsubscribe(subscriptionId);
     }));
 }
 
@@ -865,65 +812,16 @@ pub fn combine2<A, B, R, F>(
     transform: F,
 ) -> StateFlow<R>
 where
-    A: Clone + PartialEq + Send + 'static,
-    B: Clone + PartialEq + Send + 'static,
-    R: Clone + PartialEq + Send + 'static,
+    A: Clone + PartialEq + Send + Sync + 'static,
+    B: Clone + PartialEq + Send + Sync + 'static,
+    R: Clone + PartialEq + Send + Sync + 'static,
     F: Fn(A, B) -> R + Send + Sync + 'static,
 {
-    let transform = Arc::new(transform);
-    let latest = Arc::new(Mutex::new((source1.value(), source2.value())));
-    let initialValue = {
-        let latest = latest
-            .lock()
-            .expect("StateFlow combine latest mutex must not be poisoned");
-        transform(latest.0.clone(), latest.1.clone())
-    };
-    let stateFlow = StateFlow::new(initialValue);
-
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source1, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.0 == value {
-                    return;
-                }
-                latest.0 = value;
-                transformForSubscriber(latest.0.clone(), latest.1.clone())
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source2, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.1 == value {
-                    return;
-                }
-                latest.1 = value;
-                transformForSubscriber(latest.0.clone(), latest.1.clone())
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-
-    stateFlow
+    let combined = StateFlow::new((source1.value(), source2.value()));
+    let state = combined.map(move |(a, b)| transform(a, b));
+    subscribeCombinedSource(&combined, source1, |state| &mut state.0);
+    subscribeCombinedSource(&combined, source2, |state| &mut state.1);
+    state
 }
 
 /// Combines three state flows into one derived state flow.
@@ -934,91 +832,18 @@ pub fn combine3<A, B, C, R, F>(
     transform: F,
 ) -> StateFlow<R>
 where
-    A: Clone + PartialEq + Send + 'static,
-    B: Clone + PartialEq + Send + 'static,
-    C: Clone + PartialEq + Send + 'static,
-    R: Clone + PartialEq + Send + 'static,
+    A: Clone + PartialEq + Send + Sync + 'static,
+    B: Clone + PartialEq + Send + Sync + 'static,
+    C: Clone + PartialEq + Send + Sync + 'static,
+    R: Clone + PartialEq + Send + Sync + 'static,
     F: Fn(A, B, C) -> R + Send + Sync + 'static,
 {
-    let transform = Arc::new(transform);
-    let latest = Arc::new(Mutex::new((
-        source1.value(),
-        source2.value(),
-        source3.value(),
-    )));
-    let initialValue = {
-        let latest = latest
-            .lock()
-            .expect("StateFlow combine latest mutex must not be poisoned");
-        transform(latest.0.clone(), latest.1.clone(), latest.2.clone())
-    };
-    let stateFlow = StateFlow::new(initialValue);
-
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source1, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.0 == value {
-                    return;
-                }
-                latest.0 = value;
-                transformForSubscriber(latest.0.clone(), latest.1.clone(), latest.2.clone())
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source2, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.1 == value {
-                    return;
-                }
-                latest.1 = value;
-                transformForSubscriber(latest.0.clone(), latest.1.clone(), latest.2.clone())
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source3, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.2 == value {
-                    return;
-                }
-                latest.2 = value;
-                transformForSubscriber(latest.0.clone(), latest.1.clone(), latest.2.clone())
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-
-    stateFlow
+    let combined = StateFlow::new((source1.value(), source2.value(), source3.value()));
+    let state = combined.map(move |(a, b, c)| transform(a, b, c));
+    subscribeCombinedSource(&combined, source1, |state| &mut state.0);
+    subscribeCombinedSource(&combined, source2, |state| &mut state.1);
+    subscribeCombinedSource(&combined, source3, |state| &mut state.2);
+    state
 }
 
 /// Combines four state flows into one derived state flow.
@@ -1030,139 +855,20 @@ pub fn combine4<A, B, C, D, R, F>(
     transform: F,
 ) -> StateFlow<R>
 where
-    A: Clone + PartialEq + Send + 'static,
-    B: Clone + PartialEq + Send + 'static,
-    C: Clone + PartialEq + Send + 'static,
-    D: Clone + PartialEq + Send + 'static,
-    R: Clone + PartialEq + Send + 'static,
+    A: Clone + PartialEq + Send + Sync + 'static,
+    B: Clone + PartialEq + Send + Sync + 'static,
+    C: Clone + PartialEq + Send + Sync + 'static,
+    D: Clone + PartialEq + Send + Sync + 'static,
+    R: Clone + PartialEq + Send + Sync + 'static,
     F: Fn(A, B, C, D) -> R + Send + Sync + 'static,
 {
-    let transform = Arc::new(transform);
-    let latest = Arc::new(Mutex::new((
-        source1.value(),
-        source2.value(),
-        source3.value(),
-        source4.value(),
-    )));
-    let initialValue = {
-        let latest = latest
-            .lock()
-            .expect("StateFlow combine latest mutex must not be poisoned");
-        transform(
-            latest.0.clone(),
-            latest.1.clone(),
-            latest.2.clone(),
-            latest.3.clone(),
-        )
-    };
-    let stateFlow = StateFlow::new(initialValue);
-
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source1, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.0 == value {
-                    return;
-                }
-                latest.0 = value;
-                transformForSubscriber(
-                    latest.0.clone(),
-                    latest.1.clone(),
-                    latest.2.clone(),
-                    latest.3.clone(),
-                )
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source2, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.1 == value {
-                    return;
-                }
-                latest.1 = value;
-                transformForSubscriber(
-                    latest.0.clone(),
-                    latest.1.clone(),
-                    latest.2.clone(),
-                    latest.3.clone(),
-                )
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source3, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.2 == value {
-                    return;
-                }
-                latest.2 = value;
-                transformForSubscriber(
-                    latest.0.clone(),
-                    latest.1.clone(),
-                    latest.2.clone(),
-                    latest.3.clone(),
-                )
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source4, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.3 == value {
-                    return;
-                }
-                latest.3 = value;
-                transformForSubscriber(
-                    latest.0.clone(),
-                    latest.1.clone(),
-                    latest.2.clone(),
-                    latest.3.clone(),
-                )
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-
-    stateFlow
+    let combined = StateFlow::new((source1.value(), source2.value(), source3.value(), source4.value()));
+    let state = combined.map(move |(a, b, c, d)| transform(a, b, c, d));
+    subscribeCombinedSource(&combined, source1, |state| &mut state.0);
+    subscribeCombinedSource(&combined, source2, |state| &mut state.1);
+    subscribeCombinedSource(&combined, source3, |state| &mut state.2);
+    subscribeCombinedSource(&combined, source4, |state| &mut state.3);
+    state
 }
 
 /// Combines five state flows into one derived state flow.
@@ -1175,178 +881,27 @@ pub fn combine5<A, B, C, D, E, R, F>(
     transform: F,
 ) -> StateFlow<R>
 where
-    A: Clone + PartialEq + Send + 'static,
-    B: Clone + PartialEq + Send + 'static,
-    C: Clone + PartialEq + Send + 'static,
-    D: Clone + PartialEq + Send + 'static,
-    E: Clone + PartialEq + Send + 'static,
-    R: Clone + PartialEq + Send + 'static,
+    A: Clone + PartialEq + Send + Sync + 'static,
+    B: Clone + PartialEq + Send + Sync + 'static,
+    C: Clone + PartialEq + Send + Sync + 'static,
+    D: Clone + PartialEq + Send + Sync + 'static,
+    E: Clone + PartialEq + Send + Sync + 'static,
+    R: Clone + PartialEq + Send + Sync + 'static,
     F: Fn(A, B, C, D, E) -> R + Send + Sync + 'static,
 {
-    let transform = Arc::new(transform);
-    let latest = Arc::new(Mutex::new((
-        source1.value(),
-        source2.value(),
-        source3.value(),
-        source4.value(),
-        source5.value(),
-    )));
-    let initialValue = {
-        let latest = latest
-            .lock()
-            .expect("StateFlow combine latest mutex must not be poisoned");
-        transform(
-            latest.0.clone(),
-            latest.1.clone(),
-            latest.2.clone(),
-            latest.3.clone(),
-            latest.4.clone(),
-        )
-    };
-    let stateFlow = StateFlow::new(initialValue);
-
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source1, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.0 == value {
-                    return;
-                }
-                latest.0 = value;
-                transformForSubscriber(
-                    latest.0.clone(),
-                    latest.1.clone(),
-                    latest.2.clone(),
-                    latest.3.clone(),
-                    latest.4.clone(),
-                )
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source2, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.1 == value {
-                    return;
-                }
-                latest.1 = value;
-                transformForSubscriber(
-                    latest.0.clone(),
-                    latest.1.clone(),
-                    latest.2.clone(),
-                    latest.3.clone(),
-                    latest.4.clone(),
-                )
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source3, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.2 == value {
-                    return;
-                }
-                latest.2 = value;
-                transformForSubscriber(
-                    latest.0.clone(),
-                    latest.1.clone(),
-                    latest.2.clone(),
-                    latest.3.clone(),
-                    latest.4.clone(),
-                )
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source4, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.3 == value {
-                    return;
-                }
-                latest.3 = value;
-                transformForSubscriber(
-                    latest.0.clone(),
-                    latest.1.clone(),
-                    latest.2.clone(),
-                    latest.3.clone(),
-                    latest.4.clone(),
-                )
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-    {
-        let target = Arc::downgrade(&stateFlow.inner);
-        let latestForSubscriber = Arc::clone(&latest);
-        let transformForSubscriber = Arc::clone(&transform);
-        subscribeCombinedSource(&stateFlow, source5, move |value| {
-            if target.upgrade().is_none() {
-                return;
-            }
-            let combinedValue = {
-                let mut latest = latestForSubscriber
-                    .lock()
-                    .expect("StateFlow combine latest mutex must not be poisoned");
-                if latest.4 == value {
-                    return;
-                }
-                latest.4 = value;
-                transformForSubscriber(
-                    latest.0.clone(),
-                    latest.1.clone(),
-                    latest.2.clone(),
-                    latest.3.clone(),
-                    latest.4.clone(),
-                )
-            };
-            setCombinedStateFlowValue(&target, combinedValue);
-        });
-    }
-
-    stateFlow
+    let combined = StateFlow::new((source1.value(), source2.value(), source3.value(), source4.value(), source5.value()));
+    let state = combined.map(move |(a, b, c, d, e)| transform(a, b, c, d, e));
+    subscribeCombinedSource(&combined, source1, |state| &mut state.0);
+    subscribeCombinedSource(&combined, source2, |state| &mut state.1);
+    subscribeCombinedSource(&combined, source3, |state| &mut state.2);
+    subscribeCombinedSource(&combined, source4, |state| &mut state.3);
+    subscribeCombinedSource(&combined, source5, |state| &mut state.4);
+    state
 }
 
 impl<T> FlowLike<T> for StateFlow<T>
 where
-    T: Clone + PartialEq,
+    T: Clone + PartialEq + Sync,
 {
     fn first(&self) -> FlowResult<T> {
         StateFlow::first(self)
@@ -1355,7 +910,7 @@ where
 
 impl<T> StateFlowLike<T> for StateFlow<T>
 where
-    T: Clone + PartialEq,
+    T: Clone + PartialEq + Sync,
 {
     fn value(&self) -> T {
         StateFlow::value(self)
@@ -1370,7 +925,7 @@ pub struct MutableStateFlow<T> {
 
 impl<T> MutableStateFlow<T>
 where
-    T: Clone + PartialEq,
+    T: Clone + PartialEq + Sync,
 {
     /// Creates a mutable state flow with an initial value.
     pub fn new(initialValue: T) -> Self {
@@ -1440,7 +995,7 @@ where
 
 impl<T> FlowLike<T> for MutableStateFlow<T>
 where
-    T: Clone + PartialEq,
+    T: Clone + PartialEq + Sync,
 {
     fn first(&self) -> FlowResult<T> {
         MutableStateFlow::first(self)
@@ -1449,7 +1004,7 @@ where
 
 impl<T> StateFlowLike<T> for MutableStateFlow<T>
 where
-    T: Clone + PartialEq,
+    T: Clone + PartialEq + Sync,
 {
     fn value(&self) -> T {
         MutableStateFlow::value(self)
@@ -1458,7 +1013,7 @@ where
 
 impl<T> MutableStateFlowLike<T> for MutableStateFlow<T>
 where
-    T: Clone + PartialEq,
+    T: Clone + PartialEq + Sync,
 {
     fn set_value(&self, value: T) {
         MutableStateFlow::set_value(self, value);
@@ -1750,7 +1305,7 @@ pub fn emptyPreferences() -> Preferences {
 /// Creates a mutable state flow.
 pub fn mutableStateFlow<T>(initialValue: T) -> MutableStateFlow<T>
 where
-    T: Clone + PartialEq,
+    T: Clone + PartialEq + Sync,
 {
     MutableStateFlow::new(initialValue)
 }
@@ -1769,7 +1324,7 @@ pub struct PreferencesDataStore {
     pub(crate) path: PathBuf,
     pub(crate) storagePath: String,
     pub(crate) storageHost: Arc<dyn RuntimeStorageHost>,
-    pub(crate) encryption: Option<Arc<OnceLock<PreferencesEncryption>>>,
+    pub(crate) encryption: Option<Arc<ArcSwapOption<PreferencesEncryption>>>,
     pub(crate) syncOperationStore: Option<SyncOperationStore>,
     pub(crate) syncDescriptor: Option<PreferencesSyncDescriptor>,
     changeSignal: Arc<PreferencesDataStoreChangeSignal>,
@@ -2223,14 +1778,13 @@ type PreferencesSyncJsonPathSegment = crate::Transaction::Path;
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 enum PreferencesSyncJsonMutation { Set(Value), Delete }
 
-struct PreferencesDataStoreChangeSignal {
-    version: Mutex<u64>,
-    subscribers: Mutex<PreferencesDataStoreFlowSubscribers>,
-}
+type PreferencesChangeCallback = Arc<dyn Fn() + Send + Sync>;
 
-struct PreferencesDataStoreFlowSubscribers {
-    nextId: usize,
-    callbacks: HashMap<usize, Arc<dyn Fn() + Send + Sync>>,
+#[derive(Default)]
+struct PreferencesDataStoreChangeSignal {
+    version: AtomicU64,
+    nextId: AtomicUsize,
+    subscribers: arc_swap::ArcSwap<HashMap<usize, PreferencesChangeCallback>>,
 }
 
 struct PreferencesDataStoreFlowSubscription {
@@ -2240,16 +1794,23 @@ struct PreferencesDataStoreFlowSubscription {
 
 #[derive(Default)]
 struct PreferencesDataStoreSharedState {
+    // TEMPORARY WASM EXCEPTION (build_platform_api_guard.rs, store_mutex_budget).
+    // The build warning remains intentional. Contention can still block execution.
+    // A file transaction owns schema migration, the private edit and the handoff
+    // from a durable file intent to the SQL outbox. An immutable cached value is
+    // safe for a reader, but does not serialize two read-modify-write operations.
+    // A competing writer or a callback that reenters this file can stall a worker.
+    //
+    // Migration: acquire an asynchronous permit per host and path before loading
+    // mutable state. Pass ownership through migration, replay and recovery. Keep
+    // range reads on one stable version and notify observers only after release.
+    // Remove this exception once concurrent edits, failed migrations, restart with
+    // a pending intent and observer reentry preserve the same committed snapshot.
     transaction: Mutex<()>,
-    preferences: Mutex<PreferencesDataStoreLoadedPreferences>,
+    preferences: arc_swap::ArcSwapOption<Preferences>,
 }
 
-#[derive(Default)]
-struct PreferencesDataStoreLoadedPreferences {
-    loaded: bool,
-    preferences: Preferences,
-}
-
+#[derive(Clone)]
 struct PreferencesDataStoreRegistryKey {
     pub(crate) storageHost: Arc<dyn RuntimeStorageHost>,
     pub(crate) storagePath: String,
@@ -2277,9 +1838,11 @@ impl Drop for PreferencesDataStoreFlowSubscription {
         let Some(signal) = self.signal.upgrade() else {
             return;
         };
-        if let Ok(mut subscribers) = signal.subscribers.lock() {
-            subscribers.callbacks.remove(&self.id);
-        };
+        signal.subscribers.rcu(|current| {
+            let mut subscribers = (**current).clone();
+            subscribers.remove(&self.id);
+            subscribers
+        });
     }
 }
 
@@ -2328,7 +1891,7 @@ impl PreferencesDataStore {
     ) -> Self {
         let changeSignal = preferencesDataStoreChangeSignal(&storageHost, &storagePath);
         let sharedState = preferencesDataStoreSharedState(&storageHost, &storagePath);
-        let encryption = encrypted.then(|| Arc::new(OnceLock::new()));
+        let encryption = encrypted.then(|| Arc::new(ArcSwapOption::const_empty()));
         let syncDescriptor = PreferencesSyncDescriptor::forStoragePath(&storagePath);
         Self {
             path,
@@ -2368,7 +1931,7 @@ impl PreferencesDataStore {
     ) -> Self {
         let changeSignal = preferencesDataStoreChangeSignal(&storageHost, &storagePath);
         let sharedState = preferencesDataStoreSharedState(&storageHost, &storagePath);
-        let encryption = encrypted.then(|| Arc::new(OnceLock::new()));
+        let encryption = encrypted.then(|| Arc::new(ArcSwapOption::const_empty()));
         Self {
             path,
             storagePath,
@@ -2419,10 +1982,11 @@ impl PreferencesDataStore {
 
     /// Resolves the owner's replay version without publishing a migrated or absent snapshot.
     pub(crate) fn syncSchemaVersion(&self) -> Result<u32, PreferencesDataStoreError> {
-        let _transaction = self.lockTransaction();
-        self.loadUnlocked()?;
-        let loaded = self.sharedState.preferences.lock().expect("preferences cache mutex");
-        let storedVersion = Self::readSchemaVersion(&loaded.preferences)?;
+        let preferences = match self.loadedPreferences() {
+            Some(current) => current,
+            None => self.readFromStorage()?,
+        };
+        let storedVersion = Self::readSchemaVersion(&preferences)?;
         let Some(schema) = &self.schema else {
             return Ok(storedVersion);
         };
@@ -2437,14 +2001,12 @@ impl PreferencesDataStore {
 
     /// Caches business values and unfinished commit intent; replay metadata belongs to the journal.
     pub(crate) fn publishCommitted(&self, preferences: &Preferences) {
-        let mut loaded = self.sharedState.preferences.lock().expect("preferences cache mutex");
-        loaded.preferences = Preferences {
+        self.sharedState.preferences.store(Some(Arc::new(Preferences {
             values: preferences.values.clone(),
             commit: preferences.commit.clone(),
             legacy: preferences.legacy.clone(),
             ..emptyPreferences()
-        };
-        loaded.loaded = true;
+        })));
     }
 
     /// Reads the current preferences snapshot.
@@ -2458,17 +2020,33 @@ impl PreferencesDataStore {
         let retain = self.syncDescriptor.is_some() || self.storageHost.retainPreferencesCache();
         if retain {
             if let Some(preferences) = self.loadedPreferences() {
-                if self.schemaIsCurrent(&preferences)? {
-                    return Ok(preferences);
-                }
+                if self.schemaIsCurrent(&preferences)? { return Ok(preferences); }
+            }
+        }
+        // A current, committed snapshot can be published without joining the writer queue.
+        // Pending intents and legacy replay still require recovery inside the transaction.
+        if !self.sharedState.transaction.is_poisoned() {
+            let snapshot = self.readFromStorage()?;
+            if self.schemaIsCurrent(&snapshot)? && (NODE_LOCAL || self.syncDescriptor.is_none()
+                || (snapshot.commit.is_none() && snapshot.legacy.is_none()
+                    && !crate::Transaction::preference::hasLegacyOwner(self)?)) {
+                if !retain { return Ok(snapshot); }
+                let previous = self.sharedState.preferences.compare_and_swap(
+                    &None::<Arc<Preferences>>, Some(Arc::new(snapshot.clone())),
+                );
+                if let Some(current) = previous.as_deref() {
+                    if self.schemaIsCurrent(current)? { return Ok(current.clone()); }
+                } else { return Ok(snapshot); }
             }
         }
         let _transaction = self.lockTransaction();
         self.loadUnlocked()?;
-        self.migrateSchemaUnlocked::<NODE_LOCAL>()?;
+        let migrated = self.migrateSchemaUnlocked::<NODE_LOCAL>()?;
         let preferences = self.loadedPreferences()
             .expect("PreferencesDataStore must be loaded after a successful load");
         self.releaseNodeLocalCacheUnlocked();
+        drop(_transaction);
+        if migrated { self.notifyChanged(); }
         Ok(preferences)
     }
 
@@ -2476,10 +2054,7 @@ impl PreferencesDataStore {
     /// Immutable snapshots held by callers remain valid independently.
     fn releaseNodeLocalCacheUnlocked(&self) {
         if self.syncDescriptor.is_none() && !self.storageHost.retainPreferencesCache() {
-            let mut loaded = self.sharedState.preferences.lock()
-                .expect("PreferencesDataStore shared state mutex must not be poisoned");
-            loaded.loaded = false;
-            loaded.preferences = emptyPreferences();
+            self.sharedState.preferences.store(None);
         }
     }
 
@@ -2490,10 +2065,7 @@ impl PreferencesDataStore {
             Ok(transaction) => transaction,
             Err(poisoned) => {
                 let transaction = poisoned.into_inner();
-                let mut loaded = self.sharedState.preferences.lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                loaded.loaded = false;
-                self.sharedState.preferences.clear_poison();
+                self.sharedState.preferences.store(None);
                 self.sharedState.transaction.clear_poison();
                 transaction
             }
@@ -2503,27 +2075,16 @@ impl PreferencesDataStore {
     /// Returns the current cached snapshot when this store has already loaded it.
     pub(crate) fn loadedPreferences(&self) -> Option<Preferences> {
         if self.sharedState.transaction.is_poisoned() { return None; }
-        let loaded = self
-            .sharedState
-            .preferences
-            .lock()
-            .expect("PreferencesDataStore shared state mutex must not be poisoned");
-        loaded.loaded.then(|| loaded.preferences.clone())
+        self.sharedState.preferences.load().as_deref().cloned()
     }
 
     /// Loads the storage snapshot while the caller owns the shared transaction lock.
     pub(crate) fn loadUnlocked(&self) -> Result<(), PreferencesDataStoreError> {
-        if self.sharedState.preferences.lock().expect("preferences cache mutex").loaded {
+        if self.sharedState.preferences.load().is_some() {
             return Ok(());
         }
         let preferences = self.readFromStorage()?;
-        let mut loaded = self
-            .sharedState
-            .preferences
-            .lock()
-            .expect("PreferencesDataStore shared state mutex must not be poisoned");
-        loaded.loaded = true;
-        loaded.preferences = preferences;
+        self.sharedState.preferences.store(Some(Arc::new(preferences)));
         Ok(())
     }
 
@@ -2548,7 +2109,7 @@ impl PreferencesDataStore {
 
     #[allow(non_snake_case)]
     /// Migrates the loaded snapshot to the declared schema while the transaction lock is held.
-    fn migrateSchemaUnlocked<const NODE_LOCAL: bool>(&self) -> Result<(), PreferencesDataStoreError> {
+    fn migrateSchemaUnlocked<const NODE_LOCAL: bool>(&self) -> Result<bool, PreferencesDataStoreError> {
         let currentPreferences = self
             .loadedPreferences()
             .expect("PreferencesDataStore must be loaded before schema migration");
@@ -2556,12 +2117,11 @@ impl PreferencesDataStore {
         if !NODE_LOCAL && self.syncDescriptor.is_some() { crate::Transaction::preference::recover(self, &mut preferences)?; }
 
         if !self.migratePreferencesToCurrentSchema(&mut preferences)? {
-            return Ok(());
+            return Ok(false);
         }
         self.writeStoredPreferencesUnlocked(&preferences)?;
         self.publishCommitted(&preferences);
-        self.notifyChanged();
-        Ok(())
+        Ok(true)
     }
 
     #[allow(non_snake_case)]
@@ -2634,10 +2194,16 @@ impl PreferencesDataStore {
     /// Resolves encryption only for an explicitly encrypted write.
     fn encryptionForWrite(&self) -> Result<Option<PreferencesEncryption>, PreferencesDataStoreError> {
         let Some(slot) = &self.encryption else { return Ok(None); };
-        if let Some(encryption) = slot.get() { return Ok(Some(encryption.clone())); }
-        let encryption = PreferencesEncryption::load_or_create()?;
-        let _ = slot.set(encryption);
-        Ok(slot.get().cloned())
+        if let Some(encryption) = slot.load().as_deref() {
+            return Ok(Some(encryption.clone()));
+        }
+        let encryption = Arc::new(PreferencesEncryption::load_or_create()?);
+        let previous = slot.compare_and_swap(&None::<Arc<PreferencesEncryption>>, Some(encryption.clone()));
+        let selected = match previous.as_deref() {
+            Some(existing) => existing,
+            None => encryption.as_ref(),
+        };
+        Ok(Some(selected.clone()))
     }
 
     /// Allows a no-op edit to finish a pending format conversion on its next write.
@@ -2735,11 +2301,9 @@ impl PreferencesDataStore {
         if self.syncDescriptor.is_none() && !self.storageHost.retainPreferencesCache() {
             // The durable snapshot supplies rollback. Move the parsed state out
             // before editing so a new record does not copy every retained tree.
-            let mut preferences = {
-                let mut loaded = self.sharedState.preferences.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                loaded.loaded = false;
-                std::mem::replace(&mut loaded.preferences, emptyPreferences())
-            };
+            let mut preferences = Arc::unwrap_or_clone(
+                self.sharedState.preferences.swap(None).expect("loaded preference snapshot"),
+            );
             preferences.pendingMutations.clear();
             let before = Arc::downgrade(&preferences.values);
             let migrated = self.migratePreferencesToCurrentSchema(&mut preferences).map_err(E::from)?;
@@ -2916,11 +2480,7 @@ impl PreferencesDataStore {
     ) -> Result<(), PreferencesDataStoreError> {
         if self.syncDescriptor.is_none() && !self.storageHost.retainPreferencesCache() {
             preferences.commit = previous.commit.clone();
-            {
-                let mut loaded = self.sharedState.preferences.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                loaded.loaded = false;
-                loaded.preferences = emptyPreferences();
-            }
+            self.sharedState.preferences.store(None);
             drop(previous);
             self.writeStoredPreferencesUnlocked(preferences)
         } else if NODE_LOCAL {
@@ -2941,13 +2501,7 @@ impl PreferencesDataStore {
 
     #[allow(non_snake_case)]
     pub(crate) fn notifyChanged(&self) {
-        let mut version = self
-            .changeSignal
-            .version
-            .lock()
-            .expect("PreferencesDataStore version mutex must not be poisoned");
-        *version += 1;
-        drop(version);
+        self.changeSignal.version.fetch_add(1, Ordering::AcqRel);
         notifyPreferencesDataStoreSubscribers(&self.changeSignal);
         // Wake host SDK observers after publishing the new cache, including native edits and replay.
         crate::SyncOperationStore::publishSyncMutation();
@@ -3117,6 +2671,7 @@ fn preferencesDataStoreRegistryKey(
     }
 }
 
+#[derive(Clone)]
 enum PreferencesCacheEntry {
     Retained(Arc<PreferencesDataStoreSharedState>),
     Live(Weak<PreferencesDataStoreSharedState>),
@@ -3142,26 +2697,34 @@ fn preferencesDataStoreSharedState(
     storageHost: &Arc<dyn RuntimeStorageHost>,
     storagePath: &str,
 ) -> Arc<PreferencesDataStoreSharedState> {
-    static SHARED_STATES: OnceLock<
-        Mutex<HashMap<PreferencesDataStoreRegistryKey, PreferencesCacheEntry>>,
-    > = OnceLock::new();
-    let states = SHARED_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    static SHARED_STATES: ArcSwapOption<HashMap<PreferencesDataStoreRegistryKey, PreferencesCacheEntry>> =
+        ArcSwapOption::const_empty();
     let key = preferencesDataStoreRegistryKey(storageHost, storagePath);
-    let mut states = states
-        .lock()
-        .expect("PreferencesDataStore shared state registry mutex must not be poisoned");
-    if let Some(state) = states.get(&key).and_then(PreferencesCacheEntry::upgrade) {
-        return state;
+    let entryFor = |current: &HashMap<_, PreferencesCacheEntry>| {
+        current.get(&key).and_then(PreferencesCacheEntry::upgrade)
+    };
+    if let Some(existing) = SHARED_STATES.load().as_deref().and_then(entryFor) {
+        return existing;
     }
-    states.retain(|_, state| state.isLive());
     let state = Arc::new(PreferencesDataStoreSharedState::default());
     let entry = if storageHost.retainPreferencesCache() {
         PreferencesCacheEntry::Retained(state.clone())
     } else {
         PreferencesCacheEntry::Live(Arc::downgrade(&state))
     };
-    states.insert(key, entry);
-    state
+    let mut selected = state.clone();
+    SHARED_STATES.rcu(|current| {
+        if let Some(existing) = current.as_deref().and_then(entryFor) {
+            selected = existing;
+            return current.clone();
+        }
+        let mut states = current.as_deref().cloned().unwrap_or_default();
+        states.retain(|_, entry| entry.isLive());
+        states.insert(key.clone(), entry.clone());
+        selected = state.clone();
+        Some(Arc::new(states))
+    });
+    selected
 }
 
 #[allow(non_snake_case)]
@@ -3170,26 +2733,29 @@ fn preferencesDataStoreChangeSignal(
     storageHost: &Arc<dyn RuntimeStorageHost>,
     storagePath: &str,
 ) -> Arc<PreferencesDataStoreChangeSignal> {
-    static CHANGE_SIGNALS: OnceLock<
-        Mutex<HashMap<PreferencesDataStoreRegistryKey, Weak<PreferencesDataStoreChangeSignal>>>,
-    > = OnceLock::new();
-    let signals = CHANGE_SIGNALS.get_or_init(|| Mutex::new(HashMap::new()));
+    static CHANGE_SIGNALS: ArcSwapOption<HashMap<PreferencesDataStoreRegistryKey, Weak<PreferencesDataStoreChangeSignal>>> =
+        ArcSwapOption::const_empty();
     let key = preferencesDataStoreRegistryKey(storageHost, storagePath);
-    let mut signals = signals
-        .lock()
-        .expect("PreferencesDataStore change signal registry mutex must not be poisoned");
-    if let Some(signal) = signals.get(&key).and_then(Weak::upgrade) {
+    let signalFor = |current: &HashMap<_, Weak<PreferencesDataStoreChangeSignal>>| {
+        current.get(&key).and_then(Weak::upgrade)
+    };
+    if let Some(signal) = CHANGE_SIGNALS.load().as_deref().and_then(signalFor) {
         return signal;
     }
-    let signal = Arc::new(PreferencesDataStoreChangeSignal {
-        version: Mutex::new(0),
-        subscribers: Mutex::new(PreferencesDataStoreFlowSubscribers {
-            nextId: 0,
-            callbacks: HashMap::new(),
-        }),
+    let signal = Arc::new(PreferencesDataStoreChangeSignal::default());
+    let mut selected = signal.clone();
+    CHANGE_SIGNALS.rcu(|current| {
+        if let Some(existing) = current.as_deref().and_then(signalFor) {
+            selected = existing;
+            return current.clone();
+        }
+        let mut signals = current.as_deref().cloned().unwrap_or_default();
+        signals.retain(|_, signal| signal.strong_count() > 0);
+        signals.insert(key.clone(), Arc::downgrade(&signal));
+        selected = signal.clone();
+        Some(Arc::new(signals))
     });
-    signals.insert(key, Arc::downgrade(&signal));
-    signal
+    selected
 }
 
 #[allow(non_snake_case)]
@@ -3198,16 +2764,12 @@ fn preferencesDataStoreFlowObservation(
 ) -> FlowObservation {
     FlowObservation {
         subscribe: Arc::new(move |callback| {
-            let id = {
-                let mut subscribers = signal
-                    .subscribers
-                    .lock()
-                    .expect("PreferencesDataStore subscribers mutex must not be poisoned");
-                let id = subscribers.nextId;
-                subscribers.nextId += 1;
-                subscribers.callbacks.insert(id, callback);
-                id
-            };
+            let id = signal.nextId.fetch_add(1, Ordering::Relaxed);
+            signal.subscribers.rcu(|current| {
+                let mut subscribers = (**current).clone();
+                subscribers.insert(id, callback.clone());
+                subscribers
+            });
             FlowObservationSubscription {
                 _guard: Box::new(PreferencesDataStoreFlowSubscription {
                     signal: Arc::downgrade(&signal),
@@ -3222,27 +2784,22 @@ fn preferencesDataStoreFlowObservation(
 /// Schedules every active preference observer after a successful persistence change.
 #[allow(non_snake_case)]
 fn notifyPreferencesDataStoreSubscribers(signal: &PreferencesDataStoreChangeSignal) {
-    let callbacks = signal
-        .subscribers
-        .lock()
-        .expect("PreferencesDataStore subscribers mutex must not be poisoned")
-        .callbacks
-        .values()
-        .cloned()
-        .collect::<Vec<_>>();
+    let callbacks = signal.subscribers.load_full();
     if callbacks.is_empty() {
         return;
     }
-    defaultHostRuntimeTaskSchedulerHost()
-        .scheduleHostRuntimeTask(
-            "operit-preferences-observers",
-            Box::new(move || {
-                for callback in callbacks {
-                    callback();
-                }
-            }),
-        )
-        .expect("preferences observer task must be scheduled");
+    crate::SyncOperationStore::afterCommit(move || {
+        defaultHostRuntimeTaskSchedulerHost()
+            .scheduleHostRuntimeTask(
+                "operit-preferences-observers",
+                Box::new(move || {
+                    for callback in callbacks.values() {
+                        callback();
+                    }
+                }),
+            )
+            .expect("preferences observer task must be scheduled");
+    });
 }
 
 /// Installs the synchronous observation host used by repository preference tests.
@@ -3270,8 +2827,8 @@ impl PreferencesDataStore {
 
 impl Preferences {
     pub(crate) fn mergeAliases(&self) -> &BTreeMap<String, String> {
-        static EMPTY: OnceLock<BTreeMap<String, String>> = OnceLock::new();
-        self.view.as_ref().map(|view| &view.aliases).unwrap_or_else(|| EMPTY.get_or_init(BTreeMap::new))
+        static EMPTY: BTreeMap<String, String> = BTreeMap::new();
+        self.view.as_ref().map(|view| &view.aliases).unwrap_or(&EMPTY)
     }
     pub(crate) fn setMergeAliases(&mut self, aliases: BTreeMap<String, String>) {
         self.view.as_mut().expect("owner materialization view").aliases = aliases;

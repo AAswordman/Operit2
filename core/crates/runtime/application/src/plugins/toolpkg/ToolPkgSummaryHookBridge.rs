@@ -1,8 +1,9 @@
-use std::sync::{Arc, Mutex};
+use crate::plugins::PluginSnapshot::PluginSnapshot;
+use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
+use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::{chat_hook_failure, ToolPkgBridgeRuntime};
 use crate::plugins::toolpkg::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout;
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_SUMMARY_GENERATE;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::{
@@ -16,7 +17,7 @@ use operit_providers::chat::hooks::SummaryHookRegistry::{
 use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 
 /// Shared hook list owned by one application runtime's summary bridge.
-pub type ToolPkgSummaryHookList = Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>;
+pub type ToolPkgSummaryHookList = Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>;
 
 pub struct ToolPkgSummaryHookBridge;
 
@@ -28,7 +29,7 @@ impl ToolPkgSummaryHookBridge {
         summaryHooks: &Arc<SummaryHookRegistry>,
         runtime: ToolPkgBridgeRuntime,
     ) -> ToolPkgSummaryHookList {
-        let hooks: ToolPkgSummaryHookList = Arc::new(Mutex::new(Vec::new()));
+        let hooks: ToolPkgSummaryHookList = Arc::new(PluginSnapshot::new(Vec::new()));
         summaryHooks.registerSummaryGenerateHook(Arc::new(SummaryGenerateBridge {
             runtime,
             hooks: hooks.clone(),
@@ -56,7 +57,7 @@ impl ToolPkgSummaryHookBridge {
                     })
             })
             .collect::<Vec<_>>();
-        *hooks.lock().expect("toolpkg summary hook mutex poisoned") = updated;
+        hooks.replace(updated);
     }
 }
 
@@ -79,9 +80,7 @@ impl SummaryGenerateHook for SummaryGenerateBridge {
         Box::pin(async move {
             let snapshot = self
                 .hooks
-                .lock()
-                .expect("toolpkg summary hook mutex poisoned")
-                .clone();
+                .load().as_ref().clone();
             let mut current = context.clone();
             let mut changed = false;
             let manager = self.runtime.package_manager();
@@ -98,7 +97,7 @@ impl SummaryGenerateHook for SummaryGenerateBridge {
                     ],
                     operit_util::AppLogger::VERBOSE_LEVEL_3,
                 );
-                let raw = ToolPkgPreHookTimeout::runHook(
+                let result = ToolPkgPreHookTimeout::runHook(
                     budget.as_ref(),
                     &manager,
                     &hook.containerPackageName,
@@ -109,11 +108,12 @@ impl SummaryGenerateHook for SummaryGenerateBridge {
                     hook.functionSource.as_deref(),
                     summary_context_to_value(&current),
                 )
-                .await?;
-                let result = decodeToolPkgHookResult(raw);
-                if let Some(mutation) = parse_summary_hook_result(&context.stage, result)
-                    .map_err(|error| format!("Summary hook {}:{}: {error}", hook.containerPackageName, hook.hookId))?
-                {
+                .await
+                .and_then(|raw| parse_summary_hook_result(&context.stage, decodeToolPkgHookResult(raw)))
+                .map_err(|error| chat_hook_failure(
+                    &manager, &hook.containerPackageName, &hook.hookId, &context.stage, error,
+                ))?;
+                if let Some(mutation) = result {
                     current = applySummaryHookMutation(current, mutation);
                     changed = true;
                     ChainLogger::verbose_with_level(

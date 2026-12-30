@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use arc_swap::ArcSwapOption;
 
 use crate::RuntimeStorePaths::RuntimeStorePaths;
 use crate::SqliteStore::{SqliteRowGet, SqliteStore, SqliteStoreError};
@@ -35,6 +38,7 @@ pub struct AppDatabase {
 
 /// Identifies one shared database by its SQLite host and resolved database path, so
 /// runtimes over distinct hosts (per-identity cores) never share one handle.
+#[derive(Clone)]
 struct AppDatabaseRegistryKey {
     sqliteHost: std::sync::Weak<dyn operit_host_api::RuntimeSqliteHost>,
     databasePath: String,
@@ -58,9 +62,14 @@ impl std::hash::Hash for AppDatabaseRegistryKey {
     }
 }
 
-static INSTANCES: std::sync::OnceLock<
-    Mutex<std::collections::HashMap<AppDatabaseRegistryKey, Arc<AppDatabase>>>,
-> = std::sync::OnceLock::new();
+/// A slot can be discovered before the schema is ready, but only ready handles escape.
+struct DatabaseEntry {
+    database: Arc<AppDatabase>,
+    ready: AtomicBool,
+}
+
+static INSTANCES: ArcSwapOption<std::collections::HashMap<AppDatabaseRegistryKey, Arc<DatabaseEntry>>> =
+    ArcSwapOption::const_empty();
 
 impl AppDatabase {
     /// Creates a DAO for chat metadata rows.
@@ -96,37 +105,46 @@ impl AppDatabase {
             sqliteHost: Arc::downgrade(&sqliteHost),
             databasePath: databasePath.clone(),
         };
-        let mut instances = INSTANCES
-            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-            .lock()
-            .expect("AppDatabase.INSTANCES mutex must not be poisoned");
-        if let Some(database) = instances.get(&key) {
-            return Ok(database.clone());
-        }
-
-        let database = Arc::new(AppDatabase {
-            store: {
-                let mut store = SqliteStore::openWithHost(sqliteHost, &databasePath)?;
+        let existing = INSTANCES.load().as_ref().and_then(|instances| instances.get(&key).cloned());
+        let entry = match existing {
+            Some(entry) => entry,
+            None => {
+                let mut store = SqliteStore::withConnection(sqliteHost, &databasePath, None);
                 store.path = paths.sqlite_database_path();
-                store
-            },
-        });
-        // Larger pages reduce overflow reads and per-page journal traffic on new chat databases.
-        database.store.executeBatch("PRAGMA page_size=32768;")?;
-        database.openWithMigrations()?;
-        // Configure the live schema after migration and temporary schema setup.
-        database.store.executeBatch("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32768; PRAGMA mmap_size=536870912;")?;
-        instances.insert(key, database.clone());
-        Ok(database)
+                let candidate = Arc::new(DatabaseEntry {
+                    database: Arc::new(Self { store }),
+                    ready: AtomicBool::new(false),
+                });
+                let previous = INSTANCES.rcu(|current| {
+                    if current.as_ref().is_some_and(|entries| entries.contains_key(&key)) {
+                        return current.clone();
+                    }
+                    let mut entries = current.as_deref().cloned().unwrap_or_default();
+                    entries.insert(key.clone(), candidate.clone());
+                    Some(Arc::new(entries))
+                });
+                previous.as_ref().and_then(|entries| entries.get(&key)).cloned().unwrap_or(candidate)
+            }
+        };
+        if !entry.ready.load(Ordering::Acquire) {
+            entry.database.store.initializeConnection(Self::initializeSchema)?;
+            entry.ready.store(true, Ordering::Release);
+        }
+        Ok(entry.database.clone())
     }
 
-    /// Clears every process-wide database instance handle.
+    /// Migrate a private connection before publishing it to the registered store.
+    fn initializeSchema(store: SqliteStore) -> Result<(), AppDatabaseError> {
+        let database = Self { store };
+        database.store.executeBatch("PRAGMA page_size=32768;")?;
+        database.openWithMigrations()?;
+        database.store.executeBatch("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-32768; PRAGMA mmap_size=536870912;")?;
+        Ok(())
+    }
+
+    /// Detach the registry without letting a late initialization republish an old handle.
     pub fn closeDatabase() {
-        let mut instances = INSTANCES
-            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
-            .lock()
-            .expect("AppDatabase.INSTANCES mutex must not be poisoned");
-        instances.clear();
+        INSTANCES.store(None);
     }
 
     /// Returns the underlying SQLite store.

@@ -7,7 +7,7 @@ use operit_host_api::{
 use operit_util::AppLogger::AppLogger;
 use operit_util::stream::ReverseStream::ReverseStream;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Weak, atomic::{AtomicBool, Ordering}};
 use std::collections::{HashMap, VecDeque};
 use operit_util::stream::Stream::{CollectFuture, Stream};
 #[path = "DeviceVideoRate.rs"]
@@ -216,7 +216,7 @@ impl VideoWindow {
 struct VideoSubscriptionState {
     host: Weak<dyn UiAutomationHost>,
     token: String,
-    window: Mutex<VideoWindow>,
+    window: tokio::sync::Mutex<VideoWindow>,
     controls: tokio::sync::Mutex<()>,
     writer: AtomicBool,
     closed: AtomicBool,
@@ -224,12 +224,8 @@ struct VideoSubscriptionState {
     ended: tokio::sync::Notify,
 }
 
-static VIDEO_SESSIONS: OnceLock<Mutex<HashMap<String, Arc<VideoSubscriptionState>>>> = OnceLock::new();
-
-/// Resolves active subscription state without retaining native resources after cancellation.
-fn video_sessions() -> &'static Mutex<HashMap<String, Arc<VideoSubscriptionState>>> {
-    VIDEO_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
-}
+static VIDEO_SESSIONS: arc_swap::ArcSwapOption<HashMap<String, Arc<VideoSubscriptionState>>> =
+    arc_swap::ArcSwapOption::const_empty();
 
 /// Couples native ownership to cancellation, including cancellation during a scheduled open.
 struct VideoSubscriptionGuard {
@@ -244,7 +240,15 @@ impl Drop for VideoSubscriptionGuard {
         self.state.closed.store(true, Ordering::Release);
         self.state.changed.notify_waiters();
         self.state.ended.notify_one();
-        if let Ok(mut registry) = video_sessions().lock() { registry.remove(&self.session.sessionId); }
+        VIDEO_SESSIONS.rcu(|current| {
+            let Some(registry) = current else { return None; };
+            if !registry.get(&self.session.sessionId).is_some_and(|state| Arc::ptr_eq(state, &self.state)) {
+                return current.clone();
+            }
+            let mut updated = (**registry).clone();
+            updated.remove(&self.session.sessionId);
+            Some(Arc::new(updated))
+        });
         let (Some(host), Some(scheduler)) = (self.service.host.clone(), self.service.scheduler.clone()) else { return };
         let id = self.session.sessionId.clone();
         let _ = scheduler.scheduleHostRuntimeBlockingAsyncTask("device-video-close", Box::new(move || Box::pin(async move { let _ = host.close_surface_video(&id).await; })));
@@ -290,14 +294,18 @@ impl RuntimeDeviceVideoStream {
             let session = host.open_surface_video(window_id.as_deref(), &config).await.map_err(|error| error.message)?;
             let state = Arc::new(VideoSubscriptionState {
                 host: Arc::downgrade(&host), token: uuid::Uuid::new_v4().to_string(),
-                window: Mutex::new(VideoWindow::new(config.bitrate_kbps, opened_ms)), controls: tokio::sync::Mutex::new(()), writer: AtomicBool::new(false),
+                window: tokio::sync::Mutex::new(VideoWindow::new(config.bitrate_kbps, opened_ms)), controls: tokio::sync::Mutex::new(()), writer: AtomicBool::new(false),
                 closed: AtomicBool::new(false), changed: tokio::sync::Notify::new(), ended: tokio::sync::Notify::new(),
             });
             let guard = VideoSubscriptionGuard { service: owner, session: RuntimeDeviceVideoSession {
                 sessionId: session.session_id, codec: session.codec, encoder: session.encoder, cursorMode: session.cursor_mode,
                 width: session.width, height: session.height, sourceWidth: session.source_width, sourceHeight: session.source_height,
             }, state };
-            video_sessions().lock().map_err(|_| "Video registry is poisoned")?.insert(guard.session.sessionId.clone(), guard.state.clone());
+            VIDEO_SESSIONS.rcu(|current| {
+                let mut registry = current.as_deref().cloned().unwrap_or_default();
+                registry.insert(guard.session.sessionId.clone(), guard.state.clone());
+                Some(Arc::new(registry))
+            });
             Ok(guard)
         }).await?;
         let mut opened = RuntimeDeviceVideoEvent::metadata("opened");
@@ -307,7 +315,7 @@ impl RuntimeDeviceVideoStream {
         loop {
             let changed = guard.state.changed.notified();
             if guard.state.closed.load(Ordering::Acquire) { return Ok(()); }
-            if guard.state.window.lock().map_err(|_| "Video window is poisoned")?.ready { break; }
+            if guard.state.window.lock().await.ready { break; }
             tokio::select! {
                 _ = changed => {},
                 _ = scheduler.waitForHostRuntimeDelay(10000) => return Err("Video decoder readiness timed out".into()),
@@ -347,7 +355,7 @@ impl RuntimeDeviceVideoStream {
                     let changed = guard.state.changed.notified();
                     if guard.state.closed.load(Ordering::Acquire) { return Ok(()); }
                     let now_ms = scheduler.monotonicTimeMillis().map_err(|error| error.message)?;
-                    if guard.state.window.lock().map_err(|_| "Video window is poisoned")?.admit(packet.sequence, packet.data.len(), now_ms)? { break; }
+                    if guard.state.window.lock().await.admit(packet.sequence, packet.data.len(), now_ms)? { break; }
                     let elapsed = now_ms.saturating_sub(waiting_since);
                     if elapsed >= 200 { stale = true; break; }
                     tokio::select! {
@@ -366,7 +374,7 @@ impl RuntimeDeviceVideoStream {
                 event.sourceWidth = batch.source_width; event.sourceHeight = batch.source_height;
                 event.epoch = batch.epoch; event.thermalStatus = batch.thermal_status;
                 collector(event);
-                let full = guard.state.window.lock().map_err(|_| "Video window is poisoned")?.full();
+                let full = guard.state.window.lock().await.full();
                 if full { self.service.update_video_encoder(&guard.state, &guard.session.sessionId, false, false).await?; }
             }
         }
@@ -390,7 +398,7 @@ impl RuntimeDeviceSurfaceService {
     async fn update_video_encoder(&self, state: &VideoSubscriptionState, session_id: &str, discard_pending: bool, request_key_frame: bool) -> Result<(), String> {
         let _control = state.controls.lock().await;
         let feedback = {
-            let mut window = state.window.lock().map_err(|_| "Video window is poisoned")?;
+            let mut window = state.window.lock().await;
             let now = self.scheduler.as_ref().ok_or("Host scheduler is not installed")?.monotonicTimeMillis().map_err(|error| error.message)?;
             window.rate.tick(now);
             UiVideoFeedback { acknowledged_sequence: window.retired, request_key_frame, discard_pending,
@@ -413,7 +421,7 @@ impl RuntimeDeviceSurfaceService {
         let _ = targetNodeId;
         let service = self.clone();
         async move {
-            let state = video_sessions().lock().map_err(|_| "Video registry is poisoned")?.get(&sessionId).cloned().ok_or("Video subscription has ended")?;
+            let state = VIDEO_SESSIONS.load().as_ref().and_then(|registry| registry.get(&sessionId).cloned()).ok_or("Video subscription has ended")?;
             let host = service.host.as_ref().ok_or("This device has no system UI provider")?;
             if state.token != feedbackToken || !state.host.ptr_eq(&Arc::downgrade(host)) {
                 return Err("Video feedback does not belong to this subscription".into());
@@ -431,7 +439,7 @@ impl RuntimeDeviceSurfaceService {
                 let now_ms = service.scheduler.as_ref().ok_or("This device has no Host task scheduler")?
                     .monotonicTimeMillis().map_err(|error| error.message)?;
                 let (previous_bitrate, bitrate_kbps) = {
-                    let mut window = state.window.lock().map_err(|_| "Video window is poisoned")?;
+                    let mut window = state.window.lock().await;
                     let previous = window.rate.bitrate();
                     window.rate.set_limit(update.bitrateKbps);
                     if update.decoderResets < window.decoder_resets || update.discardedOutputs < window.discarded_outputs {

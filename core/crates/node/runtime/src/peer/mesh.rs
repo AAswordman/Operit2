@@ -9,6 +9,7 @@ const MIN_CONNECTION_LIFETIME_MS: u64 = 120_000;
 const PROBE_INTERVAL_MS: u64 = 30_000;
 const MAX_PROBE_BACKOFF_MS: u64 = 300_000;
 
+#[derive(Clone)]
 struct Credential {
     peer: String,
     spaceId: String,
@@ -16,24 +17,38 @@ struct Credential {
     expiresAt: u64,
     establishedAt: Option<u64>,
     // The receiver reserves its automatic budget before issuing a capability.
-    _permit: OwnedSemaphorePermit,
+    _permit: Arc<OwnedSemaphorePermit>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Probe {
     attemptedAt: u64,
     nextAt: u64,
     failures: u32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct MeshState {
-    credentials: BTreeMap<String, Credential>,
+    credentials: BTreeMap<String, Arc<Credential>>,
     dialing: BTreeSet<String>,
     probes: BTreeMap<String, Probe>,
     nextTopologyAt: u64,
     pub(super) topologyDirty: bool,
     dialHints: BTreeMap<String, Vec<String>>,
+}
+
+impl State {
+    /// Commits a pure mesh edit and returns the result belonging to the published snapshot.
+    pub(super) fn updateMesh<R>(&self, edit: impl Fn(&mut MeshState) -> R) -> R {
+        loop {
+            let current = self.mesh.load_full();
+            let mut next = (*current).clone();
+            let result = edit(&mut next);
+            if Arc::ptr_eq(&current, &self.mesh.compare_and_swap(&current, Arc::new(next))) {
+                return result;
+            }
+        }
+    }
 }
 
 /// Exchanges the same bounded Space topology projection used by ordinary synchronization.
@@ -52,12 +67,7 @@ impl Drop for DialAttempt {
     /// Removes only this attempt; established connection capabilities retain their own budget.
     fn drop(&mut self) {
         if let Some(state) = self.state.upgrade() {
-            state
-                .mesh
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .dialing
-                .remove(&self.peer);
+            state.updateMesh(|mesh| { mesh.dialing.remove(&self.peer); });
             let _ = state.changes.send(());
         }
     }
@@ -78,9 +88,7 @@ impl HostRuntimePeerService {
         let router = self.router()?;
         let credentials = self
             .state
-            .mesh
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .mesh.load()
             .credentials
             .iter()
             .map(|(token, entry)| {
@@ -111,12 +119,7 @@ impl HostRuntimePeerService {
                 if revoked && established.is_some() {
                     self.disconnectPeer(&node).await?;
                 }
-                self.state
-                    .mesh
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .credentials
-                    .remove(&token);
+                self.state.updateMesh(|mesh| { mesh.credentials.remove(&token); });
             }
         }
         let paired = self
@@ -140,21 +143,23 @@ impl HostRuntimePeerService {
             .map(|candidate| candidate.nodeId.clone())
             .collect::<BTreeSet<_>>();
         {
-            let mut mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
-            mesh.dialHints.retain(|node, _| members.contains(node));
-            mesh.probes.retain(|node, _| members.contains(node));
-            for candidate in &candidates {
-                mesh.probes
-                    .entry(candidate.nodeId.clone())
-                    .or_insert_with(|| Probe {
-                        nextAt: if self.state.nodeId < candidate.nodeId {
-                            now
-                        } else {
-                            now.saturating_add(9_000)
-                        },
-                        ..Probe::default()
-                    });
-            }
+            self.state.updateMesh(|mesh| {
+                mesh.dialHints.retain(|node, _| members.contains(node));
+                mesh.probes.retain(|node, _| members.contains(node));
+                for candidate in &candidates {
+                    mesh.probes
+                        .entry(candidate.nodeId.clone())
+                        .or_insert_with(|| Probe {
+                            nextAt: if self.state.nodeId < candidate.nodeId {
+                                now
+                            } else {
+                                now.saturating_add(9_000)
+                            },
+                            ..Probe::default()
+                        });
+                }
+            });
+            let mesh = self.state.mesh.load();
             candidates.retain(|candidate| {
                 !paired.contains(&candidate.nodeId)
                     && !blocked.contains(&candidate.nodeId)
@@ -181,7 +186,7 @@ impl HostRuntimePeerService {
             .max(1);
         if live.len() > steadyLimit && !candidates.is_empty() {
             let removable = {
-                let mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
+                let mesh = self.state.mesh.load();
                 mesh.credentials
                     .values()
                     .filter_map(|entry| {
@@ -205,10 +210,11 @@ impl HostRuntimePeerService {
             if let Some((_, peer)) = removable {
                 if router.canRetireSpaceConnection(&peer)? {
                     self.disconnectPeer(&peer).await?;
-                    let mut mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
-                    mesh.credentials.retain(|_, entry| entry.peer != peer);
-                    mesh.probes.entry(peer).or_default().nextAt =
-                        now.saturating_add(MIN_CONNECTION_LIFETIME_MS);
+                    self.state.updateMesh(|mesh| {
+                        mesh.credentials.retain(|_, entry| entry.peer != peer);
+                        mesh.probes.entry(peer.clone()).or_default().nextAt =
+                            now.saturating_add(MIN_CONNECTION_LIFETIME_MS);
+                    });
                 }
             }
         }
@@ -233,11 +239,13 @@ impl HostRuntimePeerService {
             ),
         );
         {
-            let mut mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
-            if !mesh.dialing.insert(node.into()) {
-                return Err(error("Space connection attempt is already running"));
-            }
-            mesh.probes.entry(node.into()).or_default().attemptedAt = now;
+            self.state.updateMesh(|mesh| {
+                if !mesh.dialing.insert(node.into()) {
+                    return Err(error("Space connection attempt is already running"));
+                }
+                mesh.probes.entry(node.into()).or_default().attemptedAt = now;
+                Ok(())
+            })?;
         }
         let _attempt = DialAttempt {
             state: Arc::downgrade(&self.state),
@@ -277,18 +285,19 @@ impl HostRuntimePeerService {
                 );
             }
         }
-        let mut mesh = self.state.mesh.lock().unwrap_or_else(|p| p.into_inner());
-        let probe = mesh.probes.entry(node.into()).or_default();
-        probe.failures = if result.is_ok() {
-            0
-        } else {
-            probe.failures.saturating_add(1)
-        };
-        probe.nextAt = now.saturating_add(
-            PROBE_INTERVAL_MS
-                .saturating_mul(1_u64 << probe.failures.min(4))
-                .min(MAX_PROBE_BACKOFF_MS),
-        );
+        self.state.updateMesh(|mesh| {
+            let probe = mesh.probes.entry(node.into()).or_default();
+            probe.failures = if result.is_ok() {
+                0
+            } else {
+                probe.failures.saturating_add(1)
+            };
+            probe.nextAt = now.saturating_add(
+                PROBE_INTERVAL_MS
+                    .saturating_mul(1_u64 << probe.failures.min(4))
+                    .min(MAX_PROBE_BACKOFF_MS),
+            );
+        });
         result
     }
 
@@ -357,28 +366,15 @@ impl HostRuntimePeerService {
             return Err(error("Space changed during connection authentication"));
         }
         let now = self.discoveryNow()?;
-        self.state
-            .mesh
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .credentials
-            .insert(
-                offer.token.clone(),
-                Credential {
-                    peer: node.into(),
-                    spaceId: space,
-                    secret: Vec::new(),
-                    expiresAt: 0,
-                    establishedAt: Some(now),
-                    _permit: automatic,
-                },
-            );
-        self.state
-            .mesh
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .dialHints
-            .insert(node.into(), vec![connectionAddressFor(&address, transport)]);
+        let credential = Arc::new(Credential {
+            peer: node.into(), spaceId: space, secret: Vec::new(), expiresAt: 0,
+            establishedAt: Some(now), _permit: Arc::new(automatic),
+        });
+        let hint = connectionAddressFor(&address, transport);
+        self.state.updateMesh(|mesh| {
+            mesh.credentials.insert(offer.token.clone(), credential.clone());
+            mesh.dialHints.insert(node.into(), vec![hint.clone()]);
+        });
         self.track(node, &raw);
         match self
             .startPeerChannel(
@@ -392,12 +388,7 @@ impl HostRuntimePeerService {
         {
             Ok(_) => Ok(()),
             Err(failure) => {
-                self.state
-                    .mesh
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .credentials
-                    .remove(&offer.token);
+                self.state.updateMesh(|mesh| { mesh.credentials.remove(&offer.token); });
                 raw.close().await;
                 Err(failure)
             }
@@ -485,7 +476,7 @@ mod tests {
             secret: vec![1; 32],
             expiresAt: 30_000,
             establishedAt: None,
-            _permit: permit,
+            _permit: Arc::new(permit),
         };
         assert_eq!(budget.available_permits(), 0);
         drop(entry);
@@ -503,17 +494,15 @@ mod tests {
             .clone()
             .try_acquire_owned()
             .unwrap();
-        service.state.mesh.lock().unwrap().credentials.insert(
-            "ticket".into(),
-            Credential {
+        let ticket = Arc::new(Credential {
                 peer: "peer".into(),
                 spaceId: "test-space".into(),
                 secret: vec![7; 32],
                 expiresAt: now.saturating_add(OFFER_LIFETIME_MS),
                 establishedAt: None,
-                _permit: permit,
-            },
-        );
+                _permit: Arc::new(permit),
+        });
+        service.state.updateMesh(|mesh| { mesh.credentials.insert("ticket".into(), ticket.clone()); });
         assert_eq!(
             service.spaceHandshakeSecret("peer", "ticket").unwrap(),
             vec![7; 32]
@@ -523,11 +512,11 @@ mod tests {
         assert!(service.spaceHandshakeSecret("peer", "ticket").is_err());
         service.validateSpaceCredential("peer", "ticket").unwrap();
         assert!(service.validateSpaceCredential("other", "ticket").is_err());
-        let mut mesh = service.state.mesh.lock().unwrap();
-        let entry = mesh.credentials.get_mut("ticket").unwrap();
-        entry.establishedAt = None;
-        entry.expiresAt = 0;
-        drop(mesh);
+        service.state.updateMesh(|mesh| {
+            let entry = Arc::make_mut(mesh.credentials.get_mut("ticket").unwrap());
+            entry.establishedAt = None;
+            entry.expiresAt = 0;
+        });
         assert!(service.spaceHandshakeSecret("peer", "ticket").is_err());
     }
 

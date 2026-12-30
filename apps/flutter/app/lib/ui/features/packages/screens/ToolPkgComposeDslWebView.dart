@@ -21,8 +21,10 @@ import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../common/interactions/ChainedScrollController.dart';
+import '../../../main/MainLayoutController.dart';
 import 'ToolPkgComposeDslWebViewResourceLoader.dart';
 import 'ComposeDslImageSource.dart';
+import 'ComposeWebViewScrollBridge.dart';
 import 'ToolPkgComposeDslWebViewBridgeRuntime.dart';
 
 export 'ToolPkgComposeDslWebViewBridgeRuntime.dart'
@@ -621,6 +623,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   late final Widget _webViewWidget;
   late _ComposeDslWebViewRequest _request;
   String? _settingsKey;
+  Future<void> _browserSettings = Future<void>.value();
   String? _error;
   int _progress = 0;
   bool _loading = false;
@@ -650,9 +653,10 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   @override
   void initState() {
     super.initState();
+    final descriptor = _controllerDescriptor(widget.props);
     _request = _ComposeDslWebViewRequest.build(
       widget.props,
-      allowBlank: _controllerDescriptor(widget.props) != null,
+      allowBlank: descriptor != null,
     );
     _currentUrl = _request.url ?? _request.baseUrl ?? 'about:blank';
     _controller = _createWebViewController()
@@ -697,11 +701,16 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     final supportsPageHooks = _supportsComposeDslPageHooks;
     _hostCallbackRegistration = Future.wait<void>([
       _controller.platform.enableFileChooser(),
+      if (widget.props['useWideViewPort'] case final bool wide)
+        _controller.platform.setUseWideViewPort(wide),
       if (supportsPageHooks)
         _controller.addJavaScriptChannel(
           composeDslWebViewBridgeChannelName,
           onMessageReceived: _handleBridgeMessage,
         ),
+      if (_supportsJavaScriptDialogCallbacks ||
+          descriptor?.synchronousInterfaces == true)
+        _controller.setOnJavaScriptTextInputDialog(_handleTextInputDialog),
     ]);
     if (supportsPageHooks) {
       _controller.setOnConsoleMessage(_handleConsoleMessage);
@@ -709,11 +718,9 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     if (_supportsJavaScriptDialogCallbacks) {
       _controller
         ..setOnJavaScriptAlertDialog((request) async {})
-        ..setOnJavaScriptConfirmDialog((request) async => true)
-        ..setOnJavaScriptTextInputDialog(
-          (request) async => request.defaultText ?? '',
-        );
+        ..setOnJavaScriptConfirmDialog((request) async => true);
     }
+    _updateBrowserSettings();
     _applyControllerSettingsIfNeeded(force: true);
     _bindControllerIfNeeded();
   }
@@ -722,7 +729,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _scrollChaining = Scrollable.maybeOf(context, axis: Axis.vertical) != null;
+    _updateScrollChaining();
     final brightness = Theme.of(context).brightness;
     if (_brightness == brightness) return;
     final initial = _brightness == null;
@@ -776,6 +783,16 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     );
     final shouldLoad = !_request.hasSameContent(nextRequest);
     _request = nextRequest;
+    final wide = widget.props['useWideViewPort'];
+    if (wide is bool && wide != oldWidget.props['useWideViewPort']) {
+      unawaited(_controller.platform.setUseWideViewPort(wide));
+    }
+    _updateScrollChaining();
+    _updateBrowserSettings(oldWidget.props);
+    if ((!shouldLoad || widget.props['textZoom'] == null) &&
+        widget.props['textZoom'] != oldWidget.props['textZoom']) {
+      unawaited(_applyTextZoom());
+    }
     _applyControllerSettingsIfNeeded();
     _bindControllerIfNeeded();
     if (shouldLoad) {
@@ -814,7 +831,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   @override
   Widget build(BuildContext context) {
     final errorText = _error;
-    return Stack(
+    final surface = Stack(
       fit: StackFit.expand,
       children: <Widget>[
         _webViewWidget,
@@ -845,6 +862,12 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
             ),
           ),
       ],
+    );
+    if (MainLayoutScope.maybeOf(context) == null) return surface;
+    return MainLayoutBackAction(
+      enabled: _canGoBack,
+      onBack: () => unawaited(_controller.goBack()),
+      child: surface,
     );
   }
 
@@ -920,6 +943,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
         _currentUrl = _originalUrlFor(url);
         _loading = false;
         _progress = 100;
+        if (widget.props['textZoom'] != null) await _applyTextZoom();
         await _refreshStateFromController();
         if (_supportsComposeDslPageHooks) {
           await _refreshComposeDslJavascriptInterfaces(
@@ -960,6 +984,8 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
         }
         _currentUrl = url;
         _updateStateSnapshot();
+        // Same-document navigation does not fire onPageFinished.
+        if (!_loading) unawaited(_refreshStateFromController());
         _emit(_callbackIds.onUrlChanged, <String, Object?>{
           'url': url,
           'isMainFrame': true,
@@ -1035,6 +1061,101 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     unawaited(_load());
   }
 
+  /// Tracks the current scroll owner and releases any active drag on opt-out.
+  void _updateScrollChaining() {
+    final enabled =
+        widget.props['nestedScrollInterop'] != false &&
+        Scrollable.maybeOf(context, axis: Axis.vertical) != null;
+    if (_scrollChaining == enabled) return;
+    _scrollChaining = enabled;
+    if (!enabled) _finishOuterScroll(cancel: true);
+    if (_brightness != null && _supportsComposeDslPageHooks) {
+      unawaited(_syncScrollBridge());
+    }
+  }
+
+  /// Updates both the currently loaded page and future documents without reloading.
+  Future<void> _syncScrollBridge() async {
+    await _prepareDocumentStartBridge();
+    if (!mounted || !_controller.platform.supportsPageJavaScript) return;
+    await _controller.runJavaScript(
+      _scrollChaining
+          ? composeWebViewScrollBridgeScript
+          : 'window.__operitComposeScrollBridgeEnabled = false;',
+    );
+  }
+
+  /// Changes only the page's text size and releases explicit zoom on removal.
+  Future<void> _applyTextZoom() async {
+    final zoom = widget.props['textZoom'];
+    if (zoom != null && (zoom is! num || !zoom.isFinite || zoom.round() <= 0)) {
+      throw const FormatException('textZoom must be a positive percentage');
+    }
+    try {
+      await _controller.platform.setTextZoom((zoom as num?)?.round() ?? 100);
+    } on UnsupportedError {
+      if (mounted) _reportUnsupportedSettings(['textZoom']);
+    }
+  }
+
+  static const _browserSettingKeys = [
+    'domStorageEnabled',
+    'databaseEnabled',
+    'javaScriptCanOpenWindowsAutomatically',
+    'supportMultipleWindows',
+    'allowContentAccess',
+    'allowFileAccessFromFileURLs',
+    'allowUniversalAccessFromFileURLs',
+    'builtInZoomControls',
+    'displayZoomControls',
+    'loadWithOverviewMode',
+    'mixedContentMode',
+    'mediaPlaybackRequiresUserGesture',
+    'cacheMode',
+    'safeBrowsingEnabled',
+    'acceptThirdPartyCookies',
+  ];
+
+  /// Orders native policy changes before navigation and restores removed overrides.
+  void _updateBrowserSettings([Map<String, Object?>? previous]) {
+    final allowFiles = widget.props['allowFileAccess'] != false;
+    final changes = <String, Object?>{
+      if (previous == null ||
+          (previous['allowFileAccess'] != false) != allowFiles)
+        'allowFileAccess': allowFiles,
+      for (final key in _browserSettingKeys)
+        if (previous?[key] != widget.props[key]) key: widget.props[key],
+    };
+    if (changes.isEmpty) return;
+    _browserSettings = _browserSettings.then((_) async {
+      if (!mounted) return;
+      final unavailable = await _controller.platform.applyBrowserSettings(
+        changes,
+      );
+      if (!mounted) return;
+      final unsupported = unavailable.where((key) => widget.props[key] != null);
+      if (unsupported.isEmpty) return;
+      _reportUnsupportedSettings(unsupported);
+    });
+    unawaited(
+      _browserSettings.catchError((Object error) {
+        if (mounted) setState(() => _error = error.toString());
+      }),
+    );
+  }
+
+  /// Reports unsupported requests to the plugin console without hiding the page.
+  void _reportUnsupportedSettings(Iterable<String> keys) {
+    final message = 'Unsupported WebView settings: ${keys.join(', ')}';
+    ClientLogger.w(message, tag: 'ComposeDslWebView');
+    _emit(_callbackIds.onConsoleMessage, <String, Object?>{
+      'message': message,
+      'sourceId': null,
+      'lineNumber': null,
+      'level': 'warning',
+    });
+  }
+
   String _controllerSettingsKey(Map<String, Object?> props) {
     return jsonEncode(<String, Object?>{
       'javaScriptEnabled': props['javaScriptEnabled'],
@@ -1051,6 +1172,11 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
         (_callbackIds.onInterceptRequest != null && widget.hostContext != null);
   }
 
+  /// A page can receive a direct result only when the host can finish a dialog asynchronously.
+  bool get _synchronousInterfaces =>
+      _boundControllerDescriptor?.synchronousInterfaces == true &&
+      _controller.platform.supportsAsynchronousJavaScriptDialogs;
+
   /// Snapshots registered methods without delaying page startup on a host message.
   Map<String, List<String>> get _javascriptInterfaces =>
       ComposeDslWebViewHostRegistry.listJavascriptInterfaces(
@@ -1065,6 +1191,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
       if (!mounted || !_supportsComposeDslPageHooks) return;
       final source = buildComposeDslWebViewBridgeRuntimeScript(
         javascriptInterfaces: _javascriptInterfaces,
+        synchronousInterfaces: _synchronousInterfaces,
         scrollChaining: _scrollChaining,
       );
       if (source == _bridgeUserScriptSource) return;
@@ -1187,6 +1314,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     html = injectComposeDslWebViewBridgeRuntimeIntoHtml(
       html,
       javascriptInterfaces: _javascriptInterfaces,
+      synchronousInterfaces: _synchronousInterfaces,
       scrollChaining: _scrollChaining,
     );
     if (ComposeDslWebViewResourceLoader.hasLocalHtmlResources(html, baseUrl)) {
@@ -1230,6 +1358,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
     try {
       await _themeUpdate;
       await _hostCallbackRegistration;
+      await _browserSettings;
       await _prepareDocumentStartBridge();
       if (!mounted) return;
       if (mounted) {
@@ -1445,6 +1574,35 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
       ),
       onInterceptRequest: _actionId(widget.props['onInterceptRequest']),
     );
+  }
+
+  /// Reserves only the V1 interface prompt and preserves ordinary prompt defaults.
+  Future<String> _handleTextInputDialog(
+    JavaScriptTextInputDialogRequest request,
+  ) {
+    final text = request.defaultText ?? '';
+    if (!_synchronousInterfaces ||
+        request.message != composeDslWebViewInternalBridgeName) {
+      return SynchronousFuture(text);
+    }
+    return _invokePageInterface(text);
+  }
+
+  /// Replies through the dialog itself because the calling page cannot run another script yet.
+  Future<String> _invokePageInterface(String text) async {
+    final delivered = widget.hostContext?.onActionResultDelivered;
+    try {
+      final data = await _handleBridgeRequest(
+        type: 'invoke',
+        payload: jsonDecode(text),
+      );
+      final response = _bridgeSuccess(data);
+      // Hand the reply to the WebView before a presentation owner can close it.
+      if (delivered != null) Timer.run(() => delivered(data));
+      return response;
+    } catch (error) {
+      return _bridgeError(error.toString());
+    }
   }
 
   /// Responds to the requesting document before notifying presentation owners.
@@ -1722,12 +1880,14 @@ class _ComposeDslWebViewControllerDescriptor {
     required this.routeInstanceId,
     required this.executionContextKey,
     required this.stateActionId,
+    required this.synchronousInterfaces,
   });
 
   final String key;
   final String? routeInstanceId;
   final String? executionContextKey;
   final String? stateActionId;
+  final bool synchronousInterfaces;
 }
 
 class _ComposeDslWebViewRequest {
@@ -1863,6 +2023,7 @@ _ComposeDslWebViewControllerDescriptor? _controllerDescriptor(
   return _ComposeDslWebViewControllerDescriptor(
     key: key,
     stateActionId: _actionId(rawController['onStateSnapshot']),
+    synchronousInterfaces: rawController['synchronousInterfaces'] == true,
     routeInstanceId: _string(
       rawController['routeInstanceId'],
     ).trim().ifNotEmpty,

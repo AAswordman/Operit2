@@ -8,6 +8,7 @@ import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
 import 'package:flutter/rendering.dart' show ScrollDirection;
 
 import 'package:operit2/core/proxy/ToolArguments.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 
 import '../../../../../util/ChatMarkupRegex.dart';
@@ -26,22 +27,35 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
   const ThinkToolsXmlNodeGrouper({
     required this.showThinkingProcess,
     this.forceExpandGroups = false,
+    this.mode = ToolDisplayMode.standard,
+    this.replyDuration,
   });
 
   final bool showThinkingProcess;
   final bool forceExpandGroups;
+  final ToolDisplayMode mode;
+  final Duration? replyDuration;
 
+  /// Invalidates the cached groups when presentation settings or timing change.
   @override
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is ThinkToolsXmlNodeGrouper &&
             other.showThinkingProcess == showThinkingProcess &&
-            other.forceExpandGroups == forceExpandGroups;
+            other.forceExpandGroups == forceExpandGroups &&
+            other.mode == mode &&
+            other.replyDuration == replyDuration;
   }
 
+  /// Matches the grouping and timing fields used for equality.
   @override
   int get hashCode {
-    return Object.hash(showThinkingProcess, forceExpandGroups);
+    return Object.hash(
+      showThinkingProcess,
+      forceExpandGroups,
+      mode,
+      replyDuration,
+    );
   }
 
   /// Groups consecutive thinking, tool and search activity in any order.
@@ -50,7 +64,23 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
     List<MarkdownNodeStable> nodes,
     String rendererId,
   ) {
-    // Group bodies render XML only, so visible Markdown is a hard boundary.
+    if (mode == ToolDisplayMode.detailed) {
+      return const NoopMarkdownNodeGrouper().group(nodes, rendererId);
+    }
+    if (mode == ToolDisplayMode.minimal) {
+      final answer = _lastReplyIndex(nodes);
+      // Trailing status parts belong to the disclosure, even after the answer.
+      return [
+        if (nodes.length > 1 || nodes.isNotEmpty && answer < 0)
+          MarkdownGroupItem(
+            startIndex: 0,
+            endIndexInclusive: nodes.length - 1,
+            stableKey: 'reply-activity',
+          ),
+        if (answer >= 0) MarkdownSingleItem(answer),
+      ];
+    }
+    // Ordinary tool groups stop at visible Markdown.
     final out = <MarkdownGroupedItem>[];
     var i = 0;
     while (i < nodes.length) {
@@ -112,6 +142,7 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
     };
   }
 
+  /// Resets manual disclosure only when the user changes display modes.
   @override
   Widget renderGroup({
     required MarkdownGroupItem group,
@@ -130,7 +161,7 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
   }) {
     return _ThinkToolsXmlGroup(
       key: ValueKey<String>(
-        'group-$rendererId-${group.stableKey}-$forceExpandGroups',
+        'group-$rendererId-${group.stableKey}-$forceExpandGroups-${mode.name}',
       ),
       group: group,
       nodes: nodes,
@@ -140,6 +171,8 @@ class ThinkToolsXmlNodeGrouper extends MarkdownNodeGrouper {
       mergeRender: mergeRender,
       xmlStreamResolver: xmlStreamResolver,
       forceExpandGroups: forceExpandGroups,
+      mode: mode,
+      replyDuration: replyDuration,
     );
   }
 }
@@ -155,6 +188,8 @@ class _ThinkToolsXmlGroup extends StatefulWidget {
     required this.mergeRender,
     required this.xmlStreamResolver,
     required this.forceExpandGroups,
+    required this.mode,
+    required this.replyDuration,
   });
 
   final MarkdownGroupItem group;
@@ -165,6 +200,8 @@ class _ThinkToolsXmlGroup extends StatefulWidget {
   final MarkdownNodeRangeMergeRender mergeRender;
   final Stream<String>? Function(int index) xmlStreamResolver;
   final bool forceExpandGroups;
+  final ToolDisplayMode mode;
+  final Duration? replyDuration;
 
   @override
   State<_ThinkToolsXmlGroup> createState() => _ThinkToolsXmlGroupState();
@@ -174,15 +211,17 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   static const double _maxBodyHeight = 420;
 
   bool _expanded = false;
+  bool _wasRunning = false;
   bool _foreground = false;
   bool _followLatest = true;
   int _bodyOrigin = 0;
   int _previousToolCount = 0;
   bool _bodyTouched = false;
-  bool _scrollScheduled = false;
   ScrollDirection _bodyScrollDirection = ScrollDirection.idle;
   final Set<int> _activeBodyScrollPointers = <int>{};
-  final ScrollController _bodyScrollController = ChainedScrollController();
+  late final _bodyScrollController = ChainedScrollController(
+    shouldAlignBottom: _shouldFollowLatest,
+  );
   final ValueNotifier<int> _elapsedSeconds = ValueNotifier<int>(0);
   Timer? _tickerTimer;
 
@@ -194,55 +233,44 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     super.dispose();
   }
 
-  void _scheduleFollowLatest() {
-    if (_scrollScheduled ||
-        !_expanded ||
-        !_foreground ||
-        !_followLatest ||
-        _activeBodyScrollPointers.isNotEmpty) {
-      return;
-    }
-    _scrollScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _scrollScheduled = false;
-      if (!mounted ||
-          !_expanded ||
-          !_foreground ||
-          !_followLatest ||
-          _activeBodyScrollPointers.isNotEmpty ||
-          !_bodyScrollController.hasClients ||
-          _bodyScrollController.position.isScrollingNotifier.value) {
-        return;
-      }
-      final position = _bodyScrollController.position;
-      if (position.pixels != position.maxScrollExtent) {
-        _bodyScrollController.jumpTo(position.maxScrollExtent);
-      }
-    });
-    WidgetsBinding.instance.ensureVisualUpdate();
-  }
+  /// Only the untouched foreground group follows the latest activity during layout.
+  bool _shouldFollowLatest() =>
+      _expanded &&
+      _foreground &&
+      _followLatest &&
+      _activeBodyScrollPointers.isEmpty;
 
-  /// Holds off queued jumps while touch or trackpad gestures take ownership.
+  /// Pauses alignment as soon as touch or trackpad input takes ownership.
   void _handleBodyPointerStart(PointerEvent event) {
     _bodyTouched = true;
     _activeBodyScrollPointers.add(event.pointer);
   }
 
+  /// Catches up on output received during a stationary press without interrupting a drag.
   void _handleBodyPointerEnd(PointerEvent event) {
     _activeBodyScrollPointers.remove(event.pointer);
-    _scheduleFollowLatest();
+    if (!_shouldFollowLatest()) return;
+    // The scrollable finishes handling this pointer after the raw listener.
+    scheduleMicrotask(() {
+      if (!mounted ||
+          !_shouldFollowLatest() ||
+          !_bodyScrollController.hasClients) {
+        return;
+      }
+      final position = _bodyScrollController.position;
+      if (!position.isScrollingNotifier.value && position.extentAfter > 0) {
+        position.jumpTo(position.maxScrollExtent);
+      }
+    });
   }
 
-  /// Follows body size changes and user scrolling in this group's viewport.
-  bool _handleBodyScrollNotification(Notification notification) {
+  /// Tracks user scrolling in this group's viewport only.
+  bool _handleBodyScrollNotification(ScrollNotification notification) {
     // Shrink-wrapped viewports can leave nested notifications at depth zero,
     // so also verify which scrollable actually sent the notification.
-    final source = switch (notification) {
-      ScrollNotification(depth: 0, :final context) => context,
-      ScrollMetricsNotification(depth: 0, :final context) => context,
-      _ => null,
-    };
-    if (source == null ||
+    final source = notification.context;
+    if (notification.depth != 0 ||
+        source == null ||
         !_bodyScrollController.hasClients ||
         Scrollable.maybeOf(source)?.position !=
             _bodyScrollController.position) {
@@ -266,9 +294,6 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       } else if (delta > 0 && notification.metrics.extentAfter <= 1) {
         _followLatest = true;
       }
-    } else if (notification is ScrollEndNotification ||
-        notification is ScrollMetricsNotification) {
-      _scheduleFollowLatest();
     }
     return false;
   }
@@ -369,8 +394,10 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     );
   }
 
+  /// Updates the group header and applies automatic disclosure on execution transitions.
   @override
   Widget build(BuildContext context) {
+    final minimal = widget.mode == ToolDisplayMode.minimal;
     final endExclusive = widget.group.endIndexInclusive + 1;
     final slice = widget.nodes.sublist(widget.group.startIndex, endExclusive);
     final tags = slice
@@ -398,6 +425,12 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     final isExecutionActive =
         _foreground ||
         hasLiveXmlStream && executions.any((execution) => execution.running);
+    // Follow group transitions so a receipt cannot undo a manual toggle between calls.
+    if (widget.mode == ToolDisplayMode.whileRunning &&
+        _wasRunning != isExecutionActive) {
+      _wasRunning = isExecutionActive;
+      _expanded = isExecutionActive;
+    }
 
     if (isExecutionActive) {
       _tickerTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
@@ -423,17 +456,9 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     }
 
     final l10n = context.l10n;
-    String buildDynamicTitle() {
-      final counts = <String>[
-        if (thinkCount > 0) l10n.toolGroupThinkingCount(thinkCount),
-        if (toolCount > 0) l10n.toolGroupCallCount(toolCount),
-        if (searchCount > 0 && toolCount == 0)
-          l10n.toolGroupSearchCount(searchCount),
-      ];
-      final countsSummary = counts.isEmpty
-          ? l10n.toolGroupCallCount(toolCount)
-          : counts.join(' · ');
 
+    /// Refreshes the clock without rebuilding the disclosure body.
+    String buildDynamicTitle() {
       final startedAt = slice
           .map((node) => node.activityStartedAtMs)
           .nonNulls
@@ -444,6 +469,20 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       final duration = startedAt != null && completedAt != null
           ? Duration(milliseconds: completedAt - startedAt)
           : Duration.zero;
+      if (minimal) {
+        // Live timing comes from the stream. Persisted replies store their output duration.
+        return formatExecutionDuration(widget.replyDuration ?? duration);
+      }
+      final counts = <String>[
+        if (thinkCount > 0) l10n.toolGroupThinkingCount(thinkCount),
+        if (toolCount > 0) l10n.toolGroupCallCount(toolCount),
+        if (searchCount > 0 && toolCount == 0)
+          l10n.toolGroupSearchCount(searchCount),
+      ];
+      final countsSummary = counts.isEmpty
+          ? l10n.toolGroupCallCount(toolCount)
+          : counts.join(' · ');
+
       final timeSuffix = duration.inSeconds > 0
           ? ' (${formatExecutionDuration(duration)})'
           : '';
@@ -456,8 +495,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     if (widget.forceExpandGroups) {
       _expanded = true;
     }
-    _scheduleFollowLatest();
-    final latest = isExecutionActive && !_expanded
+    final latest = !minimal && isExecutionActive && !_expanded
         ? slice.reversed
               .where(
                 (node) =>
@@ -513,6 +551,14 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                       padding: ChatActivityRowStyle.headerPadding,
                       child: Row(
                         children: [
+                          if (minimal) ...[
+                            Icon(
+                              Icons.schedule_rounded,
+                              size: 14,
+                              color: headerColor,
+                            ),
+                            const SizedBox(width: 4),
+                          ],
                           Flexible(
                             child: preview == null
                                 ? title
@@ -555,11 +601,16 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                     ? _instantDuration
                     : _contentFadeDuration,
                 builder: (context) {
+                  final answer = minimal ? _lastReplyIndex(widget.nodes) : -1;
                   final bodyChildren = widget.mergeRender(
                     startIndex: widget.group.startIndex,
                     endIndexInclusive: widget.group.endIndexInclusive,
                     renderInstanceKeyPrefix: 'group-${widget.group.stableKey}',
-                    shouldRenderNode: _renderToolGroupXmlNode,
+                    shouldRenderNode: minimal
+                        ? (node) =>
+                              answer < 0 ||
+                              node.stableKey != widget.nodes[answer].stableKey
+                        : _renderToolGroupXmlNode,
                   );
                   return Padding(
                     padding: const EdgeInsets.only(top: 2, bottom: 4),
@@ -567,7 +618,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                       constraints: const BoxConstraints(
                         maxHeight: _maxBodyHeight,
                       ),
-                      child: NotificationListener<Notification>(
+                      child: NotificationListener<ScrollNotification>(
                         onNotification: _handleBodyScrollNotification,
                         child: Listener(
                           onPointerDown: _handleBodyPointerStart,
@@ -675,6 +726,12 @@ class _ThinkToolsContentVisibilityState
     return FadeTransition(opacity: _alpha, child: _body);
   }
 }
+
+/// Keeps a complete Markdown part intact, including lists, code and paragraph breaks.
+int _lastReplyIndex(List<MarkdownNodeStable> nodes) => nodes.lastIndexWhere(
+  (node) =>
+      node.type == MarkdownNodeType.plainText && node.content.trim().isNotEmpty,
+);
 
 /// Reads the normalized activity kind from layout metadata.
 String? _extractXmlTagName(MarkdownNodeStable node) {

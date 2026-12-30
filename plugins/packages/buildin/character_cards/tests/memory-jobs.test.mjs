@@ -272,7 +272,8 @@ test("controlled Chat/AI: concurrent source count or updated-at changes reject m
   const reply = harness.message(31), before = await harness.readStateText(); harness.disk.clearCalls(); harness.appendMessageDuringNextRange();
   await assert.rejects(runtime.persistMessage(reply), /history changed while reading the planned source range/u);
   assert.equal(await harness.readStateText(), before); assert.equal(mutations(harness.disk).length, 0); assert.equal(harness.modelCalls.length, 0);
-  assert.equal(harness.rangeCalls.length, 1); assert.equal(harness.rangeCalls[0].end, 31);
+  assert.equal(harness.rangeCalls.length, 1); assert.equal(harness.rangeCalls[0].end, 0);
+  assert.deepEqual(harness.rangeCalls[0].timestamps, [reply.timestamp]);
   harness.disk.clearCalls(); harness.editMessageDuringNextRange(reply.timestamp);
   await assert.rejects(runtime.startRebuild(), /history changed while reading the planned source range/u);
   assert.equal(await harness.readStateText(), before); assert.equal(mutations(harness.disk).length, 0); assert.equal(harness.modelCalls.length, 0);
@@ -760,4 +761,43 @@ test("synchronized owner settings never carry the device-local automatic check c
   assert.equal(afterRestart.nextAutoSaveRunAtMs, 4_000_000_000_000);
   assert.equal(afterRestart.autoSaveIntervalMinutes, 9);
   assert.equal((await readOwner(harness)).settings.nextAutoSaveRunAtMs, 0);
+});
+
+/** Unclassified history requires a deliberate retry, even if the old diagnostic looks familiar. */
+test("an explicit retry of a short batch runs on the next pass without new messages", async t => {
+  const harness = await createMemoryJobsHarness(t), runtime = harness.openRuntime();
+  await runtime.initialize(); await runtime.bind(); await runtime.persistMessage(harness.message(9));
+  const state = await harness.readState();
+  const [source] = state.owners.find(space => space.ownerKey === CONTROLLED_OWNER).candidates;
+  source.status = "failed";
+  source.attemptCount = 1;
+  source.lastError = "Memory vector index is incomplete or stale; rebuild memory embeddings";
+  harness.disk.replaceState(state);
+  await runtime.makeDue(); await runtime.interval();
+  assert.equal(harness.modelCalls.length, 0);
+  assert.deepEqual(plain(await runtime.api("memory.candidates.retryFailed", owner)), { retried: 1 });
+  await runtime.makeDue(); harness.queueAnalysis({}); await runtime.interval();
+  assert.equal((await readOwner(harness)).candidates.length, 0);
+  assert.equal(harness.modelCalls.length, 1);
+});
+
+/** Retries a temporary lookup outage once, before any extraction can incur model charges. */
+test("a temporary embedding outage schedules one retry and strips the provider body", async t => {
+  const harness = await createMemoryJobsHarness(t);
+  let calls = 0;
+  harness.tools.Net = { async http() { calls++; return { statusCode: 503, content: "provider private detail" }; } };
+  const runtime = harness.openRuntime();
+  await runtime.initialize(); await runtime.bind(); await runtime.enqueueReplies();
+  const settings = await runtime.api("memory.settings.read", owner);
+  await runtime.api("memory.settings.write", { ...owner, settings: { ...settings, cloudEmbeddingEnabled: true,
+    cloudEmbeddingEndpoint: "https://example.test", cloudEmbeddingModel: "test", nextAutoSaveRunAtMs: 1 } });
+  const config = await runtime.api("memory.searchConfig.read", owner);
+  await runtime.api("memory.searchConfig.write", { ...owner, config: { ...config, vectorWeight: 1 } });
+  await runtime.interval();
+  assert.ok((await readOwner(harness)).candidates.every(item => item.status === "pending" && item.attemptCount === 1));
+  await runtime.makeDue(); await runtime.interval();
+  assert.ok((await readOwner(harness)).candidates.every(item => item.status === "failed" && item.issue === "unavailable" && item.lastError === "Embedding request failed: HTTP 503"));
+  await runtime.makeDue(); await runtime.interval();
+  assert.equal(calls, 2);
+  assert.equal(harness.modelCalls.length, 0);
 });

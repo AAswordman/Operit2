@@ -122,7 +122,7 @@ impl LocalEngineInstaller {
     }
 
     /// Installs one engine artifact for an exact platform target.
-    pub fn install(
+    pub async fn install(
         &self,
         request: LocalEngineInstallRequest,
         control: HttpDownloadControl,
@@ -148,7 +148,7 @@ impl LocalEngineInstaller {
         });
 
         if artifact.delivery == LocalEngineDelivery::Embedded {
-            return self.registerEmbeddedEngine(request, artifact, onProgress);
+            return self.registerEmbeddedEngine(request, artifact, onProgress).await;
         }
 
         let storagePath = buildLocalEngineStoragePath(
@@ -214,6 +214,7 @@ impl LocalEngineInstaller {
         self.createDirectory(&stagingDir)?;
         self.extractArchive(&archivePath, &stagingDir, &artifact.archiveFormat)?;
         self.verifyEngineRuntimeFiles(&stagingDir, &artifact)?;
+        let transaction = self.registryStore.beginUpdate().await;
         self.commitStagingDirectory(&stagingDir, &installDir)?;
         self.removeDownloadTarget(&archivePath)?;
 
@@ -224,7 +225,7 @@ impl LocalEngineInstaller {
             installedAtMs: request.installedAtMs,
             verifiedAtMs: Some(request.installedAtMs),
         };
-        self.registryStore
+        transaction
             .update(|registry| registry.upsertEngine(installedEngine.clone()))
             .map_err(|error| LocalEngineDownloadError::Registry(error.to_string()))?;
         onProgress(LocalEngineDownloadProgress::Completed {
@@ -238,7 +239,7 @@ impl LocalEngineInstaller {
     }
 
     /// Registers one engine supplied by the application build without downloading runtime files.
-    fn registerEmbeddedEngine(
+    async fn registerEmbeddedEngine(
         &self,
         request: LocalEngineInstallRequest,
         artifact: crate::LocalEngineManifest::LocalEngineArtifact,
@@ -259,6 +260,7 @@ impl LocalEngineInstaller {
         };
         self.registryStore
             .update(|registry| registry.upsertEngine(installedEngine.clone()))
+            .await
             .map_err(|error| LocalEngineDownloadError::Registry(error.to_string()))?;
         onProgress(LocalEngineDownloadProgress::Completed {
             engineId: installedEngine.manifest.id.clone(),
@@ -271,7 +273,7 @@ impl LocalEngineInstaller {
     }
 
     /// Verifies runtime files for one installed engine.
-    pub fn verifyInstalledEngine(
+    pub async fn verifyInstalledEngine(
         &self,
         engineId: &str,
         version: &str,
@@ -310,17 +312,19 @@ impl LocalEngineInstaller {
                         current.clone()
                     })
             })
+            .await
             .map_err(|error| LocalEngineDownloadError::Registry(error.to_string()))?
             .ok_or_else(notInstalled)
     }
 
     /// Deletes one installed engine target and its registry record.
-    pub fn deleteInstalledEngine(
+    pub async fn deleteInstalledEngine(
         &self,
         engineId: &str,
         version: &str,
         target: &LocalPlatformTarget,
     ) -> Result<LocalEngineDeleteResult, LocalEngineDownloadError> {
+        let transaction = self.registryStore.beginUpdate().await;
         let registry = self
             .registryStore
             .read()
@@ -340,7 +344,7 @@ impl LocalEngineInstaller {
             let installDir = runtimeLayoutPath(&self.runtimeRoot, &installedEngine.storagePath)?;
             self.removePath(&installDir)?;
         }
-        self.registryStore
+        transaction
             .update(|registry| registry.removeEngine(engineId, version, target))
             .map_err(|error| LocalEngineDownloadError::Registry(error.to_string()))?;
         Ok(LocalEngineDeleteResult {
@@ -850,8 +854,8 @@ mod tests {
     }
 
     /// Verifies embedded engine lifecycle operations only update the registry.
-    #[test]
-    fn embeddedEngineLifecycleDoesNotDownloadRuntimeFiles() {
+    #[tokio::test]
+    async fn embeddedEngineLifecycleDoesNotDownloadRuntimeFiles() {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -879,6 +883,7 @@ mod tests {
                 HttpDownloadControl::new(),
                 Arc::new(|_| {}),
             )
+            .await
             .unwrap();
 
         assert_eq!(result.downloadedBytes, 0);
@@ -888,9 +893,11 @@ mod tests {
         );
         assert!(installer
             .verifyInstalledEngine(&manifest.id, &manifest.version, &target, 43)
+            .await
             .is_ok());
         assert!(installer
             .deleteInstalledEngine(&manifest.id, &manifest.version, &target)
+            .await
             .is_ok());
         fs::remove_dir_all(runtimeRoot).unwrap();
     }

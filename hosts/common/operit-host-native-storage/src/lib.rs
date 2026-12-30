@@ -678,6 +678,19 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
         })
     }
 
+    /// Native identities share the application secret store across sibling runtimes.
+    fn sharesSnapshotSecrets(&self) -> HostResult<bool> {
+        let Some(parent) = self.runtimeRoot.parent() else { return Ok(false) };
+        if parent.file_name() != Some(std::ffi::OsStr::new("identities")) { return Ok(false); }
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            if entry.path() != self.runtimeRoot && entry.file_name().to_str().is_some_and(|name| name.starts_with("identity-")) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Keeps native execution payloads and launch paths out of portable application data.
     fn isSnapshotExcludedPath(&self, path: &str) -> bool {
         Path::new(path).starts_with(operit_host_contract::RuntimeStorageLayout::LOCAL_WORKSPACES_DIR_PATH)
@@ -1159,6 +1172,14 @@ fn prefixedPath(prefix: &str, relative: &Path) -> String {
     }
 }
 
+/// Reads an offline identity's chat count without creating or migrating its database.
+pub fn read_only_chat_count(path: &Path) -> HostResult<i64> {
+    let connection = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| HostError::new(error.to_string()))?;
+    connection.query_row("SELECT count(*) FROM chats", [], |row| row.get(0))
+        .map_err(|error| HostError::new(error.to_string()))
+}
+
 /// Opens a SQLite database under the native runtime storage root.
 impl RuntimeSqliteHost for NativeRuntimeStorageHost {
     fn runtimeStorage(&self) -> Option<std::sync::Arc<dyn RuntimeStorageHost>> { Some(std::sync::Arc::new(self.clone())) }
@@ -1169,6 +1190,19 @@ impl RuntimeSqliteHost for NativeRuntimeStorageHost {
             fs::create_dir_all(parent)?;
         }
         openNativeDatabase(&path)
+    }
+
+    /// Copies committed pages in batches on a separate reader, including uncheckpointed WAL pages.
+    fn backupSqliteDatabase(&self, source: &str, destination: &str) -> HostResult<()> {
+        let reader = rusqlite::Connection::open_with_flags(
+            self.resolveFile(source)?, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ).map_err(|error| HostError::new(error.to_string()))?;
+        let destination = self.resolveFile(destination)?;
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        reader.backup(rusqlite::DatabaseName::Main, destination, None)
+            .map_err(|error| HostError::new(error.to_string()))
     }
 }
 
@@ -1236,6 +1270,13 @@ impl RuntimeSqliteConnection for RusqliteRuntimeConnection {
     }
 
     sqlite_access!(connection);
+
+    /// Let the first query pin a WAL snapshot without competing with writers.
+    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
+        let transaction = self.connection.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+            .map_err(|error| HostError::new(error.to_string()))?;
+        Ok(Box::new(RusqliteRuntimeTransaction { transaction }))
+    }
 
     fn beginTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
         let transaction = self

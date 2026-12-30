@@ -56,7 +56,7 @@ pub async fn run_local_models_command(
             print_installed_model(application, &args[1], &args[2], output)
         }
         Some("install") if args.len() == 3 => {
-            install_local_model(application, &args[1], &args[2], output)
+            install_local_model(application, &args[1], &args[2], output).await
         }
         Some("install-statuses") if args.len() == 1 => print_install_statuses(application, output),
         Some("install-status") if args.len() == 3 => {
@@ -66,17 +66,17 @@ pub async fn run_local_models_command(
             cancel_local_model_install(application, &args[1], &args[2], output)
         }
         Some("verify") if args.len() == 3 => {
-            verify_installed_model(application, &args[1], &args[2], output)
+            verify_installed_model(application, &args[1], &args[2], output).await
         }
         Some("delete") if args.len() == 3 => {
-            delete_installed_model(application, &args[1], &args[2], output)
+            delete_installed_model(application, &args[1], &args[2], output).await
         }
         Some("engine-delete") if args.len() == 3 => {
-            delete_installed_engine(application, &args[1], &args[2], output)
+            delete_installed_engine(application, &args[1], &args[2], output).await
         }
         Some("source-get") if args.len() == 1 => print_preferred_source(application, output),
         Some("source-set") if args.len() == 2 => {
-            set_preferred_source(application, &args[1], output)
+            set_preferred_source(application, &args[1], output).await
         }
         Some("hub-search") if args.len() == 2 || args.len() == 3 => search_hub_models(
             application,
@@ -92,7 +92,7 @@ pub async fn run_local_models_command(
             output,
         ).await,
         Some("custom-remove") if args.len() == 3 => {
-            remove_custom_model(application, &args[1], &args[2], output)
+            remove_custom_model(application, &args[1], &args[2], output).await
         }
         _ => {
             print_local_models_usage(output);
@@ -211,14 +211,14 @@ fn print_installed_model(
 }
 
 /// Installs one catalog model and its exact platform engine dependency.
-fn install_local_model(
+async fn install_local_model(
     application: &OperitApplication,
     model_id: &str,
     version: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let result = local_model_service(application)?
-        .installModel(model_id.to_string(), version.to_string())?;
+        .installModel(model_id.to_string(), version.to_string()).await?;
     output.push_stdout_line(format!(
         "Installed model {}@{}",
         result.installedModel.manifest.id, result.installedModel.manifest.version
@@ -290,14 +290,14 @@ fn cancel_local_model_install(
 }
 
 /// Verifies one installed model and its exact platform engine dependency.
-fn verify_installed_model(
+async fn verify_installed_model(
     application: &OperitApplication,
     model_id: &str,
     version: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let status =
-        local_model_service(application)?.verifyModel(model_id.to_string(), version.to_string())?;
+        local_model_service(application)?.verifyModel(model_id.to_string(), version.to_string()).await?;
     output.push_stdout_line(format!(
         "Verified local model {}@{}",
         status.manifest.id, status.manifest.version
@@ -315,13 +315,13 @@ fn verify_installed_model(
 }
 
 /// Deletes one installed model from the local repository.
-fn delete_installed_model(
+async fn delete_installed_model(
     application: &OperitApplication,
     model_id: &str,
     version: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    local_model_service(application)?.deleteModel(model_id.to_string(), version.to_string())?;
+    local_model_service(application)?.deleteModel(model_id.to_string(), version.to_string()).await?;
     output.push_stdout_line(format!("Deleted local model {model_id}@{version}"));
     output.setJsonStdout(json!({
         "modelId": model_id,
@@ -332,13 +332,13 @@ fn delete_installed_model(
 }
 
 /// Deletes one installed engine when no installed model references it.
-fn delete_installed_engine(
+async fn delete_installed_engine(
     application: &OperitApplication,
     engine_id: &str,
     version: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    local_model_service(application)?.deleteEngine(engine_id.to_string(), version.to_string())?;
+    local_model_service(application)?.deleteEngine(engine_id.to_string(), version.to_string()).await?;
     output.push_stdout_line(format!("Deleted local engine {engine_id}@{version}"));
     output.setJsonStdout(json!({
         "engineId": engine_id,
@@ -394,13 +394,13 @@ fn print_preferred_source(
 }
 
 /// Sets the preferred download source from CLI input.
-fn set_preferred_source(
+async fn set_preferred_source(
     application: &OperitApplication,
     raw_source: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let source = parse_local_model_source_kind(raw_source)?;
-    local_model_service(application)?.setPreferredSource(source)?;
+    local_model_service(application)?.setPreferredSource(source).await?;
     let label = local_model_source_kind_name(&source);
     output.push_stdout_line(format!("Preferred local model source updated: {label}"));
     output.setJsonStdout(json!({ "preferredSource": label }));
@@ -458,14 +458,14 @@ async fn import_hub_model(
 }
 
 /// Removes one custom imported model from the local catalog.
-fn remove_custom_model(
+async fn remove_custom_model(
     application: &OperitApplication,
     model_id: &str,
     version: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     local_model_service(application)?
-        .removeCustomModel(model_id.to_string(), version.to_string())?;
+        .removeCustomModel(model_id.to_string(), version.to_string()).await?;
     output.push_stdout_line(format!("Removed custom model: {model_id}@{version}"));
     output.setJsonStdout(json!({
         "removed": true,

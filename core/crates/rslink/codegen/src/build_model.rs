@@ -57,8 +57,8 @@ pub enum ObjectAccess {
     ContextRefGetInstanceConstruct,
     ResultContextGetInstanceConstruct,
     ResultContextRefGetInstanceConstruct,
-    ContextGetInstanceArcMutexConstruct,
-    ContextRefGetInstanceArcMutexConstruct,
+    ContextGetInstanceArcSwapConstruct,
+    ContextRefGetInstanceArcSwapConstruct,
     CoreProxyConstruct,
     CoreNodeLocalRuntimeConstruct,
     ResultCoreNodeLocalRuntimeConstruct,
@@ -75,7 +75,7 @@ pub enum ObjectAccess {
         factory_method: String,
         factory_arg_types: Vec<String>,
         returns_result: bool,
-        returns_arc_mutex: bool,
+        returns_arc_swap: bool,
     },
 }
 
@@ -92,8 +92,8 @@ impl ObjectAccess {
                 | ObjectAccess::ContextRefGetInstanceConstruct
                 | ObjectAccess::ResultContextGetInstanceConstruct
                 | ObjectAccess::ResultContextRefGetInstanceConstruct
-                | ObjectAccess::ContextGetInstanceArcMutexConstruct
-                | ObjectAccess::ContextRefGetInstanceArcMutexConstruct
+                | ObjectAccess::ContextGetInstanceArcSwapConstruct
+                | ObjectAccess::ContextRefGetInstanceArcSwapConstruct
                 | ObjectAccess::CoreProxyConstruct
                 | ObjectAccess::CoreNodeLocalRuntimeConstruct
                 | ObjectAccess::ResultCoreNodeLocalRuntimeConstruct

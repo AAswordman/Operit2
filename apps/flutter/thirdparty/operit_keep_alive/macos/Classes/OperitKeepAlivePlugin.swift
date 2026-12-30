@@ -69,6 +69,9 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
         let open = NSMenuItem(title: try string(arguments, "openLabel"), action: #selector(openWindow), keyEquivalent: "")
         open.target = self
         menu.addItem(open)
+        let next = NSMenuItem(title: try string(arguments, "newWindowLabel"), action: #selector(newWindow), keyEquivalent: "")
+        next.target = self
+        menu.addItem(next)
         menu.addItem(.separator())
         let keepCore = NSMenuItem(title: try string(arguments, "exitKeepCoreLabel"), action: #selector(exitKeepingCore), keyEquivalent: "")
         keepCore.target = self
@@ -98,6 +101,7 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
     /// Keeps the main view, engine, and Core alive when its normal close button is clicked.
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
+        channel.invokeMethod("windowAction", arguments: "hidden")
         return false
     }
 
@@ -112,15 +116,22 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
         return super.forwardingTarget(for: selector)
     }
 
+    /// Opens the next identity through the ordinary launch path.
+    @objc private func newWindow() {
+        channel.invokeMethod("windowAction", arguments: "newWindow")
+    }
+
     /// Restores the existing main window instead of creating another runtime owner.
     @objc private func openWindow() {
         NSApp.activate(ignoringOtherApps: true)
+        ownerWindow?.deminiaturize(nil)
         ownerWindow?.makeKeyAndOrderFront(nil)
+        channel.invokeMethod("windowAction", arguments: "shown")
     }
 
     /// Exits the frontend while the gateway keeps serving other frontends.
     @objc private func exitKeepingCore() {
-        NSApp.terminate(nil)
+        channel.invokeMethod("windowAction", arguments: "exit")
     }
 
     /// Full-stop exit: Dart stops the gateway through the runtime Host before
@@ -160,6 +171,7 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
     private func updateMenuLabels(_ arguments: [String: Any]) throws {
         guard let menu = statusItem?.menu,
               let open = menu.items.first(where: { $0.action == #selector(openWindow) }),
+              let next = menu.items.first(where: { $0.action == #selector(newWindow) }),
               let keepCore = menu.items.first(where: { $0.action == #selector(exitKeepingCore) }),
               let exit = menu.items.first(where: { $0.action == #selector(exitApplication) }) else {
             throw NSError(domain: "operit_keep_alive", code: 7)
@@ -167,6 +179,7 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
         let openLabel = try string(arguments, "openLabel")
         let keepCoreLabel = try string(arguments, "exitKeepCoreLabel")
         let exitLabel = try string(arguments, "exitLabel")
+        next.title = try string(arguments, "newWindowLabel")
         open.title = openLabel
         keepCore.title = keepCoreLabel
         exit.title = exitLabel
@@ -263,6 +276,14 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
                 result(nil)
                 return
             case "publishWork": try publishWork(arguments); result(nil); return
+            case "launchWindow":
+                guard let url = Bundle.main.executableURL else { throw NSError(domain: "operit_keep_alive", code: 8) }
+                let process = Process()
+                process.executableURL = url
+                try process.run()
+                result(nil)
+                return
+            case "showWindow": openWindow(); result(nil); return
             case "quit":
                 // Dart stops the gateway before calling this; terminate last.
                 result(nil)

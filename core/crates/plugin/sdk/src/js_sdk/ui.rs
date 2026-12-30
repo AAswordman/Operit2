@@ -83,10 +83,27 @@ pub struct UIWindow {
     pub is_minimized: bool,
 }
 
+/// Describes virtual screens independently of the active native window.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum UIVirtualDisplayStatus {
+    #[serde(rename = "selected")]
+    Selected,
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "available")]
+    Available,
+    #[serde(rename = "needsOverlay")]
+    NeedsOverlay,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
 /// Contains the native windows available for subsequent focus and tree requests.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UIWindowList {
     pub windows: Vec<UIWindow>,
+    /// Hosted display status: selected, open, available, needsOverlay or unavailable.
+    #[serde(rename = "virtualDisplay")]
+    pub virtual_display: Option<UIVirtualDisplayStatus>,
 }
 /// Inspects the active accessible surface and performs element or coordinate interactions.
 pub trait UIHost: Send + Sync {

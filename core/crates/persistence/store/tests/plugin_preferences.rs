@@ -191,19 +191,19 @@ fn native_preference_delta_and_field_sync_converge_between_spaces() {
 }
 
 /// Excludes managed preference bytes while preserving ordinary plugin JSON files in file synchronization.
-#[test]
-fn preference_files_use_the_native_journal_instead_of_whole_file_lww() {
+#[tokio::test]
+async fn preference_files_use_the_native_journal_instead_of_whole_file_lww() {
     let fixture=Fixture::new("space");let handle=fixture.open();
     let files=RuntimeFileSyncStore::new(fixture.host.clone(),"runtime/sync");
     files.trackChanges(&[fixture.directory.clone()],|| {
         fixture.edit(&handle,json!([set("card",json!({"name":"Role"}))]));
         fixture.host.writeBytes(&format!("{}/ordinary.json",fixture.directory),b"{}").map_err(|error|error.to_string())
-    }).unwrap();
+    }).await.unwrap();
     let operations=SyncOperationStore::new(fixture.host.clone(),"runtime/sync").operationsSince(&SyncClock::empty(),&[],100).unwrap();
     assert!(operations.iter().any(|operation|operation.domain=="preferences"));
     assert!(operations.iter().any(|operation|operation.entityId.ends_with("/ordinary.json")));
     assert!(!operations.iter().any(|operation|operation.entityId==fixture.path));
-    assert!(files.writeBytes(&fixture.path,b"{}").is_err());
+    assert!(files.writeBytes(&fixture.path,b"{}").await.is_err());
     assert!(!PluginStorage::ownsFile(fixture.host.clone(),"runtime/config/preferences/model_configs.preferences.json").unwrap());
     drop(files);
     fixture.dispose();

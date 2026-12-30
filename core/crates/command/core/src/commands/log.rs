@@ -2,7 +2,7 @@ use crate::output::CoreCommandOutput;
 use operit_util::AppLogger::AppLogger;
 
 /// Runs log inspection and maintenance commands.
-pub fn run_log_command(args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
+pub async fn run_log_command(args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
     if args.is_empty() {
         print_log_usage(output);
         return Ok(());
@@ -10,13 +10,13 @@ pub fn run_log_command(args: &[String], output: &mut CoreCommandOutput) -> Resul
 
     match args[0].as_str() {
         "show" => {
-            let text = AppLogger::text()?;
+            let text = AppLogger::text().await?;
             output.push_stdout(&text);
             output.setJsonStdout(serde_json::json!({"log": text}));
             Ok(())
         }
         "package" => {
-            let text = AppLogger::package_text()?;
+            let text = AppLogger::package_text().await?;
             output.push_stdout(&text);
             output.setJsonStdout(serde_json::json!({"packageLog": text}));
             Ok(())
@@ -33,7 +33,7 @@ pub fn run_log_command(args: &[String], output: &mut CoreCommandOutput) -> Resul
             Ok(())
         }
         "clear" => {
-            AppLogger::reset_log_file();
+            AppLogger::reset_log_file().await;
             output.push_stdout_line("Logs cleared.");
             output.setJsonStdout(serde_json::json!({"cleared": true}));
             Ok(())

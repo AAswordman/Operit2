@@ -125,6 +125,7 @@ void openMarkdownFileLink(
   Future<void> Function(String path)? onOpenFile,
   String? basePath,
   String? nodeId,
+  String? liveChatId,
 }) {
   final filePath = markdownFileLinkPath(url);
   if (filePath == null ||
@@ -134,11 +135,16 @@ void openMarkdownFileLink(
   }
   unawaited(() async {
     try {
-      final path = basePath == null
+      final path = basePath == null && nodeId == null && liveChatId == null
           ? filePath
           : await (clients ?? imageSourceClients).application
                 .workspaceService()
-                .resolveFileAddress(path: filePath, directory: basePath);
+                .resolveFileAddress(
+                  path: filePath,
+                  directory: basePath,
+                  sourceNode: nodeId,
+                  liveChatId: liveChatId,
+                );
       if (onLinkClick != null) {
         onLinkClick(path);
         return;
@@ -155,6 +161,11 @@ void openMarkdownFileLink(
         preferLocal: true,
       );
     } catch (error, stackTrace) {
+      AppToastController.instance.show(
+        AppLocalizationContext.current.workspaceFileOperationFailed(
+          error.toString(),
+        ),
+      );
       ClientLogger.w(
         'Cannot open output: $filePath',
         tag: 'MarkdownLink',
@@ -210,6 +221,8 @@ Future<void> showMarkdownFileMenu(
         final address = await service.resolveFileAddress(
           path: path,
           directory: scope.basePath,
+          sourceNode: scope.nodeId,
+          liveChatId: scope.liveChatId,
         );
         // Core keeps local files in place and materializes peer files on this device.
         final local = await service.downloadWorkspaceFile(path: address);

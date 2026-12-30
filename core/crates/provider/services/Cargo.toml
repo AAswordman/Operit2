@@ -10,10 +10,12 @@ repository = "https://github.com/AAswordman/Operit2"
 documentation = "https://docs.rs/operit-providers"
 
 [dependencies]
+arc-swap = "1.9.5"
 operit-vfs = { version = "0.1.0", path = "../../foundation/vfs" }
 async-trait.workspace = true
 base64.workspace = true
 chrono.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util.workspace = true
 getrandom.workspace = true
 json5.workspace = true

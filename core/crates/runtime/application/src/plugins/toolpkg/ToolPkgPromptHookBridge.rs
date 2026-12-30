@@ -1,8 +1,9 @@
-use std::sync::{Arc, Mutex};
+use crate::plugins::PluginSnapshot::PluginSnapshot;
+use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
+use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::{chat_hook_failure, ToolPkgBridgeRuntime};
 use super::ToolPkgToolLifecycleBridge::ToolPkgToolLifecycleBridge;
 use crate::plugins::toolpkg::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
@@ -30,13 +31,13 @@ use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 /// syncs and dispatches only its own committed package catalog.
 #[derive(Clone, Default)]
 pub struct ToolPkgPromptHookLists {
-    promptInput: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    promptHistory: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    promptEstimateHistory: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    systemPromptCompose: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    toolPromptCompose: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    promptFinalize: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
-    promptEstimateFinalize: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
+    promptInput: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    promptHistory: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    promptEstimateHistory: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    systemPromptCompose: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    toolPromptCompose: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    promptFinalize: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
+    promptEstimateFinalize: Arc<PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>>,
 }
 
 /// One application runtime's bridge across all ToolPkg prompt hook families.
@@ -210,10 +211,10 @@ pub fn bindApplicationChatHookBridges(
 
 /// Stores prompt hooks in the committed scope and user order.
 fn replace_hooks(
-    target: &Mutex<Vec<ToolPkgPromptHookRegistration>>,
+    target: &PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>,
     updated: Vec<ToolPkgPromptHookRegistration>,
 ) {
-    *target.lock().expect("toolpkg prompt hook mutex poisoned") = updated;
+    target.replace(updated);
 }
 
 /// Expands one owner's prompt hooks in manifest order.
@@ -328,7 +329,7 @@ impl ToolPromptComposeHook for BridgeToolCompose {
                     )?;
                     let mut payload = prompt_context_to_value(&current);
                     payload["metadata"]["executionContext"] = ownerContext;
-                    let raw = ToolPkgPreHookTimeout::runHook(
+                    let result = ToolPkgPreHookTimeout::runHook(
                         budget.as_ref(),
                         &manager,
                         &container.packageName,
@@ -339,8 +340,12 @@ impl ToolPromptComposeHook for BridgeToolCompose {
                         hook.functionSource.as_deref(),
                         payload,
                     )
-                    .await?;
-                    if let Some(mutation) = decode_tool_prompt_policy_result(raw)? {
+                    .await
+                    .and_then(decode_tool_prompt_policy_result)
+                    .map_err(|error| chat_hook_failure(
+                        &manager, &container.packageName, &hook.id, &current.stage, error,
+                    ))?;
+                    if let Some(mutation) = result {
                         apply_prompt_mutation(&mut current, mutation.clone());
                         merge_prompt_mutation(&mut combined, mutation);
                         changed = true;
@@ -399,14 +404,12 @@ pub(super) fn decode_tool_prompt_policy_result(raw: Option<String>) -> Result<Op
 /// Runs prompt handlers under their declared stage policy and propagates failures.
 async fn dispatch_prompt_hooks(
     runtime: &ToolPkgBridgeRuntime,
-    hooks: &Mutex<Vec<ToolPkgPromptHookRegistration>>,
+    hooks: &PluginSnapshot<Vec<ToolPkgPromptHookRegistration>>,
     event: &str,
     context: &PromptHookContext,
 ) -> Result<Option<PromptHookMutation>, String> {
     let snapshot = hooks
-        .lock()
-        .expect("toolpkg prompt hook mutex poisoned")
-        .clone();
+        .load().as_ref().clone();
     let mut current = context.clone();
     let mut mutation = PromptHookMutation::default();
     let mut changed = false;
@@ -436,7 +439,10 @@ async fn dispatch_prompt_hooks(
             hook.functionSource.as_deref(),
             prompt_context_to_value(&current),
         )
-        .await?;
+        .await
+        .map_err(|error| chat_hook_failure(
+            &package_manager, &hook.containerPackageName, &hook.hookId, &current.stage, error,
+        ))?;
         let result = decodeToolPkgHookResult(raw);
         if let Some(next_mutation) = parse_prompt_hook_result(event, result.as_ref(), &current) {
             apply_prompt_mutation(&mut current, next_mutation.clone());
@@ -480,6 +486,7 @@ fn prompt_context_to_value(context: &PromptHookContext) -> Value {
         "functionType": context.function_type,
         "promptFunctionType": context.prompt_function_type,
         "useEnglish": context.use_english,
+        "toolsEnabled": context.tools_enabled,
         "rawInput": context.raw_input,
         "processedInput": context.processed_input,
         "chatHistory": context.chat_history,
@@ -516,15 +523,18 @@ mod payload_tests {
         assert_eq!(mutation.prepared_history.unwrap(), context.prepared_history);
         assert!(payload.get("promptFunctionType").is_none());
         assert!(payload.get("functionType").is_none());
+        assert!(payload.get("toolsEnabled").is_none());
 
         let explicit = PromptHookContext {
             prompt_function_type: Some("VOICE".to_string()),
             use_english: Some(false),
+            tools_enabled: Some(false),
             ..context
         };
         let payload = prompt_context_to_value(&explicit);
         assert_eq!(payload["promptFunctionType"], "VOICE");
         assert_eq!(payload["useEnglish"], false);
+        assert_eq!(payload["toolsEnabled"], false);
     }
 
     /// Surfaces the workspace path carried in hook metadata as a top-level payload field.
@@ -829,14 +839,14 @@ mod tool_policy_result_tests {
     #[test]
     fn prompt_registration_preserves_committed_owner_order() {
         let owners = ["z.shared", "b.shared", "a.device"];
-        let target = std::sync::Mutex::new(Vec::new());
+        let target = super::PluginSnapshot::new(Vec::new());
         super::replace_hooks(&target, owners.iter().map(|owner| {
             operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgPromptHookRegistration {
                 containerPackageName: (*owner).into(), hookId: "compose".into(),
                 functionName: "compose".into(), functionSource: None,
             }
         }).collect());
-        let hooks = target.lock().unwrap();
+        let hooks = target.load();
         assert_eq!(hooks.iter().map(|hook| hook.containerPackageName.as_str()).collect::<Vec<_>>(), owners);
     }
 

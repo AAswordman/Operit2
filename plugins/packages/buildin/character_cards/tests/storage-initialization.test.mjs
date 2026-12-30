@@ -234,3 +234,19 @@ test("a concurrent plan change cannot be published as successful initialization"
   assert.equal(disk.storage.inspectPreferences("meta", values => values.state), undefined);
   assert.equal(disk.storage.inspectPreferences("meta", values => values.initialization.card.name), "Concurrent installation edit");
 });
+
+test("a transient database lock does not poison the shared repository", async t => {
+  const disk = await createDiskHarness(t, { legacyIdentity: "default" });
+  const runtime = loadModule("src/repository-runtime.ts", disk.globals);
+  const open = disk.storage.dataStore.open;
+  const lock = new Error("host error: database is locked");
+  disk.storage.dataStore.open = async () => { throw lock; };
+  const first = runtime.getRepository();
+  assert.equal(runtime.getRepository(), first);
+  await assert.rejects(first, error => error === lock);
+  disk.storage.dataStore.open = open;
+  const next = runtime.getRepository();
+  assert.notEqual(next, first);
+  await next;
+  assert.equal(runtime.getRepository(), next);
+});

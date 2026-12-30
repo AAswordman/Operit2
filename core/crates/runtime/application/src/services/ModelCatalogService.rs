@@ -7,7 +7,9 @@
 //! for diagnostics without interrupting model configuration.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use operit_host_api::HostManager::{defaultHostRuntimeTaskSchedulerHost, defaultHttpHost};
 use operit_host_api::HttpRequestData;
@@ -33,7 +35,7 @@ const LOG_TAG: &str = "ModelCatalog";
 const BUNDLED_CATALOG: &[u8] = include_bytes!("../../assets/models_dev/catalog.json.gz");
 
 /// The catalog in use and what the last download did.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CatalogState {
     loaded: bool,
     catalog: Option<Arc<ModelsDevCatalog>>,
@@ -45,20 +47,10 @@ struct CatalogState {
     storageHost: Option<Arc<dyn operit_host_api::RuntimeStorageHost>>,
 }
 
-static STATE: OnceLock<Mutex<CatalogState>> = OnceLock::new();
+static STATE: ArcSwapOption<CatalogState> = ArcSwapOption::const_empty();
 /// Serializes downloads, so a background check and a fetch never download twice.
 static DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static KEEPING_FRESH: AtomicBool = AtomicBool::new(false);
-
-/// Returns the process-wide catalog state.
-///
-/// The catalog cache is deliberately process-scoped device state: the models.dev catalog is
-/// identical for every identity, and the refresh chain runs from scheduler callbacks that
-/// carry no storage context. The storage host used for the cache files is bound on first use
-/// so the files stay under the runtime that claimed the cache.
-fn state() -> &'static Mutex<CatalogState> {
-    STATE.get_or_init(|| Mutex::new(CatalogState::default()))
-}
 
 /// Binds the runtime storage host that owns the device-wide catalog cache.
 ///
@@ -67,32 +59,51 @@ fn state() -> &'static Mutex<CatalogState> {
 pub(crate) fn bindCatalogStorage(
     storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
 ) -> Arc<dyn operit_host_api::RuntimeStorageHost> {
-    let mut state = state().lock().expect("model catalog state lock poisoned");
-    if state.storageHost.is_none() { state.loaded = false; }
-    state.storageHost.get_or_insert(storageHost).clone()
+    let mut owner = storageHost.clone();
+    STATE.rcu(|current| {
+        if let Some(bound) = current.as_ref().and_then(|state| state.storageHost.as_ref()) {
+            owner = bound.clone();
+            return current.clone();
+        }
+        owner = storageHost.clone();
+        let mut state = current.as_deref().cloned().unwrap_or_default();
+        state.storageHost = Some(owner.clone());
+        state.loaded = false;
+        Some(Arc::new(state))
+    });
+    owner
 }
 
 /// Returns the explicitly bound owner of the device catalog cache.
 fn catalogStorage() -> Arc<dyn operit_host_api::RuntimeStorageHost> {
-    let bound = state()
-        .lock()
-        .expect("model catalog state lock poisoned")
-        .storageHost
-        .clone();
-    bound.expect("Model catalog storage owner must be bound before disk access")
+    STATE.load().as_ref().and_then(|state| state.storageHost.clone())
+        .expect("Model catalog storage owner must be bound before disk access")
 }
 
 /// Loads the bundled snapshot and any complete device download on first use, without HTTP.
 pub(crate) fn currentCatalog() -> Option<Arc<ModelsDevCatalog>> {
-    let mut state = state().lock().expect("model catalog state lock poisoned");
-    if !state.loaded {
-        if state.storageHost.is_some() { loadStoredCatalog(&mut state); }
-        state
-            .catalog
-            .get_or_insert_with(|| Arc::new(bundledCatalog()));
-        state.loaded = true;
+    if let Some(state) = STATE.load().as_ref().filter(|state| state.loaded) {
+        return state.catalog.clone();
     }
-    state.catalog.clone()
+    let mut catalog = None;
+    let mut loadError = None;
+    STATE.rcu(|current| {
+        loadError = None;
+        if let Some(state) = current.as_ref().filter(|state| state.loaded) {
+            catalog = state.catalog.clone();
+            return current.clone();
+        }
+        let mut state = current.as_deref().cloned().unwrap_or_default();
+        if state.storageHost.is_some() { loadError = loadStoredCatalog(&mut state); }
+        state.catalog.get_or_insert_with(|| Arc::new(bundledCatalog()));
+        state.loaded = true;
+        catalog = state.catalog.clone();
+        Some(Arc::new(state))
+    });
+    if let Some(error) = loadError {
+        AppLogger::w(LOG_TAG, &format!("stored models.dev catalog unreadable: {error}"));
+    }
+    catalog
 }
 
 /// Returns the active catalog immediately, even while a background download is in flight.
@@ -109,7 +120,7 @@ fn bundledCatalog() -> ModelsDevCatalog {
 /// Reports when the catalog in use was downloaded and why the last download failed.
 pub(crate) fn catalogStatus() -> ModelCatalogStatus {
     currentCatalog();
-    let state = state().lock().expect("model catalog state lock poisoned");
+    let state = STATE.load_full().expect("catalog has been loaded");
     ModelCatalogStatus {
         updatedAt: state.updatedAt,
         lastError: state.lastError.clone(),
@@ -177,7 +188,7 @@ async fn checkAndReschedule() {
 /// Returns whether the catalog is missing or stale and no download failed in the last half hour.
 fn needsDownload() -> bool {
     currentCatalog();
-    let state = state().lock().expect("model catalog state lock poisoned");
+    let state = STATE.load_full().expect("catalog has been loaded");
     let now = currentTimeMillis();
     if state
         .lastFailureAt
@@ -198,24 +209,29 @@ async fn downloadCatalog() {
         storeCatalog(&providerCatalog, &labCatalog, updatedAt)?;
         Ok((catalog, updatedAt))
     });
-    let mut state = state().lock().expect("model catalog state lock poisoned");
+    let downloaded = downloaded.map(|(catalog, time)| (Arc::new(catalog), time));
+    let failureAt = currentTimeMillis();
+    STATE.rcu(|current| {
+        let mut state = current.as_deref().cloned().unwrap_or_default();
+        match &downloaded {
+            Ok((catalog, updatedAt)) => {
+                state.catalog = Some(catalog.clone());
+                state.updatedAt = Some(*updatedAt);
+                state.lastError = None;
+                state.lastFailureAt = None;
+                state.loaded = true;
+            }
+            Err(error) => {
+                state.lastError = Some(error.clone());
+                state.lastFailureAt = Some(failureAt);
+            }
+        }
+        Some(Arc::new(state))
+    });
     match downloaded {
-        Ok((catalog, updatedAt)) => {
-            state.catalog = Some(Arc::new(catalog));
-            state.updatedAt = Some(updatedAt);
-            state.lastError = None;
-            state.lastFailureAt = None;
-            AppLogger::i(LOG_TAG, "models.dev catalog downloaded");
-        }
-        Err(error) => {
-            AppLogger::w(
-                LOG_TAG,
-                &format!("models.dev catalog download failed: {error}"),
-            );
-            state.lastError = Some(error);
-            state.lastFailureAt = Some(currentTimeMillis());
-        }
-    }
+        Ok(_) => AppLogger::i(LOG_TAG, "models.dev catalog downloaded"),
+        Err(error) => AppLogger::w(LOG_TAG, &format!("models.dev catalog download failed: {error}")),
+    };
 }
 
 /// Downloads and indexes both catalogs, returning the index and the bytes to store.
@@ -274,7 +290,7 @@ fn storeCatalog(providerCatalog: &[u8], labCatalog: &[u8], updatedAt: i64) -> Re
 }
 
 /// Replaces the bundled snapshot only with a complete, valid device download.
-fn loadStoredCatalog(state: &mut CatalogState) {
+fn loadStoredCatalog(state: &mut CatalogState) -> Option<String> {
     let storage = state
         .storageHost
         .clone()
@@ -310,14 +326,12 @@ fn loadStoredCatalog(state: &mut CatalogState) {
         Ok(Some((catalog, updatedAt))) => {
             state.catalog = Some(Arc::new(catalog));
             state.updatedAt = Some(updatedAt);
+            None
         }
-        Ok(None) => {}
+        Ok(None) => None,
         Err(error) => {
-            AppLogger::w(
-                LOG_TAG,
-                &format!("stored models.dev catalog unreadable: {error}"),
-            );
-            state.lastError = Some(error);
+            state.lastError = Some(error.clone());
+            Some(error)
         }
     }
 }

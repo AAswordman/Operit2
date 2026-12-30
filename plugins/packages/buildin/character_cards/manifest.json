@@ -1,7 +1,8 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.character_cards",
-  "version": "0.2.15",
+  "version": "0.2.30",
+  "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
   "api_version": "2.0.1",
   "main": "dist/main.js",
   "public_api": "src/api.ts",
@@ -36,6 +37,31 @@
       "key": "character_default_avatar",
       "path": "resources/operit-avatar.png",
       "mime": "image/png"
+    },
+    {
+      "key": "avatar_frame_moon",
+      "path": "resources/frames/moon.webp",
+      "mime": "image/webp"
+    },
+    {
+      "key": "avatar_frame_sakura",
+      "path": "resources/frames/sakura.webp",
+      "mime": "image/webp"
+    },
+    {
+      "key": "avatar_frame_koi",
+      "path": "resources/frames/koi.webp",
+      "mime": "image/webp"
+    },
+    {
+      "key": "avatar_frame_forest",
+      "path": "resources/frames/forest.webp",
+      "mime": "image/webp"
+    },
+    {
+      "key": "avatar_frame_pulse",
+      "path": "resources/frames/pulse.webp",
+      "mime": "image/webp"
     }
   ],
   "wasm_modules": [
@@ -61,6 +87,13 @@
         "index_search_filtered",
         "index_score_keys"
       ]
+    },
+    {
+      "id": "avatar",
+      "path": "resources/avatar.wasm",
+      "source_language": "rust",
+      "abi": "memory",
+      "exports": ["allocate", "compose", "output"]
     }
   ]
 }

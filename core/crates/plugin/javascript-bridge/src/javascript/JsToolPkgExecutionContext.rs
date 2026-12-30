@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use serde_json::Value;
 
@@ -17,7 +19,7 @@ pub struct LogSnapshot {
 #[derive(Clone, Default)]
 /// Holds temporary ToolPkg execution context for JavaScript bridge calls.
 pub struct JsToolPkgExecutionContext {
-    temporaryTextResolver: Arc<Mutex<Option<ToolPkgTextResourceResolver>>>,
+    temporaryTextResolver: Arc<ArcSwapOption<ToolPkgTextResourceResolver>>,
 }
 
 impl JsToolPkgExecutionContext {
@@ -83,11 +85,7 @@ impl JsToolPkgExecutionContext {
 
     /// Installs or clears the temporary ToolPkg text resource resolver.
     pub fn setTemporaryTextResourceResolver(&self, resolver: Option<ToolPkgTextResourceResolver>) {
-        let mut guard = self
-            .temporaryTextResolver
-            .lock()
-            .expect("toolpkg text resolver mutex poisoned");
-        *guard = resolver;
+        self.temporaryTextResolver.store(resolver.map(Arc::new));
     }
 
     /// Resolves a ToolPkg text resource through the temporary resolver.
@@ -98,17 +96,14 @@ impl JsToolPkgExecutionContext {
     ) -> Option<String> {
         let resolver = self
             .temporaryTextResolver
-            .lock()
-            .expect("toolpkg text resolver mutex poisoned")
-            .clone();
+            .load_full();
         resolver.and_then(|resolver| resolver(packageNameOrSubpackageId, resourcePath))
     }
 
     /// Returns whether a temporary text resource resolver is installed.
     pub fn hasTemporaryTextResourceResolver(&self) -> bool {
         self.temporaryTextResolver
-            .lock()
-            .expect("toolpkg text resolver mutex poisoned")
+            .load_full()
             .is_some()
     }
 }

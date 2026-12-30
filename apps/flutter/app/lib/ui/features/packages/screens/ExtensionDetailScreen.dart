@@ -17,6 +17,8 @@ import '../../settings/components/SettingsControlStyles.dart';
 import '../components/DeviceSpaceVisuals.dart';
 import '../components/ExtensionAvatar.dart';
 import '../components/ExtensionMotion.dart';
+import '../components/ExtensionNavigation.dart';
+import '../components/ExtensionScopeControls.dart';
 import '../components/ExtensionTopBar.dart';
 import '../components/StoreDetailKit.dart';
 import '../components/StoreVisuals.dart';
@@ -69,25 +71,20 @@ class _ToolPkgDetails extends _KindDetails {
   final core_proxy.ToolPkgContainerDetails? details;
   final List<core_proxy.ToolPkgContainerRuntime> runtimes;
 
-  /// Excludes routes that are exposed only through a workspace surface.
+  /// Lists each screen the plugin explicitly exposes for direct navigation once.
   List<core_proxy.ToolPkgUiRouteRuntime> get standaloneRoutes {
-    final workspaceRoutes = <String>{};
-    final standaloneRouteIds = <String>{};
-    for (final entry in runtime.navigationEntries) {
-      switch (entry.surface) {
-        case 'workspace' || 'workspace_file' || 'workspace_home':
-          workspaceRoutes.add(entry.routeId);
-        case 'toolbox' || 'main_sidebar_plugins' || 'app_bar':
-          if (entry.action == null) standaloneRouteIds.add(entry.routeId);
-      }
-    }
-    return runtime.uiRoutes
-        .where(
-          (route) =>
-              !workspaceRoutes.contains(route.routeId) ||
-              standaloneRouteIds.contains(route.routeId),
-        )
-        .toList();
+    const surfaces = {'toolbox', 'main_sidebar_plugins', 'app_bar'};
+    final routeIds = <String>{
+      for (final entry in runtime.navigationEntries)
+        if (entry.action == null && surfaces.contains(entry.surface))
+          entry.routeId,
+    };
+    return [
+      for (final route in runtime.uiRoutes)
+        if (routeIds.contains(route.routeId) &&
+            route.runtime.toLowerCase() == 'compose_dsl')
+          route,
+    ];
   }
 }
 
@@ -417,6 +414,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
       ),
       children: <Widget>[
         StoreStatsStrip(stats: _installedStats(entry, enabled)),
+        if (entry.deprecated) _deprecationNotice(entry.replacement),
         if (mcpError != null)
           Padding(
             padding: const EdgeInsets.only(top: 20),
@@ -550,6 +548,9 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
         _ => entry.runtimeState,
       };
     }
+    if (entry.runtimeState == 'paused') {
+      return context.l10n.extensionDependencySuspendedBy;
+    }
     if (entry.runtimeState == 'error') {
       return entry.kind == 'a2a'
           ? context.l10n.uiExtensionEntryTilesLabel4
@@ -588,6 +589,13 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
       ),
       _ => throw StateError('Unknown extension scope: ${entry.scope}'),
     };
+    final copy = _controller.snapshot?.shadowed
+        .where(
+          (item) =>
+              item.id == entry.id &&
+              item.kind == ExtensionCatalogController.scopeKindOf(entry.kind),
+        )
+        .firstOrNull;
     final movable = entry.scope == 'device' || entry.scope == 'space';
     final target = entry.scope == 'space' ? 'device' : 'space';
     final name = '「${entry.displayName}」';
@@ -657,7 +665,27 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
       title: context.l10n.uiExtensionDetailScreenTitle4,
       child: StoreGroupedList(
         children: <Widget>[
-          if (movable)
+          if (copy != null) ...[
+            summary(null),
+            StoreListRow(
+              leading: const StoreRowGlyph(icon: Icons.file_copy_outlined),
+              title: context.l10n.extensionDeleteLocalCopies,
+              subtitle: context.l10n.extensionInactiveCopy,
+              trailing: const Icon(Icons.delete_outline_rounded),
+              onTap: busy || _controller.isBusy('shadowed')
+                  ? null
+                  : () async {
+                      final selected = await confirmLocalCopyRemoval(context, [
+                        copy,
+                      ]);
+                      if (selected != null && mounted) {
+                        await _run(
+                          () => _controller.deleteLocalCopies(selected),
+                        );
+                      }
+                    },
+            ),
+          ] else if (movable)
             StoreInlineConfirm(
               message: message,
               confirmLabel: target == 'space'
@@ -834,14 +862,16 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     return <Widget>[
       if (runtime.dependencyIssues.isNotEmpty)
         StoreDetailSection(
-          title: l10n.extensionDependencyIssues,
+          title: runtime.dependencyIssues.every(_isPause)
+              ? l10n.extensionPauseReason
+              : l10n.extensionDependencyIssues,
           count: runtime.dependencyIssues.length,
           child: Column(
             children: <Widget>[
               for (final issue in runtime.dependencyIssues)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: _dependencyIssueCard(context, issue, data.runtimes),
+                  child: _dependencyIssueCard(context, issue, data),
                 ),
             ],
           ),
@@ -1769,6 +1799,31 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     );
   }
 
+  /// Shows the declared ID even when the successor is outside the local catalog.
+  Widget _deprecationNotice(String? replacement) {
+    final name = replacement == null
+        ? null
+        : _controller.findEntry('toolpkg', replacement)?.displayName ??
+              _controller.findCandidate('toolpkg', replacement)?.displayName;
+    return Padding(
+      padding: const EdgeInsets.only(top: 20),
+      child: StoreNoticeCard(
+        icon: Icons.info_outline_rounded,
+        title: context.l10n.extensionDeprecated,
+        message: replacement == null
+            ? null
+            : context.l10n.extensionReplacement(replacement),
+        action: name == null || replacement == null
+            ? null
+            : TextButton(
+                onPressed: () =>
+                    openExtensionDetail(kind: 'toolpkg', id: replacement),
+                child: Text(name),
+              ),
+      ),
+    );
+  }
+
   // ---------------------------------------------------------------- candidate
 
   Widget _buildCandidate(
@@ -1867,6 +1922,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             ),
           ],
         ),
+        if (candidate.deprecated) _deprecationNotice(candidate.replacement),
         if (candidate.description.trim().isNotEmpty)
           StoreDetailSection(
             title: context.l10n.uiMCPConfigDialogsLabelText,
@@ -1937,28 +1993,37 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
 Widget _dependencyIssueCard(
   BuildContext context,
   core_proxy.ToolPkgDependencyIssue issue,
-  List<core_proxy.ToolPkgContainerRuntime> runtimes,
+  _ToolPkgDetails data,
 ) {
   final l10n = context.l10n;
   // Missing dependencies have no installed manifest from which to read a name.
+  final languageCode = Localizations.localeOf(context).languageCode;
   final name = issue.code == 'missing'
       ? issue.id
       : localizedText(
-          runtimes
+          data.runtimes
               .singleWhere((runtime) => runtime.packageName == issue.id)
               .displayName,
-          languageCode: Localizations.localeOf(context).languageCode,
+          languageCode: languageCode,
         );
   return StoreNoticeCard(
-    icon: Icons.link_off_rounded,
-    tone: StoreNoticeTone.error,
+    icon: _isPause(issue)
+        ? Icons.pause_circle_outline_rounded
+        : Icons.link_off_rounded,
+    tone: _isPause(issue) ? StoreNoticeTone.info : StoreNoticeTone.error,
     title: l10n.extensionDependencyIssueTitle(
-      name,
+      issue.code == 'suspended_by'
+          ? localizedText(data.runtime.displayName, languageCode: languageCode)
+          : name,
       _dependencyIssueStatus(issue, l10n),
     ),
     message: _dependencyIssueDescription(issue, name, l10n),
   );
 }
+
+/// Recognizes direct and inherited pauses without treating them as failures.
+bool _isPause(core_proxy.ToolPkgDependencyIssue issue) =>
+    issue.code == 'suspended_by' || issue.code == 'suspended';
 
 /// Describes why a prerequisite prevents automatic loading.
 String _dependencyIssueStatus(

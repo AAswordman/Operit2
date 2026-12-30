@@ -276,8 +276,8 @@ fn storage_ownership_selects_replication_without_open_options() {
 }
 
 /// Keeps a Space plugin's independent local database and ordinary local files outside every synchronization domain.
-#[test]
-fn plugins_share_local_databases_by_path_without_replication() {
+#[tokio::test]
+async fn plugins_share_local_databases_by_path_without_replication() {
     let mut f = Fixture::new("first");
     let local = operit_store::ExtensionStore::ExtensionStore::localDataPath("storage_test").unwrap();
     f.path = format!("{local}/cache.sqlite");
@@ -287,7 +287,7 @@ fn plugins_share_local_databases_by_path_without_replication() {
     assert!(f.export().is_empty());
     RuntimeFileSyncStore::new(f.host.clone(), "runtime/sync")
         .trackChanges(&f.roots, || f.host.writeBytes(&format!("{local}/cache.txt"), b"local").map_err(|error| error.to_string()))
-        .unwrap();
+        .await.unwrap();
     assert!(SyncOperationStore::new(f.host.clone(), "runtime/sync").operationsSince(&SyncClock::empty(), &[], 100).unwrap().is_empty());
     let other = operit_store::ExtensionStore::ExtensionStore::localDataPath("another_plugin").unwrap();
     let otherOpened = f.call(json!({"op":"open","path":format!("{other}/cache.sqlite"),"kind":"objects"})).unwrap();
@@ -764,12 +764,12 @@ fn active_marker_mismatch_remains_an_error_with_the_storage_paths() {
 }
 
 /// Ensures database bytes and sidecars never enter automatic whole-file change capture.
-#[test]
-fn file_sync_excludes_database_and_sidecars_but_keeps_ordinary_files() {
+#[tokio::test]
+async fn file_sync_excludes_database_and_sidecars_but_keeps_ordinary_files() {
     let f = Fixture::new("first");
     let handle = f.open("objects");
     let files = RuntimeFileSyncStore::new(f.host.clone(), "runtime/sync");
-    assert!(files.writeBytes(&f.path, b"corrupt").is_err());
+    assert!(files.writeBytes(&f.path, b"corrupt").await.is_err());
     for suffix in ["", ".operit-storage.json", "-wal", "-shm", "-journal"] {
         assert!(PluginStorage::ownsFile(f.host.clone(), &format!("{}{suffix}", f.path)).unwrap());
     }
@@ -781,7 +781,7 @@ fn file_sync_excludes_database_and_sidecars_but_keeps_ordinary_files() {
                 .map_err(|e| e.to_string())?;
             Ok(())
         })
-        .unwrap();
+        .await.unwrap();
     let operations = SyncOperationStore::new(f.host.clone(), "runtime/sync")
         .operationsSince(&SyncClock::empty(), &[], 100)
         .unwrap();

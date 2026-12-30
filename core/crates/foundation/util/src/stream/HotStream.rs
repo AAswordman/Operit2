@@ -1,6 +1,7 @@
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, Weak};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use std::sync::Arc;
+pub use super::StreamJournal::SharedStreamTail;
+#[doc(hidden)]
+pub use super::StreamJournal::{JournalEdit, StreamJournal};
 
 use crate::AppLogger::AppLogger;
 
@@ -67,431 +68,257 @@ pub enum StreamStart {
     Lazily,
 }
 
-/// Hot shared stream implementation used by AI response streams and event channels.
-///
-/// Collection waits asynchronously until `close` is called. Closing this stream
-/// ends every active collector and rejects later emits.
-#[derive(Clone)]
-pub struct MutableSharedStreamImpl<T>
-where
-    T: Clone,
-{
-    inner: Arc<Mutex<MutableSharedStreamState<T>>>,
-}
-
-struct MutableSharedStreamState<T>
-where
-    T: Clone,
-{
-    replay_limit: usize,
-    replay_buffer: VecDeque<T>,
-    subscribers: Vec<(usize, UnboundedSender<SharedEvent<T>>)>,
-    subscription_count: usize,
-    next_subscriber_id: usize,
-    closed: bool,
-}
-
+/// A shared stream with optional retained replay and an explicit close boundary.
 #[derive(Debug, Clone)]
-enum SharedEvent<T>
-where
-    T: Clone,
-{
-    Value(T),
-    Close,
+pub struct MutableSharedStreamImpl<T> {
+    journal: StreamJournal<T, ()>,
 }
 
-/// Receives values emitted after a subscriber attached.
-pub struct SharedStreamTail<T>
-where
-    T: Clone,
-{
-    _subscription: Option<SharedStreamSubscription<T>>,
-    receiver: Option<UnboundedReceiver<SharedEvent<T>>>,
-}
-
-impl<T> SharedStreamTail<T>
-where
-    T: Clone,
-{
-    /// Reads the next live value. `None` means the producer has closed.
-    pub async fn recv(&mut self) -> Option<T> {
-        let receiver = self.receiver.as_mut()?;
-        match receiver.recv().await {
-            Some(SharedEvent::Value(value)) => Some(value),
-            Some(SharedEvent::Close) | None => {
-                self.receiver = None;
-                None
-            }
-        }
-    }
-}
-
-/// Removes an asynchronous collector registration when its future is dropped.
-struct SharedStreamSubscription<T>
-where
-    T: Clone,
-{
-    inner: Weak<Mutex<MutableSharedStreamState<T>>>,
-    subscriberId: usize,
-}
-
-impl<T> Drop for SharedStreamSubscription<T>
-where
-    T: Clone,
-{
-    /// Removes the subscriber from the shared stream state.
-    fn drop(&mut self) {
-        if let Some(inner) = self.inner.upgrade() {
-            if let Ok(mut state) = inner.lock() {
-                state.subscribers.retain(|(id, _)| *id != self.subscriberId);
-                state.subscription_count = state.subscribers.len();
-            }
-        }
-    }
-}
-
-impl<T> std::fmt::Debug for MutableSharedStreamImpl<T>
-where
-    T: Clone,
-{
-    /// Formats the shared-stream state without requiring its item type to implement Debug.
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let state = self.inner.lock();
-        let mut debug = formatter.debug_struct("MutableSharedStreamImpl");
-        match state {
-            Ok(state) => {
-                debug
-                    .field("replayCount", &state.replay_buffer.len())
-                    .field("subscriptionCount", &state.subscription_count)
-                    .field("closed", &state.closed);
-            }
-            Err(_) => {
-                debug.field("state", &"poisoned");
-            }
-        }
-        debug.finish()
-    }
-}
-
-impl<T> MutableSharedStreamImpl<T>
-where
-    T: Clone,
-{
+impl<T: Clone + Send + Sync + 'static> MutableSharedStreamImpl<T> {
     /// Creates a shared stream retaining at most `replay` emitted items.
     pub fn new(replay: usize) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(MutableSharedStreamState {
-                replay_limit: replay,
-                replay_buffer: VecDeque::new(),
-                subscribers: Vec::new(),
-                subscription_count: 0,
-                next_subscriber_id: 0,
-                closed: false,
-            })),
+            journal: StreamJournal::new((), replay),
         }
     }
 
-    /// Closes the producer side of this stream.
-    ///
-    /// All active collectors receive a close event and return from `collect`.
-    /// Later calls to `emit` are ignored and `try_emit` returns false.
+    /// Closes the producer while allowing active collectors to drain accepted events.
     pub fn close(&self) {
-        if let Ok(mut guard) = self.inner.lock() {
-            if guard.closed {
-                return;
-            }
-            guard.closed = true;
-            let subscribers = std::mem::take(&mut guard.subscribers);
-            guard.subscription_count = 0;
-            drop(guard);
-            for (_, sender) in subscribers {
-                let _ = sender.send(SharedEvent::Close);
-            }
-        }
+        self.journal.close();
     }
 
-    fn append_to_replay_buffer(state: &mut MutableSharedStreamState<T>, value: T) {
-        if state.replay_limit == 0 {
-            return;
-        }
-        state.replay_buffer.push_back(value);
-        while state.replay_buffer.len() > state.replay_limit {
-            state.replay_buffer.pop_front();
-        }
-    }
-
-    /// Emits one value to active collectors and retains it for a later subscriber.
+    /// Emits a value to active collectors and retains it for subsequent replay.
     pub fn emit(&self, value: T) {
-        if let Ok(mut guard) = self.inner.lock() {
-            if guard.closed {
-                return;
-            }
-            Self::append_to_replay_buffer(&mut guard, value.clone());
-            let subscribers = guard.subscribers.clone();
-            drop(guard);
-            Self::deliver_live(&subscribers, value);
-        }
+        self.try_emit(value);
     }
 
-    /// Emits one value to subscribers already attached. The retained state lives elsewhere.
+    /// Emits a value only to collectors already attached.
     pub fn emit_live(&self, value: T) {
-        if let Ok(guard) = self.inner.lock() {
-            if guard.closed {
-                return;
-            }
-            let subscribers = guard.subscribers.clone();
-            drop(guard);
-            Self::deliver_live(&subscribers, value);
-        }
+        self.publish(value, false);
     }
 
-    fn deliver_live(subscribers: &[(usize, UnboundedSender<SharedEvent<T>>)], value: T) {
-        for (_, sender) in subscribers {
-            let _ = sender.send(SharedEvent::Value(value.clone()));
-        }
-    }
-
-    /// Attaches one subscriber to values emitted after this call.
+    /// Attaches to subsequent values at the current publication boundary.
     pub fn listen_tail(&self) -> SharedStreamTail<T> {
-        self.subscribe(false).1
+        self.journal.subscribe(false).2
     }
 
-    /// Captures requested history and registers its live continuation at the same boundary.
-    fn subscribe(&self, replay: bool) -> (Vec<T>, SharedStreamTail<T>) {
-        let mut tail = SharedStreamTail { _subscription: None, receiver: None };
-        let Ok(mut state) = self.inner.lock() else { return (Vec::new(), tail) };
-        let history = if replay { state.replay_buffer.iter().cloned().collect() } else { Vec::new() };
-        if !state.closed {
-            let (sender, receiver) = unbounded_channel();
-            let subscriberId = state.next_subscriber_id;
-            state.next_subscriber_id += 1;
-            state.subscribers.push((subscriberId, sender));
-            state.subscription_count = state.subscribers.len();
-            tail._subscription = Some(SharedStreamSubscription {
-                inner: Arc::downgrade(&self.inner), subscriberId,
-            });
-            tail.receiver = Some(receiver);
-        }
-        (history, tail)
-    }
-
-    /// Attempts to emit one value unless the stream is already closed.
+    /// Publishes a value unless the stream is closed.
     pub fn try_emit(&self, value: T) -> bool {
-        if let Ok(guard) = self.inner.lock() {
-            if guard.closed {
-                return false;
-            }
-        }
-        self.emit(value);
-        true
+        self.publish(value, true)
     }
 
-    /// Clears retained replay items without notifying collectors.
+    /// Selects whether a live event is retained in the replay history.
+    fn publish(&self, value: T, retain: bool) -> bool {
+        let value = Arc::new(value);
+        self.journal.update(|(), closed| {
+            (
+                !closed,
+                (!closed).then(|| JournalEdit {
+                    events: vec![value.clone()],
+                    retain,
+                    ..Default::default()
+                }),
+            )
+        })
+    }
+
+    /// Clears retention without notifying collectors.
     pub fn reset_replay_cache(&self) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.replay_buffer.clear();
-        }
+        self.journal.reset_replay();
     }
 
-    /// Returns a snapshot of the replay buffer.
+    /// Returns retained values in stream order.
     pub fn replay_cache(&self) -> Vec<T> {
-        self.inner
-            .lock()
-            .map(|guard| guard.replay_buffer.iter().cloned().collect())
-            .unwrap_or_default()
+        self.journal.replay()
     }
 
-    /// Returns the number of active collectors.
+    /// Returns the number of collectors attached to the open producer.
     pub fn subscription_count(&self) -> usize {
-        self.inner
-            .lock()
-            .map(|guard| guard.subscription_count)
-            .unwrap_or(0)
+        self.journal.subscription_count()
     }
 }
 
-impl<T> Stream for MutableSharedStreamImpl<T>
-where
-    T: Clone + Send + 'static,
-{
+impl<T: Clone + Send + Sync + 'static> Stream for MutableSharedStreamImpl<T> {
     type Item = T;
 
-    /// Collects replay and live values while yielding during producer waits.
-    ///
-    /// The collector first receives a replay snapshot, then live values. When the
-    /// producer closes the stream, this collector is removed from the subscriber
-    /// list and the method returns.
-    fn collect<'a>(&'a mut self, collector: &'a mut dyn FnMut(Self::Item)) -> CollectFuture<'a> {
+    /// Collects replay first and then drains the live continuation.
+    fn collect<'a>(&'a mut self, collector: &'a mut dyn FnMut(T)) -> CollectFuture<'a> {
         Box::pin(async move {
-            let (history, mut tail) = self.subscribe(true);
-            for value in history { collector(value); }
-            while let Some(value) = tail.recv().await { collector(value); }
+            let (_, history, mut tail) = self.journal.subscribe(true);
+            for value in history {
+                collector(value);
+            }
+            while let Some(value) = tail.recv().await {
+                collector(value);
+            }
         })
     }
 }
 
-impl<T> SharedStream<T> for MutableSharedStreamImpl<T>
-where
-    T: Clone + Send + 'static,
-{
+impl<T: Clone + Send + Sync + 'static> SharedStream<T> for MutableSharedStreamImpl<T> {
+    /// Counts the current subscriptions.
     fn subscription_count(&self) -> usize {
-        MutableSharedStreamImpl::subscription_count(self)
+        self.subscription_count()
     }
 
+    /// Reads the replay buffer.
     fn replay_cache(&self) -> Vec<T> {
-        MutableSharedStreamImpl::replay_cache(self)
+        self.replay_cache()
     }
 }
 
-impl<T> MutableSharedStream<T> for MutableSharedStreamImpl<T>
-where
-    T: Clone + Send + 'static,
-{
+impl<T: Clone + Send + Sync + 'static> MutableSharedStream<T> for MutableSharedStreamImpl<T> {
+    /// Publishes a retained value.
     fn emit(&mut self, value: T) {
-        MutableSharedStreamImpl::emit(self, value);
+        Self::emit(self, value);
     }
 
+    /// Attempts to publish a retained value.
     fn try_emit(&mut self, value: T) -> bool {
-        MutableSharedStreamImpl::try_emit(self, value)
+        Self::try_emit(self, value)
     }
 
+    /// Clears retention for later subscribers.
     fn reset_replay_cache(&mut self) {
-        MutableSharedStreamImpl::reset_replay_cache(self);
+        Self::reset_replay_cache(self);
     }
 }
 
+/// A stream whose current value and publication order share a single commit boundary.
 #[derive(Debug, Clone)]
-pub struct MutableStateStreamImpl<T>
-where
-    T: Clone,
-{
-    current: Arc<Mutex<T>>,
-    shared: MutableSharedStreamImpl<T>,
+pub struct MutableStateStreamImpl<T> {
+    journal: StreamJournal<T, T>,
 }
 
-impl<T> MutableStateStreamImpl<T>
-where
-    T: Clone,
-{
+impl<T: Clone + Send + Sync + 'static> MutableStateStreamImpl<T> {
+    /// Creates a state stream with an initially retained value.
     pub fn new(initial_value: T) -> Self {
-        let mut shared = MutableSharedStreamImpl::new(1);
-        shared.emit(initial_value.clone());
-        Self {
-            current: Arc::new(Mutex::new(initial_value)),
-            shared,
-        }
+        let journal = StreamJournal::new(initial_value, 1);
+        let initial_value = journal.state();
+        journal.update(|_, _| {
+            (
+                (),
+                Some(JournalEdit {
+                    events: vec![initial_value.clone()],
+                    retain: true,
+                    ..Default::default()
+                }),
+            )
+        });
+        Self { journal }
+    }
+
+    /// Updates the current value and publishes it at the same sequence point.
+    fn publish(&self, value: T, accept: impl Fn(&T) -> bool) -> bool {
+        let value = Arc::new(value);
+        self.journal.update(|current, closed| {
+            let accepted = !closed && accept(current);
+            (
+                accepted,
+                accepted.then(|| JournalEdit {
+                    state: Some(value.clone()),
+                    events: vec![value.clone()],
+                    retain: true,
+                    ..Default::default()
+                }),
+            )
+        })
     }
 }
 
-impl<T> Stream for MutableStateStreamImpl<T>
-where
-    T: Clone + Send + 'static,
-{
+impl<T: Clone + Send + Sync + 'static> Stream for MutableStateStreamImpl<T> {
     type Item = T;
 
-    fn collect<'a>(&'a mut self, collector: &'a mut dyn FnMut(Self::Item)) -> CollectFuture<'a> {
-        self.shared.collect(collector)
+    /// Delivers the initial snapshot and ordered subsequent values.
+    fn collect<'a>(&'a mut self, collector: &'a mut dyn FnMut(T)) -> CollectFuture<'a> {
+        Box::pin(async move {
+            let (_, history, mut tail) = self.journal.subscribe(true);
+            for value in history {
+                collector(value);
+            }
+            while let Some(value) = tail.recv().await {
+                collector(value);
+            }
+        })
     }
 }
 
-impl<T> SharedStream<T> for MutableStateStreamImpl<T>
-where
-    T: Clone + Send + 'static,
-{
+impl<T: Clone + Send + Sync + 'static> SharedStream<T> for MutableStateStreamImpl<T> {
+    /// Counts the current subscriptions.
     fn subscription_count(&self) -> usize {
-        self.shared.subscription_count()
+        self.journal.subscription_count()
     }
 
+    /// Reads the retained value as replay.
     fn replay_cache(&self) -> Vec<T> {
-        self.shared.replay_cache()
+        self.journal.replay()
     }
 }
 
-impl<T> MutableSharedStream<T> for MutableStateStreamImpl<T>
-where
-    T: Clone + Send + 'static,
-{
+impl<T: Clone + Send + Sync + 'static> MutableSharedStream<T> for MutableStateStreamImpl<T> {
+    /// Publishes a new current value.
     fn emit(&mut self, value: T) {
-        if let Ok(mut current) = self.current.lock() {
-            *current = value.clone();
-        }
-        self.shared.emit(value);
+        self.publish(value, |_| true);
     }
 
+    /// Attempts to publish a new current value.
     fn try_emit(&mut self, value: T) -> bool {
-        if let Ok(mut current) = self.current.lock() {
-            *current = value.clone();
-        }
-        self.shared.try_emit(value)
+        self.publish(value, |_| true)
     }
 
+    /// Preserves the current value for future collectors.
     fn reset_replay_cache(&mut self) {}
 }
 
-impl<T> StateStream<T> for MutableStateStreamImpl<T>
-where
-    T: Clone + Send + 'static,
-{
+impl<T: Clone + Send + Sync + 'static> StateStream<T> for MutableStateStreamImpl<T> {
+    /// Returns the most recently committed value.
     fn value(&self) -> T {
-        self.current
-            .lock()
-            .map(|current| current.clone())
-            .unwrap_or_else(|_| {
-                self.shared
-                    .replay_cache()
-                    .last()
-                    .cloned()
-                    .expect("state stream must have value")
-            })
+        (*self.journal.state()).clone()
     }
 }
 
-impl<T> MutableStateStream<T> for MutableStateStreamImpl<T>
-where
-    T: Clone + PartialEq + Send + 'static,
+impl<T: Clone + PartialEq + Send + Sync + 'static> MutableStateStream<T>
+    for MutableStateStreamImpl<T>
 {
+    /// Publishes a new current value.
     fn set_value(&mut self, value: T) {
         self.emit(value);
     }
 
+    /// Replaces and publishes only at the commit where the expected value matches.
     fn compare_and_set(&mut self, expect: T, update: T) -> bool {
-        let matches = self
-            .current
-            .lock()
-            .map(|current| *current == expect)
-            .unwrap_or(false);
-        if !matches {
-            return false;
-        }
-        self.set_value(update);
-        true
+        self.publish(update, |current| current == &expect)
     }
 }
 
+/// Creates a shared stream with the requested replay capacity.
 pub fn mutable_shared_stream<T>(replay: usize) -> MutableSharedStreamImpl<T>
 where
-    T: Clone,
+    T: Clone + Send + Sync + 'static,
 {
     MutableSharedStreamImpl::new(replay)
 }
 
+/// Creates a state stream with a retained initial value.
 pub fn mutable_state_stream<T>(initial_value: T) -> MutableStateStreamImpl<T>
 where
-    T: Clone,
+    T: Clone + Send + Sync + 'static,
 {
     MutableStateStreamImpl::new(initial_value)
 }
 
+/// Schedules an upstream source into a shared stream.
 pub fn share<S>(stream: S, replay: usize, started: StreamStart) -> MutableSharedStreamImpl<S::Item>
 where
     S: Stream + Send + 'static,
-    S::Item: Clone + Send + 'static,
+    S::Item: Clone + Send + Sync + 'static,
 {
     let shared = MutableSharedStreamImpl::new(replay);
-    scheduleSharedStreamCollection(Arc::new(Mutex::new(Some(stream))), shared.clone(), started);
+    scheduleSharedStreamCollection(stream, shared.clone(), started);
     shared
 }
 
+/// Schedules an upstream source into a state stream.
 pub fn state<S>(
     stream: S,
     initial_value: S::Item,
@@ -499,27 +326,22 @@ pub fn state<S>(
 ) -> MutableStateStreamImpl<S::Item>
 where
     S: Stream + Send + 'static,
-    S::Item: Clone + PartialEq + Send + 'static,
+    S::Item: Clone + PartialEq + Send + Sync + 'static,
 {
     let state_stream = MutableStateStreamImpl::new(initial_value);
-    scheduleStateStreamCollection(
-        Arc::new(Mutex::new(Some(stream))),
-        state_stream.clone(),
-        started,
-    );
+    scheduleStateStreamCollection(stream, state_stream.clone(), started);
     state_stream
 }
 
 /// Schedules collection into a shared stream through the configured host task scheduler.
 fn scheduleSharedStreamCollection<S>(
-    source: Arc<Mutex<Option<S>>>,
+    source: S,
     shared: MutableSharedStreamImpl<S::Item>,
     started: StreamStart,
 ) where
     S: Stream + Send + 'static,
-    S::Item: Clone + Send + 'static,
+    S::Item: Clone + Send + Sync + 'static,
 {
-    let retrySource = source.clone();
     let retryShared = shared.clone();
     defaultHostRuntimeTaskSchedulerHost()
         .scheduleHostRuntimeAsyncTask(
@@ -534,7 +356,7 @@ fn scheduleSharedStreamCollection<S>(
                             "shared stream collection deferred until a subscriber is attached",
                             crate::AppLogger::VERBOSE_LEVEL_4,
                         );
-                        scheduleSharedStreamCollectionAfterDelay(retrySource, retryShared, started);
+                        scheduleSharedStreamCollectionAfterDelay(source, retryShared, started);
                         return;
                     }
                     AppLogger::v_with_level(
@@ -545,11 +367,7 @@ fn scheduleSharedStreamCollection<S>(
                         ),
                         crate::AppLogger::VERBOSE_LEVEL_4,
                     );
-                    let mut stream = retrySource
-                        .lock()
-                        .expect("shared stream source mutex poisoned")
-                        .take()
-                        .expect("shared stream collection must start exactly once");
+                    let mut stream = source;
                     {
                         let target = retryShared.clone();
                         stream.collect(&mut move |value| target.emit(value)).await;
@@ -568,12 +386,12 @@ fn scheduleSharedStreamCollection<S>(
 
 /// Re-enqueues lazy shared-stream collection after a host-owned short delay.
 fn scheduleSharedStreamCollectionAfterDelay<S>(
-    source: Arc<Mutex<Option<S>>>,
+    source: S,
     shared: MutableSharedStreamImpl<S::Item>,
     started: StreamStart,
 ) where
     S: Stream + Send + 'static,
-    S::Item: Clone + Send + 'static,
+    S::Item: Clone + Send + Sync + 'static,
 {
     defaultHostRuntimeTaskSchedulerHost()
         .scheduleDelayedHostRuntimeTask(
@@ -586,14 +404,13 @@ fn scheduleSharedStreamCollectionAfterDelay<S>(
 
 /// Schedules collection into a state stream through the configured host task scheduler.
 fn scheduleStateStreamCollection<S>(
-    source: Arc<Mutex<Option<S>>>,
+    source: S,
     stateStream: MutableStateStreamImpl<S::Item>,
     started: StreamStart,
 ) where
     S: Stream + Send + 'static,
-    S::Item: Clone + PartialEq + Send + 'static,
+    S::Item: Clone + PartialEq + Send + Sync + 'static,
 {
-    let retrySource = source.clone();
     let retryStateStream = stateStream.clone();
     defaultHostRuntimeTaskSchedulerHost()
         .scheduleHostRuntimeAsyncTask(
@@ -603,18 +420,10 @@ fn scheduleStateStreamCollection<S>(
                     if matches!(started, StreamStart::Lazily)
                         && retryStateStream.subscription_count() == 0
                     {
-                        scheduleStateStreamCollectionAfterDelay(
-                            retrySource,
-                            retryStateStream,
-                            started,
-                        );
+                        scheduleStateStreamCollectionAfterDelay(source, retryStateStream, started);
                         return;
                     }
-                    let mut stream = retrySource
-                        .lock()
-                        .expect("state stream source mutex poisoned")
-                        .take()
-                        .expect("state stream collection must start exactly once");
+                    let mut stream = source;
                     let mut target = retryStateStream.clone();
                     stream
                         .collect(&mut move |value| target.set_value(value))
@@ -627,12 +436,12 @@ fn scheduleStateStreamCollection<S>(
 
 /// Re-enqueues lazy state-stream collection after a host-owned short delay.
 fn scheduleStateStreamCollectionAfterDelay<S>(
-    source: Arc<Mutex<Option<S>>>,
+    source: S,
     stateStream: MutableStateStreamImpl<S::Item>,
     started: StreamStart,
 ) where
     S: Stream + Send + 'static,
-    S::Item: Clone + PartialEq + Send + 'static,
+    S::Item: Clone + PartialEq + Send + Sync + 'static,
 {
     defaultHostRuntimeTaskSchedulerHost()
         .scheduleDelayedHostRuntimeTask(
@@ -701,4 +510,142 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(stream.subscription_count(), 0);
     }
+
+    /// Concurrent producers share one replay boundary, and closure drains every accepted value.
+    #[tokio::test]
+    async fn concurrent_subscribe_publish_and_close_share_one_boundary() {
+        use std::sync::Barrier;
+
+        let stream = MutableSharedStreamImpl::new(usize::MAX);
+        let early = stream.listen_tail();
+        let barrier = Barrier::new(4);
+        let (mut accepted, (history, mut late)) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                barrier.wait();
+                (0..256)
+                    .filter(|value| stream.try_emit(*value))
+                    .collect::<Vec<_>>()
+            });
+            let second = scope.spawn(|| {
+                barrier.wait();
+                (256..512)
+                    .filter(|value| stream.try_emit(*value))
+                    .collect::<Vec<_>>()
+            });
+            let subscription = scope.spawn(|| {
+                barrier.wait();
+                let (_, history, tail) = stream.journal.subscribe(true);
+                (history, tail)
+            });
+            barrier.wait();
+            assert!(stream.try_emit(512));
+            stream.close();
+            let mut accepted = first.join().unwrap();
+            accepted.extend(second.join().unwrap());
+            accepted.push(512);
+            (accepted, subscription.join().unwrap())
+        });
+        let replay = stream.replay_cache();
+        let mut received = Vec::new();
+        let mut early = early;
+        while let Some(value) = early.recv().await {
+            received.push(value);
+        }
+        assert_eq!(received, replay);
+        assert_eq!(history, replay[..history.len()]);
+        let mut lateEvents = history;
+        while let Some(value) = late.recv().await {
+            lateEvents.push(value);
+        }
+        assert_eq!(lateEvents, replay);
+        accepted.sort_unstable();
+        received.sort_unstable();
+        assert_eq!(received, accepted);
+        assert!(!stream.try_emit(513));
+        assert_eq!(stream.subscription_count(), 0);
+    }
+
+    /// A wake can subscribe, publish and close the same stream before the publisher returns.
+    #[tokio::test]
+    async fn notification_allows_reentrant_subscription_publication_and_close() {
+        use std::future::Future;
+        use std::task::{Context, Wake, Waker};
+
+        struct Reenter {
+            stream: MutableSharedStreamImpl<u8>,
+            observed: std::sync::mpsc::Sender<(Vec<u8>, super::SharedStreamTail<u8>)>,
+        }
+
+        impl Wake for Reenter {
+            /// Attaches a reader and closes after publishing from a subscriber notification.
+            fn wake(self: Arc<Self>) {
+                let (_, history, tail) = self.stream.journal.subscribe(true);
+                assert!(self.stream.try_emit(2));
+                self.stream.close();
+                assert!(self.observed.send((history, tail)).is_ok());
+            }
+        }
+
+        let stream = MutableSharedStreamImpl::new(8);
+        let mut early = stream.listen_tail();
+        let (observed, reentrant) = std::sync::mpsc::channel();
+        let waker = Waker::from(Arc::new(Reenter {
+            stream: stream.clone(),
+            observed,
+        }));
+        let mut pending = Box::pin(early.recv());
+        assert!(pending
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        drop(pending);
+        assert!(stream.try_emit(1));
+        let (history, mut late) = reentrant.try_recv().unwrap();
+        assert_eq!(history, [1]);
+        assert_eq!(early.recv().await, Some(1));
+        assert_eq!(early.recv().await, Some(2));
+        assert_eq!(early.recv().await, None);
+        assert_eq!(late.recv().await, Some(2));
+        assert_eq!(late.recv().await, None);
+    }
+
+    /// Competing compare-and-set operations publish only the winning value.
+    #[test]
+    fn concurrent_compare_and_set_commits_once() {
+        use super::{MutableStateStream, MutableStateStreamImpl, SharedStream, StateStream};
+        use std::sync::Barrier;
+
+        let stream = MutableStateStreamImpl::new(0);
+        let barrier = Barrier::new(2);
+        let (first, second) = std::thread::scope(|scope| {
+            let mut left = stream.clone();
+            let mut right = stream.clone();
+            let barrier = &barrier;
+            let first = scope.spawn(move || {
+                barrier.wait();
+                left.compare_and_set(0, 1)
+            });
+            let second = scope.spawn(move || {
+                barrier.wait();
+                right.compare_and_set(0, 2)
+            });
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_ne!(first, second);
+        let winner = if first { 1 } else { 2 };
+        assert_eq!(stream.value(), winner);
+        assert_eq!(stream.replay_cache(), [winner]);
+    }
+
+    /// Reads the accepted tail before reporting closure when the last publisher is dropped.
+    #[tokio::test]
+    async fn last_publisher_drop_drains_buffered_items() {
+        let stream = MutableSharedStreamImpl::new(0);
+        let mut tail = stream.listen_tail();
+        stream.emit(1);
+        drop(stream);
+        assert_eq!(tail.recv().await, Some(1));
+        assert_eq!(tail.recv().await, None);
+    }
+
 }

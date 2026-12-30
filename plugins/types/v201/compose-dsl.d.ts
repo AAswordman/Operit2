@@ -16,7 +16,7 @@ export interface ComposeColorTokenMethodsCopyOptions {
 /**
  * Gradient direction supported by a canvas brush.
  */
-export type ComposeCanvasBrushType = "VerticalGradient";
+export type ComposeCanvasBrushType = "VerticalGradient" | "RadialGradient";
 
 /**
  * Completion mode returned by the primary-click handler.
@@ -442,7 +442,7 @@ export type ComposeCommonPropsOnLoadOutput = void | Promise<void> | ToolPkg.Json
 export type ComposeCommonPropsPadding = number | ComposePadding;
 
 /**
- * Completion mode returned by a row click handler.
+ * Completion mode returned by a row or box click handler.
  */
 export type RowPropsOnClickOutput = void | Promise<void> | ToolPkg.JsonValue | Promise<ToolPkg.JsonValue>;
 
@@ -544,7 +544,7 @@ export type ComposeTemplateValuesAdditionalValue = string | number | boolean;
 /**
  * Complete node-factory surface exposed through `ComposeDslContext::UI`.
  */
-export type ComposeDslContextUIIntersection = ComposeUiFactoryRegistry & ComposeMaterial3GeneratedUiFactoryRegistry & Record<string, ComposeNodeFactory<Record<string, unknown>>>;
+export type ComposeDslContextUIIntersection = ComposeUiFactoryRegistry & ComposeMaterial3GeneratedUiFactoryRegistry;
 
 /**
  * Stable mutable reference retained across renders for a keyed screen instance.
@@ -1925,6 +1925,10 @@ export interface ComposeCanvasCircleCommand {
    */
   radius: ComposeCanvasNumber;
   /**
+   * Gradient mapped to the circle's bounding box.
+   */
+  brush?: ComposeCanvasBrush;
+  /**
    * Color used to fill or stroke the circle.
    */
   color?: ComposeColor;
@@ -2317,9 +2321,64 @@ export interface ComposeCanvasDrawIconCommand {
 }
 
 /**
+ * Identifies a projected ribbon drawn from a family of closed contours.
+ */
+export type ComposeCanvasDrawRibbonCommandType = "DrawRibbon";
+
+/**
+ * A closed ribbon projected around a center. Angles are in radians.
+ */
+export interface ComposeCanvasDrawRibbonCommand {
+  /**
+   * Selects the ribbon command.
+   */
+  type: ComposeCanvasDrawRibbonCommandType;
+  /**
+   * Horizontal center relative to canvas width.
+   */
+  cx: ComposeCanvasNumber;
+  /**
+   * Vertical center relative to canvas height.
+   */
+  cy: ComposeCanvasNumber;
+  /**
+   * Centerline radius relative to the shorter canvas axis.
+   */
+  radius: ComposeCanvasNumber;
+  /**
+   * Band width relative to the shorter canvas axis.
+   */
+  width: ComposeCanvasNumber;
+  /**
+   * Distance of each fold from the centerline.
+   */
+  amplitude: ComposeCanvasNumber;
+  /**
+   * Rotation in the drawing plane.
+   */
+  angle: number;
+  /**
+   * Tilt of the ribbon plane toward the viewer.
+   */
+  tilt: number;
+  /**
+   * Initial phase of the folds.
+   */
+  phase: number;
+  /**
+   * Signed angular velocity in radians per second. Zero keeps the ribbon still.
+   */
+  speed: number;
+  /**
+   * Color field shared by the ribbon's contours.
+   */
+  brush: ComposeCanvasBrush;
+}
+
+/**
  * Drawing operation rendered in order by a Compose canvas node.
  */
-export type ComposeCanvasCommand = ComposeCanvasLineCommand | ComposeCanvasRectCommand | ComposeCanvasRoundRectCommand | ComposeCanvasCircleCommand | ComposeCanvasTextCommand | ComposeCanvasDrawPathCommand | ComposeCanvasDrawRoundRectCommand | ComposeCanvasDrawTextCommand | ComposeCanvasDrawIconCommand;
+export type ComposeCanvasCommand = ComposeCanvasLineCommand | ComposeCanvasRectCommand | ComposeCanvasRoundRectCommand | ComposeCanvasCircleCommand | ComposeCanvasTextCommand | ComposeCanvasDrawPathCommand | ComposeCanvasDrawRoundRectCommand | ComposeCanvasDrawTextCommand | ComposeCanvasDrawIconCommand | ComposeCanvasDrawRibbonCommand;
 
 /**
  * Serialized operation name stored in a Compose modifier chain.
@@ -2861,7 +2920,17 @@ export interface ColumnProps extends ComposeCommonProps {
    * Main-axis distribution of children within the column height.
    */
   verticalArrangement?: ComposeArrangement;
+  /**
+   * Optional click action for the column as one interactive target.
+   */
+  onClick?: () => RowPropsOnClickOutput;
+  shape?: ComposeShape;
 }
+
+/**
+ * Horizontal space requested by a row.
+ */
+export type ComposeMainAxisSize = "min" | "max";
 
 /**
  * Properties for laying out child nodes horizontally.
@@ -2883,6 +2952,9 @@ export interface RowProps extends ComposeCommonProps {
    * Optional click action for the row as one interactive target.
    */
   onClick?: () => RowPropsOnClickOutput;
+  mainAxisAlignment?: ComposeArrangement;
+  shape?: ComposeShape;
+  mainAxisSize?: ComposeMainAxisSize;
 }
 
 /**
@@ -2980,6 +3052,11 @@ export interface BoxProps extends ComposeCommonProps {
    * Default placement of children within the box bounds.
    */
   contentAlignment?: ComposeAlignment;
+  /**
+   * Optional click action for the entire box, including padding.
+   */
+  onClick?: () => RowPropsOnClickOutput;
+  shape?: ComposeShape;
 }
 
 /**
@@ -3128,6 +3205,7 @@ export interface TextProps extends ComposeCommonProps {
    * Share of remaining main-axis space when placed in a row or column.
    */
   weight?: number;
+  textBackgroundColor?: ComposeColor;
 }
 
 /**
@@ -3336,6 +3414,102 @@ export interface CodeEditorProps extends ComposeCommonProps {
    * Optional decorated body containing one vertical scrollable. Omit for text.
    */
   content?: ComposeChildren;
+}
+
+/**
+ * One entry in a native popup menu.
+ */
+export interface ComposePopupMenuItem {
+  label: string;
+  icon?: string;
+  danger?: boolean;
+  dividerBefore?: boolean;
+}
+
+/**
+ * Native popup menu anchored to the supplied child.
+ */
+export interface PopupMenuProps extends ComposeCommonProps {
+  items: ComposePopupMenuItem[];
+  tooltip?: string;
+  enabled?: boolean;
+  menuMinWidth?: number;
+  menuMaxWidth?: number;
+  onSelected?: (arg0: number) => void;
+  content?: ComposeChildren;
+}
+
+/**
+ * Tracks hover state for descendants and paints the hovered background.
+ */
+export interface HoverRegionProps extends ComposeCommonProps {
+  hoverBackground?: ComposeColor;
+  shape?: ComposeShape;
+  content?: ComposeChildren;
+}
+
+/**
+ * Shows its child on hover or while explicitly visible.
+ */
+export interface HoverOnlyProps extends ComposeCommonProps {
+  alwaysVisible?: boolean;
+  content?: ComposeChildren;
+}
+
+/**
+ * Animated activity indicator with selected and resting states.
+ */
+export interface ActivityDotsProps extends ComposeCommonProps {
+  running?: boolean;
+  selected?: boolean;
+  restingColor?: ComposeColor;
+  activeColor?: ComposeColor;
+}
+
+/**
+ * Horizontal rule interpolating between two colors.
+ */
+export interface GradientRuleProps extends ComposeCommonProps {
+  startColor?: ComposeColor;
+  endColor?: ComposeColor;
+}
+
+/**
+ * One selectable value with an optional display label.
+ */
+export interface ComposeSelectionOption {
+  value: string;
+  label?: string;
+}
+
+/**
+ * A plain value or a labeled option.
+ */
+export type ComposeSelectionEntry = string | ComposeSelectionOption;
+
+/**
+ * Single selection shared by segmented and dropdown controls.
+ */
+export interface SegmentedControlProps extends ComposeCommonProps {
+  options: ComposeSelectionEntry[];
+  value: string;
+  enabled?: boolean;
+  onValueChange?: (arg0: string) => void;
+}
+
+/**
+ * Dropdown selector with a field label.
+ */
+export interface SelectProps extends SegmentedControlProps {
+  label?: string;
+}
+
+/**
+ * Table with cells addressed by column header.
+ */
+export interface TableProps extends ComposeCommonProps {
+  headers: string[];
+  rows: Record<string, ToolPkg.JsonValue>[];
 }
 
 /**
@@ -3617,6 +3791,9 @@ export interface TextFieldProps extends ComposeCommonProps {
    * Typography and foreground overrides for the entered value.
    */
   style?: ComposeTextFieldStyle;
+  enabled?: boolean;
+  keyboardType?: string;
+  keyboardAction?: string;
 }
 
 /**
@@ -3833,6 +4010,8 @@ export interface ButtonProps extends ComposeCommonProps {
    * Optional outline drawn around the button shape.
    */
   border?: ComposeBorder;
+  disabledContentColor?: ComposeColor;
+  disabledContainerColor?: ComposeColor;
 }
 
 /**
@@ -3899,6 +4078,7 @@ export interface IconButtonProps extends ComposeCommonProps {
    * Outline used for interaction feedback and clipping.
    */
   shape?: ComposeShape;
+  name?: string;
 }
 
 /**
@@ -3950,6 +4130,7 @@ export interface CardProps extends ComposeCommonProps {
    * Shadow elevation separating the card from its background.
    */
   elevation?: number;
+  contentPadding?: ComposePadding;
 }
 
 /**
@@ -3980,6 +4161,12 @@ export interface SurfaceProps extends ComposeCommonProps {
    * Optional action that turns the surface into an interactive target.
    */
   onClick?: () => SurfacePropsOnClickOutput;
+  contentPadding?: ComposePadding;
+  border?: ComposeBorder;
+  enabled?: boolean;
+  color?: ComposeColor;
+  shadowElevation?: number;
+  tonalElevation?: number;
 }
 
 /**
@@ -4124,6 +4311,10 @@ export interface LazyColumnProps extends ComposeCommonProps {
    * Vertical gap between adjacent list children.
    */
   spacing?: number;
+  autoScrollToEnd?: boolean;
+  horizontalAlignment?: ComposeAlignment;
+  reverseLayout?: boolean;
+  verticalArrangement?: ComposeArrangement;
 }
 
 /**
@@ -4134,6 +4325,8 @@ export interface LinearProgressIndicatorProps extends ComposeCommonProps {
    * Determinate completion fraction; omission selects indeterminate animation.
    */
   progress?: number;
+  trackColor?: ComposeColor;
+  color?: ComposeColor;
 }
 
 /**
@@ -4148,6 +4341,8 @@ export interface CircularProgressIndicatorProps extends ComposeCommonProps {
    * Color used to paint the animated arc.
    */
   color?: ComposeColor;
+  progress?: number;
+  trackColor?: ComposeColor;
 }
 
 /**
@@ -4202,6 +4397,7 @@ export interface AdaptiveSidePanelProps extends ComposeCommonProps {
    * Viewport width at which the panel switches to overlay mode.
    */
   breakpoint?: number;
+  defaultWidthFraction?: number;
 }
 
 /**
@@ -4275,7 +4471,7 @@ export interface WebViewProps extends ComposeCommonProps {
    */
   supportMultipleWindows?: boolean;
   /**
-   * Whether pages may read resources through file URLs.
+   * Whether pages may read resources through file URLs. Defaults to true.
    */
   allowFileAccess?: boolean;
   /**
@@ -4426,7 +4622,13 @@ export type ComposeChildren = ComposeNode | ComposeNode[] | null | undefined;
 /**
  * Factory that encodes component properties and children as a Compose node.
  */
-export type ComposeNodeFactory<TProps = Record<string, unknown>> = (arg0?: TProps, arg1?: ComposeChildren) => ComposeNode;
+export type ComposeNodeFactory<TProps = Record<string, unknown>> = <K extends PropertyKey>(
+  ...args: [
+    props: TProps & Partial<Record<K, unknown>> &
+      (PropertyKey extends K ? unknown : Record<Exclude<K, keyof TProps>, never>),
+    children?: ComposeChildren
+  ] | ({} extends TProps ? [props?: undefined, children?: ComposeChildren] : never)
+) => ComposeNode;
 
 /**
  * Completion returned by dialog actions.
@@ -4600,6 +4802,15 @@ export interface AlertDialogProps extends ComposeCommonProps {
  * Core component factories available through `ComposeDslContext::UI`.
  */
 export interface ComposeUiFactoryRegistry {
+  Table: ComposeNodeFactory<TableProps>;
+  Select: ComposeNodeFactory<SelectProps>;
+  SegmentedControl: ComposeNodeFactory<SegmentedControlProps>;
+  OutlinedTextField: ComposeNodeFactory<TextFieldProps>;
+  GradientRule: ComposeNodeFactory<GradientRuleProps>;
+  ActivityDots: ComposeNodeFactory<ActivityDotsProps>;
+  HoverOnly: ComposeNodeFactory<HoverOnlyProps>;
+  HoverRegion: ComposeNodeFactory<HoverRegionProps>;
+  PopupMenu: ComposeNodeFactory<PopupMenuProps>;
   /**
    * Creates a floating media surface using the host camera and window controls.
    */

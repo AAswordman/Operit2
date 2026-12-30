@@ -6,7 +6,7 @@ use operit_util::ImagePoolManager::ImagePoolManager;
 use std::{
     collections::VecDeque,
     io::Cursor,
-    sync::{Arc, Mutex, OnceLock},
+    sync::Arc,
 };
 
 const CACHE_ENTRIES: usize = 4;
@@ -76,10 +76,12 @@ struct PreparedImage {
     pixels: Vec<u8>,
 }
 
-// Shared across chat runtime slots, like ImagePoolManager itself. Bounded to 2 MiB
-// of cached pixel data. Decoding never holds this mutex.
-static CACHE: OnceLock<Mutex<VecDeque<Arc<PreparedImage>>>> = OnceLock::new();
+use crate::services::ServiceSnapshot::ServiceSnapshot;
 
+// Shared across chat runtime slots, with at most 2 MiB of cached pixel data.
+static CACHE: ServiceSnapshot<VecDeque<Arc<PreparedImage>>> = ServiceSnapshot::empty();
+
+/// Returns one bounded chunk of a prepared preview.
 pub fn preview_chunk(
     id: &str,
     options: PreviewOptions,
@@ -97,14 +99,9 @@ pub fn preview_chunk(
     }
     // Check the source even on a cache hit: expired images must not stay readable.
     let source = ImagePoolManager::get_image(id).ok_or("原图已过期，请重新发送图片")?;
-    let cache = CACHE.get_or_init(|| Mutex::new(VecDeque::new()));
-    let cached = {
-        let cache = cache.lock().map_err(|_| "图片预览缓存不可用")?;
-        cache
-            .iter()
-            .find(|image| image.id == id && image.options == options)
-            .cloned()
-    };
+    let cached = CACHE.read().iter()
+        .find(|image| image.id == id && image.options == options)
+        .cloned();
     let image = if let Some(image) = cached {
         image
     } else {
@@ -122,13 +119,13 @@ pub fn preview_chunk(
             height,
             pixels,
         });
-        let mut cache = cache.lock().map_err(|_| "图片预览缓存不可用")?;
-        // Concurrent requests may prepare the same image; keep only one cache entry.
-        cache.retain(|entry| entry.id != id || entry.options != options);
-        while cache.len() >= CACHE_ENTRIES {
-            cache.pop_front();
-        }
-        cache.push_back(image.clone());
+        CACHE.update(|cache| {
+            cache.retain(|entry| entry.id != id || entry.options != options);
+            while cache.len() >= CACHE_ENTRIES {
+                cache.pop_front();
+            }
+            cache.push_back(image.clone());
+        });
         image
     };
     if offset >= image.pixels.len() {

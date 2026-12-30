@@ -5,7 +5,7 @@ use crate::GithubReleaseUtil::{
     FullUpdateProgressEvent, FullUpdateStage, FullUpdateTarget, GithubReleaseUtil, ReleaseInfo,
     UpdatePreparationPhase,
 };
-use crate::UpdateHttp::{requestOptional, UpdateHttpEvent};
+use crate::UpdateHttp::{requestResource, UpdateHttpEvent};
 use operit_host_api::{
     FileSource, HostManager::HostManager, HttpDownloadControl, RuntimeStorageWriteSession,
 };
@@ -13,7 +13,8 @@ use operit_vfs::VisualFileSystem::VisualFileSystem;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, BufReader, Read};
-use std::sync::{Arc, Mutex};
+use std::ops::ControlFlow;
+use std::sync::Arc;
 
 const BUFFER: usize = 1024 * 1024;
 const MAX_PACKAGE: u64 = 16 * 1024 * 1024 * 1024;
@@ -188,33 +189,31 @@ async fn fetchManifest(
     let mut lastError = None;
     for source in sources {
         let result: Result<Option<UpdateManifest>, String> = async {
-            let body = Arc::new(Mutex::new(Vec::new()));
-            let sink = body.clone();
             let request = crate::UpdateSources::AssetRequest::Full(None).get(&source);
-            let present = requestOptional(
+            let (present, bytes) = requestResource(
                 context
                     .httpHost
                     .clone()
                     .ok_or("HttpHost is required for updates")?,
                 request,
                 control.clone(),
-                move |event| {
+                true,
+                Vec::new(),
+                |body, event| {
                     if let UpdateHttpEvent::Bytes(bytes) = event {
-                        let mut body = sink.lock().map_err(|e| e.to_string())?;
                         if body.len().saturating_add(bytes.len()) > 4 * 1024 * 1024 {
                             return Err("Update manifest exceeds size limit".into());
                         }
                         body.extend_from_slice(&bytes);
                     }
-                    Ok(())
+                    Ok(ControlFlow::Continue(()))
                 },
             )
             .await?;
             if !present {
                 return Ok(None);
             }
-            let bytes = body.lock().map_err(|e| e.to_string())?;
-            if format!("{:x}", Sha256::digest(&*bytes)) != expectedHash {
+            if format!("{:x}", Sha256::digest(&bytes)) != expectedHash {
                 return Err("Update manifest SHA-256 mismatch".into());
             }
             let manifest = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;

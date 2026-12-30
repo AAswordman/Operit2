@@ -13,7 +13,10 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/EnhancedCodeBlock.dart';
+import 'package:operit2/ui/common/ChatAvatarImage.dart';
 import 'package:operit2/ui/common/markdown/MarkdownImageRenderer.dart';
+import 'package:operit2/ui/common/markdown/MarkdownRemoteImage.dart';
+import 'package:operit_ui/operit_ui.dart' show themeBubbleAvatarGap;
 import 'package:operit2/ui/features/chat/components/ChatArea.dart';
 import 'package:operit2/ui/features/chat/components/attachments/ChatMessageImageAttachments.dart';
 import 'package:operit2/ui/features/chat/components/part/CustomXmlRenderer.dart';
@@ -526,14 +529,35 @@ void main() {
     });
   }
 
+  const image =
+      '![pixel](data:image/png;base64,'
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6Q'
+      'AAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQ'
+      'AAAANSURBVBhXY2Bg+P8fAAMCAf/Jsq3uAAAAAElFTkSuQmCC)';
+
+  testWidgets('a standalone AI sticker stays small beside the avatar', (
+    tester,
+  ) async {
+    await _mount(
+      tester,
+      _snapshot(avatar: true),
+      message: _message(content: image, sticker: true),
+    );
+    final sticker = find.byType(MarkdownRemoteImage);
+    final bounds = tester.renderObject<RenderBox>(sticker).constraints;
+    expect(bounds.maxWidth, 88);
+    expect(bounds.maxHeight, 88);
+    expect(
+      tester.getTopLeft(sticker).dx,
+      tester.getTopRight(find.byType(ChatAvatarImage)).dx + themeBubbleAvatarGap,
+    );
+    expect(find.text('pixel'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a standalone AI image bypasses the text bubble padding', (
     tester,
   ) async {
-    const image =
-        '![pixel](data:image/png;base64,'
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6Q'
-        'AAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQ'
-        'AAAANSURBVBhXY2Bg+P8fAAMCAf/Jsq3uAAAAAElFTkSuQmCC)';
     await _mount(
       tester,
       _snapshot(left: 30, right: 2),
@@ -579,6 +603,7 @@ ThemePreferenceSnapshot _snapshot({
 
 ChatUiMessage _message({
   bool user = false,
+  bool sticker = false,
   Stream<MarkdownStreamEvent>? contentStream,
   required String content}) => ChatUiMessage(
   pluginExtensions: const {},
@@ -591,7 +616,7 @@ ChatUiMessage _message({
       content: content,
       toolCallId: null,
       toolName: null,
-      attributes: const {},
+      attributes: sticker ? const {'imageRole': 'sticker'} : const {},
     ),
   ],
   timestamp: user ? 1 : 2,

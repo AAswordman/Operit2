@@ -1960,6 +1960,9 @@ class _ThemeBridge extends OperitRuntimeBridge {
     switch (request.methodName) {
       case 'list':
         result = configs.map((config) => config.toJson()).toList();
+      case 'getToolPkgPublicApiOwners':
+      case 'getToolPkgUiRoutes':
+        result = [];
       case 'getToolPkgContainerRuntimes':
         result = packages;
       case 'getPreferences':

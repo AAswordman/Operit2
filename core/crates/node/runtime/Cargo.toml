@@ -11,7 +11,7 @@ default = ["full"]
 route-catalog = []
 # Shared pairing/session engine; no ChatServiceCore, Provider or ToolPkg.
 # Networking/execution belongs to Host providers; do not enable native Tokio I/O here.
-peer-runtime = ["route-catalog", "peer-state", "dep:ring", "dep:uuid", "dep:futures-util", "dep:base64", "dep:serde_json", "dep:spake2", "dep:url", "dep:rand_core", "tokio/time", "dep:flate2"]
+peer-runtime = ["dep:arc-swap", "route-catalog", "peer-state", "dep:ring", "dep:uuid", "dep:futures-util", "dep:base64", "dep:serde_json", "dep:spake2", "dep:url", "dep:rand_core", "tokio/time", "dep:flate2"]
 # HTTP discovery directories are optional; constrained LAN endpoints use mDNS.
 peer-directory = ["peer-runtime", "dep:bytes", "dep:http", "dep:http-body-util"]
 peer-state = ["dep:url", "dep:ring", "dep:operit-store", "dep:operit-util", "dep:serde_json", "dep:base64"]
@@ -19,6 +19,7 @@ full = ["operit-util/full", "route-catalog", "peer-runtime", "peer-directory", "
 test-support = []
 
 [dependencies]
+arc-swap = { version = "1.9.5", optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 bytes = { version = "1", optional = true }
 http = { version = "1", optional = true }

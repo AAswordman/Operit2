@@ -901,9 +901,9 @@ mod tests {
         assertTtsConfigVoiceDoesNotExist(&preferences, &config("new", "third"), None).unwrap();
     }
 
-    #[test]
+    #[tokio::test]
     /// Checks record validation and exact local model isolation against stored inventory.
-    fn full_query_validates_records_and_local_voices_are_scoped_to_model_version() {
+    async fn full_query_validates_records_and_local_voices_are_scoped_to_model_version() {
         let root = std::env::temp_dir().join(format!("operit-tts-query-{}", Uuid::new_v4()));
         let host = std::sync::Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
         let store = PreferencesDataStore::newWithStorage(host.clone(), "runtime/tts.json");
@@ -934,7 +934,7 @@ mod tests {
         registry.installedModels.push(operit_local_models::LocalModelRegistry::InstalledLocalModel {
             manifest, storagePath: String::new(), installedAtMs: 0, verifiedAtMs: None,
         });
-        LocalModelRegistryStore::forRuntimeStorage(manager.storage.clone()).write(&registry).unwrap();
+        LocalModelRegistryStore::forRuntimeStorage(manager.storage.clone()).write(&registry).await.unwrap();
         let mut local = TtsConfig { providerType: TtsProviderType::LOCAL_MODEL.into(), model: selected, ..config("local", "0") };
         let voices = manager.localModelTtsVoices(&local).unwrap();
         assert_eq!(voices.len(), 174);

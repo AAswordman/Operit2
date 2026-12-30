@@ -1,5 +1,6 @@
+use crate::plugins::PluginSnapshot::PluginSnapshot;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc};
 
 use operit_model::ChatMessage::ChatMessage;
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_CHAT_MESSAGE;
@@ -14,12 +15,11 @@ use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 /// One application runtime's chat message persistence hooks and execution handle.
 struct ChatMessageHookState {
     runtime: ToolPkgBridgeRuntime,
-    hooks: Mutex<Vec<ToolPkgChatMessageHookRegistration>>,
+    hooks: PluginSnapshot<Vec<ToolPkgChatMessageHookRegistration>>,
 }
 
 /// Owner-keyed states so a second runtime in one process dispatches only its own hooks.
-static CHAT_MESSAGE_STATES: OnceLock<Mutex<HashMap<usize, Arc<ChatMessageHookState>>>> =
-    OnceLock::new();
+static CHAT_MESSAGE_STATES: PluginSnapshot<HashMap<usize, Arc<ChatMessageHookState>>> = PluginSnapshot::empty();
 
 pub const CHAT_MESSAGE_EVENT_PERSISTED: &str = "message_persisted";
 
@@ -29,10 +29,7 @@ impl ToolPkgChatMessageHookBridge {
     /// Returns this runtime's state, if the runtime registered its hook bridge.
     fn stateFor(handler: &AIToolHandler) -> Option<Arc<ChatMessageHookState>> {
         let key = handler.registryKey();
-        CHAT_MESSAGE_STATES
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .expect("chat message hook mutex poisoned")
+        CHAT_MESSAGE_STATES.load()
             .get(&key)
             .cloned()
     }
@@ -40,15 +37,13 @@ impl ToolPkgChatMessageHookBridge {
     /// Registers chat message persistence hooks for one application runtime.
     pub fn register(runtime: ToolPkgBridgeRuntime) {
         let key = runtime.tool_handler().registryKey();
-        let states = CHAT_MESSAGE_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let states = &CHAT_MESSAGE_STATES;
         states
-            .lock()
-            .expect("chat message hook mutex poisoned")
             .insert(
                 key,
                 Arc::new(ChatMessageHookState {
                     runtime,
-                    hooks: Mutex::new(Vec::new()),
+                    hooks: PluginSnapshot::new(Vec::new()),
                 }),
             );
     }
@@ -76,7 +71,7 @@ impl ToolPkgChatMessageHookBridge {
                     })
             })
             .collect::<Vec<_>>();
-        *state.hooks.lock().expect("toolpkg chat message hook mutex poisoned") = hooks;
+        state.hooks.replace(hooks);
     }
 
     /// Dispatches a notification after a chat message has been persisted through this runtime.
@@ -99,10 +94,7 @@ impl ToolPkgChatMessageHookBridge {
                     let chatId = &chatId;
                     let message = &message;
                     let activeHooks = state
-                        .hooks
-                        .lock()
-                        .expect("toolpkg chat message hook mutex poisoned")
-                        .clone();
+                        .hooks.load().as_ref().clone();
                     if activeHooks.is_empty() {
                         return;
                     }

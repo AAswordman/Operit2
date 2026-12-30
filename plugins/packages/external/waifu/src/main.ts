@@ -1,3 +1,4 @@
+import { publish } from "./presentation/service.js";
 import { mergeInput, beforeHistoryTruncate } from "./merge.js";
 import { inputMenu } from "./mode.js";
 import { responseHook } from "./response.js";
@@ -8,6 +9,7 @@ export { settingsGet, settingsSet, sessionOpen, sessionFeed, sessionClose, modeS
 export { beforeHistoryTruncate } from "./merge.js";
 
 ToolPkg.ipc.on("waifu.settings", admin);
+ToolPkg.ipc.on("waifu.publish", publish);
 
 /** Publishes the waifu protocol, prompt hook and native settings surface. */
 export function registerToolPkg(): boolean {

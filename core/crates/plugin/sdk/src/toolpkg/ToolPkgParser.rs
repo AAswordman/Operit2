@@ -629,6 +629,14 @@ pub struct ToolPkgContainerRuntime {
     pub version: String,
     #[serde(rename = "apiVersion")]
     pub apiVersion: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supportedPlatforms: Option<Vec<String>>,
+    /// Marks a plugin as deprecated without changing activation or dependencies.
+    #[serde(default)]
+    pub deprecated: bool,
+    /// Identifies the recommended successor by its exact ToolPkg ID.
+    #[serde(default)]
+    pub replacement: Option<String>,
     #[serde(rename = "publicApi", default)]
     pub publicApi: Option<String>,
     #[serde(rename = "publicApis", default)]
@@ -764,6 +772,14 @@ pub struct ToolPkgManifest {
     pub version: String,
     #[serde(rename = "api_version", default = "defaultToolPkgApiVersionText")]
     pub apiVersion: String,
+    #[serde(rename = "supported_platforms", default, skip_serializing_if = "Option::is_none")]
+    pub supportedPlatforms: Option<Vec<String>>,
+    /// Marks a plugin as deprecated without changing activation or dependencies.
+    #[serde(default)]
+    pub deprecated: bool,
+    /// Identifies the recommended successor by its exact ToolPkg ID.
+    #[serde(default)]
+    pub replacement: Option<String>,
     /// Names the self-contained TypeScript client distributed to dependent packages.
     #[serde(rename = "public_api", default)]
     pub publicApi: Option<String>,
@@ -959,10 +975,27 @@ impl ToolPkgArchiveParser {
         let mut archive = zip::ZipArchive::new(Cursor::new(archiveBytes))
             .map_err(|error| error.to_string())?;
         let index = Self::buildZipEntryIndex(&mut archive);
+        let preview = Self::indexedManifest(&mut archive, &index)?;
+        Self::indexedCatalog(&mut archive, &index, &preview, sourceType, sourcePath, isBuiltIn)
+    }
+
+    /// Reads the manifest from the captured index and preserves validation diagnostics.
+    pub(super) fn indexedManifest<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>, index: &ToolPkgEntryIndex,
+    ) -> Result<ToolPkgManifestPreview, String> {
         let entry = findManifestEntry(&index.entryNames).ok_or("ToolPkg manifest is missing")?;
-        let text = Self::readZipEntryText(&mut archive, &index, &entry)
-            .ok_or("Cannot read ToolPkg manifest")?;
-        let manifest = parseIndexedToolPkgManifest(&text, &entry, &index)?;
+        let text = Self::readZipEntryText(archive, index, &entry).ok_or("Cannot read ToolPkg manifest")?;
+        let manifest = parseIndexedToolPkgManifest(&text, &entry, index)?;
+        Ok(ToolPkgManifestPreview { entryName: entry, manifest })
+    }
+
+    /// Validates the catalog without reopening the ZIP or rebuilding its entry map.
+    pub(super) fn indexedCatalog<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>, index: &ToolPkgEntryIndex, preview: &ToolPkgManifestPreview,
+        sourceType: ToolPkgSourceType, sourcePath: &str, isBuiltIn: bool,
+    ) -> Result<ToolPkgLoadResult, String> {
+        let entry = &preview.entryName;
+        let manifest = preview.manifest.clone();
         if manifest.toolpkgId.trim().is_empty() {
             return Err("manifest.toolpkg_id is required".into());
         }
@@ -982,7 +1015,7 @@ impl ToolPkgArchiveParser {
             }
             let path = Self::resolveManifestRelativeZipEntryPath(base, &child.entry)
                 .ok_or("Invalid subpackage entry")?;
-            let source = Self::readZipEntryText(&mut archive, &index, &path)
+            let source = Self::readZipEntryText(archive, index, &path)
                 .ok_or_else(|| format!("Cannot read subpackage entry: {}", child.entry))?;
             let metadata = crate::JsPackageLoader::JsPackageLoader::extract_metadata(&source);
             let package = crate::JsPackageLoader::JsPackageLoader::parse_metadata_with_default_api_version(&metadata, "", &apiVersion.to_string())?;
@@ -1040,7 +1073,7 @@ impl ToolPkgArchiveParser {
                 .map(|value| serde_json::from_value::<ToolPkgMarketOrigin>(value.clone()))
                 .transpose().map_err(|error| error.to_string())?
         } else if matches!(sourceType, ToolPkgSourceType::MARKET | ToolPkgSourceType::EXTERNAL) {
-            let source = Self::readZipEntryText(&mut archive, &index, &mainEntry)
+            let source = Self::readZipEntryText(archive, index, &mainEntry)
                 .ok_or("Cannot read marketplace provenance from main entry")?;
             crate::toolpkg::ToolPkgProtection::readMainScriptMarketOrigin(&source, &manifest.toolpkgId)?
         } else {
@@ -1056,6 +1089,7 @@ impl ToolPkgArchiveParser {
         Ok(ToolPkgLoadResult {
             containerPackage: ToolPackage {
                 api_version: apiVersion.to_string(),
+                supported_platforms: manifest.supportedPlatforms.clone(),
                 name: manifest.toolpkgId.clone(), display_name: displayName.clone(),
                 description: description.clone(), author: manifest.author.clone(),
                 enabled_by_default: manifest.enabledByDefault, is_built_in: isBuiltIn,
@@ -1065,6 +1099,9 @@ impl ToolPkgArchiveParser {
             containerRuntime: ToolPkgContainerRuntime {
                 packageName: manifest.toolpkgId, displayName, description,
                 version: manifest.version, apiVersion: apiVersion.to_string(), requires, optionalRequires,
+                supportedPlatforms: manifest.supportedPlatforms,
+                deprecated: manifest.deprecated,
+                replacement: manifest.replacement,
                 suspends: manifest.suspends,
                 author: manifest.author, sourceType, sourcePath: sourcePath.into(),
                 mainEntry, subpackages, resources, logoResource, manifestExtensions,
@@ -1092,9 +1129,17 @@ impl ToolPkgArchiveParser {
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archiveBytes)).map_err(|error| error.to_string())?;
         let index = Self::buildZipEntryIndex(&mut archive);
         let preview = Self::readToolPkgManifestPreview(&mut archive, &index).ok_or("ToolPkg manifest is missing or invalid")?;
-        let text = Self::readZipEntryText(&mut archive, &index, &preview.entryName).ok_or("Cannot read ToolPkg manifest")?;
+        Self::indexedThemeTemplates(&mut archive, &index, &preview, archiveBytes)
+    }
+
+    /// Uses the same archive for template validation and script registration.
+    pub(super) fn indexedThemeTemplates<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>, index: &ToolPkgEntryIndex,
+        preview: &ToolPkgManifestPreview, bytes: &[u8],
+    ) -> Result<Vec<operit_plugin_theme::ValidatedThemeTemplate>, String> {
+        let text = Self::readZipEntryText(archive, index, &preview.entryName).ok_or("Cannot read ToolPkg manifest")?;
         let value = parseToolPkgManifestValue(&text, &preview.entryName)?;
-        operit_plugin_theme::validate_declared_theme_templates(archiveBytes, &preview.entryName, text.as_bytes(), &value)
+        operit_plugin_theme::validate_indexed_theme_templates(archive, bytes, &preview.entryName, text.as_bytes(), &value)
             .map_err(|error| error.to_string())
     }
 
@@ -1791,6 +1836,7 @@ impl ToolPkgArchiveParser {
         };
         let containerPackage = ToolPackage {
             api_version: apiVersionText.clone(),
+            supported_platforms: manifest.supportedPlatforms.clone(),
             name: manifest.toolpkgId.clone(),
             description: containerDescription.clone(),
             tools: Vec::new(),
@@ -1807,6 +1853,9 @@ impl ToolPkgArchiveParser {
             description: containerDescription,
             version: manifest.version.clone(),
             apiVersion: apiVersionText,
+            supportedPlatforms: manifest.supportedPlatforms,
+            deprecated: manifest.deprecated,
+            replacement: manifest.replacement,
             publicApi,
             publicApis: mainRegistration.publicApis.clone(),
             requires,
@@ -2031,13 +2080,7 @@ impl ToolPkgArchiveParser {
         archive: &mut zip::ZipArchive<R>,
         entryIndex: &ToolPkgEntryIndex,
     ) -> Option<ToolPkgManifestPreview> {
-        let entryName = findManifestEntry(&entryIndex.entryNames)?;
-        let manifestText = Self::readZipEntryText(archive, entryIndex, &entryName)?;
-        let manifest = parseIndexedToolPkgManifest(&manifestText, &entryName, entryIndex).ok()?;
-        Some(ToolPkgManifestPreview {
-            entryName,
-            manifest,
-        })
+        Self::indexedManifest(archive, entryIndex).ok()
     }
 
     /// Reads one indexed directory entry as UTF-8 text.
@@ -3016,6 +3059,11 @@ fn validateDeclaredPackagePath(path: &str) -> Result<(), String> {
 fn parseToolPkgManifest(content: &str, manifestEntryName: &str) -> Result<ToolPkgManifest, String> {
     let manifest: ToolPkgManifest = serde_json::from_value(parseToolPkgManifestValue(content, manifestEntryName)?)
         .map_err(|error| error.to_string())?;
+    if let Some(id) = &manifest.replacement {
+        if !manifest.deprecated || id.is_empty() || id.trim() != id || id == &manifest.toolpkgId {
+            return Err("manifest.replacement requires deprecated=true and another ToolPkg ID".into());
+        }
+    }
     let mut targets = BTreeSet::new();
     for target in &manifest.suspends {
         if target.trim().is_empty() || target.trim() != target || target == &manifest.toolpkgId
@@ -3229,6 +3277,9 @@ mod api_compatibility_tests {
             let mut manifest = serde_json::json!({
                 "schema_version": 1,
                 "toolpkg_id": "compat_fixture",
+                "deprecated": true,
+                "replacement": "successor",
+                "supported_platforms": ["ios", "macos"],
                 "main": "main.js",
                 "subpackages": [{"id": "child", "entry": "sub.js"}]
             });
@@ -3270,6 +3321,7 @@ mod api_compatibility_tests {
             ))
             .expect("supported manifest must load");
             assert_eq!(loaded.containerRuntime.apiVersion, version);
+            assert_eq!(loaded.containerRuntime.supportedPlatforms, Some(vec!["ios".into(), "macos".into()]));
             assert_eq!(loaded.containerPackage.api_version, version);
             assert_eq!(loaded.subpackagePackages[0].api_version, version);
             // The catalog path parses metadata without executing registration.
@@ -3282,6 +3334,11 @@ mod api_compatibility_tests {
             let archive = writer.finish().unwrap().into_inner();
             let catalog = ToolPkgArchiveParser::readToolPkgCatalog(&archive, ToolPkgSourceType::EXTERNAL, "compat_fixture.toolpkg", false).unwrap();
             assert_eq!(catalog.subpackagePackages[0].api_version, version);
+            assert_eq!(catalog.containerRuntime.supportedPlatforms, loaded.containerRuntime.supportedPlatforms);
+            for runtime in [&catalog.containerRuntime, &loaded.containerRuntime] {
+                assert!(runtime.deprecated);
+                assert_eq!(runtime.replacement.as_deref(), Some("successor"));
+            }
             let requirements = &loaded.containerRuntime.requires;
             if version.starts_with("2.") {
                 assert!(requirements.is_empty());

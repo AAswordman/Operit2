@@ -1,4 +1,4 @@
 declare module "openui:prompt" {
-  const prompt: string;
-  export default prompt;
+  export const prompt: string;
+  export const promptWithoutTools: string;
 }

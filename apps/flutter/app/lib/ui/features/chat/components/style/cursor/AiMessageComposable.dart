@@ -12,8 +12,6 @@ import '../../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../../theme/OperitTheme.dart';
 import '../MessageHeaderMetadata.dart';
 import '../../part/StructuredMessagePartRenderer.dart';
-import '../../part/ThinkToolsXmlNodeGrouper.dart';
-import '../../part/ToolCallResultMergeRender.dart';
 import '../../../viewmodel/ChatViewModel.dart';
 import 'CursorMessageLayout.dart';
 
@@ -89,23 +87,16 @@ class _AiMessageComposableState extends State<AiMessageComposable> {
     final themePreferenceSnapshot = OperitTheme.of(
       context,
     ).themePreferenceSnapshot;
-    final nodeGrouper = ThinkToolsXmlNodeGrouper(
-      showThinkingProcess: themePreferenceSnapshot.showThinkingProcess,
-    );
     final aiTextColor =
         _optionalColor(themePreferenceSnapshot.bubbleAiTextColor) ??
         colorScheme.onSurface;
     final renderIdentity = _messageRenderIdentity(widget.message);
     final messageBody = KeyedSubtree(
       key: ValueKey<String>(renderIdentity),
-      child: StreamingStructuredMessageRenderer(
-        parts: widget.message.parts,
-        contentStream: widget.message.contentStream,
-        isComplete: widget.message.completedAt > 0,
+      child: buildAssistantMessageContent(
+        message: widget.message,
         textColor: aiTextColor,
         backgroundColor: colorScheme.surface,
-        nodeGrouper: nodeGrouper,
-        mergeRender: const ToolCallResultMergeRender(),
         streamState: _rendererState,
         rendererId: 'cursor-ai-$renderIdentity',
         showThinkingProcess: themePreferenceSnapshot.showThinkingProcess,

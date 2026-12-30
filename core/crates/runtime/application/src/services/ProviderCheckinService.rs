@@ -1,6 +1,10 @@
 #![allow(non_snake_case)]
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use arc_swap::ArcSwapOption;
 
 use serde_json::Value;
 
@@ -51,21 +55,29 @@ struct CheckinRuntimeState {
 fn runtimeState(
     context: &operit_host_api::HostManager::HostManager,
 ) -> std::sync::Arc<CheckinRuntimeState> {
-    static STATES: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::BTreeMap<usize, std::sync::Arc<CheckinRuntimeState>>>,
-    > = std::sync::OnceLock::new();
+    static STATES: ArcSwapOption<BTreeMap<usize, Arc<CheckinRuntimeState>>> =
+        ArcSwapOption::const_empty();
     let storage = context
         .runtimeStorageHost
         .as_ref()
         .expect("Check-in requires runtime storage");
     let key = std::sync::Arc::as_ptr(storage) as *const () as usize;
-    STATES
-        .get_or_init(Default::default)
-        .lock()
-        .expect("Check-in state lock poisoned")
-        .entry(key)
-        .or_default()
-        .clone()
+    if let Some(state) = STATES.load().as_ref().and_then(|states| states.get(&key)) {
+        return state.clone();
+    }
+    let candidate = Arc::new(CheckinRuntimeState::default());
+    let mut result = candidate.clone();
+    STATES.rcu(|current| {
+        if let Some(state) = current.as_ref().and_then(|states| states.get(&key)) {
+            result = state.clone();
+            return current.clone();
+        }
+        let mut states = current.as_deref().cloned().unwrap_or_default();
+        states.insert(key, candidate.clone());
+        result = candidate.clone();
+        Some(Arc::new(states))
+    });
+    result
 }
 
 impl ProviderCheckinService {
@@ -354,7 +366,7 @@ impl ProviderCheckinService {
                     }) {
                     Err(error) => Err(error),
                     Ok((_, handler)) => {
-                        let payload = match auth.binding_base_payload(providerId) {
+                        let payload = match auth.binding_base_payload(providerId).await {
                             Ok(payload) => payload,
                             Err(error) => return Self::failed(hostManager, record, error),
                         };

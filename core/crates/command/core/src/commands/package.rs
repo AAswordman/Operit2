@@ -1,3 +1,4 @@
+use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use crate::commands::tool;
 use crate::output::CoreCommandOutput;
 use operit_plugin_sdk::package::ToolPackage;
@@ -27,9 +28,7 @@ pub async fn run_package_command(
         }
         "dir" => {
             let package_manager = package_manager(&tool_handler);
-            let guard = package_manager
-                .lock()
-                .expect("package manager mutex poisoned");
+            let guard = package_manager.load_full();
             let path = guard.getExternalPackagesPath();
             output.push_stdout_line(format!("Package directory: {path}"));
             output.setJsonStdout(serde_json::json!({"packageDirectory": path}));
@@ -37,7 +36,7 @@ pub async fn run_package_command(
         }
         "list" => list_packages(tool_handler, output),
         "menu" => list_input_menu_definitions(application, output).await,
-        "more" => list_more_packages(tool_handler, output),
+        "more" => list_more_packages(tool_handler, output).await,
         "show" => {
             let name = args
                 .get(1)
@@ -49,7 +48,7 @@ pub async fn run_package_command(
                 "usage: operit2 package import <js-ts-hjson-toolpkg-path>".to_string()
             })?;
             let package_manager = package_manager(&tool_handler);
-            let import = package_manager.lock().expect("package manager mutex poisoned")
+            let import = package_manager.load_full()
                 .addPackageFileFromExternalStorageResult(path);
             let result = import.await?;
             output.push_stdout_line(format!("Package imported: {}", result.packageName));
@@ -62,15 +61,15 @@ pub async fn run_package_command(
             let name = args
                 .get(1)
                 .ok_or_else(|| "usage: operit2 package load <name>".to_string())?;
-            load_more_package(tool_handler, name, output)
+            load_more_package(tool_handler, name, output).await
         }
         "issues" => list_package_load_issues(tool_handler, output),
-        "delete-issue" => delete_package_load_issue(tool_handler, args, output),
+        "delete-issue" => delete_package_load_issue(tool_handler, args, output).await,
         "delete" | "remove" => {
             let name = args
                 .get(1)
                 .ok_or_else(|| "usage: operit2 package delete <name>".to_string())?;
-            delete_package(tool_handler, name, output)
+            delete_package(tool_handler, name, output).await
         }
         "enable" => set_package_enabled(tool_handler, args.get(1), true, output).await,
         "disable" => set_package_enabled(tool_handler, args.get(1), false, output).await,
@@ -80,10 +79,7 @@ pub async fn run_package_command(
                 .ok_or_else(|| "usage: operit2 package use <name>".to_string())?;
             let package_manager = package_manager(&tool_handler);
             operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::prepareMcpPackage(&package_manager, name).await?;
-            let mut guard = package_manager
-                .lock()
-                .expect("package manager mutex poisoned");
-            let message = guard.usePackage(name);
+            let message = RuntimePackageManager::edit(&package_manager, |owner| owner.usePackage(name)).await;
             output.push_stdout_line(format!("Package ready: {name}"));
             output.push_stdout_line(message.clone());
             output.setJsonStdout(serde_json::json!({
@@ -107,10 +103,7 @@ pub async fn run_package_command(
             {
                 let package_manager = package_manager(&tool_handler);
                 operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::prepareMcpPackage(&package_manager, &package_name).await?;
-                let mut guard = package_manager
-                    .lock()
-                    .expect("package manager mutex poisoned");
-                guard.usePackage(&package_name);
+                RuntimePackageManager::edit(&package_manager, |owner| owner.usePackage(&package_name)).await;
             }
             tool::exec_tool(tool_handler, tool_name, params_json, output).await
         }
@@ -164,9 +157,7 @@ fn list_packages(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
+    let guard = package_manager.load_full();
     let enabled = guard.getEnabledPackageNames();
     let packages = guard.getAvailablePackages().into_iter().collect::<Vec<_>>();
     let mut containers = BTreeMap::new();
@@ -237,15 +228,12 @@ fn list_packages(
 }
 
 /// Lists bundled packages available to load.
-fn list_more_packages(
+async fn list_more_packages(
     tool_handler: AIToolHandler,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let mut guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
-    let candidates = guard.getBundledExternalPackageCandidates();
+    let candidates = RuntimePackageManager::edit(&package_manager, |owner| owner.getBundledExternalPackageCandidates()).await;
     let mut items = Vec::new();
     output.push_stdout_line(format!("Bundled packages: {}", candidates.len()));
     for candidate in candidates {
@@ -263,9 +251,7 @@ fn show_package(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
+    let guard = package_manager.load_full();
     let package = guard
         .getPackageTools(name)
         .ok_or_else(|| format!("package not found: {name}"))?;
@@ -389,16 +375,13 @@ fn show_toolpkg_container(
 }
 
 /// Loads one bundled package into user package storage.
-fn load_more_package(
+async fn load_more_package(
     tool_handler: AIToolHandler,
     name: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let mut guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
-    let message = guard.importBundledExternalPackage(name);
+    let message = RuntimePackageManager::edit(&package_manager, |owner| owner.importBundledExternalPackage(name)).await;
     output.push_stdout_line(format!("Package loaded: {name}"));
     output.push_stdout_line(message.clone());
     output.setJsonStdout(serde_json::json!({
@@ -415,9 +398,7 @@ fn list_package_load_issues(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
+    let guard = package_manager.load_full();
     let issues = guard.getToolPkgLoadIssues();
     output.push_stdout_line(format!("Package load issues: {}", issues.len()));
     for issue in &issues {
@@ -431,7 +412,7 @@ fn list_package_load_issues(
 }
 
 /// Deletes one load failure by its exact persisted source identity.
-fn delete_package_load_issue(
+async fn delete_package_load_issue(
     tool_handler: AIToolHandler,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -443,9 +424,7 @@ fn delete_package_load_issue(
     let code = args.get(3).ok_or_else(|| USAGE.to_string())?;
     let package_name = args.get(4);
     let package_manager = package_manager(&tool_handler);
-    let mut guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
+    RuntimePackageManager::edit(&package_manager, |guard| {
     let issue = guard
         .getToolPkgLoadIssues()
         .into_iter()
@@ -459,23 +438,21 @@ fn delete_package_load_issue(
         .ok_or_else(|| {
             "Package load issue is no longer present; refresh the package list".to_string()
         })?;
-    guard.deleteToolPkgLoadIssue(issue)?;
+    guard.deleteToolPkgLoadIssue(issue)
+    }).await?;
     output.push_stdout_line("Package load issue deleted.");
     output.setJsonStdout(serde_json::json!({"deleted": true}));
     Ok(())
 }
 
 /// Deletes one package from external package storage.
-fn delete_package(
+async fn delete_package(
     tool_handler: AIToolHandler,
     name: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let mut guard = package_manager
-        .lock()
-        .expect("package manager mutex poisoned");
-    if !guard.deletePackage(name) {
+    if !RuntimePackageManager::edit(&package_manager, |owner| owner.deletePackage(name)).await {
         return Err(format!("Failed to delete package: {name}"));
     }
     output.push_stdout_line(format!("Package deleted: {name}"));
@@ -499,10 +476,10 @@ async fn set_package_enabled(
     })?;
     let package_manager = package_manager(&tool_handler);
     let message = if enabled {
-        let enabled = package_manager.lock().expect("package manager mutex poisoned").enablePackage(name);
+        let enabled = RuntimePackageManager::edit(&package_manager, |owner| owner.enablePackage(name)).await;
         enabled.await
     } else {
-        package_manager.lock().expect("package manager mutex poisoned").disablePackage(name)
+        RuntimePackageManager::edit(&package_manager, |owner| owner.disablePackage(name)).await
     };
     output.push_stdout_line(format!("Package {}: {name}", enabled_status(enabled)));
     output.push_stdout_line(message.clone());
@@ -518,7 +495,7 @@ async fn set_package_enabled(
 fn package_manager(
     tool_handler: &AIToolHandler,
 ) -> std::sync::Arc<
-    std::sync::Mutex<operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager>,
+    arc_swap::ArcSwap<RuntimePackageManager>,
 > {
     tool_handler.getOrCreatePackageManager()
 }

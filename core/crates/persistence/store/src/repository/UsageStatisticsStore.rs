@@ -20,6 +20,48 @@ pub const USAGE_SYNC_DOMAIN: &str = "usage";
 pub const USAGE_SYNC_ENTITY_TYPE: &str = "request_record";
 pub const USAGE_RESET_ENTITY_TYPE: &str = "reset_watermark";
 
+/// Selects the accounting row decoder and its corresponding upsert.
+#[derive(Clone, Copy)]
+pub enum TokenImportTable {
+    Usage,
+    Pricing,
+}
+
+const UPSERT_TOKEN_USAGE: &str = r#"
+INSERT INTO token_usage_records (
+    importKey, occurredAtMs, configId, provider, model, requestCount,
+    uncachedInputTokens, cachedInputTokens, cacheWriteTokens,
+    totalInputTokens, outputTokens
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+ON CONFLICT(importKey) DO UPDATE SET
+    occurredAtMs = excluded.occurredAtMs,
+    configId = excluded.configId,
+    provider = excluded.provider,
+    model = excluded.model,
+    requestCount = excluded.requestCount,
+    uncachedInputTokens = excluded.uncachedInputTokens,
+    cachedInputTokens = excluded.cachedInputTokens,
+    cacheWriteTokens = excluded.cacheWriteTokens,
+    totalInputTokens = excluded.totalInputTokens,
+    outputTokens = excluded.outputTokens
+"#;
+
+const UPSERT_TOKEN_PRICING: &str = r#"
+INSERT INTO token_stats_models (
+    configId, provider, model, billingMode, currency,
+    inputPricePerMillion, cachedInputPricePerMillion,
+    cacheWritePricePerMillion, outputPricePerMillion, pricePerRequest
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+ON CONFLICT(configId, provider, model) DO UPDATE SET
+    billingMode = excluded.billingMode,
+    currency = excluded.currency,
+    inputPricePerMillion = excluded.inputPricePerMillion,
+    cachedInputPricePerMillion = excluded.cachedInputPricePerMillion,
+    cacheWritePricePerMillion = excluded.cacheWritePricePerMillion,
+    outputPricePerMillion = excluded.outputPricePerMillion,
+    pricePerRequest = excluded.pricePerRequest
+"#;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(non_camel_case_types)]
 pub enum UsageRequestSource {
@@ -291,6 +333,40 @@ impl UsageStatisticsStore {
             .collect()
     }
 
+    /// Writes one bounded source page without reading generated row IDs back from SQLite.
+    pub fn importTokenPage(
+        &self,
+        table: TokenImportTable,
+        rows: &[SqliteRow],
+        first: usize,
+        issues: &mut Vec<String>,
+    ) -> Result<i32, String> {
+        let (sql, section) = match table {
+            TokenImportTable::Usage => (UPSERT_TOKEN_USAGE, "usage"),
+            TokenImportTable::Pricing => (UPSERT_TOKEN_PRICING, "pricing"),
+        };
+        self.database()?.store().transaction(|tx| {
+            let mut written = 0;
+            for (offset, row) in rows.iter().enumerate() {
+                let params = match table {
+                    TokenImportTable::Usage => mapTokenUsageRecord(row).map(|usage| usage.params()),
+                    TokenImportTable::Pricing => mapTokenStatsModel(row).map(|model| model.params()),
+                };
+                let params = match params {
+                    Ok(params) => params,
+                    Err(error) => {
+                        issues.push(format!("statistics/{section}/{}: {error}", first + offset));
+                        continue;
+                    }
+                };
+                // SQLite can end the transaction on a write failure. Never issue another statement.
+                tx.execute(sql, params)?;
+                written += 1;
+            }
+            Ok(written)
+        }).map_err(|error| error.to_string())
+    }
+
     #[allow(non_snake_case)]
     /// Inserts one OP1-compatible token ledger entry and returns its stored row.
     pub fn recordTokenUsage(
@@ -311,24 +387,7 @@ impl UsageStatisticsStore {
         database
             .store()
             .execute(
-                r#"
-                INSERT INTO token_usage_records (
-                    importKey, occurredAtMs, configId, provider, model, requestCount,
-                    uncachedInputTokens, cachedInputTokens, cacheWriteTokens,
-                    totalInputTokens, outputTokens
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                ON CONFLICT(importKey) DO UPDATE SET
-                    occurredAtMs = excluded.occurredAtMs,
-                    configId = excluded.configId,
-                    provider = excluded.provider,
-                    model = excluded.model,
-                    requestCount = excluded.requestCount,
-                    uncachedInputTokens = excluded.uncachedInputTokens,
-                    cachedInputTokens = excluded.cachedInputTokens,
-                    cacheWriteTokens = excluded.cacheWriteTokens,
-                    totalInputTokens = excluded.totalInputTokens,
-                    outputTokens = excluded.outputTokens
-                "#,
+                UPSERT_TOKEN_USAGE,
                 sqliteParams![
                     importKey,
                     occurredAtMs,
@@ -389,33 +448,8 @@ impl UsageStatisticsStore {
         database
             .store()
             .execute(
-                r#"
-                INSERT INTO token_stats_models (
-                    configId, provider, model, billingMode, currency,
-                    inputPricePerMillion, cachedInputPricePerMillion,
-                    cacheWritePricePerMillion, outputPricePerMillion, pricePerRequest
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                ON CONFLICT(configId, provider, model) DO UPDATE SET
-                    billingMode = excluded.billingMode,
-                    currency = excluded.currency,
-                    inputPricePerMillion = excluded.inputPricePerMillion,
-                    cachedInputPricePerMillion = excluded.cachedInputPricePerMillion,
-                    cacheWritePricePerMillion = excluded.cacheWritePricePerMillion,
-                    outputPricePerMillion = excluded.outputPricePerMillion,
-                    pricePerRequest = excluded.pricePerRequest
-                "#,
-                sqliteParams![
-                    model.configId,
-                    model.provider,
-                    model.model,
-                    model.billingMode,
-                    model.currency,
-                    model.inputPricePerMillion,
-                    model.cachedInputPricePerMillion,
-                    model.cacheWritePricePerMillion,
-                    model.outputPricePerMillion,
-                    model.pricePerRequest,
-                ],
+                UPSERT_TOKEN_PRICING,
+                model.params(),
             )
             .map_err(|error| error.to_string())?;
         Ok(())
@@ -779,6 +813,43 @@ fn parseUsageRequestStatus(value: &str) -> Result<UsageRequestStatus, SqliteStor
     }
 }
 
+impl TokenUsageRecord {
+    /// Binds the portable accounting columns without copying a source database ID.
+    fn params(&self) -> Vec<crate::SqliteStore::SqliteValue> {
+        sqliteParams![
+            self.importKey,
+            self.occurredAtMs,
+            self.configId,
+            self.provider,
+            self.model,
+            self.requestCount,
+            self.uncachedInputTokens,
+            self.cachedInputTokens,
+            self.cacheWriteTokens,
+            self.totalInputTokens,
+            self.outputTokens,
+        ]
+    }
+}
+
+impl TokenStatsModel {
+    /// Binds the portable accounting columns without copying a source database ID.
+    fn params(&self) -> Vec<crate::SqliteStore::SqliteValue> {
+        sqliteParams![
+            self.configId,
+            self.provider,
+            self.model,
+            self.billingMode,
+            self.currency,
+            self.inputPricePerMillion,
+            self.cachedInputPricePerMillion,
+            self.cacheWritePricePerMillion,
+            self.outputPricePerMillion,
+            self.pricePerRequest,
+        ]
+    }
+}
+
 #[allow(non_snake_case)]
 /// Maps one token ledger row while preserving nullable usage values.
 fn mapTokenUsageRecord(row: &SqliteRow) -> Result<TokenUsageRecord, SqliteStoreError> {
@@ -1115,7 +1186,7 @@ mod tests {
         let page = journal.planOperationsSinceWithInventory(
             &crate::SyncOperationStore::SyncReceipt::default(), &domains, 100, None,
         ).unwrap();
-        assert!(page.into_iter().map(|op| (op.read)(std::slice::from_ref(&op.id)).unwrap()).any(|op|
+        assert!(page.into_iter().filter_map(|op| (op.read)(std::slice::from_ref(&op.id)).unwrap()).any(|op|
             op.domain == USAGE_SYNC_DOMAIN && op.entityId == recorded.id && op.operation == "upsert"
         ));
 

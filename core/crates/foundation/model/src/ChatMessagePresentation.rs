@@ -11,4 +11,7 @@ pub const PRESENTATION_EXTENSION: &str = "host.response.presentation";
 pub struct ChatMessagePresentation {
     pub bubbles: Vec<Vec<MessagePart>>,
     pub pending: bool,
+    /// Keeps the canonical tool trace available in details without rendering it above the bubbles.
+    #[serde(rename = "bubblesOnly", default, skip_serializing_if = "std::ops::Not::not")]
+    pub bubbles_only: bool,
 }

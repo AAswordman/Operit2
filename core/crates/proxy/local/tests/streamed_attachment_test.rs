@@ -137,7 +137,7 @@ async fn streamed_attachment_worker() {
     storage.writeBytes("workspaces/broken/.operit/sync.json", b"invalid").unwrap();
     assert!(operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(
         storage.clone(), "runtime/sync",
-    ).scan().is_err());
+    ).inventory().await.scan().is_err());
     let attachment = transfer
         .completeSelectedAttachment(chat_id.clone(), id.clone(), "大文件.apk".into(), Some(size))
         .unwrap();

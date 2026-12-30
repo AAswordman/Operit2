@@ -23,6 +23,7 @@ internal class DocumentTerminalBridge(
     data class Reply(val bytes: ByteArray = byteArrayOf(), val descriptor: ParcelFileDescriptor? = null)
     val endpoint = endpointName ?: if (peerRoot == null) "operit-documents-${UUID.randomUUID()}" else "operit-peer-${peerRoot.substringAfterLast('/')}"
     private val mounts = ConcurrentHashMap<String, String>()
+    private val registry = TerminalDocumentRoots(mounts)
     private val peerUids = ConcurrentHashMap.newKeySet<Int>()
     private val server = LocalServerSocket(endpoint)
     @Volatile private var closed = false
@@ -48,35 +49,19 @@ internal class DocumentTerminalBridge(
     /** Authorizes the explicitly launched external terminal's Android UID. */
     fun authorizePeer(uid: Int) { require(uid >= 10000); peerUids.add(uid) }
 
-    /** Registers the entire authorized tree at its existing VFS mount point. */
+    /** Publish the interception endpoint only for terminals using the socket protocol. */
     fun mount(path: String, mountPoint: String): String {
-        val resource = JSONObject(path.removePrefix("operit-resource:"))
-        require(resource.getString("backend") == "android_documents") { "Unsupported document backend" }
-        val relative = resource.getString("path")
-        require(mountPoint.startsWith('/') && !mountPoint.contains('\u0000')) { "Invalid terminal mount point" }
-        val root = if (relative.isEmpty()) mountPoint.trimEnd('/') else {
-            require(mountPoint.endsWith("/$relative")) { "Terminal mount does not match its resource" }
-            mountPoint.dropLast(relative.length + 1)
-        }
-        require(root.isNotEmpty()) { "Cannot replace the terminal root with a document tree" }
-        resource.put("path", "")
-        val locator = "operit-resource:$resource"
-        val previous = mounts.putIfAbsent(root, locator)
-        require(previous == null || previous == locator) { "Terminal mount point already belongs to another resource" }
-        val alias = when {
-            root.startsWith("/virtual/") -> "/mnt/" + root.removePrefix("/virtual/")
-            root.startsWith("/mnt/") -> "/virtual/" + root.removePrefix("/mnt/")
-            else -> root
-        }
-        val previousAlias = mounts.putIfAbsent(alias, locator)
-        require(previousAlias == null || previousAlias == locator) { "Terminal mount alias already belongs to another resource" }
+        val point = registry.mount(path, mountPoint)
         android.system.Os.setenv("OPERIT_ANDROID_DOCUMENT_BRIDGE", endpoint, true)
-        return mountPoint
+        return point
     }
+
+    /** Resolve a previously registered VFS address for host-owned consumers. */
+    fun treeFor(path: String) = registry.treeFor(path)
 
     /** Resolves only registered tree-relative names and revalidates grants in the owning filesystem. */
     private fun resource(path: String): String {
-        val root = mounts.keys.filter { path == it || path.startsWith("$it/") }.maxByOrNull { it.length }
+        val root = registry.treeFor(path)?.first
             ?: throw FileNotFoundException("Unknown terminal document mount")
         val relative = path.removePrefix(root).trimStart('/')
         require(relative.split('/').none { it == "." || it == ".." || it.contains('\\') }) { "Invalid document path" }
@@ -133,4 +118,37 @@ internal class DocumentTerminalBridge(
         if (android.system.Os.getenv("OPERIT_ANDROID_DOCUMENT_BRIDGE") == endpoint)
             android.system.Os.unsetenv("OPERIT_ANDROID_DOCUMENT_BRIDGE")
     }
+}
+
+/** Maps VFS aliases to granted document trees without starting a socket or publishing process state. */
+internal class TerminalDocumentRoots(private val mounts: ConcurrentHashMap<String, String> = ConcurrentHashMap()) {
+    /** Registers the entire authorized tree at its existing VFS mount point. */
+    fun mount(path: String, mountPoint: String): String {
+        val resource = JSONObject(path.removePrefix("operit-resource:"))
+        require(resource.getString("backend") == "android_documents") { "Unsupported document backend" }
+        val relative = resource.getString("path")
+        require(mountPoint.startsWith('/') && !mountPoint.contains('\u0000')) { "Invalid terminal mount point" }
+        val root = if (relative.isEmpty()) mountPoint.trimEnd('/') else {
+            require(mountPoint.endsWith("/$relative")) { "Terminal mount does not match its resource" }
+            mountPoint.dropLast(relative.length + 1)
+        }
+        require(root.isNotEmpty()) { "Cannot replace the terminal root with a document tree" }
+        resource.put("path", "")
+        val locator = "operit-resource:$resource"
+        val previous = mounts.putIfAbsent(root, locator)
+        require(previous == null || previous == locator) { "Terminal mount point already belongs to another resource" }
+        val alias = when {
+            root.startsWith("/virtual/") -> "/mnt/" + root.removePrefix("/virtual/")
+            root.startsWith("/mnt/") -> "/virtual/" + root.removePrefix("/mnt/")
+            else -> root
+        }
+        val previousAlias = mounts.putIfAbsent(alias, locator)
+        require(previousAlias == null || previousAlias == locator) { "Terminal mount alias already belongs to another resource" }
+        return mountPoint
+    }
+
+    /** Selects only the registered tree containing the requested guest directory. */
+    fun treeFor(path: String): Pair<String, String>? = mounts.keys
+        .filter { path == it || path.startsWith("$it/") }.maxByOrNull { it.length }
+        ?.let { it to mounts.getValue(it) }
 }

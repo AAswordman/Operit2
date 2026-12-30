@@ -1,5 +1,6 @@
 //! Transparent logical-message delivery over bounded authenticated session frames.
 use super::*;
+use std::sync::Mutex as StdMutex;
 use operit_peer_link::{PeerEndpoint, PeerTransport};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize};

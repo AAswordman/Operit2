@@ -1,5 +1,6 @@
+use crate::plugins::PluginSnapshot::PluginSnapshot;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc};
 
 use operit_plugin_sdk::toolpkg::ToolPkgPackageModels::ToolPkgChatComposerSlot;
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
@@ -9,11 +10,10 @@ use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 
 /// One composer-slot state per assembled application runtime, keyed by its tool handler.
 struct ChatComposerSlotState {
-    slots: Mutex<Vec<ToolPkgChatComposerSlot>>,
+    slots: PluginSnapshot<Vec<ToolPkgChatComposerSlot>>,
 }
 
-static CHAT_COMPOSER_SLOT_STATES: OnceLock<Mutex<HashMap<usize, Arc<ChatComposerSlotState>>>> =
-    OnceLock::new();
+static CHAT_COMPOSER_SLOT_STATES: PluginSnapshot<HashMap<usize, Arc<ChatComposerSlotState>>> = PluginSnapshot::empty();
 
 /// Exposes the host-composed chat composer extensions to every chat surface.
 pub struct ToolPkgChatComposerSlotBridge {
@@ -30,27 +30,27 @@ impl ToolPkgChatComposerSlotBridge {
     #[allow(non_snake_case)]
     pub fn register(runtime: ToolPkgBridgeRuntime) {
         let state = Arc::new(ChatComposerSlotState {
-            slots: Mutex::new(Vec::new()),
+            slots: PluginSnapshot::new(Vec::new()),
         });
-        let states = CHAT_COMPOSER_SLOT_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let states = &CHAT_COMPOSER_SLOT_STATES;
         let key = runtime.tool_handler().registryKey();
-        states.lock().expect("toolpkg chat composer states mutex poisoned").insert(key, state);
+        states.insert(key, state);
     }
 
     /// Returns the state registered for this tool handler's runtime.
     #[allow(non_snake_case)]
     fn stateFor(&self) -> Option<Arc<ChatComposerSlotState>> {
-        let states = CHAT_COMPOSER_SLOT_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let states = &CHAT_COMPOSER_SLOT_STATES;
         let key = self.runtime.tool_handler().registryKey();
-        states.lock().expect("toolpkg chat composer states mutex poisoned").get(&key).cloned()
+        states.load().get(&key).cloned()
     }
 
     /// Synchronizes this bridge from the committed active package catalog.
     #[allow(non_snake_case)]
     pub fn syncToolPkgRegistrations(handler: &AIToolHandler, active_containers: &[ToolPkgContainerRuntime]) {
-        let states = CHAT_COMPOSER_SLOT_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let states = &CHAT_COMPOSER_SLOT_STATES;
         let key = handler.registryKey();
-        let Some(state) = states.lock().expect("toolpkg chat composer states mutex poisoned").get(&key).cloned() else {
+        let Some(state) = states.load().get(&key).cloned() else {
             return;
         };
         let mut contributions = active_containers
@@ -77,10 +77,8 @@ impl ToolPkgChatComposerSlotBridge {
                 .then_with(|| left.containerPackageName.cmp(&right.containerPackageName))
                 .then_with(|| left.contributionId.cmp(&right.contributionId))
         });
-        *state
-            .slots
-            .lock()
-            .expect("toolpkg chat composer slot mutex poisoned") = contributions;
+        state
+            .slots.replace(contributions);
     }
 
     /// Returns the host-composed contributions registered for one named slot.
@@ -89,9 +87,7 @@ impl ToolPkgChatComposerSlotBridge {
         let normalized_slot = slot.trim().to_ascii_lowercase();
         let Some(state) = self.stateFor() else { return Vec::new(); };
         let definitions = state
-            .slots
-            .lock()
-            .expect("toolpkg chat composer slot mutex poisoned")
+            .slots.load()
             .iter()
             .filter(|contribution| contribution.slot == normalized_slot)
             .cloned()

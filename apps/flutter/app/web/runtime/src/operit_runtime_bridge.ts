@@ -3877,7 +3877,7 @@ self.onmessage = (event) => {
           if (session.launch && args[0] === ".__operit_terminal_launch") {
             const quote = (value: string): string => "'" + value.replace(/'/g, "'\\''") + "'";
             const script = textEncoder.encode(`cd -- ${quote(session.launch.directory)} || exit
-exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.launch.command)}
+${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin/sh -c " + quote(session.launch.command)}
 `);
             if (method === "stat") return {isDirectory:false,size:script.length};
             if (method === "read") return script.slice(Number(args[1]), Number(args[1]) + Number(args[2]));
@@ -4438,10 +4438,11 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
           ? value.value
           : "0";
       },
-      beginTransaction(id: string): string {
+      /** Leave the writer available while a reader streams a column from its snapshot. */
+      beginTransaction(id: string, readOnly = false): string {
         const transactionId = `sqlite-tx-${++sqliteTransactionIndex}`;
         const connection = sqliteConnection(id);
-        connection.db.run("BEGIN IMMEDIATE");
+        connection.db.run(readOnly ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE");
         sqliteTransactions.set(transactionId, connection);
         return transactionId;
       },

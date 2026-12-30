@@ -1,9 +1,4 @@
 /**
- * Adapts the handwritten v1 Files contract to the canonical v2 Files implementation.
- * @param {typeof import('../../../../../../../plugins/types/v201/files').Files} current
- * @returns {typeof import('../../../../../../../plugins/types/v100/files').Files}
- */
-/**
  * Converts a legacy environment/path pair to a host-owned VFS address.
  * The omitted environment is the documented v1 Android environment, not the host OS.
  * @param {string} path
@@ -37,7 +32,43 @@ function __operitV1FileAddress(path, environment) {
     throw new Error('ToolPkg v1 Android path has no VFS mapping: ' + normalized);
 }
 
+/**
+ * Maps the file requests shared by Tools.Files and synchronous java.io before either consumes the result.
+ * @param {typeof import('../../../../../../../plugins/types/v201/files').Files} current
+ */
+function __operitV1FileRequests(current) {
+    return {
+        /** Lists one directory. @param {string} path @param {'android'|'linux'} [environment] */
+        list(path, environment = 'android') { return current.list(__operitV1FileAddress(path, environment)); },
+        /** Reads metadata. @param {string} path @param {'android'|'linux'} [environment] */
+        info(path, environment = 'android') { return current.info(__operitV1FileAddress(path, environment)); },
+        /** Reads a path or legacy options. @param {string | import('../../../../../../../plugins/types/v100/files').Files.ReadFileOptions} input */
+        read(input) {
+            var { path, environment = 'android', ...rest } = typeof input === 'string' ? { path: input } : input;
+            return current.read(Object.assign({}, rest, { path: __operitV1FileAddress(path, environment) }));
+        },
+        /** Writes text. @param {string} path @param {string} content @param {boolean} [append] @param {'android'|'linux'} [environment] */
+        write(path, content, append, environment = 'android') {
+            return current.write(__operitV1FileAddress(path, environment), content, append);
+        },
+        /** Creates a directory. @param {string} path @param {boolean} [parents] @param {'android'|'linux'} [environment] */
+        mkdir(path, parents, environment = 'android') { return current.mkdir(__operitV1FileAddress(path, environment), parents); },
+        /** Moves both paths in the same environment. @param {string} source @param {string} destination @param {'android'|'linux'} [environment] */
+        move(source, destination, environment = 'android') {
+            return current.move(__operitV1FileAddress(source, environment), __operitV1FileAddress(destination, environment));
+        },
+        /** Removes one path. @param {string} path @param {boolean} [recursive] @param {'android'|'linux'} [environment] */
+        deleteFile(path, recursive, environment = 'android') { return current.deleteFile(__operitV1FileAddress(path, environment), recursive); },
+    };
+}
+
+/**
+ * Adapts the handwritten v1 Files contract to the canonical v2 Files implementation.
+ * @param {typeof import('../../../../../../../plugins/types/v201/files').Files} current
+ * @returns {typeof import('../../../../../../../plugins/types/v100/files').Files}
+ */
 function __operitCreateV1Files(current) {
+    var requests = __operitV1FileRequests(current);
     /**
      * Converts a legacy environment/path pair to a host-owned VFS address.
      * @param {string} path
@@ -117,13 +148,13 @@ function __operitCreateV1Files(current) {
     var legacy = {
         /** Lists a legacy environment directory using the current VFS. */
         async list(path, environment = 'android') {
-            return result(await current.list(address(path, environment)), path, environment);
+            return result(await requests.list(path, environment), path, environment);
         },
         /** Reads either legacy path or options overload without modifying caller options. */
         async read(pathOrOptions) {
             var options = typeof pathOrOptions === 'string' ? { path: pathOrOptions } : pathOrOptions;
-            var { path, environment = 'android', ...rest } = options;
-            return result(await current.read(Object.assign({}, rest, { path: address(path, environment) })), path, environment);
+            var { path, environment = 'android' } = options;
+            return result(await requests.read(options), path, environment);
         },
         /** Reads a line range with the legacy fourth environment parameter. */
         async readPart(path, startLine, endLine, environment = 'android') {
@@ -131,7 +162,7 @@ function __operitCreateV1Files(current) {
         },
         /** Writes text in the declared legacy environment. */
         async write(path, content, append, environment = 'android') {
-            return result((await current.write(address(path, environment), content, append)).operation, path, environment);
+            return result((await requests.write(path, content, append, environment)).operation, path, environment);
         },
         /** Writes Base64 bytes in the declared legacy environment. */
         async writeBinary(path, base64Content, environment = 'android') {
@@ -143,7 +174,7 @@ function __operitCreateV1Files(current) {
         },
         /** Deletes a file through the existing host capability. */
         async deleteFile(path, recursive, environment = 'android') {
-            return result(await current.deleteFile(address(path, environment), recursive), path, environment);
+            return result(await requests.deleteFile(path, recursive, environment), path, environment);
         },
         /** Checks existence in the explicitly selected file environment. */
         async exists(path, environment = 'android') {
@@ -151,7 +182,7 @@ function __operitCreateV1Files(current) {
         },
         /** Moves two paths within one legacy environment. */
         async move(source, destination, environment = 'android') {
-            return result(await current.move(address(source, environment), address(destination, environment)), source, environment);
+            return result(await requests.move(source, destination, environment), source, environment);
         },
         /** Preserves independently selected source and destination environments. */
         async copy(source, destination, recursive, sourceEnvironment = 'android', destEnvironment = 'android') {
@@ -159,7 +190,7 @@ function __operitCreateV1Files(current) {
         },
         /** Creates a directory with the legacy third environment argument. */
         async mkdir(path, createParents, environment = 'android') {
-            return result(await current.mkdir(address(path, environment), createParents), path, environment);
+            return result(await requests.mkdir(path, createParents, environment), path, environment);
         },
         /** Restores each found path as well as the root environment. */
         async find(path, pattern, options, environment = 'android') {
@@ -186,7 +217,7 @@ function __operitCreateV1Files(current) {
         },
         /** Reads file metadata while preserving the legacy environment field. */
         async info(path, environment = 'android') {
-            return result(await current.info(address(path, environment)), path, environment);
+            return result(await requests.info(path, environment), path, environment);
         },
         /** Adapts the nested result of an AI-assisted file operation. */
         async apply(path, type, oldContent, newContent, environment = 'android') {

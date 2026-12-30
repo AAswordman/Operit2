@@ -642,8 +642,8 @@ const COVERAGE_ROWS: &str = "SELECT origin,first,last FROM _operit_initializatio
 const COVERAGE_MIGRATED: &str = "SELECT 1 FROM _operit_compaction_progress WHERE version=3";
 
 #[cfg(feature = "full")]
-#[derive(Default)]
-struct Coverage {
+#[derive(Default, Serialize)]
+pub(super) struct Coverage {
     ranges: SyncReceipt,
     raw: BTreeSet<String>,
 }
@@ -651,7 +651,7 @@ struct Coverage {
 #[cfg(feature = "full")]
 impl Coverage {
     /// Compresses canonical positive IDs while preserving every other spelling verbatim.
-    fn from_ids(ids: &BTreeSet<String>) -> Self {
+    pub(super) fn from_ids(ids: &BTreeSet<String>) -> Self {
         let mut coverage = Self::default();
         for id in ids {
             coverage.insert(id);
@@ -660,7 +660,7 @@ impl Coverage {
     }
 
     /// Adds an exact ID, splitting origins at the final colon.
-    fn insert(&mut self, id: &str) {
+    pub(super) fn insert(&mut self, id: &str) {
         if let Some((origin, sequence)) = canonical_id(id) {
             self.ranges.observe(origin, sequence);
         } else {
@@ -669,7 +669,7 @@ impl Coverage {
     }
 
     /// Loads sparse ranges and verbatim IDs with one transaction-local query.
-    fn read(tx: &mut SqliteTransaction<'_>) -> Result<Self, SqliteStoreError> {
+    pub(super) fn read(tx: &mut SqliteTransaction<'_>) -> Result<Self, SqliteStoreError> {
         let mut coverage = Self::default();
         tx.visitRows(COVERAGE_ROWS, vec![], &mut |row| {
             let key = row.valueAt(0)?.asString()?;
@@ -679,6 +679,28 @@ impl Coverage {
             Ok(())
         })?;
         Ok(coverage)
+    }
+
+    /// Merge the exact live and retired IDs without expanding contiguous author sequences.
+    pub(super) fn include_history(&mut self, tx: &mut SqliteTransaction<'_>) -> Result<(), SqliteStoreError> {
+        tx.visitRows(super::receipt_index::RANGES, vec![], &mut |row| {
+            self.ranges.observeRange(&row.valueAt(0)?.asString()?, row.valueAt(1)?.asI64()?, row.valueAt(2)?.asI64()?);
+            Ok(())
+        })?;
+        tx.visitRows("SELECT id FROM _operit_receipt_exceptions", vec![], &mut |row| {
+            self.insert(&row.valueAt(0)?.asString()?);
+            Ok(())
+        })
+    }
+
+    /// Expand only when a snapshot actually needs the original ID set for replay.
+    pub(super) fn into_ids(mut self) -> BTreeSet<String> {
+        for (origin, ranges) in self.ranges.ranges {
+            for [first, last] in ranges {
+                self.raw.extend((first..=last).map(|seq| format!("{origin}:{seq}")));
+            }
+        }
+        self.raw
     }
 
     /// Replaces both representations within the caller's transaction.
@@ -721,7 +743,7 @@ fn initializer_id(key: &str, first: i64) -> bool {
 
 /// Converts old coverage once, including databases with a pending restoration.
 #[cfg(feature = "full")]
-fn migrate_coverage(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+pub(crate) fn migrate_coverage(store: &SqliteStore) -> Result<(), SqliteStoreError> {
     if store.queryOne(COVERAGE_MIGRATED, vec![])?.is_some() { return Ok(()); }
     store.transaction(|tx| {
         if tx.queryOne(COVERAGE_MIGRATED, vec![])?.is_some() { return Ok(()); }

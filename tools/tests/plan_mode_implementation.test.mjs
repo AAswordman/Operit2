@@ -92,12 +92,12 @@ function runtime() {
     );
     return module.exports;
   }
-  load(new URL('plugin/plan_mode_plugin.js', packageRoot));
+  const plugin = load(new URL('plugin/plan_mode_plugin.js', packageRoot));
   const handoff = load(new URL('shared/plan_mode_handoff.js', packageRoot));
   const state = load(new URL('shared/plan_mode_state.js', packageRoot));
   const modes = load(new URL('shared/plan_mode_mode.js', packageRoot));
   return {
-    handoff, modes, records, messages, toasts, watchKeys, entry,
+    plugin, handoff, modes, records, messages, toasts, watchKeys, entry,
     failNextPlanWrite() { failPlanWrite = true; },
     start: (chatId, planContent) => handlers.get('plan_mode.start_implementation')({ chatId, planContent }),
     async track(chatId) {
@@ -106,6 +106,24 @@ function runtime() {
     },
   };
 }
+
+/** Compares a tracked plan with and without permission to use its tools. */
+test('plan prompts respect tool permission during composition, sending and estimation', async () => {
+  const f = runtime(), chatId = 'chat-1';
+  await f.track(chatId);
+  const eventPayload = { chatId, promptFunctionType: 'CHAT', useEnglish: true, systemPrompt: 'role',
+    preparedHistory: [{ kind: 'SYSTEM', content: 'role' }], toolsEnabled: false };
+  const compose = { eventName: 'after_compose_system_prompt', eventPayload };
+  const finalize = { eventName: 'before_send_to_model', eventPayload };
+  assert.equal(await f.plugin.onSystemPromptCompose(compose), null);
+  assert.equal(await f.plugin.onPromptFinalize(finalize), null);
+  assert.equal(await f.plugin.onPromptEstimateFinalize(finalize), null);
+  eventPayload.toolsEnabled = true;
+  const { systemPrompt } = await f.plugin.onSystemPromptCompose(compose);
+  assert.match(systemPrompt, /currently in plan mode/);
+  assert.equal((await f.plugin.onPromptFinalize(finalize)).preparedHistory[0].content, systemPrompt);
+  assert.equal((await f.plugin.onPromptEstimateFinalize(finalize)).preparedHistory[0].content, systemPrompt);
+});
 
 for (const [name, content] of [
   ['multiline Chinese plan', '# 预期产出\n一条对话回复。\n\n## 后续可选项\n检查工作区。'],

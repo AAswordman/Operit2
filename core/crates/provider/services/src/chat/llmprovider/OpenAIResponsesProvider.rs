@@ -1,3 +1,6 @@
+use super::AIService::InputEstimate;
+use super::OpenAIProvider::RequestTokenInput;
+use operit_model::MessagePart::MessagePartKind;
 use operit_model::MessagePartData::{MessageProviderData, MessageSearchResult, ResponseReasoning};
 use super::ProviderResponse::{decode_metadata, provider_data};
 use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
@@ -8,7 +11,9 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use crate::snapshot::Snapshot;
 
 use super::OpenAIProvider::OpenAIProvider;
 use super::StructuredToolCallBridge::StructuredToolCallBridge;
@@ -32,6 +37,7 @@ pub(crate) const RESPONSES_OUTPUT_ITEM_META_PROVIDER: &str = "responsesOutputIte
 pub struct OpenAIResponsesProvider {
     pub responsesApiEndpoint: String,
     pub key_getter: KeyGetter,
+    http_options: operit_model::ModelConfigData::ProviderHttpOptions,
 
     pub modelName: String,
     pub responsesProviderType: String,
@@ -43,10 +49,10 @@ pub struct OpenAIResponsesProvider {
     pub customHeaders: Vec<(String, String)>,
     runtimeContext: ProviderRuntimeContext,
     gatewayBinding: Option<String>,
-    state: Arc<Mutex<OpenAIResponsesProviderState>>,
+    state: Arc<Snapshot<OpenAIResponsesProviderState>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct OpenAIResponsesProviderState {
     reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
     inputTokenCount: i64,
@@ -94,6 +100,7 @@ impl OpenAIResponsesProvider {
     ) -> Self {
         Self {
             responsesApiEndpoint,
+            http_options: Default::default(),
             key_getter,
             modelName,
             responsesProviderType,
@@ -105,7 +112,7 @@ impl OpenAIResponsesProvider {
             customHeaders,
             runtimeContext,
             gatewayBinding: None,
-            state: Arc::new(Mutex::new(OpenAIResponsesProviderState::default())),
+            state: Arc::new(Snapshot::new(OpenAIResponsesProviderState::default())),
         }
     }
 
@@ -116,27 +123,27 @@ impl OpenAIResponsesProvider {
     }
 
     fn apply_usage_counts(&self, usage: &UsageCounts) {
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             state.inputTokenCount = usage.totalInputTokens.max(0);
             state.cachedInputTokenCount = usage.cachedInputTokens.max(0).min(state.inputTokenCount);
             state.outputTokenCount = usage.outputTokens.max(0);
-        }
+        });
     }
 
     fn apply_extended_usage_counts(&self, extended: &ExtendedTokenCounts) {
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             if extended.cache_write_input > 0 {
                 state.cacheWriteInputTokenCount = extended.cache_write_input;
             }
             if extended.reasoning > 0 {
                 state.reasoningTokenCount = extended.reasoning;
             }
-        }
+        });
     }
 
     /// Reads the active transport's live counters until its final usage is committed locally.
     fn currentTokenCounts(&self) -> TokenCounts {
-        let state = self.state.lock().expect("OpenAIResponsesProvider state mutex poisoned");
+        let state = self.state.load();
         match state.activeParent.as_ref() {
             Some(parent) => TokenCounts {
                 input: parent.input_token_count(),
@@ -152,7 +159,7 @@ impl OpenAIResponsesProvider {
     }
 
     fn currentExtendedCounts(&self) -> ExtendedTokenCounts {
-        let state = self.state.lock().expect("OpenAIResponsesProvider state mutex poisoned");
+        let state = self.state.load();
         match state.activeParent.as_ref() {
             Some(parent) => ExtendedTokenCounts {
                 cache_write_input: parent.cache_write_input_token_count(),
@@ -166,44 +173,32 @@ impl OpenAIResponsesProvider {
     }
 
     fn setActiveParent(&self, parent: OpenAIProvider) -> u64 {
-        let mut state = self
-            .state
-            .lock()
-            .expect("OpenAIResponsesProvider state mutex poisoned");
-        state.activeParentGeneration = state.activeParentGeneration.wrapping_add(1);
-        state.activeParent = Some(parent);
-        state.activeParentGeneration
+        self.state.update(|state| {
+            state.activeParentGeneration = state.activeParentGeneration.wrapping_add(1);
+            state.activeParent = Some(parent.clone());
+            state.activeParentGeneration
+        })
     }
 
     fn isCancelled(&self) -> bool {
-        self.state
-            .lock()
-            .expect("OpenAIResponsesProvider state mutex poisoned")
-            .cancelled
+        self.state.load().cancelled
     }
 
     /// Commits only this transport's usage; a paused request cannot overwrite a newer request.
     fn finishActiveParent(&self, generation: u64, usage: &UsageCounts) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("OpenAIResponsesProvider state mutex poisoned");
-        if state.activeParentGeneration == generation {
-            state.reportedUsage = state.activeParent.as_ref().and_then(AIService::reported_token_usage);
-            state.inputTokenCount = usage.totalInputTokens;
-            state.cachedInputTokenCount = usage.cachedInputTokens;
-            state.outputTokenCount = usage.outputTokens;
-            if let Some((cw, r)) = state.activeParent.as_ref().map(|parent| {
-                (
-                    parent.cache_write_input_token_count(),
-                    parent.reasoning_token_count(),
-                )
-            }) {
-                state.cacheWriteInputTokenCount = cw;
-                state.reasoningTokenCount = r;
+        self.state.update(|state| {
+            if state.activeParentGeneration != generation {
+                return;
             }
-            state.activeParent = None;
-        }
+            if let Some(parent) = state.activeParent.take() {
+                state.reportedUsage = parent.reported_token_usage();
+                state.inputTokenCount = usage.totalInputTokens;
+                state.cachedInputTokenCount = usage.cachedInputTokens;
+                state.outputTokenCount = usage.outputTokens;
+                state.cacheWriteInputTokenCount = parent.cache_write_input_token_count();
+                state.reasoningTokenCount = parent.reasoning_token_count();
+            }
+        });
     }
 
     /// Creates the transport that owns both request token counting and live response usage.
@@ -221,6 +216,7 @@ impl OpenAIResponsesProvider {
         )
 
         .with_responses_api(true);
+        parent.set_http_options(self.http_options.clone());
         if let Some(binding) = &self.gatewayBinding {
             parent = parent.with_gateway_binding(binding.clone());
         }
@@ -568,12 +564,28 @@ impl OpenAIResponsesPayloadAdapter {
         converted
     }
 
+    /// Appends consecutive sections to one thinking part across hidden reasoning replay records.
+    pub(super) fn push_reasoning(events: &mut Vec<AiResponseEvent>, text: &str, starts_section: bool) {
+        if text.is_empty() { return; }
+        let previous = events.iter().rev().find(|event| !matches!(event,
+            AiResponseEvent::Part(part) if part.content.is_empty() && !part.providerData.responsesReasoning.is_empty()
+        ));
+        let (partId, text) = match previous {
+            Some(AiResponseEvent::TextDelta { partId, kind: MessagePartKind::Thinking, .. }) => {
+                let text = if starts_section { format!("\n\n{text}") } else { text.to_owned() };
+                (partId.clone(), text)
+            }
+            _ => (format!("responses-thinking-{}", events.len()), text.to_owned()),
+        };
+        events.push(AiResponseEvent::TextDelta { partId, kind: MessagePartKind::Thinking, text });
+    }
+
     /// Decodes buffered Responses output in the provider's original item order.
     pub fn parse_non_streaming_response(response: &Value) -> Result<ParsedResponseOutput, AiServiceError> {
         Self::parse_response_events(response, |item, events| {
             events.extend(Self::create_reasoning_metadata_tag(item)?);
             for part in item.get("summary").and_then(Value::as_array).into_iter().flatten() {
-                if let Some(text) = part.get("text").and_then(Value::as_str) { events.push(AiResponseEvent::thinking(text)); }
+                if let Some(text) = part.get("text").and_then(Value::as_str) { Self::push_reasoning(events, text, true); }
             }
             Ok(())
         }, |_| Ok(None))
@@ -598,7 +610,7 @@ impl OpenAIResponsesPayloadAdapter {
                         if let Some(text) = part.get("text").and_then(Value::as_str) {
                             match part.get("type").and_then(Value::as_str) {
                                 Some("output_text" | "text") if !commentary => events.push(AiResponseEvent::text(text)),
-                                Some("output_text" | "text" | "reasoning_text") => events.push(AiResponseEvent::thinking(text)),
+                                Some("output_text" | "text" | "reasoning_text") => Self::push_reasoning(&mut events, text, true),
                                 _ => {}
                             }
                         }
@@ -950,9 +962,16 @@ fn responses_content_is_not_empty(content: &Value) -> bool {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for OpenAIResponsesProvider {
+    /// Applies the profile settings to the transport used for model requests.
+    fn set_http_options(&mut self, options: operit_model::ModelConfigData::ProviderHttpOptions) {
+        self.http_options = options;
+    }
+
     /// Reads the active transport's report and retains it after transport settlement.
-    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
-        let state = self.state.lock().expect("OpenAIResponsesProvider state mutex poisoned");
+    fn reported_token_usage(
+        &self,
+    ) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        let state = self.state.load();
         match &state.activeParent {
             Some(parent) => parent.reported_token_usage(),
             None => state.reportedUsage.clone(),
@@ -988,7 +1007,7 @@ impl AIService for OpenAIResponsesProvider {
     }
 
     fn reset_token_counts(&mut self) {
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             state.activeParentGeneration = state.activeParentGeneration.wrapping_add(1);
             state.activeParent = None;
             state.reportedUsage = None;
@@ -997,32 +1016,23 @@ impl AIService for OpenAIResponsesProvider {
             state.cacheWriteInputTokenCount = 0;
             state.reasoningTokenCount = 0;
             state.outputTokenCount = 0;
-        }
+        });
     }
 
     fn cancel_streaming(&mut self) {
-        let activeParent = if let Ok(mut state) = self.state.lock() {
+        let activeParent = self.state.update(|state| {
             state.cancelled = true;
             state.activeParent.clone()
-        } else {
-            None
-        };
+        });
         if let Some(mut parent) = activeParent {
             parent.cancel_streaming();
         }
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let parent = self.parentProvider();
-        let mut fields = Map::new();
-        parent.add_model_input(&mut fields, chat_history, available_tools, false);
-        let mut body = OpenAIResponsesPayloadAdapter::to_responses_request(Value::Object(fields));
-        if self.open_ai_web_search_enabled() { append_web_search_tool(&mut body); }
-        Ok(parent.estimate_request(&body))
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let body = self.create_request_body(request)?;
+        Ok(RequestTokenInput::estimate(&body, true))
     }
 
     /// Sends an OpenAI Responses request through a failure-aware cold stream.
@@ -1033,9 +1043,9 @@ impl AIService for OpenAIResponsesProvider {
         &mut self,
         request: SendMessageRequest,
     ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
-        if let Ok(mut state) = self.state.lock() {
+        self.state.update(|state| {
             state.cancelled = false;
-        }
+        });
         self.reset_token_counts();
         self.apply_codex_access().await?;
         let mut request = request;
@@ -1085,6 +1095,7 @@ impl AIService for OpenAIResponsesProvider {
 
         let response = super::ProviderHttp::post(&self.responsesApiEndpoint)
             .gateway_binding(self.gatewayBinding.clone())
+            .http_options(&self.http_options)
             .key_getter(self.key_getter.clone(), KeyAuthentication::Bearer)
             .headers(parent.headers()?)
             .json(&requestBody)
@@ -1109,8 +1120,8 @@ impl AIService for OpenAIResponsesProvider {
             self.apply_usage_counts(&usage);
         }
         if let Some(usageValue) = jsonResponse.get("usage") {
-            self.state.lock().expect("OpenAIResponsesProvider state mutex poisoned").reportedUsage =
-                super::ProviderUsageNormalizer::openai(usageValue);
+            let reported = super::ProviderUsageNormalizer::openai(usageValue);
+            self.state.update(|state| state.reportedUsage = reported.clone());
             self.apply_extended_usage_counts(&parse_extended_usage_counts(usageValue));
         }
 

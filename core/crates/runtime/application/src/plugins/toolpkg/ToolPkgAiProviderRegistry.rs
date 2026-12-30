@@ -1,5 +1,7 @@
+use arc_swap::ArcSwap;
+use crate::plugins::PluginSnapshot::PluginSnapshot;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Weak};
 
 use operit_host_api::RuntimeStorageHost;
 use operit_model::ModelConfigData::{
@@ -10,7 +12,7 @@ use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgAiProviderRegistration;
 use operit_plugin_sdk::toolpkg::ToolPkgParser::{ToolPkgAiProviderRuntime, ToolPkgContainerRuntime};
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 
-type RegistrySources = Vec<(Weak<dyn RuntimeStorageHost>, Weak<Mutex<RuntimePackageManager>>)>;
+type RegistrySources = Vec<(Weak<dyn RuntimeStorageHost>, Weak<ArcSwap<RuntimePackageManager>>)>;
 
 /// One active provider declaration, bound to the real installed package identity and version.
 #[derive(Clone, Debug)]
@@ -28,13 +30,16 @@ impl ToolPkgAiProviderRegistry {
     /// Binds preference-only callers to the package manager for their own storage namespace.
     pub(crate) fn bind(
         storage: &Arc<dyn RuntimeStorageHost>,
-        manager: &Arc<Mutex<RuntimePackageManager>>,
+        manager: &Arc<ArcSwap<RuntimePackageManager>>,
     ) {
-        let mut sources = registrySources().lock().expect("ToolPkg provider sources poisoned");
-        sources.retain(|(owner, manager)| owner.strong_count() != 0 && manager.strong_count() != 0);
         let owner = Arc::downgrade(storage);
-        sources.retain(|(registered, _)| !registered.ptr_eq(&owner));
-        sources.push((owner, Arc::downgrade(manager)));
+        let manager = Arc::downgrade(manager);
+        SOURCES.update(|sources| {
+            sources.retain(|(registered, manager)| {
+                registered.strong_count() != 0 && manager.strong_count() != 0 && !registered.ptr_eq(&owner)
+            });
+            sources.push((owner.clone(), manager.clone()));
+        });
     }
 
     pub(crate) fn entry(
@@ -42,13 +47,11 @@ impl ToolPkgAiProviderRegistry {
         providerTypeId: &str,
     ) -> Option<RegisteredToolPkgAiProvider> {
         let owner = Arc::downgrade(storage);
-        let manager = registrySources()
-            .lock()
-            .expect("ToolPkg provider sources poisoned")
+        let manager = SOURCES.load()
             .iter()
             .find(|(registered, _)| registered.ptr_eq(&owner))
             .and_then(|(_, manager)| manager.upgrade())?;
-        let manager = manager.lock().expect("package manager poisoned");
+        let manager = manager.load_full();
         Self::activeEntry(&manager, providerTypeId)
     }
 
@@ -204,8 +207,4 @@ fn providerLookupKey(providerTypeId: &str) -> String {
     providerTypeId.trim().to_ascii_lowercase()
 }
 
-#[allow(non_snake_case)]
-fn registrySources() -> &'static Mutex<RegistrySources> {
-    static SOURCES: OnceLock<Mutex<RegistrySources>> = OnceLock::new();
-    SOURCES.get_or_init(|| Mutex::new(Vec::new()))
-}
+static SOURCES: PluginSnapshot<RegistrySources> = PluginSnapshot::empty();

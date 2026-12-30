@@ -215,6 +215,10 @@ export interface ComposeGeneratedColumnProps extends ComposeCommonProps {
    */
   verticalArrangement?: ComposeArrangement;
   /**
+   * Called when the user activates the component.
+   */
+  onClick?: () => ComposeGeneratedRowPropsOnClickOutput;
+  /**
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
@@ -258,6 +262,10 @@ export interface ComposeGeneratedBoxProps extends ComposeCommonProps {
    * Alignment used to position child content within the available bounds.
    */
   contentAlignment?: ComposeAlignment;
+  /**
+   * Optional click action for the entire box, including padding.
+   */
+  onClick?: () => ComposeGeneratedRowPropsOnClickOutput;
   /**
    * Passes the parent's minimum constraints through to child content when true.
    */
@@ -858,6 +866,7 @@ export interface ComposeGeneratedDismissibleDrawerSheetProps extends ComposeComm
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  drawerContainerColor?: ComposeColor;
 }
 
 /**
@@ -880,6 +889,7 @@ export interface ComposeGeneratedDismissibleNavigationDrawerProps extends Compos
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  drawerWidth?: number;
 }
 
 /**
@@ -928,6 +938,7 @@ export interface ComposeGeneratedDropdownMenuProps extends ComposeCommonProps {
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  tonalElevation?: number;
 }
 
 /**
@@ -1072,6 +1083,7 @@ export interface ComposeGeneratedElevatedFilterChipProps extends ComposeCommonPr
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  selectedContainerColor?: ComposeColor;
 }
 
 /**
@@ -1324,6 +1336,7 @@ export interface ComposeGeneratedFilterChipProps extends ComposeCommonProps {
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  selectedContainerColor?: ComposeColor;
 }
 
 /**
@@ -1440,6 +1453,9 @@ export interface ComposeGeneratedInputChipProps extends ComposeCommonProps {
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  onDelete?: () => ComposeGeneratedInputChipPropsOnClickOutput;
+  onDismiss?: () => ComposeGeneratedInputChipPropsOnClickOutput;
+  selectedContainerColor?: ComposeColor;
 }
 
 /**
@@ -1496,6 +1512,8 @@ export interface ComposeGeneratedLeadingIconTabProps extends ComposeCommonProps 
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  selectedContentColor?: ComposeColor;
+  unselectedContentColor?: ComposeColor;
 }
 
 /**
@@ -1552,6 +1570,7 @@ export interface ComposeGeneratedModalDrawerSheetProps extends ComposeCommonProp
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  drawerContainerColor?: ComposeColor;
 }
 
 /**
@@ -1574,6 +1593,7 @@ export interface ComposeGeneratedModalNavigationDrawerProps extends ComposeCommo
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  drawerWidth?: number;
 }
 
 /**
@@ -1626,6 +1646,7 @@ export interface ComposeGeneratedNavigationBarProps extends ComposeCommonProps {
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  selectedIndex?: number;
 }
 
 /**
@@ -1678,6 +1699,7 @@ export interface ComposeGeneratedNavigationRailProps extends ComposeCommonProps 
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  selectedIndex?: number;
 }
 
 /**
@@ -1870,6 +1892,7 @@ export interface ComposeGeneratedPermanentDrawerSheetProps extends ComposeCommon
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  drawerContainerColor?: ComposeColor;
 }
 
 /**
@@ -1888,6 +1911,7 @@ export interface ComposeGeneratedPermanentNavigationDrawerProps extends ComposeC
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  drawerWidth?: number;
 }
 
 /**
@@ -2146,6 +2170,8 @@ export interface ComposeGeneratedShortNavigationBarProps extends ComposeCommonPr
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  selectedIndex?: number;
+  tonalElevation?: number;
 }
 
 /**
@@ -2176,6 +2202,8 @@ export interface ComposeGeneratedShortNavigationBarItemProps extends ComposeComm
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  selectedIcon?: ComposeChildren;
+  badge?: ComposeChildren;
 }
 
 /**
@@ -2232,6 +2260,8 @@ export interface ComposeGeneratedSnackbarProps extends ComposeCommonProps {
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  actionContentColor?: ComposeColor;
+  dismissActionContentColor?: ComposeColor;
 }
 
 /**
@@ -2288,6 +2318,8 @@ export interface ComposeGeneratedTabProps extends ComposeCommonProps {
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  selectedContentColor?: ComposeColor;
+  unselectedContentColor?: ComposeColor;
 }
 
 /**
@@ -2529,6 +2561,22 @@ export interface ComposeGeneratedDisableSelectionProps extends ComposeCommonProp
 }
 
 /**
+ * Named source fields recognized inside an image model.
+ */
+export interface ComposeImageSource {
+  url?: string;
+  uri?: string;
+  path?: string;
+  fileUri?: string;
+  src?: string;
+}
+
+/**
+ * Image source passed directly or as a structured model.
+ */
+export type ComposeImageModel = string | ComposeImageSource;
+
+/**
  * Properties configuring an image node supporting local, URI, URL, resource, and icon sources with scaling and accessibility controls.
  */
 export interface ComposeGeneratedImageProps extends ComposeCommonProps {
@@ -2584,6 +2632,10 @@ export interface ComposeGeneratedImageProps extends ComposeCommonProps {
    * Drawing order relative to sibling nodes; larger values render above smaller values.
    */
   zIndex?: number;
+  model?: ComposeImageModel;
+  data?: ComposeImageModel;
+  tint?: ComposeColor;
+  size?: number;
 }
 
 /**
@@ -2890,6 +2942,7 @@ export interface ComposeMaterial3GeneratedUiFactoryRegistry {
    * Factory used to construct Short Navigation Bar Item nodes from their typed properties.
    */
   ShortNavigationBarItem: ComposeNodeFactory<ComposeGeneratedShortNavigationBarItemProps>;
+  NavigationBarItem: ComposeNodeFactory<ComposeGeneratedShortNavigationBarItemProps>;
   /**
    * Factory used to construct Small Floating Action Button nodes from their typed properties.
    */
@@ -2946,6 +2999,7 @@ export interface ComposeMaterial3GeneratedUiFactoryRegistry {
    * Factory used to construct Image nodes from their typed properties.
    */
   Image: ComposeNodeFactory<ComposeGeneratedImageProps>;
+  AsyncImage: ComposeNodeFactory<ComposeGeneratedImageProps>;
   /**
    * Factory used to construct Selection Container nodes from their typed properties.
    */

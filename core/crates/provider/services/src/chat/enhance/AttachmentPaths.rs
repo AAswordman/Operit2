@@ -5,7 +5,6 @@ use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_util::ChatMarkupRegex::{attr_value, ChatMarkupRegex};
 use operit_vfs::VfsPath;
 use regex::Regex;
-use std::sync::OnceLock;
 
 pub(in crate::chat) fn use_relative_attachment_paths(history: &mut [PromptTurn], base: &str) {
     for turn in history
@@ -74,29 +73,32 @@ fn source_path(opening: &str) -> Option<String> {
     Some(VfsPath::nodePath(&node, &path))
 }
 
+/// Rewrites file attributes relative to the attachment root.
 fn rewrite_opening_tag(opening: &str, base: &str) -> String {
-    static ATTRIBUTES: OnceLock<Regex> = OnceLock::new();
-    let attributes = ATTRIBUTES.get_or_init(|| {
+    thread_local! {
+        static ATTRIBUTES: Regex =
         Regex::new(r#"(?i)(\b(?:id|path)\s*=\s*)(?:"([^"]*)"|'([^']*)')"#)
-            .expect("attachment attribute regex must compile")
-    });
+            .expect("attachment attribute regex must compile");
+    }
 
-    let mut rewritten = attributes
-        .replace_all(opening, |capture: &regex::Captures<'_>| {
-            let value = capture
-                .get(2)
-                .or_else(|| capture.get(3))
-                .expect("quoted attribute");
-            let path = unescape_xml_attribute(value.as_str());
-            if !is_vfs_path(&path) {
-                return capture[0].to_string();
-            }
-            match VfsPath::relativeFileToolPath(base, &path) {
-                Ok(relative) => format!("{}\"{}\"", &capture[1], escape_attribute(&relative)),
-                Err(_) => capture[0].to_string(),
-            }
-        })
-        .into_owned();
+    let mut rewritten = ATTRIBUTES.with(|attributes| {
+        attributes
+            .replace_all(opening, |capture: &regex::Captures<'_>| {
+                let value = capture
+                    .get(2)
+                    .or_else(|| capture.get(3))
+                    .expect("quoted attribute");
+                let path = unescape_xml_attribute(value.as_str());
+                if !is_vfs_path(&path) {
+                    return capture[0].to_string();
+                }
+                match VfsPath::relativeFileToolPath(base, &path) {
+                    Ok(relative) => format!("{}\"{}\"", &capture[1], escape_attribute(&relative)),
+                    Err(_) => capture[0].to_string(),
+                }
+            })
+            .into_owned()
+    });
 
     // Preserve the original node address even when the local path is relative.
     if let Some(source) = source_path(opening) {

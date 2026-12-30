@@ -41,7 +41,7 @@ impl HttpHost for SpeechHttp {
     }
     async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         if !request.url.starts_with("https://speech.test/") {
-            return NativeHttpHost::new().executeHttpRequest(request);
+            return NativeHttpHost::new().executeHttpRequest(request).await;
         }
         let stt = request.url.ends_with("/stt");
         let url = request.url.clone();
@@ -342,10 +342,10 @@ async fn verify_package(
     archive.finish().unwrap();
     let manager = handler.getOrCreatePackageManager();
     operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::reloadRegistry(manager.clone()).await.unwrap();
-    let imported = manager.lock().unwrap()
+    let imported = manager.load_full()
         .addPackageFileFromExternalStorageResult(&package.to_string_lossy());
     imported.await.unwrap();
-    let enabled = manager.lock().unwrap().enableToolPkgContainer("com.operit.device_speech_processor");
+    let enabled = operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::edit(&manager, |owner| owner.enableToolPkgContainer("com.operit.device_speech_processor")).await;
     let enabled = enabled.await;
     assert!(!enabled.contains("not found"), "{enabled}");
     let mut handler = handler.clone();

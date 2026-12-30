@@ -55,11 +55,11 @@ body,
 }
 
 .app {
-  height: 100dvh;
+  position: fixed;
+  inset: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  position: relative;
+  overflow: clip;
 }
 
 .toolbar {
@@ -240,6 +240,7 @@ body,
 }
 
 .editor {
+  overflow: clip;
   flex: 1;
   min-height: 0;
   display: flex;

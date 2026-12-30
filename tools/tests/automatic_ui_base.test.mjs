@@ -185,6 +185,7 @@ function indicatorRuntime({ scope = 'system', permissionGranted = true, closeFai
     } },
     ToolPkg: {
     registerApi(definition) { hooks.set(definition.name, definition.function); },
+    registerInputMenuTogglePlugin(definition) { hooks.set('input_menu', definition.function); },
     registerUiRoute(definition) { routes.set(definition.id, definition); },
     registerNavigationEntry(entry) { navigation.set(entry.surface, entry.route); },
     registerAppLifecycleHook(definition) { hooks.set(definition.event, definition.function); },
@@ -1459,10 +1460,54 @@ test('sandbox tools reach cold main IPC before provider calls and complete close
   assert.deepEqual(plugin.commands.map(([command]) => command), ['open', 'close']);
 });
 
-test('the fast sidebar and automatic indicator have independent surfaces across foreground changes', async () => {
+test('the input menu toggles the shared UI tools without disabling their container', async () => {
+  const { context, hooks } = indicatorRuntime();
+  let enabled = true;
+  context.getLang = () => 'en';
+  context.Tools.Models = { async listSummaries() { return { models: [
+    { modelId: 'chat', functions: ['CHAT'], capabilities: { directImage: true } },
+  ] }; } };
+  context.Tools.SoftwareSettings = {
+    async exec(args) {
+      if (args[2] === 'show') {
+        assert.deepEqual(plain(args), ['--json', 'package', 'show', manifest.toolpkg_id]);
+        return JSON.stringify({ subpackages: [{ subpackageId: metadata.name, packageName: metadata.name, enabled }] });
+      }
+      assert.deepEqual(plain(args), ['--json', 'package', enabled ? 'disable' : 'enable', metadata.name]);
+      enabled = !enabled;
+      return JSON.stringify({ enabled });
+    },
+  };
+  const menu = hooks.get('input_menu');
+  const { toggles: [toggle] } = await menu({ eventPayload: { action: 'create' } });
+  assert.equal(toggle.title, 'UI Automation');
+  assert.equal(toggle.description, 'Standard mode · Windows: 0');
+  assert.equal(toggle.refreshOnRead, true);
+  assert.equal(toggle.isChecked, true);
+  for (const expected of [false, true]) {
+    await menu({ eventPayload: { action: 'toggle', toggleId: toggle.id } });
+    const state = await menu({ eventPayload: { action: 'create' } });
+    assert.equal(state.toggles[0].isChecked, expected);
+  }
+  context.getLang = () => 'zh-CN';
+  context.Tools.Models.listSummaries = async () => ({ models: [
+    { modelId: 'vision', functions: ['UI_CONTROLLER'], capabilities: { directImage: true } },
+  ] });
+  for (const [virtualDisplay, text] of [['available', '虚拟屏可用'], ['open', '虚拟屏已打开'], ['selected', '正在使用虚拟屏'], ['unavailable', '仅主屏幕'], ['needsOverlay', '虚拟屏需悬浮窗权限']]) {
+    context.Tools.UI.listWindows = async () => ({ windows: [], virtualDisplay });
+    const state = await menu({ eventPayload: { action: 'create' } });
+    assert.equal(state.toggles[0].description, '快速模式 · ' + text);
+  }
+  context.Tools.UI.listWindows = async () => { throw Error('No permission'); };
+  const denied = await menu({ eventPayload: { action: 'create' } });
+  assert.equal(denied.toggles[0].description, '快速模式 · 无法访问界面');
+});
+
+test('plugin details and automatic indicator have independent surfaces across foreground changes', async () => {
   const plugin = indicatorRuntime();
   assert.deepEqual([...plugin.routes.keys()], ['quick', 'indicator']);
-  assert.equal(plugin.navigation.get('main_sidebar_plugins'), plugin.routes.get('quick').route);
+  assert.equal(plugin.navigation.has('main_sidebar_plugins'), false);
+  assert.deepEqual([...plugin.navigation], [['toolbox', plugin.routes.get('quick').route]]);
   assert.notEqual(plugin.routes.get('quick').route, plugin.routes.get('indicator').route);
   await plugin.tool('elsewhere:tap', 'unrelated');
   await plugin.tool('tap', 'blocked', 'tool_call_requested');

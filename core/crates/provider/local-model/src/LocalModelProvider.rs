@@ -197,7 +197,7 @@ mod tests {
     use crate::LocalModelStorage::{buildLocalEngineStoragePath, buildLocalModelStoragePath};
 
     /// Resolves an installed model through a persisted registry without loading model weights.
-    fn resolveInstalledRuntime(
+    async fn resolveInstalledRuntime(
         manifest: LocalModelManifest,
         engineManifest: crate::LocalEngineManifest::LocalEngineManifest,
         archiveRoot: &str,
@@ -246,6 +246,7 @@ mod tests {
         });
         LocalModelRegistryStore::forRuntimeStorage(storage.clone())
             .write(&registry)
+            .await
             .unwrap();
         let result = LocalModelProvider::forRuntimeStorage(storage)
             .unwrap()
@@ -255,8 +256,8 @@ mod tests {
     }
 
     /// Keeps embedded llama.cpp and MNN roots resolvable before native inference starts.
-    #[test]
-    fn installedChatEnginesResolveInstallationRoot() {
+    #[tokio::test]
+    async fn installedChatEnginesResolveInstallationRoot() {
         let qwen = LocalModelCatalog::manifests()
             .into_iter()
             .find(|model| model.id == "qwen3.5-2b-gguf")
@@ -272,15 +273,15 @@ mod tests {
                 .archiveRoot
                 .clone();
             assert_eq!(archiveRoot, ".");
-            let runtime = resolveInstalledRuntime(model, engine, &archiveRoot).unwrap();
+            let runtime = resolveInstalledRuntime(model, engine, &archiveRoot).await.unwrap();
             assert_eq!(runtime.engineRuntimeDirectory, runtime.engineDirectory);
             assert!(runtime.modelDirectory.starts_with("/operitapp/data/"));
         }
     }
 
     /// Resolves persisted legacy AISHELL-3 metadata through the shared registry migration.
-    #[test]
-    fn installedAishell3UsesTheModelSpeakerCount() {
+    #[tokio::test]
+    async fn installedAishell3UsesTheModelSpeakerCount() {
         let expected = LocalModelCatalog::sherpaOnnxVitsTts();
         let mut legacy = expected.clone();
         let Some(LocalModelDriver::SherpaOnnxVits { speakerCount, .. }) = &mut legacy.driver else {
@@ -288,19 +289,19 @@ mod tests {
         };
         *speakerCount = 175;
         let runtime =
-            resolveInstalledRuntime(legacy, LocalEngineCatalog::sherpaOnnx(), "lib").unwrap();
+            resolveInstalledRuntime(legacy, LocalEngineCatalog::sherpaOnnx(), "lib").await.unwrap();
         assert_eq!(runtime.model.manifest, expected);
     }
 
     /// Preserves both installation-root and nested archive layouts in the VFS namespace.
-    #[test]
-    fn installedEngineArchiveDirectoriesStayWithinVfs() {
+    #[tokio::test]
+    async fn installedEngineArchiveDirectoriesStayWithinVfs() {
         for archiveRoot in ["", ".", "sherpa-onnx/lib"] {
             let runtime = resolveInstalledRuntime(
                 LocalModelCatalog::qwen3LlamaCpp(),
                 LocalEngineCatalog::llamaCpp(),
                 archiveRoot,
-            )
+            ).await
             .unwrap();
             let expected = match archiveRoot {
                 "" | "." => runtime.engineDirectory.clone(),
@@ -311,14 +312,14 @@ mod tests {
     }
 
     /// Rejects traversal and embedded dot segments rather than weakening shared VFS validation.
-    #[test]
-    fn installedEngineArchiveDirectoriesRejectInvalidSegments() {
+    #[tokio::test]
+    async fn installedEngineArchiveDirectoriesRejectInvalidSegments() {
         for archiveRoot in ["..", "../outside", "lib/../../outside", "lib/./nested"] {
             let error = resolveInstalledRuntime(
                 LocalModelCatalog::qwen3LlamaCpp(),
                 LocalEngineCatalog::llamaCpp(),
                 archiveRoot,
-            )
+            ).await
             .unwrap_err();
             assert!(
                 matches!(error, LocalModelProviderError::Storage(_)),

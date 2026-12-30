@@ -23,6 +23,11 @@ var OperitComposeActions = function () {
     function unregister(id) { delete store[id]; }
     /// Allocates an opaque address in this context.
     function allocate() { return '__action_' + ++sequence; }
+    /// Sequential addresses are never reused, so a missing issued ID has expired.
+    function isExpired(id) {
+      if (store[id] !== undefined || !/^__action_[1-9][0-9]*$/.test(id)) return false;
+      return Number(id.slice('__action_'.length)) <= sequence;
+    }
     /// Registers a handler at a known address.
     function set(id, handler) {
       if (typeof handler !== 'function') throw new TypeError('Compose callback must be a function');
@@ -71,7 +76,7 @@ var OperitComposeActions = function () {
       if (typeof result !== 'function') throw new Error('compose action not found: ' + id);
       return result;
     }
-    return { reference: reference, resolve: resolve, alias: alias, unregister: unregister, store: store, allocate: allocate, set: set, register: register, bind: bind, retain: retain, release: release, revive: revive,
+    return { isExpired: isExpired, reference: reference, resolve: resolve, alias: alias, unregister: unregister, store: store, allocate: allocate, set: set, register: register, bind: bind, retain: retain, release: release, revive: revive,
       /// Dispatches an event to its current closure.
       invoke: function (id, payload) { return handler(id)(payload); },
       /// Identifies the SDK viewport event kind.

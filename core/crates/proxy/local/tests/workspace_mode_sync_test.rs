@@ -331,7 +331,7 @@ async fn space_modes_survive_plugin_reload_without_workspace_state() {
             write_route_fixture(storage.clone());
             let app = OperitApplication::newWithContext(host.clone());
             let packages = app.packageManager();
-            packages.lock().unwrap().loadAvailablePackages();
+            packages.load_full().loadAvailablePackages();
             let bridge = ToolPkgBridgeRuntime::new(app.aiToolHandler(), host.clone());
             ToolPkgChatViewHookBridge::register(bridge.clone());
             let proxy = operit_proxy_local::LocalCoreProxy::new(app);
@@ -357,7 +357,7 @@ async fn space_modes_survive_plugin_reload_without_workspace_state() {
                 .bootstrapCurrentSpace()
                 .unwrap();
             let chat_id = "space-mode-sync-chat".to_string();
-            let snapshot = || packages.lock().unwrap().clone();
+            let snapshot = || packages.load_full().clone();
             assert!(
                 snapshot()
                     .getEnabledToolPkgContainerRuntimes()
@@ -377,7 +377,7 @@ async fn space_modes_survive_plugin_reload_without_workspace_state() {
             enable_modes(&snapshot(), &chat_id).await;
 
             // A scan destroys both JS instances while leaving identical hook registrations.
-            packages.lock().unwrap().loadAvailablePackages();
+            packages.load_full().loadAvailablePackages();
             let manager = snapshot();
             ToolPkgChatViewHookBridge::syncAndReplayToolPkgRegistrations(
                 &bridge,

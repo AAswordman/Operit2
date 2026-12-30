@@ -5,7 +5,7 @@ export const PACKAGE_ID = "com.operit.subagents";
 export const CHANNEL = "subagents.control";
 export const SCHEMA_VERSION = 1;
 export const DEFAULT_WAIT_MS = 30_000;
-export const MAX_ACTIVE_AGENTS = 8;
+export const MAX_ACTIVE_AGENTS = 64;
 
 /** Describes the shared admission limit and the currently reserved execution slots. */
 export interface Capacity { limit: number; active: number; available: number }

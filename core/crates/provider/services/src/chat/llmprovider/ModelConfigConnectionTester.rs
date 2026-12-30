@@ -1,17 +1,22 @@
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::chat::enhance::MultiServiceManager::MultiServiceManager;
-use crate::chat::llmprovider::AIService::{collect_response_text, AIService, SendMessageRequest};
+use crate::chat::llmprovider::AIService::{
+    collect_response_text, is_output_limit, output_limit_parameter, request_protocol, AIService,
+    SendMessageRequest,
+};
 use crate::chat::llmprovider::StructuredToolCallBridge::StructuredToolCallBridge;
 use crate::chat::llmprovider::ThinkingDialect::RequestThinking;
 use crate::runtime_support::ProviderRuntimeContext;
 use operit_model::ModelConfigData::{ApiProviderType, ModelCapabilities, ResolvedModelConfig};
-use operit_model::ModelParameter::{ModelParameter, ParameterCategory, ParameterValueType};
+use operit_model::ModelParameter::ModelParameter;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ToolPrompt::{ToolParameterSchema, ToolPrompt};
 use operit_model::AiResponseStream::AiResponseStream;
@@ -50,7 +55,7 @@ pub struct ModelConnectionTestReport {
 pub struct ModelConfigConnectionTester;
 
 impl ModelConfigConnectionTester {
-    const TEST_OUTPUT_TOKEN_LIMIT: i64 = 1024;
+    const TEST_OUTPUT_TOKEN_LIMIT: u64 = 1024;
 
     /// Connection probes have their own output budget. Keep the configured
     /// sampling parameters, but send exactly one protocol-appropriate token limit.
@@ -58,33 +63,9 @@ impl ModelConfigConnectionTester {
         providerType: &ApiProviderType,
         parameters: Vec<ModelParameter<Value>>,
     ) -> Vec<ModelParameter<Value>> {
-        let apiName = match providerType {
-            ApiProviderType::OPENAI => "max_completion_tokens",
-            ApiProviderType::OPENAI_RESPONSES
-            | ApiProviderType::OPENAI_RESPONSES_GENERIC
-            | ApiProviderType::OPENAI_CODEX => "max_output_tokens",
-            _ => "max_tokens",
-        };
-        let mut parameters = parameters
-            .into_iter()
-            .filter(|parameter| {
-                !matches!(
-                    parameter.apiName.as_str(),
-                    "max_tokens" | "max_completion_tokens" | "max_output_tokens" | "maxOutputTokens"
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut limit = ModelParameter::new(
-            "connection_test_output_limit".to_string(),
-            "Connection test output limit".to_string(),
-            apiName.to_string(),
-            json!(Self::TEST_OUTPUT_TOKEN_LIMIT),
-            json!(Self::TEST_OUTPUT_TOKEN_LIMIT),
-            true,
-            ParameterValueType::INT,
-        );
-        limit.category = ParameterCategory::GENERATION;
-        parameters.push(limit);
+        let mut parameters = parameters;
+        parameters.retain(|p| !is_output_limit(&p.apiName));
+        parameters.push(output_limit_parameter(providerType, Self::TEST_OUTPUT_TOKEN_LIMIT));
         parameters
     }
 
@@ -115,22 +96,23 @@ impl ModelConfigConnectionTester {
                 return Ok(Self::report(config, items));
             }
         };
-        let protocol = Self::testProtocol(&configForTest)?;
+        let protocol = request_protocol(&configForTest)?;
         let parameters = Self::testParameters(&protocol, parameters);
-        let items =
-            Self::testService(serviceHandle, &configForTest.capabilities, parameters, stream).await;
+        let thinking = RequestThinking::for_model(&configForTest.thinking, configForTest.thinkingLevel, true);
+        let items = Self::testService(serviceHandle, &configForTest.capabilities, thinking, parameters, stream).await;
 
         Ok(Self::report(configForTest, items))
     }
 
     /// Tests one explicit credential using the provider's actual chat request implementation.
     pub async fn testApiKey(config: ResolvedModelConfig, context: ProviderRuntimeContext) -> Result<(), String> {
-        let protocol = Self::testProtocol(&config)?;
+        let protocol = request_protocol(&config)?;
         let parameters = Self::testParameters(&protocol, config.parameters.clone());
+        let thinking = RequestThinking::for_model(&config.thinking, config.thinkingLevel, true);
         let mut service = MultiServiceManager::new(context).createServiceForConfig(config).map_err(|error| error.to_string())?;
         let result = Self::executeTestRequest(&mut service, SendMessageRequest {
             chat_history: vec![PromptTurn::new(PromptTurnKind::USER, "Hi")],
-            model_parameters: parameters, thinking: RequestThinking::default(), stream: false,
+            model_parameters: parameters, thinking, stream: false,
             available_tools: Vec::new(), preserve_think_in_history: false, enable_retry: false,
             on_non_fatal_error: None, on_tool_invocation: None,
         }).await;
@@ -138,18 +120,11 @@ impl ModelConfigConnectionTester {
         result
     }
 
-    /// Uses the configured gateway protocol for connection-test output parameters.
-    fn testProtocol(config: &ResolvedModelConfig) -> Result<ApiProviderType, String> {
-        match config.apiProviderType {
-            ApiProviderType::LOCAL_GATEWAY => super::LocalGatewayTransport::protocol(&config.apiEndpoint),
-            _ => Ok(config.apiProviderType.clone()),
-        }
-    }
-
     /// Runs every supported probe with the same user-selected response mode.
     async fn testService(
         mut service: Box<dyn AIService>,
         capabilities: &ModelCapabilities,
+        thinking: RequestThinking,
         parameters: Vec<ModelParameter<Value>>,
         stream: bool,
     ) -> Vec<ModelConnectionTestItem> {
@@ -161,7 +136,7 @@ impl ModelConfigConnectionTester {
                     SendMessageRequest {
                         chat_history: vec![PromptTurn::new(PromptTurnKind::USER, "Hi")],
                         model_parameters: parameters.clone(),
-                        thinking: RequestThinking::default(),
+                        thinking: thinking.clone(),
                         stream,
                         available_tools: Vec::new(),
                         preserve_think_in_history: false,
@@ -176,7 +151,7 @@ impl ModelConfigConnectionTester {
 
             if capabilities.toolCall {
                 Self::runCase(&mut items, ModelConnectionTestType::TOOL_CALL, || async {
-                    Self::testToolCall(&mut service, &parameters, stream).await
+                    Self::testToolCall(&mut service, &parameters, &thinking, stream).await
                 })
                 .await;
             }
@@ -200,7 +175,7 @@ impl ModelConfigConnectionTester {
                         SendMessageRequest {
                             chat_history: vec![PromptTurn::new(PromptTurnKind::USER, prompt)],
                             model_parameters: parameters.clone(),
-                            thinking: RequestThinking::default(),
+                            thinking: thinking.clone(),
                             stream,
                             available_tools: Vec::new(),
                             preserve_think_in_history: false,
@@ -234,7 +209,7 @@ impl ModelConfigConnectionTester {
                         SendMessageRequest {
                             chat_history: vec![PromptTurn::new(PromptTurnKind::USER, prompt)],
                             model_parameters: parameters.clone(),
-                            thinking: RequestThinking::default(),
+                            thinking: thinking.clone(),
                             stream,
                             available_tools: Vec::new(),
                             preserve_think_in_history: false,
@@ -268,7 +243,7 @@ impl ModelConfigConnectionTester {
                         SendMessageRequest {
                             chat_history: vec![PromptTurn::new(PromptTurnKind::USER, prompt)],
                             model_parameters: parameters.clone(),
-                            thinking: RequestThinking::default(),
+                            thinking: thinking.clone(),
                             stream,
                             available_tools: Vec::new(),
                             preserve_think_in_history: false,
@@ -295,6 +270,7 @@ impl ModelConfigConnectionTester {
     async fn testToolCall(
         service: &mut Box<dyn AIService>,
         parameters: &[ModelParameter<Value>],
+        thinking: &RequestThinking,
         stream: bool,
     ) -> Result<(), String> {
         let mut history = vec![
@@ -309,7 +285,7 @@ impl ModelConfigConnectionTester {
             SendMessageRequest {
                 chat_history: history.clone(),
                 model_parameters: parameters.to_vec(),
-                thinking: RequestThinking::default(),
+                thinking: thinking.clone(),
                 stream,
                 available_tools: vec![Self::echoToolPrompt()],
                 preserve_think_in_history: false,
@@ -333,7 +309,7 @@ impl ModelConfigConnectionTester {
             SendMessageRequest {
                 chat_history: history,
                 model_parameters: parameters.to_vec(),
-                thinking: RequestThinking::default(),
+                thinking: thinking.clone(),
                 stream,
                 available_tools: vec![Self::echoToolPrompt()],
                 preserve_think_in_history: false,
@@ -358,21 +334,18 @@ impl ModelConfigConnectionTester {
         service: &mut Box<dyn AIService>,
         mut request: SendMessageRequest,
     ) -> Result<Vec<operit_model::MessagePart::MessagePart>, String> {
-        let stream_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let stream_error = Arc::new(ArcSwapOption::empty());
         let error_sink = stream_error.clone();
         request.on_non_fatal_error = Some(Arc::new(move |error| {
-            let mut guard = error_sink.lock().unwrap();
-            if guard.is_none() {
-                *guard = Some(error);
-            }
+            error_sink.compare_and_swap(&None::<Arc<String>>, Some(Arc::new(error.to_string())));
         }));
         let stream = service
             .send_message(request)
             .await
             .map_err(|error| error.to_string())?;
         let response = Self::verifyTestResponse(stream).await?;
-        if let Some(error) = stream_error.lock().unwrap().take() {
-            return Err(error);
+        if let Some(error) = stream_error.swap(None) {
+            return Err(error.as_ref().clone());
         }
         Ok(response)
     }

@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use arc_swap::{ArcSwap, ArcSwapOption};
 
 use serde::{Deserialize, Serialize};
 
@@ -76,31 +78,38 @@ type OperationDescriptionGenerator = Arc<dyn Fn(&AITool) -> String + Send + Sync
 #[derive(Clone)]
 pub struct ToolPermissionSystem {
     dataStore: PreferencesDataStore,
-    operationDescriptionRegistry: Arc<Mutex<BTreeMap<String, OperationDescriptionGenerator>>>,
-    asyncPermissionRequester: Arc<Mutex<Option<AsyncPermissionRequester>>>,
-    sessionApprovedTools: Arc<Mutex<BTreeSet<String>>>,
+    operationDescriptionRegistry: Arc<ArcSwap<BTreeMap<String, OperationDescriptionGenerator>>>,
+    asyncPermissionRequester: Arc<ArcSwapOption<AsyncPermissionRequester>>,
+    sessionApprovedTools: Arc<ArcSwap<BTreeSet<String>>>,
 }
 
 impl ToolPermissionSystem {
     /// Shares policy and session approvals only within the explicitly supplied storage owner.
     pub fn withStorage(storage: Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
         type Systems = Vec<(std::sync::Weak<dyn operit_host_api::RuntimeStorageHost>, ToolPermissionSystem)>;
-        static SYSTEMS: std::sync::OnceLock<Mutex<Systems>> = std::sync::OnceLock::new();
+        static SYSTEMS: ArcSwapOption<Systems> = ArcSwapOption::const_empty();
         let owner = Arc::downgrade(&storage);
-        let mut systems = SYSTEMS.get_or_init(Default::default).lock().expect("Permission systems poisoned");
-        if let Some((_, system)) = systems.iter().find(|(key, _)| std::sync::Weak::ptr_eq(key, &owner)) {
-            return system.clone();
+        let find = |systems: &Systems| systems.iter()
+            .find(|(key, _)| std::sync::Weak::ptr_eq(key, &owner))
+            .map(|(_, system)| system.clone());
+        if let Some(system) = SYSTEMS.load().as_deref().and_then(&find) {
+            return system;
         }
         let system = Self {
             dataStore: PreferencesDataStore::newWithStorage(
                 storage, operit_util::RuntimeStorageLayout::TOOL_PERMISSIONS_PREFERENCES_PATH,
             ),
-            operationDescriptionRegistry: Arc::new(Mutex::new(BTreeMap::new())),
-            asyncPermissionRequester: Arc::new(Mutex::new(None)),
-            sessionApprovedTools: Arc::new(Mutex::new(BTreeSet::new())),
+            operationDescriptionRegistry: Arc::new(ArcSwap::default()),
+            asyncPermissionRequester: Arc::new(ArcSwapOption::empty()),
+            sessionApprovedTools: Arc::new(ArcSwap::default()),
         };
-        systems.push((owner, system.clone()));
-        system
+        let previous = SYSTEMS.rcu(|current| {
+            if current.as_deref().and_then(&find).is_some() { return current.clone(); }
+            let mut systems = current.as_deref().cloned().unwrap_or_default();
+            systems.push((owner.clone(), system.clone()));
+            Some(Arc::new(systems))
+        });
+        previous.as_deref().and_then(find).unwrap_or(system)
     }
 
     /// Returns the preferences key used for the global tool permission setting.
@@ -115,10 +124,12 @@ impl ToolPermissionSystem {
     where
         F: Fn(&AITool) -> String + Send + Sync + 'static,
     {
-        self.operationDescriptionRegistry
-            .lock()
-            .expect("tool permission registry mutex poisoned")
-            .insert(toolName.to_string(), Arc::new(descriptionGenerator));
+        let generator: OperationDescriptionGenerator = Arc::new(descriptionGenerator);
+        self.operationDescriptionRegistry.rcu(|current| {
+            let mut registry = (**current).clone();
+            registry.insert(toolName.to_string(), generator.clone());
+            registry
+        });
     }
 
     /// Installs the asynchronous callback used when a tool requires user approval.
@@ -128,31 +139,22 @@ impl ToolPermissionSystem {
         F: Fn(AITool, String, Option<String>) -> TFuture + Send + Sync + 'static,
         TFuture: Future<Output = PermissionRequestResult> + Send + 'static,
     {
-        *self
-            .asyncPermissionRequester
-            .lock()
-            .expect("tool async permission requester mutex poisoned") =
-            Some(Arc::new(move |tool, description, chatId| {
-                Box::pin(requester(tool, description, chatId))
-            }));
+        let callback: AsyncPermissionRequester = Arc::new(move |tool, description, chatId| {
+            Box::pin(requester(tool, description, chatId))
+        });
+        self.asyncPermissionRequester.store(Some(Arc::new(callback)));
     }
 
     /// Removes the active interactive permission requester.
     #[allow(non_snake_case)]
     pub fn clearAsyncPermissionRequester(&self) {
-        *self
-            .asyncPermissionRequester
-            .lock()
-            .expect("tool async permission requester mutex poisoned") = None;
+        self.asyncPermissionRequester.store(None);
     }
 
     /// Clears approvals that were granted for the current runtime session.
     #[allow(non_snake_case)]
     pub fn clearSessionApprovals(&self) {
-        self.sessionApprovedTools
-            .lock()
-            .expect("tool permission session approvals mutex poisoned")
-            .clear();
+        self.sessionApprovedTools.store(Arc::new(BTreeSet::new()));
     }
 
     /// Saves the global AI permission mode used to allow or block tool effects.
@@ -177,8 +179,7 @@ impl ToolPermissionSystem {
     #[allow(non_snake_case)]
     pub fn getOperationDescription(&self, tool: &AITool) -> String {
         self.operationDescriptionRegistry
-            .lock()
-            .expect("tool permission registry mutex poisoned")
+            .load()
             .get(&tool.name)
             .map(|generator| generator(tool))
             .unwrap_or_else(|| format!("Tool operation: {}", tool.name))
@@ -209,8 +210,7 @@ impl ToolPermissionSystem {
     ) -> Result<bool, PreferencesDataStoreError> {
         if self
             .sessionApprovedTools
-            .lock()
-            .expect("tool permission session approvals mutex poisoned")
+            .load()
             .contains(&tool.name)
         {
             return Ok(true);
@@ -219,9 +219,7 @@ impl ToolPermissionSystem {
         let description = self.getOperationDescription(tool);
         let requester = self
             .asyncPermissionRequester
-            .lock()
-            .expect("tool async permission requester mutex poisoned")
-            .clone();
+            .load_full();
         let result = match requester {
             Some(callback) => callback(tool.clone(), description, chatId).await,
             None => PermissionRequestResult::ERROR("Tool approval requester is not installed.".into()),
@@ -244,10 +242,11 @@ impl ToolPermissionSystem {
                 format!("Tool approval failed: {error}"),
             )),
             PermissionRequestResult::ALLOW_SESSION => {
-                self.sessionApprovedTools
-                    .lock()
-                    .expect("tool permission session approvals mutex poisoned")
-                    .insert(tool.name.clone());
+                self.sessionApprovedTools.rcu(|current| {
+                    let mut approvals = (**current).clone();
+                    approvals.insert(tool.name.clone());
+                    approvals
+                });
                 Ok(true)
             }
         }
@@ -272,9 +271,9 @@ mod owner_tests {
         let firstAgain = ToolPermissionSystem::withStorage(first);
         let secondSystem = ToolPermissionSystem::withStorage(second);
         assert!(Arc::ptr_eq(&firstSystem.asyncPermissionRequester, &firstAgain.asyncPermissionRequester));
-        firstSystem.sessionApprovedTools.lock().unwrap().insert("write_file".into());
-        assert!(firstAgain.sessionApprovedTools.lock().unwrap().contains("write_file"));
-        assert!(secondSystem.sessionApprovedTools.lock().unwrap().is_empty());
+        firstSystem.sessionApprovedTools.store(Arc::new(BTreeSet::from(["write_file".into()])));
+        assert!(firstAgain.sessionApprovedTools.load().contains("write_file"));
+        assert!(secondSystem.sessionApprovedTools.load().is_empty());
     }
 }
 

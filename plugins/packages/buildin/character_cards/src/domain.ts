@@ -118,9 +118,16 @@ const member = shape({ characterCardId: required(nonblank), orderIndex: required
 const mount = shape({ sharedMemoryId: required(nonblank), readable: required(boolean), writable: required(boolean) });
 const toolAccess = shape({ enabled: required(boolean), allowedBuiltinTools: required(strings), allowedPackages: required(strings), allowedSkills: required(strings), allowedMcpServers: required(strings) });
 const property = shape({ id: required(propertyIdentifier), key: required(text), value: required(text) });
+const frameTransform = shape({ scale: required(integer), offsetX: required(integer), offsetY: required(integer) });
 const characterFields: Fields = {
   name: optional(nonblank), description: optional(text), characterSetting: optional(text), openingStatement: optional(text),
-  otherContentChat: optional(text), otherContentVoice: optional(text), avatarUri: optional(nullable(text)), attachedTagIds: optional(identifiers),
+  otherContentChat: optional(text), otherContentVoice: optional(text), avatarUri: optional(nullable(text)), avatarFrameUri: optional(nullable(nonblank)),
+  avatarFrameTransform: optional(frameTransform), userName: optional(text),
+  userAvatar: optional(shape({
+    avatarUri: optional(nullable(nonblank)), avatarSourceUri: optional(nullable(nonblank)),
+    avatarFrameUri: optional(nullable(nonblank)), avatarFrameTransform: optional(frameTransform),
+  }, true)),
+  attachedTagIds: optional(identifiers),
   advancedCustomPrompt: optional(text), marks: optional(text), chatModelBindingMode: optional(enumeration("FOLLOW_GLOBAL", "FIXED_MODEL")),
   chatModelId: optional(nullable(text)), chatProviderId: optional(nullable(text)), ttsConfigId: optional(nullable(text)), themeConfigId: optional(nullable(text)), memoryBindingMode: optional(enumeration("CHARACTER", "SHARED")),
   sharedMemoryId: optional(nullable(text)), sharedMemoryMounts: optional(array(mount)), memoryRecallEnabled: optional(boolean), toolAccessConfig: optional(toolAccess),

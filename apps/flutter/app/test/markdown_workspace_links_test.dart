@@ -8,7 +8,12 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
+import 'package:operit2/core/host/AppToastController.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
+    show MessagePart, MessagePartKind;
+import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/MarkdownFileScope.dart';
 import 'package:operit2/ui/common/markdown/MarkdownInlineSpannable.dart';
@@ -311,6 +316,92 @@ void main() {
     });
   }
 
+  testWidgets('a cached APK link uses the live chat and then its saved node', (
+    tester,
+  ) async {
+    const base = '/operitapp/workspaces/project';
+    const file = 'virtual/local/folders/build/tools/release/dist/app.apk';
+    const link = '../../../$file';
+    final bridge = _AddressBridge('windows://$file');
+    final clients = GeneratedCoreProxyClients(bridge);
+    final opened = <String>[];
+    final renderer = CanvasMarkdownNodeRenderer(
+      nodeKey: 'output',
+      node: const MarkdownNodeStable(
+        type: MarkdownNodeType.plainText,
+        content: '',
+        isStreaming: false,
+        children: [
+          MarkdownNodeStable(
+            type: MarkdownNodeType.link,
+            content: 'Android APK',
+            linkUrl: link,
+            isStreaming: false,
+          ),
+        ],
+      ),
+      textColor: Colors.black,
+      backgroundColor: Colors.white,
+      isLastNode: true,
+      splitMarkdownContent: (_) async => [],
+    );
+    for (final saved in [false, true]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownLinkScope(
+              onOpenFile: (path) async => opened.add(path),
+              child: MarkdownFileScope.forParts(
+                clients: clients,
+                fallbackBasePath: base,
+                liveChatId: 'chat',
+                parts: [
+                  if (saved)
+                    const MessagePart(
+                      partId: 'output',
+                      sequence: 0,
+                      kind: MessagePartKind.markdown,
+                      content: '[Android APK]($link)',
+                      toolCallId: null,
+                      toolName: null,
+                      attributes: {
+                        'file_base_path': base,
+                        'file_node_id': 'windows',
+                      },
+                    ),
+                ],
+                child: renderer,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Android APK', findRichText: true));
+      await tester.pumpAndSettle();
+      expect(bridge.resolution?['path'], link);
+      expect(bridge.resolution?['directory'], base);
+      expect(bridge.resolution?['sourceNode'], saved ? 'windows' : null);
+      expect(bridge.resolution?['liveChatId'], saved ? null : 'chat');
+    }
+    expect(opened, ['windows://$file', 'windows://$file']);
+  });
+
+  testWidgets('a failed file preview reports the error to the user', (
+    tester,
+  ) async {
+    await tester.runAsync(ClientLogger.initialize);
+    final toasts = AppToastController.instance;
+    openMarkdownFileLink(
+      'windows://virtual/local/folders/build/app.apk',
+      null,
+      onOpenFile: (_) async => throw StateError('Device unreachable'),
+    );
+    await tester.pump();
+    final notice = toasts.notices.value.single;
+    toasts.dismiss(notice.id);
+    expect(notice.text, contains('Device unreachable'));
+  });
+
   test(
     'links retain a qualified directory owner without a preview host',
     () async {
@@ -399,10 +490,14 @@ void main() {
 class _AddressBridge extends OperitRuntimeBridge {
   _AddressBridge(this.address);
   final String address;
+  Map? resolution;
+
+  /// Records the message context forwarded by a tap before returning the resolved address.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     expect(request.methodName, 'resolveFileAddress');
-    expect((request.args as Map)['directory'], isNotNull);
+    resolution = request.args as Map;
+    expect(resolution!['directory'], isNotNull);
     return encodeCoreLink({'Ok': address});
   }
 

@@ -105,3 +105,28 @@ Flutter 修复 [#186826](https://github.com/flutter/flutter/pull/186826) 已合�
 增强后的缓存导航现有用例与现有包管理导航用例均通过，覆盖切页名称/节点身份、普通更新身份稳定、退场语义排除及返回状态保留；两个改动 Dart 文件定向分析无问题。这里证明共用主导航的路由语义，不声称每个插件自绘子视图都有独立窗口，也未采集 Android 真机事件或实听 TalkBack。
 
 本轮按行为分组的最小检查最终共 19 项 Flutter 用例、5 项 Node 用例通过，另有本地化生成、Rust→v201 一致性检查、严格 TypeScript 类型契约检查和改动范围分析；不是全仓库测试或真机验收。新预览产物必须使用本轮提交重新构建，旧 `8cb8fc6` APK 不包含这些修改。
+
+
+## 2026-12-30 正式 RC4 冲突解决（PR #753）
+
+本轮将正式 `v2.0.0-rc.4`（`679528111ae6fbcdf1d16e3144b8a7edae88c4fb`）合入原 `fix/talkback-followup` 分支，合并前 PR HEAD 为 `56d1b89aa8240cc5c143946ac01ba3648a3fb0df`。解决六个文件的八处文本冲突；不是重新提交旧 PR，也没有丢弃 RC4 的整文件实现。本节结果仅适用于本轮合并，不把上文的历史 Flutter 结果当作当前源码已复测。
+
+### 合并取舍
+
+- 音频保留 RC4 的播放切换和异步 seek 错误处理，将 `_seek` 接口改为 `Duration` 以复用音视频进度 Slider，保留播放/暂停名称、时间播报和未知时长禁定位。
+- 手机侧栏在 RC4 的稳定 drawer 子树外保留路由名称与作用域，保留新版淡入、滑动动画和系统安全区域结构。
+- 角色卡保留 Satin 紧凑布局、四分段、pager、头像和用户档案代码；补回展开字段的 tooltip、选择行的结构化选中态和关闭按钮去重。共享 Satin 分段的实际可点击节点提供 `selected` 和后代合并，名称由唯一的正文 Text 提供，不再额外叠加相同 label。测试适配四个真实分段，并断言滑动、点击后的 selected/pager 对应关系。
+- 未新增 Compose SDK API，也未扩展实现此前只读审查中列出的其他新页面问题。
+
+### 本轮实际检查
+
+在 Android ARM64 PRoot Linux、Node `v24.18.1` 下：
+
+1. 在 `plugins/packages/buildin/character_cards` 运行 `node --test --test-concurrency=1 tests/entity-native.test.mjs tests/selector-ui.test.mjs`：**43 项中 40 项通过、3 项失败**。通过项包含本轮分段名称来源、选中状态、四页联动、展开编辑、选择行及关闭/取消行为。三个失败项分别为 `native avatar frame is previewed, saved and cleared independently`、`native user portrait and nickname stay separate from the character`、`native avatar gallery previews each frame and restores the default portrait after removal`；三者的保存路径均先报 `ENOENT .../resources/avatar.wasm`。该文件是需 Cargo 构建的生成资源，当前工作树没有此资源且环境没有 Cargo，因此未验证这三项运行行为，未用替身或跳过断言掩盖失败。
+2. 同目录运行 `node --input-type=module -e 'import { checkProject } from "./scripts/check.mjs"; process.exitCode = checkProject("tsconfig.json") === 0 ? 0 : 1;'`：**严格主运行时 TypeScript 检查通过**，包含现有类型契约测试；未运行整个仓库的测试。
+3. 七个冲突解决相关文件的 `git diff --cached --check` 通过，Git 无未合并路径。第七个文件为补回真实点击节点语义的 `src/ui-satin.ts`。
+4. 按贡献指南尝试 `python3 plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload`：在 SDK 类型生成阶段因 `Required executable is not available on PATH: cargo` 中止，**插件完整同步/生产加载器验证未完成**。
+
+角色卡依赖从本地 pnpm 缓存恢复；Node 生产 bootstrap fixture 还需要 workflow 包的同版本 `esbuild@0.25.10`，本地仅在忽略的 `node_modules` 中链接既有缓存，未修改依赖清单或锁文件。
+
+当前环境没有 `fvm`、`flutter` 或 `dart` 可执行文件，也没有找到可用的缓存 Flutter SDK，因此 `test/workspace_media_semantics_test.dart` 与 `test/phone_layout_test.dart` 本轮未运行，Flutter 分析、原生构建及 TalkBack 真机验收亦未完成。需要维护者在具备项目固定 SDK 和 Cargo 的环境继续执行这些检查；不能将本轮文本冲突已解决视为全量编译或无障碍真机验收通过。

@@ -19,7 +19,8 @@
     <Property Id="ARPHELPLINK" Value="https://github.com/AAswordman/Operit2" />
     <Property Id="ARPURLINFOABOUT" Value="https://operit.app" />
     <Property Id="ARPCOMMENTS" Value="Operit2 $(var.ReleaseVersion) · AI 工作空间" />
-    <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- Windows can force basic UI for native MSI entries. Publish one explicit full-UI command below. -->
+    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
     <Property Id="OPERIT_RELEASE_VERSION" Value="$(var.ReleaseVersion)" />
     <Property Id="MsiLogging" Value="voicewarmup" />
     <!-- Every private runtime and asset belongs to the selected release, regardless of
@@ -63,6 +64,20 @@
                        Type="integer" Value="1" KeyPath="yes" />
         <RegistryValue Root="HKCU" Key="Software\Operit\Operit2\Installer" Name="InstallLocation"
                        Type="string" Value="[INSTALLFOLDER]" />
+        <RegistryKey Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\Operit2">
+          <RegistryValue Name="DisplayName" Type="string" Value="[ProductName]" />
+          <RegistryValue Name="DisplayVersion" Type="string" Value="[ProductVersion]" />
+          <RegistryValue Name="Publisher" Type="string" Value="[Manufacturer]" />
+          <RegistryValue Name="DisplayIcon" Type="string" Value="&quot;[INSTALLFOLDER]operit2.exe&quot;,0" />
+          <RegistryValue Name="InstallLocation" Type="string" Value="[INSTALLFOLDER]" />
+          <RegistryValue Name="HelpLink" Type="string" Value="[ARPHELPLINK]" />
+          <RegistryValue Name="URLInfoAbout" Type="string" Value="[ARPURLINFOABOUT]" />
+          <RegistryValue Name="Comments" Type="string" Value="[ARPCOMMENTS]" />
+          <RegistryValue Name="NoModify" Type="integer" Value="1" />
+          <RegistryValue Name="NoRepair" Type="integer" Value="1" />
+          <RegistryValue Name="UninstallString" Type="string"
+                         Value="&quot;[System64Folder]msiexec.exe&quot; /x &quot;[ProductCode]&quot; /qf" />
+        </RegistryKey>
       </Component>
     </DirectoryRef>
     <Feature Id="Complete" Title="Operit2" Level="1">

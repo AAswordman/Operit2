@@ -16,7 +16,7 @@ function fixture() {
   const registry = installScopedHostRuntime(sandbox);
   const calls = [], watches = [], reads = [], closed = [], pushes = [], sent = [], pushClosed = [];
   sandbox.remote = false;
-  sandbox.__operitNativeShouldRouteToolPkg = () => sandbox.remote;
+  sandbox.__operitNativeShouldRouteToolPkg = registry.binding(id => queueMicrotask(() => registry.settle(id, sandbox.remote, false)));
   /** Models the compiler kind binding for this unlowered Node fixture. */
   sandbox.__operitNativeAsyncMethodKind = source => {
     const method = Object.values(vm.runInNewContext("({" + source + "})"))[0];
@@ -59,11 +59,13 @@ test("ordinary external calls automatically use the selected remote implementati
   const f = fixture();
   f.sandbox.remote = true;
   const result = f.run("ExampleService.read('remote-chat', 7)");
+  await tick();
   assert.deepEqual(structuredClone(f.calls[0].args), ["callToolPkgRoute", "ExampleService.read", { bindingKey: "remote-chat", arguments: ["remote-chat", 7] }]);
   f.registry.settle(f.calls.shift().id, { chatId: "remote-chat", count: 21 }, false);
   assert.equal((await result).count, 21);
   assert.equal(f.run("ExampleService.count"), 0);
   const rejected = f.run("ExampleService.read('remote-chat', 1)");
+  await tick();
   f.registry.settle(f.calls.shift().id, "Core permission denied", true);
   await assert.rejects(rejected, /Core permission denied/);
   assert.equal(f.sandbox.refs, 0);
@@ -92,6 +94,18 @@ test("local async generator return interrupts an outstanding next", async () => 
   assert.equal(f.sandbox.refs, 0);
 });
 
+/** A cancelled route decision cannot open a watch or execute its local source. */
+test("closing during route resolution leaves no collector", async () => {
+  const f = fixture();
+  f.sandbox.remote = true;
+  f.run("globalThis.stream = ExampleService.values('remote')");
+  const pending = f.run("stream.next()");
+  await f.run("stream.return()");
+  assert.equal((await pending).done, true);
+  assert.equal(f.watches.length, 0);
+  assert.equal(f.sandbox.refs, 0);
+});
+
 /** Watches native iterator results without exposing Core event envelopes to plugin code. */
 test("remote async generators stream values and release pending reads", async () => {
   const f = fixture();
@@ -99,6 +113,7 @@ test("remote async generators stream values and release pending reads", async ()
   f.run("globalThis.stream = ExampleService.values('remote')");
   assert.equal(f.watches.length, 0);
   const first = f.run("stream.next()");
+  await tick();
   assert.deepEqual(structuredClone(f.watches[0].args), ["watchToolPkgRoute", "ExampleService.values", { bindingKey: "remote", arguments: ["remote"] }]);
   f.registry.settle(f.watches.shift().id, { subscriptionId: "watch-one" }, false);
   await tick();
@@ -121,6 +136,7 @@ test("remote collector completion and close-before-open have deterministic owner
   assert.equal(f.watches.length, 0);
   f.run("globalThis.stream = ExampleService.values('chat')");
   const next = f.run("stream.next()");
+  await tick();
   f.registry.settle(f.watches.shift().id, { subscriptionId: "finished" }, false);
   await tick();
   f.registry.settle(f.reads.shift().id, { done: true, value: null }, false);
@@ -134,6 +150,7 @@ test("async input automatically selects Push and retains producer backpressure",
   const f = fixture();
   f.sandbox.remote = true;
   const completed = f.run("ExampleService.consume('chat', (async function*(){ yield 2; yield 5; })())");
+  await tick();
   assert.deepEqual(structuredClone(f.pushes[0].args), ["ExampleService.consume", { bindingKey: "chat", arguments: ["chat", null], inputIndex: 1 }]);
   f.registry.settle(f.pushes.shift().id, { subscriptionId: "push-one" }, false);
   await tick();

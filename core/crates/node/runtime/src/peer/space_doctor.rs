@@ -16,12 +16,10 @@ use operit_store::SyncOperationStore::{
 };
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
 
 pub(crate) const CONTROL_PROJECTION_PATH: &str = RUNTIME_SPACE_CONTROL_PROJECTION_PATH;
 const COUNTERS_PATH: &str = RUNTIME_SPACE_DOCTOR_COUNTERS_PATH;
 const COUNTERS_KEY: &str = "counters";
-static COUNTERS_MUTATION: Mutex<()> = Mutex::new(());
 
 /// One observation the doctor wants a human or caller to see.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,15 +142,7 @@ pub(crate) fn updateCounters(
     service: &dyn NodeSpaceContext,
     mutate: impl FnOnce(&mut SpaceDoctorCounters),
 ) -> Result<(), String> {
-    let _lock = COUNTERS_MUTATION.lock().map_err(|error| error.to_string())?;
-    let store = PeerStateStore::new(service.storage());
-    let mut counters = store
-        .records::<SpaceDoctorCounters>(COUNTERS_PATH)?
-        .get(COUNTERS_KEY)
-        .cloned()
-        .unwrap_or_default();
-    mutate(&mut counters);
-    store.putRecord(COUNTERS_PATH, COUNTERS_KEY, &counters)
+    PeerStateStore::new(service.storage()).updateRecord(COUNTERS_PATH, COUNTERS_KEY, mutate)
 }
 
 /// Decodes the command envelope of one control operation, if it still can be.

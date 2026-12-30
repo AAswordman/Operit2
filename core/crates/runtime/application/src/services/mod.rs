@@ -1,3 +1,4 @@
+mod ServiceSnapshot;
 pub mod OwnerViewHosts;
 pub mod OwnerBrowserHosts;
 pub(crate) mod PublishingTerminalHost;

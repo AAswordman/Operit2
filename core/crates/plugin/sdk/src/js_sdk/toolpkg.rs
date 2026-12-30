@@ -667,6 +667,8 @@ pub struct ToolPkgInputMenuToggleDefinitionResult {
     pub description: Option<String>,
     /// Provides the icon name displayed by the host UI.
     pub icon: Option<String>,
+    /// Refreshes this hook when the open input menu reads its cached state.
+    pub refreshOnRead: Option<bool>,
     /// Sets the current checked state of an input-menu toggle.
     pub isChecked: Option<bool>,
     /// Selects the chat input menu section containing this toggle.
@@ -758,11 +760,17 @@ pub struct ToolPkgResponseObservation {
     /// Requests independent read-only delivery through closed.
     pub observe: bool,
 }
+/// Selects a presenter on started and reserves the original response for message details.
+pub struct ToolPkgResponsePresenter {
+    /// When true, only the presenter's bubbles appear in the conversation.
+    pub bubblesOnly: bool,
+}
 /// Describes synchronous results of response presentation hooks.
 pub enum ToolPkgChatResponseHookOutput {
     Variant1(bool),
     Variant2(ToolPkgResponsePresentationDelta),
     Observation(ToolPkgResponseObservation),
+    Presenter(ToolPkgResponsePresenter),
     Variant3(()),
 }
 /// Supports synchronous or asynchronous response presentation lifecycle callbacks.
@@ -770,6 +778,7 @@ pub enum ToolPkgChatResponseHookReturn {
     Variant1(bool),
     Variant2(ToolPkgResponsePresentationDelta),
     Observation(ToolPkgResponseObservation),
+    Presenter(ToolPkgResponsePresenter),
     Variant3(()),
     Variant4(JsFuture<ToolPkgChatResponseHookOutput>),
 }
@@ -1144,6 +1153,8 @@ pub struct ToolPkgPromptHookEventPayload {
     pub promptFunctionType: Option<String>,
     /// Requests English prompt text from the host pipeline.
     pub useEnglish: Option<bool>,
+    /// Indicates whether this request allows model tools during composition and finalization, including estimates.
+    pub toolsEnabled: Option<bool>,
     /// Contains user input before prompt processing.
     pub rawInput: Option<String>,
     /// Contains user input after the current processing stage.
@@ -1178,6 +1189,8 @@ pub struct ToolPkgToolPromptHookEventPayload {
     pub promptFunctionType: Option<String>,
     /// Requests English prompt text from the host pipeline.
     pub useEnglish: Option<bool>,
+    /// Indicates whether the request allows model tools.
+    pub toolsEnabled: Option<bool>,
     /// Contains user input before prompt processing.
     pub rawInput: Option<String>,
     /// Contains user input after the current processing stage.
@@ -1537,6 +1550,8 @@ pub struct ToolPkgChatInputEventPayload {
     pub attachmentCount: Option<f64>,
     /// Reports whether the chat is processing a request.
     pub isProcessing: Option<bool>,
+    /// Indicates whether model tools are enabled when submission is requested.
+    pub toolsEnabled: Option<bool>,
     /// Identifies the active chat input mode.
     pub inputStyle: Option<ToolPkgChatInputEventPayloadInputStyle>,
     /// Identifies where this value originated.
@@ -2555,6 +2570,9 @@ pub enum ToolPkgNavigationSurface {
     /// Places an icon button in the application top bar.
     #[serde(rename = "app_bar")]
     AppBar,
+    /// Opens the first enabled assistant entry in navigation order on a system assist gesture.
+    #[serde(rename = "system_assistant")]
+    SystemAssistant,
     /// Places a registered UI route in the chat attachment menu; route is required and action callbacks are unsupported.
     /// The route completes or cancels through the V1 presentation protocol using opaque plugin-owned params.
     #[serde(rename = "chat_attachments")]
@@ -3563,6 +3581,8 @@ pub struct ToolPkgFloatingWindowContent {
     /// Shallow-merges supplied JSON state into the live UI session.
     pub state: Option<JsObject>,
     pub fill: Option<bool>,
+    /// Requests a translucent window with compositor blur inside its bounds at creation.
+    pub backgroundBlur: Option<bool>,
     /// Applies supplied options without resetting other options or the UI session.
     pub options: Option<ToolPkgFloatingWindowOptions>,
 }
@@ -3667,6 +3687,10 @@ pub trait ToolPkgFloatingWindowApiMethods: Send + Sync {
     fn cancelRecording(&self, id: String) -> JsFuture<()>;
     /// Changes the window geometry without resetting the live UI or camera.
     fn setFullscreen(&self, id: String, fullscreen: bool) -> JsFuture<()>;
+    /// Docks a full-display system window to the lower half without replacing its session.
+    fn setBottomHalf(&self, id: String) -> JsFuture<()>;
+    /// Collapses a full-display system window into a movable bubble without ending its session.
+    fn setBubble(&self, id: String) -> JsFuture<()>;
     /// Captures a temporary file from a user-enabled camera; null while off, hidden or unsupported.
     fn captureCameraFrame(&self, id: String) -> JsFuture<JsNullable<ToolPkgFloatingWindowCameraFrame>>;
 }

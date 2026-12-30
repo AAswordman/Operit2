@@ -23,7 +23,7 @@ use crate::LocalModelManifest::{
 use crate::LocalModelRegistry::{InstalledLocalModel, LocalModelRegistrySnapshot};
 #[cfg(test)]
 use crate::LocalModelRegistryStore::testRuntimeStorageHost;
-use crate::LocalModelRegistryStore::LocalModelRegistryStore;
+use crate::LocalModelRegistryStore::{LocalModelRegistryStore, LocalModelRegistryUpdate};
 use crate::LocalModelStorage::{
     buildLocalModelStoragePath, validatedStorageSegment, LocalModelStorageError,
 };
@@ -162,7 +162,7 @@ impl LocalModelInstaller {
     }
 
     /// Installs a manifest and records it in the local model registry file.
-    pub fn install(
+    pub async fn install(
         &self,
         request: LocalModelInstallRequest,
         control: HttpDownloadControl,
@@ -181,7 +181,7 @@ impl LocalModelInstaller {
             &request.manifest.version,
         )?;
         let installDir = self.runtimeStoragePath(&storagePath)?;
-        let downloadedBytes = match &request.manifest.installSource {
+        let (downloadedBytes, transaction) = match &request.manifest.installSource {
             LocalModelInstallSource::Files => self.installFileSource(
                 &request.manifest,
                 request.installedAtMs,
@@ -189,7 +189,7 @@ impl LocalModelInstaller {
                 &installDir,
                 control,
                 onProgress.clone(),
-            )?,
+            ).await?,
             LocalModelInstallSource::Archives { archives } => self.installArchiveSource(
                 &request.manifest,
                 request.installedAtMs,
@@ -198,7 +198,7 @@ impl LocalModelInstaller {
                 archives,
                 control,
                 onProgress.clone(),
-            )?,
+            ).await?,
         };
 
         let installedModel = InstalledLocalModel {
@@ -207,7 +207,7 @@ impl LocalModelInstaller {
             installedAtMs: request.installedAtMs,
             verifiedAtMs: Some(request.installedAtMs),
         };
-        self.registryStore
+        transaction
             .update(|registry| registry.upsert(installedModel.clone()))
             .map_err(|error| LocalModelDownloadError::Storage(error.to_string()))?;
         onProgress(LocalModelDownloadProgress::Completed {
@@ -221,7 +221,7 @@ impl LocalModelInstaller {
     }
 
     /// Installs a manifest whose source files are downloaded directly.
-    fn installFileSource(
+    async fn installFileSource(
         &self,
         manifest: &LocalModelManifest,
         installedAtMs: i64,
@@ -229,7 +229,7 @@ impl LocalModelInstaller {
         installDir: &Path,
         control: HttpDownloadControl,
         onProgress: LocalModelDownloadProgressCallback,
-    ) -> Result<u64, LocalModelDownloadError> {
+    ) -> Result<(u64, LocalModelRegistryUpdate<'_>), LocalModelDownloadError> {
         self.createDirectory(installDir)?;
 
         let mut downloadFiles = Vec::new();
@@ -279,14 +279,15 @@ impl LocalModelInstaller {
                 return Err(error);
             }
         }
+        let transaction = self.registryStore.beginUpdate().await;
         for (_, tempTarget, target) in &downloadedTargets {
             self.replaceFileWithVerifiedDownload(tempTarget, target)?;
         }
-        Ok(downloadResult.downloadedBytes)
+        Ok((downloadResult.downloadedBytes, transaction))
     }
 
     /// Installs a manifest whose source files are expanded from archives.
-    fn installArchiveSource(
+    async fn installArchiveSource(
         &self,
         manifest: &LocalModelManifest,
         installedAtMs: i64,
@@ -295,7 +296,7 @@ impl LocalModelInstaller {
         archives: &[LocalModelArchive],
         control: HttpDownloadControl,
         onProgress: LocalModelDownloadProgressCallback,
-    ) -> Result<u64, LocalModelDownloadError> {
+    ) -> Result<(u64, LocalModelRegistryUpdate<'_>), LocalModelDownloadError> {
         let parent = installDir
             .parent()
             .ok_or_else(|| LocalModelDownloadError::Storage(installDir.display().to_string()))?;
@@ -368,13 +369,14 @@ impl LocalModelInstaller {
             self.removePath(&stagingDir)?;
             return Err(error);
         }
+        let transaction = self.registryStore.beginUpdate().await;
         self.commitStagingDirectory(&stagingDir, installDir)?;
         self.removeArchiveTargets(&archiveTargets)?;
-        Ok(downloadResult.downloadedBytes)
+        Ok((downloadResult.downloadedBytes, transaction))
     }
 
     /// Verifies files for an installed model and updates its verification time.
-    pub fn verifyInstalledModel(
+    pub async fn verifyInstalledModel(
         &self,
         modelId: &str,
         version: &str,
@@ -409,6 +411,7 @@ impl LocalModelInstaller {
                         current.clone()
                     })
             })
+            .await
             .map_err(|error| LocalModelDownloadError::Storage(error.to_string()))?
             .ok_or_else(notInstalled)?;
         Ok(LocalModelVerifyResult {
@@ -418,13 +421,14 @@ impl LocalModelInstaller {
     }
 
     /// Deletes one installed model directory and removes its registry record.
-    pub fn deleteInstalledModel(
+    pub async fn deleteInstalledModel(
         &self,
         modelId: &str,
         version: &str,
     ) -> Result<LocalModelDeleteResult, LocalModelDownloadError> {
         let modelId = modelId.trim();
         let version = version.trim();
+        let transaction = self.registryStore.beginUpdate().await;
         let registry = self.readRegistry()?;
         let installedModel = registry
             .getInstalledModel(modelId, version)
@@ -435,7 +439,7 @@ impl LocalModelInstaller {
             })?;
         let installDir = self.runtimeStoragePath(&installedModel.storagePath)?;
         self.removePath(&installDir)?;
-        self.registryStore
+        transaction
             .update(|registry| {
                 registry.remove(modelId, version);
                 if installedModel.manifest.sources.is_empty() {
@@ -488,12 +492,13 @@ impl LocalModelInstaller {
     }
 
     /// Writes the supplied local model registry snapshot to disk.
-    pub fn writeRegistry(
+    pub async fn writeRegistry(
         &self,
         snapshot: &LocalModelRegistrySnapshot,
     ) -> Result<(), LocalModelDownloadError> {
         self.registryStore
             .write(snapshot)
+            .await
             .map_err(|error| LocalModelDownloadError::Storage(error.to_string()))
     }
 
@@ -1208,8 +1213,8 @@ mod tests {
     }
 
     /// Verifies an installed model and persists the verification timestamp.
-    #[test]
-    fn verifyInstalledModelUpdatesRegistry() {
+    #[tokio::test]
+    async fn verifyInstalledModelUpdatesRegistry() {
         let root = uniqueTempDir("verify");
         let installer = installerForRoot(&root);
         let manifest = testManifest();
@@ -1233,10 +1238,12 @@ mod tests {
                 }],
                 ..LocalModelRegistrySnapshot::empty()
             })
+            .await
             .unwrap();
 
         let result = installer
             .verifyInstalledModel("test-local-model", "v1", 200)
+            .await
             .unwrap();
 
         assert_eq!(result.verifiedBytes, FIXTURE_BYTES.len() as u64);
@@ -1245,8 +1252,8 @@ mod tests {
     }
 
     /// Verifies deleting an installed model removes files and registry state.
-    #[test]
-    fn deleteInstalledModelRemovesFilesAndRegistryRecord() {
+    #[tokio::test]
+    async fn deleteInstalledModelRemovesFilesAndRegistryRecord() {
         let root = uniqueTempDir("delete");
         let installer = installerForRoot(&root);
         let manifest = testManifest();
@@ -1270,10 +1277,12 @@ mod tests {
                 }],
                 ..LocalModelRegistrySnapshot::empty()
             })
+            .await
             .unwrap();
 
         let result = installer
             .deleteInstalledModel("test-local-model", "v1")
+            .await
             .unwrap();
         let registry = installer.readRegistry().unwrap();
 
@@ -1285,8 +1294,8 @@ mod tests {
 
     /// Verifies archive model installation extracts and verifies declared files.
     #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn installArchiveModelExtractsAndVerifiesDeclaredFiles() {
+    #[tokio::test]
+    async fn installArchiveModelExtractsAndVerifiesDeclaredFiles() {
         let root = uniqueTempDir("archive-install");
         let archivePath = root.join("source.tar.bz2");
         writeFixtureArchive(&archivePath);
@@ -1313,6 +1322,7 @@ mod tests {
                 HttpDownloadControl::new(),
                 Arc::new(|_| {}),
             )
+            .await
             .unwrap();
         let installDir = installer
             .runtimeStoragePath(&result.installedModel.storagePath)

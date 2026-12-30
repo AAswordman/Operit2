@@ -1,5 +1,7 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use operit_host_api::{WebVisitHost, WebVisitRequest, WebVisitResult};
 use operit_vfs::VisualFileSystem::VisualFileSystem;
@@ -20,23 +22,13 @@ pub struct StandardWebVisitTool {
     fileSystem: VisualFileSystem,
 }
 
+#[derive(Clone, Default)]
 struct VisitCache {
-    entries: HashMap<String, VisitWebResultData>,
+    entries: HashMap<String, Arc<VisitWebResultData>>,
     order: VecDeque<String>,
 }
-impl VisitCache {
-    fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-        }
-    }
-}
-static VISIT_CACHE: OnceLock<Mutex<VisitCache>> = OnceLock::new();
+static VISIT_CACHE: ArcSwapOption<VisitCache> = ArcSwapOption::const_empty();
 const MAX_CACHED_VISITS: usize = 8;
-fn visitCache() -> &'static Mutex<VisitCache> {
-    VISIT_CACHE.get_or_init(|| Mutex::new(VisitCache::new()))
-}
 
 const USER_AGENT_DESKTOP: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36";
 const USER_AGENT_ANDROID: &str = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
@@ -80,12 +72,9 @@ impl StandardWebVisitTool {
         if visitKey.trim().is_empty() {
             return None;
         }
-        visitCache()
-            .lock()
-            .expect("visit cache mutex poisoned")
-            .entries
-            .get(visitKey)
-            .cloned()
+        VISIT_CACHE.load().as_ref()
+            .and_then(|cache| cache.entries.get(visitKey))
+            .map(|result| (**result).clone())
     }
 
     #[allow(non_snake_case)]
@@ -93,17 +82,19 @@ impl StandardWebVisitTool {
         let Some(key) = result.visitKey.clone() else {
             return;
         };
-        let mut cache = visitCache()
-            .lock()
-            .expect("visit cache mutex poisoned");
-        cache.order.retain(|existing| existing != &key);
-        cache.order.push_back(key.clone());
-        cache.entries.insert(key, result);
-        while cache.order.len() > MAX_CACHED_VISITS {
-            if let Some(expired) = cache.order.pop_front() {
-                cache.entries.remove(&expired);
+        let result = Arc::new(result);
+        VISIT_CACHE.rcu(|current| {
+            let mut cache = current.as_deref().cloned().unwrap_or_default();
+            cache.order.retain(|existing| existing != &key);
+            cache.order.push_back(key.clone());
+            cache.entries.insert(key.clone(), result.clone());
+            while cache.order.len() > MAX_CACHED_VISITS {
+                if let Some(expired) = cache.order.pop_front() {
+                    cache.entries.remove(&expired);
+                }
             }
-        }
+            Some(Arc::new(cache))
+        });
     }
 
     #[allow(non_snake_case)]

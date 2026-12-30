@@ -1,7 +1,8 @@
 #[path = "../collects/ModelCatalog.rs"]
 mod ModelCatalogRows;
 
-use std::{collections::HashMap, sync::OnceLock};
+use once_cell::race::OnceBox;
+use std::collections::HashMap;
 
 use crate::BillingMode::BillingMode;
 use crate::ModelConfigData::{
@@ -15,8 +16,8 @@ use crate::ModelConfigData::{
 /// Other models are described by the models.dev catalog (`ModelsDevCatalog`).
 pub struct ModelCatalog;
 
-/// Fixed model rows, parsed once.
-static FIXED_MODELS: OnceLock<Vec<ModelCatalogEntry>> = OnceLock::new();
+/// Publishes the first completed parse of the fixed model rows.
+static FIXED_MODELS: OnceBox<Vec<ModelCatalogEntry>> = OnceBox::new();
 
 // Columns: ID | legacy name | category | en | zh | fr | ru | logo filename | colored | default endpoint | endpoint options | operations
 const MODEL_CATALOG_PROVIDER_ROWS: &str = r#"
@@ -69,7 +70,7 @@ OTHER|Other|custom|Other|其他|Autre|Другой||false|||list_models:GET:/v1/
 impl ModelCatalog {
     /// Reads a vendor's declared pricing schedule from the bundled catalog.
     pub fn pricingSchedule(providerTypeId: &str) -> Option<&'static OfficialPricingSchedule> {
-        static SCHEDULES: OnceLock<HashMap<String, OfficialPricingSchedule>> = OnceLock::new();
+        static SCHEDULES: OnceBox<HashMap<String, OfficialPricingSchedule>> = OnceBox::new();
         let schedules = SCHEDULES.get_or_init(|| {
             let schedules: HashMap<String, OfficialPricingSchedule> =
                 serde_json::from_str(ModelCatalogRows::MODEL_CATALOG_PRICING_SCHEDULES)
@@ -83,7 +84,7 @@ impl ModelCatalog {
                         .expect("built-in excluded dates must be valid");
                 }
             }
-            schedules
+            Box::new(schedules)
         });
         schedules.get(providerTypeId)
     }
@@ -111,10 +112,13 @@ impl ModelCatalog {
     }
 }
 
+/// Publishes the first completed parse of the built-in providers.
 fn providerCatalog() -> Result<&'static Vec<ProviderCatalogEntry>, String> {
-    static PROVIDERS: OnceLock<Result<Vec<ProviderCatalogEntry>, String>> = OnceLock::new();
+    static PROVIDERS: OnceBox<Result<Vec<ProviderCatalogEntry>, String>> = OnceBox::new();
     PROVIDERS
-        .get_or_init(|| dataLines(MODEL_CATALOG_PROVIDER_ROWS).map(parseProviderRow).collect())
+        .get_or_init(|| {
+            Box::new(dataLines(MODEL_CATALOG_PROVIDER_ROWS).map(parseProviderRow).collect())
+        })
         .as_ref()
         .map_err(Clone::clone)
 }
@@ -157,8 +161,10 @@ fn parseProviderRow(line: &str) -> Result<ProviderCatalogEntry, String> {
 #[allow(non_snake_case)]
 fn fixedModelRows() -> &'static [ModelCatalogEntry] {
     FIXED_MODELS.get_or_init(|| {
-        parseModelRows(ModelCatalogRows::MODEL_CATALOG_MODEL_ROWS)
-            .expect("built-in fixed model rows must parse")
+        Box::new(
+            parseModelRows(ModelCatalogRows::MODEL_CATALOG_MODEL_ROWS)
+                .expect("built-in fixed model rows must parse"),
+        )
     })
 }
 

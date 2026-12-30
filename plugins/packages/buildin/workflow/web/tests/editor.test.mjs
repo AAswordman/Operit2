@@ -17,7 +17,7 @@ async function verifyDialogExit(page, buttonText) {
     const text = content.textContent;
     const values = [...content.querySelectorAll("input, textarea")].map((field) => field.value);
     const button = [...dialog.querySelectorAll("button")].find(
-      (item) => item.textContent === label,
+      (item) => item.textContent.trim() === label,
     );
     button.click();
     let frames = 0;
@@ -296,7 +296,16 @@ test(
         ),
         false,
       );
-      assert.ok((await page.locator(".toolbar").boundingBox()).height <= 66);
+      const toolbar = await page.locator(".editor-toolbar").boundingBox();
+      const canvas = await page.locator(".canvas").boundingBox();
+      assert.equal(toolbar.y, 0);
+      assert.ok(toolbar.height > 0 && toolbar.height <= 66);
+      assert.ok(canvas.y >= toolbar.height);
+      assert.equal(canvas.y + canvas.height, page.viewportSize().height);
+      assert.equal(await page.locator(".toolbar-back").evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      }), true);
       assert.equal(await page.locator(".palette").count(), 0);
       assert.equal(await page.locator(".react-flow__attribution").count(), 0);
       await page.getByRole("button", { name: "添加节点", exact: true }).click();
@@ -331,7 +340,7 @@ test(
       await page.getByRole("button", { name: "编辑节点", exact: true }).click();
       await page.getByLabel("节点名称", { exact: true }).fill("触屏编辑");
       await page.getByRole("button", { name: "应用", exact: true }).click();
-      await page.getByRole("button", { name: "返回列表", exact: true }).click();
+      await page.goBack();
       await page
         .getByRole("button", { name: "保存并返回", exact: true })
         .click();

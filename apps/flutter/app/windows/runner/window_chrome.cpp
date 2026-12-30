@@ -2,6 +2,7 @@
 
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <windowsx.h>
 
 #include <map>
@@ -93,7 +94,21 @@ LRESULT CALLBACK ClientFrameProc(HWND window, UINT message, WPARAM wparam,
         MONITORINFO monitor{sizeof(monitor)};
         if (!GetMonitorInfo(MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST),
                             &monitor)) break;
-        const RECT& work = monitor.rcWork;
+        RECT work = monitor.rcWork;
+        // Keep the shell's reveal strip accessible even when rcWork spans the screen.
+        APPBARDATA bar{};
+        bar.cbSize = sizeof(bar);
+        const auto auto_hides = [&](UINT edge) {
+          bar.uEdge = edge;
+          bar.rc = monitor.rcMonitor;
+          return SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &bar) != 0;
+        };
+        constexpr LONG strip = 2;
+        const RECT& screen = monitor.rcMonitor;
+        if (work.left == screen.left && auto_hides(ABE_LEFT)) work.left += strip;
+        if (work.top == screen.top && auto_hides(ABE_TOP)) work.top += strip;
+        if (work.right == screen.right && auto_hides(ABE_RIGHT)) work.right -= strip;
+        if (work.bottom == screen.bottom && auto_hides(ABE_BOTTOM)) work.bottom -= strip;
         position->x = work.left;
         position->y = work.top;
         position->cx = work.right - work.left;

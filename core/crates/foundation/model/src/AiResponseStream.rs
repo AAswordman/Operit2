@@ -1,8 +1,7 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use operit_util::stream::HotStream::{mutable_shared_stream, MutableSharedStreamImpl, SharedStreamTail};
+use operit_util::stream::HotStream::{JournalEdit, SharedStreamTail, StreamJournal};
 pub use operit_util::stream::RevisableTextStream::{
     TerminalFailureState, TextStreamEvent, TextStreamEventType,
 };
@@ -43,7 +42,7 @@ pub enum AiResponseEvent {
 #[derive(Clone, Debug)]
 pub struct AiResponseState {
     parts: Vec<MessagePart>,
-    checkpoints: HashMap<String, (u64, Vec<MessagePart>)>,
+    checkpoints: HashMap<String, (u64, Arc<Vec<MessagePart>>)>,
     checkpointSequence: u64,
     committedParts: usize,
     timedParts: HashMap<String, i64>,
@@ -163,7 +162,7 @@ impl AiResponseState {
             AiResponseEvent::Checkpoint(id) => {
                 self.checkpointSequence += 1;
                 self.checkpoints
-                    .insert(id.clone(), (self.checkpointSequence, self.parts.clone()));
+                    .insert(id.clone(), (self.checkpointSequence, Arc::new(self.parts.clone())));
             }
             AiResponseEvent::Restore(id) => {
                 let (sequence, parts) = self
@@ -171,7 +170,7 @@ impl AiResponseState {
                     .get(id)
                     .ok_or_else(|| format!("Response checkpoint is missing: {id}"))?
                     .clone();
-                self.parts = parts;
+                self.parts = (*parts).clone();
                 self.timedParts.retain(|id, _| self.parts.iter().any(|part| part.partId == *id));
                 self.checkpoints.retain(|_, (saved, _)| *saved <= sequence);
             }
@@ -254,21 +253,21 @@ impl<T: AiResponseStream + ?Sized> AiResponseStream for Box<T> {
 /// A single replayable event channel owns both message updates and revision instructions.
 #[derive(Clone, Debug)]
 pub struct SharedAiResponseStream {
-    events: MutableSharedStreamImpl<AiResponseEvent>,
-    state: Arc<Mutex<AiResponseState>>,
-    failure: TerminalFailureState,
-    closed: Arc<AtomicBool>,
+    events: StreamJournal<AiResponseEvent, SharedResponseState>,
     timed: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct SharedResponseState {
+    response: AiResponseState,
+    failure: Option<String>,
 }
 
 impl Default for SharedAiResponseStream {
     /// Creates an empty event stream with exact ordered replay for late subscribers.
     fn default() -> Self {
         Self {
-            events: mutable_shared_stream(usize::MAX),
-            state: Default::default(),
-            failure: TerminalFailureState::new(),
-            closed: Arc::new(AtomicBool::new(false)),
+            events: StreamJournal::new(SharedResponseState::default(), usize::MAX),
             timed: false,
         }
     }
@@ -292,44 +291,56 @@ impl SharedAiResponseStream {
 
     /// Rejects updates after closure without modifying the finalized semantic snapshot.
     pub fn try_emit(&self, event: AiResponseEvent) -> bool {
-        let mut state = self.state.lock().expect("response state mutex poisoned");
-        if self.closed.load(Ordering::Acquire) {
-            return false;
+        let atMs = self.timed.then(operit_host_api::TimeUtils::currentTimeMillis);
+        let event = Arc::new(event);
+        self.events.update(|current, closed| {
+            if closed { return (false, None); }
+            let mut next = current.clone();
+            let state = &mut next.response;
+            if let Err(error) = state.apply(&event) {
+                next.failure = Some(error);
+                return (false, Some(Self::finish(next, atMs)));
+            }
+            let mut events = vec![event.clone()];
+            if let Some(atMs) = atMs.filter(|_| event.has_model_output()) {
+                let partId = match event.as_ref() {
+                    AiResponseEvent::Part(part) => Some(part.partId.as_str()),
+                    AiResponseEvent::TextDelta { partId, .. } => Some(partId.as_str()),
+                    _ => state.parts.last().map(|part| part.partId.as_str()),
+                };
+                if let Some(partId) = partId.filter(|id| !state.timedParts.contains_key(*id)) {
+                    let partId = partId.to_owned();
+                    state.timedParts.insert(partId.clone(), atMs);
+                    events.push(Arc::new(AiResponseEvent::Timing { partId, atMs, completed: false }));
+                }
+            }
+            (true, Some(JournalEdit { state: Some(Arc::new(next)), events, retain: true, close: false }))
+        })
+    }
+
+    /// Commits the completion mark together with closure.
+    fn finish(mut next: SharedResponseState, atMs: Option<i64>) -> JournalEdit<AiResponseEvent, SharedResponseState> {
+        let mut events = Vec::new();
+        if let (Some(atMs), Some(part)) = (atMs, next.response.parts.last()) {
+            let partId = part.partId.clone();
+            next.response.completion = Some((partId.clone(), atMs));
+            events.push(Arc::new(AiResponseEvent::Timing { partId, atMs, completed: true }));
         }
-        if let Err(error) = state.apply(&event) {
-            self.failure.set(error);
-            drop(state);
-            self.close();
-            return false;
-        }
-        let startedPart = if self.timed && event.has_model_output() {
-            let id = match &event {
-                AiResponseEvent::Part(part) => &part.partId,
-                AiResponseEvent::TextDelta { partId, .. } => partId,
-                _ => &state.parts.last().expect("response has a part").partId,
-            };
-            (!state.timedParts.contains_key(id)).then(|| id.clone())
-        } else { None };
-        let accepted = self.events.try_emit(event);
-        if let Some(partId) = startedPart {
-            let timing = AiResponseEvent::Timing { partId, atMs: operit_host_api::TimeUtils::currentTimeMillis(), completed: false };
-            state.apply(&timing).expect("timing preserves semantic state");
-            self.events.try_emit(timing);
-        }
-        accepted
+        JournalEdit { state: Some(Arc::new(next)), events, retain: true, close: true }
     }
 
     /// Subscribes at the snapshot boundary and reconstructs only still-restorable revisions.
     pub fn presentation(&self) -> (Vec<AiResponseEvent>, SharedStreamTail<AiResponseEvent>) {
         use AiResponseEvent::*;
-        let state = self.state.lock().expect("response state mutex poisoned");
+        let (snapshot, _, tail) = self.events.subscribe(false);
+        let state = &snapshot.response;
         let mut events = Vec::new();
         let mut previous = &state.parts[..state.committedParts];
         events.extend(previous.iter().cloned().map(Part));
         if !previous.is_empty() { events.push(RoundCommitted); }
         let mut checkpoints: Vec<_> = state.checkpoints.iter().collect();
         checkpoints.sort_by_key(|(_, (sequence, _))| *sequence);
-        let revisions = checkpoints.into_iter().map(|(id, (_, parts))| (Some(id), parts));
+        let revisions = checkpoints.into_iter().map(|(id, (_, parts))| (Some(id), parts.as_ref()));
         for (checkpoint, parts) in revisions.chain(std::iter::once((None, &state.parts))) {
             for (index, part) in parts.iter().enumerate().skip(state.committedParts) {
                 if previous.get(index) != Some(part) { events.push(Part(part.clone())); }
@@ -345,39 +356,34 @@ impl SharedAiResponseStream {
         if let Some((partId, atMs)) = &state.completion {
             events.push(Timing { partId: partId.clone(), atMs: *atMs, completed: true });
         }
-        (events, self.events.listen_tail())
+        (events, tail)
     }
 
     /// Returns a structured snapshot without serialization or reparsing.
     pub fn current_parts(&self) -> Vec<MessagePart> {
-        self.state
-            .lock()
-            .expect("response state mutex poisoned")
-            .parts
-            .clone()
+        self.events.state().response.parts.clone()
     }
 
     /// Ends event delivery after success, failure or cancellation.
     pub fn close(&self) {
-        let mut state = self.state.lock().expect("response state mutex poisoned");
-        if self.closed.swap(true, Ordering::AcqRel) { return; }
-        if self.timed {
-            let timing = AiResponseEvent::Timing { partId: state.parts.last().unwrap().partId.clone(), atMs: operit_host_api::TimeUtils::currentTimeMillis(), completed: true };
-            state.apply(&timing).expect("timing preserves semantic state");
-            self.events.try_emit(timing);
-        }
-        self.events.close();
+        let atMs = self.timed.then(operit_host_api::TimeUtils::currentTimeMillis);
+        self.events.update(|current, closed| ((), (!closed).then(|| Self::finish(current.clone(), atMs))));
     }
 
     /// Records the producer failure so incomplete content cannot be committed as success.
     pub fn set_terminal_failure(&self, error: String) {
-        self.failure.set(error);
+        self.events.update(|current, _| {
+            let mut next = current.clone();
+            next.failure = Some(error.clone());
+            ((), Some(JournalEdit { state: Some(Arc::new(next)), ..Default::default() }))
+        });
     }
 
     /// Returns the retained producer failure.
     pub fn terminal_failure(&self) -> Option<String> {
-        self.failure.get()
+        self.events.state().failure.clone()
     }
+
 }
 
 impl Stream for SharedAiResponseStream {
@@ -387,14 +393,18 @@ impl Stream for SharedAiResponseStream {
         &'a mut self,
         collector: &'a mut dyn FnMut(AiResponseEvent),
     ) -> CollectFuture<'a> {
-        self.events.collect(collector)
+        Box::pin(async move {
+            let (_, history, mut tail) = self.events.subscribe(true);
+            for event in history { collector(event); }
+            while let Some(event) = tail.recv().await { collector(event); }
+        })
     }
 }
 
 impl AiResponseStream for SharedAiResponseStream {
     /// Reports a producer failure to every consumer.
     fn terminal_failure(&self) -> Option<String> {
-        self.failure.get()
+        SharedAiResponseStream::terminal_failure(self)
     }
 }
 
@@ -470,12 +480,12 @@ mod tests {
         stream.emit(AiResponseEvent::RoundCommitted);
         stream.close();
         let mut replayed = AiResponseState::default();
-        for event in stream.events.replay_cache() { replayed.apply(&event).unwrap(); }
+        for event in stream.events.replay() { replayed.apply(&event).unwrap(); }
         assert_eq!(replayed.parts(), stream.current_parts());
         assert!(replayed.parts().iter().all(|part| part.attributes.is_empty()));
         let restored: Vec<MessagePart> = serde_json::from_str(&serde_json::to_string(replayed.parts()).unwrap()).unwrap();
         assert_eq!(restored, stream.current_parts());
-        assert!(stream.events.replay_cache().iter().any(|event| matches!(event, AiResponseEvent::Timing { completed: true, .. })));
+        assert!(stream.events.replay().iter().any(|event| matches!(event, AiResponseEvent::Timing { completed: true, .. })));
         let completed = stream.current_parts();
         stream.close();
         assert!(!stream.try_emit(AiResponseEvent::text("late")));
@@ -500,4 +510,41 @@ mod tests {
         state.apply(&AiResponseEvent::Part(call)).unwrap();
         assert!(state.apply(&delta).is_err());
     }
+
+    /// Replays the same semantic state whether the consumer attaches during publication or afterward.
+    #[test]
+    fn concurrent_presentation_matches_closed_state() {
+        use std::future::Future;
+        use std::sync::Barrier;
+        use std::task::{Context, Poll, Waker};
+
+        let stream = SharedAiResponseStream::new();
+        let barrier = Barrier::new(3);
+        let (history, mut tail) = std::thread::scope(|scope| {
+            for text in ["a", "b"] {
+                let stream = &stream;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    for _ in 0..64 { assert!(stream.try_emit(AiResponseEvent::text(text))); }
+                });
+            }
+            barrier.wait();
+            stream.presentation()
+        });
+        stream.close();
+        let mut state = AiResponseState::default();
+        for event in history { state.apply(&event).unwrap(); }
+        loop {
+            let mut recv = std::pin::pin!(tail.recv());
+            match recv.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(Some(event)) => state.apply(&event).unwrap(),
+                Poll::Ready(None) => break,
+                Poll::Pending => panic!("closed response has a pending tail"),
+            }
+        }
+        assert_eq!(state.parts(), stream.current_parts());
+        assert_eq!(state.parts()[0].content.len(), 128);
+    }
+
 }

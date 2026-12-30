@@ -1,3 +1,4 @@
+use super::AIService::InputEstimate;
 use super::ApiKeyProvider::KeyGetter;
 use async_trait::async_trait;
 use http::header::{HeaderName, HeaderValue, CONTENT_TYPE};
@@ -369,6 +370,16 @@ macro_rules! delegate_provider_method {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for OpenCodeProvider {
+    /// Applies the profile settings to the transport used for model requests.
+    fn set_http_options(&mut self, options: operit_model::ModelConfigData::ProviderHttpOptions) {
+        match &mut self.delegate {
+            OpenCodeDelegate::Chat(p) => p.inner.set_http_options(options),
+            OpenCodeDelegate::Responses(p) => p.inner.set_http_options(options),
+            OpenCodeDelegate::Claude(p) => p.inner.set_http_options(options),
+            OpenCodeDelegate::Gemini(p) => p.inner.set_http_options(options),
+        }
+    }
+
     /// Reads the server usage from the selected wire protocol.
     fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
         match &self.delegate {
@@ -467,17 +478,13 @@ impl AIService for OpenCodeProvider {
         }
     }
 
-    /// Calculates input tokens with the selected protocol provider.
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[operit_model::PromptTurn::PromptTurn],
-        available_tools: &[operit_model::ToolPrompt::ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
         match &self.delegate {
-            OpenCodeDelegate::Chat(provider) => provider.calculate_input_tokens(chat_history, available_tools).await,
-            OpenCodeDelegate::Responses(provider) => provider.calculate_input_tokens(chat_history, available_tools).await,
-            OpenCodeDelegate::Claude(provider) => provider.calculate_input_tokens(chat_history, available_tools).await,
-            OpenCodeDelegate::Gemini(provider) => provider.calculate_input_tokens(chat_history, available_tools).await,
+            OpenCodeDelegate::Chat(provider) => provider.estimate_input(request).await,
+            OpenCodeDelegate::Responses(provider) => provider.estimate_input(request).await,
+            OpenCodeDelegate::Claude(provider) => provider.estimate_input(request).await,
+            OpenCodeDelegate::Gemini(provider) => provider.estimate_input(request).await,
         }
     }
 

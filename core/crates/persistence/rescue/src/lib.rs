@@ -12,7 +12,9 @@ use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 pub mod archive;
+pub mod plugins;
 pub mod secrets;
+pub mod snapshot;
 
 pub const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_METADATA_BYTES: u64 = 16 * 1024 * 1024;

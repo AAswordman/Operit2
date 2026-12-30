@@ -126,7 +126,22 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
   bool _documentsChanged = false;
   bool _refreshingDocuments = false;
   int _filesListingRevision = 0;
-  final _fileClipboard = WorkspaceFileClipboard();
+  late final _fileClipboard = WorkspaceFileClipboard(
+    publishFile: (path, cut) => _coreClients.application
+        .workspaceService()
+        .copyWorkspaceFileToClipboard(
+          chatId: widget.currentChatId!,
+          relativePath: path,
+          cut: cut,
+        ),
+    importFiles: (directory, paths, cut) =>
+        _coreClients.application.workspaceService().pasteWorkspaceFiles(
+          chatId: widget.currentChatId!,
+          relativePath: directory,
+          paths: paths,
+          cut: cut,
+        ),
+  );
   bool _workspaceUnbindDialogOpen = false;
   final Map<(String, String), WorkspaceTerminalSessionInfo>
   _remoteTerminalEntries = {};

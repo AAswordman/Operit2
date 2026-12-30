@@ -93,6 +93,12 @@ public final class OperitKeepAlivePlugin implements FlutterPlugin, MethodChannel
         return true;
     }
 
+    /** Removes one-shot work navigation from a consumed or restored launch intent. */
+    public static void clearWorkActivation(Intent intent) {
+        intent.removeExtra(WorkNotificationPresenter.WORK_ID);
+        intent.removeExtra(WorkNotificationPresenter.ACTIVATION);
+    }
+
     /** Queues cold-start and existing-window activations until Dart installs its receiver. */
     @Override
     public boolean onNewIntent(Intent intent) {
@@ -102,8 +108,7 @@ public final class OperitKeepAlivePlugin implements FlutterPlugin, MethodChannel
         if (workId == null || workId.isEmpty() || encodedActivation == null || encodedActivation.isEmpty()) {
             throw new IllegalArgumentException("Work activation requires execution and route identity");
         }
-        intent.removeExtra(WorkNotificationPresenter.WORK_ID);
-        intent.removeExtra(WorkNotificationPresenter.ACTIVATION);
+        clearWorkActivation(intent);
         Map<String, Object> action = new LinkedHashMap<>();
         action.put("workId", workId);
         Map<String, Object> activation = new LinkedHashMap<>();

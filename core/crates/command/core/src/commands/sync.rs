@@ -2,13 +2,13 @@ use crate::output::CoreCommandOutput;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
 
 /// Runs persistent-synchronization recovery commands.
-pub fn run_sync_command(
+pub async fn run_sync_command(
     application: &mut OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("reset-transactions") if args.len() == 1 => reset_transactions(application, output),
+        Some("reset-transactions") if args.len() == 1 => reset_transactions(application, output).await,
         _ => {
             print_sync_usage(output);
             Ok(())
@@ -18,11 +18,11 @@ pub fn run_sync_command(
 
 /// Replaces synchronization history with the current materialized business data.
 /// Recovery for stuck immutable-operation conflicts; retained data never moves.
-fn reset_transactions(
+async fn reset_transactions(
     application: &OperitApplication,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let result = application.syncResetTransactions()?;
+    let result = application.syncResetTransactions().await?;
     let owners = result["owners"].as_u64().unwrap_or(0);
     let files = result["files"].as_u64().unwrap_or(0);
     output.push_stdout_line(format!(

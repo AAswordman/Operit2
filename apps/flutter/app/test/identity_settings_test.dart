@@ -51,10 +51,20 @@ void main() {
           if (rejectWrite) {
             throw PlatformException(code: 'TEST_WRITE_REJECTED');
           }
-          persisted = LocalRuntimeStorageConfig.fromJson(
-            jsonDecode(call.arguments as String) as Map<String, Object?>,
-          );
+          final value =
+              jsonDecode(call.arguments as String) as Map<String, Object?>;
+          expect(value['expectedUpdatedAt'], persisted.updatedAt);
+          persisted = LocalRuntimeStorageConfig.fromJson(value);
           return jsonEncode({'ok': true});
+        case 'localRuntimeStoragePaths':
+          final args = call.arguments as Map<Object?, Object?>;
+          return <Object?, Object?>{
+            'runtimeRoot': args['runtimeRoot'],
+            'workspaceRoot': args['workspaceRoot'],
+            'sameDirectory': false,
+          };
+        case 'switchRuntimeIdentity':
+          return jsonEncode({'ok': true, 'restartRequired': true});
         case 'restartApplication':
           return null;
         default:

@@ -6,7 +6,7 @@
 use esp_idf_svc::mdns::EspMdns;
 use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
 use operit_host_api::ServiceDiscovery::{
-    DiscoveredService, DiscoveryAdvertisement, DiscoveryCallback, DiscoverySubscription,
+    DiscoveryAdvertisement, DiscoveryCallback, DiscoverySnapshot, DiscoverySubscription,
     ServiceAdvertisement, ServiceDiscoveryHost,
 };
 use operit_host_api::{HostError, HostResult};
@@ -191,7 +191,8 @@ impl ServiceDiscoveryHost for Esp32ServiceDiscoveryHost {
             .unwrap_or(&service.instance);
         self.advertisePort(node_id, display_name, service.port)
     }
-    fn discover(&self, _serviceType: &str, _timeoutMs: u64) -> HostResult<Vec<DiscoveredService>> {
+    /// Starts the discovery query for this Host.
+    fn startDiscovery<'a>(&'a self, _serviceType: &'a str) -> HostResult<DiscoverySnapshot<'a>> {
         Err(HostError::new("ESP32 discovery browser is not implemented"))
     }
     fn subscribe(

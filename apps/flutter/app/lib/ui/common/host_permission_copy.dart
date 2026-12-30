@@ -51,6 +51,10 @@ bool canRequestHostPermission(String action, String status) =>
     title: l10n.hostPermissionBatteryOptimizationTitle,
     description: l10n.hostPermissionBatteryOptimizationDescription,
   ),
+  'android.defaultAssistant' => (
+    title: l10n.hostPermissionDefaultAssistantTitle,
+    description: l10n.hostPermissionDefaultAssistantDescription,
+  ),
   'android.accessibility' => (
     title: l10n.hostPermissionAccessibilityTitle,
     description: l10n.hostPermissionAccessibilityDescription,

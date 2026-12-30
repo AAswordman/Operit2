@@ -9,6 +9,11 @@
 
 constexpr const gchar *kLinuxWebViewInstanceKey = "webview_all_linux_instance";
 
+struct BrowserSetting {
+  gboolean overridden;
+  gboolean original;
+};
+
 class DownloadPolicy;
 
 struct _WebviewAllLinuxPlugin {
@@ -54,6 +59,12 @@ typedef struct {
   gboolean horizontal_scrollbar_enabled;
   gboolean zoom_enabled;
   DownloadPolicy *download_policy;
+  BrowserSetting dom_storage;
+  BrowserSetting automatic_windows;
+  BrowserSetting file_access_from_file_urls;
+  BrowserSetting universal_access_from_file_urls;
+  BrowserSetting media_gesture;
+  gint original_autoplay_policy;
   gint media_playback_requires_user_gesture;
   const gchar *over_scroll_behavior;
   gint frame_x;

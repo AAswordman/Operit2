@@ -5,6 +5,7 @@ use operit_host_api::{
     HttpDownloadResult, HttpImageDelivery, HttpResponseHead, HttpStreamChunkCallback,
     HttpStreamClosedCallback, HttpStreamHost, HttpStreamOpenedCallback, HttpStreamResponseCallback,
 };
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 struct StreamingHost {

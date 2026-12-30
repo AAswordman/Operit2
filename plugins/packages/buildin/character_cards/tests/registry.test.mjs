@@ -26,6 +26,23 @@ test("chat context projection publishes identity only while its menu renders thr
   assert.deepEqual(sections.find(section => section.id === "card:operit").chatIds, ["chat-3"]);
 });
 
+/** Keeps per-card user overrides private to that chat and sizes only framed participants. */
+test("chat avatar settings follow frame changes and member selection", () => {
+  const api = loadModule("src/ui-contributions.ts"), directory = fixture().snapshot;
+  const card = directory.cards[0];
+  card.userName = "Alex";
+  card.userAvatar = { avatarUri: "user.gif", avatarFrameUri: "frame.webp" };
+  card.avatarUri = "ai.gif";
+  card.avatarFrameUri = "moon.webp";
+  const avatars = selection => plain(api.contextActions({ editor: "edit" }, { chatId: null, selection }, directory)).avatars;
+  assert.deepEqual(avatars("card:operit"), { userName: "Alex", userAvatarUri: "user.gif", userFramed: true, framedAiAvatarUris: ["ai.gif"] });
+  assert.deepEqual(avatars("group:group-one"), { userName: null, userAvatarUri: null, userFramed: false, framedAiAvatarUris: ["ai.gif"] });
+  assert.equal(avatars("card:travel"), undefined);
+  card.avatarFrameUri = null;
+  card.userAvatar.avatarFrameUri = null;
+  assert.deepEqual(avatars("card:operit"), { userName: "Alex", userAvatarUri: "user.gif", userFramed: false, framedAiAvatarUris: [] });
+});
+
 /** Builds a real SDK-shaped command event for parser/help checks without business persistence. */
 function commandEvent(name, args) {
   return { event: "core_command", eventName: "core_command", eventPayload: { commandId: name, commandName: name, args, json: true } };

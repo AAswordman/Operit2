@@ -11,6 +11,12 @@ function dispatchComposeDslAction(actionRequest) {
   var activeCallRuntime = typeof root.__operit_call_runtime_ref === 'object' && root.__operit_call_runtime_ref ? root.__operit_call_runtime_ref : null;
   var request = actionRequest && typeof actionRequest === 'object' ? actionRequest : {};
   var responseSink = requireComposeResponseSink(activeCallRuntime);
+  // A host event can arrive after its instance was removed by another commit.
+  // Complete only that command, without consuming another action's navigation.
+  if (typeof request.__action_id === 'string' && bundle.actions.isExpired(request.__action_id.trim())) {
+    responseSink.sendComposeResponse('final', bundle.composition.response('final', undefined, []));
+    return null;
+  }
   var runtimeOptions = Object.assign({}, request);
   if (activeCallRuntime) {
     runtimeOptions.__operit_call_runtime = activeCallRuntime;

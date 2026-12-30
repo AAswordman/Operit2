@@ -11,6 +11,7 @@ enum ToolPkgDependencyState {
   missing,
   incompatible,
   disabled,
+  paused,
   blocked,
   cycle;
 
@@ -21,6 +22,7 @@ enum ToolPkgDependencyState {
     incompatible =>
       AppLocalizationContext.current.uiToolPkgDependencyGraphLabel2,
     disabled => AppLocalizationContext.current.extensionDependencyDisabled,
+    paused => AppLocalizationContext.current.extensionDependencySuspendedBy,
     blocked => AppLocalizationContext.current.uiToolPkgDependencyGraphLabel3,
     cycle => AppLocalizationContext.current.uiToolPkgDependencyGraphLabel4,
   };
@@ -106,6 +108,7 @@ class ToolPkgDependencyGraph {
       if (!ExtensionCatalogController.isEnabled(entry)) {
         return ToolPkgDependencyState.disabled;
       }
+      if (entry.runtimeState == 'paused') return ToolPkgDependencyState.paused;
       final nextPath = {...path, id};
       for (final requirement
           in manifests[id]?.requires ??

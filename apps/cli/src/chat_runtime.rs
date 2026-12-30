@@ -69,14 +69,11 @@ async fn list_chats_with_core(core: &mut CliCore) -> Result<(), String> {
     Ok(())
 }
 
+/// Displays the requested chat without reselecting it in the shared runtime.
 async fn show_chat_with_core(core: &mut CliCore, args: &[String]) -> Result<(), String> {
     let chatId = args
         .get(0)
         .ok_or_else(|| "usage: operit2 chat show <chat-id> [--runtime]".to_string())?;
-    core.chat_runtime_holder_main()
-        .switchChat(chatId.clone())
-        .await
-        .map_err(|error| error.to_string())?;
     let chat = core
         .chat_runtime_holder_main()
         .chatHistoriesFlowSnapshot()
@@ -142,7 +139,7 @@ async fn rollback_chat_with_core(core: &mut CliCore, args: &[String]) -> Result<
         .map_err(|error| error.to_string())?;
     match rolledBack {
         Some(message) => println!("rolled back to message: {messageTimestamp}\n{message}"),
-        None => println!("rollback skipped: message must exist and be a user message, and its workspace snapshot must still be available (only the latest editing turn is kept; use Git for older changes)"),
+        None => println!("rollback skipped: message must exist and be a user message"),
     }
     Ok(())
 }

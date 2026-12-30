@@ -1,7 +1,7 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Memory, MemoryGraphPage, MemoryLink, MemorySearchDebug } from "./model";
-import { memoryUi } from "./ui-memory-controls";
-import { readUiImport, uiNumber, uiRequest, uiState } from "./ui-controls";
+import { uiFeedback, InputError } from "./ui-feedback";
+import { nativeUi, readUiImport, uiNumber, uiRequest, uiState } from "./ui-controls";
 import { renderMemoryGraph } from "./ui-memory-graph";
 import { renderMemorySettings } from "./ui-memory-settings";
 import { text, format } from "./lang.js";
@@ -23,14 +23,14 @@ export const MEMORY_GRAPH_EDGE_LIMIT = 1000;
 export function renderMemoryWorkspace(ctx: ComposeDslContext, target: MemoryTarget, close: () => void, instance: string): ComposeNode {
   const key = instance + ":" + target.ownerKey;
   const { state, live, update } = uiState<WorkspaceState>(ctx, key, { data: null, panel: target.initial === "settings" ? { type: "settings" } : target.initial === "profile" ? { type: "profile", content: "", loaded: false } : null, busy: false, error: "", notice: "", query: "", appliedQuery: "", folders: [], folder: "*", page: 0, searchResult: null, selected: null, selectedEdge: null, linkSource: null, linking: false, panelSequence: 0 });
-  const ui = memoryUi(ctx, !state.busy), ownerKey = target.ownerKey;
+  const ui = nativeUi(ctx, !state.busy), ownerKey = target.ownerKey;
   const alive = ctx.useRef(key + ":alive", true);
   ctx.useEffect(key + ":lifetime", () => { alive.current = true; return () => { alive.current = false; }; }, []);
   /** Serializes operations and ignores completion after this owner has left the composition. */
   async function act(operation: () => Promise<void>): Promise<void> {
     if (live.current.busy || !alive.current) return;
     update({ busy: true, error: "", notice: "" });
-    try { await operation(); } catch (error) { if (alive.current) update({ error: String(error) }); }
+    try { await operation(); } catch (error) { if (alive.current) update({ error: uiFeedback(error, live.current.panel?.type === "import" ? "importFileFailed" : "actionFailed") }); }
     finally { if (alive.current) update({ busy: false }); }
   }
   /** Opens a fresh native panel and removes the graph WebView from the tree. */
@@ -87,14 +87,18 @@ export function renderMemoryWorkspace(ctx: ComposeDslContext, target: MemoryTarg
   /** Commits one native draft through the same validated service used by tools. */
   async function saveMemory(): Promise<void> {
     await act(async () => { const panel = live.current.panel; if (panel?.type !== "memory") return; const draft = panel.draft;
-      await uiRequest({ action: "saveMemory", ownerKey, ...draft, credibility: uiNumber(draft.credibility, "可信度", 0, 1), importance: uiNumber(draft.importance, "重要性", 0, 1) });
+      if (!draft.title.trim()) throw new InputError(format("requiredField", text("name")));
+      await uiRequest({ action: "saveMemory", ownerKey, ...draft,
+        credibility: uiNumber(draft.credibility, text("credibility"), 0, 1),
+        importance: uiNumber(draft.importance, text("importance"), 0, 1),
+      });
       await refresh(0); if (alive.current) update({ panel: null, notice: text("memorySaved") });
     });
   }
   /** Commits a complete relationship and preserves service-assigned identities. */
   async function saveLink(): Promise<void> {
-    await act(async () => { const panel = live.current.panel; if (panel?.type !== "link") return; const draft = panel.draft, weight = uiNumber(draft.weight, "关系强度", 0, 1);
-      if (draft.linkType.trim() === "" || draft.sourceTitle === "" || draft.targetTitle === "" || draft.sourceTitle === draft.targetTitle) throw new Error("请选择两条不同记忆并填写关系类型");
+    await act(async () => { const panel = live.current.panel; if (panel?.type !== "link") return; const draft = panel.draft, weight = uiNumber(draft.weight, text("linkWeight"), 0, 1);
+      if (draft.linkType.trim() === "" || draft.sourceTitle === "" || draft.targetTitle === "" || draft.sourceTitle === draft.targetTitle) throw new InputError(text("invalidLink"));
       await uiRequest(draft.id === null ? { action: "createLink", ownerKey, sourceTitle: draft.sourceTitle, targetTitle: draft.targetTitle, linkType: draft.linkType, weight, description: draft.description } : { action: "updateLink", ownerKey, linkId: draft.id, linkType: draft.linkType, weight, description: draft.description });
       await refresh(); if (alive.current) update({ panel: null, linking: false, notice: text("linkSaved") });
     });
@@ -191,7 +195,7 @@ export function renderMemoryWorkspace(ctx: ComposeDslContext, target: MemoryTarg
         ...(state.panel === null ? [renderMemoryGraph(ctx, key + ":canvas", { data: projection, selected: state.linkSource ?? state.selected, selectedEdge: state.selectedEdge, theme: ctx.Theme.getCurrent() }, {
           loading: text("loadingMemoryGraph"), zoomIn: text("zoomIn"),
           zoomOut: text("zoomOut"), fit: text("fitToCanvas"),
-        }, select, error => update({ error }))] : []),
+        }, select, () => update({ error: text("memoryGraphFailedToLoadEditingIsDisabled") }))] : []),
         ctx.UI.Box({ modifier: ctx.Modifier.align("bottomEnd"), padding: 16 }, ctx.UI.FloatingActionButton({ key: "memory-create", shape: { cornerRadius: 16 }, icon: "Add", text: text("newMemory"), onClick: () => editMemory(null) })),
       ]);
       body = ctx.UI.Column({ fillMaxSize: true }, [filters, ...(state.busy ? [ctx.UI.LinearProgressIndicator({ fillMaxWidth: true })] : []), canvas, inspector]);
@@ -217,5 +221,5 @@ export function renderMemoryWorkspace(ctx: ComposeDslContext, target: MemoryTarg
     layers.push(ui.dialog("memory-form-dialog", title, formBody, [ui.button("memory-form-cancel", text("cancel"), back), submit], back, panel.type === "memory" || panel.type === "profile" || panel.type === "export" ? "large" : confirmation || panel.type === "import" ? "compact" : "normal", undefined, panel.type === "import" ? 360 : panel.type === "memory" ? (panel.advanced ? 770 : 440) : undefined,
       confirmation ? "DeleteOutline" : panel.type === "profile" ? "AccountBoxOutlined" : panel.type === "link" ? "Link" : "EditOutlined"));
   }
-  return ctx.UI.Box({ key: "memory-workspace-root", fillMaxSize: true, modifier: ui.measure, onLoad: load }, layers);
+  return ctx.UI.Box({ key: "memory-workspace-root", fillMaxSize: true, onLoad: load }, layers);
 }

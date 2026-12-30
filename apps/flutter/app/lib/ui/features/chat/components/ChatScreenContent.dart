@@ -19,7 +19,9 @@ import '../viewmodel/ChatViewModel.dart';
 import '../tts/TtsPlaybackController.dart';
 import '../voice_input/ChatVoiceInputSession.dart';
 import 'ChatArea.dart';
+import 'ChatReplyStatus.dart';
 import 'NewChatIntro.dart';
+import 'part/ChatActivityRowStyle.dart';
 import 'ChatLayoutMetrics.dart';
 import 'ChatMultiSelectBar.dart';
 import 'ChatScrollNavigator.dart';
@@ -28,7 +30,6 @@ import 'share/ChatShareImageGenerator.dart';
 import 'share/ChatShareImagePreviewDialog.dart';
 import 'style/input/agent/AgentChatInputSection.dart';
 import 'style/input/classic/ClassicChatInputSection.dart';
-import 'style/input/common/InputProcessingStatusLane.dart';
 import 'style/input/common/ChatAttachmentMenuPopup.dart';
 import 'style/input/common/ChatRouteStatusHint.dart';
 import 'style/input/common/PendingQueueMessageItem.dart';
@@ -39,6 +40,7 @@ class ChatScreenContent extends StatelessWidget {
     super.key,
     required this.messagesListenable,
     required this.loading,
+    this.onCancelSyncSend,
     required this.errorMessage,
     required this.messageController,
     required this.inputFocusNode,
@@ -127,6 +129,7 @@ class ChatScreenContent extends StatelessWidget {
   /// Reads the latest transcript for actions without rebuilding the composer.
   List<ChatUiMessage> get messages => messagesListenable.value;
   final bool loading;
+  final VoidCallback? onCancelSyncSend;
   final String? errorMessage;
   final TextEditingController messageController;
   final FocusNode inputFocusNode;
@@ -215,7 +218,6 @@ class ChatScreenContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final themePreferenceSnapshot = OperitTheme.of(
       context,
     ).themePreferenceSnapshot;
@@ -245,71 +247,35 @@ class ChatScreenContent extends StatelessWidget {
             child: Column(
               children: <Widget>[
                 Expanded(
-                  child:
-                      ValueListenableSelector<
-                        core_proxy.InputProcessingState,
-                        bool
-                      >(
-                        valueListenable: inputProcessingStateListenable,
-                        select: (state) =>
-                            state.isProcessing &&
-                            !inputProcessingStatusExcluded(state),
-                        builder: (context, hasVisibleStatus) {
-                          final statusLaneInset =
-                              _inputProcessingStatusLaneInset(
-                                themePreferenceSnapshot,
-                                hasVisibleStatus: hasVisibleStatus,
-                              );
-                          return ValueListenableBuilder<List<ChatUiMessage>>(
-                            valueListenable: messagesListenable,
-                            builder: (context, _, _) => Stack(
-                              fit: StackFit.expand,
-                              children: <Widget>[
-                                IgnorePointer(
-                                  ignoring: isPreparingChatSwitch,
-                                  child: Opacity(
-                                    opacity: isPreparingChatSwitch ? 0 : 1,
-                                    child: _buildChatArea(
-                                      context,
-                                      bottomContentInset: statusLaneInset,
-                                    ),
-                                  ),
-                                ),
-                                Positioned.fill(
-                                  child: IgnorePointer(
-                                    child: NewChatIntroOverlay(
-                                      currentChatId: currentChatId,
-                                      isChatEmpty:
-                                          !loading &&
-                                          messages.isEmpty &&
-                                          errorMessage == null,
-                                      isSwitching:
-                                          loading || isPreparingChatSwitch,
-                                    ),
-                                  ),
-                                ),
-                                if (!isPreparingChatSwitch &&
-                                    statusLaneInset > 0)
-                                  Positioned(
-                                    left: 0,
-                                    right: 0,
-                                    bottom: 0,
-                                    child: _buildInputProcessingStatusLane(
-                                      themePreferenceSnapshot,
-                                      textStyle: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: theme.colorScheme.onSurface
-                                                .withValues(alpha: 0.8),
-                                          ),
-                                    ),
-                                  ),
-                                if (isPreparingChatSwitch)
-                                  const M3LoadingPane(size: 42),
-                              ],
+                  child: ValueListenableBuilder<List<ChatUiMessage>>(
+                    valueListenable: messagesListenable,
+                    builder: (context, _, _) => Stack(
+                      fit: StackFit.expand,
+                      children: <Widget>[
+                        IgnorePointer(
+                          ignoring: isPreparingChatSwitch,
+                          child: Opacity(
+                            opacity: isPreparingChatSwitch ? 0 : 1,
+                            child: _buildChatAreaWithStatus(),
+                          ),
+                        ),
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: NewChatIntroOverlay(
+                              currentChatId: currentChatId,
+                              isChatEmpty:
+                                  !loading &&
+                                  messages.isEmpty &&
+                                  errorMessage == null,
+                              isSwitching: loading || isPreparingChatSwitch,
                             ),
-                          );
-                        },
-                      ),
+                          ),
+                        ),
+                        if (isPreparingChatSwitch)
+                          const M3LoadingPane(size: 42),
+                      ],
+                    ),
+                  ),
                 ),
                 if (!isPreparingChatSwitch && toolPermissionRequests.isNotEmpty)
                   Align(
@@ -332,6 +298,31 @@ class ChatScreenContent extends StatelessWidget {
                           onRespond: onToolPermissionDecision,
                         ),
                       ),
+                    ),
+                  ),
+                if (onCancelSyncSend != null && showInput && !isMultiSelectMode)
+                  Semantics(
+                    liveRegion: true,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            context.l10n.chatSendAfterSync,
+                            style: ChatActivityRowStyle.textStyle(context).copyWith(
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: onCancelSyncSend,
+                          style: TextButton.styleFrom(
+                            textStyle: ChatActivityRowStyle.textStyle(context),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          child: Text(context.l10n.cancel),
+                        ),
+                      ],
                     ),
                   ),
                 // Keep the input subtree mounted during chat switches: tearing
@@ -493,15 +484,49 @@ class ChatScreenContent extends StatelessWidget {
     };
   }
 
+  /// Only retry and failure transitions affect the transcript, not tool progress.
+  Widget _buildChatAreaWithStatus() {
+    return ValueListenableSelector<
+      core_proxy.InputProcessingState,
+      core_proxy.InputProcessingState?
+    >(
+      valueListenable: inputProcessingStateListenable,
+      select: (state) => switch (state.tag) {
+        'Retrying' || 'Error' => state,
+        _ => null,
+      },
+      builder: _buildChatArea,
+    );
+  }
+
   /// Builds the scrollable chat area with message-level actions.
   Widget _buildChatArea(
-    BuildContext context, {
-    required double bottomContentInset,
-  }) {
+    BuildContext context,
+    core_proxy.InputProcessingState? status,
+  ) {
+    final chatId = currentChatId;
     return ChatArea(
       messages: messages,
       isLoading: loading,
       errorMessage: errorMessage,
+      replyStatus:
+          status == null ||
+              chatId == null ||
+              hasNewerDisplayHistory ||
+              errorMessage != null
+          ? null
+          : ChatReplyStatus(
+              key: ValueKey(chatId),
+              message: status.message,
+              attempt: status.tag == 'Retrying' ? status.attempt : null,
+              onContinue:
+                  status.isError && !loading && showInput && !isMultiSelectMode
+                  ? () => viewModel.continueReply(
+                      chatId,
+                      context.l10n.chatContinueReply,
+                    )
+                  : null,
+            ),
       scrollController: scrollController,
       currentChatId: currentChatId,
       fileDirectory: fileDirectory,
@@ -540,48 +565,7 @@ class ChatScreenContent extends StatelessWidget {
       selectedMessageTimestamps: selectedMessageTimestamps,
       hasCustomBackground:
           backgroundUri != null && backgroundUri!.trim().isNotEmpty,
-      bottomContentInset: bottomContentInset,
-    );
-  }
-
-  /// Resolves the transcript space reserved for the status overlay.
-  double _inputProcessingStatusLaneInset(
-    ThemePreferenceSnapshot snapshot, {
-    bool hasVisibleStatus = true,
-  }) {
-    if (isPreparingChatSwitch ||
-        isMultiSelectMode ||
-        !snapshot.showInputProcessingStatus ||
-        !hasVisibleStatus) {
-      return 0;
-    }
-    return inputProcessingStatusLaneHeight;
-  }
-
-  /// Builds the status lane floating over the bottom of the transcript.
-  Widget _buildInputProcessingStatusLane(
-    ThemePreferenceSnapshot snapshot, {
-    required TextStyle? textStyle,
-  }) {
-    return Align(
-      alignment: Alignment.bottomCenter,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: snapshot.bubbleWideLayoutEnabled
-              ? chatWideContentMaxWidth
-              : chatContentMaxWidth,
-        ),
-        child: ValueListenableBuilder<core_proxy.InputProcessingState>(
-          valueListenable: inputProcessingStateListenable,
-          builder: (context, state, _) => InputProcessingStatusLane(
-            visible:
-                state.isProcessing && !inputProcessingStatusExcluded(state),
-            isSummarizing: state.tag == 'Summarizing',
-            status: inputProcessingStatusText(context.l10n, state),
-            textStyle: textStyle,
-          ),
-        ),
-      ),
+      bottomContentInset: 0,
     );
   }
 

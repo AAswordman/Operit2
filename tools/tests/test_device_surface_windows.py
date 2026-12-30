@@ -92,6 +92,21 @@ class WindowsDeviceSurfaceTests(unittest.TestCase):
         subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File", "build_automation.ps1", cls.provider],
                        cwd=ROOT / "hosts/windows", check=True, timeout=30)
 
+    def test_repeated_desktop_pointer_input(self):
+        """Exercise desktop input on the persistent worker without clicking or moving the pointer away."""
+        user = ctypes.windll.user32
+        point = wintypes.POINT()
+        self.assertTrue(user.GetPhysicalCursorPos(ctypes.byref(point)))
+        if user.MonitorFromPoint(point, 0) != user.MonitorFromPoint(wintypes.POINT(0, 0), 0):
+            self.skipTest("The pointer is outside the primary display")
+        move = {"type": "pointer", "phase": "move", "x": point.x, "y": point.y}
+        requests = [{"operation": "surface_worker", "parameters": {}},
+                    *[{"operation": "interact_surface", "parameters": {"inputs": [move]}} for _ in range(2)]]
+        result = subprocess.run([self.provider],
+            input="".join(json.dumps(r) + "\n" for r in requests), capture_output=True, text=True, encoding="utf-8", timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [{"result": {}}] * 2)
+
     def test_persistent_capture_and_input_release(self):
         """Keep one initialized process across two captures and a no-op release."""
         requests = [

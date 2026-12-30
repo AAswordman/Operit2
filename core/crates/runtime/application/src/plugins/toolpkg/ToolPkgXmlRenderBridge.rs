@@ -1,5 +1,8 @@
+use crate::plugins::PluginSnapshot::PluginSnapshot;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_XML_RENDER;
 use operit_plugin_sdk::toolpkg::ToolPkgHookModels::ToolPkgXmlRenderHookObjectResult;
@@ -20,19 +23,19 @@ struct XmlRenderState {
     runtime: ToolPkgBridgeRuntime,
 }
 
-static XML_RENDER_STATES: OnceLock<Mutex<HashMap<usize, Arc<XmlRenderState>>>> = OnceLock::new();
+static XML_RENDER_STATES: PluginSnapshot<HashMap<usize, Arc<XmlRenderState>>> = PluginSnapshot::empty();
 
 /// Returns the state registered for this tool handler's runtime.
 #[allow(non_snake_case)]
 fn stateFor(handler: &AIToolHandler) -> Option<Arc<XmlRenderState>> {
-    let states = XML_RENDER_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let states = &XML_RENDER_STATES;
     let key = handler.registryKey();
-    states.lock().expect("toolpkg xml render states mutex poisoned").get(&key).cloned()
+    states.load().get(&key).cloned()
 }
 
 /// Owns the committed XML hooks and publishes invalidations after their replacement.
 struct XmlRenderHookRegistry {
-    hooks: Mutex<Vec<ToolPkgXmlRenderHookRegistration>>,
+    hooks: PluginSnapshot<Vec<ToolPkgXmlRenderHookRegistration>>,
     revision: MutableStateFlow<i64>,
 }
 
@@ -40,22 +43,22 @@ impl XmlRenderHookRegistry {
     /// Creates an empty registry with an observable initial revision.
     fn new() -> Self {
         Self {
-            hooks: Mutex::new(Vec::new()),
+            hooks: PluginSnapshot::new(Vec::new()),
             revision: MutableStateFlow::new(0),
         }
     }
 
-    /// Commits changed hooks before notifying observers, without holding the hook lock.
+    /// Commits changed hooks before notifying observers, before publishing the revision.
     fn replace(&self, hooks: Vec<ToolPkgXmlRenderHookRegistration>) {
-        {
-            let mut current = self
-                .hooks
-                .lock()
-                .expect("toolpkg xml render hook mutex poisoned");
+        let changed = self.hooks.update(|current| {
             if *current == hooks {
-                return;
+                return false;
             }
-            *current = hooks;
+            current.clone_from(&hooks);
+            true
+        });
+        if !changed {
+            return;
         }
         // Existing XML nodes must retry even when their message text did not change.
         self.revision.update(|revision| *revision += 1);
@@ -71,9 +74,9 @@ impl ToolPkgXmlRenderBridge {
             registry: XmlRenderHookRegistry::new(),
             runtime: runtime.clone(),
         });
-        let states = XML_RENDER_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let states = &XML_RENDER_STATES;
         let key = runtime.tool_handler().registryKey();
-        states.lock().expect("toolpkg xml render states mutex poisoned").insert(key, state);
+        states.insert(key, state);
     }
 
     /// Synchronizes active XML render hook registrations from enabled ToolPkg containers.
@@ -136,9 +139,7 @@ async fn renderXml(
         return Value::Null;
     }
     let hooks = registry
-        .hooks
-        .lock()
-        .expect("toolpkg xml render hook mutex poisoned")
+        .hooks.load()
         .iter()
         .filter(|hook| hook.tag == normalizedTag)
         .cloned()
@@ -299,16 +300,13 @@ mod tests {
 
     /// Allows observers to read committed hooks without reentering the replacement lock.
     #[test]
-    fn observers_see_committed_hooks_after_lock_release() {
+    fn observers_see_committed_hook_snapshots() {
         let registry = Arc::new(XmlRenderHookRegistry::new());
         let notifications = Arc::new(Mutex::new(Vec::new()));
         let observedRegistry = registry.clone();
         let observedNotifications = notifications.clone();
         let subscription = registry.revision.subscribe(move |revision| {
-            let hooks = observedRegistry
-                .hooks
-                .try_lock()
-                .expect("revision must be published after releasing the hook lock");
+            let hooks = observedRegistry.hooks.load();
             observedNotifications
                 .lock()
                 .unwrap()

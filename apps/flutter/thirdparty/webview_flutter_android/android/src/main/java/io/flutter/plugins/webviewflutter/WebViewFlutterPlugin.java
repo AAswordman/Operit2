@@ -59,8 +59,22 @@ public class WebViewFlutterPlugin implements FlutterPlugin, ActivityAware {
     });
     binding.getPlatformViewRegistry().registerViewFactory("operit/host_web_visit", visits.surfaceFactory(this));
     themeChannel = new MethodChannel(binding.getBinaryMessenger(), "operit/webview_theme");
-    // Applies appearance through native WebView contexts, independently of page JavaScript.
+    // Routes instance settings separately from the process-wide color scheme.
     themeChannel.setMethodCallHandler((call, result) -> {
+      if (call.method.equals("applyBrowserSettings")) {
+        Number identifier = call.argument("viewIdentifier");
+        if (identifier == null || call.argument("changes") == null) {
+          result.error("invalid_browser_settings", "Expected viewIdentifier and changes", null);
+          return;
+        }
+        Object view = proxyApiRegistrar.getInstanceManager().getInstance(identifier.longValue());
+        if (!(view instanceof WebViewProxyApi.WebViewPlatformView webView)) {
+          result.error("unknown_webview", "Unknown WebView " + identifier, null);
+          return;
+        }
+        result.success(webView.browserSettings.applyChanges(call.argument("changes")));
+        return;
+      }
       if (!call.method.equals("setPreferredColorScheme")) {
         result.notImplemented();
         return;

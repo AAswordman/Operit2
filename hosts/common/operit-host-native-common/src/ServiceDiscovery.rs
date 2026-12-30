@@ -2,7 +2,7 @@
 
 use mdns_sd::{IfKind, DaemonEvent, ServiceDaemon, ServiceEvent, ServiceInfo};
 use operit_host_api::ServiceDiscovery::{
-    DiscoveredService, DiscoveryAdvertisement, DiscoveryCallback, DiscoverySubscription,
+    DiscoveredService, DiscoveryAdvertisement, DiscoveryCallback, DiscoverySnapshot, DiscoverySubscription,
     ServiceAdvertisement, ServiceDiscoveryHost,
 };
 use operit_host_api::{HostError, HostResult};
@@ -398,26 +398,24 @@ impl ServiceDiscoveryHost for ServiceDiscoveryProvider {
         Ok(Box::new(Advertisement { daemon, name }))
     }
 
-    /// Sends a fresh query and collects resolved records from the shared browser.
-    fn discover(&self, serviceType: &str, timeoutMs: u64) -> HostResult<Vec<DiscoveredService>> {
-        if timeoutMs == 0 {
-            return Err(hostError("service discovery timeout must be positive"));
-        }
+    /// Starts a query and keeps its browser alive until the snapshot is read or cancelled.
+    fn startDiscovery<'a>(&'a self, serviceType: &'a str) -> HostResult<DiscoverySnapshot<'a>> {
         let browser = self.browser(serviceType, true)?;
-        std::thread::sleep(Duration::from_millis(timeoutMs));
-        self.daemon()?.check()?;
-        let state = browser.state.lock().map_err(hostError)?;
-        let records = state.snapshot()?;
-        operit_host_api::tryLogHostConsole(
-            2,
-            "ServiceDiscovery",
-            &format!(
-                "scan complete service={serviceType} records={} search={:?}",
-                records.len(),
-                state.search
-            ),
-        );
-        Ok(records)
+        Ok(Box::new(move || {
+            self.daemon()?.check()?;
+            let state = browser.state.lock().map_err(hostError)?;
+            let records = state.snapshot()?;
+            operit_host_api::tryLogHostConsole(
+                2,
+                "ServiceDiscovery",
+                &format!(
+                    "scan complete service={serviceType} records={} search={:?}",
+                    records.len(),
+                    state.search
+                ),
+            );
+            Ok(records)
+        }))
     }
 
     /// Subscribes to the same browser used by interactive scans.
@@ -474,14 +472,6 @@ mod tests {
             resolved.addresses,
             vec!["192.168.8.11".parse::<std::net::IpAddr>().unwrap()]
         );
-    }
-
-    /// Rejects invalid scan durations before acquiring sockets or platform resources.
-    #[test]
-    fn rejectsZeroDurationWithoutStartingDaemon() {
-        let host = ServiceDiscoveryProvider::default();
-        assert!(host.discover("_operit-link._tcp.local.", 0).is_err());
-        assert!(host.daemon.get().is_none());
     }
 
     /// Releases callbacks when their runtime subscription is dropped.
@@ -600,7 +590,16 @@ mod tests {
                 .into(),
             })
             .unwrap();
-        let records = scanner.discover("_operit-link._tcp.local.", 5000).unwrap();
+        let snapshot = scanner.startDiscovery("_operit-link._tcp.local.").unwrap();
+        let (sender, resolved) = std::sync::mpsc::channel();
+        let expected = node.clone();
+        let _subscription = scanner.subscribe("_operit-link._tcp.local.", Arc::new(move |record| {
+            if record.properties.get("nodeId") == Some(&expected) {
+                let _ = sender.send(());
+            }
+        })).unwrap();
+        resolved.recv_timeout(Duration::from_secs(5)).unwrap();
+        let records = snapshot().unwrap();
         let service = records
             .iter()
             .find(|record| record.properties.get("nodeId") == Some(&node))

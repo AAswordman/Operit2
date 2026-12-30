@@ -113,21 +113,26 @@ struct Worker {
 }
 #[derive(Default)]
 pub(super) struct Directory {
-    // Server registrations must never be renewed by republishing client query results.
-    registered: Mutex<Registrations>,
-    worker: Mutex<Option<Worker>>,
+    scope: arc_swap::ArcSwap<DirectoryScope>,
+    worker: AsyncMutex<Option<Worker>>,
     refresh: AsyncMutex<()>,
-    scope: Mutex<Option<PeerDiscoveryConfig>>,
 }
+
+/// Each configuration owns its own registrations, including during in-flight requests.
+#[derive(Default)]
+struct DirectoryScope {
+    config: Option<PeerDiscoveryConfig>,
+    registered: AsyncMutex<Registrations>,
+}
+
 impl Directory {
+    /// Publishes a fresh registration table only when the private configuration changes.
     pub(super) fn configure(&self, config: &Option<PeerDiscoveryConfig>) -> bool {
-        let mut scope = self.scope.lock().unwrap_or_else(|p| p.into_inner());
-        if &*scope == config {
-            return false;
-        }
-        self.registered.lock().unwrap_or_else(|p| p.into_inner()).0.clear();
-        *scope = config.clone();
-        true
+        let previous = self.scope.rcu(|current| {
+            if &current.config == config { return current.clone(); }
+            Arc::new(DirectoryScope { config: config.clone(), registered: Default::default() })
+        });
+        &previous.config != config
     }
 }
 fn response(status: u16, body: Vec<u8>) -> ServerResponse {
@@ -196,8 +201,8 @@ impl HostRuntimePeerService {
             return Ok(());
         };
         let state = &self.state.discovery.directory;
+        let mut worker = state.worker.lock().await;
         {
-            let mut worker = state.worker.lock().unwrap_or_else(|p| p.into_inner());
             if worker
                 .as_mut()
                 .is_some_and(|worker| matches!(worker.done.try_recv(), Err(oneshot::error::TryRecvError::Empty)))
@@ -277,13 +282,7 @@ impl HostRuntimePeerService {
                 }),
             )
             .map_err(|failure| error(failure.to_string()))?;
-        *self
-            .state
-            .discovery
-            .directory
-            .worker
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Worker { stop, done: finished });
+        *worker = Some(Worker { stop, done: finished });
         Ok(())
     }
 
@@ -293,21 +292,14 @@ impl HostRuntimePeerService {
             .discovery
             .directory
             .worker
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .lock().await
             .take();
         if let Some(Worker { stop, done }) = worker {
             let _ = stop.send(());
             let _ = done.await;
         }
-        self.state
-            .discovery
-            .directory
-            .registered
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .0
-            .clear();
+        let scope = self.state.discovery.directory.scope.load_full();
+        scope.registered.lock().await.0.clear();
     }
 
     async fn directoryRequest(&self, request: ServerRequest) -> Result<ServerResponse, CoreLinkError> {
@@ -355,13 +347,12 @@ impl HostRuntimePeerService {
         }
         let now = self.discoveryNow()?;
         let mut records = {
-            let mut registrations = self
-                .state
-                .discovery
-                .directory
-                .registered
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
+            let directory = &self.state.discovery.directory;
+            let scope = directory.scope.load_full();
+            let mut registrations = scope.registered.lock().await;
+            if scope.config.as_ref() != Some(&config) || !Arc::ptr_eq(&scope, &directory.scope.load()) {
+                return Ok(response(503, vec![]));
+            }
             if let Some(record) = announcement {
                 if registrations.put(now, record).is_err() {
                     return Ok(response(429, vec![]));
@@ -438,12 +429,10 @@ impl HostRuntimePeerService {
             host: host.clone(),
             id: id.clone(),
         };
-        let (sender, receiver) = oneshot::channel();
-        let sender = Arc::new(Mutex::new(Some(sender)));
-        let data = Arc::new(Mutex::new(Vec::new()));
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let opened = sender.clone();
         let chunks = sender.clone();
-        let bytes = data.clone();
+        let received = std::sync::atomic::AtomicUsize::new(0);
         let headers = vec![
             ("authorization".into(), authorization(secret)),
             ("content-type".into(), "application/json".into()),
@@ -467,33 +456,33 @@ impl HostRuntimePeerService {
             },
             Arc::new(move |metadata| {
                 if metadata.statusCode != 200 {
-                    if let Some(sender) = opened.lock().unwrap().take() {
-                        let _ = sender.send(Err(error(format!("Discovery HTTP status {}", metadata.statusCode))));
-                    }
+                    let _ = opened.send(Err(error(format!("Discovery HTTP status {}", metadata.statusCode))));
                 }
             }),
             Arc::new(move |chunk| {
-                let mut data = bytes.lock().unwrap();
-                if data.len().saturating_add(chunk.len()) > MAX_RESPONSE {
-                    if let Some(sender) = chunks.lock().unwrap().take() {
-                        let _ = sender.send(Err(error("Discovery response exceeds size limit")));
-                    }
+                if chunk.is_empty() { return; }
+                let order = std::sync::atomic::Ordering::Relaxed;
+                let before = received.fetch_update(order, order, |n| Some(n.saturating_add(chunk.len()))).unwrap();
+                if before > MAX_RESPONSE { return; }
+                if before.saturating_add(chunk.len()) > MAX_RESPONSE {
+                    let _ = chunks.send(Err(error("Discovery response exceeds size limit")));
                 } else {
-                    data.extend_from_slice(&chunk);
+                    let _ = chunks.send(Ok(Some(chunk)));
                 }
             }),
             Arc::new(move |result| {
-                let completed = sender.lock().unwrap().take();
-                if let Some(sender) = completed {
-                    let result = result.map_err(|failure| error(failure.to_string())).and_then(|_| {
-                        serde_json::from_slice(&data.lock().unwrap()).map_err(|failure| error(failure.to_string()))
-                    });
-                    let _ = sender.send(result);
-                }
+                let _ = sender.send(result.map(|_| None).map_err(|failure| error(failure.to_string())));
             }),
         )
         .map_err(|failure| error(failure.to_string()))?;
-        receiver.await.map_err(|_| error("Discovery request cancelled"))?
+        let mut data = Vec::new();
+        while let Some(event) = receiver.recv().await {
+            match event? {
+                Some(chunk) => data.extend_from_slice(&chunk),
+                None => return serde_json::from_slice(&data).map_err(|failure| error(failure.to_string())),
+            }
+        }
+        Err(error("Discovery request cancelled"))
     }
 }
 

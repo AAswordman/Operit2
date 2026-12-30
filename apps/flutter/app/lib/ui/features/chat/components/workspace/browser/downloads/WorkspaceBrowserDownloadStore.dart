@@ -131,7 +131,8 @@ class WorkspaceBrowserDownloadStore extends ChangeNotifier {
   final Future<String> Function() _downloadDirectoryPath;
   final http.Client Function() _clientFactory;
   final bool observer;
-  final List<WorkspaceBrowserDownloadItem> _items = [];
+  List<WorkspaceBrowserDownloadItem> _items = [];
+  bool _historyDamaged = false;
   final Map<String, http.Client> _activeClients = {};
   final Map<String, Future<void> Function()> _engineCancellation = {};
   final Map<String, Object> _engineTokens = {};
@@ -147,6 +148,9 @@ class WorkspaceBrowserDownloadStore extends ChangeNotifier {
   final String _ownerEpoch = DateTime.now().microsecondsSinceEpoch.toString();
   String? _observedEpoch;
 
+  /// Reports unreadable history separately from a genuinely empty list.
+  bool get historyDamaged => _historyDamaged;
+
   /// Returns a stable read-only snapshot of the current downloads.
   List<WorkspaceBrowserDownloadItem> get items => List.unmodifiable(_items);
 
@@ -154,6 +158,7 @@ class WorkspaceBrowserDownloadStore extends ChangeNotifier {
   String encodeSnapshot() => jsonEncode(<String, Object?>{
     'ownerEpoch': _ownerEpoch,
     'revision': _revision,
+    if (_historyDamaged) 'historyDamaged': true,
     'items': _items.map((item) => item.toJson()).toList(growable: false),
   });
 
@@ -165,49 +170,66 @@ class WorkspaceBrowserDownloadStore extends ChangeNotifier {
     if (epoch == _observedEpoch && revision < _revision) {
       return;
     }
+    _items = _decodeItems(decoded['items']);
     _observedEpoch = epoch;
     _revision = revision;
-    _items
-      ..clear()
-      ..addAll(
-        (decoded['items'] as List<Object?>).map(
+    _historyDamaged = decoded['historyDamaged'] == true;
+    notifyListeners();
+  }
+
+  /// Decodes the entire list before publishing any records to listeners.
+  static List<WorkspaceBrowserDownloadItem> _decodeItems(Object? value) {
+    return (value as List<Object?>)
+        .map(
           (item) => WorkspaceBrowserDownloadItem.fromJson(
             item as Map<String, Object?>,
           ),
-        ),
-      );
-    notifyListeners();
+        )
+        .toList();
   }
 
   /// Loads owner records and marks transfers interrupted by process termination.
   Future<void> load() async {
-    if (observer) {
-      return;
-    }
+    if (observer) return;
     final content = await _runtimeStorage.readText(path: await _storagePath());
-    if (content == null) {
+    if (content == null) return;
+
+    final List<WorkspaceBrowserDownloadItem> loaded;
+    try {
+      loaded = _decodeItems(jsonDecode(content));
+    } catch (error) {
+      if (error is! FormatException &&
+          error is! TypeError &&
+          error is! RangeError) {
+        rethrow;
+      }
+      // Report the damage to viewers without publishing the raw download URLs.
+      _historyDamaged = true;
+      _changed(persist: false);
       return;
     }
-    final directory = await _downloadDirectoryPath();
-    final decoded = jsonDecode(content) as List<Object?>;
-    _items.clear();
-    for (final value in decoded) {
-      var item = WorkspaceBrowserDownloadItem.fromJson(
-        value as Map<String, Object?>,
+
+    String? directory;
+    var needsWrite = false;
+    for (var i = 0; i < loaded.length; i++) {
+      final item = loaded[i];
+      final legacy = item.runtimePath == null && item.savedPath != null;
+      final interrupted =
+          item.state == WorkspaceBrowserDownloadState.running ||
+          item.state == WorkspaceBrowserDownloadState.pending;
+      if (!legacy && !interrupted) continue;
+      if (legacy) directory ??= await _downloadDirectoryPath();
+      loaded[i] = item.copyWith(
+        runtimePath: legacy
+            ? '$directory/${_safeFileName(item.fileName)}'
+            : null,
+        state: interrupted ? WorkspaceBrowserDownloadState.paused : null,
       );
-      // Original records stored their files directly under the download directory.
-      if (item.runtimePath == null && item.savedPath != null) {
-        item = item.copyWith(
-          runtimePath: '$directory/${_safeFileName(item.fileName)}',
-        );
-      }
-      if (item.state == WorkspaceBrowserDownloadState.running ||
-          item.state == WorkspaceBrowserDownloadState.pending) {
-        item = item.copyWith(state: WorkspaceBrowserDownloadState.paused);
-      }
-      _items.add(item);
+      needsWrite = true;
     }
-    _changed(persist: true);
+    _historyDamaged = false;
+    _items = loaded;
+    _changed(persist: needsWrite);
   }
 
   /// Downloads on the browser owner and publishes byte progress to every viewer.

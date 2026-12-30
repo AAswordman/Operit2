@@ -158,6 +158,12 @@ class GlobalBehaviorSettingsPanel extends StatelessWidget {
               const SizedBox(height: 10),
             ] else ...<Widget>[languageCard, chatLayoutCard],
             screenCard,
+            SatinSectionCard(
+              icon: Icons.build_outlined,
+              title: l10n.settingsToolDisplaySection,
+              margin: const EdgeInsets.only(bottom: 10),
+              children: const [_ToolDisplayControl()],
+            ),
             chatInputCard,
             const SizedBox(height: 10),
             SatinSectionCard(
@@ -165,6 +171,115 @@ class GlobalBehaviorSettingsPanel extends StatelessWidget {
               title: l10n.settingsSummarySection,
               margin: EdgeInsets.zero,
               children: const [SummaryPromptControl()],
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Previews the four display modes without rebuilding chats during a drag.
+class _ToolDisplayControl extends StatefulWidget {
+  const _ToolDisplayControl();
+
+  /// Creates the local slider preview.
+  @override
+  State<_ToolDisplayControl> createState() => _ToolDisplayControlState();
+}
+
+class _ToolDisplayControlState extends State<_ToolDisplayControl> {
+  ToolDisplayMode? _draft;
+  bool _saving = false;
+
+  /// Commits one choice per gesture and reports storage errors to the user.
+  Future<void> _save(double value) async {
+    final mode = ToolDisplayMode.values[value.round()];
+    setState(() => _saving = true);
+    try {
+      await const UserPreferencesManager().saveToolDisplayMode(mode);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(context.l10n.settingsModelSaveFailed('$error')),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _draft = null;
+        });
+      }
+    }
+  }
+
+  /// Shows the snapped mode and explains what stays visible in the chat.
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final satin = SettingsSatinPalette.of(theme);
+    final divisions = ToolDisplayMode.values.length - 1;
+    return ValueListenableBuilder<ToolDisplayMode>(
+      valueListenable: UserPreferencesManager.toolDisplayMode,
+      builder: (context, committed, _) {
+        final mode = _draft ?? committed;
+        final (label, description) = switch (mode) {
+          ToolDisplayMode.detailed => (
+            l10n.toolDisplayDetailed,
+            l10n.toolDisplayDetailedDescription,
+          ),
+          ToolDisplayMode.whileRunning => (
+            l10n.toolDisplayWhileRunning,
+            l10n.toolDisplayWhileRunningDescription,
+          ),
+          ToolDisplayMode.standard => (
+            l10n.toolDisplayStandard,
+            l10n.toolDisplayStandardDescription,
+          ),
+          ToolDisplayMode.minimal => (
+            l10n.toolDisplayMinimal,
+            l10n.toolDisplayMinimalDescription,
+          ),
+        };
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              height: 36,
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: satin.trackFill,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: satin.trackBorder, width: 0.8),
+              ),
+              child: SatinScrubCapsule(
+                key: const ValueKey('settings.toolDisplayMode'),
+                icon: Icons.tune_rounded,
+                label: l10n.settingsToolDisplayMode,
+                valueText: label,
+                value: mode.index.toDouble(),
+                min: 0,
+                max: divisions.toDouble(),
+                tickCount: divisions,
+                isActiveValue: true,
+                enabled: !_saving,
+                onChanged: (value) => setState(
+                  () => _draft = ToolDisplayMode.values[value.round()],
+                ),
+                onChangeEnd: (value) => unawaited(_save(value)),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              description,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontSize: 11,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ],
         );

@@ -7,22 +7,18 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     show MessagePartKind;
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit_ui/operit_ui.dart'
-    show
-        OperitFontWeight,
-        resolveThemeBubbleMaxWidth,
-        themeBubbleAvatarGap,
-        themeBubbleAvatarSize;
+    show OperitFontWeight, resolveThemeBubbleMaxWidth, themeBubbleAvatarGap;
 
 import '../../../../../common/ChatAvatarImage.dart';
 import '../../../../../common/markdown/MarkdownImageRenderer.dart';
+import '../../../../../common/markdown/MarkdownRemoteImage.dart';
 import '../../../../../common/markdown/MarkdownNodeGrouper.dart';
 import '../../../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../../../common/markdown/StreamMarkdownRendererState.dart';
 import '../../../../../../data/preferences/UserPreferencesManager.dart';
+import '../../../../../common/ChatAvatarScope.dart';
 import '../../../../../theme/OperitTheme.dart';
 import '../../part/StructuredMessagePartRenderer.dart';
-import '../../part/ThinkToolsXmlNodeGrouper.dart';
-import '../../part/ToolCallResultMergeRender.dart';
 import '../../../viewmodel/ChatViewModel.dart';
 import '../MessageHeaderMetadata.dart';
 import 'BubbleSurface.dart';
@@ -155,10 +151,6 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
         fontFamilyFallback: messageFontFamilyFallback,
       ),
     );
-    final nodeGrouper = ThinkToolsXmlNodeGrouper(
-      showThinkingProcess: showThinkingProcess,
-      forceExpandGroups: widget.expandThinkToolsGroups,
-    );
     final effectiveBubbleImageStyle = widget.bubbleImageStyle;
     final bubbleShape = widget.bubbleRoundedCornersEnabled
         ? const BorderRadius.all(Radius.circular(16))
@@ -169,7 +161,7 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
       widget.bubbleContentPaddingRight,
       12,
     );
-    final imageMarkdown = _singleMarkdownImage(widget.message);
+    final image = _singleMarkdownImage(widget.message);
     final renderIdentity = _messageRenderIdentity(widget.message);
 
     final messageBody = Theme(
@@ -181,14 +173,11 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
         ),
         child: KeyedSubtree(
           key: ValueKey<String>(renderIdentity),
-          child: StreamingStructuredMessageRenderer(
-            parts: widget.message.parts,
-            contentStream: widget.message.contentStream,
-            isComplete: widget.message.completedAt > 0,
+          child: buildAssistantMessageContent(
+            message: widget.message,
             textColor: textColor,
             backgroundColor: backgroundColor,
-            nodeGrouper: nodeGrouper,
-            mergeRender: const ToolCallResultMergeRender(),
+            forceExpandGroups: widget.expandThinkToolsGroups,
             streamState: _rendererState,
             onLinkClick: widget.enableDialogs ? widget.onLinkClick : null,
             rendererId: 'bubble-ai-$renderIdentity',
@@ -211,15 +200,13 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
         ? _WideAiBubbleLayout(
             bubbleShowAvatar: snapshot.bubbleShowAvatar,
             avatarImagePath: avatarImagePath,
-            avatarShape: snapshot.avatarShape,
-            avatarCornerRadius: snapshot.avatarCornerRadius,
             onAvatarLongPress: _avatarLongPressCallback(),
             onIdentityTap: widget.enableDialogs ? widget.onIdentityTap : null,
             roleNameText: roleNameText,
             metadataText: metadataText,
             tooltipText: tooltipText,
             isInteracting: isInteracting,
-            imageMarkdown: imageMarkdown,
+            image: image,
             enableImagePreview: widget.enableDialogs,
             bubbleShape: bubbleShape,
             backgroundColor: backgroundColor,
@@ -234,15 +221,13 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
         : _NormalAiBubbleLayout(
             bubbleShowAvatar: snapshot.bubbleShowAvatar,
             avatarImagePath: avatarImagePath,
-            avatarShape: snapshot.avatarShape,
-            avatarCornerRadius: snapshot.avatarCornerRadius,
             onAvatarLongPress: _avatarLongPressCallback(),
             onIdentityTap: widget.enableDialogs ? widget.onIdentityTap : null,
             roleNameText: roleNameText,
             metadataText: metadataText,
             tooltipText: tooltipText,
             isInteracting: isInteracting,
-            imageMarkdown: imageMarkdown,
+            image: image,
             enableImagePreview: widget.enableDialogs,
             bubbleShape: bubbleShape,
             backgroundColor: backgroundColor,
@@ -336,15 +321,13 @@ class _WideAiBubbleLayout extends StatelessWidget {
   const _WideAiBubbleLayout({
     required this.bubbleShowAvatar,
     required this.avatarImagePath,
-    required this.avatarShape,
-    required this.avatarCornerRadius,
     required this.onAvatarLongPress,
     required this.onIdentityTap,
     required this.roleNameText,
     required this.metadataText,
     required this.tooltipText,
     required this.isInteracting,
-    required this.imageMarkdown,
+    required this.image,
     required this.enableImagePreview,
     required this.bubbleShape,
     required this.backgroundColor,
@@ -358,15 +341,13 @@ class _WideAiBubbleLayout extends StatelessWidget {
 
   final bool bubbleShowAvatar;
   final String? avatarImagePath;
-  final String avatarShape;
-  final double avatarCornerRadius;
   final VoidCallback? onAvatarLongPress;
   final VoidCallback? onIdentityTap;
   final String roleNameText;
   final String metadataText;
   final String tooltipText;
   final bool isInteracting;
-  final String? imageMarkdown;
+  final _BubbleImage? image;
   final bool enableImagePreview;
   final BorderRadius bubbleShape;
   final Color backgroundColor;
@@ -392,8 +373,6 @@ class _WideAiBubbleLayout extends StatelessWidget {
                 if (bubbleShowAvatar) ...<Widget>[
                   _MessageAvatar(
                     imagePath: avatarImagePath,
-                    avatarShape: avatarShape,
-                    cornerRadius: avatarCornerRadius,
                     onLongPress: onAvatarLongPress,
                     onTap: onIdentityTap,
                   ),
@@ -431,9 +410,9 @@ class _WideAiBubbleLayout extends StatelessWidget {
                 constraints.maxWidth,
                 wideLayout: true,
               );
-              if (imageMarkdown != null) {
+              if (image != null) {
                 return _AiImageOnlyBubble(
-                  imageMarkdown: imageMarkdown!,
+                  image: image!,
                   textColor: textColor,
                   enablePreview: enableImagePreview,
                   maxWidth: maxBubbleWidth,
@@ -476,15 +455,13 @@ class _NormalAiBubbleLayout extends StatelessWidget {
   const _NormalAiBubbleLayout({
     required this.bubbleShowAvatar,
     required this.avatarImagePath,
-    required this.avatarShape,
-    required this.avatarCornerRadius,
     required this.onAvatarLongPress,
     required this.onIdentityTap,
     required this.roleNameText,
     required this.metadataText,
     required this.tooltipText,
     required this.isInteracting,
-    required this.imageMarkdown,
+    required this.image,
     required this.enableImagePreview,
     required this.bubbleShape,
     required this.backgroundColor,
@@ -498,15 +475,13 @@ class _NormalAiBubbleLayout extends StatelessWidget {
 
   final bool bubbleShowAvatar;
   final String? avatarImagePath;
-  final String avatarShape;
-  final double avatarCornerRadius;
   final VoidCallback? onAvatarLongPress;
   final VoidCallback? onIdentityTap;
   final String roleNameText;
   final String metadataText;
   final String tooltipText;
   final bool isInteracting;
-  final String? imageMarkdown;
+  final _BubbleImage? image;
   final bool enableImagePreview;
   final BorderRadius bubbleShape;
   final Color backgroundColor;
@@ -528,8 +503,6 @@ class _NormalAiBubbleLayout extends StatelessWidget {
           if (bubbleShowAvatar) ...<Widget>[
             _MessageAvatar(
               imagePath: avatarImagePath,
-              avatarShape: avatarShape,
-              cornerRadius: avatarCornerRadius,
               onLongPress: onAvatarLongPress,
               onTap: onIdentityTap,
             ),
@@ -559,9 +532,9 @@ class _NormalAiBubbleLayout extends StatelessWidget {
                         constraints.maxWidth,
                         wideLayout: false,
                       );
-                      if (imageMarkdown != null) {
+                      if (image != null) {
                         return _AiImageOnlyBubble(
-                          imageMarkdown: imageMarkdown!,
+                          image: image!,
                           textColor: textColor,
                           enablePreview: enableImagePreview,
                           maxWidth: maxBubbleWidth,
@@ -651,26 +624,47 @@ class _AiBubbleBody extends StatelessWidget {
   }
 }
 
-/// Pure-image messages bypass BubbleSurface, but keep the normal image caption.
+typedef _BubbleImage = ({String markdown, bool isSticker});
+
+/// Renders standalone images and compact stickers outside the text surface.
 class _AiImageOnlyBubble extends StatelessWidget {
   const _AiImageOnlyBubble({
-    required this.imageMarkdown,
+    required this.image,
     required this.maxWidth,
     required this.textColor,
     required this.enablePreview,
   });
 
-  final String imageMarkdown;
+  final _BubbleImage image;
   final double maxWidth;
   final Color textColor;
   final bool enablePreview;
 
   @override
   Widget build(BuildContext context) {
+    if (image.isSticker) {
+      return Align(
+        alignment: Alignment.topLeft,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: maxWidth.clamp(0.0, 88.0),
+            maxHeight: 88,
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: MarkdownRemoteImage(
+              url: extractMarkdownImageUrl(image.markdown),
+              alt: extractMarkdownImageAlt(image.markdown),
+              enablePreview: enablePreview,
+            ),
+          ),
+        ),
+      );
+    }
     return SizedBox(
       width: maxWidth,
       child: MarkdownImageRenderer(
-        imageMarkdown: imageMarkdown,
+        imageMarkdown: image.markdown,
         textColor: textColor,
         enablePreview: enablePreview,
       ),
@@ -682,30 +676,31 @@ class _MessageAvatar extends StatelessWidget {
   /// Creates an AI message avatar that can render an imported theme asset.
   const _MessageAvatar({
     required this.imagePath,
-    required this.avatarShape,
-    required this.cornerRadius,
     this.onLongPress,
     this.onTap,
   });
 
   final String? imagePath;
-  final String avatarShape;
-  final double cornerRadius;
   final VoidCallback? onLongPress;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final square = avatarShape == UserPreferencesManager.AVATAR_SHAPE_SQUARE;
+    final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
+    final size = ChatAvatarScope.of(context).aiSize(snapshot.aiAvatarSize, imagePath);
+    final square =
+        snapshot.avatarShape == UserPreferencesManager.AVATAR_SHAPE_SQUARE;
     return GestureDetector(
       onLongPress: onLongPress,
       onTap: onTap,
       child: Container(
-        width: themeBubbleAvatarSize,
-        height: themeBubbleAvatarSize,
+        width: size,
+        height: size,
         decoration: BoxDecoration(
           shape: square ? BoxShape.rectangle : BoxShape.circle,
-          borderRadius: square ? BorderRadius.circular(cornerRadius) : null,
+          borderRadius: square
+              ? BorderRadius.circular(snapshot.avatarCornerRadius)
+              : null,
         ),
         clipBehavior: Clip.antiAlias,
         child: ChatAvatarImage(avatarUri: imagePath, fit: BoxFit.cover),
@@ -763,14 +758,19 @@ String _metadataText(
   return parts.join(' · ');
 }
 
-String? _singleMarkdownImage(ChatUiMessage message) {
+_BubbleImage? _singleMarkdownImage(ChatUiMessage message) {
   // Never drop structured thinking/tool/status parts via the image shortcut.
   if (message.contentStream != null ||
       message.parts.any((part) => part.kind != MessagePartKind.markdown)) {
     return null;
   }
   final text = message.displayText.trim();
-  return isStandaloneMarkdownImage(text) ? text : null;
+  if (!isStandaloneMarkdownImage(text)) return null;
+  return (
+    markdown: text,
+    isSticker: message.parts.length == 1 &&
+        message.parts.single.attributes['imageRole'] == 'sticker',
+  );
 }
 
 bool _shouldUseExpandedBubbleLayout(StreamMarkdownRendererState state) {

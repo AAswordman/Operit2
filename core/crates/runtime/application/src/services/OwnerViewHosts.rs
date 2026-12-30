@@ -329,6 +329,13 @@ pub async fn setOwnerClipboardText(scope: &str, text: &str) -> HostResult<String
 struct OwnerClipboardHost(String);
 
 impl operit_host_api::ClipboardHost for OwnerClipboardHost {
+    /// Commits file clipboard changes through the presentation owner.
+    fn setClipboardFilePath(&self, path: String, cut: bool) -> operit_host_api::HostOperationFuture<'_, i64> {
+        Box::pin(async move {
+            ownerSystemOperation(&self.0, "set_clipboard_file", serde_json::json!({ "path": path, "cut": cut })).await
+        })
+    }
+
     /// Waits asynchronously for the owner to commit the clipboard write.
     fn setClipboardText(&self, text: &str) -> operit_host_api::HostOperationFuture<'_, String> {
         let text = text.to_owned();

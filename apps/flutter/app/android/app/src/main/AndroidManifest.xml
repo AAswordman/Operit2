@@ -3,6 +3,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="${operitAccessibilityPackage}.permission.AUTOMATE_UI" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -25,6 +26,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.BLUETOOTH" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
@@ -88,6 +90,10 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
             <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -117,6 +123,7 @@
         </service>
         <activity
             android:name=".DataRescueActivity"
+            android:launchMode="singleTask"
             android:enabled="${operitAppCoreEnabled}"
             android:label="@string/data_rescue_shortcut_short"
             android:exported="true"
@@ -125,13 +132,29 @@
             android:theme="@style/NormalTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode">
         </activity>
+        <receiver
+            android:name=".DataRescueHandoffReceiver"
+            android:enabled="${operitAppCoreEnabled}"
+            android:exported="false"
+            android:process=":maintenance" />
         <activity
             android:name=".NativeCrashActivity"
             android:exported="false"
             android:process=":crash"
             android:theme="@style/NormalTheme" />
         <activity
+            android:name=".OverlayMicrophoneActivity"
+            android:taskAffinity="${applicationId}.overlayMicrophone"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name=".OverlayMicrophoneService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <activity
             android:name=".core.tools.system.ScreenCaptureActivity"
+            android:taskAffinity="${applicationId}.screenCapture"
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />

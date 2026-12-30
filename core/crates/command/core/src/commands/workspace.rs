@@ -51,7 +51,7 @@ pub async fn run_workspace_command(
         "mount" => mount_workspace(application, &args[1..], output).await,
         "unmount" => unmount_workspace(application, &args[1..], output),
         "primary" => set_primary_folder(application, &args[1..], output),
-        "delete" => delete_workspace(application, &args[1..], output),
+        "delete" => delete_workspace(application, &args[1..], output).await,
         "bind" => bind_workspace(application, &args[1..], output),
         "unbind" => unbind_workspace(application, &args[1..], output),
         "list" if args.len() == 1 => list_workspaces(application, output),
@@ -66,7 +66,7 @@ pub async fn run_workspace_command(
                 [flag, names @ ..] if flag == "--yes" && !names.is_empty() => names.to_vec(),
                 _ => return Err("usage: operit2 workspace delete-unbound --yes <workspace-name> [names...]".into()),
             };
-            let deleted = application.workspaceService().deleteUnboundWorkspaces(names.clone())?;
+            let deleted = application.workspaceService().deleteUnboundWorkspaces(names.clone()).await?;
             output.push_stdout_line(format!("Deleted {deleted} unbound workspaces"));
             output.setJsonStdout(json!({"deleted": deleted, "workspaceNames": names}));
             Ok(())
@@ -224,7 +224,7 @@ async fn create_workspace(
                 .runtimeStorageHost
                 .clone()
                 .ok_or("Workspace commands require runtime storage")?,
-        )?,
+        ).await?,
     };
     let folder = WorkspaceFolder {
         name: "default".into(),
@@ -434,7 +434,7 @@ fn set_primary_folder(
 }
 
 /// Deletes a workspace through the shared lifecycle while preserving mounted host files.
-fn delete_workspace(
+async fn delete_workspace(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -447,7 +447,7 @@ fn delete_workspace(
     }
     with_main_chat_core(application, |core| {
         core.deleteWorkspace(workspaceId.clone())
-    })??;
+    })?.await?;
     output.push_stdout_line(format!("Deleted workspace: {workspaceId}"));
     output.setJsonStdout(json!({"workspaceId": workspaceId, "deleted": true}));
     Ok(())

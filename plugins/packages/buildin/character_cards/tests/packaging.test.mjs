@@ -160,9 +160,10 @@ test("single Core production archive exactly matches the packaged plugin and its
   const manifest = JSON.parse(Buffer.from(entries["manifest.json"]).toString("utf8"));
   assert.equal(manifest.public_api, "src/api.ts"); assert.ok(Object.hasOwn(entries, manifest.public_api));
   assert.deepEqual(manifest.subpackages, [{ id: "character_memory", entry: "dist/tools.js" }]);
-  assert.equal(manifest.wasm_modules.length, 1);
-  assert.equal(manifest.wasm_modules[0].id, "usearch");
-  assert.equal(digest(entries[manifest.wasm_modules[0].path]), digest(await readFile(path.join(root, manifest.wasm_modules[0].path))));
+  assert.deepEqual(manifest.wasm_modules.map(module => module.id), ["usearch", "avatar"]);
+  for (const resource of [...manifest.resources, ...manifest.wasm_modules]) {
+    assert.equal(digest(entries[resource.path]), digest(await readFile(path.join(root, resource.path))), resource.path);
+  }
   for (const file of ["vendor/usearch/index.cpp", "vendor/usearch/build.py", "vendor/usearch/LICENSE-USEARCH", "vendor/usearch/LICENSE-EMSCRIPTEN"]) {
     assert.ok(Object.hasOwn(entries, file), "Archive omitted the memory-owned WASM source or license: " + file);
   }

@@ -2661,6 +2661,41 @@ mod tests {
         assert_eq!(nextHop.as_deref(), Some(relayNodeId));
     }
 
+    /// A busy authority must not prevent another storage host from bootstrapping.
+    #[test]
+    fn network_control_writers_follow_storage_identity() {
+        use crate::NetworkControlStore::controlWriter;
+        let first: Arc<dyn RuntimeStorageHost> = Arc::new(MemoryStorageHost::default());
+        let second: Arc<dyn RuntimeStorageHost> = Arc::new(MemoryStorageHost::default());
+        let writer = controlWriter(&first);
+        let _held = writer.lock().unwrap();
+        assert!(controlWriter(&first).try_lock().is_err());
+        let independent = NetworkControlStore::new(second).unwrap();
+        independent.bootstrapCurrentSpace().unwrap();
+        assert!(independent.currentState().unwrap().initialized);
+    }
+
+    /// A synchronous observer may author a follow-up command on the same control store.
+    #[test]
+    fn network_control_listener_can_commit_after_bootstrap() {
+        let host = Arc::new(MemoryStorageHost::default());
+        let space = CoreSpaceStore::new(host.clone());
+        space.initialize().unwrap();
+        initializeTestDeviceProfile(&space);
+        let control = NetworkControlStore::new(host).unwrap();
+        let writer = control.clone();
+        let thread = std::thread::current().id();
+        let entered = std::sync::atomic::AtomicBool::new(false);
+        let _subscription = crate::SyncOperationStore::subscribeSyncMutations(move || {
+            if std::thread::current().id() == thread && writer.currentState().unwrap().initialized
+                && !entered.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                writer.updatePolicy("sync.transactionRetentionDays".into(), "14".into()).unwrap();
+            }
+        });
+        control.bootstrapCurrentSpace().unwrap();
+        assert_eq!(control.currentState().unwrap().transactionRetentionDays(), 14);
+    }
+
     /// Verifies custom roles, delegated capabilities, command auditing, and member revocation.
     #[test]
     fn network_control_authorizes_custom_roles_and_audits_rejected_commands() {

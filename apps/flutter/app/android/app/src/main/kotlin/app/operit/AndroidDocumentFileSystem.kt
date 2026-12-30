@@ -42,6 +42,7 @@ class AndroidDocumentFileSystem(
     )
     private val prefix = "operit-resource:"
     private class Missing(message: String) : FileNotFoundException(message)
+    private val chrootTrees = TerminalDocumentRoots()
     private var terminalBridge = lazy { DocumentTerminalBridge(::terminalOperation) }
     private val peers = java.util.concurrent.ConcurrentHashMap<String, DocumentTerminalBridge>()
 
@@ -138,6 +139,13 @@ class AndroidDocumentFileSystem(
                     ?: throw UnsupportedOperationException("Terminal directory opener is not installed")
                 opener(request.getString("path"))
                 JSONObject.NULL
+            }
+            "mountChrootDirectory" -> {
+                require(node(request.getString("path")).stat().getBoolean("isDirectory")) { "Terminal mount must be a directory" }
+                chrootTrees.mount(request.getString("path"), request.getString("mountPoint"))
+            }
+            "chrootMounts" -> ChrootFuse.plan(request, ::terminalOperation) { path ->
+                chrootTrees.treeFor(path) ?: if (terminalBridge.isInitialized()) terminalBridge.value.treeFor(path) else null
             }
             "terminalBridge" -> terminalBridge.value.configuration()
             "mountPeer" -> {

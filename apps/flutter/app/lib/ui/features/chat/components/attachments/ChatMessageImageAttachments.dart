@@ -125,10 +125,7 @@ class AttachmentData {
   }
 }
 
-/// Displays attachments (images, audio, video, documents, files) as thumbnails / cards:
-/// - In command line mode (Cursor style): renders normal left-to-right flow.
-/// - In bubble mode: measures against bubble width; when total unstacked width
-///   exceeds bubble width, collapses into a poker-card stack with an expand/collapse toggle.
+/// Stacks attachments that exceed the text bubble or command-style row width.
 class ChatMessageAttachments extends StatefulWidget {
   const ChatMessageAttachments({
     super.key,
@@ -164,10 +161,6 @@ class _ChatMessageAttachmentsState extends State<ChatMessageAttachments> {
 
   bool _isExpanded = false;
 
-  List<AttachmentData> get _visualAttachments => widget.attachments
-      .where((attachment) => !attachment.isInlineContext)
-      .toList();
-
   void _openViewer(AttachmentData attachment) {
     if (!widget.enableDialogs) return;
     showDialog<void>(
@@ -190,21 +183,54 @@ class _ChatMessageAttachmentsState extends State<ChatMessageAttachments> {
     );
   }
 
+  /// Uses the measured bubble width or the space inside the command-style row.
   @override
   Widget build(BuildContext context) {
-    if (_visualAttachments.isEmpty) return const SizedBox.shrink();
-    return widget.isBubbleMode
-        ? _buildBubbleLayout()
-        : _buildCommandLineLayout();
+    final attachments = widget.attachments
+        .where((attachment) => !attachment.isInlineContext)
+        .toList();
+    if (attachments.isEmpty) return const SizedBox.shrink();
+    if (attachments.length == 1) return _buildCards(attachments);
+    if (widget.isBubbleMode) {
+      return _buildLayout(attachments, widget.bubbleWidth);
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) =>
+          _buildLayout(attachments, constraints.maxWidth),
+    );
   }
 
-  /// Command line mode: normal left-to-right flow.
-  Widget _buildCommandLineLayout() {
+  /// Keeps a single row when all cards fit and offers expansion on overflow.
+  Widget _buildLayout(
+    List<AttachmentData> attachments,
+    double? availableWidth,
+  ) {
+    final count = attachments.length;
+    final unstackedWidth = count * _cardSize + (count - 1) * _cardSpacing;
+    if (availableWidth == null || unstackedWidth <= availableWidth) {
+      return _buildCards(attachments);
+    }
+
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+      alignment: widget.isBubbleMode
+          ? Alignment.centerRight
+          : AlignmentDirectional.centerStart,
+      child: _isExpanded
+          ? _buildExpandedGrid(attachments)
+          : _buildPokerCardStack(attachments),
+    );
+  }
+
+  /// Aligns both single rows and expanded grids with the message body.
+  Widget _buildCards(List<AttachmentData> attachments) {
     return Wrap(
+      alignment: widget.isBubbleMode ? WrapAlignment.end : WrapAlignment.start,
       spacing: _cardSpacing,
       runSpacing: _cardSpacing,
       children: <Widget>[
-        for (final attachment in _visualAttachments)
+        for (final attachment in attachments)
           _AttachmentThumbnailCard(
             attachment: attachment,
             size: _cardSize,
@@ -214,42 +240,10 @@ class _ChatMessageAttachmentsState extends State<ChatMessageAttachments> {
     );
   }
 
-  /// Bubble mode: poker stack when exceeding bubble width, otherwise flat unstacked.
-  Widget _buildBubbleLayout() {
-    final count = _visualAttachments.length;
-    final unstackedWidth = count * _cardSize + (count - 1) * _cardSpacing;
-    final measuredWidth = widget.bubbleWidth;
-    final exceedsBubble =
-        count > 1 && measuredWidth != null && unstackedWidth > measuredWidth;
-
-    if (!exceedsBubble) {
-      return Wrap(
-        alignment: WrapAlignment.end,
-        spacing: _cardSpacing,
-        runSpacing: _cardSpacing,
-        children: <Widget>[
-          for (final attachment in _visualAttachments)
-            _AttachmentThumbnailCard(
-              attachment: attachment,
-              size: _cardSize,
-              onTap: () => _openViewer(attachment),
-            ),
-        ],
-      );
-    }
-
-    return AnimatedSize(
-      duration: const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-      alignment: Alignment.centerRight,
-      child: _isExpanded ? _buildExpandedGrid() : _buildPokerCardStack(),
-    );
-  }
-
   /// Poker card stack: layers cards with rotation and offset.
-  Widget _buildPokerCardStack() {
+  Widget _buildPokerCardStack(List<AttachmentData> attachments) {
     final l10n = context.l10n;
-    final count = _visualAttachments.length;
+    final count = attachments.length;
     final visibleCount = math.min(count, 3);
     const stackWidth = _cardSize + 16.0;
     const stackHeight = _cardSize + 8.0;
@@ -271,7 +265,7 @@ class _ChatMessageAttachmentsState extends State<ChatMessageAttachments> {
                 _buildStackedCard(
                   layerIndex: i,
                   totalVisible: visibleCount,
-                  attachment: _visualAttachments[i],
+                  attachment: attachments[i],
                 ),
               // Count badge on top right of the deck
               Positioned(
@@ -371,13 +365,15 @@ class _ChatMessageAttachmentsState extends State<ChatMessageAttachments> {
   }
 
   /// Expanded grid: displays all thumbnails with a collapse toggle.
-  Widget _buildExpandedGrid() {
+  Widget _buildExpandedGrid(List<AttachmentData> attachments) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
-    final count = _visualAttachments.length;
+    final count = attachments.length;
 
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: widget.isBubbleMode
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         Padding(
@@ -419,19 +415,7 @@ class _ChatMessageAttachmentsState extends State<ChatMessageAttachments> {
             ),
           ),
         ),
-        Wrap(
-          alignment: WrapAlignment.end,
-          spacing: _cardSpacing,
-          runSpacing: _cardSpacing,
-          children: <Widget>[
-            for (final attachment in _visualAttachments)
-              _AttachmentThumbnailCard(
-                attachment: attachment,
-                size: _cardSize,
-                onTap: () => _openViewer(attachment),
-              ),
-          ],
-        ),
+        _buildCards(attachments),
       ],
     );
   }

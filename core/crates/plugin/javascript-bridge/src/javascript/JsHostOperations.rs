@@ -1,6 +1,8 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 
 use aes::cipher::{generic_array::GenericArray, BlockDecrypt, KeyInit};
 use aes::{Aes128, Aes192, Aes256};
@@ -42,28 +44,39 @@ pub fn parseToolCallValue(
     })
 }
 
-static BINARY_DATA_REGISTRY: OnceLock<Mutex<HashMap<String, Vec<u8>>>> = OnceLock::new();
-static BITMAP_REGISTRY: OnceLock<Mutex<HashMap<String, DynamicImage>>> = OnceLock::new();
+type Registry<T> = ArcSwapOption<BTreeMap<String, Arc<T>>>;
 
-/// Returns the shared registry of explicitly owned binary result handles.
-fn binaryDataRegistry() -> &'static Mutex<HashMap<String, Vec<u8>>> {
-    BINARY_DATA_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+static BINARY_DATA_REGISTRY: Registry<Vec<u8>> = ArcSwapOption::const_empty();
+static BITMAP_REGISTRY: Registry<DynamicImage> = ArcSwapOption::const_empty();
+
+/// Publishes a handle update and returns only the result of the committed attempt.
+fn updateRegistry<T, R>(registry: &Registry<T>, change: impl Fn(&mut BTreeMap<String, Arc<T>>) -> R) -> R {
+    let mut result = None;
+    registry.rcu(|current| {
+        let mut next = current.as_deref().cloned().unwrap_or_default();
+        result = Some(change(&mut next));
+        Some(Arc::new(next))
+    });
+    result.expect("Registry update ran")
 }
 
-/// Returns the shared registry of runtime-owned image handles.
-fn bitmapRegistry() -> &'static Mutex<HashMap<String, DynamicImage>> {
-    BITMAP_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+/// Looks up a bitmap in one immutable registry snapshot.
+fn readBitmap(id: &str, missing: impl FnOnce() -> String) -> Result<Arc<DynamicImage>, String> {
+    BITMAP_REGISTRY.load().as_ref().and_then(|images| images.get(id).cloned()).ok_or_else(missing)
+}
+
+/// Publishes a new bitmap handle.
+fn insertBitmap(id: String, image: DynamicImage) {
+    let image = Arc::new(image);
+    updateRegistry(&BITMAP_REGISTRY, |images| images.insert(id.clone(), image.clone()));
 }
 
 /// Reads bytes according to the explicit binary-handle or base64 data contract.
 #[allow(non_snake_case)]
 fn readBinaryOrBase64(data: &str) -> Result<Vec<u8>, String> {
     if let Some(handle) = data.strip_prefix(BINARY_HANDLE_PREFIX) {
-        let mut guard = binaryDataRegistry()
-            .lock()
-            .expect("binary data registry mutex poisoned");
-        return guard
-            .remove(handle)
+        return updateRegistry(&BINARY_DATA_REGISTRY, |data| data.remove(handle))
+            .map(|bytes| Arc::unwrap_or_clone(bytes))
             .ok_or_else(|| format!("Invalid or expired binary handle: {handle}"));
     }
     base64::engine::general_purpose::STANDARD
@@ -181,10 +194,7 @@ pub fn imageProcessing(
             let image =
                 image::load_from_memory(&decodedBytes).map_err(|error| error.to_string())?;
             let id = uuid::Uuid::new_v4().to_string();
-            bitmapRegistry()
-                .lock()
-                .expect("bitmap registry mutex poisoned")
-                .insert(id.clone(), image);
+            insertBitmap(id.clone(), image);
             Ok(serde_json::Value::String(id))
         }
         "create" => {
@@ -196,10 +206,7 @@ pub fn imageProcessing(
                 Rgba([0, 0, 0, 0]),
             ));
             let id = uuid::Uuid::new_v4().to_string();
-            bitmapRegistry()
-                .lock()
-                .expect("bitmap registry mutex poisoned")
-                .insert(id.clone(), image);
+            insertBitmap(id.clone(), image);
             Ok(serde_json::Value::String(id))
         }
         "crop" => {
@@ -209,19 +216,11 @@ pub fn imageProcessing(
             let width = jsonIntArg(args, 3)?;
             let height = jsonIntArg(args, 4)?;
             let cropped = {
-                let guard = bitmapRegistry()
-                    .lock()
-                    .expect("bitmap registry mutex poisoned");
-                let image = guard
-                    .get(&id)
-                    .ok_or_else(|| format!("Source bitmap not found for crop (ID: {id})"))?;
+                let image = readBitmap(&id, || format!("Source bitmap not found for crop (ID: {id})"))?;
                 image.crop_imm(x, y, width, height)
             };
             let newId = uuid::Uuid::new_v4().to_string();
-            bitmapRegistry()
-                .lock()
-                .expect("bitmap registry mutex poisoned")
-                .insert(newId.clone(), cropped);
+            insertBitmap(newId.clone(), cropped);
             Ok(serde_json::Value::String(newId))
         }
         "cover" => {
@@ -232,19 +231,11 @@ pub fn imageProcessing(
                 return Err("Image cover dimensions must be between 1 and 4096".to_string());
             }
             let resized = {
-                let guard = bitmapRegistry()
-                    .lock()
-                    .expect("bitmap registry mutex poisoned");
-                let image = guard
-                    .get(&id)
-                    .ok_or_else(|| format!("Source bitmap not found for cover (ID: {id})"))?;
+                let image = readBitmap(&id, || format!("Source bitmap not found for cover (ID: {id})"))?;
                 image.resize_to_fill(width, height, image::imageops::FilterType::Triangle)
             };
             let newId = uuid::Uuid::new_v4().to_string();
-            bitmapRegistry()
-                .lock()
-                .expect("bitmap registry mutex poisoned")
-                .insert(newId.clone(), resized);
+            insertBitmap(newId.clone(), resized);
             Ok(serde_json::Value::String(newId))
         }
         "composite" => {
@@ -252,38 +243,24 @@ pub fn imageProcessing(
             let srcId = jsonStringArg(args, 1)?;
             let x = jsonIntArg(args, 2)? as i64;
             let y = jsonIntArg(args, 3)? as i64;
-            let mut guard = bitmapRegistry()
-                .lock()
-                .expect("bitmap registry mutex poisoned");
-            let srcImage = guard
-                .get(&srcId)
-                .ok_or_else(|| format!("Source bitmap not found for composite (ID: {srcId})"))?
-                .clone();
-            let baseImage = guard
-                .get_mut(&baseId)
-                .ok_or_else(|| format!("Base bitmap not found for composite (ID: {baseId})"))?;
-            image::imageops::overlay(baseImage, &srcImage, x, y);
-            Ok(serde_json::Value::Null)
+            updateRegistry(&BITMAP_REGISTRY, |images| {
+                let srcImage = images.get(&srcId).cloned()
+                    .ok_or_else(|| format!("Source bitmap not found for composite (ID: {srcId})"))?;
+                let baseImage = images.get_mut(&baseId)
+                    .ok_or_else(|| format!("Base bitmap not found for composite (ID: {baseId})"))?;
+                image::imageops::overlay(Arc::make_mut(baseImage), srcImage.as_ref(), x, y);
+                Ok(serde_json::Value::Null)
+            })
         }
         "getwidth" => {
             let id = jsonStringArg(args, 0)?;
-            let guard = bitmapRegistry()
-                .lock()
-                .expect("bitmap registry mutex poisoned");
-            let width = guard
-                .get(&id)
-                .ok_or_else(|| format!("Bitmap not found for getWidth (ID: {id})"))?
+            let width = readBitmap(&id, || format!("Bitmap not found for getWidth (ID: {id})"))?
                 .width();
             Ok(serde_json::Value::Number(serde_json::Number::from(width)))
         }
         "getheight" => {
             let id = jsonStringArg(args, 0)?;
-            let guard = bitmapRegistry()
-                .lock()
-                .expect("bitmap registry mutex poisoned");
-            let height = guard
-                .get(&id)
-                .ok_or_else(|| format!("Bitmap not found for getHeight (ID: {id})"))?
+            let height = readBitmap(&id, || format!("Bitmap not found for getHeight (ID: {id})"))?
                 .height();
             Ok(serde_json::Value::Number(serde_json::Number::from(height)))
         }
@@ -293,12 +270,7 @@ pub fn imageProcessing(
             if mime != "image/png" && mime != "image/jpeg" {
                 return Err(format!("Unsupported image output MIME type: {mime}"));
             }
-            let guard = bitmapRegistry()
-                .lock()
-                .expect("bitmap registry mutex poisoned");
-            let image = guard
-                .get(&id)
-                .ok_or_else(|| format!("Bitmap not found for getBase64 (ID: {id})"))?;
+            let image = readBitmap(&id, || format!("Bitmap not found for getBase64 (ID: {id})"))?;
             let mut bytes = Vec::new();
             if mime == "image/png" {
                 image
@@ -317,10 +289,7 @@ pub fn imageProcessing(
         }
         "release" => {
             let id = jsonStringArg(args, 0)?;
-            bitmapRegistry()
-                .lock()
-                .expect("bitmap registry mutex poisoned")
-                .remove(&id);
+            updateRegistry(&BITMAP_REGISTRY, |images| images.remove(&id));
             Ok(serde_json::Value::Null)
         }
         _ => Err(format!("Unknown image operation: {operation}")),
@@ -378,10 +347,8 @@ fn serializeToolResultData(result: JsToolCallResultData) -> SerializedToolResult
         JsToolCallResultData::Binary(data) => {
             let encodedData = if data.len() > BINARY_DATA_THRESHOLD {
                 let handle = uuid::Uuid::new_v4().to_string();
-                binaryDataRegistry()
-                    .lock()
-                    .expect("binary data registry mutex poisoned")
-                    .insert(handle.clone(), data);
+                let data = Arc::new(data);
+                updateRegistry(&BINARY_DATA_REGISTRY, |items| items.insert(handle.clone(), data.clone()));
                 format!("{BINARY_HANDLE_PREFIX}{handle}")
             } else {
                 base64::engine::general_purpose::STANDARD.encode(&data)
@@ -417,10 +384,7 @@ mod tests {
                 image::Rgba([0, 0, 255, 255])
             }
         });
-        super::bitmapRegistry()
-            .lock()
-            .unwrap()
-            .insert(id.clone(), image::DynamicImage::ImageRgba8(source));
+        super::insertBitmap(id.clone(), image::DynamicImage::ImageRgba8(source));
         let resized = super::imageProcessing(
             "cover",
             &[serde_json::json!(id), serde_json::json!(2), serde_json::json!(2)],
@@ -429,7 +393,7 @@ mod tests {
         let resizedId = resized.as_str().unwrap();
         assert_ne!(resizedId, id);
         {
-            let images = super::bitmapRegistry().lock().unwrap();
+            let images = super::BITMAP_REGISTRY.load_full().unwrap();
             assert_eq!((images[&id].width(), images[&id].height()), (6, 2));
             let result = images[resizedId].to_rgba8();
             assert_eq!(result.dimensions(), (2, 2));

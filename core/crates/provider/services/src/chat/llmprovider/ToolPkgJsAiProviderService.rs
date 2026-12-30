@@ -1,5 +1,8 @@
+use super::AIService::{InputEstimate, ProviderNotice};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use crate::snapshot::Snapshot;
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -28,7 +31,7 @@ use operit_model::AiResponseStream::{AiResponseStream, AiResponseEvent};
 pub struct ToolPkgJsAiProviderService {
     config: ResolvedModelConfig,
     provider: ProviderToolPkgAiProviderRegistration,
-    tokenCounts: Arc<Mutex<ToolPkgProviderTokenCounts>>,
+    tokenCounts: Arc<Snapshot<ToolPkgProviderTokenCounts>>,
     cancellation: MessageCancellationToken,
     executionChatId: String,
     providerRuntimeContextKey: String,
@@ -88,7 +91,7 @@ impl ToolPkgJsAiProviderService {
             ),
             config,
             provider,
-            tokenCounts: Arc::new(Mutex::new(ToolPkgProviderTokenCounts::default())),
+            tokenCounts: Arc::new(Snapshot::new(ToolPkgProviderTokenCounts::default())),
             cancellation: MessageCancellationToken::default(),
             runtimeContext,
             keyGetter,
@@ -187,6 +190,19 @@ impl ToolPkgJsAiProviderService {
         })
     }
 
+    /// Supplies identical history, tools and request options to the plugin's count and send hooks.
+    fn request_payload(&self, request: &SendMessageRequest) -> Value {
+        let mut payload = self.buildBasePayload();
+        payload["chatHistory"] = Value::Array(request.chat_history.iter().map(serializePromptTurn).collect());
+        payload["availableTools"] = Value::Array(request.available_tools.iter().map(serializeToolPrompt).collect());
+        payload["modelParameters"] = serde_json::json!(request.model_parameters);
+        payload["enableThinking"] = Value::Bool(request.thinking.is_on());
+        payload["preserveThinkInHistory"] = Value::Bool(request.preserve_think_in_history);
+        payload["stream"] = Value::Bool(request.stream);
+        payload["enableRetry"] = Value::Bool(request.enable_retry);
+        payload
+    }
+
     #[allow(non_snake_case)]
     fn serializeModelConfig(&self) -> Value {
         serde_json::json!({
@@ -235,6 +251,7 @@ impl ToolPkgJsAiProviderService {
         Ok(())
     }
 
+    /// Applies streamed hook updates in order on the request task.
     #[allow(non_snake_case)]
     async fn runSendMessageHook(
         &self,
@@ -242,59 +259,63 @@ impl ToolPkgJsAiProviderService {
         request: &SendMessageRequest,
         producer: &SharedAiResponseStream,
     ) -> Result<(), AiServiceError> {
-        let has_intermediate_text_chunk = Arc::new(Mutex::new(false));
-        let has_intermediate_text_chunk_for_callback = has_intermediate_text_chunk.clone();
-        let token_counts = self.tokenCounts.clone();
-        let on_non_fatal_error = request.on_non_fatal_error.clone();
-        let on_tool_invocation = request.on_tool_invocation.clone();
+        let mut has_intermediate_text_chunk = false;
+        let mut tool_call_state = ToolPkgToolCallStreamState::default();
         let enable_tool_call = self.config.capabilities.toolCall;
         let runtime_support = self.runtimeContext.shared_support();
-        let stream_for_intermediate = producer.clone();
-        let tool_call_state = Arc::new(Mutex::new(ToolPkgToolCallStreamState::default()));
-        let tool_call_state_for_callback = tool_call_state.clone();
-        let decoded = self
-            .invokeProviderFunction(
-                &self.provider.sendMessageFunctionName,
-                self.provider.sendMessageFunctionSource.as_deref(),
-                TOOLPKG_EVENT_AI_PROVIDER_SEND_MESSAGE,
-                payload,
-                Some(Arc::new(move |raw| {
-                    let Some(decoded) = runtime_support.decodeToolPkgHookResult(Some(raw)) else {
-                        return;
-                    };
-                    applyTokenUsage(&token_counts, &decoded);
-                    if let Some(error) = extractNonFatalError(&decoded) {
-                        if let Some(callback) = &on_non_fatal_error {
-                            callback(error);
-                        }
-                    }
-                    for chunk in extractMessageChunks(&decoded) {
-                        if !chunk.is_empty() {
-                            *has_intermediate_text_chunk_for_callback
-                                .lock()
-                                .expect("intermediate chunk mutex poisoned") = true;
-                            stream_for_intermediate.emit(AiResponseEvent::text(chunk));
-                        }
-                    }
-                    if enable_tool_call {
-                        let mut state = tool_call_state_for_callback.lock().expect("ToolPkg tool-call mutex poisoned");
-                        state.record_intermediate(&decoded, on_tool_invocation.as_ref());
-                        for event in state.progress.drain(..) { stream_for_intermediate.emit(event); }
-                    }
-                })),
-            )
-            .await?;
+        let (updates, mut pending) = tokio::sync::mpsc::unbounded_channel();
+        let mut apply_update = |raw| {
+            let Some(decoded) = runtime_support.decodeToolPkgHookResult(Some(raw)) else {
+                return;
+            };
+            self.applyUsage(&decoded);
+            if let Some(error) = extractNonFatalError(&decoded) {
+                if let Some(callback) = &request.on_non_fatal_error {
+                    callback(ProviderNotice::Warning(error));
+                }
+            }
+            for chunk in extractMessageChunks(&decoded) {
+                if !chunk.is_empty() {
+                    has_intermediate_text_chunk = true;
+                    producer.emit(AiResponseEvent::text(chunk));
+                }
+            }
+            if enable_tool_call {
+                tool_call_state.record_intermediate(&decoded, request.on_tool_invocation.as_ref());
+                for event in tool_call_state.progress.drain(..) {
+                    producer.emit(event);
+                }
+            }
+        };
+        let hook = self.invokeProviderFunction(
+            &self.provider.sendMessageFunctionName,
+            self.provider.sendMessageFunctionSource.as_deref(),
+            TOOLPKG_EVENT_AI_PROVIDER_SEND_MESSAGE,
+            payload,
+            Some(Arc::new(move |raw| {
+                let _ = updates.send(raw);
+            })),
+        );
+        tokio::pin!(hook);
+        let completed = loop {
+            tokio::select! {
+                Some(raw) = pending.recv() => apply_update(raw),
+                result = &mut hook => break result,
+            }
+        };
+        pending.close();
+        while let Some(raw) = pending.recv().await {
+            apply_update(raw);
+        }
+        let decoded = completed?;
         self.ensureNoFatalError(&decoded)?;
         self.applyUsage(&decoded);
         if let Some(error) = extractNonFatalError(&decoded) {
             if let Some(callback) = &request.on_non_fatal_error {
-                callback(error);
+                callback(ProviderNotice::Warning(error));
             }
         }
-        if !*has_intermediate_text_chunk
-            .lock()
-            .expect("intermediate chunk mutex poisoned")
-        {
+        if !has_intermediate_text_chunk {
             for chunk in extractMessageChunks(&decoded) {
                 if !chunk.is_empty() {
                     producer.emit(AiResponseEvent::text(chunk));
@@ -302,16 +323,13 @@ impl ToolPkgJsAiProviderService {
             }
         }
         if enable_tool_call {
-            let mut state = std::mem::take(
-                &mut *tool_call_state
-                    .lock()
-                    .expect("ToolPkg tool-call mutex poisoned"),
-            );
-            state.record_complete_calls(
+            tool_call_state.record_complete_calls(
                 &extractFinalToolCalls(&decoded),
                 request.on_tool_invocation.as_ref(),
             );
-            for event in state.into_events()? { producer.emit(event); }
+            for event in tool_call_state.into_events()? {
+                producer.emit(event);
+            }
         }
         Ok(())
     }
@@ -460,26 +478,22 @@ fn escape_xml(value: &str) -> String {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for ToolPkgJsAiProviderService {
     /// Returns only counters explicitly reported by the ToolPkg provider.
-    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
-        self.tokenCounts.lock().expect("token mutex poisoned").reportedUsage.clone()
+    fn reported_token_usage(
+        &self,
+    ) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.tokenCounts.load().reportedUsage.clone()
     }
 
     fn input_token_count(&self) -> i64 {
-        self.tokenCounts.lock().expect("token mutex poisoned").input
+        self.tokenCounts.load().input
     }
 
     fn cached_input_token_count(&self) -> i64 {
-        self.tokenCounts
-            .lock()
-            .expect("token mutex poisoned")
-            .cachedInput
+        self.tokenCounts.load().cachedInput
     }
 
     fn output_token_count(&self) -> i64 {
-        self.tokenCounts
-            .lock()
-            .expect("token mutex poisoned")
-            .output
+        self.tokenCounts.load().output
     }
 
     fn provider_model(&self) -> String {
@@ -488,8 +502,8 @@ impl AIService for ToolPkgJsAiProviderService {
     }
 
     fn reset_token_counts(&mut self) {
-        *self.tokenCounts.lock().expect("token mutex poisoned") =
-            ToolPkgProviderTokenCounts::default();
+        self.tokenCounts
+            .store(ToolPkgProviderTokenCounts::default());
     }
 
     /// Cancels the current hook without changing the gate held by an older worker.
@@ -519,49 +533,7 @@ impl AIService for ToolPkgJsAiProviderService {
         &mut self,
         request: SendMessageRequest,
     ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
-        let mut payload = self.buildBasePayload();
-        if let Value::Object(object) = &mut payload {
-            object.insert(
-                "chatHistory".to_string(),
-                Value::Array(
-                    request
-                        .chat_history
-                        .iter()
-                        .map(serializePromptTurn)
-                        .collect(),
-                ),
-            );
-            object.insert(
-                "modelParameters".to_string(),
-                Value::Array(
-                    request
-                        .model_parameters
-                        .iter()
-                        .map(|parameter| serde_json::to_value(parameter).unwrap_or(Value::Null))
-                        .collect(),
-                ),
-            );
-            object.insert(
-                "availableTools".to_string(),
-                Value::Array(
-                    request
-                        .available_tools
-                        .iter()
-                        .map(serializeToolPrompt)
-                        .collect(),
-                ),
-            );
-            object.insert(
-                "enableThinking".to_string(),
-                Value::Bool(request.thinking.is_on()),
-            );
-            object.insert("stream".to_string(), Value::Bool(request.stream));
-            object.insert(
-                "preserveThinkInHistory".to_string(),
-                Value::Bool(request.preserve_think_in_history),
-            );
-            object.insert("enableRetry".to_string(), Value::Bool(request.enable_retry));
-        }
+        let payload = self.request_payload(&request);
         // Background the hook so the service lock frees immediately and cancel_streaming can interrupt it.
         let output = SharedAiResponseStream::new();
         let producer = output.clone();
@@ -601,22 +573,13 @@ impl AIService for ToolPkgJsAiProviderService {
         parseConnectionMessage(&decoded)
     }
 
-    async fn calculate_input_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        available_tools: &[ToolPrompt],
-    ) -> Result<i64, AiServiceError> {
-        let mut payload = self.buildBasePayload();
-        if let Value::Object(object) = &mut payload {
-            object.insert(
-                "chatHistory".to_string(),
-                Value::Array(chat_history.iter().map(serializePromptTurn).collect()),
-            );
-            object.insert(
-                "availableTools".to_string(),
-                Value::Array(available_tools.iter().map(serializeToolPrompt).collect()),
-            );
-        }
+    /// Estimates exactly the input selected by this request's serializer.
+    async fn estimate_input(&self, request: &SendMessageRequest) -> Result<InputEstimate, AiServiceError> {
+        let payload = self.request_payload(request);
+        let history = payload["chatHistory"].as_array().expect("plugin history is an array");
+        let mut input = InputEstimate::new(
+            0, request.markup_thinking_tokens(), &payload["modelParameters"], &payload["availableTools"], history,
+        );
         let decoded = self
             .invokeProviderFunction(
                 &self.provider.calculateInputTokensFunctionName,
@@ -627,7 +590,8 @@ impl AIService for ToolPkgJsAiProviderService {
             )
             .await?;
         self.ensureNoFatalError(&decoded)?;
-        parseTokenCount(&decoded)
+        input.tokens = parseTokenCount(&decoded)?;
+        Ok(input)
     }
 
     fn release(&mut self) {}
@@ -860,21 +824,22 @@ struct TokenUsage {
     output: i64,
 }
 
-/// Updates partial usage atomically without reacquiring the same non-reentrant mutex.
+/// Publishes partial usage merged with the latest reported counters.
 #[allow(non_snake_case)]
-fn applyTokenUsage(counts: &Mutex<ToolPkgProviderTokenCounts>, decoded: &Value) {
-    let mut counts = counts.lock().expect("token mutex poisoned");
-    if let Some(fields) = decoded.get("usage").unwrap_or(decoded).as_object() {
-        counts.reportedUsageFields.extend(fields.clone());
-        counts.reportedUsage = super::ProviderUsageNormalizer::toolpkg(
-            &Value::Object(counts.reportedUsageFields.clone()),
-        );
-    }
-    if let Some(usage) = extractUsage(decoded, &counts) {
-        counts.input = usage.input.max(0);
-        counts.cachedInput = usage.cachedInput.max(0).min(counts.input);
-        counts.output = usage.output.max(0);
-    }
+fn applyTokenUsage(counts: &Snapshot<ToolPkgProviderTokenCounts>, decoded: &Value) {
+    counts.update(|counts| {
+        if let Some(fields) = decoded.get("usage").unwrap_or(decoded).as_object() {
+            counts.reportedUsageFields.extend(fields.clone());
+            counts.reportedUsage = super::ProviderUsageNormalizer::toolpkg(&Value::Object(
+                counts.reportedUsageFields.clone(),
+            ));
+        }
+        if let Some(usage) = extractUsage(decoded, counts) {
+            counts.input = usage.input.max(0);
+            counts.cachedInput = usage.cachedInput.max(0).min(counts.input);
+            counts.output = usage.output.max(0);
+        }
+    });
 }
 
 #[allow(non_snake_case)]
@@ -999,13 +964,22 @@ mod usage_tests {
     /// Streaming usage updates preserve omitted counters and release the mutex before text delivery.
     #[test]
     fn partial_usage_updates_release_counters_for_the_next_callback() {
-        let counts = Mutex::new(ToolPkgProviderTokenCounts::default());
-        applyTokenUsage(&counts, &serde_json::json!({"usage": {"input": 12, "cachedInput": 4}}));
-        assert_eq!(counts.try_lock().unwrap().input, 12);
-        applyTokenUsage(&counts, &serde_json::json!({"usage": {"output": 3}, "chunk": "hello"}));
+        let counts = Snapshot::new(ToolPkgProviderTokenCounts::default());
+        applyTokenUsage(
+            &counts,
+            &serde_json::json!({"usage": {"input": 12, "cachedInput": 4}}),
+        );
+        assert_eq!(counts.load().input, 12);
+        applyTokenUsage(
+            &counts,
+            &serde_json::json!({"usage": {"output": 3}, "chunk": "hello"}),
+        );
         applyTokenUsage(&counts, &serde_json::json!({"chunk": "world"}));
-        let counts = counts.try_lock().unwrap();
-        assert_eq!((counts.input, counts.cachedInput, counts.output), (12, 4, 3));
+        let counts = counts.load();
+        assert_eq!(
+            (counts.input, counts.cachedInput, counts.output),
+            (12, 4, 3)
+        );
     }
 
     /// A plugin's list may describe its models; numbers may come as JSON strings and the
