@@ -3487,6 +3487,62 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   }
+
+  testWidgets('waiting messages scroll within the transcript and withdraw', (
+    tester,
+  ) async {
+    final scrollController = ScrollController();
+    final autoScrollToBottom = ValueNotifier<bool>(true);
+    final withdrawn = <int>[];
+    addTearDown(() {
+      scrollController.dispose();
+      autoScrollToBottom.dispose();
+    });
+    final messages = [
+      for (var index = 0; index < 24; index++)
+        _heightTestMessage(index, lines: 3),
+    ];
+    await tester.pumpWidget(
+      _chatArea(
+        messages: messages,
+        isLoading: false,
+        scrollController: scrollController,
+        autoScrollToBottom: autoScrollToBottom,
+        onAutoScrollToBottomChanged: (value) =>
+            autoScrollToBottom.value = value,
+        waitingMessages: const [
+          PendingQueueMessageItem(id: 7, text: 'waiting one'),
+          PendingQueueMessageItem(id: 9, text: 'waiting two'),
+        ],
+        onWithdrawWaitingMessage: withdrawn.add,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final waiting = find.byKey(const ValueKey('chat.waiting.9'));
+    expect(waiting, findsOneWidget);
+    expect(
+      find.ancestor(of: waiting, matching: find.byType(CustomScrollView)),
+      findsOneWidget,
+    );
+    await tester.longPress(find.byKey(const ValueKey('chat.waiting.7')));
+    expect(withdrawn, [7]);
+
+    expect(scrollController.offset, greaterThan(0));
+    final initialOffset = scrollController.offset;
+    final initialTop = tester.getTopLeft(waiting).dy;
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(CustomScrollView)),
+    );
+    await gesture.moveBy(const Offset(0, 40));
+    await tester.pump();
+    final scrolled = initialOffset - scrollController.offset;
+    expect(scrolled, greaterThan(0));
+    expect(tester.getTopLeft(waiting).dy - initialTop, closeTo(scrolled, 1));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
 }
 
 /// Pumps the renderer through stream delivery, throttled flush, and readiness frames.
@@ -3807,6 +3863,8 @@ Widget _chatArea({
   bool hasNewerDisplayHistory = false,
   bool isLoadingDisplayWindow = false,
   double bottomContentInset = 0,
+  List<PendingQueueMessageItem> waitingMessages = const [],
+  ValueChanged<int>? onWithdrawWaitingMessage,
   ValueChanged<bool>? onAutoScrollToBottomChanged,
   Widget Function(Widget)? bodyBuilder,
   ThemePreferenceSnapshot? themeSnapshot,
@@ -3875,6 +3933,8 @@ Widget _chatArea({
     onRefreshRequested: () async {},
     bottomContentInset: bottomContentInset,
     splitMarkdownContent: splitMarkdownContent,
+    waitingMessages: waitingMessages,
+    onWithdrawWaitingMessage: onWithdrawWaitingMessage,
   );
   return OperitTheme(
     initialThemePreferenceSnapshot:

@@ -30,6 +30,8 @@ import 'ChatScrollNavigator.dart';
 import 'NewChatIntro.dart';
 import 'SwitchMessageDetails.dart';
 import 'style/ThemedChatMessage.dart';
+import 'style/input/common/ChatWaitingMessages.dart';
+import 'style/input/common/PendingQueueMessageItem.dart';
 import '../../../common/contributions/EmbeddedPluginSurfaceCatalog.dart';
 import 'ChatMessageSlotHost.dart';
 import 'TransformedChatMessage.dart';
@@ -86,6 +88,8 @@ class ChatArea extends StatefulWidget {
     this.isMultiSelectMode = false,
     this.selectedMessageTimestamps = const <int>{},
     this.hasCustomBackground = false,
+    this.waitingMessages = const [],
+    this.onWithdrawWaitingMessage,
   });
 
   final bool active;
@@ -132,6 +136,8 @@ class ChatArea extends StatefulWidget {
   final bool isMultiSelectMode;
   final Set<int> selectedMessageTimestamps;
   final bool hasCustomBackground;
+  final List<PendingQueueMessageItem> waitingMessages;
+  final ValueChanged<int>? onWithdrawWaitingMessage;
 
   @override
   State<ChatArea> createState() => _ChatAreaState();
@@ -266,10 +272,11 @@ class _ChatAreaState extends State<ChatArea>
         (themeSnapshot.backgroundImageUri?.trim().isNotEmpty ?? false);
     final showEmptyWordmark =
         !widget.hasCustomBackground && !hasThemeBackground;
-    final showTail = widget.errorMessage != null ||
-        widget.replyStatus != null ||
-        _shouldShowLoadingIndicator();
-    final itemCount = widget.messages.length + (showTail ? 1 : 0);
+    final showTail = _shouldShowStatusTail();
+    final itemCount =
+        widget.messages.length +
+        (showTail ? 1 : 0) +
+        widget.waitingMessages.length;
 
     if (itemCount == 0) {
       _disposeRowExtents();
@@ -507,6 +514,24 @@ class _ChatAreaState extends State<ChatArea>
     _leadingScrollExtent = extent + 16;
   }
 
+  /// Reports whether a loading, retry, or error row follows the transcript.
+  bool _shouldShowStatusTail() {
+    return widget.errorMessage != null ||
+        widget.replyStatus != null ||
+        _shouldShowLoadingIndicator();
+  }
+
+  /// Returns the waiting item index for a row, or null for message/status rows.
+  int? _waitingIndexForRow(int index) {
+    final waitingStart =
+        widget.messages.length + (_shouldShowStatusTail() ? 1 : 0);
+    final waitingIndex = index - waitingStart;
+    if (waitingIndex < 0 || waitingIndex >= widget.waitingMessages.length) {
+      return null;
+    }
+    return waitingIndex;
+  }
+
   /// Builds one chronological row shared by both growth directions.
   Widget _buildListRow(int index, int itemCount) {
     late final Widget child;
@@ -517,6 +542,11 @@ class _ChatAreaState extends State<ChatArea>
       if (index == widget.messages.length - 1 && _isStreamingMessage(index)) {
         observesLiveBottomGrowth = true;
       }
+    } else if (_waitingIndexForRow(index) case final waitingIndex?) {
+      child = ChatWaitingMessageItem(
+        item: widget.waitingMessages[waitingIndex],
+        onWithdraw: widget.onWithdrawWaitingMessage,
+      );
     } else if (widget.errorMessage != null) {
       child = _StatusMessage(text: widget.errorMessage!, isError: true);
     } else if (widget.replyStatus case final status?) {
@@ -1138,10 +1168,15 @@ class _ChatAreaState extends State<ChatArea>
     return _rowKeyForIndex(index);
   }
 
-  /// Identifies message and status rows independently of their list index.
+  /// Identifies message, waiting, and status rows independently of list index.
   Key _rowKeyForIndex(int index) {
     if (index < widget.messages.length) {
       return _keyForMessage(widget.messages[index].timestamp);
+    }
+    if (_waitingIndexForRow(index) case final waitingIndex?) {
+      return ValueKey<String>(
+        'waiting-${widget.waitingMessages[waitingIndex].id}',
+      );
     }
     return const ValueKey<String>('row-status');
   }
@@ -1237,7 +1272,11 @@ class _ChatAreaState extends State<ChatArea>
     _applyPendingNavigation();
     final bottomInsetChanged =
         oldWidget.bottomContentInset != widget.bottomContentInset;
-    if (messagesChanged || bottomInsetChanged) {
+    final waitingChanged = !_sameWaitingMessagesForRender(
+      oldWidget.waitingMessages,
+      widget.waitingMessages,
+    );
+    if (messagesChanged || waitingChanged || bottomInsetChanged) {
       _scheduleHistoryLoad(_historyLoadDirection);
       _scheduleMessageAnchorCollection();
     } else if (oldWidget.isLoading != widget.isLoading ||
@@ -1247,6 +1286,20 @@ class _ChatAreaState extends State<ChatArea>
         oldWidget.isLoadingDisplayWindow != widget.isLoadingDisplayWindow) {
       _scheduleHistoryLoad(_historyLoadDirection);
       _scheduleMessageAnchorCollection();
+    }
+    if (waitingChanged) {
+      final waitingIds = widget.waitingMessages.map((item) => item.id).toSet();
+      final retired = <ChatMessageExtent>[];
+      _rowExtents.removeWhere((key, extent) {
+        if (key is! ValueKey<String>) return false;
+        final value = key.value;
+        if (!value.startsWith('waiting-')) return false;
+        final id = int.tryParse(value.substring('waiting-'.length));
+        if (id == null || waitingIds.contains(id)) return false;
+        retired.add(extent);
+        return true;
+      });
+      _releaseRowExtents(retired);
     }
     if (timestamps == null) return;
     if (messagesChanged && widget.messages.isNotEmpty) {
@@ -1912,6 +1965,39 @@ bool _sameMessageForRender(ChatUiMessage left, ChatUiMessage right) {
       left.isVariantPreview == right.isVariantPreview &&
       left.completedAt == right.completedAt &&
       contentStreamSame;
+}
+
+/// Reports whether the faded waiting rows need a new layout pass.
+bool _sameWaitingMessagesForRender(
+  List<PendingQueueMessageItem> left,
+  List<PendingQueueMessageItem> right,
+) {
+  if (identical(left, right)) return true;
+  if (left.length != right.length) return false;
+  for (var index = 0; index < left.length; index++) {
+    final previous = left[index];
+    final current = right[index];
+    if (identical(previous, current)) continue;
+    if (previous.id != current.id || previous.text != current.text) {
+      return false;
+    }
+    final previousAttachments = previous.attachments;
+    final currentAttachments = current.attachments;
+    if (previousAttachments.length != currentAttachments.length) {
+      return false;
+    }
+    for (
+      var attachment = 0;
+      attachment < previousAttachments.length;
+      attachment++
+    ) {
+      if (previousAttachments[attachment].fileName !=
+          currentAttachments[attachment].fileName) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /// Reports whether one live AI stream should keep its mounted row.

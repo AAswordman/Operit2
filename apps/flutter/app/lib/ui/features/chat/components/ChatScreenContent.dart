@@ -39,7 +39,6 @@ import 'style/input/classic/ClassicChatInputSection.dart';
 import 'style/input/common/ChatAttachmentMenuPopup.dart';
 import 'style/input/common/ChatRouteStatusHint.dart';
 import 'style/input/common/PendingQueueMessageItem.dart';
-import 'style/input/common/ChatWaitingMessages.dart';
 
 /// One conversation's paired observations and independent transcript viewport.
 class ChatTranscriptWindow {
@@ -355,6 +354,7 @@ class ChatScreenContent extends StatelessWidget {
                                   !preview &&
                                   !loading &&
                                   messages.isEmpty &&
+                                  waitingMessages.isEmpty &&
                                   errorMessage == null,
                               isSwitching: loading || isPreparingChatSwitch,
                             ),
@@ -379,19 +379,6 @@ class ChatScreenContent extends StatelessWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      if (!isPreparingChatSwitch && waitingMessages.isNotEmpty)
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxWidth:
-                                themePreferenceSnapshot.bubbleWideLayoutEnabled
-                                ? chatWideContentMaxWidth
-                                : chatContentMaxWidth,
-                          ),
-                          child: ChatWaitingMessages(
-                            messages: waitingMessages,
-                            onWithdraw: onWithdrawWaitingMessage,
-                          ),
-                        ),
                       if (!isPreparingChatSwitch &&
                           toolPermissionRequests.isNotEmpty)
                         Align(
@@ -705,6 +692,12 @@ class ChatScreenContent extends StatelessWidget {
       selectedMessageTimestamps: active ? selectedMessageTimestamps : const {},
       hasCustomBackground:
           backgroundUri != null && backgroundUri!.trim().isNotEmpty,
+      waitingMessages: active && !isPreparingChatSwitch
+          ? waitingMessages
+          : const [],
+      onWithdrawWaitingMessage: active && !isPreparingChatSwitch
+          ? onWithdrawWaitingMessage
+          : null,
       bottomContentInset: 0,
       isKeyboardVisible: MediaQuery.viewInsetsOf(context).bottom > 0,
     );

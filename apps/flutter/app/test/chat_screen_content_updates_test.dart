@@ -154,6 +154,43 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('waiting messages render inside the transcript', (tester) async {
+    final fixture = _ContentFixture();
+    addTearDown(fixture.dispose);
+    final withdrawn = <int>[];
+    const waiting = [
+      PendingQueueMessageItem(id: 7, text: 'waiting in flow'),
+    ];
+    await tester.pumpWidget(
+      fixture.screen(
+        'agent',
+        waitingMessages: waiting,
+        onWithdrawWaitingMessage: withdrawn.add,
+      ),
+    );
+    await tester.pump();
+    final bubble = find.byKey(const ValueKey('chat.waiting.7'));
+    expect(bubble, findsOneWidget);
+    expect(
+      find.ancestor(of: bubble, matching: find.byType(CustomScrollView)),
+      findsOneWidget,
+    );
+    await tester.longPress(bubble);
+    expect(withdrawn, [7]);
+
+    await tester.pumpWidget(
+      fixture.screen(
+        'agent',
+        waitingMessages: waiting,
+        onWithdrawWaitingMessage: withdrawn.add,
+        preparingSwitch: true,
+      ),
+    );
+    await tester.pump();
+    expect(find.byKey(const ValueKey('chat.waiting.7')), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final style in ['agent', 'classic']) {
     testWidgets('$style transcript snapshots retain the composer and draft', (
       tester,
@@ -425,8 +462,14 @@ class _ContentFixture {
   late final viewModel = ChatViewModel(bridge: bridge);
 
   /// Uses the real layout and both composer styles while metadata is pending.
-  Widget screen(String style, {bool loading = false, bool selecting = false}) =>
-      OperitTheme(
+  Widget screen(
+    String style, {
+    bool loading = false,
+    bool selecting = false,
+    List<PendingQueueMessageItem> waitingMessages = const [],
+    ValueChanged<int>? onWithdrawWaitingMessage,
+    bool preparingSwitch = false,
+  }) => OperitTheme(
         initialThemePreferenceSnapshot: ThemePreferenceSnapshot.fromJson({
           ...UserPreferencesManager.defaultThemePreferenceSnapshot.toJson(),
           'inputStyle': style,
@@ -480,6 +523,8 @@ class _ContentFixture {
             onQueueMessage: () {},
             onCancelMessage: () {},
             pendingQueueMessages: const [],
+            waitingMessages: waitingMessages,
+            onWithdrawWaitingMessage: onWithdrawWaitingMessage,
             isPendingQueueExpanded: true,
             toolPermissionRequests: const [],
             onToolPermissionDecision: (_, _, _) async {},
@@ -504,7 +549,7 @@ class _ContentFixture {
             onDismissToast: () {},
             isMultiSelectMode: selecting,
             selectedMessageTimestamps: selecting ? {0} : {},
-            isPreparingChatSwitch: false,
+            isPreparingChatSwitch: preparingSwitch,
             showChatSwitchLoading: false,
             voiceInput: voice,
           ),
