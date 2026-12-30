@@ -104,6 +104,116 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('keeps a live reply visible across a window refresh and replay', (
+    tester,
+  ) async {
+    final original = StreamController<MarkdownStreamEvent>();
+    final reopened = StreamController<MarkdownStreamEvent>.broadcast();
+    addTearDown(original.close);
+    addTearDown(reopened.close);
+    const part = MessagePart(
+      partId: 'answer',
+      sequence: 0,
+      kind: MessagePartKind.markdown,
+      content: 'Already visible',
+      toolCallId: null,
+      toolName: null,
+      attributes: {},
+    );
+
+    /// Rebuilds the same reply with the latest window descriptor.
+    Widget window(Stream<MarkdownStreamEvent>? stream, {bool stored = false}) =>
+        _messagePartApp(
+          [if (stored) part],
+          contentStream: stream,
+          nodeGrouper: const NoopMarkdownNodeGrouper(),
+        );
+
+    /// Replays the open Markdown block without completing the model turn.
+    void replay(StreamController<MarkdownStreamEvent> source) {
+      source
+        ..add(_markdownEvent('messageSnapshotStart'))
+        ..add(_semanticEvent('part', part.toJson()))
+        ..add(
+          const MarkdownStreamEvent(
+            chatId: 'answer',
+            eventType: 'markdownBlockStart',
+            blockId: 1,
+          ),
+        )
+        ..add(
+          MarkdownStreamEvent(
+            chatId: 'answer',
+            eventType: 'markdownBlockChunk',
+            blockId: 1,
+            value: part.content,
+          ),
+        );
+    }
+
+    final text = find.textContaining(part.content, findRichText: true);
+    await tester.pumpWidget(window(original.stream));
+    replay(original);
+    original.add(_markdownEvent('messageSnapshotEnd'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    expect(text, findsWidgets);
+
+    await tester.pumpWidget(window(null));
+    expect(
+      text,
+      findsWidgets,
+      reason: 'An unfinished placeholder cannot erase live output',
+    );
+    expect(original.hasListener, isTrue);
+    await tester.pumpWidget(window(reopened.stream));
+    expect(original.hasListener, isFalse);
+    expect(text, findsWidgets);
+    replay(reopened);
+    await tester.pump();
+    await tester.pumpWidget(window(reopened.stream));
+    expect(text, findsWidgets, reason: 'A replay can span multiple frames');
+    reopened.add(_markdownEvent('messageSnapshotEnd'));
+    await tester.pump();
+    await tester.pump();
+    const suffix = ' and more';
+    reopened
+      ..add(
+        _semanticEvent('text_delta', {
+          'partId': part.partId,
+          'kind': 'markdown',
+          'text': suffix,
+        }),
+      )
+      ..add(
+        const MarkdownStreamEvent(
+          chatId: 'answer',
+          eventType: 'markdownBlockChunk',
+          blockId: 1,
+          value: suffix,
+        ),
+      );
+    await tester.pump();
+    await tester.pump(markdownStreamRenderInterval);
+    expect(
+      find.textContaining('${part.content}$suffix', findRichText: true),
+      findsWidgets,
+    );
+    expect(find.byType(StreamMarkdownRenderer), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    await tester.pumpWidget(window(reopened.stream, stored: true));
+    await tester.pump();
+    await tester.pump();
+    expect(
+      text,
+      findsWidgets,
+      reason: 'Remount shows the stored revision while awaiting Core',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('restores an active reply and animates only subsequent output', (
     tester,
   ) async {

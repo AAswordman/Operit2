@@ -213,3 +213,11 @@ fvm flutter test --no-pub test/usage_statistics_detail_screen_test.dart \
 - 源码还原断言通过：移除该标题的 `Semantics(button: true, expanded: open)` 包装并还原缩进后，整个文件与上游逐字节一致。此检查不代表渲染或读屏实测通过。
 - 在上游已有的手机和桌面重开侧栏用例中增加断言：折叠后重开，“最近会话”的语义仍为收起。既有搜索和语义点击用例保留。
 - 上游已将 Flutter 固定版本更新为 `3.41.10-ohos-0.0.2-beta.operit.25.11`。本机没有 FVM、Flutter 或 Dart，未运行 `fvm flutter test --no-pub test/drawer_history_preview_test.dart test/usage_statistics_detail_screen_test.dart`，也未构建 APK 或进行真机 TalkBack 验收。
+
+## 2026-12-31 同步 main 至 RC5 build 84：语音助理（PR #753）
+
+基于 `c9e4288b` 合入上游 `7f7a3e97`。`strings.ts` 保留上游中、英、法、俄四语的思考、工具调用计数、结果和错误文案，另列出光球阶段及展开提示。`assistant.test.mjs` 保留上游流式回答、分句朗读、静音和关闭测试；光球测试从新版本的 `Assistant.snapshot()` 取初始状态。保留上游的半屏、全屏、工具详情与自动滚动实现，不新增手势或可见控件。
+
+- `node plugins/packages/buildin/character_cards/node_modules/typescript/bin/tsc -p plugins/packages/external/voice_assistant/tsconfig.json` 通过。
+- `node --test --test-timeout=20000 plugins/packages/external/voice_assistant/tests/assistant.test.mjs`：7 项通过，0 项失败。包含四语光球阶段名称、麦克风电平不改变名称及单一展开手势的节点属性断言。
+- 本轮未做插件完整同步、Flutter 测试、APK 构建或 TalkBack 真机验收；Node 测试不代表设备端播报或渲染验证。

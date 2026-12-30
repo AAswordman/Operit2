@@ -243,6 +243,33 @@ public class FloatingWindowsPluginTest {
         verify(engine, never()).destroy();
     }
 
+    /** Verifies blur requests independently of the emulator's compositor capabilities. */
+    @Test
+    @Config(sdk = 34)
+    public void bubbleSuspendsBlurUntilExpanded() {
+        var context = RuntimeEnvironment.getApplication();
+        var dialog = mock(android.app.Dialog.class);
+        var window = mock(android.view.Window.class);
+        when(dialog.getWindow()).thenReturn(window);
+        ShadowSettings.setCanDrawOverlays(true);
+        ReflectionHelpers.setField(surface, "windowContext", context);
+        ReflectionHelpers.setField(surface, "glass", dialog);
+        MethodChannel.Result result = mock(MethodChannel.Result.class);
+        child.onMethodCall(new MethodCall("configure", Map.of("role", "floating_windows.window", "fill", true)), result);
+        child.onMethodCall(new MethodCall("show", null), result);
+        child.onMethodCall(new MethodCall("update", Map.of("fill", false, "width", 60, "height", 60,
+            "draggable", true, "backgroundBlur", false)), result);
+        child.onMethodCall(new MethodCall("update", Map.of("fill", false, "width", 360, "height", 400,
+            "draggable", false, "backgroundBlur", true)), result);
+        verify(result, times(4)).success(null);
+        int radius = Math.round(28 * context.getResources().getDisplayMetrics().density);
+        InOrder order = inOrder(window);
+        order.verify(window).setBackgroundBlurRadius(radius);
+        order.verify(window).setBackgroundBlurRadius(0);
+        order.verify(window).setBackgroundBlurRadius(radius);
+        verify(view).attachToFlutterEngine(engine);
+    }
+
     /** Fill geometry ignores bars and the controlled application's keyboard. */
     @Test
     public void fillExtendsBeyondInsetsWithoutFocusOrTouchInterception() {

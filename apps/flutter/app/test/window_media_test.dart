@@ -250,6 +250,7 @@ void main() {
         'width': 60,
         'height': 60,
         'draggable': true,
+        'backgroundBlur': false,
       });
       tester.view.display.size = const Size(2400, 1080);
       await tester.pumpAndSettle();
@@ -259,6 +260,7 @@ void main() {
       await frame.currentState!.setLayout(FloatingWindowLayout.bottomHalf);
       await tester.pump();
       expect(updates.last['draggable'], isFalse);
+      expect(updates.last['backgroundBlur'], isTrue);
       expect(updates.last['width'], 800);
       expect(updates.last['y'], 180);
       await frame.currentState!.setLayout(FloatingWindowLayout.fullscreen);

@@ -1931,7 +1931,7 @@
   "settingsAppearanceAvatarDefault": "Default avatar",
   "settingsAppearanceUserAvatarSize": "User avatar size",
   "settingsAppearanceAiAvatarSize": "AI avatar size",
-  "settingsAppearanceAvatarSizeDetail": "Frames enlarge avatars by 25%. Removing the frame restores the original size.",
+  "settingsAppearanceAvatarSizeDetail": "Sets the portrait size. The frame extends outside it without changing the layout.",
   "settingsAppearanceAvatarShape": "Avatar shape",
   "settingsAppearanceAvatarShapeCircle": "Circle",
   "settingsAppearanceAvatarShapeSquare": "Square",

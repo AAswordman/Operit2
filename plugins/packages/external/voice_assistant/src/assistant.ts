@@ -1,4 +1,5 @@
 import type { Chat } from "../../../../types/v201/chat";
+import { sentences } from "./speech.js";
 
 export const WINDOW = "assistant";
 export const ACCESS = "overlay-permission";
@@ -11,11 +12,18 @@ type Layout = "full" | "half" | "bubble";
 
 type Screenshot = { path: string; size: number };
 
+type TranscriptPart = { kind: Chat.MessagePartKind; content: string; toolName: string | null; failed: boolean };
+
 /** Keeps recordings and the unapproved screenshot private to a single overlay. */
 export class Assistant {
   private phase: Phase = "idle";
   private question = "";
+  private parts: TranscriptPart[] = [];
+  private detailsOpen = false;
   private answer = "";
+  private utterances: string[] = [];
+  private spoken = 0;
+  private speechFailed = false;
   private error = "";
   private muted = false;
   private layout: Layout = "full";
@@ -31,7 +39,8 @@ export class Assistant {
 
   /** Supplies the DSL image node with the current temporary VFS image. */
   snapshot() {
-    return { phase: this.phase, question: this.question, answer: this.answer, muted: this.muted,
+    return { phase: this.phase, question: this.question, answer: this.answer, parts: this.parts,
+      generating: !!this.chatId, detailsOpen: this.detailsOpen, muted: this.muted,
       error: this.error, layout: this.layout, preview: this.shot ? this.shot.path : null };
   }
 
@@ -92,7 +101,7 @@ export class Assistant {
       if (this.closed) return;
       this.shot = { path, size: info.size };
       path = "";
-      this.question = this.answer = "";
+      this.clearTranscript();
       this.display("idle");
     } catch (error) { this.failed(error); }
     finally { if (path) await Tools.Files.deleteFile(path); }
@@ -108,10 +117,27 @@ export class Assistant {
     if (!removed.successful) throw new Error(removed.details);
   }
 
+  /** Keeps the disclosure choice across revisions and window size changes for this turn. */
+  toggleDetails(): void {
+    this.detailsOpen = !this.detailsOpen;
+    this.display(this.phase);
+  }
+
+  /** Drops the previous transcript and its speech cursor together. */
+  private clearTranscript(): void {
+    this.question = this.answer = "";
+    this.parts = [];
+    this.detailsOpen = false;
+    this.utterances = [];
+    this.spoken = 0;
+    this.speechFailed = false;
+  }
+
   /** Records a single utterance and waits for explicit approval of any screenshot. */
   private async listen(): Promise<void> {
     const generation = ++this.generation;
-    this.error = this.question = this.answer = "";
+    this.error = "";
+    this.clearTranscript();
     this.display("listening");
     try {
       const audio = await ToolPkg.ui.floatingWindows.record(WINDOW, { maxDurationMs: 20000, silenceMs: 950 });
@@ -141,6 +167,40 @@ export class Assistant {
     return { vfsPath: path, filePath: path, fileName, mimeType: "image/png", fileSize: shot.size, content: "" };
   }
 
+  /** Advances only one utterance at a time while the stream keeps replacing the pending text. */
+  private refreshReply(): void {
+    if (this.muted) this.spoken = this.utterances.length;
+    if (!this.playbackId && !this.speechFailed && this.spoken < this.utterances.length) {
+      const text = this.utterances[this.spoken++];
+      this.playbackId = `assistant-${this.generation}-${this.spoken}`;
+      void this.speak(text, this.playbackId);
+    }
+    if (this.playbackId) this.display("speaking");
+    else if (this.chatId) this.display("thinking");
+    else this.display(this.speechFailed ? "error" : this.answer.trim() ? "done" : "noReply");
+  }
+
+  /** Keeps audio failures local so text and tools can finish streaming. */
+  private async speak(text: string, playbackId: string): Promise<void> {
+    try {
+      await Tools.Tts.speak({ text, playbackId, interrupt: false, waitForCompletion: true });
+    } catch (error) {
+      if (this.playbackId !== playbackId) return;
+      this.speechFailed = true;
+      this.error = error instanceof Error ? error.message : String(error);
+    }
+    if (this.playbackId !== playbackId) return;
+    this.playbackId = "";
+    this.refreshReply();
+  }
+
+  /** Invalidates the playback callback before cancellation can resolve it. */
+  private async silence(): Promise<void> {
+    const playbackId = this.playbackId;
+    this.playbackId = "";
+    if (playbackId) await Tools.Tts.cancel(playbackId);
+  }
+
   /** Sends a confirmed turn to the selected chat and narrates its response. */
   private async submit(generation: number): Promise<void> {
     this.display("preparing");
@@ -156,24 +216,46 @@ export class Assistant {
       }
       this.chatId = currentChatId;
       this.display("thinking");
-      const response = Tools.Chat.sendMessage({
+      const response = Tools.Chat.sendMessageStreaming({
         kind: "submit", chatId: this.chatId, runtime: "main", turn: { kind: "execute" }, notifyReply: false,
         input: { text: this.question, attachments: pending ? [pending] : [], replyToMessageTimestamp: null },
       });
       pending = null;
-      const turn = await response;
-      if (generation !== this.generation) return;
-      if (turn.outcome.type === "blocked" && turn.outcome.message) throw new Error(turn.outcome.message);
-      const answer = turn.aiResponse?.trim();
-      if (!answer) return this.display("noReply");
-      this.answer = answer;
-      if (!this.muted) {
-        this.playbackId = `assistant-${currentChatId}-${turn.sentAt}`;
-        this.display("speaking");
-        await Tools.Tts.speak({ text: answer, playbackId: this.playbackId, interrupt: false, waitForCompletion: true });
+      const messages = new Map<number, TranscriptPart[]>();
+      for await (const event of response) {
+        if (generation !== this.generation) return;
+        if (event.type === "part") {
+          // Each snapshot replaces one whole message, including removed or revised blocks.
+          messages.set(event.messageTimestamp, event.parts.map(part => ({
+            kind: part.kind, toolName: part.toolName, failed: part.attributes.status === "error",
+            content: part.kind === "tool_result" ? part.content.slice(0, 160) : part.content,
+          })));
+          this.parts = Array.from(messages.values()).flat();
+          const answer = this.parts.filter(part => part.kind === "markdown").map(part => part.content).join("\n");
+          if (answer !== this.answer) {
+            this.answer = answer;
+            this.utterances = sentences(answer, false);
+          }
+          this.refreshReply();
+          continue;
+        }
+        this.chatId = "";
+        const { outcome } = event.result;
+        if (outcome.type === "blocked" && outcome.message) throw new Error(outcome.message);
+        if ((outcome.type === "committed" || outcome.type === "not_persisted") && outcome.status === "completed") {
+          this.utterances = sentences(this.answer, true);
+          this.refreshReply();
+        } else {
+          await this.silence();
+          if (generation === this.generation) this.display(outcome.type === "blocked" ? "noReply" : "idle");
+        }
+        return;
       }
-      if (generation === this.generation) this.display("done");
+      throw new Error("Chat stream ended without a receipt");
     } catch (error) {
+      if (generation !== this.generation) return;
+      this.chatId = "";
+      await this.silence();
       if (generation === this.generation) this.failed(error);
     } finally {
       if (pending) await Tools.Files.deleteFile(pending.filePath);
@@ -186,8 +268,9 @@ export class Assistant {
     const phase = this.phase;
     this.display("stopping");
     if (phase === "listening") await ToolPkg.ui.floatingWindows.cancelRecording(WINDOW);
-    if (phase === "thinking") await Tools.Chat.cancel(this.chatId);
-    if (phase === "speaking") await Tools.Tts.cancel(this.playbackId);
+    const chatId = this.chatId;
+    this.chatId = "";
+    await Promise.all([this.silence(), chatId ? Tools.Chat.cancel(chatId) : undefined]);
   }
 
   /** Keeps the event channel free for finish, cancel and interrupt while a turn runs. */
@@ -215,12 +298,10 @@ export class Assistant {
   async toggleAudio(): Promise<void> {
     if (this.closed || this.phase === "stopping") return;
     this.muted = !this.muted;
-    if (this.phase === "speaking") {
-      try {
-        await this.stop();
-        this.display("done");
-      } catch (error) { this.failed(error); }
-    } else this.display(this.phase);
+    if (!this.muted || !this.playbackId) return this.display(this.phase);
+    const stopping = this.silence();
+    this.refreshReply();
+    await stopping;
   }
 
   /** Releases an unconfirmed capture even when cancelling the running turn fails. */

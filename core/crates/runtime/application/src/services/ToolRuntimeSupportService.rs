@@ -629,25 +629,22 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     description: package.description.resolve(false),
                 })
                 .collect();
-            let (skillPackages, errors) = SkillManager::fromDefaultPaths(
+            // The extension catalog reports scan diagnostics separately from usable tool sources.
+            let skills = SkillManager::fromDefaultPaths(
                 manager.filesystem(),
                 self.hostManager
                     .runtimeStorageHost
                     .clone()
                     .expect("Skill catalog requires the runtime storage host"),
             )
-            .getAvailableSkillsSnapshot();
-            if !errors.is_empty() {
-                return Err(serde_json::to_string(&errors).map_err(|error| error.to_string())?);
-            }
-            let skills = skillPackages
-                .into_iter()
-                .map(|(name, skill)| CatalogToolSource {
-                    displayName: name.clone(),
-                    name,
-                    description: skill.description,
-                })
-                .collect();
+            .getAvailableSkills()
+            .into_iter()
+            .map(|(name, skill)| CatalogToolSource {
+                displayName: name.clone(),
+                name,
+                description: skill.description,
+            })
+            .collect();
             let mcpServers = manager
                 .getAvailableServerPackages()
                 .into_iter()

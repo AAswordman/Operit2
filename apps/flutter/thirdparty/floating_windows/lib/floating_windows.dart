@@ -283,6 +283,7 @@ class FloatingWindows {
     FloatingWindowLaunch launch,
     FloatingWindowOptions options, {
     bool? fill,
+    bool? backgroundBlur,
   }) async {
     if (fill == true && (options.hasBounds || options.draggable == true)) {
       throw ArgumentError('A fill window cannot set bounds or enable dragging');
@@ -290,7 +291,11 @@ class FloatingWindows {
     if (launch.onWindowCommand != null && options.screenBounds != null) {
       throw UnsupportedError('Native screen bounds require a system surface');
     }
-    final args = {...options.toMap(), if (fill != null) 'fill': fill};
+    final args = {
+      ...options.toMap(),
+      if (fill != null) 'fill': fill,
+      if (backgroundBlur != null) 'backgroundBlur': backgroundBlur,
+    };
     final command = launch.onWindowCommand;
     if (command != null) {
       await command('update', args);

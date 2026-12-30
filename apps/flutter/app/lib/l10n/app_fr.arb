@@ -1894,7 +1894,7 @@
   "settingsAppearanceAvatarDefault": "Avatar par défaut",
   "settingsAppearanceUserAvatarSize": "Votre avatar",
   "settingsAppearanceAiAvatarSize": "Avatar de l’IA",
-  "settingsAppearanceAvatarSizeDetail": "Un cadre agrandit l’avatar de 25 %. Retirer le cadre rétablit sa taille.",
+  "settingsAppearanceAvatarSizeDetail": "Le cadre dépasse du portrait sans modifier la mise en page des messages.",
   "settingsAppearanceAvatarShape": "Forme des avatars",
   "settingsAppearanceAvatarShapeCircle": "Cercle",
   "settingsAppearanceAvatarShapeSquare": "Carré",

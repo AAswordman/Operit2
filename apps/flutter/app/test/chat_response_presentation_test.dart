@@ -7,6 +7,8 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/ChatAvatarImage.dart';
+import 'package:operit2/ui/common/ChatAvatarScope.dart';
+import 'package:operit2/ui/features/chat/components/style/bubble/BubbleAvatar.dart';
 import 'package:operit2/ui/common/ChatResponsePresentation.dart';
 import 'package:operit2/ui/features/chat/components/ChatMessageSlotHost.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
@@ -78,6 +80,87 @@ void main() {
     extension['bubblesOnly'] = 'true';
     expect(() => readChatResponsePresentation(original), throwsFormatException);
   });
+  testWidgets('current frames follow the author across saved and split replies', (
+    tester,
+  ) async {
+    const photo =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+    const frame = (
+      uri:
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      scale: 1.0,
+      offsetX: 0.0,
+      offsetY: 0.0,
+    );
+    const profile = ChatAvatarProfile(
+      owner: 'example',
+      userName: 'Alex',
+      user: (uri: photo, frame: frame),
+      participants: {
+        'a': (uri: photo, frame: frame),
+        'b': (uri: photo, frame: null),
+      },
+    );
+    final reply = message(['First', 'Second']);
+    final saved = {
+      'example': {'participantId': 'a'},
+      'host.chat.identity': {
+        'title': 'Alice',
+        'avatarUri': 'old-composite.image',
+      },
+    };
+    final history = ChatMessage.fromJson({
+      ...reply.toJson(),
+      'pluginExtensions': saved,
+    });
+    final images = find.byType(ChatAvatarImage);
+    await pumpMessage(tester, history, 'bubble', profile: profile);
+    expect(
+      tester
+          .widgetList<ChatAvatarImage>(images)
+          .map((image) => image.avatarUri),
+      [photo, frame.uri],
+    );
+    final slot = tester.getRect(find.byType(BubbleAvatar));
+    expect(tester.getRect(images.first), slot);
+    expect(tester.getRect(images.last).center, slot.center);
+    expect(tester.getSize(images.last).width, slot.width * 1.25);
+    final split = ChatMessage.fromJson({
+      ...reply.toJson(),
+      'pluginExtensions': {...reply.pluginExtensions, ...saved},
+    });
+    await pumpMessage(tester, split, 'bubble', profile: profile);
+    expect(
+      tester
+          .widgetList<ChatAvatarImage>(images)
+          .map((image) => image.avatarUri),
+      [photo, frame.uri, photo, frame.uri],
+    );
+    await pumpMessage(
+      tester,
+      history,
+      'bubble',
+      profile: const ChatAvatarProfile(
+        owner: 'example',
+        participants: {'a': (uri: photo, frame: null)},
+      ),
+    );
+    expect(tester.getRect(find.byType(BubbleAvatar)), slot);
+    expect(tester.widget<ChatAvatarImage>(images).avatarUri, photo);
+    final user = ChatMessage.fromJson({...history.toJson(), 'sender': 'user'});
+    await pumpMessage(tester, user, 'bubble', profile: profile);
+    expect(images, findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: find.byType(BubbleAvatar),
+        matching: find.byType(ColoredBox),
+      ),
+      findsNothing,
+    );
+    expect(history.pluginExtensions, saved);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('split bubbles show the card image instead of the default avatar', (
     tester,
   ) async {
@@ -378,6 +461,7 @@ Future<void> pumpMessage(
   String style, {
   bool showThinking = true,
   String? chatAvatarUri,
+  ChatAvatarProfile profile = const ChatAvatarProfile(),
 }) async {
   final snapshot = ThemePreferenceSnapshot.fromJson({
     ...UserPreferencesManager.defaultThemePreferenceSnapshot.toJson(),
@@ -403,14 +487,17 @@ Future<void> pumpMessage(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
-          body: Builder(
-            builder: (context) => buildThemedChatMessage(
-              snapshot: snapshot,
-              colorScheme: Theme.of(context).colorScheme,
-              message: message,
-              chatAvatarUri: chatAvatarUri,
-              enableDialogs: true,
-              splitMarkdownContent: splitMarkdownEventFixture,
+          body: ChatAvatarScope(
+            profile: profile,
+            child: Builder(
+              builder: (context) => buildThemedChatMessage(
+                snapshot: snapshot,
+                colorScheme: Theme.of(context).colorScheme,
+                message: message,
+                chatAvatarUri: chatAvatarUri,
+                enableDialogs: true,
+                splitMarkdownContent: splitMarkdownEventFixture,
+              ),
             ),
           ),
         ),
