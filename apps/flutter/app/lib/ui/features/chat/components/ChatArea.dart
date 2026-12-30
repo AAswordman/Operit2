@@ -207,7 +207,7 @@ class _ChatAreaState extends State<ChatArea>
     _layoutScrollController = _ChatLayoutScrollController(
       delegate: widget.scrollController,
       shouldAlignBottom: _shouldAlignBottomDuringLayout,
-      shouldInitiallyAlignBottom: _ownsBottomScroll,
+      shouldInitiallyAlignBottom: _canAlignBottom,
       hasBottomLayoutOrigin: () => _layoutAnchorAtBottom,
       leadingScrollExtent: () => _leadingScrollExtent,
       layoutOriginTopPadding: () => _layoutOriginTopPadding,
@@ -841,9 +841,11 @@ class _ChatAreaState extends State<ChatArea>
   }
 
   /// Reports whether the viewport currently belongs to automatic bottom following.
-  bool _ownsBottomScroll() {
+  bool _ownsBottomScroll() => widget.active && _canAlignBottom();
+
+  // The read-only preview also needs its final scroll offset before paint.
+  bool _canAlignBottom() {
     return mounted &&
-        widget.active &&
         _activeUserScrollPointers.isEmpty &&
         widget.autoScrollToBottomListenable.value &&
         !widget.hasNewerDisplayHistory &&
@@ -869,7 +871,7 @@ class _ChatAreaState extends State<ChatArea>
 
   /// Aligns restored content before paint and animates only subsequent output.
   bool _shouldAlignBottomDuringLayout() {
-    return _ownsBottomScroll() &&
+    return _canAlignBottom() &&
         (!_hasLiveBottomStream() || _restoringBottomSnapshot) &&
         !_isCompletingBottomFollow();
   }

@@ -52,6 +52,7 @@ class ChatTranscriptWindow {
   List<ChatUiMessage> preview = const [];
   core_proxy.ChatState? state;
   String? avatarUri;
+  String? previewDirectory;
   bool _controllersDisposed = false;
 
   void _cancelSubscription() {
@@ -635,7 +636,9 @@ class ChatScreenContent extends StatelessWidget {
             ),
       scrollController: window?.scroll ?? scrollController,
       currentChatId: preview ? previewChatId : currentChatId,
-      fileDirectory: active ? fileDirectory : background?.currentFileDirectory,
+      fileDirectory: active
+          ? fileDirectory
+          : background?.currentFileDirectory ?? window?.previewDirectory,
       identityAvatarUri: active ? chatIdentity?.avatarUri : window?.avatarUri,
       onIdentityTap: active ? onIdentityTap : null,
       clients: viewModel.clients,

@@ -336,7 +336,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   final _windows = <String, ChatTranscriptWindow>{};
   // Share one row budget across complete display windows. Never retain a
   // controller, subscription or widget for an inactive conversation.
-  final _transcripts = <String, List<ChatUiMessage>>{};
+  final _transcripts =
+      <String, ({List<ChatUiMessage> rows, String? directory, String? avatar})>{};
   Set<String> _streamingChats = const {};
   final _liveReplySnapshots = LiveReplySnapshots();
   StreamSubscription<List<String>>? _activeReplies;
@@ -513,7 +514,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       (ids) {
         final active = ids.toSet();
         for (final id in _streamingChats.difference(active)) {
-          _transcripts.remove(id);
+          unawaited(_refreshFinishedTranscript(id));
         }
         _streamingChats = active;
         _liveReplySnapshots.retainActive(ids);
@@ -2356,25 +2357,47 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
   }
 
-  void _rememberTranscript(ChatTranscriptWindow window) {
-    const budget = 512;
-    final rows = window.messages;
-    _transcripts.remove(window.chatId);
-    if (rows.isEmpty ||
-        rows.length > budget ||
-        window.state?.hasNewerDisplayHistory != false) {
-      return;
+  // Refresh once when a background reply ends. A later navigation or eviction
+  // owns the entry and must not be overwritten by this asynchronous read.
+  Future<void> _refreshFinishedTranscript(String id) async {
+    final saved = _transcripts[id];
+    if (saved == null) return;
+    try {
+      final rows = await _viewModel
+          .watchMessages(id)
+          .timeout(const Duration(seconds: 5))
+          .first;
+      if (!mounted || !identical(_transcripts[id]?.rows, saved.rows)) return;
+      _storeTranscript(id, rows, saved.directory, saved.avatar);
+    } catch (error) {
+      debugPrint('Background transcript refresh failed: $error');
     }
-    var count = rows.length;
+  }
+
+  void _storeTranscript(
+    String id,
+    List<ChatUiMessage> rows,
+    String? directory,
+    String? avatar,
+  ) {
+    const budget = 512;
+    _transcripts.remove(id);
+    if (rows.isEmpty) return;
+    final start = rows.length > budget ? rows.length - budget : 0;
+    var count = rows.length - start;
     for (final saved in _transcripts.values) {
-      count += saved.length;
+      count += saved.rows.length;
     }
     while (count > budget) {
-      count -= _transcripts.remove(_transcripts.keys.first)!.length;
+      count -= _transcripts.remove(_transcripts.keys.first)!.rows.length;
     }
-    _transcripts[window.chatId] = rows.any((row) => row.contentStream != null)
-        ? rows.map(_snapshotMessage).toList(growable: false)
-        : rows;
+    _transcripts[id] = (
+      rows: start == 0 && rows.every((row) => row.contentStream == null)
+          ? rows
+          : rows.skip(start).map(_snapshotMessage).toList(growable: false),
+      directory: directory,
+      avatar: avatar,
+    );
   }
 
   void _pruneChatWindows() {
@@ -2450,6 +2473,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           _pendingChatSwitchTargetId != chatId ||
           rows.isEmpty)
         return;
+      if (window.preview.isNotEmpty) return;
       window.preview = rows.map(_snapshotMessage).toList(growable: false);
       _publishChatContentData();
     }
@@ -2631,7 +2655,11 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         request.chatId,
         () => ChatTranscriptWindow(request.chatId),
       );
-      if (target.preview.isEmpty) target.preview = saved;
+      if (target.preview.isEmpty) {
+        target.preview = saved.rows;
+        target.previewDirectory = saved.directory;
+        target.avatarUri = saved.avatar;
+      }
     }
     _pruneChatWindows();
     _mutateChatContentData(() {
@@ -2682,8 +2710,15 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         _currentFileDirectory != state.currentFileDirectory;
     if (chatChanged) {
       _saveCurrentInputDraft();
-      _rememberTranscript(_visibleWindow);
-      _visibleWindow.avatarUri = _chatUiContext?.identity?.avatarUri;
+      final previous = _visibleWindow;
+      if (previous.state?.hasNewerDisplayHistory == false) {
+        _storeTranscript(
+          previous.chatId,
+          previous.messages,
+          previous.state?.currentFileDirectory,
+          _chatUiContext?.identity?.avatarUri,
+        );
+      }
       _currentChatId = state.currentChatId;
       _transcripts.remove(state.currentChatId);
       _visibleWindow.preview = const [];
