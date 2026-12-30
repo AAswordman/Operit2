@@ -737,6 +737,36 @@ fn empty_chat_cleanup_respects_workspace_protection_and_all_message_senders() {
     assert!(manager.emptyChatDraftIds(None).unwrap().is_empty());
 }
 
+/// A nested row can change levels without losing descendants or creating cycles.
+#[test]
+fn sidebar_branch_drop() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (manager, database) = chatOrderFixture("sidebar-branch-drop");
+    let parent = |id: &str| database.chatDao().getChatById(id).unwrap().unwrap().parentChatId;
+    let place = |id: &str, parent: Option<&str>, ids: [&str; 3]| {
+        let history = manager.loadChatHistoriesByIds(&[id.to_string()]).unwrap().remove(0);
+        let mut item = ChatHistoryListItem::fromChatHistory(&history);
+        item.parentChatId = parent.map(str::to_string);
+        manager.updateChatOrderWithMove(ids.map(str::to_string).to_vec(), Some(&item))
+    };
+    let order = ["pinned", "recent", "older"];
+    place("recent", Some("pinned"), order).unwrap();
+    place("older", Some("recent"), order).unwrap();
+    assert!(place("pinned", Some("older"), order).is_err());
+    assert_eq!(parent("older").as_deref(), Some("recent"));
+    let before = ["pinned", "older", "recent"];
+    place("older", Some("pinned"), before).unwrap();
+    assert_eq!(parent("older").as_deref(), Some("pinned"));
+    assert_eq!(sidebarChatIds(&manager), before);
+    manager.updateChatOrder(order.map(str::to_string).to_vec()).unwrap();
+    assert_eq!(sidebarChatIds(&manager), order);
+    assert_eq!(parent("older").as_deref(), Some("pinned"));
+    place("older", Some("recent"), order).unwrap();
+    place("recent", None, order).unwrap();
+    assert_eq!(parent("recent"), None);
+    assert_eq!(parent("older").as_deref(), Some("recent"));
+}
+
 /// Detaches one branch while retaining its messages, descendants, and all other metadata.
 #[test]
 fn promote_chat_to_root_preserves_contents_and_publishes_metadata() {

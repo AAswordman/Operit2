@@ -462,7 +462,6 @@ class ThemeConversationRow extends StatelessWidget {
         child: InkWell(
           borderRadius: itemShape,
           onTap: onTap,
-          onLongPress: onLongPress,
           onSecondaryTap: onLongPress,
           child: Padding(
             padding: EdgeInsetsDirectional.fromSTEB(
@@ -476,17 +475,21 @@ class ThemeConversationRow extends StatelessWidget {
                 leading,
                 SizedBox(width: workspaceStyle ? 4 : 5),
                 Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      fontSize: workspaceStyle ? 12.0 : 13.0,
-                      letterSpacing: -0.1,
-                      color: titleColor,
-                      fontWeight: selected
-                          ? OperitFontWeight.medium
-                          : OperitFontWeight.regular,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onLongPress: onLongPress,
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontSize: workspaceStyle ? 12.0 : 13.0,
+                        letterSpacing: -0.1,
+                        color: titleColor,
+                        fontWeight: selected
+                            ? OperitFontWeight.medium
+                            : OperitFontWeight.regular,
+                      ),
                     ),
                   ),
                 ),

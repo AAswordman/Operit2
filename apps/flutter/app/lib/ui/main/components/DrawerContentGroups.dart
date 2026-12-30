@@ -239,11 +239,6 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
     });
   }
 
-  Future<void> _moveWorkspaceGroup(
-    core_proxy.ChatHistoryListItem chat,
-    String? name,
-  ) => _chatCoreProxy.updateChatGroups(chatIds: [chat.id], groupName: name);
-
   Future<void> _toggleDirectoryPinned(SidebarDirectory directory) {
     return _runGroupMutation(
       () => _directoryPreferences.setDirectoryPinned(

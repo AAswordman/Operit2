@@ -24,6 +24,7 @@ use crate::sync::SqlChatSyncStore::{ChatSyncPayload, SqlChatSyncStore, SqlChatSy
 use crate::SqliteStore::{SqliteRowGet, SqliteStore, SqliteStoreError, SqliteValue};
 use operit_model::ChatEntity::ChatEntity;
 use operit_model::ChatHistory::ChatHistory;
+use operit_model::ChatHistoryListItem::ChatHistoryListItem;
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::ChatMessageLocatorPreview::ChatMessageLocatorPreview;
 use operit_model::ChatMessagePresentation::PRESENTATION_EXTENSION;
@@ -1328,27 +1329,87 @@ impl ChatHistoryManager {
         self.persistMessageLocked(&chatId, message)
     }
 
-    /// Reorders only real chat identifiers and rejects duplicates or nonexistent rows before any write.
+    /// Tool callers only update display order.
     pub fn updateChatOrder(&self, chatIds: Vec<String>) -> ChatHistoryManagerResult<()> {
+        self.updateChatOrderWithMove(chatIds, None).map(|_| ())
+    }
+
+    /// Persists ordering and the moved row's placement in one batch. All other
+    /// fields come from storage, including the full (possibly collapsed) branch.
+    pub fn updateChatOrderWithMove(
+        &self,
+        chatIds: Vec<String>,
+        moved: Option<&ChatHistoryListItem>,
+    ) -> ChatHistoryManagerResult<Vec<String>> {
+        use ChatHistoryManagerError::IllegalArgument;
+        let mut chats: HashMap<_, _> = self.chatDao.getAllChatsDirectly()?.into_iter()
+            .map(|chat| (chat.id.clone(), chat)).collect();
+        let mut dirty = HashSet::new();
         let mut seen = HashSet::new();
-        let mut entities = Vec::new();
-        for (index, chatId) in chatIds.iter().enumerate() {
-            if !seen.insert(chatId.clone()) {
-                return Err(ChatHistoryManagerError::IllegalArgument(format!(
-                    "Duplicate chat id in order: {chatId}"
-                )));
+        for (index, id) in chatIds.iter().enumerate() {
+            if !seen.insert(id) {
+                return Err(IllegalArgument(format!("Duplicate chat id in order: {id}")));
             }
-            let mut entity = self.chatDao.getChatById(chatId)?.ok_or_else(|| {
-                ChatHistoryManagerError::IllegalArgument(format!("Chat does not exist: {chatId}"))
-            })?;
-            entity.displayOrder = index as i64;
-            entities.push(entity);
+            let chat = chats.get_mut(id)
+                .ok_or_else(|| IllegalArgument(format!("Chat does not exist: {id}")))?;
+            if chat.displayOrder != index as i64 {
+                chat.displayOrder = index as i64;
+                dirty.insert(id.clone());
+            }
         }
-        self.chatDao.updateChats(entities)?;
-        for chatId in chatIds {
-            self.recordChatMetadata(&chatId)?;
+        let mut rebound = Vec::new();
+        if let Some(item) = moved {
+            if !seen.contains(&item.id) {
+                return Err(IllegalArgument("Moved chat is absent from the order".into()));
+            }
+            let mut ancestor = item.parentChatId.as_ref();
+            let mut visited = HashSet::new();
+            while let Some(id) = ancestor {
+                if id == &item.id || !visited.insert(id) {
+                    return Err(IllegalArgument("Cyclic conversation parent".into()));
+                }
+                let parent = chats.get(id);
+                if Some(id) == item.parentChatId.as_ref()
+                    && !parent.is_some_and(|chat| chat.workspaceId == item.workspaceId) {
+                    return Err(IllegalArgument("Parent is missing from the destination workspace".into()));
+                }
+                ancestor = parent.and_then(|chat| chat.parentChatId.as_ref());
+            }
+            let current = &chats[&item.id];
+            let old_workspace = current.workspaceId.clone();
+            if old_workspace != item.workspaceId {
+                if let Some(id) = &item.workspaceId {
+                    self.workspaceStore.getById(id)?
+                        .ok_or_else(|| IllegalArgument(format!("Workspace does not exist: {id}")))?
+                        .validate().map_err(IllegalArgument)?;
+                }
+                let mut children = HashMap::<String, Vec<String>>::new();
+                for chat in chats.values().filter(|chat| chat.workspaceId == old_workspace) {
+                    if let Some(parent) = &chat.parentChatId {
+                        children.entry(parent.clone()).or_default().push(chat.id.clone());
+                    }
+                }
+                let mut pending = vec![item.id.clone()];
+                while let Some(id) = pending.pop() {
+                    pending.extend(children.remove(&id).unwrap_or_default());
+                    chats.get_mut(&id).unwrap().workspaceId = item.workspaceId.clone();
+                    dirty.insert(id.clone());
+                    rebound.push(id);
+                }
+            }
+            let chat = chats.get_mut(&item.id).unwrap();
+            if chat.parentChatId != item.parentChatId {
+                self.ensureOutputDirectory(&item.id)?;
+                chat.parentChatId = item.parentChatId.clone();
+            }
+            chat.group = item.group.clone();
+            dirty.insert(item.id.clone());
         }
-        Ok(())
+        self.chatDao.updateChats(dirty.iter().map(|id| chats.remove(id).unwrap()).collect())?;
+        for id in dirty {
+            self.recordChatMetadata(&id)?;
+        }
+        Ok(rebound)
     }
 
     /// Changes native folder membership atomically without touching plugin namespaces.

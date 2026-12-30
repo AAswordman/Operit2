@@ -2564,22 +2564,25 @@ impl ChatHistoryDelegate {
             .map_err(|error| error.to_string())
     }
 
-    /// Applies a neutral order to existing chats without interpreting plugin sidebar groups.
+    /// A plain reorder repeats the original item. Only explicit placement changes
+    /// on the moved row may alter native ancestry, workspace or group.
     pub fn updateChatOrder(
         &mut self,
         reorderedHistories: Vec<ChatHistoryListItem>,
         movedItem: ChatHistoryListItem,
     ) -> Result<(), String> {
-        let chatIds = reorderedHistories
-            .into_iter()
-            .map(|item| item.id)
-            .collect::<Vec<_>>();
-        if !chatIds.iter().any(|id| id == &movedItem.id) {
-            return Err("Moved chat is absent from the reordered canonical chat IDs".to_string());
+        let original = reorderedHistories.iter().find(|item| item.id == movedItem.id)
+            .ok_or_else(|| "Moved chat is absent from the reordered canonical chat IDs".to_string())?;
+        let changed = original.parentChatId != movedItem.parentChatId
+            || original.workspaceId != movedItem.workspaceId || original.group != movedItem.group;
+        let ids = reorderedHistories.into_iter().map(|item| item.id).collect();
+        let rebound = self.chatHistoryManager
+            .updateChatOrderWithMove(ids, changed.then_some(&movedItem))
+            .map_err(|error| error.to_string())?;
+        for id in rebound {
+            self.notifyChatWorkspaceChanged(&id);
         }
-        self.chatHistoryManager
-            .updateChatOrder(chatIds)
-            .map_err(|error| error.to_string())
+        Ok(())
     }
 
     #[allow(non_snake_case)]

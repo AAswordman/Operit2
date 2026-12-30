@@ -1,6 +1,18 @@
 // ignore_for_file: file_names
 
+import 'dart:ui' show Offset, Size;
+
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
+
+enum ChatHistoryPlacement { before, after, child }
+
+/// Reserves the right two thirds for nesting and splits the rest into reorder halves.
+ChatHistoryPlacement resolveChatHistoryDrop(Offset point, Size size) {
+  if (point.dx >= size.width / 3) return ChatHistoryPlacement.child;
+  return point.dy >= size.height / 2
+      ? ChatHistoryPlacement.after
+      : ChatHistoryPlacement.before;
+}
 
 /// Projects native parent relationships into ordered branches, including surviving orphan roots.
 class ChatHistoryTree {
