@@ -50,6 +50,19 @@ void main() {
       }
     },
   );
+  test('user and AI avatar sizes are independent and default to 32 dp', () {
+    final json = UserPreferencesManager.defaultThemePreferenceSnapshot.toJson()
+      ..remove('userAvatarSize')
+      ..remove('aiAvatarSize');
+    final original = ThemePreferenceSnapshot.fromJson(json);
+    expect(original.userAvatarSize, 32);
+    expect(original.aiAvatarSize, 32);
+    json['userAvatarSize'] = 36;
+    json['aiAvatarSize'] = 48;
+    final saved = ThemePreferenceSnapshot.fromJson(json).toJson();
+    expect(saved['userAvatarSize'], 36);
+    expect(saved['aiAvatarSize'], 48);
+  });
   test('assistant typography and settings spacing survive saved themes', () {
     final json = UserPreferencesManager.defaultThemePreferenceSnapshot.toJson()
       ..remove('chatSettingsButtonRightMargin')

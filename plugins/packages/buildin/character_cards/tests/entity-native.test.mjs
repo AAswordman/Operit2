@@ -674,6 +674,48 @@ test("native avatar frame is previewed, saved and cleared independently", async 
   assert.deepEqual(await readFile(avatarUri), photo);
 });
 
+/** Edits the user independently, commits the selected frame and restores the photo. */
+test("native user portrait and nickname stay separate from the character", async t => {
+  const photo = await readFile(new URL("../resources/operit-avatar.png", import.meta.url));
+  const plugin = await environment(t, [], {
+    /** Supplies the exact user-picked portrait. */
+    async __operitNativeComposeFilePickerCommand() {
+      return { cancelled: false, files: [{ name: "me.png", path: "/tmp/me.png", size: photo.length, contentBase64: photo.toString("base64") }] };
+    },
+    /** Dispatches the real SDK file selection command. */
+    async __operitInvokeHostAsync(command, args) { return command(...args); },
+  });
+  const { id } = await plugin.api("character.create", { values: { name: "Orion", description: "星空下的旅行伙伴" } });
+  const ui = mount(plugin, "edit", "card", id); await ui.load();
+  await click(ui, "entity-tab-3");
+  const tree = ui.render().tree, page = keyedNode(tree, "entity-body-3");
+  assert.equal(keyedNode(tree, "entity-pager").props.currentPage, 3);
+  assert.ok(keyedNode(page, "entity-field-userName"));
+  assert.equal(composeNodes(page, n => n.props.key === "entity-field-name").length, 0);
+  assert.equal(composeNodes(tree, n => n.props.key === "entity-delete").length, 0);
+  assert.equal(composeNodes(page, n => n.props.key === "entity-user-frame-gallery").length, 0);
+  await click(ui, "entity-field-userName", "onValueChange", "小蓝");
+  await click(ui, "entity-user-choose-avatar");
+  await click(ui, "entity-user-frame-sakura");
+  await click(ui, "entity-tab-0");
+  assert.equal(keyedNode(ui.render().tree, "entity-field-name").props.value, "Orion");
+  await click(ui, "entity-tab-3");
+  assert.equal(keyedNode(ui.render().tree, "entity-field-userName").props.value, "小蓝");
+  await click(ui, "entity-primary");
+  const saved = await plugin.api("character.get", { id });
+  assert.equal(saved.name, "Orion");
+  assert.equal(saved.avatarUri, null);
+  assert.equal(saved.userName, "小蓝");
+  assert.equal(saved.userAvatar.avatarFrameUri, "resources/frames/sakura.webp");
+  const edit = mount(plugin, "edit", "card", id, "remove-user-frame"); await edit.load();
+  await click(edit, "entity-tab-3");
+  await click(edit, "entity-user-clear-avatar-frame");
+  await click(edit, "entity-primary");
+  const updated = await plugin.api("character.get", { id });
+  assert.equal(updated.userAvatar.avatarUri, saved.userAvatar.avatarSourceUri);
+  assert.equal(updated.userAvatar.avatarFrameUri, null);
+});
+
 /** Uses packaged images for try-on and keeps the host's temporary paths out of the saved card. */
 test("native avatar gallery previews each frame and restores the default portrait after removal", async t => {
   const plugin = await environment(t);

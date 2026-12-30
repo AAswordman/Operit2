@@ -1961,14 +1961,18 @@ impl CoreNodeRouter {
                     }.await;
                     return CoreCallResponse { requestId, result };
                 }
-                Ok((true, PeerSyncMethod::SyncSendBlobs)) => {
+                Ok((true, method @ (PeerSyncMethod::SyncOfferBlobs | PeerSyncMethod::SyncSendBlobs))) => {
+                    let service = crate::SpacePersistenceSyncService::SpacePersistenceSyncService::new(
+                        self.localCore.clone(), self.clone(), self.spaceStore.clone());
                     let result = async {
-                        let args: crate::PeerSync::SendBlobs = operit_link::fromCoreValue(request.payload.args)
+                        let batch: crate::PeerSync::BlobBatch = operit_link::fromCoreValue(request.payload.args)
                             .map_err(|e| CoreLinkError::internal(e.to_string()))?;
-                        let service = crate::SpacePersistenceSyncService::SpacePersistenceSyncService::new(
-                            self.localCore.clone(), self.clone(), self.spaceStore.clone());
-                        service.sendBlobsTo(&request.originNodeId, &args.references).await
-                            .map_err(CoreLinkError::internal)?;
+                        if method == PeerSyncMethod::SyncOfferBlobs {
+                            let offered = batch.references.iter().map(|item| &item.reference).collect::<Vec<_>>();
+                            let bytes = service.requestBlobsFrom(&request.originNodeId, &offered).await.map_err(CoreLinkError::internal)?;
+                            return operit_link::toCoreValue(bytes).map_err(|e| CoreLinkError::internal(e.to_string()));
+                        }
+                        service.sendBlobsTo(&request.originNodeId, &batch.references).await.map_err(CoreLinkError::internal)?;
                         Ok(CoreValue::Null)
                     }.await;
                     return CoreCallResponse { requestId, result };

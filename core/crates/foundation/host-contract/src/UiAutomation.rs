@@ -51,6 +51,15 @@ pub struct UiWindow {
     pub is_minimized: bool,
 }
 
+/// Keeps virtual display state and windows from the same host observation.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiWindowInventory {
+    pub windows: Vec<UiWindow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub virtual_display: Option<String>,
+}
+
 /// Identifies one attached display in its native capture coordinate space.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -151,6 +160,10 @@ pub trait UiAutomationHost: Send + Sync {
     }
     /// Enumerates native windows, including windows outside Operit.
     async fn list_windows(&self) -> HostResult<Vec<UiWindow>>;
+    /// Native window providers without hosted displays report their window list alone.
+    async fn window_inventory(&self) -> HostResult<UiWindowInventory> {
+        Ok(UiWindowInventory { windows: self.list_windows().await?, virtual_display: None })
+    }
     /// Lists only windows this capture backend can expose as explicit remote surface targets.
     async fn list_surface_windows(&self) -> HostResult<Vec<UiWindow>> {
         self.list_windows().await
@@ -372,8 +385,12 @@ impl UiAutomationHost for OwnerUiAutomationHost {
     }
     /// Decodes the native windows exposed by the application owner.
     async fn list_windows(&self) -> HostResult<Vec<UiWindow>> {
+        Ok(self.window_inventory().await?.windows)
+    }
+    /// Reads the owner's display selection alongside the native window list.
+    async fn window_inventory(&self) -> HostResult<UiWindowInventory> {
         let result = (self.invoke)("list_windows", serde_json::json!({})).await?;
-        serde_json::from_value(result["windows"].clone())
+        serde_json::from_value(result)
             .map_err(|error| crate::HostError::new(format!("Invalid UI window list: {error}")))
     }
     /// Decodes the canonical snapshot returned by the owner.

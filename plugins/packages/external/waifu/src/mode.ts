@@ -59,13 +59,13 @@ export async function ensureMode(selection: string): Promise<Mode> {
 }
 
 /** Reads an enabled role mode without creating a binding during ordinary model execution. */
-export async function modeForChat(chatId: string): Promise<Mode | null> {
+export async function modeForChat(chatId: string): Promise<(Mode & { selection: string }) | null> {
   const selection = await chatTarget(chatId);
   if (selection === null) return null;
   const config = await loadModes();
   const mode = config.bindings[selection];
   if (mode === undefined || !mode.enabled) return null;
-  return JSON.parse(JSON.stringify(mode)) as Mode;
+  return { ...JSON.parse(JSON.stringify(mode)) as Mode, selection };
 }
 
 /** Loads the authoring context used by native settings and CLI controls. */

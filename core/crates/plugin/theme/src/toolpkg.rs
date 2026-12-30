@@ -37,8 +37,8 @@ pub fn toolpkg_manifest_value(metadata: &ThemeTemplateMetadata) -> Value {
 }
 
 /// Reads a referenced ZIP resource within its declared byte budget.
-fn read_resource(
-    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+fn read_resource<R: Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
     path: &str,
     limit: usize,
 ) -> Result<Vec<u8>, ThemeValidationError> {
@@ -123,9 +123,20 @@ pub fn validate_declared_theme_templates<T>(
 where
     T: serde::Serialize + ?Sized,
 {
-    let value = serde_json::to_value(value)
-        .map_err(|error| ThemeValidationError::contract(manifest_path, error.to_string()))?;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| ThemeValidationError::contract(manifest_path, error.to_string()))?;
+    validate_indexed_theme_templates(&mut archive, bytes, manifest_path, manifest_bytes, value)
+}
+
+/// Validates declarations using the caller's archive directory and original byte evidence.
+pub fn validate_indexed_theme_templates<R: Read + std::io::Seek, T: serde::Serialize + ?Sized>(
+    archive: &mut zip::ZipArchive<R>,
+    bytes: &[u8],
+    manifest_path: &str,
+    manifest_bytes: &[u8],
+    value: &T,
+) -> Result<Vec<ValidatedThemeTemplate>, ThemeValidationError> {
+    let value = serde_json::to_value(value)
         .map_err(|error| ThemeValidationError::contract(manifest_path, error.to_string()))?;
     let declarations = match value.get("themes") {
         None => return Ok(Vec::new()),
@@ -180,7 +191,7 @@ where
             };
             files.insert(
                 resource.path.clone(),
-                read_resource(&mut archive, &path, limit)?,
+                read_resource(archive, &path, limit)?,
             );
         }
         let authors = match value.get("author") {

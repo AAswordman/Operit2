@@ -1079,6 +1079,15 @@ class _DrawerContentState extends State<DrawerContent> {
         : header;
   }
 
+  /// Separates the phone drawer's major sections using the active sidebar palette.
+  Widget _sectionDivider({double height = 20}) => Divider(
+    height: height,
+    thickness: 1,
+    indent: 20,
+    endIndent: 20,
+    color: widget.appearance.dividerColor,
+  );
+
   /// Adds plugin navigation to the native workspace's existing scrolling surface.
   List<Widget> _pluginNavigationSlivers() => <Widget>[
     if (!widget.conversationsOnly && widget.pluginEntries.isNotEmpty)
@@ -1089,7 +1098,7 @@ class _DrawerContentState extends State<DrawerContent> {
   Widget _pluginNavigationContent() => Column(
     mainAxisSize: MainAxisSize.min,
     children: <Widget>[
-      const SizedBox(height: 10),
+      _sectionDivider(height: 24),
       for (final entry in widget.pluginEntries)
         PluginNavigationDrawerItem(
           key: ValueKey(entry.entryId),
@@ -1240,7 +1249,8 @@ class _DrawerContentState extends State<DrawerContent> {
                 : null,
           ),
         ),
-        if (!widget.conversationsOnly)
+        if (!widget.conversationsOnly) ...<Widget>[
+          _sectionDivider(height: 1),
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 8, 14, 16),
             child: Row(
@@ -1283,6 +1293,7 @@ class _DrawerContentState extends State<DrawerContent> {
               ],
             ),
           ),
+        ],
       ],
     );
   }
@@ -1470,22 +1481,12 @@ class _WorkspaceHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: EdgeInsetsDirectional.only(
-      start: flat ? 14 : 18,
-      end: 12,
-      top: flat ? 0 : 8,
-      bottom: flat ? 0 : 4,
-    ),
+    padding: const EdgeInsetsDirectional.only(start: 14, end: 12),
     child: InkWell(
       borderRadius: BorderRadius.circular(8),
       onTap: onToggleExpanded,
       child: Padding(
-        padding: EdgeInsetsDirectional.fromSTEB(
-          flat ? 8 : 2,
-          flat ? 4 : 3,
-          flat ? 6 : 4,
-          flat ? 4 : 3,
-        ),
+        padding: const EdgeInsetsDirectional.fromSTEB(8, 4, 6, 4),
         child: Row(
           children: <Widget>[
             if (!unbound && !flat) ...<Widget>[
@@ -1506,8 +1507,8 @@ class _WorkspaceHeader extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                    color: flat ? appearance.titleColor : appearance.itemColor,
-                    fontSize: flat ? 12.5 : null,
+                    color: appearance.titleColor,
+                    fontSize: 12.5,
                     fontWeight: OperitFontWeight.medium,
                   ),
                 ),
@@ -1599,76 +1600,48 @@ class _HistoryLimitButton extends StatelessWidget {
     super.key,
     required this.icon,
     required this.label,
-    required this.workspaceStyle,
-    this.flat = false,
+    required this.desktop,
     required this.appearance,
     required this.onClick,
   });
 
   final IconData icon;
   final String label;
-  final bool workspaceStyle;
-  final bool flat;
+  final bool desktop;
   final NavigationDrawerAppearance appearance;
   final VoidCallback onClick;
 
   /// Renders the reversible preview toggle inline with its conversation group.
   @override
   Widget build(BuildContext context) {
-    if (flat) {
-      return Padding(
-        padding: const EdgeInsetsDirectional.only(start: 28.5, end: 12),
-        child: TextButton(
-          onPressed: onClick,
-          style: TextButton.styleFrom(
-            padding: EdgeInsets.zero,
-            alignment: AlignmentDirectional.centerStart,
-            minimumSize: const Size(0, 26),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            foregroundColor: appearance.itemColor.withValues(alpha: 0.6),
-            textStyle: Theme.of(context).textTheme.labelSmall?.copyWith(
-              fontSize: 11,
-              fontWeight: OperitFontWeight.regular,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 3),
-              Icon(icon, size: 14),
-            ],
-          ),
-        ),
-      );
-    }
     return Padding(
-      padding: EdgeInsetsDirectional.only(
-        start: workspaceStyle ? 22 : 56,
-        end: 12,
-        top: 2,
-      ),
-      child: TextButton.icon(
+      padding: EdgeInsetsDirectional.only(start: desktop ? 28.5 : 38, end: 12),
+      child: TextButton(
         onPressed: onClick,
-        icon: Icon(
-          icon,
-          size: 18,
-          color: appearance.itemColor.withValues(alpha: 0.72),
-        ),
-        label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
         style: TextButton.styleFrom(
           padding: EdgeInsets.zero,
-          alignment: Alignment.centerLeft,
-          foregroundColor: appearance.itemColor.withValues(alpha: 0.72),
-          textStyle: Theme.of(context).textTheme.labelMedium?.copyWith(
-            fontWeight: OperitFontWeight.medium,
+          alignment: AlignmentDirectional.centerStart,
+          minimumSize: Size(0, desktop ? 26 : 30),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          foregroundColor: appearance.itemColor.withValues(alpha: 0.6),
+          textStyle: Theme.of(context).textTheme.labelSmall?.copyWith(
+            fontSize: 11,
+            fontWeight: OperitFontWeight.regular,
           ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 3),
+            Icon(icon, size: 14),
+          ],
         ),
       ),
     );

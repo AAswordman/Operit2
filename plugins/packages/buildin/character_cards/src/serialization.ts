@@ -63,13 +63,18 @@ function canonicalTag(tags: Tag[], id: string): Tag {
   throw new Error(`导入角色引用的标签不存在：${id}`);
 }
 
+/** Strips private display preferences at the character interchange boundary in both directions. */
+function sharedCharacter({ userName, userAvatar, ...card }: Card | Record<string, unknown>) {
+  return card;
+}
+
 /** Converts the schema-declared Operit extension to a full, staged character record. */
 function decodeOperitExtension(value: unknown, tags: Tag[], changes: TagChanges): Card {
   assertObject(value, "Operit 酒馆扩展");
   const extension: Record<string, unknown> = { schema: "operit_character_card_v1", ...value };
   assertString(extension.schema, "Operit 扩展 schema");
   assertObject(extension.character_card, "Operit 扩展角色卡");
-  const payload: Record<string, unknown> = { ...createCharacterDraft(), attachedTags: [], ...extension.character_card };
+  const payload: Record<string, unknown> = { ...createCharacterDraft(), attachedTags: [], ...sharedCharacter(extension.character_card) };
   assertStrings(payload.attachedTagIds, "扩展角色标签标识");
   if (!Array.isArray(payload.attachedTags)) throw new Error("扩展角色标签必须是数组");
   const attachedIds: string[] = [];
@@ -149,7 +154,8 @@ export function decodeCharacterImport(content: string, format: "operit" | "taver
   const document: unknown = JSON.parse(content);
   const tagChanges: TagChanges = { created: [], updated: [], deleted: [] };
   if (format === "operit") {
-    const card = readCharacter(document);
+    assertObject(document, "Operit 角色卡");
+    const card = readCharacter(sharedCharacter(document));
     for (const id of card.attachedTagIds) canonicalTag(tags, id);
     return { card: { ...card, id: "", createdAt: 0, updatedAt: 0 }, tagChanges };
   }
@@ -167,9 +173,9 @@ export function decodeCharacterImport(content: string, format: "operit" | "taver
   return { card, tagChanges };
 }
 
-/** Exports all character fields and attached tag content in the explicitly selected format. */
+/** Keeps private chat display settings out of shared character documents. */
 export function encodeCharacterExport(card: Card, format: "operit" | "tavern", tags: Tag[]): string {
-  if (format === "operit") return JSON.stringify(card, null, 2);
+  if (format === "operit") return JSON.stringify(sharedCharacter(card), null, 2);
   if (format !== "tavern") throw new Error("角色卡导出格式无效");
   const attachedTags: { id: string; name: string; description: string; promptContent: string; tagType: string }[] = [];
   const tagNames: string[] = [];

@@ -347,10 +347,12 @@ fn createTogglesForState(
         || !state.hasLoadedOnce.load(Ordering::SeqCst)
         || state.lastHookRegistryVersion.load(Ordering::SeqCst) != registryVersion
     {
-        triggerRefresh(state.clone(), params, registryVersion, &paramsCacheKey);
+        triggerRefresh(state.clone(), params, registryVersion, &paramsCacheKey, false);
         if cachedSpecs.is_empty() {
             return vec![createLoadingToggle()];
         }
+    } else if cachedSpecs.iter().any(|spec| spec.refreshOnRead) {
+        triggerRefresh(state.clone(), params, registryVersion, &paramsCacheKey, true);
     }
     buildToggleDefinitions(&state.runtime, &cachedSpecs, params)
 }
@@ -440,6 +442,7 @@ fn triggerRefresh(
     params: &InputMenuToggleHookParams,
     registryVersion: i64,
     paramsCacheKey: &str,
+    liveOnly: bool,
 ) {
     if !state
         .refreshFlag
@@ -454,13 +457,19 @@ fn triggerRefresh(
     let schedulerRuntime = taskRuntime.clone();
     launchTask(&schedulerRuntime, "operit-toolpkg-input-refresh", move || {
         Box::pin(async move {
-            let resolved = loadSpecs(&taskRuntime, &paramsForRefresh).await;
-            state.specsCache.replace(resolved);
+            let cached = state.specsCache.load();
+            let resolved = loadSpecs(&taskRuntime, &paramsForRefresh, liveOnly.then_some(cached.as_slice())).await;
+            let changed = *cached != resolved;
+            if changed {
+                state.specsCache.replace(resolved);
+            }
             state.hasLoadedOnce.store(true, Ordering::SeqCst);
             state.lastHookRegistryVersion.store(registryVersion, Ordering::SeqCst);
             state.lastParamsCacheKey.replace(Some(paramsCacheKeyForRefresh));
             state.refreshFlag.store(false, Ordering::SeqCst);
-            InputMenuTogglePluginRegistry::notifyChanged();
+            if changed || !liveOnly {
+                InputMenuTogglePluginRegistry::notifyChanged();
+            }
         })
     });
 }
@@ -469,6 +478,7 @@ fn triggerRefresh(
 async fn loadSpecs(
     runtime: &ToolPkgBridgeRuntime,
     params: &InputMenuToggleHookParams,
+    cached: Option<&[InputMenuSpec]>,
 ) -> Vec<InputMenuSpec> {
     let Some(state) = stateFor(&runtime.tool_handler()) else {
         return Vec::new();
@@ -478,6 +488,13 @@ async fn loadSpecs(
     let mut resolved = Vec::new();
     let manager = runtime.package_manager();
     for hook in registeredHooks {
+        if let Some(specs) = cached {
+            let owned = specs.iter().filter(|spec| spec.containerPackageName == hook.containerPackageName && spec.pluginId == hook.pluginId);
+            if !owned.clone().any(|spec| spec.refreshOnRead) {
+                resolved.extend(owned.cloned());
+                continue;
+            }
+        }
         let result = manager
             .runToolPkgMainHook(
                 &hook.containerPackageName,
@@ -530,6 +547,7 @@ struct InputMenuSpec {
     id: String,
     title: String,
     description: String,
+    refreshOnRead: bool,
     icon: Option<String>,
     isChecked: bool,
     slot: Option<String>,
@@ -592,6 +610,7 @@ fn parseInputMenuDefinitions(
             id,
             title,
             description,
+            refreshOnRead: object.get("refreshOnRead") == Some(&Value::Bool(true)),
             icon,
             isChecked: object
                 .get("isChecked")
@@ -659,9 +678,10 @@ fn runInputMenuToggleHook(
                 }
                 // Read definitions only after the plugin has persisted its new checked state.
                 if let Some(state) = stateFor(&runtime.tool_handler()) {
-                    let registryVersion = state.hookRegistryVersion.load(Ordering::SeqCst);
+                    // A concurrent live read must not consume the refresh for a committed toggle.
+                    let registryVersion = state.hookRegistryVersion.fetch_add(1, Ordering::SeqCst) + 1;
                     let paramsCacheKey = buildCacheKey(params);
-                    triggerRefresh(state, params, registryVersion, &paramsCacheKey);
+                    triggerRefresh(state, params, registryVersion, &paramsCacheKey, false);
                 }
             })
         },

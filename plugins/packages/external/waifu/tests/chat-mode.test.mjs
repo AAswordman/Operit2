@@ -4,7 +4,7 @@ import { load, plain, clock, settle } from "./harness.mjs";
 
 /** Boots the actual plugin once with isolated SDK ports and real cross-module handlers. */
 function runtime(options = {}) {
-  const time = clock(), configs = new Map(), handlers = {}, apis = {}, channels = new Map(), requests = [], toasts = [];
+  const time = clock(), configs = new Map(), handlers = {}, apis = {}, channels = new Map(), records = [], requests = [], toasts = [];
   const bindings = { alice: "card:alice", bob: "card:bob", ...options.bindings };
   const ToolPkg = {
     ipc: { on(name, handler) { channels.set(name, handler); }, async call(name, payload) { return channels.get(name)(payload); } },
@@ -36,16 +36,29 @@ function runtime(options = {}) {
       if (options.cancel === undefined) throw new Error("Unprovided native cancellation");
       return options.cancel(chatId);
     },
+    /** Persists every record separately and resolves continuations against the latest row in that chat. */
     async sendMessage(request) {
-    const decision = await handlers.input(input(request.input.text, { chatId: request.chatId, source: "Sequence" }));
-    assert.equal(decision, undefined, "A native send must not re-enter the merge queue");
-    requests.push(plain(request));
-    if (options.send) return options.send(request, requests.length);
-    return { outcome: { type: "committed", status: "completed" } };
-  } }, System: { async toast(message) { toasts.push(message); } } };
+      if (request.kind === "submit") {
+        const decision = await handlers.input(input(request.input.text, { chatId: request.chatId, source: "Sequence" }));
+        assert.equal(decision, undefined, "A native send must not re-enter the merge queue");
+        if (request.turn.kind === "record_only") {
+          if (options.record) return options.record(request);
+          records.push(plain(request));
+          return { outcome: { type: "committed", status: "completed", userMessageTimestamp: 100 + records.length } };
+        }
+      } else {
+        const index = records.findLastIndex(record => record.chatId === request.chatId);
+        assert.ok(index >= 0);
+        assert.equal(request.userMessageTimestamp, 101 + index);
+      }
+      requests.push(plain(request));
+      if (options.send) return options.send(request, requests.length);
+      return { outcome: { type: "committed", status: "completed" } };
+    },
+  }, System: { async toast(message) { toasts.push(message); } } };
   const PluginConfig = { async use(name, defaults) { if (!configs.has(name)) configs.set(name, defaults); return configs.get(name); }, async flush() {} };
   load("main", { ToolPkg, Tools, PluginConfig, getLang: () => options.lang ?? "zh-CN", ...time }).registerToolPkg();
-  return { handlers, apis, time, configs, requests, toasts, bindings,
+  return { handlers, apis, time, configs, records, requests, toasts, bindings,
     admin: request => channels.get("waifu.settings")(request),
     async enable(changes = {}) {
       const context = await channels.get("waifu.settings")({ action: "mode.get" });
@@ -186,15 +199,41 @@ test("native response settings remain stable while the next reply can use edited
   assert.equal(next.bubbles[0].parts[0].content, "移除句号");
 });
 
-test("human short messages reset one timer and execute exactly one real native send", async () => {
+test("three sends immediately persist three bubbles and trigger one reply after the last pause", async () => {
   const r = runtime(); await r.enable({ mergeSend: true, mergeDelayMs: 500 });
-  assert.equal((await r.handlers.input(input("第一句"))).action, "Consume");
-  await r.time.advance(400);
-  assert.equal((await r.handlers.input(input("第二句"))).metadata.queuedMessages, 2);
+  const texts = ["许愿一个美萌的老婆呀！", "可爱捏", "喜欢你呀！！"];
+  for (const [index, text] of texts.entries()) {
+    if (index > 0) await r.time.advance(400);
+    const result = await r.handlers.input(input(text));
+    assert.equal(result.action, "Consume"); assert.equal(result.clearInput, true);
+    assert.equal(result.metadata.queuedMessages, index + 1);
+    assert.deepEqual(r.records[index], { kind: "submit", chatId: "alice", runtime: "main", notifyReply: false,
+      input: { text, attachments: [], replyToMessageTimestamp: null }, turn: { kind: "record_only" } });
+  }
   await r.time.advance(499); assert.equal(r.requests.length, 0);
-  await r.time.advance(1); assert.equal(r.requests.length, 1);
-  assert.deepEqual(r.requests[0].input, { text: "第一句\n第二句", attachments: [], replyToMessageTimestamp: null });
+  await r.time.advance(1); assert.equal(r.records.length, 3);
+  assert.deepEqual(r.requests, [{ kind: "continue", chatId: "alice", runtime: "main", userMessageTimestamp: 103,
+    participantId: "alice", notifyReply: true, summaryPolicy: "after_reply" }]);
   assert.equal(r.time.pending(), 0); assert.deepEqual(r.toasts, []);
+});
+
+test("model chat continues as its bound participant and group input stays with the character plugin", async () => {
+  const r = runtime({ bindings: { model: "model:chat", group: "group:friends" } });
+  const mode = await r.enable({ mergeSend: true, mergeDelayMs: 500 });
+  for (const selection of ["model:chat", "group:friends"]) await r.admin({ action: "mode.set", selection, mode });
+  assert.equal(await r.handlers.input(input("群聊", { chatId: "group" })), undefined);
+  await r.handlers.input(input("模型对话", { chatId: "model", runtime: "floating", notifyReply: false }));
+  await r.time.advance(500);
+  assert.equal(r.records.length, 1);
+  assert.deepEqual(r.requests, [{ kind: "continue", chatId: "model", runtime: "floating", userMessageTimestamp: 101,
+    participantId: "model:chat", notifyReply: false, summaryPolicy: "after_reply" }]);
+});
+
+test("failed user persistence does not consume the draft or start a reply", async () => {
+  const r = runtime({ record: async () => ({ outcome: { type: "blocked", message: "blocked" } }) });
+  await r.enable({ mergeSend: true, mergeDelayMs: 500 });
+  await assert.rejects(r.handlers.input(input("保留草稿")), /blocked/);
+  await r.time.advance(500); assert.deepEqual(r.requests, []);
 });
 
 test("attachments and reply targets preserve their native submission after accepted text is drained", async () => {
@@ -203,7 +242,8 @@ test("attachments and reply targets preserve their native submission after accep
   const attachments = [{ filePath: "/host/photo.png", nodeId: "origin", fileName: "photo.png", mimeType: "image/png", fileSize: 4, content: "inline" }];
   assert.equal((await r.handlers.input(input("看图", { attachments, attachmentCount: 1, hasAttachments: true, replyToMessageTimestamp: 77 }))).action, "Consume");
   await settle();
-  assert.equal(r.requests.length, 2); assert.equal(r.requests[0].input.text, "先说一句");
+  assert.equal(r.requests.length, 2); assert.equal(r.records[0].input.text, "先说一句");
+  assert.equal(r.requests[0].userMessageTimestamp, 101);
   assert.deepEqual(r.requests[1].input, { text: "看图", attachments, replyToMessageTimestamp: 77 });
   assert.equal(r.time.pending(), 0);
 });
@@ -213,7 +253,7 @@ function truncate(chatId = "alice") {
   return { eventName: "before_history_truncate", eventPayload: { eventName: "before_history_truncate", chatId, firstDeletedMessageTimestamp: 10 } };
 }
 
-test("rollback removes unsent Waifu input and its timers while keeping other chats intact", async () => {
+test("rollback cancels the pending Waifu reply while keeping other chats intact", async () => {
   const r = runtime({ bindings: { bob: "card:alice" } }); await r.enable({ mergeSend: true, mergeDelayMs: 500 });
   await r.handlers.input(input("旧对话未发送内容"));
   await r.handlers.input(input("另一个对话", { chatId: "bob" }));
@@ -221,7 +261,7 @@ test("rollback removes unsent Waifu input and its timers while keeping other cha
   await r.handlers.input(input("回退后重新发送"));
   await r.time.advance(500); await settle();
   assert.equal(r.time.pending(), 0);
-  assert.deepEqual(r.requests.map(request => request.input.text).sort(), ["另一个对话", "回退后重新发送"].sort());
+  assert.deepEqual(r.requests.map(request => request.userMessageTimestamp).sort(), [102, 103]);
   assert.deepEqual(r.toasts, []);
 });
 
@@ -242,7 +282,8 @@ test("rollback awaits native cancellation and drops queued Waifu deliveries befo
   complete({ outcome: { type: "committed", status: "cancelled" } }); await stopping;
   assert.equal(r.requests.length, 1); assert.deepEqual(r.toasts, []);
   await r.handlers.input(input("回退后的新消息")); await r.time.advance(500); await settle();
-  assert.deepEqual(r.requests.map(request => request.input.text), ["旧对话正在生成", "回退后的新消息"]);
+  assert.deepEqual(r.records.map(request => request.input.text), ["旧对话正在生成", "回退后的新消息"]);
+  assert.deepEqual(r.requests.map(request => request.userMessageTimestamp), [101, 102]);
 });
 
 /** Creates a minimal persistent native Compose context with inspectable actual nodes. */
@@ -302,7 +343,8 @@ test("one failed queued delivery does not silently discard a later accepted mess
   await r.handlers.input(input("第一句")); await r.time.advance(500);
   await r.handlers.input(input("第二句")); await r.time.advance(500);
   rejectFirst(new Error("network lost")); await settle(); await settle();
-  assert.equal(r.requests.length,2); assert.equal(r.requests[1].input.text,"第二句");
+  assert.equal(r.requests.length,2); assert.equal(r.records[1].input.text,"第二句");
+  assert.equal(r.requests[1].userMessageTimestamp, 102);
   assert.equal(r.toasts.length,1); assert.match(r.toasts[0],/network lost/);
 });
 
@@ -324,15 +366,16 @@ test('continuous short messages are sent after a bounded wait in their original 
  const r=runtime();await r.enable({mergeSend:true,mergeDelayMs:5000});
  for(let i=0;i<5;i++){await r.handlers.input(input(`片段${i}`));await r.time.advance(2900);}
  assert.equal(r.requests.length,0);await r.time.advance(500);await settle();
- assert.equal(r.requests.length,1);assert.equal(r.requests[0].input.text,['片段0','片段1','片段2','片段3','片段4'].join('\n'));assert.equal(r.time.pending(),0);
+ assert.equal(r.requests.length,1);assert.deepEqual(r.records.map(record => record.input.text), ['片段0','片段1','片段2','片段3','片段4']);
+ assert.equal(r.requests[0].userMessageTimestamp,105);assert.equal(r.time.pending(),0);
 });
 
 test('a large batch flushes promptly without dropping subsequent messages', async () => {
  const r=runtime();await r.enable({mergeSend:true,mergeDelayMs:5000});
  for(let i=0;i<20;i++)await r.handlers.input(input(`消息${i}`));await settle();
- assert.equal(r.requests.length,1);assert.equal(r.requests[0].input.text.split('\n').length,20);
+ assert.equal(r.requests.length,1);assert.equal(r.records.length,20);assert.equal(r.requests[0].userMessageTimestamp,120);
  await r.handlers.input(input('下一条'));await r.time.advance(5000);await settle();
- assert.equal(r.requests.length,2);assert.equal(r.requests[1].input.text,'下一条');assert.equal(r.time.pending(),0);
+ assert.equal(r.requests.length,2);assert.equal(r.records[20].input.text,'下一条');assert.equal(r.requests[1].userMessageTimestamp,121);assert.equal(r.time.pending(),0);
 });
 
 test("native response hook accepts structured JSON containing arrays", async () => {

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
+import '../../../common/ChatAvatarScope.dart';
 import '../../../theme/OperitTheme.dart';
 import '../../chat/components/style/ThemedChatMessage.dart';
 import '../../chat/components/style/input/agent/AgentChatInputSection.dart';
@@ -73,7 +74,7 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
     );
   }
 
-  /// Renders ordinary appearance samples without loading any current actor or binding.
+  /// Renders the theme sample using the display profile supplied by the editor.
   @override
   Widget build(BuildContext context) {
     final controller = OperitTheme.of(context);
@@ -225,7 +226,11 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
       ),
     ];
     return ChatUiMessage(
-      pluginExtensions: const {},
+      pluginExtensions: {
+        if (!isUser)
+          if (ChatAvatarScope.of(context).previewAiAvatarUri case final String uri)
+          'host.chat.identity': {'title': roleName, 'avatarUri': uri},
+      },
       sender: isUser ? 'user' : 'ai',
       parts: parts,
       timestamp: timestamp,

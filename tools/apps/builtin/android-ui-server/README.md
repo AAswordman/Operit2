@@ -135,7 +135,9 @@ snapshots use WindowManager captureDisplay. On Android 12/12L, whole-display
 requests for a hosted window with a live preview copy its fixed-size Surface
 using PixelCopy. This avoids creating and destroying another compositor display
 on every snapshot. The copy excludes the physical screen and window controls.
-A failed copy or detached Surface invalidates the read. Requests made while the
+A new Surface may have no queued buffer yet. The server waits asynchronously
+for its first frame within the same two-second deadline. A detached Surface or
+other copy error invalidates the read. Requests made while the
 preview is absent still work through the independent display output.
 For other snapshots Android 11-13 project the selected
 display's layer stack into a temporary non-secure ImageReader in logical screen

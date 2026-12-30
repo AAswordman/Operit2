@@ -315,8 +315,21 @@ impl RuntimeSqliteConnection for WebRuntimeSqliteConnection {
 
     sqlite_access!("execute", "query", "lastInsertRowId");
 
+    /// Read snapshots do not reserve a writer or export the browser database.
+    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
+        self.begin(true)
+    }
+
+    /// Reserve the writer for read-modify-write operations.
     fn beginTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
-        let id = call_sqlite("beginTransaction", &[JsValue::from_str(&self.id)])?;
+        self.begin(false)
+    }
+}
+
+impl WebRuntimeSqliteConnection {
+    /// Use the same transaction handle for incremental reads and ordinary SQL.
+    fn begin(&mut self, read_only: bool) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
+        let id = call_sqlite("beginTransaction", &[JsValue::from_str(&self.id), JsValue::from_bool(read_only)])?;
         Ok(Box::new(WebRuntimeSqliteTransaction {
             id: js_string(id, "sqlite.beginTransaction")?,
         }))

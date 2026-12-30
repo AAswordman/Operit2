@@ -49,6 +49,34 @@ void main() {
     },
   );
 
+  testWidgets('parking a page cancels an unfinished InkWell tap', (
+    tester,
+  ) async {
+    var taps = 0;
+    final child = GestureDetector(
+      onTap: () {},
+      child: InkWell(
+        onTap: () => taps++,
+        child: const Center(child: Text('Press and hold')),
+      ),
+    );
+    final button = find.text('Press and hold');
+    await tester.pumpWidget(_app(active: true, child: child));
+    final gesture = await tester.startGesture(tester.getCenter(button));
+    await tester.pump(kPressTimeout);
+    await tester.pumpWidget(_app(active: false, child: child));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(taps, 0);
+
+    await tester.pumpWidget(_app(active: true, child: child));
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(taps, 1);
+  });
+
   testWidgets(
     'retained InkWell ripples can sleep and wake while still animating',
     (tester) async {

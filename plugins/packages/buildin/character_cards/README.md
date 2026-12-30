@@ -44,6 +44,15 @@ frames produce a looping GIF. Static PNG and WebP frames produce a PNG.
 `avatarSourceUri` retains the original portrait while `avatarFrameUri` is set.
 Clearing the frame restores the source, including the default portrait.
 
+`character.create` and `character.update` accept `userName` and a `userAvatar`
+object with `avatarUri`, `avatarFrameUri` and `avatarFrameTransform`. Select a
+user portrait before adding a frame. Set `userAvatar.avatarFrameUri` to `null`
+to remove it. These display settings apply to chats with this character and
+are excluded from shared character exports. An empty name uses the current
+identity name. The chat theme stores independent user and AI portrait sizes.
+Framed images use 125% of the saved size so changing or removing frames never
+compounds the scale or overwrites a manual adjustment.
+
 The package build uses Cargo with the `wasm32-unknown-unknown` target to build
 `vendor/avatar` into `resources/avatar.wasm`. Run `node scripts/build-wasm.mjs`
 before running the plugin tests on a fresh checkout.

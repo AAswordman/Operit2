@@ -229,6 +229,7 @@ function normalizedCharacter(card: Card): Card {
   return {
     ...card,
     name: requireName(card.name, "角色卡名称"),
+    userName: card.userName.trim(),
     description: card.description.trim(),
     attachedTagIds: [...card.attachedTagIds],
     sharedMemoryMounts: mounts,
@@ -300,6 +301,7 @@ export async function saveCharacter(
     );
   for (const mount of value.sharedMemoryMounts)
     findRecord(stores, mount.sharedMemoryId, "共享记忆库");
+  await prepareAvatar(value.userAvatar, original?.userAvatar);
   await prepareAvatar(value, original);
   value = { ...value, attachedTagIds: await commitTagChanges(plan, host) };
   const saved = create
@@ -953,9 +955,17 @@ const handlers: DomainHandlers = {
   /** Requires the selected canonical character. */
   "character.get": (input, host) => host.getCharacter(input.id),
   /** Initializes an explicit new form and persists all provided character fields. */
-  "character.create": (input, host) => saveCharacter({ ...createCharacterDraft(), ...input.values }, true, { created: [], updated: [], deleted: [] }, host),
+  "character.create": (input, host) => {
+    const draft = createCharacterDraft();
+    return saveCharacter({ ...draft, ...input.values, userAvatar: { ...draft.userAvatar, ...input.values.userAvatar } },
+      true, { created: [], updated: [], deleted: [] }, host);
+  },
   /** Merges an explicit edit into the complete canonical record before one manager write. */
-  "character.update": async (input, host) => { const original = await host.getCharacter(input.id); return saveCharacter({ ...original, ...input.changes, id: original.id }, false, { created: [], updated: [], deleted: [] }, host); },
+  "character.update": async (input, host) => {
+    const original = await host.getCharacter(input.id);
+    return saveCharacter({ ...original, ...input.changes, id: original.id, userAvatar: { ...original.userAvatar, ...input.changes.userAvatar } },
+      false, { created: [], updated: [], deleted: [] }, host);
+  },
   /** Deletes any existing character using the canonical lifecycle. */
   "character.delete": (input, host) => deleteCharacter(input.id, host),
   /** Activates the selected canonical character. */

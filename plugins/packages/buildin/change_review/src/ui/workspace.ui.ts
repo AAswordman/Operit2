@@ -13,6 +13,10 @@ const svgTerminal = "\r\n<svg role=\"img\" viewBox=\"0 0 24 24\" fill=\"#5391FE\
 const svgTreeHierarchy = "\r\n<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" xmlns=\"http://www.w3.org/2000/svg\">\r\n<rect x=\"9\" y=\"3\" width=\"6\" height=\"5\" rx=\"1\"/>\r\n<rect x=\"3\" y=\"15\" width=\"6\" height=\"5\" rx=\"1\"/>\r\n<rect x=\"15\" y=\"15\" width=\"6\" height=\"5\" rx=\"1\"/>\r\n<path d=\"M12 8v4M6 15v-3h12v3\"/>\r\n</svg>\r\n";
 
 const dockWidth = 600;
+const diffLineHeight = 18;
+const diffFontSize = 12;
+const lineNumberFontSize = 11;
+const diffTextStyle = { fontSize: diffFontSize, fontFamily: 'monospace', lineHeight: diffLineHeight / diffFontSize };
 
 type Source = 'git' | 'branch' | 'lastTurn';
 type Pane = 'changes' | 'tree';
@@ -364,21 +368,21 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
     const accent = row.kind === 'add' ? dark ? '#FF3FB950' : '#FF1A7F37' : dark ? '#FFF85149' : '#FFCF222E';
     return UI.CodeText({ text: row.text, filePath: current?.path ?? '',
       emphasis: row.segments.map(segment => ({ ...segment, color: { value: accent, alpha: dark ? 0.4 : 0.32 }, fontWeight: '700' })),
-      fontSize: 12, fontFamily: 'monospace', lineHeight: 1, softWrap: wrap, maxLines: wrap ? undefined : 1,
+      ...diffTextStyle, softWrap: wrap, maxLines: wrap ? undefined : 1,
       color: row.kind === 'context' ? c.onSurface.copy({ alpha: 0.82 }) : c.onSurface });
   }
 
   /** Row widths come from the editor's live constraints at every zoom level. */
   function diffLine(row: DiffLine | null, added?: boolean, weight?: number): ComposeNode {
-    if (row === null) return UI.Box({ weight, fillMaxWidth: weight === undefined, modifier: M.heightIn(22).background({ ...c.surfaceContainerHighest.copy({ alpha: dark ? 0.2 : 0.12 }), over: c.surface }) });
+    if (row === null) return UI.Box({ weight, fillMaxWidth: weight === undefined, modifier: M.heightIn(diffLineHeight).background({ ...c.surfaceContainerHighest.copy({ alpha: dark ? 0.2 : 0.12 }), over: c.surface }) });
     const kind = row.kind, changed = kind !== 'context';
     const accent: ComposeColor = kind === 'add' ? dark ? '#FF3FB950' : '#FF1A7F37' : kind === 'remove' ? dark ? '#FFF85149' : '#FFCF222E' : 'transparent';
     const background: ComposeColor = { value: accent as string, alpha: dark ? 0.20 : 0.12, over: c.surface };
     const number = added === false ? row.oldLineNumber : added === true ? row.newLineNumber : kind === 'remove' ? row.oldLineNumber : row.newLineNumber;
-    return UI.Box({ weight, fillMaxWidth: weight === undefined, modifier: M.heightIn(22).background(changed ? background : 'transparent').borderSides({ start: { width: 3, color: accent } }).padding(3, 3, 0, 3) },
+    return UI.Box({ weight, fillMaxWidth: weight === undefined, modifier: M.background(changed ? background : 'transparent').borderSides({ start: { width: 3, color: accent } }).padding(3, 0, 0, 0) },
       UI.Row({ verticalAlignment: 'topStart', fillMaxWidth: true }, [
         UI.Box({ contentAlignment: 'end', modifier: M.width(42).padding(0, 0, 8, 0) },
-          UI.CodeText({ text: String(number ?? ''), filePath: '', fontSize: 11, lineHeight: 1, fontFamily: 'monospace', softWrap: false, maxLines: 1, color: changed ? { value: accent, alpha: dark ? 0.85 : 0.90 } : c.outline.copy({ alpha: 0.65 }) })),
+          UI.CodeText({ text: String(number ?? ''), filePath: '', fontSize: lineNumberFontSize, lineHeight: diffLineHeight / lineNumberFontSize, fontFamily: 'monospace', softWrap: false, maxLines: 1, color: changed ? { value: accent, alpha: dark ? 0.85 : 0.90 } : c.outline.copy({ alpha: 0.65 }) })),
         UI.Spacer({ width: added === undefined ? 8 : 6 }), UI.Box({ weight: 1 }, lineText(row)),
       ]));
   }
@@ -401,7 +405,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
     function item(index: number): ComposeNode {
       const entry = items[index];
       if (entry.type === 'line') return diffLine(entry.row);
-      if (entry.type === 'pair') return UI.Row({ fillMaxWidth: true, verticalAlignment: 'topStart' }, [diffLine(entry.left, false, ratio), UI.Box({ width: 1, height: 22, modifier: M.background(c.outlineVariant.copy({ alpha: 0.32 })) }), diffLine(entry.right, true, 1 - ratio)]);
+      if (entry.type === 'pair') return UI.Row({ fillMaxWidth: true, verticalAlignment: 'topStart' }, [diffLine(entry.left, false, ratio), UI.Box({ width: 1, height: diffLineHeight, modifier: M.background(c.outlineVariant.copy({ alpha: 0.32 })) }), diffLine(entry.right, true, 1 - ratio)]);
       if (entry.type === 'hunk') return UI.Box({ modifier: M.fillMaxWidth().height(22).background({ ...c.onSurface.copy({ alpha: dark ? 0.055 : 0.045 }), over: c.surface }).padding(53, 0, 0, 0), contentAlignment: 'start' },
         text({ text: entry.header, fontSize: 11, lineHeight: 1, color: c.outline.copy({ alpha: 0.9 }), fontFamily: 'Consolas', fontFamilyFallback: ['Cascadia Mono', 'monospace'], maxLines: 1 }));
       return UI.InkWell({ onClick: entry.expandable ? () => expandGap(entry.newStartLine) : undefined }, UI.Row({ fillMaxWidth: true, modifier: M.padding(0, 6), verticalAlignment: 'center' }, [
@@ -411,7 +415,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
         UI.Spacer({ width: 10 }), UI.Box({ weight: 1 }, line(c.outlineVariant.copy({ alpha: 0.4 }))),
       ]));
     }
-    const lazy = ctx.lazyItems({ key: `diff:${source}:${file.path}:${split}:${wrap}`, itemCount: items.length, itemExtent: 22, initialItemCount: 48, variableExtent: true }, item);
+    const lazy = ctx.lazyItems({ key: `diff:${source}:${file.path}:${split}:${wrap}`, itemCount: items.length, itemExtent: diffLineHeight, initialItemCount: 48, variableExtent: true }, item);
     const list = UI.LazyColumn({ fillMaxSize: true, contentPadding: { top: 4, bottom: 24 }, ...lazy });
     const content = split ? UI.Box({ key: 'diff-body', fillMaxSize: true, contentAlignment: 'topStart', modifier: M.onSizeChanged(event => { diffSize.current = event; }) }, [list,
       UI.Box({ fillMaxHeight: true, contentAlignment: 'topEnd', modifier: M.fillMaxWidth(ratio) },
@@ -421,7 +425,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
         }) })),
     ]) : list;
     return UI.CodeEditor({ key: `diff-viewport:${source}:${file.path}`, fillMaxSize: true, wrapToViewport: wrap,
-      fontSize: 12, fontFamily: 'monospace', lineHeight: 1, contentColumns: columns }, content);
+      ...diffTextStyle, contentColumns: columns }, content);
   }
 
   /** Keeps the native file preview header, selectable body and local loading/error states. */

@@ -742,6 +742,10 @@ export namespace ToolPkg {
      */
     icon?: string;
     /**
+     * Refreshes this hook when the open input menu reads its cached state.
+     */
+    refreshOnRead?: boolean;
+    /**
      * Sets the current checked state of an input-menu toggle.
      */
     isChecked?: boolean;

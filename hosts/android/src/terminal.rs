@@ -460,13 +460,6 @@ impl TerminalHost for AndroidTerminalHost {
             }))?;
             serde_json::from_value::<String>(value).map_err(|error| HostError::new(error.to_string()))
         };
-        if terminal == TERMUX_TERMINAL {
-            let path = shared(directory)?;
-            if Path::new(&path).starts_with(requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?) {
-                return Err(HostError::new("Termux cannot access app-private directories"));
-            }
-            return Ok(path);
-        }
         self.resolveWorkingDirectory(terminal, terminalType, directory, &shared)
     }
 
@@ -482,7 +475,13 @@ impl TerminalHost for AndroidTerminalHost {
         if terminal == TERMUX_TERMINAL {
             return match self.profile.as_ref().and_then(|profile| profile.options.get("directoryMode")).map(String::as_str) {
                 Some("home") => Ok(terminal_termux::HOME.into()),
-                Some("workspace") => resolveHostDirectory(workingDir),
+                Some("workspace") => {
+                    let path = resolveHostDirectory(workingDir)?;
+                    if Path::new(&path).starts_with(requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?) {
+                        return Err(HostError::new("Termux cannot access app-private directories"));
+                    }
+                    Ok(path)
+                }
                 _ => Err(HostError::new("Termux requires a configured directory mode")),
             };
         }
@@ -2810,6 +2809,28 @@ mod tests {
         ] {
             assert_eq!(androidMountedWorkingDirectory(host, &mounts), guest);
         }
+    }
+
+    /// Tool sessions must consult the Termux profile before opening the chat workspace.
+    #[test]
+    fn termux_tool_directory_respects_profile_mode() {
+        let host = AndroidTerminalHost::new().withTermuxLauncher(Arc::new(|_| panic!("unexpected launch")));
+        let configured = |mode: &str| host.configuredTerminal(&operit_host_api::TerminalProfile {
+            id: "termux".into(), name: "Termux".into(), nameKey: None,
+            terminal: TERMUX_TERMINAL.into(), terminalType: "bash".into(),
+            options: [("directoryMode".into(), mode.into())].into(),
+        }).unwrap();
+        let directory = "/operitapp/workspaces/chat";
+        let resolve = |path: &str| {
+            assert_eq!(path, directory);
+            Err(HostError::new("workspace inaccessible"))
+        };
+        assert_eq!(configured("home").resolveWorkspaceDirectory(
+            TERMUX_TERMINAL, "bash", directory, true, &resolve,
+        ).unwrap(), terminal_termux::HOME);
+        assert_eq!(configured("workspace").resolveWorkspaceDirectory(
+            TERMUX_TERMINAL, "bash", directory, true, &resolve,
+        ).unwrap_err().message, "workspace inaccessible");
     }
 
     /// Applies mount translation after VFS resolution while retaining explicit guest paths.

@@ -598,6 +598,7 @@ class _LiveChatBridge extends OperitRuntimeBridge {
     _states.add(
       _event(_stateRequest!, 'Changed', {
         'currentChatId': 'chat-1',
+        'chatExists': true,
         'currentChatTitle': 'Child',
         'currentWorkspacePath': null,
         'isLoading': true,

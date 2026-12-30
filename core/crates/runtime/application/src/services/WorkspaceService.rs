@@ -344,6 +344,29 @@ impl WorkspaceService {
         }
     }
 
+    /// Limits policy operations to a complete shared workspace root.
+    fn sync_root(path: &str) -> Result<String, String> {
+        let path = VfsPath::normalizeVfsPath(path)?;
+        let root = VfsPath::managedStoragePath(&path).ok_or("Not a shared workspace")?;
+        if VfsPath::workspaceFolderSharing(&path) != Some(true)
+            || operit_store::WorkspaceFileSyncStore::managedDirectory(&root)? != root {
+            return Err("Select a shared workspace root".into());
+        }
+        Ok(root)
+    }
+
+    /// Reports local sync usage with the effective policy for this folder.
+    #[allow(non_snake_case)]
+    pub fn workspaceSyncUsage(&self, path: String) -> Result<operit_store::WorkspaceFileSyncStore::WorkspaceSyncUsage, String> {
+        self.workspaceSyncStore().syncUsage(&Self::sync_root(&path)?)
+    }
+
+    /// Saves edits to the same policy file consumed by background synchronization.
+    #[allow(non_snake_case)]
+    pub fn saveWorkspaceSyncPolicy(&self, path: String, policy: operit_store::FileSyncPolicy::FileSyncPolicy) -> Result<(), String> {
+        policy.save(self.runtimeStorageHost.as_ref(), &Self::sync_root(&path)?)
+    }
+
     /// Previews this device's first download without reading any remote file body.
     #[allow(non_snake_case)]
     pub fn chatDownloadSummary(&self, chatId: String) -> Result<operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary, String> {

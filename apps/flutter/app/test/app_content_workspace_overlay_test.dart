@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit2/ui/common/components/AdaptiveSidePanel.dart';
@@ -95,7 +96,16 @@ void main() {
                 enableNavigationAnimation: false,
                 isNavigatingBack: false,
                 topBarController: topBar,
-                appBarEntries: const [],
+                appBarEntries: [
+                  for (var i = 0; i < (width >= 600 ? 2 : 1); i++)
+                    NavigationEntrySpec(
+                      entryId: 'plugin.$i',
+                      routeId: 'route.$i',
+                      surface: NavigationSurface.appBar,
+                      title: 'Plugin $i',
+                      icon: Icons.mic,
+                    ),
+                ],
                 onGoBack: () {},
                 onNavigationButtonPressed: () {},
                 onAppBarEntrySelected: (_) {},
@@ -138,6 +148,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.state(find.byType(TextField)), same(chat));
       final workspaceButton = find.byType(WorkspaceTopBarButton);
+      final workspaceIcon = find.descendant(
+        of: workspaceButton,
+        matching: find.byType(SvgPicture),
+      );
+      final pluginIcon = find.byIcon(
+        width >= 600 ? Icons.extension_outlined : Icons.mic,
+      );
+      expect(
+        tester.getCenter(workspaceIcon).dx - tester.getCenter(pluginIcon).dx,
+        32,
+      );
       final endGap = width - tester.getRect(workspaceButton).right;
       expect(endGap, width >= 600 ? 8 : 0);
       for (var cycle = 0; cycle < 2; cycle++) {
