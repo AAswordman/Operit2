@@ -4001,6 +4001,7 @@ dependencies = [
 name = "operit-relay-protocol"
 version = "0.1.0"
 dependencies = [
+ "hmac",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4055,6 +4056,7 @@ dependencies = [
  "js-sys",
  "json5",
  "md-5 0.10.6",
+ "memchr",
  "operit-data-rescue",
  "operit-edge-contract",
  "operit-host-api",

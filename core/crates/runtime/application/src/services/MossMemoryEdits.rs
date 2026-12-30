@@ -33,10 +33,10 @@ pub(super) fn conflicts(data: &Preferences) -> BTreeSet<&str> {
     for (name, value) in data.iterEntries() {
         if !name.starts_with(HEAD) { continue; }
         let Some(path) = value["path"].as_str() else { continue; };
-        if is_forgotten(data, path) { continue; }
         if let Some(active) = data.get(&key(path)) {
             if value["version"] != active["version"] && ["text", "shared", "expiresAt", "confirmed"]
                 .iter().any(|&field| value[field] != active[field])
+                && !is_forgotten(data, path)
             {
                 conflicts.insert(path);
             }

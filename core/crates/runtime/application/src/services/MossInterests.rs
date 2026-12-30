@@ -1,11 +1,8 @@
 //! Local, explicit long-lived interests. This module never starts background
 //! work and never sends a notification. A review is a pure read.
-use super::{input_digest, private_details, prompt_directive, sensitive, MossExtensions, Storage};
+use super::{accepted_source, complete_source, ordered_page, private_details, prompt_directive, sensitive, MossExtensions, Storage};
 use operit_host_api::TimeUtils::currentTimeMillis;
-use operit_model::{
-    ChatMessage::ChatMessage, ChatMessageDisplayMode::ChatMessageDisplayMode,
-    MessagePart::MessagePartKind,
-};
+use operit_model::ChatMessage::ChatMessage;
 use operit_store::{
     repository::ChatHistoryManager::ChatHistoryManager,
     MossInterestStore::{
@@ -164,41 +161,15 @@ fn validate_rules(reason: &str, conditions: &[Condition]) -> Result<(), String> 
 }
 
 fn submitted(message: &ChatMessage) -> Option<Submission> {
-    let turn = message.pluginExtensions.get("host.moss.turn")?;
-    let [part] = message.parts.as_slice() else {
-        return None;
-    };
-    if message.sender != "user"
-        || message.isVariantPreview
-        || message.contentStream.is_some()
-        || message.selectedVariantIndex != 0
-        || message.displayMode == ChatMessageDisplayMode::HIDDEN_PLACEHOLDER
-        || part.kind != MessagePartKind::Markdown
-        || part.incomplete
-        || turn["status"] != "accepted"
-        || turn["userTimestamp"].as_i64() != Some(message.timestamp)
-        || turn["worker"].as_str().is_none_or(str::is_empty)
-        || turn["id"].as_str().is_none_or(str::is_empty)
-        || message
-            .pluginExtensions
-            .contains_key("host.moss.intervention")
-        || part.content.contains("<attachment")
-        || part.content.contains("<tool_result")
-        || sensitive(&part.content)
-        || private_details(&part.content)
-        || prompt_directive(&part.content)
+    if !complete_source(message) { return None; }
+    let (turn, digest) = accepted_source(message)?;
+    let text = &message.parts[0].content;
+    if text.contains("<attachment") || text.contains("<tool_result")
+        || sensitive(text) || private_details(text) || prompt_directive(text)
     {
         return None;
     }
-    let digest = input_digest(message.timestamp, &part.content);
-    if turn["inputDigest"] != digest {
-        return None;
-    }
-    Some(Submission {
-        timestamp: message.timestamp,
-        turn: turn["id"].as_str()?.into(),
-        digest,
-    })
+    Some(Submission { timestamp: message.timestamp, turn: turn.into(), digest })
 }
 
 fn chat_source(
@@ -484,38 +455,57 @@ pub(super) fn suggestion(
 }
 
 fn view(item: &Interest, cmd: &Command, valid: &BTreeSet<Submission>, now: i64) -> Value {
+    use std::cmp::Reverse;
     let mut review = evaluation::review(item, valid, now);
-    if let Command::Read { offset, .. } = cmd {
-        if review.state != evaluation::State::SourceChanged {
-            let start = offset.unwrap_or(0);
-            let mut records = item
-                .decisions
-                .iter()
-                .map(|d| (d.version, true, evaluation::decision(d, valid)))
-                .chain(
-                    item.observations
-                        .iter()
-                        .map(|e| (e.version, false, evaluation::evidence(e, valid, now))),
-                )
-                .collect::<Vec<_>>();
-            records.sort_by_key(|(version, _, _)| std::cmp::Reverse(*version));
-            let total = records.len();
-            let page = records
-                .into_iter()
-                .skip(start)
-                .take(PAGE)
-                .map(|(_, decision, mut v)| {
-                    v["kind"] = json!(if decision { "decision" } else { "observation" });
-                    v
-                })
-                .collect::<Vec<_>>();
-            let next = start.saturating_add(page.len());
-            review.output["history"] = json!(page);
-            review.output["totalHistory"] = json!(total);
-            review.output["nextOffset"] = json!((next < total).then_some(next));
-        }
-    }
+    let Command::Read { offset, .. } = cmd else { return review.output; };
+    if review.state == evaluation::State::SourceChanged { return review.output; }
+
+    // Keep compact positions until the page is known. Equal versions retain
+    // decision-before-observation order and their original sequence.
+    let mut records: Vec<_> = item.decisions.iter().enumerate()
+        .map(|(i, d)| (Reverse(d.version), false, i))
+        .chain(item.observations.iter().enumerate().map(|(i, e)| (Reverse(e.version), true, i)))
+        .collect();
+    let start = offset.unwrap_or(0);
+    let page: Vec<_> = ordered_page(&mut records, start, PAGE, |r| *r).iter()
+        .map(|&(_, observation, i)| {
+            let (kind, mut value) = if observation {
+                ("observation", evaluation::evidence(&item.observations[i], valid, now))
+            } else {
+                ("decision", evaluation::decision(&item.decisions[i], valid))
+            };
+            value["kind"] = json!(kind);
+            value
+        }).collect();
+    let next = start.saturating_add(page.len());
+    review.output["history"] = Value::Array(page);
+    review.output["totalHistory"] = json!(records.len());
+    review.output["nextOffset"] = json!((next < records.len()).then_some(next));
     review.output
+}
+
+fn list(
+    mut rows: Vec<&Interest>, valid: &BTreeSet<Submission>, now: i64,
+    query: &str, start: usize, local: bool, offers: bool,
+) -> Value {
+    rows.retain(|item| {
+        let visible = evaluation::current(item, valid).is_some();
+        (visible || local) && (query.is_empty() || item.id.to_lowercase().contains(query)
+            || (visible && item.title.to_lowercase().contains(query)))
+    });
+    // The store validates that IDs are unique and equal to the map keys.
+    // The same ID order breaks ties after partitioning the page.
+    let total = rows.len();
+    let page = ordered_page(&mut rows, start, PAGE, |item| (std::cmp::Reverse(item.updated_at), item.id.as_str()));
+    let mut items = Vec::with_capacity(page.len());
+    for item in page {
+        let review = evaluation::review(item, valid, now);
+        items.push(json!({"id":item.id,"version":item.version,"title":review.output["title"],
+            "updatedAt":item.updated_at,"status":item.status,"state":review.state,
+            "offerable":offers && review.offer.is_some()}));
+    }
+    let next = start.saturating_add(items.len());
+    json!({"scope":"local","items":items,"total":total,"nextOffset":(next < total).then_some(next)})
 }
 
 /// Required for both the local CLI and an authenticated foreground tool.
@@ -560,28 +550,9 @@ pub(super) fn run(
             return Err(INVALID.into());
         }
         let query = query.as_deref().unwrap_or("").trim().to_lowercase();
-        let mut rows = entries
-            .values()
-            .filter(|s| local || s.status != Status::Cancelled)
-            .collect::<Vec<_>>();
-        rows.sort_by_key(|i| std::cmp::Reverse(i.updated_at));
+        let rows: Vec<_> = entries.values().filter(|s| local || s.status != Status::Cancelled).collect();
         let valid = valid_sources(history, rows.iter().copied())?;
-        let rows=rows.into_iter().filter_map(|item|{
-            let eval=evaluation::review(item,&valid,now);
-            if eval.state==evaluation::State::SourceChanged && !local{return None}
-            let v=&eval.output;
-            let title=v["title"].as_str().unwrap_or("");
-            if !query.is_empty() && !title.to_lowercase().contains(&query) && !item.id.to_lowercase().contains(&query){return None}
-            Some(json!({"id":item.id,"version":item.version,"title":v["title"],"updatedAt":item.updated_at,
-              "status":item.status,"state":eval.state,"offerable":flags.interests && flags.initiative && eval.offer.is_some()}))
-        }).collect::<Vec<_>>();
-        let start = offset.unwrap_or(0);
-        let total = rows.len();
-        let page = rows.into_iter().skip(start).take(PAGE).collect::<Vec<_>>();
-        let next = start.saturating_add(page.len());
-        return Ok(
-            json!({"scope":"local","items":page,"total":total,"nextOffset":(next<total).then_some(next)}),
-        );
+        return Ok(list(rows, &valid, now, &query, offset.unwrap_or(0), local, flags.interests && flags.initiative));
     }
     let (id, version) = cmd.key().ok_or(INVALID)?;
     if !key(id) {

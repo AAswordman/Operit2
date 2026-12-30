@@ -1,4 +1,5 @@
 use super::*;
+use super::super::input_digest;
 use operit_host_native_storage::NativeRuntimeStorageHost;
 use std::{path::PathBuf, sync::Arc};
 
@@ -276,6 +277,44 @@ fn changed_or_deleted_input_stops_use_of_the_source() {
     assert_eq!(hidden.output["state"], "source_changed");
     assert!(!hidden.output.to_string().contains("桌面伙伴"));
     assert!(!hidden.output.to_string().contains("总价高"));
+    let empty = BTreeSet::new();
+    assert_eq!(list(vec![&r], &empty, NOW, "", 0, false, true)["total"], 0);
+    assert_eq!(list(vec![&r], &empty, NOW, "桌面", 0, true, true)["total"], 0);
+    let local = list(vec![&r], &empty, NOW, "pet", 0, true, true);
+    assert_eq!(local["total"], 1);
+    assert!(local["items"][0]["title"].is_null());
+    assert_eq!(local["items"][0]["offerable"], false);
+}
+
+#[test]
+fn moss_interest_paging_orders_equal_times_and_keeps_mixed_history_versions() {
+    let valid = BTreeSet::new();
+    let item = insert(create(), None, 1, NOW, None, &valid).unwrap().0.unwrap();
+    let items: Vec<_> = (0..25).rev().map(|i| Interest {
+        id: format!("desk-{i:02}"), ..item.clone()
+    }).collect();
+    let page = |offset| list(items.iter().collect(), &valid, NOW, "", offset, false, true);
+    assert_eq!(page(0)["items"][11]["id"], "desk-11");
+    assert_eq!(page(12)["items"][0]["id"], "desk-12");
+    assert_eq!(page(12)["nextOffset"], 24);
+    assert_eq!(page(24)["items"][0]["id"], "desk-24");
+    assert!(page(24)["nextOffset"].is_null());
+    assert_eq!(page(usize::MAX)["items"], json!([]));
+
+    let mut item = item;
+    for version in 2..=14 {
+        item.observations.push(Observation {
+            version, at: NOW, observed_at: NOW, expires_at: None, withdrawn_at: None,
+            source: "poster".into(), variant: "default".into(), submission: None,
+            facts: BTreeMap::from([("totalCNY".into(), Some(Fact::Number(900)))]),
+        });
+    }
+    let last = view(&item, &Command::Read { id: "pet".into(), offset: Some(PAGE) }, &valid, NOW);
+    assert_eq!(last["totalHistory"], 14);
+    assert_eq!(last["history"][0]["kind"], "observation");
+    assert_eq!(last["history"][0]["version"], 2);
+    assert_eq!(last["history"][1]["kind"], "decision");
+    assert!(last["nextOffset"].is_null());
 }
 
 #[test]

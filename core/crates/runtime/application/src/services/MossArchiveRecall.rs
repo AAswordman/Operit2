@@ -5,41 +5,16 @@ use std::sync::OnceLock;
 
 pub(super) fn requested(query: &str) -> bool {
     [
-        "以前",
-        "之前",
-        "当时",
-        "还记得",
-        "记不记得",
-        "回忆",
-        "上次",
-        "曾经",
-        "去年",
-        "半年前",
-        "个月前",
-        "改名",
-        "搁置",
-        "回顾",
-        "原来",
-        "记得吗",
-        "remember",
-        "previously",
-        "used to",
-        "last time",
-        "months ago",
+        "以前", "之前", "当时", "还记得", "记不记得", "回忆", "上次", "曾经", "去年",
+        "半年前", "个月前", "改名", "搁置", "回顾", "原来", "记得吗",
+        "remember", "previously", "used to", "last time", "months ago",
     ]
     .iter()
     .any(|key| query.contains(key))
 }
 
 fn tokenize(message: &ChatMessage) -> BTreeSet<String> {
-    learning::episode_text(message)
-        .map(|text| {
-            terms(&text)
-                .into_iter()
-                .filter(|t| t.chars().count() >= 2)
-                .collect()
-        })
-        .unwrap_or_default()
+    learning::episode_text(message).map(|text| topic_terms(&text)).unwrap_or_default()
 }
 
 fn rename(text: &str) -> Option<(String, String)> {
@@ -62,29 +37,15 @@ fn rename(text: &str) -> Option<(String, String)> {
     (old != new).then_some((old, new))
 }
 
-fn previous_name(
-    messages: &[ChatMessage],
-    forgotten: &BTreeSet<String>,
-    query: &str,
-) -> Option<String> {
-    let mut names = BTreeSet::new();
-    for message in messages {
-        let Some(text) = learning::episode_text(message) else {
-            continue;
-        };
-        if forgotten.contains(&fingerprint(&text)) {
-            continue;
-        }
-        if let Some((old, new)) = rename(&text) {
-            if query.contains(&new) {
-                names.insert(old);
-            }
-        }
+fn previous_name(messages: &[(i64, String)], query: &str) -> Option<String> {
+    let mut previous = None;
+    for (_, text) in messages {
+        let Some((old, new)) = rename(text) else { continue; };
+        if !query.contains(&new) { continue; }
+        if previous.as_ref().is_some_and(|name| *name != old) { return None; }
+        previous = Some(old);
     }
-    if names.len() != 1 {
-        return None;
-    }
-    names.pop_first()
+    previous
 }
 
 pub(super) fn recall(
@@ -100,8 +61,9 @@ pub(super) fn recall(
             .map_err(|err| err.to_string())
     };
     let rows = search(topics)?;
-    let Some(old) = previous_name(&rows, forgotten, query) else {
-        return Ok(select(&rows, forgotten, query, topics, window));
+    let checked = verified(&rows, forgotten);
+    let Some(old) = previous_name(&checked, query) else {
+        return Ok(select(&checked, query, topics, window));
     };
     // Keep a distinct candidate window for the former name. Re-read both
     // the link and its hits together, so a removal during lookup takes effect.
@@ -116,12 +78,13 @@ pub(super) fn recall(
     let live = history
         .moss_originals(&times)
         .map_err(|err| err.to_string())?;
+    let live = verified(&live, forgotten);
     let mut expanded = topics.clone();
-    if previous_name(&live, forgotten, query).as_deref() == Some(&old) {
+    if previous_name(&live, query).as_deref() == Some(&old) {
         // Require an entire old name, not an incidental character pair.
         expanded.insert(old);
     }
-    Ok(select(&live, forgotten, query, &expanded, window))
+    Ok(select(&live, query, &expanded, window))
 }
 
 #[cfg(test)]

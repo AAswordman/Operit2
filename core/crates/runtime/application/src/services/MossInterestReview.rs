@@ -30,8 +30,8 @@ fn compare(rule: &Condition, actual: &Fact) -> bool {
     }
 }
 
-fn rule_summary(rule: &Condition, actual: &Fact) -> Value {
-    let mut result = json!({"key":rule.key,"value":actual,"met":compare(rule,actual)});
+fn rule_summary(rule: &Condition, actual: &Fact, met: bool) -> Value {
+    let mut result = json!({"key":rule.key,"value":actual,"met":met});
     if let (Fact::Number(goal), Fact::Number(amount)) = (&rule.value, actual) {
         result["targetMinusValue"] = json!(goal.checked_sub(*amount));
     }
@@ -91,24 +91,23 @@ fn aggregate(states: &[State]) -> State {
     State::Met
 }
 
+/// Title visibility and pagination depend only on the two decision sources.
+pub(super) fn current<'a>(item: &'a Interest, valid: &BTreeSet<Submission>) -> Option<&'a Decision> {
+    let latest = item.decisions.last().expect("store validates the decision history");
+    (visible(&item.decisions[0].submission, valid) && visible(&latest.submission, valid))
+        .then_some(latest)
+}
+
 /// For each source keep the newest observation per field. Pick the winner
 /// BEFORE visibility checks, so retracting a new claim never revives an old one.
 pub(super) fn review(item: &Interest, valid: &BTreeSet<Submission>, now: i64) -> Review {
     let mut output = json!({"id":item.id,"version":item.version,"status":item.status,
          "updatedAt":item.updated_at,"scope":"local","offerable":false});
-    let rules = item
-        .decisions
-        .last()
-        .expect("store validates the decision history");
-    if !visible(&item.decisions[0].submission, valid) || !visible(&rules.submission, valid) {
+    let Some(rules) = current(item, valid) else {
         output["state"] = json!(State::SourceChanged);
         output["summary"] = json!("决定原文已变更或不可用，已停止引用。");
-        return Review {
-            state: State::SourceChanged,
-            output,
-            offer: None,
-        };
-    }
+        return Review { state: State::SourceChanged, output, offer: None };
+    };
     output["title"] = json!(item.title);
     output["decision"] = decision(rules, valid);
     let mut slots: BTreeMap<(&str, &str, &str), &Observation> = BTreeMap::new();
@@ -118,11 +117,9 @@ pub(super) fn review(item: &Interest, valid: &BTreeSet<Submission>, now: i64) ->
                 continue;
             }
             let slot = (row.variant.as_str(), key.as_str(), row.source.as_str());
-            if slots
-                .get(&slot)
-                .is_none_or(|old| (old.observed_at, old.version) < (row.observed_at, row.version))
-            {
-                slots.insert(slot, row);
+            let newest = slots.entry(slot).or_insert(row);
+            if (newest.observed_at, newest.version) < (row.observed_at, row.version) {
+                *newest = row;
             }
         }
     }
@@ -158,19 +155,14 @@ pub(super) fn review(item: &Interest, valid: &BTreeSet<Submission>, now: i64) ->
                 continue;
             };
             let first = claims[0].1;
-            let mut check = json!({"key":rule.key});
-            let state = if claims.iter().any(|(_, value)| *value != first)
+            let (state, mut check) = if claims.iter().any(|(_, value)| *value != first)
                 || !compatible(&rule.value, first)
             {
-                State::Conflict
+                (State::Conflict, json!({"key":rule.key}))
             } else {
                 signature.insert(rule.key.as_str(), first);
-                check = rule_summary(rule, first);
-                if compare(rule, first) {
-                    State::Met
-                } else {
-                    State::Blocked
-                }
+                let met = compare(rule, first);
+                (if met { State::Met } else { State::Blocked }, rule_summary(rule, first, met))
             };
             check["state"] = json!(state);
             check["evidence"]=Value::Array(claims.iter().map(|(o,v)|json!({
@@ -185,7 +177,9 @@ pub(super) fn review(item: &Interest, valid: &BTreeSet<Submission>, now: i64) ->
             matches.push((variant, signature));
         }
         states.push(state);
-        variants.push(json!({"variant":variant,"state":state,"checks":checks}));
+        let mut result = json!({"variant":variant,"state":state});
+        result["checks"] = Value::Array(checks);
+        variants.push(result);
     }
     let state = if !matches.is_empty() {
         State::Met
@@ -205,7 +199,7 @@ pub(super) fn review(item: &Interest, valid: &BTreeSet<Submission>, now: i64) ->
         State::SourceChanged => unreachable!(),
     };
     output["state"] = json!(state);
-    output["variants"] = json!(variants);
+    output["variants"] = Value::Array(variants);
     output["summary"] = json!(description);
     let offer = if state == State::Met && item.status == Status::Active {
         // The exact same conclusion remains one suggestion across duplicate

@@ -104,27 +104,14 @@ fn tool_success(parts: &[MessagePart]) -> Option<bool> {
         .reduce(|previous, next| previous && next)
 }
 
-fn event(message: &ChatMessage) -> Option<Event> {
-    if message.pluginExtensions.contains_key("host.moss.intervention") {
-        return None;
-    }
+fn event_text(message: &ChatMessage) -> Option<(&'static str, String)> {
     let schedule = message.pluginExtensions.get("host.moss.schedule");
     let role = match message.sender.as_str() {
         "user" => {
-            // Quoted, edited, imported and plugin-authored text is not a new
-            // preference. A user label alone cannot establish its source.
-            let turn = message.pluginExtensions.get("host.moss.turn")?;
-            if turn["status"] != "accepted" || turn["userTimestamp"].as_i64() != Some(message.timestamp)
-                || turn["worker"].as_str().is_none_or(str::is_empty)
-                || turn["id"].as_str().is_none_or(str::is_empty)
-                || message.selectedVariantIndex != 0
-                || message.parts.len() != 1 || message.parts[0].kind != MessagePartKind::Markdown
-                || turn["inputDigest"].as_str()? != input_digest(message.timestamp, &message.parts[0].content)
-            {
-                return None;
-            }
+            accepted_source(message)?;
             "user"
         }
+        "ai" if message.pluginExtensions.contains_key("host.moss.intervention") => return None,
         "ai" if schedule.is_some() => "schedule",
         "ai" => "assistant",
         _ => return None,
@@ -132,31 +119,38 @@ fn event(message: &ChatMessage) -> Option<Event> {
     if uses_memory(message) {
         return None;
     }
-    let mut text = String::new();
-    for part in &message.parts {
-        match part.kind {
-            MessagePartKind::Markdown => text.push_str(&part.content),
-            MessagePartKind::ToolCall | MessagePartKind::ToolResult => text.clear(),
-            _ => {}
+    let parts = message.parts.rsplit(|part| matches!(part.kind,
+        MessagePartKind::ToolCall | MessagePartKind::ToolResult)).next()?;
+    let joined;
+    let text = match parts {
+        [part] if part.kind == MessagePartKind::Markdown => part.content.as_str(),
+        _ => {
+            joined = parts.iter().filter(|part| part.kind == MessagePartKind::Markdown)
+                .map(|part| part.content.as_str()).collect::<String>();
+            &joined
         }
-    }
-    if sensitive(&text) || private_details(&text) || prompt_directive(&text)
-        || (role == "user" && text.chars().count() > 1000)
+    };
+    if (role == "user" && text.chars().nth(1000).is_some())
+        || sensitive(text) || private_details(text) || prompt_directive(text)
         || ["<attachment", "data:image/", "<media ", "<file ", "<tool_result"]
             .iter()
             .any(|tag| text.contains(*tag))
     {
         return None;
     }
-    let text = text
-        .lines()
-        .filter(|line| !line.trim().starts_with("!["))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let filtered;
+    let text = if text.contains("![") || text.contains("\r\n") {
+        filtered = text.lines().filter(|line| !line.trim().starts_with("!["))
+            .collect::<Vec<_>>().join("\n");
+        &filtered
+    } else { text };
+    Some((role, shorten(text.trim(), 1000)))
+}
+
+fn event(message: &ChatMessage) -> Option<Event> {
+    let (role, text) = event_text(message)?;
     let tools = outcomes(&message.parts);
-    if text.trim().is_empty() && tools.is_empty() {
-        return None;
-    }
+    if text.is_empty() && tools.is_empty() { return None; }
     let (at, id) = match ledger::occurrence(message) {
         Some(run) => run,
         None => (message.timestamp, format!("message-{}", message.timestamp)),
@@ -164,12 +158,10 @@ fn event(message: &ChatMessage) -> Option<Event> {
     Some(Event {
         at, id, message_at: message.timestamp, verified_steps: None,
         runs: Vec::new(),
-        role,
-        text: shorten(text.trim(), 1000),
-        tools,
+        role, text, tools,
         success: match role {
             "assistant" => tool_success(&message.parts),
-            "schedule" if schedule.is_some_and(|run| run["succeeded"] == false) => Some(false),
+            "schedule" if message.pluginExtensions["host.moss.schedule"]["succeeded"] == false => Some(false),
             _ => None,
         },
     })
@@ -178,15 +170,11 @@ fn event(message: &ChatMessage) -> Option<Event> {
 /// Reuse the original composer, revision, privacy and markup checks without
 /// storing evidence or sending a second request to the memory model.
 pub(super) fn episode_text(message: &ChatMessage) -> Option<String> {
-    if message.sender != "user" || message.isVariantPreview || message.contentStream.is_some()
-        || message.displayMode == operit_model::ChatMessageDisplayMode::ChatMessageDisplayMode::HIDDEN_PLACEHOLDER
-        || message.parts.iter().any(|part| part.incomplete)
-    {
-        return None;
-    }
-    let text = event(message)?.text;
+    if message.sender != "user" || !complete_source(message) { return None; }
+    let (_, text) = event_text(message)?;
     let normalized = text.to_ascii_lowercase();
-    if immediate_preference(&text).is_some() || explicit_preference(&text, &text)
+    // Every immediate preference also requires this same explicit statement.
+    if text.is_empty() || explicit_preference(&text, &text)
         || text.contains('<') || text.contains("![") || text.contains("```")
         || ["不要记", "别记", "不用记", "不要存", "不要保存", "请忘记", "不写入记忆",
             "do not remember", "don't remember", "don't save", "do not save", "please forget"]
@@ -212,18 +200,20 @@ pub(super) fn explicit_preference(source: &str, text: &str) -> bool {
     let quote = text.trim().trim_end_matches(['。', '.', '！', '!']);
     if statement != quote || quote.chars().count() < 4
         || source.contains(['?', '？', '\n', '\x60', '“', '”', '<', '>'])
-        || ["这次", "本次", "此次", "仅此", "这轮", "暂时", "今天", "临时", "比如", "例如", "假如", "如果",
-            "不用记", "不要记", "不要保存", "不要存", "别记", "别存", "无需记", "忘记", "链接", "://", "可能", "不确定",
-            "人设", "人格设定", "persona", "角色扮演", "只限", "不用回", "不用动", "不必保存",
-            "this time", "for now", "just today", "for example", "forget", "don't remember", "don't save"].iter()
-            .any(|word| source.to_lowercase().contains(*word)) {
+    {
         return false;
     }
     static MARKER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let marker = MARKER.get_or_init(|| regex::Regex::new(
         r"(?i)^(?:请|希望你|我希望|麻烦你|你)?(?:以后|今后|从今以后|默认|一直|我喜欢|我更喜欢|我偏好|我习惯|我不喜欢|我倾向于|我更倾向于|我希望你以后|请记住我|i prefer |i always |i like |i dislike |from now on |always |by default )"
     ).expect("preference markers"));
-    marker.is_match(statement)
+    if !marker.is_match(statement) { return false; }
+    let lower = source.to_lowercase();
+    !["这次", "本次", "此次", "仅此", "这轮", "暂时", "今天", "临时", "比如", "例如", "假如", "如果",
+            "不用记", "不要记", "不要保存", "不要存", "别记", "别存", "无需记", "忘记", "链接", "://", "可能", "不确定",
+            "人设", "人格设定", "persona", "角色扮演", "只限", "不用回", "不用动", "不必保存",
+            "this time", "for now", "just today", "for example", "forget", "don't remember", "don't save"].iter()
+        .any(|word| lower.contains(*word))
 }
 
 fn portable(path: &str, text: &str) -> bool {
@@ -270,7 +260,7 @@ pub(super) fn evidence_count(entry: &Entry, now: i64) -> usize {
 
 fn refresh_evidence(entry: &mut Entry, now: i64) {
     entry.observations.retain(|run| in_window(run, now));
-    entry.observations.sort_by_key(|run| (std::cmp::Reverse(run.at), run.id.clone()));
+    entry.observations.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
     entry.observations.truncate(8);
     entry.evidence = entry.observations.iter().map(|run| run.message_at).collect();
     entry.supporting = entry.observations.iter().filter(|run| run.success).map(|run| run.at).collect();

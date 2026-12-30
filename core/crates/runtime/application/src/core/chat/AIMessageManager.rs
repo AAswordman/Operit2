@@ -721,50 +721,53 @@ impl AIMessageManager {
     pub fn getMemoryFromMessages(
         messages: Vec<ChatMessage>, configuration: &ChatConfigurationResult,
     ) -> Result<Vec<PromptTurn>, AiServiceError> {
-        let lastSummaryIndex = messages.iter().rposition(|message| message.sender == "summary");
-        let relevantMessages = match lastSummaryIndex { Some(index) => &messages[index..], None => messages.as_slice() };
-        let mut turns = Vec::new();
-        for message in relevantMessages {
+        let start = messages.iter().rposition(|message| message.sender == "summary").unwrap_or(0);
+        let mut turns = Vec::with_capacity(messages.len() - start);
+        for message in messages.into_iter().skip(start) {
             match message.sender.as_str() {
-                "ai" if configuration.historyPolicy.isolateParticipants => {
-                    let author = message.pluginExtensions.get(&configuration.extensionOwner)
-                        .and_then(|identity| identity.get("participantId"))
-                        .and_then(serde_json::Value::as_str)
-                        .filter(|id| !id.trim().is_empty())
-                        .ok_or_else(|| AiServiceError::RequestFailed(format!(
-                            "History message has no recorded participant: {}", message.timestamp)))?;
-                    if author == configuration.profile.id {
-                        turns.extend(Self::assistantPromptTurnsFromParts(message));
-                    } else {
-                        let name = message.pluginExtensions.get("host.chat.identity")
-                            .and_then(|identity| identity.get("title"))
-                            .and_then(serde_json::Value::as_str)
-                            .filter(|name| !name.trim().is_empty())
-                            .ok_or_else(|| AiServiceError::RequestFailed(format!(
-                                "History message has no recorded display identity: {}", message.timestamp)))?;
-                        let speech = MessagePartCodec::orderedParts(&message.parts).into_iter()
-                            .filter(|part| part.kind == MessagePartKind::Markdown)
-                            .map(|part| part.content.as_str()).collect::<Vec<_>>().join("\n");
-                        if !speech.trim().is_empty() {
-                            turns.push(PromptTurn::new(PromptTurnKind::USER,
-                                format!("[From role: {name}]\n{}", speech.trim())));
-                        }
-                    }
-                }
-                "ai" => turns.extend(Self::assistantPromptTurnsFromParts(message)),
-                "user" => {
-                    let content = message.displayText();
-                    let content = if configuration.historyPolicy.labelUserMessages && !content.trim().is_empty() {
-                        format!("[From user]\n{content}")
-                    } else { content };
-                    turns.push(PromptTurn::new(PromptTurnKind::USER, content));
-                }
+                "user" | "ai" => turns.extend(Self::speaker_turn(message, configuration, None)?),
                 "summary" => turns.push(PromptTurn::new(PromptTurnKind::SUMMARY, message.displayText())),
-                "switch" => ChatEnvironment::project(message, configuration, &mut turns).map_err(AiServiceError::RequestFailed)?,
+                "switch" => ChatEnvironment::project(&message, configuration, &mut turns).map_err(AiServiceError::RequestFailed)?,
                 _ => {}
             }
         }
         Ok(turns)
+    }
+
+    /// Apply the same speaker policy to live parts and already projected MOSS
+    /// text. Only the current speaker can replay a structured assistant turn.
+    pub(super) fn speaker_turn(
+        message: ChatMessage, configuration: &ChatConfigurationResult, projected: Option<String>,
+    ) -> Result<Option<PromptTurn>, AiServiceError> {
+        if message.sender == "user" {
+            let text = projected.unwrap_or_else(|| message.displayText());
+            let text = if configuration.historyPolicy.labelUserMessages && !text.trim().is_empty() {
+                format!("[From user]\n{text}")
+            } else { text };
+            return Ok(Some(PromptTurn::new(PromptTurnKind::USER, text)));
+        }
+        if configuration.historyPolicy.isolateParticipants {
+            let identity = |owner: &str, key: &str, missing: &str| {
+                message.pluginExtensions.get(owner).and_then(|v| v.get(key))
+                    .and_then(serde_json::Value::as_str).filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| AiServiceError::RequestFailed(format!(
+                        "History message has no recorded {missing}: {}", message.timestamp)))
+            };
+            let author = identity(&configuration.extensionOwner, "participantId", "participant")?;
+            if author != configuration.profile.id {
+                let name = identity("host.chat.identity", "title", "display identity")?;
+                let speech = projected.unwrap_or_else(|| MessagePartCodec::orderedParts(&message.parts)
+                    .into_iter().filter(|part| part.kind == MessagePartKind::Markdown)
+                    .map(|part| part.content.as_str()).collect::<Vec<_>>().join("\n"));
+                let speech = speech.trim();
+                return Ok((!speech.is_empty()).then(|| PromptTurn::new(
+                    PromptTurnKind::USER, format!("[From role: {name}]\n{speech}"))));
+            }
+        }
+        Ok(Some(match projected {
+            Some(text) => PromptTurn::new(PromptTurnKind::ASSISTANT, text),
+            None => PromptTurn::from_parts(PromptTurnKind::ASSISTANT, message.parts),
+        }))
     }
 
     /// Accepts a completed source only when streaming added assistant segments to an unchanged base.
@@ -786,12 +789,6 @@ impl AIMessageManager {
             .all(|message| message.sender == "ai");
         if !baseUnchanged || !onlyAssistantAdditions { return Ok(None); }
         Self::getMemoryFromMessages(messages, configuration).map(Some)
-    }
-
-    /// Passes canonical history parts to AIService without converting them to a text protocol.
-    #[allow(non_snake_case)]
-    fn assistantPromptTurnsFromParts(message: &ChatMessage) -> Vec<PromptTurn> {
-        vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, message.parts.clone())]
     }
 
     /// Builds display-only reply markup without selecting an execution identity.

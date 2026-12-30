@@ -4845,6 +4845,7 @@ dependencies = [
  "js-sys",
  "json5",
  "md-5 0.10.6",
+ "memchr",
  "operit-data-rescue",
  "operit-edge-contract",
  "operit-host-api",

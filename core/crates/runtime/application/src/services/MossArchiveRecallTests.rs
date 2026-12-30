@@ -42,23 +42,13 @@ fn archive_only_follows_one_explicit_unambiguous_user_rename() {
     );
     assert_eq!(rename("比如白昼改名为窗台剧院"), None);
     assert_eq!(rename("白昼改名为窗台剧院吗？"), None);
-    assert_eq!(
-        previous_name(&[alias.clone()], &BTreeSet::new(), query),
-        Some("白昼".into())
-    );
-    assert!(previous_name(&[alias.clone()], &BTreeSet::new(), "窗台在哪里？").is_none());
-    assert!(previous_name(
-        &[alias.clone()],
-        &BTreeSet::from([fingerprint(source)]),
-        query
-    )
-    .is_none());
-    assert!(previous_name(
-        &[alias, original("夏夜改名为窗台剧院", 2)],
-        &BTreeSet::new(),
-        query
-    )
-    .is_none());
+    let forgotten = BTreeSet::from([fingerprint(source)]);
+    assert!(verified(std::slice::from_ref(&alias), &forgotten).is_empty());
+    let mut checked = verified(&[alias], &BTreeSet::new());
+    assert_eq!(previous_name(&checked, query).as_deref(), Some("白昼"));
+    assert!(previous_name(&checked, "窗台在哪里？").is_none());
+    checked.push((2, "夏夜改名为窗台剧院".into()));
+    assert!(previous_name(&checked, query).is_none());
 }
 
 #[test]
