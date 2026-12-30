@@ -192,8 +192,8 @@ pub enum AiServiceError {
     ProviderNotImplemented(String),
     #[error("request cancelled")]
     RequestCancelled,
-    #[error("AI first output timed out after 120 seconds")]
-    FirstOutputTimeout,
+    #[error("AI first output timed out after {seconds} seconds")]
+    FirstOutputTimeout { seconds: u32 },
     #[error("connection failed: {0}")]
     ConnectionFailed(String),
     #[error("request failed: {0}")]
@@ -280,8 +280,8 @@ pub fn ensure_response_completed(stream: &dyn AiResponseStream) -> Result<(), Ai
 
 /// Converts provider errors into user-facing retry status text.
 pub fn retry_error_text(error: &AiServiceError) -> String {
-    if matches!(error, AiServiceError::FirstOutputTimeout) {
-        return "AI 首字等待超过 120 秒".to_string();
+    if let AiServiceError::FirstOutputTimeout { seconds } = error {
+        return format!("AI 首字等待超过 {seconds} 秒");
     }
     let message = error.to_string();
     let lower = message.to_ascii_lowercase();

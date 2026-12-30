@@ -19,6 +19,7 @@ use operit_providers::chat::llmprovider::{
     ClaudeProvider::ClaudeProvider,
     DeepseekProvider::DeepseekProvider,
     GeminiProvider::GeminiProvider,
+    LlmRetryPolicy::LlmRetryPolicy,
     OpenAIProvider::OpenAIProvider,
     OpenAIResponsesProvider::OpenAIResponsesProvider,
 };
@@ -336,6 +337,7 @@ async fn retries_after_first_output_timeout(
     protocol: Protocol,
     stream: bool,
     with_headers: bool,
+    timeout_seconds: Option<u32>,
 ) {
     let Harness {
         http,
@@ -345,6 +347,11 @@ async fn retries_after_first_output_timeout(
     http.cancelled.lock().unwrap().clear();
     let errors = Arc::new(Mutex::new(Vec::new()));
     let mut provider = protocol.provider();
+    provider.set_http_options(operit_model::ModelConfigData::ProviderHttpOptions {
+        firstOutputTimeoutSeconds: timeout_seconds,
+        ..Default::default()
+    });
+    let seconds = timeout_seconds.unwrap_or(120);
     let mut output = provider
         .send_message(request(stream, true, errors.clone()))
         .await
@@ -356,7 +363,7 @@ async fn retries_after_first_output_timeout(
     };
     let drive = async {
         let deadline = timers.recv().await.unwrap();
-        assert_eq!(deadline.delay_ms, 120_000);
+        assert_eq!(deadline.delay_ms, u64::from(seconds) * 1000);
         let first = requests.recv().await.unwrap();
         if with_headers {
             first.headers(stream);
@@ -371,11 +378,11 @@ async fn retries_after_first_output_timeout(
         assert_eq!(*http.cancelled.lock().unwrap(), [first.id]);
         assert_eq!(
             errors.lock().unwrap().as_slice(),
-            ["AI 首字等待超过 120 秒，正在进行第 1 次重试..."]
+            [format!("AI 首字等待超过 {seconds} 秒，正在进行第 1 次重试...")]
         );
         retry.expired.send(()).unwrap();
         let deadline = timers.recv().await.unwrap();
-        assert_eq!(deadline.delay_ms, 120_000);
+        assert_eq!(deadline.delay_ms, u64::from(seconds) * 1000);
         let second = requests.recv().await.unwrap();
         second.headers(stream);
         if stream {
@@ -444,7 +451,11 @@ async fn terminal_cases(harness: &mut Harness, protocol: Protocol, retries: bool
         output.terminal_failure()
     };
     let drive = async {
-        let attempts = if retries && !cancel { 6 } else { 1 };
+        let attempts = if retries && !cancel {
+            LlmRetryPolicy::MAX_RETRY_ATTEMPTS as usize + 1
+        } else {
+            1
+        };
         let mut pending = Vec::new();
         for attempt in 0..attempts {
             let mut deadline = timers.recv().await.unwrap();
@@ -582,6 +593,16 @@ async fn waits_for_openai(harness: &mut Harness, protocol: Protocol, stream: boo
 async fn model_first_output_deadline_covers_missing_headers_and_retries() {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         let mut harness = fixture();
+        for protocol in [
+            Protocol::OpenAi("OPENAI_GENERIC"),
+            Protocol::Claude,
+            Protocol::Gemini,
+        ] {
+            for stream in [false, true] {
+                retries_after_first_output_timeout(&mut harness, protocol, stream, false, Some(17))
+                    .await;
+            }
+        }
         for name in ["OPENAI", "OPENAI_GENERIC"] {
             for stream in [false, true] {
                 for cancel in [false, true] {
@@ -597,6 +618,7 @@ async fn model_first_output_deadline_covers_missing_headers_and_retries() {
                         protocol,
                         stream,
                         with_headers,
+                        None,
                     )
                     .await;
                 }

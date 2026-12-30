@@ -338,10 +338,12 @@ impl OperitApplication {
             RuntimeStorePaths::default(),
         )
         .map_err(|error| error.to_string())?;
-        crate::data::preferences::ThemeAppearanceMigration::migrate(
-            self.hostManager.runtimeStorageHost.clone().ok_or("Application runtime storage is unavailable")?,
-        )
-        .map_err(|error| error.to_string())?;
+        let storage = self.hostManager.runtimeStorageHost.clone()
+            .ok_or("Application runtime storage is unavailable")?;
+        crate::data::preferences::ThemeAppearanceMigration::migrate(storage.clone())
+            .map_err(|error| error.to_string())?;
+        crate::data::preferences::ModelConfigManager::ModelConfigManager::migrateProviderConcurrencyDefault(storage)
+            .map_err(|error| error.to_string())?;
         self.preloadDatabase();
         AppLogger::v(
             "OperitApplication",

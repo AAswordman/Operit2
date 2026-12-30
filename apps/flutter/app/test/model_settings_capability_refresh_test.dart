@@ -766,6 +766,7 @@ void main() {
         expect(bridge.createdProvider?.endpoint, 'https://another.example/v1');
         expect(bridge.createdProvider?.apiKey, 'another-account');
         expect(bridge.createdProvider?.name, 'OpenAI');
+        expect(bridge.createdProvider?.maxConcurrentRequests, 0);
         expect(tester.takeException(), isNull);
       },
     );

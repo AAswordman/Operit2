@@ -509,7 +509,9 @@ impl GeminiProvider {
         let mut retryCount = 0;
         loop {
             let request_body = self.create_request_body(&request)?;
-            let first_output = FirstOutputDeadline::default();
+            let first_output = FirstOutputDeadline::new(Some(
+                self.http_options.firstOutputTimeoutSeconds.unwrap_or(FirstOutputDeadline::DEFAULT_SECONDS),
+            ));
             let result = first_output
                 .run(async {
                     let response = self
@@ -567,7 +569,9 @@ impl GeminiProvider {
         loop {
             self.reset_token_counts();
             let request_body = self.create_request_body(&request)?;
-            let first_output = FirstOutputDeadline::default();
+            let first_output = FirstOutputDeadline::new(Some(
+                self.http_options.firstOutputTimeoutSeconds.unwrap_or(FirstOutputDeadline::DEFAULT_SECONDS),
+            ));
             let result = first_output
                 .run(async {
                     let response = self

@@ -989,6 +989,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   late final TextEditingController _customHeadersController;
   late final TextEditingController _connectTimeout;
   late final TextEditingController _readTimeout;
+  late final TextEditingController _firstOutputTimeout;
   late bool _gzipRequestBody;
   late final TextEditingController _requestLimitController;
   late final TextEditingController _maxConcurrentController;
@@ -1048,6 +1049,9 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     _readTimeout = TextEditingController(
       text: (http?.readTimeoutSeconds ?? 1000).toString(),
     );
+    _firstOutputTimeout = TextEditingController(
+      text: http?.firstOutputTimeoutSeconds?.toString(),
+    );
     _customHeadersController = TextEditingController(
       text: provider?.customHeaders ?? '{}',
     );
@@ -1055,7 +1059,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       text: (provider?.requestLimitPerMinute ?? 0).toString(),
     );
     _maxConcurrentController = TextEditingController(
-      text: (provider?.maxConcurrentRequests ?? 1).toString(),
+      text: (provider?.maxConcurrentRequests ?? 0).toString(),
     );
     _customBalancePathController = TextEditingController()
       ..addListener(_markProbeConfigDirty);
@@ -1126,6 +1130,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     _customHeadersController.dispose();
     _connectTimeout.dispose();
     _readTimeout.dispose();
+    _firstOutputTimeout.dispose();
     _requestLimitController.dispose();
     _maxConcurrentController.dispose();
     _priceRateController.dispose();
@@ -1421,7 +1426,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             .refreshProviderQuota(providerId: saved.id, targetNodeId: null);
       } else {
         if (_validateTimeout(_connectTimeout.text) != null ||
-            _validateTimeout(_readTimeout.text) != null) {
+            _validateTimeout(_readTimeout.text) != null ||
+            _validateFirstOutputTimeout(_firstOutputTimeout.text) != null) {
           _validateProviderForm();
           return;
         }
@@ -1742,11 +1748,21 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
         : context.l10n.settingsModelProviderInvalidNumber;
   }
 
+  /// Accepts the provider default or a positive delay supported by the Host timer.
+  String? _validateFirstOutputTimeout(String? text) {
+    if (text == null || text.trim().isEmpty) return null;
+    final seconds = int.tryParse(text, radix: 10);
+    return seconds != null && seconds > 0 && seconds <= 0x7fffffff ~/ 1000
+        ? null
+        : context.l10n.settingsModelProviderInvalidNumber;
+  }
+
   /// Collects the same settings for credential tests and saved profiles.
   core_proxy.ProviderHttpOptions get _httpOptions => core_proxy.ProviderHttpOptions(
     gzipRequestBody: _gzipRequestBody,
     connectTimeoutSeconds: int.parse(_connectTimeout.text, radix: 10),
     readTimeoutSeconds: int.parse(_readTimeout.text, radix: 10),
+    firstOutputTimeoutSeconds: int.tryParse(_firstOutputTimeout.text, radix: 10),
   );
 
   core_proxy.ProviderProfile _buildDraftProfile({
@@ -2697,6 +2713,13 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                                         ],
                                       ),
                                       const SizedBox(height: 12),
+                                      _DialogTextField(
+                                        controller: _firstOutputTimeout,
+                                        label: l10n.settingsModelFirstOutputTimeout,
+                                        helperText: l10n.settingsModelFirstOutputTimeoutDefault,
+                                        keyboardType: TextInputType.number,
+                                        validator: _validateFirstOutputTimeout,
+                                      ),
                                     ],
                                     ProviderCustomHeadersEditor(
                                       controller: _customHeadersController,
@@ -10002,6 +10025,7 @@ class _DialogTextField extends StatelessWidget {
     this.numberOnly = false,
     this.readOnly = false,
     this.keyboardType,
+    this.helperText,
     this.inputFormatters,
     this.suffixIcon,
     this.validator,
@@ -10014,6 +10038,7 @@ class _DialogTextField extends StatelessWidget {
   final bool numberOnly;
   final bool readOnly;
   final TextInputType? keyboardType;
+  final String? helperText;
   final List<TextInputFormatter>? inputFormatters;
   final Widget? suffixIcon;
   final String? Function(String? value)? validator;
@@ -10041,6 +10066,8 @@ class _DialogTextField extends StatelessWidget {
           context,
           label: label,
           suffixIcon: suffixIcon,
+          helperText: helperText,
+          helperMaxLines: 2,
         ),
         validator: (value) {
           final text = value?.trim() ?? '';

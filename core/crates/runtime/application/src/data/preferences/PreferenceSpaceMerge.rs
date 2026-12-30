@@ -653,6 +653,56 @@ mod tests {
         assert_eq!(read().get(&key), Some(&old));
     }
 
+    /// Resets the old Flutter limit once without requiring a new peer schema.
+    #[test]
+    fn provider_concurrency_default_migrates_once_across_peers() {
+        use operit_model::ModelConfigData::{default_deepseek_provider, ApiProviderType, ProviderProfile};
+        use operit_store::PreferenceMerge::applyOperations;
+        use operit_store::SyncOperationStore::SyncOperationStore;
+
+        let first = Fixture::new();
+        let second = Fixture::new();
+        let path = RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH;
+        let mut limited = default_deepseek_provider();
+        limited.maxConcurrentRequests = 1;
+        let limited_key = stringPreferencesKey(&format!("provider_{}", limited.id));
+        let mut custom = ProviderProfile::new("custom".into(), "Custom".into(), ApiProviderType::OTHER, String::new());
+        custom.maxConcurrentRequests = 3;
+        let custom_key = stringPreferencesKey("provider_custom");
+        PreferencesDataStore::newWithStorage(first.host.clone(), path)
+            .withSchema(11, |_, _| Ok(()))
+            .edit(|prefs| {
+                prefs.set(&limited_key, json!(limited));
+                prefs.set(&custom_key, json!(custom));
+            })
+            .unwrap();
+        let journal = SyncOperationStore::new(first.host.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+        let sync = |ops: &[SyncOperation]| {
+            applyOperations(second.host.clone(), &schema(), &[], ops, |_, _| true).unwrap();
+        };
+        sync(&journal.preferenceHistory().unwrap());
+        let peer = ModelConfigManager::preferenceStore(second.host.clone(), path);
+        assert_eq!(peer.data().unwrap().get(&limited_key), Some(&json!(limited)));
+
+        ModelConfigManager::migrateProviderConcurrencyDefault(first.host.clone()).unwrap();
+        let store = ModelConfigManager::preferenceStore(first.host.clone(), path);
+        let mut migrated = limited.clone();
+        migrated.maxConcurrentRequests = 0;
+        let local = store.data().unwrap();
+        assert_eq!(local.get(&limited_key), Some(&json!(migrated)));
+        assert_eq!(local.get(&custom_key), Some(&json!(custom)));
+
+        sync(&journal.preferenceHistory().unwrap());
+        assert_eq!(peer.data().unwrap().get(&limited_key), Some(&json!(migrated)));
+        assert_eq!(peer.data().unwrap().get(&custom_key), Some(&json!(custom)));
+
+        store.edit(|prefs| prefs.set(&limited_key, json!(limited))).unwrap();
+        ModelConfigManager::migrateProviderConcurrencyDefault(first.host.clone()).unwrap();
+        assert_eq!(store.data().unwrap().get(&limited_key), Some(&json!(limited)));
+        sync(&journal.preferenceHistory().unwrap());
+        assert_eq!(peer.data().unwrap().get(&limited_key), Some(&json!(limited)));
+    }
+
     /// Migrates released catalog files on the sender before replaying their current-version operations.
     #[test]
     fn owners_prepare_migrated_catalogs_before_peer_replay() {

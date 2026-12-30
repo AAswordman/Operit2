@@ -1,3 +1,4 @@
+use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::AIService::InputEstimate;
 use super::OpenAIProvider::RequestTokenInput;
 use operit_model::MessagePart::MessagePartKind;
@@ -1093,39 +1094,45 @@ impl AIService for OpenAIResponsesProvider {
             return Ok(Box::new(operit_model::AiResponseStream::ColdAiResponseStream::new(cold_stream, terminalFailure)));
         }
 
-        let response = super::ProviderHttp::post(&self.responsesApiEndpoint)
-            .gateway_binding(self.gatewayBinding.clone())
-            .http_options(&self.http_options)
-            .key_getter(self.key_getter.clone(), KeyAuthentication::Bearer)
-            .headers(parent.headers()?)
-            .json(&requestBody)
-            .send()
-            .await?;
+        let first_output = FirstOutputDeadline::new(self.http_options.firstOutputTimeoutSeconds);
+        first_output
+            .run(async {
+                let response = super::ProviderHttp::post(&self.responsesApiEndpoint)
+                    .gateway_binding(self.gatewayBinding.clone())
+                    .http_options(&self.http_options)
+                    .key_getter(self.key_getter.clone(), KeyAuthentication::Bearer)
+                    .headers(parent.headers()?)
+                    .json(&requestBody)
+                    .send()
+                    .await?;
 
-        let status = response.status();
-        if !status.is_success() {
-            let message = response
-                .text()
-                .await?;
-            return Err(AiServiceError::RequestFailed(format!(
-                "{status}: {message}"
-            )));
-        }
+                let status = response.status();
+                if !status.is_success() {
+                    let message = response
+                        .text()
+                        .await?;
+                    return Err(AiServiceError::RequestFailed(format!(
+                        "{status}: {message}"
+                    )));
+                }
 
-        let jsonResponse: Value = response
-            .json()
-            .await?;
-        let parsed = OpenAIResponsesPayloadAdapter::parse_non_streaming_response(&jsonResponse)?;
-        if let Some(usage) = parsed.usage {
-            self.apply_usage_counts(&usage);
-        }
-        if let Some(usageValue) = jsonResponse.get("usage") {
-            let reported = super::ProviderUsageNormalizer::openai(usageValue);
-            self.state.update(|state| state.reportedUsage = reported.clone());
-            self.apply_extended_usage_counts(&parse_extended_usage_counts(usageValue));
-        }
+                let jsonResponse: Value = response
+                    .json()
+                    .await?;
+                let parsed = OpenAIResponsesPayloadAdapter::parse_non_streaming_response(&jsonResponse)?;
+                if let Some(usage) = parsed.usage {
+                    self.apply_usage_counts(&usage);
+                }
+                if let Some(usageValue) = jsonResponse.get("usage") {
+                    let reported = super::ProviderUsageNormalizer::openai(usageValue);
+                    self.state.update(|state| state.reportedUsage = reported.clone());
+                    self.apply_extended_usage_counts(&parse_extended_usage_counts(usageValue));
+                }
 
-        Ok(response_stream_from_events(parsed.events))
+                Ok(parsed.events)
+            })
+            .await
+            .map(response_stream_from_events)
     }
 }
 
