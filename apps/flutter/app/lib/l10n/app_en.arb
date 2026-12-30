@@ -1557,7 +1557,7 @@
       }
     }
   },
-  "runtimeIdentitySwitchDescription": "Each identity has separate chats, settings, device space, paired devices, and workspaces. Switching ends the current runtime; the selected identity is used the next time the app starts.",
+  "runtimeIdentitySwitchDescription": "Each identity has separate chats, settings, device space, paired devices, and workspaces.",
   "runtimeIdentitySwitchConfirm": "Switch identity",
   "runtimeIdentityActivate": "Switch",
   "runtimeIdentityActions": "Identity actions",

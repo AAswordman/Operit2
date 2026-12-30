@@ -79,7 +79,9 @@ class AndroidPlatformChannel(
             "localRuntimeStoragePaths" -> localRuntimeStoragePaths(call, result)
             "setLocalRuntimeStorage" -> setLocalRuntimeStorage(call, result)
             "startLocalCoreService" -> startLocalCoreService(result)
-            "switchRuntimeIdentity" -> result.success("{\"ok\":true,\"restartRequired\":true}")
+            "switchRuntimeIdentity" -> runtimeHost.runRuntime(result) {
+                runtimeHost.switchRuntimeIdentity(call.argument("runtimeRoot"), call.argument("workspaceRoot"))
+            }
             "restartApplication",
             "terminateApplication" -> terminateApplication(result)
             "localRuntimeStartupStatus" -> localRuntimeStartupStatus(result)

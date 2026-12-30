@@ -111,7 +111,21 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
         self.takeString(operit_flutter_bridge_ffi_connect(handle))
       }
     case "switchRuntimeIdentity":
-      result("{\"ok\":true,\"restartRequired\":true}")
+      guard let arguments = call.arguments as? [String: Any] else {
+        result(FlutterError(code: "INVALID_ARGS", message: "Identity roots are required", details: nil))
+        return
+      }
+      runRuntime(result: result) { handle in
+        let runtime = try self.absoluteDirectory(from: arguments["runtimeRoot"], label: "runtimeRoot")
+        let workspace = try self.absoluteDirectory(from: arguments["workspaceRoot"], label: "workspaceRoot")
+        let response = self.takeString(operit_flutter_bridge_switch_identity(handle, runtime.path, workspace.path))
+        let decoded = try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any]
+        if decoded?["ok"] as? Bool == true {
+          self.configuredRuntimeRoot = runtime
+          self.configuredWorkspaceRoot = workspace
+        }
+        return response
+      }
     case "restartApplication":
       restartApplication(result: result)
     case "localRuntimeStorageDefaults":

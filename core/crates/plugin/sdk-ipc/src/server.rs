@@ -35,7 +35,7 @@ pub struct PluginSdkIpcServer {
     surface: PluginSdkSurface,
     state: Arc<Mutex<ServerState>>,
     ingress: Arc<Mutex<Option<mpsc::UnboundedSender<InboundMessage>>>>,
-    shutdown: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    shutdown: Mutex<Option<oneshot::Sender<()>>>,
     scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
 }
 
@@ -58,7 +58,7 @@ impl PluginSdkIpcServer {
                 pushSessions: HashMap::new(),
             })),
             ingress: Arc::new(Mutex::new(None)),
-            shutdown: Arc::new(Mutex::new(None)),
+            shutdown: Mutex::new(None),
             scheduler,
         }
     }
@@ -136,15 +136,18 @@ impl PluginSdkIpcServer {
 
     /// Stops the listener and terminates the forwarding worker.
     pub fn stop(&self) -> Result<(), CoreLinkError> {
-        self.cancelSessionState(None);
-        if let Some(shutdown) = self
+        // Only the live listener owner can stop the process-wide endpoint. Callback
+        // copies and previously retired identities may be dropped after a handoff.
+        let Some(shutdown) = self
             .shutdown
             .lock()
             .map_err(|error| CoreLinkError::internal(error.to_string()))?
             .take()
-        {
-            let _ = shutdown.send(());
-        }
+        else {
+            return Ok(());
+        };
+        self.cancelSessionState(None);
+        let _ = shutdown.send(());
         self.ingress
             .lock()
             .map_err(|error| CoreLinkError::internal(error.to_string()))?
@@ -163,7 +166,7 @@ impl PluginSdkIpcServer {
             surface: self.surface.clone(),
             state: self.state.clone(),
             ingress: self.ingress.clone(),
-            shutdown: self.shutdown.clone(),
+            shutdown: Mutex::new(None),
             scheduler: self.scheduler.clone(),
         }
     }

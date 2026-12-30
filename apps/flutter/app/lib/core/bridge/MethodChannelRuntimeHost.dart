@@ -124,9 +124,9 @@ class MethodChannelRuntimeHost implements PlatformRuntimeHost {
     }
   }
 
-  /// Re-points the attached gateway client at another identity in-process.
+  /// Requires native hosts to admit the selected identity in-process.
   @override
-  Future<String?> switchRuntimeIdentity(
+  Future<String> switchRuntimeIdentity(
     String runtimeRoot,
     String workspaceRoot,
   ) async {
@@ -144,7 +144,10 @@ class MethodChannelRuntimeHost implements PlatformRuntimeHost {
     if (response['ok'] != true) {
       throw StateError(response['error'] as String);
     }
-    if (response['restartRequired'] == true) return null;
-    return response['identityId'] as String;
+    final identityId = response['identityId'];
+    if (identityId is! String || identityId.isEmpty) {
+      throw StateError('Native host did not activate a runtime identity');
+    }
+    return identityId;
   }
 }

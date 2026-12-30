@@ -22,6 +22,10 @@ test('native root admission remains atomic across concurrent channels and failed
 #include <vector>
 ${source.slice(start, end)}
 int main() {
+  RuntimeRootsDomain profile;
+  assert(profile.Admit("/r/identities/identity-a", "/w/identities/identity-a"));
+  assert(profile.Admit("/r/identities/identity-b", "/w/identities/identity-b"));
+  assert(!profile.Admit("/different/identities/identity-b", "/w/identities/identity-b"));
   RuntimeRootsDomain failed;
   assert(failed.Admit("runtime-a", "workspace-a"));
   assert(failed.Admit("runtime-a", "workspace-a"));

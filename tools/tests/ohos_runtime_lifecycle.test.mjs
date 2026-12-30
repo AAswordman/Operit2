@@ -67,6 +67,11 @@ function fixture({ fail = '', failRelease = '', granted = true, holdNative = fal
       if (holdNative) return new Promise(resolve => { finishNative = resolve; });
       return 9n;
     },
+    switchRuntimeIdentity: async (handle, runtime, workspace) => {
+      calls.switched = { handle, runtime, workspace };
+      return JSON.stringify(failPoint === 'switch' ? { ok: false, error: 'rejected' }
+        : { ok: true, identityId: runtime.split('/').at(-1) });
+    },
     destroy: handle => calls.destroyed.push(handle),
     emitRuntimeEvent: (handle, event) => { calls.events.push({ handle, event: JSON.parse(event) }); return '{"ok":true}'; },
     runtimeBootstrapRead: () => bootstrapReadResponse,
@@ -419,6 +424,24 @@ test('destroy rejects pending roots waiters without creating a runtime', async (
   runtime.destroy();
   await error;
   assert.equal(calls.createCount, 0);
+});
+
+test('explicit identity switching retains the live handle and only publishes admitted roots', async () => {
+  const { instance, calls, failAt } = fixture();
+  const { roots } = bootstrap('/selected/runtime', '/selected/workspace', 'identity-second');
+  await invoke(instance, 'connectCoreFfi');
+  failAt('switch');
+  assert.equal(JSON.parse(await invoke(instance, 'switchRuntimeIdentity', roots)).ok, false);
+  assert.equal(instance.runtimeRoot, '/selected/runtime');
+  failAt('');
+  assert.equal(JSON.parse(await invoke(instance, 'switchRuntimeIdentity', roots)).identityId, 'identity-second');
+  assert.deepEqual(calls.switched, { handle: 9n, runtime: roots.runtimeRoot, workspace: roots.workspaceRoot });
+  assert.equal(instance.runtimeRoot, roots.runtimeRoot);
+  assert.equal(instance.workspaceRoot, roots.workspaceRoot);
+  assert.equal(instance.runtimeHandle, 9n);
+  assert.equal(calls.createCount, 1);
+  assert.deepEqual(calls.destroyed, []);
+  assert.deepEqual(calls.restarts, []);
 });
 
 test('a persisted identity change does not replace an existing runtime in the same process', async () => {

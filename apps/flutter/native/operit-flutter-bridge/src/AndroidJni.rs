@@ -342,6 +342,34 @@ pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_destroy(
     operit_flutter_bridge_destroy(handle as *mut OperitFlutterBridge);
 }
 
+/// Switches the Android-owned Core on the host worker without replacing its JNI handle.
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_switchRuntimeIdentity(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    runtime: JString,
+    workspace: JString,
+) -> jstring {
+    let mut path = |value: &JString| {
+        let text = env.get_string(value).map_err(|error| error.to_string())?;
+        std::ffi::CString::new(String::from(text)).map_err(|error| error.to_string())
+    };
+    match (path(&runtime), path(&workspace)) {
+        (Ok(runtime), Ok(workspace)) => {
+            let response = operit_flutter_bridge_switch_identity(
+                handle as *mut OperitFlutterBridge, runtime.as_ptr(), workspace.as_ptr(),
+            );
+            let result = new_java_string(env, CStr::from_ptr(response).to_str().expect("identity JSON"));
+            operit_flutter_bridge_free_string(response);
+            result
+        }
+        (Err(error), _) | (_, Err(error)) => new_java_string(
+            env, &serde_json::json!({"ok": false, "error": error}).to_string(),
+        ),
+    }
+}
+
 /// Creates one direct Dart connection while preserving Android's runtime ownership.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_connectCoreFfi(
@@ -521,10 +549,9 @@ pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_stopBackground
                 .map_err(|error| error.to_string())?,
         );
         let context = bridge
-            .localCoreProxy
-            .as_ref()
+            .localCore.application()
             .ok_or_else(|| "Background work requires the in-process Core owner".to_string())?
-            .hostManager()
+            .localClient().hostManager()
             .clone();
         bridge.runHostRuntimeAsyncTask("stop-background-work", move || async move {
             operit_runtime::services::WorkActivityService::WorkActivityService::getInstance(

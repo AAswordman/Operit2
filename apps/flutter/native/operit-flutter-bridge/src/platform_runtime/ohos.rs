@@ -156,11 +156,10 @@ pub unsafe extern "C" fn operit_flutter_bridge_ohos_render_pdf(
                     .map_err(|error| error.to_string())?,
             )
             .map_err(|error| error.to_string())?;
-            let terminal = bridge
-                .localCoreProxy
-                .as_ref()
+            let client = bridge.localCore.application()
                 .ok_or("OHOS PDF rendering requires the in-process Core owner")?
-                .hostManager()
+                .localClient();
+            let terminal = client.hostManager()
                 .terminalHost
                 .as_ref()
                 .ok_or("OHOS terminal host is missing")?;

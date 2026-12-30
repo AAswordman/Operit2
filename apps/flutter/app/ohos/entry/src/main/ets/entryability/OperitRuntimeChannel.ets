@@ -299,6 +299,8 @@ interface RuntimeNativeModule {
   runtimeBootstrapWrite(defaultRuntimeRoot: string, content: string): string;
   /** Creates a retained direct Dart connection to the host runtime. */
   connectCoreFfi(handle: bigint): string;
+  /** Replaces the embedded Core on a native worker while retaining the current handle. */
+  switchRuntimeIdentity(handle: bigint, runtimeRoot: string, workspaceRoot: string): Promise<string>;
   destroy(handle: bigint): void;
   emitRuntimeEvent(handle: bigint, eventJson: string): string;
 }
@@ -493,8 +495,10 @@ export class OperitRuntimeChannel {
             .catch((error: Object): void => { result.error('RUNTIME_BRIDGE_ERROR', `${error}`, null); });
           return;
         case 'switchRuntimeIdentity':
-          result.success('{"ok":true,"restartRequired":true}')
-          break
+          this.switchRuntimeIdentity(this.storagePaths(call))
+            .then((response: string): void => { result.success(response); })
+            .catch((error: Object): void => { result.error('RUNTIME_BRIDGE_ERROR', `${error}`, null); });
+          return;
         case 'restartApplication':
           this.restartApplication()
             .then((): void => {
@@ -803,13 +807,28 @@ export class OperitRuntimeChannel {
     return this.runtimeCreation;
   }
 
+  /// Stages the selected terminal and publishes its paths only after Core admission.
+  private async switchRuntimeIdentity(roots: StoragePaths): Promise<string> {
+    const handle = await this.ensureRuntimeHandle();
+    await this.stageOhosVrootAssets(roots.runtimeRoot);
+    if (this.destroyed) throw new Error('Runtime channel was destroyed during asset staging');
+    const response = await nativeBridge.switchRuntimeIdentity(handle, roots.runtimeRoot, roots.workspaceRoot);
+    if ((JSON.parse(response) as RuntimeBootstrapResponse).ok) {
+      OperitRuntimeChannel.nativeRuntimeRoots = roots;
+      this.runtimeRoot = roots.runtimeRoot;
+      this.workspaceRoot = roots.workspaceRoot;
+      if (!this.destroyed) this.refreshOhosNetwork(this.hostEventGeneration);
+    }
+    return response;
+  }
+
   /// Creates Core from explicit owner roots without blocking ArkUI.
   private async createRuntimeHandle(): Promise<bigint> {
     if (this.runtimeRoot.length === 0 || this.workspaceRoot.length === 0) {
       throw new Error('Runtime and workspace roots must be set before runtime creation');
     }
     await this.folderGrantsReady;
-    await this.stageOhosVrootAssets();
+    await this.stageOhosVrootAssets(this.runtimeRoot);
     if (this.destroyed) throw new Error('Runtime channel was destroyed during asset staging');
     try {
       await this.installHostEventMonitoring();
@@ -841,8 +860,8 @@ export class OperitRuntimeChannel {
   }
 
   /// Stages runtime assets only when the packaged checksum changes.
-  private async stageOhosVrootAssets(): Promise<void> {
-    const directory = `${this.runtimeRoot}/${OHOS_VROOT_RAWFILE_DIRECTORY}`;
+  private async stageOhosVrootAssets(runtimeRoot: string): Promise<void> {
+    const directory = `${runtimeRoot}/${OHOS_VROOT_RAWFILE_DIRECTORY}`;
     if (!await fs.access(directory)) {
       await fs.mkdir(directory, true);
     }

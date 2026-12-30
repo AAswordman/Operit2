@@ -1535,7 +1535,7 @@
       }
     }
   },
-  "runtimeIdentitySwitchDescription": "Chaque identité dispose de ses propres discussions, paramètres, Space d'appareil, appareils associés et espaces de travail. Changer d'identité arrête l'exécution en cours ; l'identité sélectionnée sera utilisée au prochain démarrage de l'application.",
+  "runtimeIdentitySwitchDescription": "Chaque identité dispose de ses propres discussions, paramètres, Space d'appareil, appareils associés et espaces de travail.",
   "runtimeIdentitySwitchConfirm": "Changer d'identité",
   "runtimeIdentityActivate": "Basculer",
   "runtimeIdentityActions": "Actions pour cette identité",

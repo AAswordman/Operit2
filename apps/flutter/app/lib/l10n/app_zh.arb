@@ -1429,7 +1429,7 @@
       }
     }
   },
-  "runtimeIdentitySwitchDescription": "每个身份拥有独立的聊天、配置、设备空间、配对设备和工作区。切换会结束当前运行实例；应用再次启动时将进入所选身份。",
+  "runtimeIdentitySwitchDescription": "每个身份拥有独立的聊天、配置、设备空间、配对设备和工作区。",
   "runtimeIdentitySwitchConfirm": "切换身份",
   "runtimeIdentityActivate": "切换",
   "runtimeIdentityActions": "身份操作",
