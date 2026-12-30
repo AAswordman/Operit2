@@ -174,3 +174,34 @@ fvm flutter test --no-pub \
 ```
 
 这些断言覆盖七字段名称与编辑保留、压缩语义动作与选择结果、救援操作目标及一次请求/禁用状态、最近会话点击和搜索时的真实展开态。未运行本轮原生构建、安装或 TalkBack 真机验收，也没有生成新 APK；不与上节或其他历史版本的测试数累加。
+
+
+## 2026-12-30 Token 报告触摸探索的大焦点分组
+
+本轮基于 `c113071aaa1f1e95abedda139b52d194767752e2`，处理用户实测的“触摸报表主体时大量模块数据连在一个焦点朗读，滑动却仍可到达内部按钮/选中项”。这不同于控件完全无名，也不据此认定普通触摸手势被父布局截获。
+
+### 源码依据与最小改动
+
+`UsageStatisticsDetailScreen` 的整个 analytics/quotas 主体位于同一个 `ListView` 列表项中。已核对项目固定 SDK `3.41.10-ohos-0.0.2-beta.operit.25.10` 的 `SliverChildListDelegate`、`RenderIndexedSemantics` 及语义配置：默认列表索引会引入语义注释，缺少显式子节点分界的静态文字可向同一祖先贡献标签，而已有独立语义的交互控件仍可保留。这与用户的触摸/滑动差异相符；尚未采集故障现场的 Android 树，不能将静态依据表述为设备命中根因已经实测证实。
+
+应用源码只在 `UsageStatisticsDetailScreen.dart` 增加两处语义包装：
+
+- 主体 `AnimatedSwitcher` 外增加无 label、无 action 的 `Semantics(container: true, explicitChildNodes: true)`，让这个大列表项仅保留结构职责，不再作为跨模块文本的汇总朗读目标。没有对复杂图表或整页使用 `MergeSemantics`，也没有排除内部内容。
+- 纯展示的 `_MetricCard` 各自增加 `Semantics(container: true)`，把本卡标题、数值、badge、说明保持在一起，避免把数字打散或串入其他 KPI。名称来自既有 Text，不再手写重复标签。
+
+没有修改共享 Bento 控件、ListView/Column 排列、尺寸/间距、文字/颜色、图表绘制、动画、滚动/缩放、普通指针手势或业务回调。未新增可见控件、用户配置或 SDK API，也未扩展到图表逐数据点访问；图表细粒度语义是另一个问题，不将其记为本轮已解决。
+
+### 实际检查及未验证部分
+
+- 对应用源码执行针对性还原断言：仅移除新增的两个 `Semantics` 包装及其注释/缩进后，整个生产文件与本轮起点 **逐字节一致**。断言通过，证明本轮没有夹带布局、样式、绘图、手势或业务代码改动；这不是渲染截图对比或真机验证。
+- `git diff --check` 通过。
+- 在现有 `usage_statistics_detail_screen_test.dart` 中增加一个聚焦回归用例 `keeps report text out of the large list item semantics`：检查组装后语义树没有跨 KPI/图表标题的大标签、外层结构节点无 label/tap、四张 KPI 各保留自身文字和独立尺寸，以及顶部页签和内部热力图选中项的动作/选中态仍可用；另检查启用语义前后现有 KPI/热力图几何尺寸保持不变。
+- **当前没有 fvm/flutter/dart，本轮 Flutter 测试、Dart 分析/格式化未执行。新增断言不能记为已经通过，源码还原检查也不能替代实际语义树命中或视觉验收。**具备项目固定 SDK 和依赖后，最小命令为：
+
+```sh
+# 在 apps/flutter/app 执行；本轮未运行。
+fvm flutter test --no-pub test/usage_statistics_detail_screen_test.dart \
+  --name 'keeps report text out of the large list item semantics'
+```
+
+尚需在同一版本、同一数据下确认 TalkBack 触摸每张卡片/模块时不再整串播报，滑动仍可遍历既有控件；普通滚动、图表操作及视觉对照也尚未进行设备验收。没有构建、安装或生成新 APK，不声称设备问题已验证消失。

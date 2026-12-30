@@ -570,35 +570,42 @@ class _UsageStatisticsDetailScreenState
                       ),
                     ),
                     const SizedBox(height: _dashboardSectionSpacing),
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 220),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      child: _activeSection == _DashboardSection.analytics
-                          ? Column(
-                              key: const ValueKey('usage-section-analytics'),
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: _buildAnalyticsWidgets(
-                                context,
-                                l10n,
-                                data,
-                                viewData,
-                                devicesById,
-                                dateRange,
-                                wide: constraints.maxWidth >= 900,
-                                availableWidth: availableWidth,
+                    // Keep this large list item structural, not a label that
+                    // absorbs every chart, metric and request in the report.
+                    Semantics(
+                      key: const ValueKey('usage-report-content-semantics'),
+                      container: true,
+                      explicitChildNodes: true,
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        child: _activeSection == _DashboardSection.analytics
+                            ? Column(
+                                key: const ValueKey('usage-section-analytics'),
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: _buildAnalyticsWidgets(
+                                  context,
+                                  l10n,
+                                  data,
+                                  viewData,
+                                  devicesById,
+                                  dateRange,
+                                  wide: constraints.maxWidth >= 900,
+                                  availableWidth: availableWidth,
+                                ),
+                              )
+                            : KeyedSubtree(
+                                key: const ValueKey('usage-section-quotas'),
+                                child: _buildQuotaCenterBody(
+                                  context,
+                                  l10n,
+                                  data,
+                                  spaceDevices,
+                                  localDeviceId,
+                                ),
                               ),
-                            )
-                          : KeyedSubtree(
-                              key: const ValueKey('usage-section-quotas'),
-                              child: _buildQuotaCenterBody(
-                                context,
-                                l10n,
-                                data,
-                                spaceDevices,
-                                localDeviceId,
-                              ),
-                            ),
+                      ),
                     ),
                   ],
                 ),
@@ -1621,87 +1628,92 @@ class _MetricCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    return BentoSurfaceCard(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-      radius: 16,
-      accent: accent,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          SizedBox(
-            width: double.infinity,
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              alignment: WrapAlignment.spaceBetween,
-              children: <Widget>[
-                Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(8),
+    // A KPI keeps its own title, value, badge and explanation together;
+    // it must not annotate the report-sized list item or another KPI.
+    return Semantics(
+      container: true,
+      child: BentoSurfaceCard(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        radius: 16,
+        accent: accent,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                alignment: WrapAlignment.spaceBetween,
+                children: <Widget>[
+                  Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(icon, size: 15, color: accent),
                   ),
-                  child: Icon(icon, size: 15, color: accent),
-                ),
-                if (badgeText != null && badgeText!.trim().isNotEmpty)
-                  BentoDeltaBadge(
-                    label: badgeText!,
-                    color: badgeColor ?? accent,
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            style: textTheme.labelLarge?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-              fontWeight: OperitFontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 4),
-          SizedBox(
-            width: double.infinity,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(
-                value,
-                maxLines: 1,
-                style: tabularTextStyle(
-                  textTheme.headlineSmall?.copyWith(
-                    fontWeight: OperitFontWeight.bold,
-                    letterSpacing: -0.5,
-                    color: mutedValue
-                        ? colorScheme.onSurfaceVariant.withValues(alpha: 0.65)
-                        : colorScheme.onSurface,
-                  ),
-                ),
+                  if (badgeText != null && badgeText!.trim().isNotEmpty)
+                    BentoDeltaBadge(
+                      label: badgeText!,
+                      color: badgeColor ?? accent,
+                    ),
+                ],
               ),
             ),
-          ),
-          const SizedBox(height: 10),
-          if (segments != null)
-            BentoStackedBar(segments: segments!, height: 5)
-          else if (progress != null)
-            BentoAnimatedProgressBar(
-              value: progress!,
-              color: accent,
-              height: 5,
-            ),
-          const SizedBox(height: 8),
-          Text(
-            subtitle,
-            style: tabularTextStyle(
-              textTheme.labelSmall?.copyWith(
+            const SizedBox(height: 6),
+            Text(
+              label,
+              style: textTheme.labelLarge?.copyWith(
                 color: colorScheme.onSurfaceVariant,
-                height: 1.3,
+                fontWeight: OperitFontWeight.bold,
               ),
             ),
-          ),
-        ],
+            const SizedBox(height: 4),
+            SizedBox(
+              width: double.infinity,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  style: tabularTextStyle(
+                    textTheme.headlineSmall?.copyWith(
+                      fontWeight: OperitFontWeight.bold,
+                      letterSpacing: -0.5,
+                      color: mutedValue
+                          ? colorScheme.onSurfaceVariant.withValues(alpha: 0.65)
+                          : colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (segments != null)
+              BentoStackedBar(segments: segments!, height: 5)
+            else if (progress != null)
+              BentoAnimatedProgressBar(
+                value: progress!,
+                color: accent,
+                height: 5,
+              ),
+            const SizedBox(height: 8),
+            Text(
+              subtitle,
+              style: tabularTextStyle(
+                textTheme.labelSmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                  height: 1.3,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
