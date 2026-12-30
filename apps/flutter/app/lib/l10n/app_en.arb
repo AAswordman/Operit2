@@ -3771,6 +3771,7 @@
     }
   },
   "chatCopyMessage": "Copy message",
+  "chatViewOriginalReply": "View original reply",
   "chatEditResend": "Edit and resend",
   "chatRollbackHere": "Roll back to here",
   "chatRegenerate": "Regenerate",

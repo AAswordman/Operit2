@@ -2242,6 +2242,52 @@ impl MessageProcessingDelegate {
         } else {
             f64::MAX
         };
+        // The presenter must bind the assistant revision before the provider composes its
+        // first prompt or runs a tool. Snapshots begin only after the placeholder is stored.
+        let workerChatId = chatId.clone();
+        let workerUserMessageTimestamp = userMessage.timestamp;
+        let workerTurnId = turnId;
+        let workerTurnOptions = request.turnOptions.clone();
+        let workerAiMessage = Arc::new(ArcSwap::from_pointee(aiMessage.clone()));
+        let workerChatHistoryDelegate =
+            Arc::new(AsyncMutex::new(request.chatHistoryDelegate.clone_for_core()));
+        let workerMessageProcessingDelegate = self.clone_for_core();
+        let presentationSession = if workerTurnOptions.persistTurn {
+            let activeDelegate = workerMessageProcessingDelegate.clone_for_core();
+            let activeChatId = workerChatId.clone();
+            let publishDelegate = Arc::new(workerMessageProcessingDelegate.clone_for_core());
+            let publishHistory = workerChatHistoryDelegate.clone();
+            let publishChatId = workerChatId.clone();
+            match ToolPkgChatResponseHookBridge::start(
+                &request.enhancedAiService.tool_handler,
+                workerChatId.clone(), workerAiMessage.clone(),
+                Arc::new(move || activeDelegate.isCurrentChatTurn(&activeChatId, workerTurnId)),
+                Arc::new(move |message| -> BoxFuture<'static, Result<(), String>> {
+                    let delegate = publishDelegate.clone();
+                    let history = publishHistory.clone();
+                    let chatId = publishChatId.clone();
+                    Box::pin(async move {
+                        let mut history = history.lock().await;
+                        if !delegate.isCurrentChatTurn(&chatId, workerTurnId) { return Ok(()); }
+                        history.commitAssistantMessageSegment(chatId.clone(), message.clone(), None)?;
+                        delegate.withExistingRuntime(Some(chatId), |runtime| {
+                            if runtime.activeTurnId == workerTurnId && !runtime.isCancelling {
+                                runtime.activeStreamingAiMessage = Some(message.clone());
+                            }
+                        });
+                        Ok(())
+                    })
+                }),
+            ).await {
+                Ok(session) => session,
+                Err(message) => {
+                    self.cleanupRuntimeAfterTurn(chatId.clone(), turnId);
+                    self.finishChatExecutionForTurn(chatId.clone(), turnId, InputProcessingState::Error { message: message.clone() });
+                    return Err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(message));
+                }
+            }
+        } else { None };
+        aiMessage = (*workerAiMessage.load_full()).clone();
         let (completionStream, displayProgram) = match async {
             let displayProgram = ToolPkgMessageTransformBridge::prepareDisplay(
                 &request.enhancedAiService.tool_handler, &chatId, &aiMessage, 0, false,
@@ -2345,6 +2391,7 @@ impl MessageProcessingDelegate {
                 nextWindowSize: None,
             });
         }
+        workerAiMessage.store(Arc::new(aiMessage.clone()));
         let turnTokenUsage = request.enhancedAiService.turnTokenUsage();
         self.withExistingRuntime(Some(chatId.clone()), |runtime| {
             if runtime.activeTurnId == turnId && !runtime.isCancelling {
@@ -2360,60 +2407,10 @@ impl MessageProcessingDelegate {
             ),
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
-        let workerChatId = chatId.clone();
-        let workerUserMessageTimestamp = userMessage.timestamp;
-        let workerTurnId = turnId;
-        let workerTurnOptions = request.turnOptions.clone();
-        let workerAiMessage = Arc::new(ArcSwap::from_pointee(aiMessage.clone()));
         let workerResponseStream = sharedResponseStream.clone();
         let workerGuidanceInbox = guidanceInbox.clone();
         let workerService = request.enhancedAiService.clone();
         let workerTokenUsage = request.enhancedAiService.turnTokenUsage();
-        let workerChatHistoryDelegate =
-            Arc::new(AsyncMutex::new(request.chatHistoryDelegate.clone_for_core()));
-        let workerMessageProcessingDelegate = self.clone_for_core();
-        let presentationSession = if workerTurnOptions.persistTurn {
-            let activeDelegate = workerMessageProcessingDelegate.clone_for_core();
-            let activeChatId = workerChatId.clone();
-            let publishDelegate = Arc::new(workerMessageProcessingDelegate.clone_for_core());
-            let publishHistory = workerChatHistoryDelegate.clone();
-            let publishChatId = workerChatId.clone();
-            match ToolPkgChatResponseHookBridge::start(
-                &request.enhancedAiService.tool_handler,
-                workerChatId.clone(), workerAiMessage.clone(),
-                Arc::new(move || activeDelegate.isCurrentChatTurn(&activeChatId, workerTurnId)),
-                Arc::new(move |message| -> BoxFuture<'static, Result<(), String>> {
-                    let delegate = publishDelegate.clone();
-                    let history = publishHistory.clone();
-                    let chatId = publishChatId.clone();
-                    Box::pin(async move {
-                        let mut history = history.lock().await;
-                        if !delegate.isCurrentChatTurn(&chatId, workerTurnId) { return Ok(()); }
-                        history.commitAssistantMessageSegment(chatId.clone(), message.clone(), None)?;
-                        delegate.withExistingRuntime(Some(chatId), |runtime| {
-                            if runtime.activeTurnId == workerTurnId && !runtime.isCancelling {
-                                runtime.activeStreamingAiMessage = Some(message.clone());
-                            }
-                        });
-                        Ok(())
-                    })
-                }),
-            ).await {
-                Ok(session) => session,
-                Err(message) => {
-                    sharedResponseStream.close();
-                    self.cleanupRuntimeAfterTurn(chatId.clone(), turnId);
-                    self.finishChatExecutionForTurn(chatId.clone(), turnId, InputProcessingState::Error { message: message.clone() });
-                    return Err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(message));
-                }
-            }
-        } else { None };
-        aiMessage = (*workerAiMessage.load_full()).clone();
-        self.withExistingRuntime(Some(chatId.clone()), |runtime| {
-            if runtime.activeTurnId == turnId && !runtime.isCancelling {
-                runtime.activeStreamingAiMessage = Some(aiMessage.clone());
-            }
-        });
         let completionContextWorkspacePath = request.workspacePath.clone();
         let completionContextPromptFunctionType = request.promptFunctionType.clone();
         let completionContextConfiguration = configuration.clone();
@@ -3135,10 +3132,11 @@ impl MessageProcessingDelegate {
             AppLogger::e("MessageProcessingDelegate", &format!("Failed to record completed reply: {error}"));
         }
         if notify {
+            let Some(preview) = completedReplyPreview(message) else { return; };
             publishOwnerAppNotificationScoped(&handler.getContext().ownerInteractionScope, RuntimeHostInteractionAppNotificationPayload {
                 notificationType: "ai_message_completed".to_string(),
                 title: "Operit".to_string(),
-                message: aiMessageNotificationPreview(&message.parts),
+                message: preview,
                 chatId: Some(chatId.to_string()),
                 messageTimestamp: Some(message.timestamp),
             });
@@ -3217,6 +3215,19 @@ impl MessageProcessingDelegate {
         }
         Ok(())
     }
+}
+
+/// Restricts a bubble-only notification to text the presenter actually published.
+fn completedReplyPreview(message: &ChatMessage) -> Option<String> {
+    if let Some(value) = message.pluginExtensions.get(PRESENTATION_EXTENSION) {
+        if value.get("bubblesOnly").and_then(serde_json::Value::as_bool) == Some(true) {
+            let presentation: operit_model::ChatMessagePresentation::ChatMessagePresentation =
+                serde_json::from_value(value.clone()).ok()?;
+            return presentation.bubbles.iter().map(|parts| aiMessageNotificationPreview(parts))
+                .find(|text| !text.is_empty());
+        }
+    }
+    Some(aiMessageNotificationPreview(&message.parts))
 }
 
 /// Builds a compact reply preview from Markdown parts without provider metadata.
@@ -3720,6 +3731,21 @@ mod tests {
         assert_eq!(terminal, 1);
         assert_eq!(nested_completed, 1);
         assert_eq!(last_kind, Some(CoreEventKind::Completed));
+    }
+
+    /// A private original cannot appear in a notification, even when the model publishes nothing.
+    #[test]
+    fn notification_preview_respects_bubble_only_replies() {
+        let mut message = super::ChatMessage::new("ai".into());
+        message.parts = vec![MessagePart::markdown("raw".into(), 0, "private".into())];
+        let mut display = operit_model::ChatMessagePresentation::ChatMessagePresentation {
+            bubbles_only: true, ..Default::default()
+        };
+        message.pluginExtensions.insert(super::PRESENTATION_EXTENSION.into(), serde_json::json!(display));
+        assert_eq!(super::completedReplyPreview(&message), None);
+        display.bubbles.push(vec![MessagePart::markdown("bubble".into(), 0, "visible".into())]);
+        message.pluginExtensions.insert(super::PRESENTATION_EXTENSION.into(), serde_json::json!(display));
+        assert_eq!(super::completedReplyPreview(&message).as_deref(), Some("visible"));
     }
 
     /// Notification projection ignores opaque provider fields and preserves literal XML-looking prose.

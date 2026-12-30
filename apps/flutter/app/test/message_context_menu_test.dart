@@ -8,7 +8,10 @@ import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/common/ChatResponsePresentation.dart';
+import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/features/chat/components/MessageContextMenu.dart';
 import 'package:operit2/ui/features/chat/components/style/common/HiddenUserMessagePlaceholder.dart';
 import 'package:operit2/ui/common/components/RetainedPage.dart';
@@ -16,6 +19,30 @@ import 'package:operit2/ui/common/components/RetainedPage.dart';
 /// Verifies message editing, selected-revision deletion and generic plugin menu dispatch.
 void main() {
   setUpAll(ClientLogger.initialize);
+
+  for (final showThinking in [false, true]) {
+    testWidgets(
+      'long press opens the original reply and tools (thinking $showThinking)',
+      (tester) async {
+        await _openMenu(
+          tester,
+          selectedVariantIndex: 0,
+          variantCount: 1,
+          showThinking: showThinking,
+        );
+        await tester.tap(find.text('查看原始回复'));
+        await tester.pumpAndSettle();
+        final source = tester
+            .widget<SelectableText>(find.byType(SelectableText))
+            .data!;
+        expect(source, contains('original answer'));
+        expect(source, contains('<tool name="lookup"/>'));
+        expect(source, contains('lookup result'));
+        expect(source.contains('private thinking'), showThinking);
+        expect(source, isNot(contains('Assistant reply')));
+      },
+    );
+  }
 
   for (final favorite in [false, true]) {
     testWidgets('toggles favorite $favorite before refreshing', (tester) async {
@@ -137,6 +164,7 @@ void main() {
         selectedVariantIndex: 0,
         variantCount: 1,
       );
+      expect(find.text('查看原始回复'), findsNothing);
       expect(find.text('加入记忆队列'), findsNothing);
       expect(find.text('修改记忆'), sender == 'ai' ? findsOneWidget : findsNothing);
     });
@@ -235,6 +263,17 @@ void main() {
   }
 }
 
+/// Builds a canonical part for inspecting a split reply from the menu.
+MessagePart _part(MessagePartKind kind, String content) => MessagePart(
+  partId: kind.name,
+  sequence: kind.index,
+  kind: kind,
+  content: content,
+  toolCallId: null,
+  toolName: null,
+  attributes: const {},
+);
+
 /// Opens the real long-press menu for a message with explicit variant metadata.
 Future<void> _openMenu(
   WidgetTester tester, {
@@ -243,6 +282,7 @@ Future<void> _openMenu(
   String sender = 'ai',
   ChatMessageDisplayMode displayMode = ChatMessageDisplayMode.normal,
   bool isFavorite = false,
+  bool? showThinking,
   MessageFavoriteAction? onToggleFavorite,
   _MessageMenuBridge? bridge,
   MessageVariantAction? onDeleteMessageVariant,
@@ -255,11 +295,26 @@ Future<void> _openMenu(
   addTearDown(() => tester.binding.setSurfaceSize(null));
   final clients = GeneratedCoreProxyClients(bridge ?? _MessageMenuBridge());
   final message = ChatMessage(
-    pluginExtensions: const {
+    pluginExtensions: {
       'arbitrary.plugin': {'opaque': 'unchanged'},
+      if (showThinking != null)
+        responsePresentationExtension: {
+          'bubblesOnly': true,
+          'pending': false,
+          'bubbles': [
+            [_part(MessagePartKind.markdown, 'Assistant reply').toJson()],
+          ],
+        },
     },
     sender: sender,
-    parts: const <MessagePart>[],
+    parts: [
+      if (showThinking != null) ...[
+        _part(MessagePartKind.thinking, 'private thinking'),
+        _part(MessagePartKind.toolCall, '<tool name="lookup"/>'),
+        _part(MessagePartKind.toolResult, 'lookup result'),
+        _part(MessagePartKind.markdown, 'original answer'),
+      ],
+    ],
     timestamp: 123,
     roleName: 'assistant',
     selectedVariantIndex: selectedVariantIndex,
@@ -277,7 +332,25 @@ Future<void> _openMenu(
     isFavorite: isFavorite,
     contentStream: null,
   );
-  await tester.pumpWidget(
+
+  /// Keeps the test locale inside the application theme's own MaterialApp.
+  Future<void> pumpMenu(Widget app) {
+    if (showThinking == null) return tester.pumpWidget(app);
+    return tester.pumpWidget(
+      OperitTheme(
+        initialThemePreferenceSnapshot: ThemePreferenceSnapshot.fromJson({
+          ...UserPreferencesManager.defaultThemePreferenceSnapshot.toJson(),
+          'showThinkingProcess': showThinking,
+        }),
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: app,
+      ),
+    );
+  }
+
+  await pumpMenu(
     MaterialApp(
       locale: const Locale('zh'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -337,6 +410,12 @@ Future<void> _openMenu(
     ),
     findsOneWidget,
   );
+  // The themed desktop surface scales its overlay. Check the action there
+  // and keep the pixel-position assertions on the unscaled menu fixture.
+  if (showThinking != null) {
+    expect(find.text('查看原始回复'), findsOneWidget);
+    return;
+  }
   final firstItem = tester.getRect(
     find.byWidgetPredicate((widget) => widget is PopupMenuItem).first,
   );

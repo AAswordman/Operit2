@@ -1,6 +1,9 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
+
+import '../OriginalReplyDialog.dart';
 
 import '../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
@@ -46,14 +49,31 @@ Widget buildThemedChatMessage({
         message.sender == 'ai' && (portrait == null || portrait.trim().isEmpty)
         ? chatAvatarUri
         : portrait;
-    final structural = message.parts
-        .where(
-          (part) =>
-              part.kind != core_proxy.MessagePartKind.markdown &&
+    if (presentation.bubblesOnly &&
+        presentation.bubbles.isEmpty &&
+        !presentation.pending) {
+      return Builder(
+        key: key,
+        builder: (context) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: enableDialogs
+              ? () => showOriginalReplyDialog(context, message)
+              : null,
+          child: ChatTimelineMarker(
+            textColor: colorScheme.onSurfaceVariant,
+            child: Text(context.l10n.chatViewOriginalReply),
+          ),
+        ),
+      );
+    }
+    final structural = <core_proxy.MessagePart>[
+      if (!presentation.bubblesOnly)
+        for (final part in message.parts)
+          if (part.kind != core_proxy.MessagePartKind.markdown &&
               (part.kind != core_proxy.MessagePartKind.thinking ||
-                  snapshot.showThinkingProcess),
-        )
-        .toList(growable: false);
+                  snapshot.showThinkingProcess))
+            part,
+    ];
     final groups = <({String key, List<core_proxy.MessagePart> parts})>[
       if (structural.isNotEmpty) (key: 'response-structure', parts: structural),
       for (var index = 0; index < presentation.bubbles.length; index++)

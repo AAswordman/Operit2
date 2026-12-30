@@ -144,11 +144,22 @@ impl MessageDao {
                 SELECT ROW_NUMBER() OVER (ORDER BY timestamp) - 1 AS messageIndex,
                     timestamp, sender, displayMode, isFavorite, selectedVariantIndex,
                     CASE WHEN sender = 'ai' AND json_type(identityJson, '$."host.chat.identity".title') = 'text'
-                        THEN json_extract(identityJson, '$."host.chat.identity".title') ELSE '' END AS displayName
+                        THEN json_extract(identityJson, '$."host.chat.identity".title') ELSE '' END AS displayName,
+                    -- NULL selects canonical text. An empty presentation has zero searchable characters.
+                    CASE WHEN json_extract(identityJson, '$."host.response.presentation".bubblesOnly') = 1 THEN (
+                        SELECT COALESCE(GROUP_CONCAT(body, CHAR(10)), '') FROM (
+                            SELECT GROUP_CONCAT(json_extract(part.value, '$.content'), '') AS body
+                            FROM json_each(identityJson, '$."host.response.presentation".bubbles') AS bubble,
+                                 json_each(bubble.value) AS part
+                            WHERE json_extract(part.value, '$.kind') = 'markdown'
+                            GROUP BY bubble.key ORDER BY bubble.key
+                        )
+                    ) END AS bubbleText
                 FROM identities
             ), previews AS (
                 SELECT messageIndex, timestamp, sender, displayMode, isFavorite,
-                    CASE WHEN sender = 'user' AND displayMode = 'HIDDEN_PLACEHOLDER' THEN '' ELSE (
+                    CASE WHEN sender = 'user' AND displayMode = 'HIDDEN_PLACEHOLDER' THEN ''
+                         WHEN bubbleText IS NOT NULL THEN bubbleText ELSE (
                     SELECT GROUP_CONCAT(CASE WHEN ?2 = '' THEN SUBSTR(content, 1, ?3) ELSE content END, '') FROM (
                         SELECT content FROM message_parts
                         WHERE message_parts.chatId = ?1
@@ -158,7 +169,8 @@ impl MessageDao {
                         ORDER BY sequence ASC
                     )
                     ) END AS content,
-                    CASE WHEN sender = 'user' AND displayMode = 'HIDDEN_PLACEHOLDER' THEN 0 ELSE (
+                    CASE WHEN sender = 'user' AND displayMode = 'HIDDEN_PLACEHOLDER' THEN 0
+                         WHEN bubbleText IS NOT NULL THEN LENGTH(bubbleText) ELSE (
                         SELECT COALESCE(SUM(LENGTH(content)), 0) FROM message_parts
                         WHERE chatId = ?1 AND messageTimestamp = indexed.timestamp
                             AND variantIndex = indexed.selectedVariantIndex

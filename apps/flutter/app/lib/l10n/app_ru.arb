@@ -3697,6 +3697,7 @@
     }
   },
   "chatCopyMessage": "Копированное сообщение",
+  "chatViewOriginalReply": "Исходный ответ",
   "chatEditResend": "Редактировать и пересылать",
   "chatRollbackHere": "Возвращайся сюда",
   "chatRegenerate": "восстанавливать",

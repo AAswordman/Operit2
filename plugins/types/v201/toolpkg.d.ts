@@ -853,14 +853,24 @@ export namespace ToolPkg {
   }
 
   /**
+   * Selects a presenter on started and reserves the original response for message details.
+   */
+  export interface ResponsePresenter {
+    /**
+     * When true, only the presenter's bubbles appear in the conversation.
+     */
+    bubblesOnly: boolean;
+  }
+
+  /**
    * Describes synchronous results of response presentation hooks.
    */
-  export type ChatResponseHookOutput = boolean | ResponsePresentationDelta | ResponseObservation | void;
+  export type ChatResponseHookOutput = boolean | ResponsePresentationDelta | ResponseObservation | ResponsePresenter | void;
 
   /**
    * Supports synchronous or asynchronous response presentation lifecycle callbacks.
    */
-  export type ChatResponseHookReturn = boolean | ResponsePresentationDelta | ResponseObservation | void | Promise<ChatResponseHookOutput>;
+  export type ChatResponseHookReturn = boolean | ResponsePresentationDelta | ResponseObservation | ResponsePresenter | void | Promise<ChatResponseHookOutput>;
 
   /**
    * Registers a generic presenter independent from message persistence notifications.

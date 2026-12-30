@@ -38,6 +38,7 @@ import '../components/ChatScreenContent.dart';
 import '../components/ChatFileDownloadDialog.dart';
 import '../components/ChatScrollNavigator.dart'
     show ChatMessageNavigationController;
+import '../../../common/ChatResponsePresentation.dart';
 import '../components/ChatMessageLocatorHost.dart';
 import '../components/ChatRuntimeScope.dart';
 import '../components/MessageEditorDialog.dart';
@@ -2335,9 +2336,28 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           _publishChatContentData();
         }
       }
+      _publishProcessingState();
       _chatMessagesNotifier.value = _messages;
     }
     if (messages != null) _scheduleScrollToBottom();
+  }
+
+  /// Keeps tool names and progress out of the visible state of bubble-only replies.
+  void _publishProcessingState() {
+    final latest = _messages.lastOrNull;
+    final hideTool =
+        !_hasNewerDisplayHistory &&
+        latest != null &&
+        showsOnlyResponseBubbles(latest) &&
+        switch (_inputProcessingState.tag) {
+          'ExecutingTool' || 'ToolProgress' || 'ProcessingToolResult' => true,
+          _ => false,
+        };
+    _inputProcessingStateNotifier.value = hideTool
+        ? core_proxy.InputProcessingState.processing(
+            message: 'message_processing',
+          )
+        : _inputProcessingState;
   }
 
   /// Shares the current immutable message revisions with the active workspace.
@@ -2437,7 +2457,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _isPreparingChatSwitch = false;
       ChatSelectionTransition.complete(state.currentChatId);
     }
-    _inputProcessingStateNotifier.value = _inputProcessingState;
+    _publishProcessingState();
     _chatMessagesNotifier.value = _messages;
     _setChatContentData(
       _currentChatContentData(
@@ -3611,7 +3631,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Publishes chat-state changes separately from transcript-only revisions.
   void _publishChatContentData() {
     _chatMessagesNotifier.value = _messages;
-    _inputProcessingStateNotifier.value = _inputProcessingState;
+    _publishProcessingState();
     final previousContentData = _chatContentDataNotifier.value;
     _chatContentDataNotifier.value = _currentChatContentData(
       pendingQueueMessages: previousContentData.pendingQueueMessages,

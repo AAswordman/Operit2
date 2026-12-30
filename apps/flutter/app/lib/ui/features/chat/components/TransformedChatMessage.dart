@@ -83,11 +83,16 @@ class MessageTransformCache {
         existing != null &&
         identical(existing.source, message) &&
         existing.depthAnchor == depthAnchor;
+    final previous = existing?.snapshot.value.data;
     final entry = unchanged
         ? existing
         : _MessageProjection(
             message,
-            existing?.snapshot.value.data,
+            previous != null &&
+                    showsOnlyResponseBubbles(message) &&
+                    !showsOnlyResponseBubbles(previous)
+                ? null
+                : previous,
             depthAnchor,
           );
     if (!unchanged && existing != null && existing.mounts == 0) {
@@ -152,16 +157,16 @@ class MessageTransformCache {
     for (final entry in entries) {
       entry.revision = _revision;
       final generation = ++entry.generation;
-      final hasText = entry.source.parts.any(
-        (part) =>
-            part.kind == core_proxy.MessagePartKind.markdown ||
-            part.kind == core_proxy.MessagePartKind.thinking,
-      );
-      if (usesLiveStream(entry.source) ||
-          (!hasText &&
-              !entry.source.pluginExtensions.containsKey(
-                responsePresentationExtension,
-              ))) {
+      final source = entry.source;
+      final hasDisplayContent = showsOnlyResponseBubbles(source)
+          ? readChatResponsePresentation(source)!.bubbles.isNotEmpty
+          : source.pluginExtensions.containsKey(responsePresentationExtension) ||
+              source.parts.any(
+                (part) =>
+                    part.kind == core_proxy.MessagePartKind.markdown ||
+                    part.kind == core_proxy.MessagePartKind.thinking,
+              );
+      if (usesLiveStream(source) || !hasDisplayContent) {
         entry.snapshot.value = AsyncSnapshot.withData(
           ConnectionState.done,
           entry.source,

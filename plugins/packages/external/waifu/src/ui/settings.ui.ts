@@ -1,143 +1,229 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../types/v200/compose-dsl";
+import { satinControls, satinSlider } from "../ui-satin.js";
+import type { ComposeDslContext, ComposeNode } from "../../../../../types/v201/compose-dsl";
 import { callAdmin } from "../admin.js";
-import type { Mode, ModeContext } from "../mode.js";
+import type { Mode, ModeEntry } from "../mode.js";
 import type { Settings } from "../api.js";
 import { emotionNames, format, list, text } from "../lang.js";
 
-/** Recreates the role-bound Operit1 settings with native cards and direct manipulation. */
+type Tab = "chatMode" | "stickers" | "selfie";
+interface Editor {
+  target: ModeEntry;
+  mode: Mode;
+  tab: Tab;
+  category: string;
+  imageUrl: string;
+  previews: Record<string, string[]>;
+}
+interface View { entries: ModeEntry[] | null; editor: Editor | null; busy: boolean; error: string }
+const icons = { card: "Face", group: "Groups", model: "ChatBubbleOutline" };
+
+/** Lists Waifu roles independently of the active chat and edits one selection at a time. */
 export default function screen(ctx: ComposeDslContext): ComposeNode {
-  const [context, setContext] = ctx.useState<ModeContext | null>("context", null);
-  const current = ctx.useRef<ModeContext | null>("current", null);
-  const saves = ctx.useRef<Promise<void>>("saves", Promise.resolve());
-  const revision = ctx.useRef("revision", 0);
-  const [status, setStatus] = ctx.useState("status", "");
-  const [error, setError] = ctx.useState("error", "");
-  const [page, setPage] = ctx.useState("page", "settings");
-  const [category, setCategory] = ctx.useState("category", "happy");
-  const [imageUrl, setImageUrl] = ctx.useState("imageUrl", "");
-  const [previews, setPreviews] = ctx.useState<Record<string, string[]>>("previews", {});
-  const colors = ctx.MaterialTheme.colorScheme;
-  const emotions = emotionNames();
+  const [view, setView] = ctx.useState<View>("waifu-roles", { entries: null, editor: null, busy: false, error: "" });
+  const live = ctx.useRef("waifu-roles-live", view);
+  live.current = view;
+  const { UI } = ctx, colors = ctx.MaterialTheme.colorScheme;
+  const { section, note, field, tile, toggle, action, rowStyle, badge, segmented, divider, outline, surface } = satinControls(ctx, !view.busy);
 
-  /** Loads the current character binding through the authoritative settings channel. */
-  async function load(): Promise<void> {
-    try { const value = await callAdmin({ action: "mode.get" }); current.current = value; setContext(value); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+  /** Keeps successive field events on the same live draft between renders. */
+  function patch(changes: Partial<View>): void {
+    live.current = { ...live.current, ...changes };
+    setView(live.current);
   }
+  /** Keeps the target stable during reads, file selection and writes. */
+  async function run(work: () => Promise<void>): Promise<void> {
+    if (live.current.busy) return;
+    patch({ busy: true, error: "" });
+    try { await work(); }
+    catch (failure) { patch({ error: failure instanceof Error ? failure.message : String(failure) }); }
+    finally { patch({ busy: false }); }
+  }
+  /** Loads the picker without changing the character plugin's active selection. */
+  function load(): Promise<void> {
+    return run(async () => patch({ entries: await callAdmin({ action: "mode.list" }) }));
+  }
+  /** Opens an isolated copy for the requested card, group or model. */
+  function open(target: ModeEntry): Promise<void> {
+    return run(async () => {
+      const mode = await callAdmin({ action: "mode.read", selection: target.selection });
+      patch({ editor: { target, mode, tab: "chatMode", category: "happy", imageUrl: "", previews: {} } });
+    });
+  }
+  /** Updates the matching row with the saved switch and reply mode. */
+  function saved(selection: string, mode: Mode): void {
+    patch({ entries: live.current.entries!.map(item => item.selection === selection ? { ...item, enabled: mode.enabled, replyMode: mode.replyMode } : item), editor: null });
+  }
+  /** Uses the character plugin's display avatar when one is assigned. */
+  function avatar(target: ModeEntry): ComposeNode {
+    return target.avatarUri ? UI.Image({ uri: target.avatarUri, width: 28, height: 28, contentScale: "crop",
+      modifier: ctx.Modifier.clip({ cornerRadius: 14 }), contentDescription: target.name }) : badge(icons[target.kind], 28);
+  }
+  /** Renders a settings entry with a separate immediate switch. */
+  function role(target: ModeEntry): ComposeNode {
+    const { selection, enabled } = target;
+    const status = text(enabled ? target.replyMode : "disabled");
+    return tile(`role-${selection}`, avatar(target), target.name, target.active ? `${text("current")} · ${status}` : status, [
+      UI.IconButton({ key: `edit-${selection}`, icon: "Tune", width: 32, height: 32, tooltip: format("roleSettings", target.name),
+        enabled: !view.busy, onClick: () => open(target) }),
+      UI.Switch({ key: `switch-${selection}`, checked: enabled, enabled: !view.busy, width: 36, height: 24,
+        onCheckedChange: value => run(async () => saved(selection, await callAdmin({ action: "mode.enable", selection, enabled: value }))) }),
+    ], () => open(target), enabled);
+  }
+  const error = view.error ? [UI.Text({ text: view.error, color: colors.error, fontSize: 12, paddingBottom: 8 })] : [];
+  const home: ComposeNode[] = view.editor ? [] : [...error];
+  if (view.entries) {
+    for (const kind of ["card", "group", "model"] as const) {
+      const entries = view.entries.filter(entry => entry.kind === kind);
+      if (entries.length) home.push(section(kind, text(kind === "card" ? "cards" : kind === "group" ? "groups" : "modelChat"), icons[kind], [], entries.map(role)));
+    }
+  } else if (!view.error) home.push(note(text("loading")));
+  const layers = [UI.LazyColumn({ key: "roles", fillMaxSize: true, padding: 12 }, home)];
+  if (view.editor) layers.push(editorDialog(view.editor));
+  return UI.Box({ key: "role-settings", fillMaxSize: true, onLoad: load }, layers);
 
-  /** Saves complete edits in order while preserving immediate local form interaction. */
+  /** Applies form changes locally until the editor's save action succeeds. */
   function update(changes: Partial<Mode>, settings: Partial<Settings> = {}): void {
-    const previous = current.current;
-    if (previous === null) throw new Error("Waifu settings are not loaded");
-    const mode = { ...previous.mode, ...changes, settings: { ...previous.mode.settings, ...settings } };
-    const next = { ...previous, mode };
-    current.current = next; setContext(next); setError(""); setStatus(text("saving"));
-    const version = ++revision.current;
-    saves.current = saves.current.then(async () => {
-      await callAdmin({ action: "mode.set", selection: next.target.selection, mode });
-      if (version === revision.current) setStatus(text("saved"));
-    }).catch(failure => { setStatus(""); setError(failure instanceof Error ? failure.message : String(failure)); });
+    const editor = live.current.editor;
+    if (!editor || live.current.busy) return;
+    const mode = { ...editor.mode, ...changes, settings: { ...editor.mode.settings, ...settings } };
+    patch({ editor: { ...editor, mode }, error: "" });
+  }
+  /** Closes the editor without publishing unsaved settings. */
+  function close(): void {
+    if (!live.current.busy) patch({ editor: null, error: "" });
+  }
+  /** Saves all three tabs together under the ID captured when opening the editor. */
+  function save(): Promise<void> {
+    return run(async () => {
+      const { target: { selection }, mode } = live.current.editor!;
+      saved(selection, await callAdmin({ action: "mode.set", selection, mode }));
+    });
+  }
+  /** Resolves packaged images only when the sticker tab is first opened. */
+  function selectTab(tab: Tab): void | Promise<void> {
+    const editor = live.current.editor!;
+    if (tab === "stickers" && editor.tab !== tab) return run(async () => {
+      const previews = await callAdmin({ action: "emoji.previews", emojis: editor.mode.settings.emojis });
+      patch({ editor: { ...editor, tab, previews } });
+    });
+    patch({ editor: { ...editor, tab } });
+  }
+  /** Matches the memory editor's fixed header, tabs, scrollable body and footer. */
+  function editorDialog(editor: Editor): ComposeNode {
+    const { target, tab, mode } = editor;
+    const shape = { cornerRadius: 20 };
+    const body = tab === "chatMode" ? chatForm(mode) : tab === "stickers" ? stickersForm(editor) : selfieForm(mode.settings);
+    return UI.Dialog({ key: `editor-${target.selection}`, closeOnDismissRequest: false, onDismissRequest: close,
+      containerColor: colors.surface.copy({ alpha: 0 }), properties: { fullscreen: true, usePlatformDefaultWidth: false, dismissOnClickOutside: false } },
+      UI.Surface({ width: 560, height: 570, color: surface, shape, modifier: ctx.Modifier.padding(16, 20).border(1, outline, shape) },
+        UI.Column({ fillMaxSize: true }, [
+          UI.Row({ fillMaxWidth: true, paddingStart: 18, paddingEnd: 14, paddingTop: 13, paddingBottom: 11, verticalAlignment: "center", spacing: 10 }, [
+            avatar(target), UI.Text({ text: format("roleSettings", target.name), weight: 1, fontSize: 15, fontWeight: "700", maxLines: 2, overflow: "ellipsis" }),
+            UI.IconButton({ icon: "Close", tooltip: text("close"), width: 30, height: 30, enabled: !view.busy, onClick: close }),
+          ]), divider(),
+          UI.Box({ fillMaxWidth: true, paddingHorizontal: 16, paddingVertical: 10 },
+            segmented<Tab>("tab", ["chatMode", "stickers", "selfie"], tab, text, selectTab)),
+          UI.LazyColumn({ key: `form-${tab}`, weight: 1, fillMaxWidth: true, paddingHorizontal: 16, paddingVertical: 6 }, body),
+          ...error, divider(),
+          UI.Row({ fillMaxWidth: true, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 12, horizontalArrangement: "end", spacing: 8 }, [
+            UI.TextButton({ text: text("close"), enabled: !view.busy, onClick: close }),
+            UI.Button({ key: "save-role", text: text("save"), enabled: !view.busy, onClick: save }),
+          ]),
+        ])));
   }
 
-  /** Resolves image previews through packaged resources without exposing resource identifiers. */
-  async function showEmojis(): Promise<void> {
-    if (current.current === null) return;
-    try { setPreviews(await callAdmin({ action: "emoji.previews", emojis: current.current.mode.settings.emojis })); setPage("emojis"); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
-  }
-
-  /** Replaces one category while keeping the same role-bound image configuration. */
-  async function imagesChanged(images: string[]): Promise<void> {
-    if (current.current === null) return;
-    const emojis = { ...current.current.mode.settings.emojis };
-    if (images.length === 0) delete emojis[category]; else emojis[category] = images;
-    update({}, { emojis });
-    setPreviews(await callAdmin({ action: "emoji.previews", emojis }));
-  }
-
-  /** Imports selected image files into plugin-owned durable Host storage. */
-  async function importImages(): Promise<void> {
-    try {
-      const picked = await ctx.openFilePicker({ picker: "image", allowMultiple: true, mimeTypes: ["image/*"] });
-      if (picked.cancelled) return;
-      const files = picked.files.map(file => {
-        if (file.name === undefined) throw new Error(text("missingFileName"));
-        return { path: file.path, name: file.name };
-      });
-      const paths = await callAdmin({ action: "emoji.import", files });
-      const existing = current.current!.mode.settings.emojis[category];
-      await imagesChanged(existing === undefined ? paths : [...existing, ...paths]);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
-  }
-
-  /** Creates a Material settings card with a consistent icon, title and body. */
-  function card(icon: string, title: string, children: ComposeNode[], highlight = false): ComposeNode {
-    return ctx.UI.Card({ fillMaxWidth: true, containerColor: highlight ? colors.secondaryContainer : colors.surfaceContainerLow, shape: { cornerRadius: 16 } },
-      ctx.UI.Column({ padding: 16, spacing: 12, fillMaxWidth: true }, [
-        ctx.UI.Row({ spacing: 12, verticalAlignment: "center" }, [ctx.UI.Icon({ name: icon, size: 22, tint: colors.primary }), ctx.UI.Text({ text: title, style: "titleMedium" })]), ...children,
-      ]));
-  }
-
-  /** Renders explanatory text using the theme's secondary foreground. */
-  function description(text: string): ComposeNode { return ctx.UI.Text({ text, style: "bodyMedium", color: colors.onSurfaceVariant }); }
-
-  /** Renders a full-width native switch with its original explanatory copy. */
-  function toggle(title: string, text: string, checked: boolean, onCheckedChange: (value: boolean) => void, enabled = true): ComposeNode {
-    return ctx.UI.Row({ fillMaxWidth: true, horizontalArrangement: "spaceBetween", verticalAlignment: "center", spacing: 16 }, [
-      ctx.UI.Column({ weight: 1, spacing: 4 }, [ctx.UI.Text({ text: title, style: "titleMedium" }), description(text)]),
-      ctx.UI.Switch({ checked, onCheckedChange, enabled }),
-    ]);
-  }
-
-  if (context === null) return ctx.UI.Column({ fillMaxSize: true, padding: 24, spacing: 16, onLoad: load }, [description(text("loading")), ctx.UI.Text({ text: error, color: colors.error })]);
-  const { mode, target } = context, settings = mode.settings;
-  const feedback = [ctx.UI.Text({ text: error, color: colors.error }), description(status)];
-
-  if (page === "emojis") {
-    const images = settings.emojis[category];
-    const sources = images === undefined ? [] : images;
-    const previewImages = previews[category];
-    return ctx.UI.LazyColumn({ fillMaxSize: true, padding: 16, spacing: 12 }, [
-      ctx.UI.Row({ spacing: 8, verticalAlignment: "center" }, [ctx.UI.IconButton({ icon: "ArrowBack", onClick: () => setPage("settings") }), ctx.UI.Text({ text: text("manageStickers"), style: "headlineSmall" })]),
-      description(format("stickersForTarget", target.name)),
-      ctx.UI.FlowRow({ spacing: 8, fillMaxWidth: true }, Object.entries(emotions).map(([key, title]) => (key === category ? ctx.UI.Button : ctx.UI.OutlinedButton)({ text: title, onClick: () => setCategory(key) }))),
-      card("EmojiEmotions", format("categoryImageCount", emotions[category], sources.length), [
-        ctx.UI.Button({ text: text("importFromDevice"), onClick: importImages }),
-        ctx.UI.TextField({ label: text("imageUrlLabel"), value: imageUrl, onValueChange: setImageUrl, singleLine: true, fillMaxWidth: true }),
-        ctx.UI.Button({ text: text("addImageUrl"), enabled: imageUrl.trim() !== "", onClick: async () => {
-          try {
-            const url = imageUrl.trim();
-            if (!/^https?:\/\/[^\s<>]+$/u.test(url)) throw new Error(text("invalidImageUrl"));
-            await imagesChanged([...sources, url]); setImageUrl("");
-          } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
-        } }),
+  /** Selects how replies are split while keeping one shared set of chat options. */
+  function chatForm(mode: Mode): ComposeNode[] {
+    const settings = mode.settings;
+    return [
+      section("waifu", text("waifuMode"), "Face", [], [
+        toggle("waifu-enabled", text("enableWaifu"), mode.enabled, enabled => update({ enabled }), text("enableWaifuDescription"), "ChatBubbleOutline"),
+        UI.Text({ text: text("replyMode"), fontSize: 12.2, fontWeight: "500", color: colors.onSurface }),
+        segmented<Mode["replyMode"]>("reply-mode", ["sentence", "ai"], mode.replyMode, text, replyMode => update({ replyMode })),
+        note(text("replyModeDescription")),
+        toggle("remove-punctuation", text("removeTrailingPunctuation"), settings.removePunctuation, removePunctuation => update({}, { removePunctuation }), text("removePunctuationDescription"), "TextFields"),
       ]),
-      ctx.UI.FlowRow({ spacing: 12, fillMaxWidth: true }, sources.map((_source, index) => ctx.UI.Card({ width: 140 }, ctx.UI.Column({ padding: 8, spacing: 4 }, [
-        ctx.UI.Image({ uri: previewImages![index], width: 124, height: 124, contentScale: "fit", contentDescription: format("emojiImageAlt", emotions[category], index + 1) }),
-        ctx.UI.TextButton({ text: text("remove"), onClick: () => imagesChanged(sources.filter((_image, position) => position !== index)) }),
-      ])))), ...feedback,
-    ]);
+      section("merge", text("mergeSending"), "Forum", [], [
+        toggle("merge-enabled", text("mergeConsecutive"), mode.mergeSend, mergeSend => update({ mergeSend }), text("mergeConsecutiveDescription"), "ChatBubbleOutline"),
+        ...(mode.mergeSend ? [satinSlider(ctx, "merge-delay", format("mergeWait", (mode.mergeDelayMs / 1000).toFixed(1)), "Schedule",
+          mode.mergeDelayMs, 500, 10000, 95, mergeDelayMs => update({ mergeDelayMs }))] : []),
+      ]),
+      section("typing", text("typingSpeed"), "Speed", [], [
+        UI.Row({ fillMaxWidth: true, verticalAlignment: "center", spacing: 8 }, [
+          note(text("fast")), UI.Box({ weight: 1 }, satinSlider(ctx, "typing-delay", format("typingRate", (1000 / settings.charDelayMs).toFixed(1)),
+            "Schedule", settings.charDelayMs, 200, 1000, 40, charDelayMs => update({}, { charDelayMs }))), note(text("slow")),
+        ]), note(format("charDelayDetail", settings.charDelayMs)),
+      ]),
+      section("prompt", text("customPrompt"), "EditNote", [], [
+        field("custom-prompt", text("additionalPromptLabel"), settings.customPrompt, customPrompt => update({}, { customPrompt }), 4),
+        note(text("additionalPromptDescription")),
+      ]),
+      section("guide", text("modeGuide"), "Info", [], [note(text("modeGuideDescription"))]),
+    ];
   }
-
-  return ctx.UI.LazyColumn({ fillMaxSize: true, padding: 16, spacing: 12 }, [
-    card("Face", text("waifuMode"), [description(text("waifuModeDescription"))], true),
-    card("Link", text("bindToCharacter"), [ctx.UI.Text({ text: target.name, style: "titleMedium", color: colors.primary }), description(text("bindToCharacterDescription"))], true),
-    card("ChatBubbleOutline", text("chatMode"), [toggle(text("enableWaifu"), text("enableWaifuDescription"), mode.enabled, enabled => update({ enabled }))]),
-    card("Forum", text("mergeSending"), [toggle(text("mergeConsecutive"), text("mergeConsecutiveDescription"), mode.mergeSend, mergeSend => update({ mergeSend })),
-      ...(mode.mergeSend ? [description(format("mergeWait", (mode.mergeDelayMs / 1000).toFixed(1))), ctx.UI.Slider({ min: 500, max: 10000, divisions: 95, value: mode.mergeDelayMs, label: `${mode.mergeDelayMs} ms`, onValueChange: value => update({ mergeDelayMs: Math.round(value) }) })] : []),
-    ]),
-    card("Speed", text("typingSpeed"), [description(format("typingRate", (1000 / settings.charDelayMs).toFixed(1))),
-      ctx.UI.Row({ verticalAlignment: "center", spacing: 8 }, [description(text("fast")), ctx.UI.Slider({ weight: 1, min: 200, max: 1000, divisions: 40, value: settings.charDelayMs, label: `${settings.charDelayMs} ms`, onValueChange: value => update({}, { charDelayMs: Math.round(value) }) }), description(text("slow"))]),
-      description(format("charDelayDetail", settings.charDelayMs)),
-    ]),
-    card("TextFields", text("removeTrailingPunctuation"), [toggle(text("removePunctuation"), text("removePunctuationDescription"), settings.removePunctuation, removePunctuation => update({}, { removePunctuation }))]),
-    card("EditNote", text("customPrompt"), [description(text("customPromptDescription")), ctx.UI.TextField({ label: text("additionalPromptLabel"), value: settings.customPrompt, onValueChange: customPrompt => update({}, { customPrompt }), singleLine: false, minLines: 4, maxLines: 8, fillMaxWidth: true }), description(text("additionalPromptDescription"))]),
-    card("EmojiEmotions", text("stickers"), [toggle(text("enableStickers"), text("enableStickersDescription"), settings.enableEmoticons, enableEmoticons => update({}, { enableEmoticons })), description(format("availableEmotions", list(Object.entries(emotions).filter(([key]) => settings.emojis[key] !== undefined).map(([, title]) => title))))]),
-    ctx.UI.Card({ fillMaxWidth: true, modifier: ctx.Modifier.clickable(showEmojis) }, ctx.UI.Row({ padding: 16, spacing: 12, verticalAlignment: "center" }, [ctx.UI.Icon({ name: "PhotoLibrary", tint: colors.primary }), ctx.UI.Column({ weight: 1, spacing: 4 }, [ctx.UI.Text({ text: text("manageStickers"), style: "titleMedium" }), description(text("manageStickersDescription"))]), ctx.UI.Icon({ name: "ChevronRight" })])),
-    card("PhotoCamera", text("selfie"), [toggle(text("enableSelfie"), text("enableSelfieDescription"), settings.enableSelfie, enableSelfie => update({}, { enableSelfie })),
-      ...(settings.enableSelfie ? [ctx.UI.TextField({ label: text("selfiePromptLabel"), value: settings.selfiePrompt, onValueChange: selfiePrompt => update({}, { selfiePrompt }), singleLine: false, minLines: 4, maxLines: 8, fillMaxWidth: true }), description(text("selfiePromptDescription"))] : []),
-    ]),
-    card("Info", text("modeGuide"), [description(text("modeGuideDescription"))]),
-    ...feedback,
-  ]);
+  /** Keeps selfie appearance settings private to the selected role. */
+  function selfieForm(settings: Settings): ComposeNode[] {
+    return [section("selfie", text("selfie"), "PhotoCamera", [], [
+      toggle("selfie-enabled", text("enableSelfie"), settings.enableSelfie, enableSelfie => update({}, { enableSelfie }), text("enableSelfieDescription"), "PhotoCamera"),
+      ...(settings.enableSelfie ? [field("selfie-prompt", text("selfiePromptLabel"), settings.selfiePrompt, selfiePrompt => update({}, { selfiePrompt }), 4),
+        note(text("selfiePromptDescription"))] : []),
+    ])];
+  }
+  /** Edits the selected role's sticker categories and previews in the same draft. */
+  function stickersForm(editor: Editor): ComposeNode[] {
+    const { category, imageUrl, mode, target, previews } = editor;
+    const { settings } = mode, emotions = emotionNames();
+    const sources = settings.emojis[category] ?? [];
+    /** Updates the category and its displayed images together. */
+    function replace(images: string[], displayed: string[], url: string): void {
+      const emojis = { ...settings.emojis };
+      if (images.length) emojis[category] = images; else delete emojis[category];
+      patch({ editor: { ...editor, mode: { ...mode, settings: { ...settings, emojis } }, imageUrl: url,
+        previews: { ...previews, [category]: displayed } }, error: "" });
+    }
+    /** Imports picked image files into the plugin's image directory. */
+    function importImages(): Promise<void> {
+      return run(async () => {
+        const picked = await ctx.openFilePicker({ picker: "image", allowMultiple: true, mimeTypes: ["image/*"] });
+        if (picked.cancelled) return;
+        const files = picked.files.map(file => {
+          if (file.name === undefined) throw new Error(text("missingFileName"));
+          return { path: file.path, name: file.name };
+        });
+        const paths = await callAdmin({ action: "emoji.import", files });
+        replace([...sources, ...paths], [...(previews[category] ?? []), ...paths], imageUrl);
+      });
+    }
+    /** Adds a validated remote URL to the current draft. */
+    function addUrl(): void {
+      const url = imageUrl.trim();
+      if (!/^https?:\/\/[^\s<>]+$/u.test(url)) return patch({ error: text("invalidImageUrl") });
+      replace([...sources, url], [...(previews[category] ?? []), url], "");
+    }
+    return [
+      section("emotions", text("manageStickers"), "EmojiEmotions", [], [
+        toggle("stickers-enabled", text("enableStickers"), settings.enableEmoticons, enableEmoticons => update({}, { enableEmoticons }), text("enableStickersDescription"), "Face"),
+        note(format("stickersForTarget", target.name)),
+        UI.FlowRow({ spacing: 6, runSpacing: 6, fillMaxWidth: true }, Object.entries(emotions).map(([key, title]) => {
+          const selected = key === category;
+          return UI.Row({ key, paddingVertical: 7, paddingHorizontal: 12, ...rowStyle(selected),
+            ...(!view.busy ? { onClick: () => patch({ editor: { ...editor, category: key } }) } : {}) },
+            UI.Text({ text: title, fontSize: 12, fontWeight: selected ? "600" : "500", color: selected ? colors.primary : colors.onSurfaceVariant }));
+        })),
+        note(format("availableEmotions", list(Object.keys(emotions).filter(key => settings.emojis[key] !== undefined).map(key => emotions[key])))),
+      ]),
+      section("library", format("categoryImageCount", emotions[category], sources.length), "PhotoLibrary", [], [
+        field("image-url", text("imageUrlLabel"), imageUrl, value => patch({ editor: { ...editor, imageUrl: value } })),
+        UI.FlowRow({ fillMaxWidth: true, spacing: 8, runSpacing: 6 }, [
+          action(text("importFromDevice"), importImages), action(text("addImageUrl"), addUrl, imageUrl.trim() !== ""),
+        ]),
+        UI.FlowRow({ spacing: 8, runSpacing: 8, fillMaxWidth: true }, sources.map((_source, index) =>
+          UI.Column({ padding: 5, spacing: 4, horizontalAlignment: "center", ...rowStyle(false) }, [
+            UI.Image({ uri: previews[category][index], width: 76, height: 76, contentScale: "fit", contentDescription: format("emojiImageAlt", emotions[category], index + 1) }),
+            UI.TextButton({ text: text("remove"), enabled: !view.busy, compact: true, contentColor: colors.error,
+              onClick: () => replace(sources.filter((_, i) => i !== index), previews[category].filter((_, i) => i !== index), imageUrl) }),
+          ]))),
+      ]),
+    ];
+  }
 }

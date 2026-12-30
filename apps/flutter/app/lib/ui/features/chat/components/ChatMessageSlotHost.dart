@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 
+import '../../../common/ChatResponsePresentation.dart';
 import '../../../common/contributions/EmbeddedPluginSurfaceCatalog.dart';
 import '../../../common/contributions/EmbeddedPluginSurfaceHost.dart';
 import '../viewmodel/ChatViewModel.dart';
@@ -15,7 +16,9 @@ Map<String, Object?> pluginMessageState(ChatUiMessage message) =>
       'variantIndex': message.selectedVariantIndex,
       'variantCount': message.variantCount,
       'sender': message.sender,
-      'parts': [for (final part in message.parts) part.toJson()],
+      'parts': [
+        for (final part in responseDisplayParts(message)) part.toJson(),
+      ],
     };
 
 /// Hosts plugin-owned content after a message without interpreting tool results.

@@ -3600,6 +3600,7 @@
   "apiErrorModelConfigMessage": "La configuration du modèle a échoué. Consultez l’erreur d’origine pour plus de détails.",
   "apiErrorModelExistsMessage": "Le modèle « {modelId} » a déjà été ajouté au fournisseur « {providerName} ».",
   "chatCopyMessage": "Copier le message",
+  "chatViewOriginalReply": "Voir la réponse d’origine",
   "chatEditResend": "Modifier et renvoyer",
   "chatRollbackHere": "Revenir à cet état",
   "chatRegenerate": "Régénérer",

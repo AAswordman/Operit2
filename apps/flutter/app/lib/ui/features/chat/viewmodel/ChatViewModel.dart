@@ -14,6 +14,7 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'WorkspaceFileModels.dart';
 import '../../../../core/proxy/ToolArguments.dart';
+import '../../../common/ChatResponsePresentation.dart';
 
 typedef ChatMessageLocatorPreview = core_proxy.ChatMessageLocatorPreview;
 typedef WorkspaceFileChange = core_proxy.WorkspaceFileChange;
@@ -836,6 +837,11 @@ extension ChatMessagePresentation on core_proxy.ChatMessage {
 
   /// Returns text from Core-owned parts rendered directly in the transcript.
   String get displayText {
+    if (showsOnlyResponseBubbles(this)) {
+      return readChatResponsePresentation(this)!.bubbles
+          .map((bubble) => bubble.map((part) => part.content).join())
+          .join('\n');
+    }
     final orderedParts = parts.toList(growable: false)
       ..sort((left, right) => left.sequence.compareTo(right.sequence));
     return orderedParts
@@ -852,7 +858,11 @@ extension ChatMessagePresentation on core_proxy.ChatMessage {
   String get copySourceText => displayText;
 
   /// Reconstructs the complete assistant protocol markup from Core parts.
-  String get assistantProtocolMarkup {
+  String get assistantProtocolMarkup =>
+      assistantReplySource(showThinkingProcess: true);
+
+  /// Reconstructs the stored reply with optional thinking for read-only inspection.
+  String assistantReplySource({required bool showThinkingProcess}) {
     final orderedParts = parts.toList(growable: false)
       ..sort((left, right) => left.sequence.compareTo(right.sequence));
     final markup = StringBuffer();
@@ -861,6 +871,7 @@ extension ChatMessagePresentation on core_proxy.ChatMessage {
         case core_proxy.MessagePartKind.markdown:
           markup.write(part.content);
         case core_proxy.MessagePartKind.thinking:
+          if (!showThinkingProcess) continue;
           markup
             ..write('<think>')
             ..write(part.content)

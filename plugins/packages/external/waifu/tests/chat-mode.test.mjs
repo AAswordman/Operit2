@@ -7,12 +7,15 @@ function runtime(options = {}) {
   const time = clock(), configs = new Map(), handlers = {}, apis = {}, channels = new Map(), records = [], requests = [], toasts = [];
   const bindings = { alice: "card:alice", bob: "card:bob", ...options.bindings };
   const ToolPkg = {
+    getLocalDataDir: () => "/device/waifu",
     ipc: { on(name, handler) { channels.set(name, handler); }, async call(name, payload) { return channels.get(name)(payload); } },
     async callDependency(owner, method, input) {
       assert.equal(owner, "com.operit.character_cards");
       switch (method) {
         case "activePrompt.get": return { CharacterCard: { id: "alice" } };
         case "character.get": return { id: input.id, name: "Alice" };
+        case "character.list": return [{ id: "bob", name: "Bob" }, { id: "alice", name: "Alice", avatarUri: "/alice.png" }];
+        case "group.list": return [{ id: "bob", name: "Team" }];
         case "chat.configuration.binding.find": {
           if (options.bindingError) throw options.bindingError;
           const selection = bindings[input.chatId];
@@ -30,7 +33,13 @@ function runtime(options = {}) {
     registerSystemPromptComposeHook({ function: handler }) { handlers.prompt = handler; },
     registerToolboxUiModule({ screen }) { handlers.screen = screen; },
   };
-  const Tools = { Chat: {
+  const Tools = { Storage: { dataStore: { async open() {
+    return {
+      async data() { return configs; },
+      async edit(change) { change(configs); },
+    };
+  } } }, Chat: {
+    ...options.chat,
     /** Cancels only the explicit controlled native send used by truncation tests. */
     async cancel(chatId) {
       if (options.cancel === undefined) throw new Error("Unprovided native cancellation");
@@ -58,7 +67,7 @@ function runtime(options = {}) {
   }, System: { async toast(message) { toasts.push(message); } } };
   const PluginConfig = { async use(name, defaults) { if (!configs.has(name)) configs.set(name, defaults); return configs.get(name); }, async flush() {} };
   load("main", { ToolPkg, Tools, PluginConfig, getLang: () => options.lang ?? "zh-CN", ...time }).registerToolPkg();
-  return { handlers, apis, time, configs, records, requests, toasts, bindings,
+  return { handlers, apis, time, configs, records, requests, toasts, bindings, ToolPkg,
     admin: request => channels.get("waifu.settings")(request),
     async enable(changes = {}) {
       const context = await channels.get("waifu.settings")({ action: "mode.get" });
@@ -292,8 +301,9 @@ function context() {
   const ctx = {
     useState(key, initial) { if (!values.has(key)) values.set(key, initial); return [values.get(key), value => values.set(key, value)]; },
     useRef(key, initial) { if (!refs.has(key)) refs.set(key, { current: initial }); return refs.get(key); },
-    MaterialTheme: { colorScheme: new Proxy({}, { get(_target, key) { return String(key); } }) },
-    Modifier: { clickable(onClick) { return { onClick }; } },
+    Theme: { getCurrent: () => ({ brightness: "light" }) },
+    MaterialTheme: { colorScheme: new Proxy({}, { get(_target, key) { return { key, copy: props => ({ key, ...props }) }; } }) },
+    Modifier: { padding() { return this; }, border() { return this; }, clip() { return this; }, alpha() { return this; } },
     UI: new Proxy({}, { get(_target, type) { return (props, children = []) => ({ type, props, children: Array.isArray(children) ? children : [children] }); } }),
   };
   return ctx;
@@ -302,30 +312,66 @@ function context() {
 /** Flattens the real native node tree for UI interaction assertions. */
 function nodes(tree) { return [tree, ...tree.children.flatMap(nodes)]; }
 
-test("native settings restore role cards, direct switches and sliders without protocol or JSON forms", async () => {
+test("role picker pins the active card and saves only the selected role across all three tabs", async () => {
   const r = runtime(), ctx = context();
-  let tree = r.handlers.screen(ctx); await tree.props.onLoad(); tree = r.handlers.screen(ctx);
-  const all = nodes(tree), texts = all.map(node => node.props.text).filter(Boolean);
-  for (const label of ["Waifu 模式", "绑定到角色卡", "Alice", "合并发送", "打字速度", "自定义 Waifu 提示词", "管理自定义表情包", "自拍"]) assert.ok(texts.includes(label), label);
-  assert.ok(!texts.some(text => /QQBot|JSON|配置名称/.test(text)));
-  assert.ok(all.some(node => node.type === "Slider" && node.props.min === 200 && node.props.max === 1000));
-  assert.ok(!all.some(node => node.props.label === "角色外貌关键词"));
-  await all.find(node => node.type === "Switch").props.onCheckedChange(true); await settle();
-  assert.equal((await r.admin({ action: "mode.get" })).mode.enabled, true);
-  const manage = all.find(node => node.type === "Card" && node.props.modifier !== undefined);
-  await manage.props.modifier.onClick(); tree = r.handlers.screen(ctx);
-  const emojiNodes = nodes(tree);
-  assert.ok(emojiNodes.some(node => node.type === "Image"));
-  assert.ok(emojiNodes.some(node => node.props.text === "从设备导入图片"));
+  const view = () => nodes(r.handlers.screen(ctx));
+  const control = key => view().find(node => node.props.key === key).props;
+  await r.handlers.screen(ctx).props.onLoad();
+  const labels = view().map(node => node.props.text).filter(Boolean);
+  for (const label of ["角色卡设置", "当前使用 · 已关闭", "角色组设置", "Team", "模型对话"]) assert.ok(labels.includes(label), label);
+  assert.ok(!labels.includes("AI 分段对话"));
+  assert.ok(labels.indexOf("Alice") < labels.indexOf("Bob"));
+  assert.ok(view().some(node => node.props.uri === "/alice.png"));
+  assert.ok(!labels.some(label => /QQBot|JSON|配置名称|打字速度/.test(label)));
+  const bindings = () => r.configs.get("mode").bindings;
+  await control("role-card:bob").onClick();
+  assert.ok(view().some(node => node.props.text === "Bob · Waifu 设置"));
+  assert.equal(control("typing-delay").min, 200); assert.equal(control("typing-delay").max, 1000);
+  control("waifu-enabled").onCheckedChange(true);
+  control("reply-mode-ai").onClick();
+  control("custom-prompt").onValueChange("Bob only");
+  await control("tab-stickers").onClick();
+  assert.ok(view().some(node => node.type === "Image" && node.props.uri.startsWith("/host/resources/")));
+  assert.ok(view().some(node => node.props.text === "从设备导入图片"));
+  control("stickers-enabled").onCheckedChange(true);
+  view().find(node => node.props.text === "移除").props.onClick();
+  control("tab-selfie").onClick();
+  assert.ok(!view().some(node => node.props.label === "角色外貌关键词"));
+  control("selfie-enabled").onCheckedChange(true);
+  control("selfie-prompt").onValueChange("blue eyes");
+  assert.deepEqual(Object.keys(bindings()), []);
+  await control("save-role").onClick();
+  assert.deepEqual(Object.keys(bindings()), ["card:bob"]);
+  const bob = bindings()["card:bob"];
+  assert.equal(bob.replyMode, "ai");
+  assert.ok(view().some(node => node.props.text === "AI 自主分段"));
+  assert.equal(bob.enabled, true); assert.equal(bob.settings.customPrompt, "Bob only");
+  assert.equal(bob.settings.enableEmoticons, true); assert.equal(bob.settings.emojis.happy.length, 4);
+  assert.equal(bob.settings.selfiePrompt, "blue eyes");
+  assert.equal(control("switch-card:bob").checked, true);
+  assert.equal(control("switch-card:alice").checked, false);
+  await control("switch-card:bob").onCheckedChange(false);
+  assert.equal(bindings()["card:bob"].enabled, false);
+  await control("edit-card:bob").onClick();
+  assert.equal(control("custom-prompt").value, "Bob only");
+  control("custom-prompt").onValueChange("unsaved");
+  view().find(node => node.type === "Dialog").props.onDismissRequest();
+  assert.equal(bindings()["card:bob"].settings.customPrompt, "Bob only");
+  await control("switch-group:bob").onCheckedChange(true);
+  await control("switch-model:chat").onCheckedChange(true);
+  assert.equal(bindings()["group:bob"].enabled, true); assert.equal(bindings()["model:chat"].enabled, true);
+  assert.equal(bindings()["card:bob"].enabled, false);
+  assert.equal((await r.admin({ action: "mode.get" })).target.selection, "card:alice");
 });
-
 
 test("non-Chinese locales render English Waifu settings text instead of Chinese", async () => {
   const r = runtime({ lang: "en" }), ctx = context();
-  let tree = r.handlers.screen(ctx); await tree.props.onLoad(); tree = r.handlers.screen(ctx);
-  const all = nodes(tree), texts = all.map(node => node.props.text).filter(Boolean);
-  for (const label of ["Waifu Mode", "Bind to a character card", "Merged sending", "Typing speed", "Custom Waifu prompt", "Manage custom stickers", "Selfie"]) assert.ok(texts.includes(label), label);
-  assert.ok(!texts.some(text => /Waifu 模式|绑定到角色卡|合并发送|打字速度|自定义 Waifu 提示词|管理自定义表情包/.test(text)));
+  await r.handlers.screen(ctx).props.onLoad();
+  const view = () => nodes(r.handlers.screen(ctx));
+  await view().find(node => node.props.key === "role-card:alice").props.onClick();
+  const texts = view().map(node => node.props.text).filter(Boolean);
+  for (const label of ["Character cards", "Alice · Waifu settings", "Merged sending", "Typing speed", "Custom Waifu prompt", "Selfie"]) assert.ok(texts.includes(label), label);
+  assert.ok(!texts.some(text => /Waifu 模式|角色卡设置|合并发送|打字速度|自拍/.test(text)));
   const menu = await r.handlers.menu({ eventPayload: { action: "create", chatId: "alice" } });
   assert.equal(menu.toggles[0].title, "Waifu Mode");
 });
@@ -383,4 +429,56 @@ test("native response hook accepts structured JSON containing arrays", async () 
   const json = '{"publicQuestions":[],"publicGuidance":["check_extension","reload"]}';
   const result = await r.handlers.response(response("finished", json));
   assert.equal(result.bubbles.map(bubble => bubble.parts[0].content).join(""), json);
+});
+
+/** Exercises merged input, role prompts and publication in one real response lifecycle. */
+test("AI replies use the role, merge user bubbles and append only explicit tool batches", async () => {
+  const r = runtime(), chatId = "alice";
+  const { mode } = await r.admin({ action: "mode.get" });
+  await r.enable({ replyMode: "ai", mergeSend: true, mergeDelayMs: 500,
+    settings: { ...mode.settings, customPrompt: "role rules", removePunctuation: true, enableEmoticons: true, enableSelfie: true } });
+  const menu = await r.handlers.menu({ eventPayload: { action: "create", chatId } });
+  assert.deepEqual(plain(menu.toggles.map(item => item.id)), ["waifu.mode"]);
+  assert.equal((await r.handlers.input(input("hello", { toolsEnabled: false }))).action, "Block");
+  for (const message of ["在吗", "下班了", "好累"]) assert.equal((await r.handlers.input(input(message))).metadata.waifuMerged, true);
+  await r.time.advance(500); await settle();
+  assert.deepEqual(r.records.map(item => item.input.text), ["在吗", "下班了", "好累"]);
+  assert.equal(r.requests.length, 1); assert.equal(r.requests[0].kind, "continue");
+  assert.deepEqual(plain(await r.handlers.response(response("started"))), { bubblesOnly: true });
+  const { systemPrompt } = await r.handlers.prompt({ event: "after_compose_system_prompt", eventPayload: { chatId, systemPrompt: "Role", toolsEnabled: true } });
+  for (const value of ["role rules", "<emotion>", mode.settings.selfiePrompt, "waifu:show_messages"]) assert.ok(systemPrompt.includes(value));
+  const session_id = /session_id 固定为 ([^；]+)/.exec(systemPrompt)[1];
+  const tool = load("tools", { ToolPkg: r.ToolPkg, getChatId: () => chatId });
+  const batch = { session_id, message_id: "one", segments_json: JSON.stringify([{ text: "你好。辛苦啦！" }, { text: "<emotion>happy</emotion>" }, { text: "抱抱！" }]) };
+  const wrong = load("tools", { ToolPkg: r.ToolPkg, getChatId: () => "bob" });
+  await assert.rejects(wrong.show_messages(batch), /当前聊天/);
+  assert.deepEqual(plain(await tool.show_messages(batch)), { queued: 3 });
+  await tool.show_messages(batch);
+  await assert.rejects(tool.show_messages({ ...batch, segments_json: '[{"text":"different"}]' }), /message_id/);
+  const snapshot = response("snapshot", "", chatId, [part("原始正文"), part("工具记录", "tool_result")]);
+  const { bubbles } = await r.handlers.response(snapshot);
+  assert.equal(bubbles.length, 3); assert.equal(bubbles[0].parts[0].content, "你好。辛苦啦");
+  assert.equal(bubbles[1].parts[0].attributes.imageRole, "sticker");
+  assert.deepEqual(plain(bubbles.map(item => item.delayMs)), [0, 0, 500]);
+  assert.equal((await r.handlers.response(snapshot)).bubbles.length, 0);
+  await tool.show_messages({ session_id, message_id: "two", segments_json: '[{"text":"再见！","delayMs":60}]' });
+  const last = await r.handlers.response(response("finished", "不展示的原始总结"));
+  assert.equal(last.bubbles.length, 1); assert.equal(last.bubbles[0].parts[0].content, "再见"); assert.equal(last.bubbles[0].delayMs, 60);
+  await r.handlers.response(response("closed"));
+  await assert.rejects(tool.show_messages(batch), /当前聊天/);
+  assert.equal(r.configs.has("state"), false);
+});
+
+/** Verifies that pre-selector roles retain their settings and current chat history. */
+test("legacy roles keep automatic sentence splitting and leave old child transcripts alone", async () => {
+  const r = runtime();
+  const settings = load("settings").defaultSettings();
+  r.configs.set("mode", { bindings: { "card:alice": { enabled: true, mergeSend: true, mergeDelayMs: 700, settings } } });
+  const oldState = { rules: [{ chatId: "alice", originalChatId: "old-child", enabled: true }] };
+  r.configs.set("state", oldState);
+  const { mode } = await r.admin({ action: "mode.get" });
+  assert.equal(mode.replyMode, "sentence"); assert.equal(mode.mergeDelayMs, 700);
+  assert.equal(await r.handlers.response(response("started")), true);
+  assert.equal((await r.handlers.response(response("finished", "你好。再见。"))).bubbles.length, 2);
+  assert.equal(r.configs.get("state"), oldState);
 });
