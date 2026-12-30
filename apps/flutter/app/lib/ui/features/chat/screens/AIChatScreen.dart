@@ -2474,7 +2474,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           rows.isEmpty)
         return;
       if (window.preview.isNotEmpty) return;
-      window.preview = rows.map(_snapshotMessage).toList(growable: false);
+      window.preview = rows.any((row) => row.contentStream != null)
+          ? rows.map(_snapshotMessage).toList(growable: false)
+          : rows;
       _publishChatContentData();
     }
 
@@ -2668,15 +2670,21 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _isMultiSelectMode = false;
       _selectedMessageTimestamps = const <int>{};
     });
-    // Let the drawer dispatch switchChat first, without waiting for its reply.
-    scheduleMicrotask(() {
+    void observeSelection() {
       if (mounted &&
           identical(ChatSelectionTransition.requests.value, request) &&
           _pendingChatSwitchTargetId == request.chatId) {
         _observeWindow(request.chatId);
       }
-    });
-    _scheduleChatSwitchLoading(request);
+    }
+    if (saved == null) {
+      scheduleMicrotask(observeSelection);
+      _scheduleChatSwitchLoading(request);
+    } else {
+      // Let the cached rows paint before initiating a second stream binding.
+      // The current-chat listener may already have bound it by then.
+      WidgetsBinding.instance.addPostFrameCallback((_) => observeSelection());
+    }
     _updateIncomingAttachmentReceiver();
   }
 

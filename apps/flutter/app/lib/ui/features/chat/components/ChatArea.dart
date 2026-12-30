@@ -337,8 +337,9 @@ class _ChatAreaState extends State<ChatArea>
                 child: CustomScrollView(
                   key: _scrollLayoutKey,
                   controller: _layoutScrollController,
-                  // Keep nearby rows ready for a fast scroll.
-                  cacheExtent: math.min(MediaQuery.sizeOf(context).height, 1200.0),
+                  // A read-only preview cannot scroll. Mount only visible rows
+                  // until selection is confirmed, then buffer nearby content.
+                  cacheExtent: widget.active ? 200.0 : 0.0,
                   // Chat history should stop hard at its boundaries. The
                   // platform default can use bouncing physics, which lets the
                   // transcript move past the bottom and snap back on release.
@@ -1927,12 +1928,16 @@ bool _sameLiveAiStreamForRender(
 
 /// Compares canonical message parts by value for message-row cache reuse.
 bool _sameMessagePartsForRender(ChatUiMessage left, ChatUiMessage right) {
-  if (left.parts.length != right.parts.length) {
+  final previous = left.parts;
+  final current = right.parts;
+  if (identical(previous, current)) return true;
+  if (previous.length != current.length) {
     return false;
   }
-  for (var index = 0; index < left.parts.length; index++) {
-    final leftPart = left.parts[index];
-    final rightPart = right.parts[index];
+  for (var index = 0; index < previous.length; index++) {
+    final leftPart = previous[index];
+    final rightPart = current[index];
+    if (identical(leftPart, rightPart)) continue;
     if (leftPart.partId != rightPart.partId ||
         leftPart.sequence != rightPart.sequence ||
         leftPart.kind != rightPart.kind ||

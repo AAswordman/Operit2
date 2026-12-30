@@ -32,6 +32,10 @@ part 'CanvasMarkdownNodeRenderer.dart';
 typedef MarkdownContentSplitter =
     Future<List<core_proxy.MarkdownStreamEvent>> Function(String content);
 
+// Share node construction as well as the bridge call during preview handoff.
+final _pendingReplyNodes =
+    <(MarkdownContentSplitter, String), Future<List<MarkdownNodeStable>>>{};
+
 /// Cache hits are synchronous so a complete reply can paint in its first frame.
 FutureOr<List<MarkdownNodeStable>> prepareReplyMarkdown(
   String content,
@@ -39,10 +43,15 @@ FutureOr<List<MarkdownNodeStable>> prepareReplyMarkdown(
 ) {
   final cached = _staticMarkdownNodeCache.get(content);
   if (cached != null) return cached;
-  return split(sanitizeUtf16(content)).then((events) {
-    final nodes = markdownNodesFromEvents(events);
-    _staticMarkdownNodeCache.put(content, nodes);
-    return nodes;
+  final key = (split, content);
+  return _pendingReplyNodes.putIfAbsent(key, () {
+    return split(sanitizeUtf16(content)).then((events) {
+      final nodes = markdownNodesFromEvents(events);
+      _staticMarkdownNodeCache.put(content, nodes);
+      return nodes;
+    }).whenComplete(() {
+      _pendingReplyNodes.remove(key);
+    });
   });
 }
 
