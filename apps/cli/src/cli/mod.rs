@@ -216,7 +216,7 @@ async fn run_cli_local_command(args: &[String]) -> Result<(), String> {
 fn run_identity_command(args: &[String]) -> Result<(), String> {
     match args {
         [command] if command == "list" => {
-            let (identities, activeIdentityId) = cli_identities();
+            let (identities, activeIdentityId) = cli_identities()?;
             if cli_json_mode() {
                 emit_cli_json(serde_json::json!({
                     "identities": identities,
@@ -239,11 +239,11 @@ fn run_identity_command(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         [command] if command == "current" => {
-            let (identities, activeIdentityId) = cli_identities();
+            let (identities, activeIdentityId) = cli_identities()?;
             let identity = identities
                 .into_iter()
                 .find(|identity| identity.id == activeIdentityId)
-                .expect("active CLI identity must exist");
+                .ok_or("Select an identity with operit2 cli identity use <id>")?;
             if cli_json_mode() {
                 emit_cli_json(serde_json::json!(identity));
             } else {

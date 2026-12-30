@@ -2640,6 +2640,10 @@ pub trait RuntimeSqliteConnection: Send {
     }
     fn lastInsertRowId(&self) -> HostResult<i64>;
     fn beginTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>>;
+    /// Start a read snapshot without reserving SQLite's writer slot.
+    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
+        Err(HostError::new("SQLite host does not support read snapshots"))
+    }
 }
 
 /// Sequential view for Hosts exposing column contents through bounded byte ranges.
@@ -2992,6 +2996,12 @@ pub trait HostJavaScriptRuntimeHost: Send + Sync {
 }
 
 pub trait HostRuntimeTaskSchedulerHost: Send + Sync {
+    /// Identifies the process on hosts where independent processes can share runtime files.
+    fn runtimeProcessId(&self) -> Option<u32> { None }
+
+    /// Reports only confirmed absence. An inaccessible process may still own files.
+    fn processHasExited(&self, _pid: u32) -> bool { false }
+
     /// Returns counters for this runtime process and optionally its live threads.
     fn performanceSample(&self, _threads: bool) -> HostResult<HostProcessSample> {
         Err(HostError::new("Process counters unavailable on this host"))

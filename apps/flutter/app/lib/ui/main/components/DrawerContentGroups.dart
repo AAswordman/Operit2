@@ -327,7 +327,7 @@ class _GroupSectionHeaderState extends State<_GroupSectionHeader> {
           onExit: (_) => setState(() => _hovered = false),
           child: Padding(
             padding: EdgeInsetsDirectional.only(
-              start: widget.compact ? 14 : 16,
+              start: 14,
               end: 12,
               top: widget.compact ? 0 : 2,
               bottom: widget.compact ? 0 : (widget.expanded ? 2 : 0),

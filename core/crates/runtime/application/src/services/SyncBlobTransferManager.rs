@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use operit_util::in_flight::{Claim, InFlight};
+use std::sync::{Arc, LazyLock};
 use sha2::{Digest, Sha256};
 
 use operit_host_api::HostManager::HostManager;
@@ -6,6 +7,23 @@ use operit_host_api::RuntimeStorageHost;
 use operit_store::RuntimeFileSyncStore::{BlobTransfer, RuntimeFileSyncReference, RuntimeFileSyncStore, SYNC_BLOB_CHUNK_BYTES};
 use operit_util::stream::ReverseStream::ReverseStream;
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
+
+static LIVE_UPLOADS: LazyLock<InFlight> = LazyLock::new(InFlight::default);
+
+/// Only the owner may append or publish. A previous writer may have advanced since discovery.
+fn stage_blob(host: &dyn RuntimeStorageHost, directory: &str, checkpoint: Option<&(i64, String)>, offset: i64)
+    -> Result<Claim<'static>, String> {
+    if let Some((_, path)) = checkpoint.filter(|(size, _)| *size == offset) {
+        if let Ok(file) = LIVE_UPLOADS.claim(path) {
+            let entries = host.list(directory).map_err(|e| e.to_string())?;
+            if entries.iter().any(|entry| entry.path == *path && entry.size == offset) {
+                return Ok(file);
+            }
+        }
+    }
+    LIVE_UPLOADS.claim(&format!("{directory}/{}.part", uuid::Uuid::new_v4()))
+        .map_err(|_| "Synchronization blob staging path already in use".into())
+}
 
 /// Owns streamed synchronization blob uploads for one CoreNode runtime.
 #[derive(Clone)]
@@ -135,7 +153,7 @@ mod tests {
             let offset = files.blobResumeOffset(reference).unwrap();
             assert_eq!(offset, SYNC_BLOB_CHUNK_BYTES as i64);
             if corrupt {
-                let (_, path) = files.blobCheckpoint(reference).unwrap().unwrap();
+                let (_, path) = files.blobCheckpoint(reference, |_| false).unwrap().unwrap();
                 host.writeBytes(&path, &vec![0; SYNC_BLOB_CHUNK_BYTES]).unwrap();
             }
             let manager = SyncBlobTransferManager { storageHost: host.clone() };
@@ -152,6 +170,69 @@ mod tests {
             drop((manager, files, host));
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    /// A legacy suffix must neither advertise an offset nor displace a shorter, valid prefix.
+    #[tokio::test]
+    async fn resume_ignores_legacy_suffix_files() {
+        let block = SYNC_BLOB_CHUNK_BYTES;
+        let mut content = vec![1; block];
+        content.extend(vec![2; 2_147_801]);
+        let (root, host, references, _) = receive(&[&content], vec![]).await;
+        let reference = &references[0];
+        let files = RuntimeFileSyncStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH);
+        let directory = files.partialBlobDirectory(reference).unwrap();
+        host.writeBytes(&format!("{directory}/legacy.part"), &content[block..]).unwrap();
+        assert_eq!(files.blobResumeOffset(reference).unwrap(), 0);
+        host.writeBytes(&format!("{directory}/valid.part"), &content[..block]).unwrap();
+        let offset = files.blobResumeOffset(reference).unwrap();
+        assert_eq!(offset, block as i64);
+
+        let manager = SyncBlobTransferManager { storageHost: host.clone() };
+        let manifest = serde_json::json!([BlobTransfer { reference: reference.clone(), offset }]);
+        let (mut sender, input) = ReverseStream::channel();
+        let (result, _) = tokio::join!(manager.syncReceiveBlobs(manifest, input), async {
+            for chunk in content[offset as usize..].chunks(block) {
+                sender.send(chunk.to_vec()).await.unwrap();
+            }
+            sender.close();
+        });
+        result.unwrap();
+        assert_eq!(files.readBlob(reference).unwrap(), content);
+        drop((manager, files, host));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A second sender cannot take a live prefix or append a suffix after publication.
+    #[tokio::test]
+    async fn concurrent_resume_finishes_without_taking_the_live_prefix() {
+        let mut content = vec![7; SYNC_BLOB_CHUNK_BYTES];
+        content.extend_from_slice(b"tail");
+        let (root, host, references, _) = receive(&[&content], vec![]).await;
+        let files = RuntimeFileSyncStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH);
+        let first = SyncBlobTransferManager { storageHost: host.clone() };
+        let second = first.clone();
+        let (mut sender, input) = ReverseStream::channel();
+        let mut active = Box::pin(first.syncReceiveBlobs(serde_json::json!(references), input));
+        sender.send(content[..SYNC_BLOB_CHUNK_BYTES].to_vec()).await.unwrap();
+        assert!(futures_util::poll!(&mut active).is_pending());
+        let reference = &references[0];
+        let offset = files.blobResumeOffset(reference).unwrap();
+        assert_eq!(offset, SYNC_BLOB_CHUNK_BYTES as i64);
+        let (mut peer, input) = ReverseStream::channel();
+        let manifest = serde_json::json!([BlobTransfer { reference: reference.clone(), offset }]);
+        peer.send(b"tail".to_vec()).await.unwrap();
+        peer.close();
+        second.syncReceiveBlobs(manifest, input).await.unwrap();
+        assert_eq!(files.readBlob(reference).unwrap(), content);
+        assert_eq!(files.blobResumeOffset(reference).unwrap(), offset);
+        sender.send(b"tail".to_vec()).await.unwrap();
+        sender.close();
+        active.await.unwrap();
+        assert_eq!(files.readBlob(reference).unwrap(), content);
+        assert!(host.list(&files.partialBlobDirectory(reference).unwrap()).unwrap().is_empty());
+        drop((first, second, files, host));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Multiple checkpoints and a full final block must publish in original byte order.
@@ -235,21 +316,40 @@ impl SyncBlobTransferManager {
         let mut block = Vec::new();
         for (index, transfer) in references.iter().enumerate() {
             let reference = &transfer.reference;
-            let target = blobStore.blobStoragePath(reference)?;
-            let directory = blobStore.partialBlobDirectory(reference)?;
-            let path = format!("{directory}/{}.part", uuid::Uuid::new_v4());
-            let mut hash = Sha256::new();
+            let large = reference.size > SYNC_BLOB_CHUNK_BYTES as i64;
             let host = self.storageHost.as_ref();
             let storage_error = |e: operit_host_api::HostError| e.to_string();
+            let target = blobStore.blobStoragePath(reference)?;
+            let directory = blobStore.partialBlobDirectory(reference)?;
+            let checkpoint = if transfer.offset > 0 {
+                blobStore.blobCheckpoint(reference, |path| LIVE_UPLOADS.contains(path))?
+                    .filter(|(size, _)| *size >= transfer.offset)
+            } else { None };
+            let published = large && host.exists(&target).map_err(storage_error)?;
+            let staged = if large && !published {
+                Some(stage_blob(host, &directory, checkpoint.as_ref(), transfer.offset)?)
+            } else { None };
+            let mut hash = Sha256::new();
             if transfer.offset > 0 {
-                // Claim the prefix under this writer's unique name before hashing it.
-                let (_, prefix) = blobStore.blobCheckpoint(reference)?.filter(|(n, _)| *n == transfer.offset)
-                    .ok_or("Synchronization blob checkpoint changed")?;
-                host.publishFile(&prefix, &path).map_err(storage_error)?;
+                let mut source = if published { &target } else {
+                    &checkpoint.as_ref().ok_or("Missing synchronization blob prefix")?.1
+                };
                 for offset in (0..transfer.offset).step_by(SYNC_BLOB_CHUNK_BYTES) {
-                    let bytes = host.readBytesRange(&path, offset as u64, SYNC_BLOB_CHUNK_BYTES).map_err(storage_error)?;
-                    if bytes.len() != SYNC_BLOB_CHUNK_BYTES { return Err("Synchronization blob checkpoint changed".into()); }
-                    hash.update(bytes);
+                    let read = |path: &str| host.readBytesRange(path, offset as u64, SYNC_BLOB_CHUNK_BYTES);
+                    // Atomic publication moves the source to its content-addressed name.
+                    let bytes = match read(source) {
+                        Err(_) if source != &target && !host.exists(source).map_err(storage_error)?
+                            && host.exists(&target).map_err(storage_error)? => {
+                            source = &target;
+                            read(source)
+                        }
+                        result => result,
+                    }.map_err(storage_error)?;
+                    if bytes.len() != SYNC_BLOB_CHUNK_BYTES { return Err("Incomplete synchronization blob prefix".into()); }
+                    hash.update(&bytes);
+                    if let Some(file) = staged.as_ref().filter(|file| file.key() != source.as_str()) {
+                        host.appendBytes(file.key(), &bytes).map_err(storage_error)?;
+                    }
                 }
             }
             let mut offset = transfer.offset;
@@ -271,24 +371,28 @@ impl SyncBlobTransferManager {
                 hash.update(&block);
                 offset += length as i64;
                 if offset == reference.size { break; }
-                host.appendBytes(&path, &block).map_err(storage_error)?;
+                if let Some(file) = &staged { host.appendBytes(file.key(), &block).map_err(storage_error)?; }
             }
             if index + 1 == references.len() && (position != chunk.len() || chunks.recv().await.is_some()) {
                 return Err("Synchronization blob stream has trailing bytes".into());
             }
-            let large = reference.size > SYNC_BLOB_CHUNK_BYTES as i64;
             if format!("{:x}", hash.finalize()) != reference.contentHash {
-                if large { let _ = host.delete(&path, false); }
+                if let Some(file) = &staged { host.delete(file.key(), false).map_err(storage_error)?; }
                 return Err("Synchronization blob hash mismatch".into());
             }
-            if large {
-                host.appendBytes(&path, &block).map_err(storage_error)?;
-                // A concurrent resume may have claimed this writer's prefix.
-                if !host.list(&directory).map_err(storage_error)?.iter().any(|e| e.path == path && e.size == offset) {
-                    return Err("Synchronization blob checkpoint changed".into());
+            if let Some(file) = staged {
+                let path = file.key();
+                if host.exists(&target).map_err(storage_error)? {
+                    host.delete(path, false).map_err(storage_error)?;
+                    continue;
                 }
-                host.publishFile(&path, &target).map_err(storage_error)?;
-            } else {
+                host.appendBytes(path, &block).map_err(storage_error)?;
+                let entries = host.list(&directory).map_err(storage_error)?;
+                if !entries.iter().any(|entry| entry.path == path && entry.size == reference.size) {
+                    return Err("Synchronization blob staged size mismatch".into());
+                }
+                host.publishFile(path, &target).map_err(storage_error)?;
+            } else if !large {
                 host.writeBytes(&target, &block).map_err(storage_error)?;
             }
         }

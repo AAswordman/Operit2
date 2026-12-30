@@ -144,6 +144,9 @@ export interface CharacterRecord {
   avatarFrameUri: string | null; readonly avatarSourceUri: string | null;
   /** Scale and signed center offsets as integer percentages of the avatar canvas. */
   avatarFrameTransform: { scale: number; offsetX: number; offsetY: number };
+  /** Private chat display settings. An empty name keeps the current identity name. */
+  userName: string;
+  userAvatar: Pick<CharacterRecord, "avatarUri" | "avatarSourceUri" | "avatarFrameUri" | "avatarFrameTransform">;
   advancedCustomPrompt: string; marks: string; chatModelBindingMode: string; chatModelId: string | null; chatProviderId: string | null;
   ttsConfigId: string | null; themeConfigId: string | null; memoryBindingMode: string; sharedMemoryId: string | null;
   sharedMemoryMounts: { sharedMemoryId: string; readable: boolean; writable: boolean }[];
@@ -225,9 +228,11 @@ export interface MemorySettingsRecord {
 /** Defines the repository's search scoring configuration. */
 export interface MemorySearchConfigRecord { scoreMode: "BALANCED" | "KEYWORD_FIRST" | "SEMANTIC_FIRST"; keywordWeight: number; tagWeight: number; vectorWeight: number; edgeWeight: number }
 /** Defines character creation fields; omitted values retain the manager's creation semantics. */
-export type CharacterCreate = Pick<CharacterRecord, "name"> & Partial<Omit<CharacterRecord, "name" | "avatarSourceUri">>;
-/** Defines an explicit character patch, including bindings, mounts, and tool permissions. */
-export type CharacterChanges = Partial<Omit<CharacterRecord, "id" | "avatarSourceUri">>;
+export type CharacterCreate = Pick<CharacterRecord, "name"> & CharacterChanges & { id?: string };
+/** Allows independent changes to the user's portrait and frame. */
+export type CharacterChanges = Partial<Omit<CharacterRecord, "id" | "avatarSourceUri" | "userAvatar">> & {
+  userAvatar?: Partial<CharacterRecord["userAvatar"]>;
+};
 /** Defines group creation fields. */
 export type GroupCreate = Pick<GroupRecord, "name"> & Partial<Omit<GroupRecord, "name">>;
 /** Defines an explicit group patch. */

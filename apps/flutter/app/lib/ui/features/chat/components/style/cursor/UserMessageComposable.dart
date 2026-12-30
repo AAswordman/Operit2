@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../../../core/runtime/RuntimeBootstrapManager.dart';
 import '../../../../../../util/ChatMarkupRegex.dart';
+import '../../../../../common/ChatAvatarScope.dart';
 import '../../../../../theme/OperitTheme.dart';
 import '../../attachments/ChatMessageImageAttachments.dart';
 import '../bubble/BubbleSurface.dart';
@@ -64,7 +65,8 @@ class _UserMessageComposableState extends State<UserMessageComposable> {
         parseResult.proxySenderName!.isNotEmpty;
     final displayName = isProxySender
         ? parseResult.proxySenderName!
-        : RuntimeBootstrapManager.instance.activeIdentity.name.trim();
+        : ChatAvatarScope.of(context).userName ??
+              RuntimeBootstrapManager.instance.activeIdentity.name.trim();
     final shouldShowName =
         (isProxySender || themePreferenceSnapshot.showUserName) &&
         displayName.isNotEmpty;

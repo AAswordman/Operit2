@@ -199,6 +199,8 @@ fn pluginExclusive(extensions: &std::collections::BTreeMap<String, serde_json::V
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChatState {
     pub currentChatId: String,
+    /// Whether the executing Core has received this conversation's metadata.
+    pub chatExists: bool,
     pub currentChatTitle: String,
     pub currentWorkspacePath: Option<String>,
     /// Actual base shared by file tools and terminal launches, including unbound chats.
@@ -3142,6 +3144,7 @@ impl ChatServiceCore {
                     }
                 });
                 (
+                    chat.is_some(),
                     chat.map(|chat| chat.title.clone()).unwrap_or_default(),
                     chat.and_then(|chat| chat.workspacePrimaryPath.clone()),
                     directory,
@@ -3158,7 +3161,7 @@ impl ChatServiceCore {
             &toolPermissionRequestsFlow,
             move |executionState,
                   displayWindowState,
-                  (currentChatTitle, currentWorkspacePath, currentFileDirectory),
+                  (chatExists, currentChatTitle, currentWorkspacePath, currentFileDirectory),
                   pendingQueuesByChatId,
                   toolPermissionRequests| {
                 let pendingQueueState = pendingQueuesByChatId.get(&selectedChatId);
@@ -3170,6 +3173,7 @@ impl ChatServiceCore {
                     .unwrap_or(true);
                 ChatState {
                     currentChatId: selectedChatId.clone(),
+                    chatExists,
                     currentChatTitle,
                     currentWorkspacePath,
                     currentFileDirectory,

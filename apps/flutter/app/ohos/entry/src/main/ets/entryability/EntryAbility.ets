@@ -10,6 +10,7 @@ import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant'
 import MethodChannel from '@ohos/flutter_ohos/src/main/ets/plugin/common/MethodChannel';
 import Want from '@ohos.app.ability.Want';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
+import { hostInteractionMode } from './OperitHostInteraction';
 import { OperitRuntimeChannel } from './OperitRuntimeChannel';
 import FileSelectorOhosPlugin from 'file_selector_ohos';
 
@@ -32,6 +33,14 @@ export default class EntryAbility extends FlutterAbility {
   /// Captures a notification activation delivered to an already-running ability.
   onNewWant(want: Want, launchParams: AbilityConstant.LaunchParam): void {
     super.onNewWant(want, launchParams)
+    if (hostInteractionMode() === 'desktop' && want.action === 'action.system.home' &&
+      want.parameters?.['operitNotificationActivation'] === undefined &&
+      want.parameters?.['operitKeepAliveWorkAction'] === undefined) {
+      OperitKeepAlivePlugin.launchWindow(this.context).catch((error: Error): void => {
+        console.error(error.message)
+      })
+      return
+    }
     this.recordNotificationActivation(want)
   }
 

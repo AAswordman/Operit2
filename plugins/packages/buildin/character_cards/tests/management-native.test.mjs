@@ -213,9 +213,14 @@ test("memory settings restore saved embedding batch and history window values wh
 test("attachment owner/folder selection uses exact persisted records and emits the existing result", async t => {
   const plugin = await environment(t), ownerKey = "character:default"; await seed(plugin, ownerKey, "根目录"); await seed(plugin, ownerKey, "工作记忆", "工作"); await seed(plugin, ownerKey, "子目录记忆", "工作/子目录");
   const ui = mountRegisteredComposeRoute(plugin, { requestId: "attachment-native", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } }, "memory-attachment"); await ui.load(); nativeOnly(ui);
+  assert.equal(ui.render().tree.type, "Dialog"); assert.equal(composeNodes(ui.render().tree, node => node.type === "Dialog" || node.type === "AlertDialog").length, 1); assert.equal(ui.render().tree.props.closeOnDismissRequest, false);
   await action(ui, "attachment-owner:" + ownerKey); await action(ui, "attachment-folder:工作"); const result = await action(ui, "attachment-confirm"); assert.equal(result.actionResult.type, "toolpkg.presentation.complete"); assert.match(result.actionResult.value.content, /工作记忆/); assert.doesNotMatch(result.actionResult.value.content, /子目录记忆|根目录/);
   const locked = mountRegisteredComposeRoute(plugin, { requestId: "attachment-locked", input: { mode: "memory-attachment", ownerKey, folderPath: "工作" } }, "memory-attachment"); await locked.load(); assert.equal(composeNodes(locked.render().tree, node => node.props.key === "attachment-back").length, 0); nativeOnly(locked);
   assert.throws(() => locked.retarget({ requestId: "other", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } }), /owner changed/);
+  const cancelled = mountRegisteredComposeRoute(plugin, { requestId: "attachment-cancel-test", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } }, "memory-attachment"); await cancelled.load();
+  const cancelResult = await action(cancelled, "attachment-cancel"); assert.deepEqual(plain(cancelResult.actionResult), { type: "toolpkg.presentation.cancel", requestId: "attachment-cancel-test" });
+  const dismissedByHost = mountRegisteredComposeRoute(plugin, { requestId: "attachment-dismiss-test", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } }, "memory-attachment"); await dismissedByHost.load();
+  const dismissResult = await dismissedByHost.dispatch(dismissedByHost.render().tree.props.onDismissRequest); assert.deepEqual(plain(dismissResult.actionResult), { type: "toolpkg.presentation.cancel", requestId: "attachment-dismiss-test" });
 });
 
 

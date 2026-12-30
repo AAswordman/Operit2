@@ -134,7 +134,7 @@ public final class ShellDisplayPowerSmoke {
             evidence.put("physicalPanelOn", true);
             JSONObject request = new JSONObject().put("operation", "capture_screenshot")
                     .put("parameters", new JSONObject().put("display_id", display));
-            automation.capture(request, worker, (frame, failure) -> {
+            automation.capture(request, worker, null, (frame, failure) -> {
                 try {
                     if (failure != null) throw failure;
                     evidence.put(key, verifyFrame(frame, name));

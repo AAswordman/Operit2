@@ -69,7 +69,7 @@ test("the SDK Compose wrapper renders every serialized character route with its 
   const cases = {
     main: { state: {}, type: "Box", key: "management-root" },
     memory: { state: {}, type: "Box", key: "management-root" },
-    "memory-attachment": { state: { presentation: { requestId: "attachment-route-test", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } } }, type: "Column", key: "memory-attachment-root" },
+    "memory-attachment": { state: { presentation: { requestId: "attachment-route-test", input: { mode: "memory-attachment", ownerKey: null, folderPath: null } } }, type: "Dialog", key: "memory-attachment-root" },
     "chat-sidebar": { state: { input: { view: "characters" }, chatSidebar: { chats: [], currentChatId: null, activeStreamingChatIds: [] } }, type: "LazyColumn", key: "native-character-sidebar" },
     "chat-input-menu": { state: { chatId: null, input: {} }, type: "Box", key: "current-character-loading" },
     "chat-input-memory": { state: { chatId: null, input: {} }, type: "Box", key: "memory-menu-loading" },

@@ -461,15 +461,6 @@ fn run_core(
         "ready",
         "Independent module Core is listening on loopback",
     )?;
-    let result =
-        crate::LocalRuntimeTransport::serve(listener, token, bridge.clone(), control, &STOPPING);
-    if let Some(application) = bridge
-        .coreApplication
-        .lock()
-        .map_err(|_| "Core shutdown lock is poisoned")?
-        .take()
-    {
-        application.shutdownNow();
-    }
-    result
+    // The final bridge reference owns Core shutdown, including any remaining connections.
+    crate::LocalRuntimeTransport::serve(listener, token, bridge, control, &STOPPING)
 }

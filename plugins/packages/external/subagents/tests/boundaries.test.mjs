@@ -176,7 +176,13 @@ function composition(screen, initialState = {}) {
   });
   const ctx = {
     async navigate(route, args) { navigations.push(copy({ route, args })); },
-    UI, MaterialTheme: { colorScheme: { surfaceVariant: "surface", error: "error" } },
+    UI,
+    Theme: { getCurrent: () => ({ brightness: "light" }) },
+    Modifier: { border: () => ({ clip: shape => ({ shape }) }), alpha: alpha => ({ alpha }) },
+    MaterialTheme: { colorScheme: new Proxy({ surfaceVariant: "surface", error: "error" }, {
+      /** Retains theme tokens and opacity in the settings tree. */
+      get(target, name) { return target[name] ?? { value: name, copy: props => ({ value: name, ...props }) }; },
+    }) },
     /** Retains the initial host-injected chat identity and the screen's own keyed state. */
     useState(key, initial) { if (!state.has(key)) state.set(key, initial); return [state.get(key), value => state.set(key, value)]; },
     /** Preserves the mutable selected-agent identity across rerenders. */
@@ -232,6 +238,38 @@ test("settings page commits behavior controls through the owner", async () => {
   for (const key of keys) assert.equal((await h.manager.getSettings())[key], true);
   nodes(ui.render(), "Switch")[5].props.onCheckedChange(false); await flush();
   assert.equal((await h.manager.getSettings()).allowNested, false);
+
+  assert.equal(nodes(tree, "Surface").length, 3);
+  const wait = ui.find(ui.render(), "subagents.wait-slider").props;
+  assert.deepEqual([wait.min, wait.max, wait.divisions], [5, 30, 5]);
+  wait.onValueChange(15);
+  assert.equal(ui.find(ui.render(), "subagents.wait-slider").props.value, 15);
+  assert.equal((await h.manager.getSettings()).defaultWaitMs, 30000);
+  wait.onValueChangeFinished(15); await flush();
+  assert.equal((await h.manager.getSettings()).defaultWaitMs, 15000);
+  const slider = ui.find(ui.render(), "subagents.limit-slider").props;
+  assert.deepEqual([slider.min, slider.max, slider.divisions], [1, 64, 63]);
+  slider.onValueChange(24);
+  assert.equal(nodes(ui.render(), "TextField")[0].props.value, "24");
+  assert.equal((await h.manager.capacity()).limit, 64);
+  slider.onValueChangeFinished(24); await flush();
+  assert.equal((await h.manager.capacity()).limit, 24);
+
+  const input = nodes(ui.render(), "TextField")[0].props;
+  for (const invalid of ["", "0", "65", "1.5", "1e1"]) {
+    input.onValueChange(invalid);
+    await input.onSubmitted(invalid);
+    assert.equal(nodes(ui.render(), "Slider")[0].props.value, 24);
+    assert.equal(nodes(ui.render(), "TextButton")[0].props.enabled, false);
+  }
+  input.onValueChange("12");
+  assert.equal(nodes(ui.render(), "Slider")[0].props.value, 12);
+  assert.equal((await h.manager.capacity()).limit, 24);
+  await input.onSubmitted("12");
+  assert.equal((await h.manager.capacity()).limit, 12);
+  nodes(ui.render(), "TextField")[0].props.onValueChange("32");
+  await nodes(ui.render(), "TextButton")[0].props.onClick();
+  assert.equal((await h.manager.capacity()).limit, 32);
   assert.equal(ui.errors.length, 0);
   ui.dispose();
 });

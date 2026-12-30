@@ -13,18 +13,18 @@ class TopBarPluginAction extends StatelessWidget {
     super.key,
     required this.entries,
     required this.onSelected,
+    this.iconPadding = ThemeTopBarChrome.trailingIconPadding,
   });
 
   final List<NavigationEntrySpec> entries;
   final ValueChanged<NavigationEntrySpec> onSelected;
+  final EdgeInsetsGeometry iconPadding;
 
   /// Opens a lone action directly and groups multiple actions in a scrolling menu.
   @override
   Widget build(BuildContext context) {
     if (entries.isEmpty) return const SizedBox.shrink();
     final color = Theme.of(context).colorScheme.onSurface;
-    // Inset the trailing icon by 4 dp while keeping the full slot tappable.
-    const iconPadding = EdgeInsetsDirectional.only(end: 8);
     return SizedBox.fromSize(
       size: ThemeTopBarChrome.actionSize,
       child: entries.length == 1

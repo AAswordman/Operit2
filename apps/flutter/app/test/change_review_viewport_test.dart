@@ -235,6 +235,34 @@ void main() {
     });
   }
 
+  testWidgets('wrapped diff lines and consecutive rows share one line height', (
+    tester,
+  ) async {
+    final editor = _nodes(
+      fixtures['light-wrap'] as Map,
+    ).singleWhere((node) => node['type'] == 'CodeEditor');
+    await tester.pumpWidget(
+      _review(width: 720, node: Map<String, Object?>.from(editor)),
+    );
+    await tester.pumpAndSettle();
+    final numbers = <Rect>[];
+    final rows = <Rect>[];
+    for (final text in tester.widgetList<CodeEditorText>(
+      find.byType(CodeEditorText),
+    )) {
+      final rect = tester.getRect(find.byWidget(text));
+      (text.filePath.isEmpty ? numbers : rows).add(rect);
+    }
+    expect(rows.length, 5);
+    expect(rows[1].height, greaterThan(rows.first.height));
+    for (var i = 0; i < rows.length; i++) {
+      expect(numbers[i].top, rows[i].top);
+      expect(numbers[i].height, rows.first.height);
+      expect(rows[i].height % rows.first.height, 0);
+      if (i > 0) expect(rows[i].top, rows[i - 1].bottom);
+    }
+  });
+
   for (final split in [false, true]) {
     for (final wrap in [false, true]) {
       testWidgets(

@@ -17,6 +17,8 @@ export interface Card {
   avatarSourceUri: string | null;
   avatarFrameUri: string | null;
   avatarFrameTransform: import("./api").CharacterRecord["avatarFrameTransform"];
+  userName: string;
+  userAvatar: Pick<Card, "avatarUri" | "avatarSourceUri" | "avatarFrameUri" | "avatarFrameTransform">;
   attachedTagIds: string[];
   advancedCustomPrompt: string;
   marks: string;

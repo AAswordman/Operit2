@@ -1563,7 +1563,7 @@
       }
     }
   },
-  "runtimeIdentitySwitchDescription": "Each identity has separate chats, settings, device space, paired devices, and workspaces. Switching ends the current runtime; the selected identity is used the next time the app starts.",
+  "runtimeIdentitySwitchDescription": "Each identity has separate chats, settings, device space, paired devices, and workspaces.",
   "runtimeIdentitySwitchConfirm": "Switch identity",
   "runtimeIdentityActivate": "Switch",
   "runtimeIdentityActions": "Identity actions",
@@ -1898,6 +1898,9 @@
   "settingsAppearanceUserAvatar": "User avatar",
   "settingsAppearanceAiAvatar": "AI avatar",
   "settingsAppearanceAvatarDefault": "Default avatar",
+  "settingsAppearanceUserAvatarSize": "User avatar size",
+  "settingsAppearanceAiAvatarSize": "AI avatar size",
+  "settingsAppearanceAvatarSizeDetail": "Frames enlarge avatars by 25%. Removing the frame restores the original size.",
   "settingsAppearanceAvatarShape": "Avatar shape",
   "settingsAppearanceAvatarShapeCircle": "Circle",
   "settingsAppearanceAvatarShapeSquare": "Square",
@@ -2595,6 +2598,7 @@
   "chatRouteLocal": "Local",
   "chatRouteRemote": "Remote {platform}",
   "chatRouteRemoteOffline": "Remote {platform} offline",
+  "chatSendAfterSync": "Will send after sync",
   "chatRouteLoading": "Loading execution device",
   "chatRouteUnknown": "Execution device status unknown",
   "chatRouteClaimHostPrompt": "The device host for this chat was not found. Switch it to this device?",
@@ -3168,8 +3172,23 @@
       }
     }
   },
+  "workspaceSyncProtectionHint": "You can adjust the sync limit. It helps prevent large files or too many files from filling up your phone’s storage.",
+  "workspaceSyncUsage": "Sync usage for this workspace",
+  "workspaceSyncSettings": "Sync settings",
+  "workspaceSyncBlocked": "Not enough space to sync {count} files",
+  "workspaceSyncFull": "Limit reached. Increase the sync limit.",
+  "workspaceSyncAvailable": "{size} free",
+  "workspaceSyncLimits": "Sync limits",
+  "workspaceSyncTotal": "Total sync limit",
+  "workspaceSyncSingle": "Per-file limit",
+  "workspaceSyncRuleHelp": "Only a reference is synced for files over the limit. Originals stay on the source device.",
+  "workspaceSyncExclude": "Exclusions",
+  "workspaceSyncIgnore": "Ignore files",
+  "workspaceSyncLines": "One per line",
+  "workspaceSyncInvalidLimit": "Enter a non-negative number",
+  "workspaceSyncPolicyPath": "Saved to .operit/sync.json for devices sharing this workspace.",
   "workspaceSyncPolicyWarning": "Sync will skip workspace “{folder}” because .operit/sync.json is invalid or unreadable. Fix it manually or ask AI to help.",
-  "workspaceMountStorageHint": "This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.",
+  "workspaceMountStorageHint": "Use the synced folder for a few documents and attachments. We recommend a mounted folder for large files and projects.",
   "peerProtocolVersion": "Protocol v{version}",
   "@chatFileDownloadCount": {
     "placeholders": {
@@ -7567,6 +7586,7 @@
     }
   },
   "trayExitKeepCore": "Quit UI (keep core running)",
+  "trayOpenNewWindow": "Open New Window",
   "trayOpenApp": "Open {appName}",
   "@trayOpenApp": {
     "placeholders": {

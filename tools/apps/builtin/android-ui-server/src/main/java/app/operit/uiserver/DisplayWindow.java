@@ -77,6 +77,9 @@ final class DisplayWindow implements SurfaceHolder.Callback {
     private final int density;
     private VirtualDisplay display;
     private DisplayOutput output;
+    private AutoCloseable previewProjection;
+    private Preview preview;
+
     private PowerManager.WakeLock displayAwake;
     private VirtualDisplay videoMirror;
     private Surface videoSurface;
@@ -278,12 +281,41 @@ final class DisplayWindow implements SurfaceHolder.Callback {
         }
     }
 
+    /** One holder lifetime. Android can reuse the same Surface object after recreation. */
+    static final class Preview {
+        final int displayId;
+        final Surface surface;
+        private volatile boolean detached;
+
+        Preview(int displayId, Surface surface) {
+            this.displayId = displayId;
+            this.surface = surface;
+        }
+
+        boolean valid() { return !detached && surface.isValid(); }
+    }
+
+    /** Called on the window Looper before dispatching a snapshot to the worker. */
+    Preview previewForCapture() { return preview; }
+
     /** Mirrors the hosted display into the physical preview without replacing its GPU output. */
     @Override public void surfaceCreated(SurfaceHolder holder) {
         if (closed) return;
         if (ready.isCancelled()) { close(); return; }
-        try { output.attachPreview(displayId(), surface.getSurfaceControl()); }
-        catch (Exception error) { ready.completeExceptionally(error); report(error); close(); }
+        try {
+            if (Build.VERSION.SDK_INT == 31 || Build.VERSION.SDK_INT == 32) {
+                // The window-layer mirror may omit app content on Android 12.
+                // Render the same logical stack used for still capture to the
+                // fixed-size holder. The holder retains ownership of its Surface.
+                detachProjection();
+                Rect bounds = new Rect(0, 0, displayWidth, displayHeight);
+                previewProjection = ShellDisplayMirror.projectLayerStack(display.getDisplay(),
+                        holder.getSurface(), Surface.ROTATION_0, bounds, bounds);
+                preview = new Preview(displayId(), holder.getSurface());
+            } else {
+                output.attachPreview(displayId(), surface.getSurfaceControl());
+            }
+        } catch (Exception error) { ready.completeExceptionally(error); report(error); close(); }
     }
 
     /** Keeps buffer dimensions independent of the floating window's on-screen dimensions. */
@@ -291,7 +323,20 @@ final class DisplayWindow implements SurfaceHolder.Callback {
 
     /** Detaches a hidden or destroyed preview without putting its hosted application to sleep. */
     @Override public void surfaceDestroyed(SurfaceHolder holder) {
+        detachProjection();
         if (output != null) output.detachPreview();
+    }
+
+    /** Destroy the output-only projection before releasing the source display. */
+    private void detachProjection() {
+        if (preview != null) preview.detached = true;
+        preview = null;
+        AutoCloseable projection = previewProjection;
+        previewProjection = null;
+        if (projection != null) {
+            try { projection.close(); }
+            catch (Exception error) { Log.e("OperitUiServer", "Preview projection cleanup failed", error); }
+        }
     }
 
     /** Starts or brings the requested application into this display's task namespace. */
@@ -579,6 +624,7 @@ final class DisplayWindow implements SurfaceHolder.Callback {
         releaseDockSlot();
         ready.completeExceptionally(new IllegalStateException("Android window closed"));
         try {
+            detachProjection();
             detachVideoSurface();
             if (displayAwake != null) {
                 displayAwake.release();

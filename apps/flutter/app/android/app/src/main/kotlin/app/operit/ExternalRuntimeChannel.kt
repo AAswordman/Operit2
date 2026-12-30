@@ -74,7 +74,7 @@ class ExternalRuntimeChannel(private val activity: MainActivity, private val hos
                     "startLocalCoreService" -> { endpoint(); null }
                     "localRuntimeStartupStatus" -> mapOf("state" to "connecting", "message" to activity.getString(app.operit.R.string.operit_runtime_connecting))
                     "hostEventScheduleFailures" -> emptyList<Any>()
-                    "switchRuntimeIdentity" -> "{\"ok\":true,\"restartRequired\":true}"
+                    "switchRuntimeIdentity" -> error("The running module has fixed runtime and workspace roots")
                     "restartApplication", "terminateApplication" -> {
                         activity.runOnUiThread { activity.finishAndRemoveTask(); Process.killProcess(Process.myPid()) }
                         null

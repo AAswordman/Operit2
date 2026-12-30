@@ -116,6 +116,25 @@ fn pair() -> (
     (host, client, server)
 }
 
+/// A retired identity can be released after its successor takes the same listener.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn identity_handoff_keeps_the_new_listener_alive() {
+    let (host, _client, previous) = pair();
+    previous.stop().unwrap();
+    let endpoint = PluginSdkIpcEndpoint::standard();
+    let next = PluginSdkIpcServer::new(
+        host.clone(),
+        Arc::new(operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()),
+        endpoint.clone(),
+        Arc::new(TestCoreLinkTarget),
+        operit_plugin_sdk_ipc::PluginSdkSurface::new(),
+    );
+    next.start().unwrap();
+    drop(previous);
+    let _current = PluginSdkClient::connect(host, endpoint).expect("new identity accepts connections");
+    next.stop().unwrap();
+}
+
 /// Exercises all Link families through a shared client and a shared-only IPC target.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forwards_call_watch_snapshot_watch_and_push() {

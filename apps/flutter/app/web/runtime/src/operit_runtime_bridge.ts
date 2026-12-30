@@ -4438,10 +4438,11 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
           ? value.value
           : "0";
       },
-      beginTransaction(id: string): string {
+      /** Leave the writer available while a reader streams a column from its snapshot. */
+      beginTransaction(id: string, readOnly = false): string {
         const transactionId = `sqlite-tx-${++sqliteTransactionIndex}`;
         const connection = sqliteConnection(id);
-        connection.db.run("BEGIN IMMEDIATE");
+        connection.db.run(readOnly ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE");
         sqliteTransactions.set(transactionId, connection);
         return transactionId;
       },

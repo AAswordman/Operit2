@@ -33,6 +33,8 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../chat/components/style/bubble/BubbleSurface.dart';
+import '../../../common/ChatAvatarScope.dart';
+import '../../../common/contributions/ToolPkgChatUiCatalog.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../../../common/layout/ApplicationZoom.dart';
 import '../../../theme/OperitTheme.dart';
@@ -86,6 +88,7 @@ class AppearanceSettingsPanel extends StatelessWidget {
       clients: clients,
       onAppearanceChanged: OperitTheme.of(context).reloadTheme,
       onEdit: (name) {
+        final profile = ToolPkgChatUiCatalog(clients: clients).loadContext(chatId: null);
         final assets = ThemeAssetStore(
           runtimeStorage: clients.repositoryRuntimeStorageRepository,
         );
@@ -96,7 +99,13 @@ class AppearanceSettingsPanel extends StatelessWidget {
               thumbnails: assets.thumbnails,
               diagnostics: ThemeAssetScope.diagnosticsOf(context),
               child: ThemeGlassSurfaceGroup(
-                child: _AppearanceThemeEditor(themeName: name),
+                child: FutureBuilder<ChatUiContext>(
+                  future: profile,
+                  builder: (context, state) => ChatAvatarScope(
+                    profile: state.data?.avatars ?? const ChatAvatarProfile(),
+                    child: _AppearanceThemeEditor(themeName: name),
+                  ),
+                ),
               ),
             ),
           ),
@@ -935,6 +944,13 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
         : _messageColorPresetFromSnapshot(snapshot);
     const defaults = ThemePreferenceDefaults.snapshot;
 
+    final avatars = ChatAvatarScope.of(context);
+
+    /// Shows the base diameter and its effective size when a frame is active.
+    String avatarLabel(double base, double effective) => base == effective
+        ? '${base.round()} dp'
+        : '${base.round()} → ${effective.round()} dp';
+
     /// Builds one live, independently resettable layout adjustment.
     Widget layoutSlider({
       required IconData icon,
@@ -1254,37 +1270,77 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                           width: 0.8,
                         ),
                       ),
-                      child: Row(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          Icon(
-                            Icons.face_retouching_natural_outlined,
-                            size: 14,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            l10n.settingsAppearanceAvatarSection,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              fontSize: 11.5,
-                              fontWeight: OperitFontWeight.medium,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: _AvatarShapeSelector(
-                              compact: true,
-                              value: _avatarShapeFromSnapshot(
-                                snapshot.avatarShape,
+                          Row(
+                            children: <Widget>[
+                              Icon(
+                                Icons.face_retouching_natural_outlined,
+                                size: 14,
+                                color: scheme.onSurfaceVariant,
                               ),
-                              onChanged: (value) {
-                                unawaited(
-                                  themeController.saveThemeSettings(
-                                    avatarShape: _avatarShapeValue(value),
+                              const SizedBox(width: 6),
+                              Text(
+                                l10n.settingsAppearanceAvatarSection,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  fontSize: 11.5,
+                                  fontWeight: OperitFontWeight.medium,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _AvatarShapeSelector(
+                                  compact: true,
+                                  value: _avatarShapeFromSnapshot(
+                                    snapshot.avatarShape,
                                   ),
-                                );
-                              },
+                                  onChanged: (value) {
+                                    unawaited(
+                                      themeController.saveThemeSettings(
+                                        avatarShape: _avatarShapeValue(value),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          layoutSlider(
+                            icon: Icons.person_outline,
+                            label: l10n.settingsAppearanceUserAvatarSize,
+                            detail: l10n.settingsAppearanceAvatarSizeDetail,
+                            value: snapshot.userAvatarSize,
+                            defaultValue: defaults.userAvatarSize,
+                            min: 24,
+                            max: 64,
+                            step: 1,
+                            format: (value) => avatarLabel(value, avatars.userSize(value)),
+                            preview: (value) => themeController
+                                .previewThemeSettings(userAvatarSize: value),
+                            save: (value) => themeController
+                                .saveThemeSettings(userAvatarSize: value),
+                          ),
+                          Container(height: 0.8, color: satin.trackBorder),
+                          layoutSlider(
+                            icon: Icons.smart_toy_outlined,
+                            label: l10n.settingsAppearanceAiAvatarSize,
+                            detail: l10n.settingsAppearanceAvatarSizeDetail,
+                            value: snapshot.aiAvatarSize,
+                            defaultValue: defaults.aiAvatarSize,
+                            min: 24,
+                            max: 64,
+                            step: 1,
+                            format: (value) => avatarLabel(
+                              value,
+                              avatars.aiSize(value, avatars.previewAiAvatarUri),
                             ),
+                            preview: (value) => themeController
+                                .previewThemeSettings(aiAvatarSize: value),
+                            save: (value) => themeController
+                                .saveThemeSettings(aiAvatarSize: value),
                           ),
                         ],
                       ),

@@ -8,11 +8,11 @@ pub(crate) const NODE_SYNC_TARGET: &str = "$node.sync";
 #[serde(deny_unknown_fields)]
 pub(crate) struct SyncRequest { pub limit: usize, pub force: bool }
 
-/// Requests a bounded file stream back to the authenticated route origin.
+/// A bounded batch between the authenticated endpoints; the receiver chooses offsets.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct SendBlobs {
-    pub references: Vec<operit_store::RuntimeFileSyncStore::RuntimeFileSyncReference>,
+pub(crate) struct BlobBatch {
+    pub references: Vec<operit_store::RuntimeFileSyncStore::BlobTransfer>,
 }
 
 /// The complete remote call surface. Unknown methods fail deserialization.
@@ -35,7 +35,7 @@ pub(crate) enum PeerSyncMethod {
     SyncOperationsSince,
     SyncApplyOperations,
     SyncBlobExists,
-    SyncBlobOffsets,
+    SyncOfferBlobs,
     SyncReadBlobChunk,
     SyncSendBlobs,
     SyncApplyImmediateBindingOperation,
@@ -48,7 +48,7 @@ impl PeerSyncMethod {
     /// calls, not an invitation to replicate persistent business data.
     pub(crate) fn requiresStorageProvider(self) -> bool {
         matches!(self, Self::SyncClock | Self::SyncClockDigest | Self::SyncOperationsSince
-            | Self::SyncApplyOperations | Self::SyncBlobExists | Self::SyncBlobOffsets | Self::SyncReadBlobChunk | Self::SyncSendBlobs
+            | Self::SyncApplyOperations | Self::SyncBlobExists | Self::SyncOfferBlobs | Self::SyncReadBlobChunk | Self::SyncSendBlobs
             | Self::SyncConsistency | Self::SyncReadSnapshot | Self::SyncReadCoverage | Self::SyncRepairSnapshot | Self::SyncStageInitialization | Self::SyncRequest | Self::SyncProgress | Self::SyncPrepareChatFiles | Self::SyncChatFileBoundary)
     }
 
@@ -84,11 +84,20 @@ impl PeerSyncMethod {
             let _operations = args.operations;
         }
         match method {
-            Self::SyncSendBlobs | Self::SyncBlobOffsets => {
-                let args: SendBlobs = operit_link::fromCoreValue(request.args.clone())
+            Self::SyncSendBlobs | Self::SyncOfferBlobs => {
+                let args: BlobBatch = operit_link::fromCoreValue(request.args.clone())
                     .map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_BLOBS", e.to_string()))?;
                 if args.references.len() > 512 {
                     return Err(CoreLinkError::new("PEER_SYNC_INVALID_BLOBS", "Blob manifest exceeds 512 files"));
+                }
+                let mut total = 0i64;
+                for transfer in args.references {
+                    transfer.validate().map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_BLOBS", e))?;
+                    if method == Self::SyncOfferBlobs && transfer.offset != 0 {
+                        return Err(CoreLinkError::new("PEER_SYNC_INVALID_BLOBS", "Only the receiver can select a resume offset"));
+                    }
+                    total = total.checked_add(transfer.reference.size)
+                        .ok_or_else(|| CoreLinkError::new("PEER_SYNC_INVALID_BLOBS", "Blob batch size overflow"))?;
                 }
             },
             Self::SyncPrepareChatFiles | Self::SyncChatFileBoundary => { let _: PrepareChatFiles = operit_link::fromCoreValue(request.args.clone()).map_err(|e| CoreLinkError::new("PEER_SYNC_INVALID_CHAT", e.to_string()))?; },
@@ -270,12 +279,15 @@ mod tests {
     /// A transfer can only return a bounded manifest to its authenticated origin.
     #[test]
     fn blob_requests_cannot_override_the_recipient() {
-        assert!(PeerSyncMethod::SyncSendBlobs.requiresStorageProvider());
+        let methods = [PeerSyncMethod::SyncOfferBlobs, PeerSyncMethod::SyncSendBlobs];
+        assert!(methods.iter().all(|method| method.requiresStorageProvider()));
         for (args, valid) in [(json!({"references": []}), true),
             (json!({"references": [], "targetNodeId": "other"}), false),
             (json!({"references": vec![json!({"contentHash":"a", "size":0}); 513]}), false)] {
-            let request = PeerSyncMethod::SyncSendBlobs.request("test".into(), toCoreValue(args).unwrap());
-            assert_eq!(PeerSyncMethod::fromRequest(&request).is_ok(), valid);
+            for method in methods {
+                let request = method.request("test".into(), toCoreValue(&args).unwrap());
+                assert_eq!(PeerSyncMethod::fromRequest(&request).is_ok(), valid);
+            }
         }
     }
 }

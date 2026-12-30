@@ -318,21 +318,37 @@ impl Journal {
             .map(|row| Ok(serde_json::from_str(&row.valueAt(0)?.asString()?)?)).transpose()
     }
 
-    /// Fetches selected stored bodies in one query, preserving per-ID missing records.
-    pub(crate) fn get_many(&mut self, ids: &[String]) -> Result<HashMap<String, Result<String, String>>, Error> {
+    /// Cache only small bodies. NULL marks a large original; an absent ID stays absent.
+    pub(crate) fn get_many(&mut self, ids: &[String]) -> Result<HashMap<String, Option<String>>, Error> {
         let mut originals = HashMap::with_capacity(ids.len());
-        self.0.visitRows("SELECT ids.value,o.original FROM json_each(?1) ids
-            LEFT JOIN originals o ON o.id=ids.value
-            WHERE ids.key=0 OR o.id IS NULL OR octet_length(o.original)<=32768", vec![text(&serde_json::to_string(ids)?)], &mut |row| {
-            let id = row.valueAt(0)?.asString()?;
-            let body = match row.valueAt(1)? {
-                SqliteValue::Null => Err(format!("Missing immutable original {id}")),
-                value => value.asString().map_err(|error| error.to_string()),
-            };
-            originals.insert(id, body);
-            Ok(())
-        })?;
+        self.0.visitRows("SELECT o.id, CASE WHEN octet_length(o.original) <= 32768 THEN o.original END
+            FROM json_each(?1) ids JOIN originals o ON o.id = ids.value",
+            vec![text(&serde_json::to_string(ids)?)], &mut |row| {
+                let id = row.valueAt(0)?.asString()?;
+                let body = row.valueAt(1)?;
+                originals.insert(id, (!body.isNull()).then(|| body.asString()).transpose()?);
+                Ok(())
+            })?;
         Ok(originals)
+    }
+
+    /// Open the already initialized journal without running migrations on the export connection.
+    pub(crate) fn open_reader(host: &dyn RuntimeStorageHost, root: &str) -> Result<Self, Error> {
+        Ok(Self(host.openTransactionDatabase(&format!("{root}/transactions.sqlite"))?))
+    }
+
+    /// Keep the row lookup and column cursor in one snapshot, without reserving a writer.
+    pub(crate) fn read_large_original(&mut self, id: &str) -> Result<SyncOperation, Error> {
+        let mut tx = self.0.beginReadTransaction()?;
+        let result = (|| {
+            let rows = tx.query("SELECT rowid FROM originals WHERE id=?1", vec![text(id)])?;
+            let row = rows.first().ok_or_else(|| Error::Message(format!("Missing immutable original {id}")))?;
+            let reader = tx.openColumnReader("originals", "original", row.valueAt(0)?.asI64()?)?;
+            Ok(serde_json::from_reader(std::io::BufReader::with_capacity(64 * 1024, reader))?)
+        })();
+        // End the snapshot on both success and failure without asking the Host to persist a read.
+        tx.rollback()?;
+        result
     }
 
     /// Replay reads only completed originals for this owner through originals_target.

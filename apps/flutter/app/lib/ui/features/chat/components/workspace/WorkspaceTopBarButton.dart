@@ -10,15 +10,27 @@ class WorkspaceTopBarButton extends StatelessWidget {
     required this.open,
     required this.hasBoundWorkspace,
     required this.onPressed,
+    this.iconPadding = EdgeInsets.zero,
   });
 
+  final EdgeInsetsGeometry iconPadding;
   final bool open;
   final bool hasBoundWorkspace;
   final VoidCallback onPressed;
 
+  /// Keeps the outer icon inset when plugins precede the workspace toggle.
+  WorkspaceTopBarButton asTrailingAction() => WorkspaceTopBarButton(
+    key: key,
+    open: open,
+    hasBoundWorkspace: hasBoundWorkspace,
+    onPressed: onPressed,
+    iconPadding: ThemeTopBarChrome.trailingIconPadding,
+  );
+
   @override
   Widget build(BuildContext context) {
     return ThemeWorkspaceTopBarButton(
+      iconPadding: iconPadding,
       open: open,
       hasBoundWorkspace: hasBoundWorkspace,
       onPressed: onPressed,

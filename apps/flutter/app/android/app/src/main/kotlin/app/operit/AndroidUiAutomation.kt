@@ -302,7 +302,14 @@ internal class AndroidUiAutomation(
                 overlay.remove("chromeWindowId")
                 windows.put(overlay)
             }
-            return@synchronized JSONObject().put("windows", windows)
+            val virtualDisplay = when {
+                hosted.values.any { it.getString("windowId") == selectedWindowId } -> "selected"
+                hosted.isNotEmpty() -> "open"
+                !uiServer.isAuthorized() -> "unavailable"
+                !android.provider.Settings.canDrawOverlays(context) -> "needsOverlay"
+                else -> "available"
+            }
+            return@synchronized JSONObject().put("windows", windows).put("virtualDisplay", virtualDisplay)
         }
         if (operation != "focus_window" && !parameters.has("window_id")) {
             selectedWindowId?.let { parameters.put("window_id", it) }

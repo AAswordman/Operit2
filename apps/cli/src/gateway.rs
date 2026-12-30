@@ -93,7 +93,7 @@ pub(crate) struct GatewayPaths {
 impl GatewayPaths {
     /// Resolves gateway paths for the selected CLI identity.
     pub(crate) fn for_active_identity() -> Result<Self, String> {
-        let (identity, runtime_root, _) = active_cli_identity();
+        let (identity, runtime_root, _) = active_cli_identity()?;
         Ok(Self::at(&runtime_root, &identity))
     }
 
@@ -304,7 +304,7 @@ pub(crate) struct GatewayDevicePaths {
 impl GatewayDevicePaths {
     /// Resolves the device gateway paths under the shared runtime directory.
     pub(crate) fn resolve() -> Result<Self, String> {
-        let (runtime, workspace) = crate::bootstrap::cli_storage_base_roots();
+        let (runtime, workspace) = crate::bootstrap::cli_storage_base_roots()?;
         let dir = operit_host_native_common::GatewayControlClient::gateway_device_socket_dir(
             &runtime, &workspace,
         );
@@ -2421,7 +2421,7 @@ mod tests {
         let identity = CliIdentity {
             id: "test".to_string(),
             name: "Test".to_string(),
-            createdAt: 0,
+            created_at: 0,
         };
         let paths = GatewayPaths::at(&root, &identity);
         std::fs::create_dir_all(&paths.daemon_dir).expect("daemon dir must be creatable");
@@ -2477,7 +2477,7 @@ mod tests {
         let identity = CliIdentity {
             id: "test".to_string(),
             name: "Test".to_string(),
-            createdAt: 0,
+            created_at: 0,
         };
         let paths = GatewayPaths::at(&root, &identity);
         let first = OwnerGuard::acquire_at(paths.clone(), "test").expect("first owner");

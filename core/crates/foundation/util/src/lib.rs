@@ -25,6 +25,7 @@ pub mod HtmlParserUtil;
 pub mod HttpMultiPartDownloader;
 pub mod ImageBitmapLimiter;
 pub mod ImagePoolManager;
+pub mod in_flight;
 pub mod IntRangeSerializer;
 pub mod LocalDateTimeSerializer;
 pub mod LocaleUtils;

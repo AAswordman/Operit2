@@ -20,6 +20,7 @@ desktop-cli = ["dep:operit-cli"]
 operit-cli = { path = "../../../cli", default-features = false, optional = true }
 
 [dependencies]
+arc-swap = "1"
 operit-vfs = { version = "0.1.0", path = "../../../../core/crates/foundation/vfs" }
 operit-data-rescue = { path = "../../../../core/crates/persistence/rescue" }
 operit-core-application = { path = "../../../../core/crates/application/core" }

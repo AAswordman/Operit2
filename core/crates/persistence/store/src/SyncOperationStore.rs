@@ -715,7 +715,8 @@ impl Hash for SyncOperationStoreRegistryKey {
 
 /// Shares stored bodies and one decryption context across the lazy readers in a journal plan.
 struct JournalExportReader {
-    originals: HashMap<String, Result<String, String>>,
+    originals: HashMap<String, Option<String>>,
+    large: Option<crate::Transaction::Journal>,
     encryption: Option<PreferencesEncryption>,
 }
 
@@ -723,13 +724,22 @@ impl JournalExportReader {
     /// Loads the selected batch once and decodes only the original requested by the caller.
     fn read(&mut self, store: &SyncOperationStore, id: &str, ids: &[String]) -> Result<SyncOperation, String> {
         if !self.originals.contains_key(id) {
-            self.originals = match store.withJournal(|journal| journal.get_many(ids)) {
-                Ok(originals) => originals,
-                Err(error) => ids.iter().map(|id| (id.clone(), Err(error.to_string()))).collect(),
-            };
+            self.originals = store.withJournal(|journal| journal.get_many(ids)).map_err(|e| e.to_string())?;
         }
-        let raw = self.originals.remove(id).ok_or_else(|| format!("Missing immutable original {id}"))??;
-        let stored = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        let stored = match self.originals.remove(id) {
+            Some(Some(raw)) => serde_json::from_str(&raw).map_err(|e| e.to_string())?,
+            Some(None) => {
+                // Never hold the shared journal handle while decoding a large original.
+                let reader = match &mut self.large {
+                    Some(reader) => reader,
+                    None => self.large.insert(crate::Transaction::Journal::open_reader(
+                        store.storageHost.as_ref(), &store.rootPath,
+                    ).map_err(|e| e.to_string())?),
+                };
+                reader.read_large_original(id).map_err(|e| e.to_string())?
+            }
+            None => return Err(format!("Missing immutable original {id}")),
+        };
         store.decodeOperationPayloadWithEncryption(stored, &mut self.encryption).map_err(|error| error.to_string())
     }
 }
@@ -2502,7 +2512,7 @@ impl SyncOperationStore {
         }
         selected.retain(|(_, record)| !compact(record) || winnerIds.contains(&record.op_id));
         // Apply the limit after causal ordering. A later sequence can carry an earlier wall clock.
-        let bodies = Rc::new(RefCell::new(JournalExportReader { originals: HashMap::new(), encryption }));
+        let bodies = Rc::new(RefCell::new(JournalExportReader { originals: HashMap::new(), large: None, encryption }));
         if query.retain.is_some() {
             selected.sort_by(|a, b| (!journalSqlInitialization(&a.1), &a.0).cmp(&(!journalSqlInitialization(&b.1), &b.0)));
         }

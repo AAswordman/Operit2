@@ -42,46 +42,8 @@ pub extern "system" fn Java_app_operit_PeerDocuments_fetch(
     })
 }
 
-/// Pins the guest mount point without traversing guest symlinks or existing host mounts.
-#[no_mangle]
-pub unsafe extern "system" fn Java_app_operit_AndroidChrootProcess_mountFuse(
-    mut env: JNIEnv, _class: JClass, root: JString, target: JString, fd: i32, uid: i32,
-) {
-    use std::ffi::CString;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let root = CString::new(String::from(env.get_string(&root)?))?;
-        let target = String::from(env.get_string(&target)?);
-        if libc::geteuid() != 0 || uid % 100_000 < 10_000 || !target.starts_with('/') {
-            return Err("Invalid FUSE mount identity or target".into());
-        }
-        let flags = libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_RDONLY;
-        let raw = libc::open(root.as_ptr(), flags);
-        if raw < 0 { return Err(std::io::Error::last_os_error().into()); }
-        let mut dir = OwnedFd::from_raw_fd(raw);
-        for part in target[1..].split('/') {
-            if matches!(part, "" | "." | "..") { return Err("Invalid FUSE path component".into()); }
-            let name = CString::new(part)?;
-            if libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) != 0 {
-                let error = std::io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::EEXIST) { return Err(error.into()); }
-            }
-            let next = libc::openat(dir.as_raw_fd(), name.as_ptr(), flags);
-            if next < 0 { return Err(std::io::Error::last_os_error().into()); }
-            dir = OwnedFd::from_raw_fd(next);
-        }
-        let path = CString::new(format!("/proc/self/fd/{}", dir.as_raw_fd()))?;
-        let options = CString::new(format!("fd={fd},rootmode=40000,user_id={uid},group_id={uid},default_permissions,max_read=65536"))?;
-        if libc::mount(c"operit".as_ptr(), path.as_ptr(), c"fuse".as_ptr(),
-            libc::MS_NODEV | libc::MS_NOSUID, options.as_ptr().cast()) != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
-        let _ = env.throw_new("java/io/IOException", format!("Chroot FUSE mount failed: {error}"));
-    }
-}
+#[path = "AndroidChrootMount.rs"]
+mod chroot_mount;
 
 /// Enters the mounted guest and replaces the bootstrap with an app-owned shell.
 #[no_mangle]
@@ -380,6 +342,34 @@ pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_destroy(
     operit_flutter_bridge_destroy(handle as *mut OperitFlutterBridge);
 }
 
+/// Switches the Android-owned Core on the host worker without replacing its JNI handle.
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_switchRuntimeIdentity(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    runtime: JString,
+    workspace: JString,
+) -> jstring {
+    let mut path = |value: &JString| {
+        let text = env.get_string(value).map_err(|error| error.to_string())?;
+        std::ffi::CString::new(String::from(text)).map_err(|error| error.to_string())
+    };
+    match (path(&runtime), path(&workspace)) {
+        (Ok(runtime), Ok(workspace)) => {
+            let response = operit_flutter_bridge_switch_identity(
+                handle as *mut OperitFlutterBridge, runtime.as_ptr(), workspace.as_ptr(),
+            );
+            let result = new_java_string(env, CStr::from_ptr(response).to_str().expect("identity JSON"));
+            operit_flutter_bridge_free_string(response);
+            result
+        }
+        (Err(error), _) | (_, Err(error)) => new_java_string(
+            env, &serde_json::json!({"ok": false, "error": error}).to_string(),
+        ),
+    }
+}
+
 /// Creates one direct Dart connection while preserving Android's runtime ownership.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_connectCoreFfi(
@@ -559,10 +549,9 @@ pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_stopBackground
                 .map_err(|error| error.to_string())?,
         );
         let context = bridge
-            .localCoreProxy
-            .as_ref()
+            .localCore.application()
             .ok_or_else(|| "Background work requires the in-process Core owner".to_string())?
-            .hostManager()
+            .localClient().hostManager()
             .clone();
         bridge.runHostRuntimeAsyncTask("stop-background-work", move || async move {
             operit_runtime::services::WorkActivityService::WorkActivityService::getInstance(

@@ -57,8 +57,8 @@ test('chroot enters through the host JNI bootstrap and executes guest code only 
   assert.match(launcher, /buildAndroidChrootProcess\(&rootfs, directory, &mounts, script, false, fullAccess, workspaceDirectories, &\[\]\)/);
 });
 
-/** Keep restricted workspace mounts on the private FUSE path, independent of process-wide document state. */
-test('chroot passes only FUSE targets to the guest bootstrap in restricted mode', () => {
+/** Keep native directories and provider grants scoped to the requested session. */
+test('chroot binds local directories and keeps the FUSE device out of the app', () => {
   const host = source('hosts/android/src/terminal.rs');
   const launch = host.slice(host.indexOf('fn buildAndroidChrootProcess('), host.indexOf('pub(crate) fn buildAndroidChrootRuntimeCommand('));
   const restrictedLaunch = launch.slice(0, launch.indexOf('if fullAccess {\n        for mount in mounts'));
@@ -66,9 +66,15 @@ test('chroot passes only FUSE targets to the guest bootstrap in restricted mode'
   assert.doesNotMatch(restrictedLaunch, /androidWorkspaceRoots|mount\.source|\/sdcard|\/storage|\bproot|AndroidProot|_PROOT/i);
   assert.match(launch, /if fullAccess \{\s*for mount in mounts/);
   const bootstrap = source(android + 'AndroidChrootProcess.kt');
-  assert.match(bootstrap, /mountFuse\(arguments\[1\][\s\S]+socket\.inputStream\.read\(\) == 1[\s\S]+enter\(arguments/);
-  const jni = source('apps/flutter/native/operit-flutter-bridge/src/AndroidJni.rs');
+  const app = source(android + 'ChrootFuse.kt');
+  assert.match(app, /if \(documents\.isEmpty\(\)\) return plan[\s\S]*LocalServerSocket\(endpoint\)/);
+  assert.doesNotMatch(bootstrap + app, /ancillaryFileDescriptors|setFileDescriptorsForSend|\/dev\/fuse/);
+  assert.match(bootstrap, /mountDirectory\(arguments\[1\][\s\S]+transport\.fd\)[\s\S]+enter\(arguments/);
+  assert.match(bootstrap, /FileOutputStream\(FileDescriptor\.err\)/);
+  const jni = source('apps/flutter/native/operit-flutter-bridge/src/AndroidChrootMount.rs');
+  assert.match(jni, /Java_app_operit_AndroidChrootProcess_mountDirectory[\s\S]*libc::MS_BIND[\s\S]*return Ok\(\(\)\);[\s\S]*open\("\/dev\/fuse"\)/);
   assert.match(jni, /libc::mount\(c"operit"\.as_ptr\(\), path\.as_ptr\(\), c"fuse"/);
+  assert.match(jni, /libc::setresuid\(uid, uid, uid\)[\s\S]*PR_SET_PDEATHSIG[\s\S]*exchange\(device, socket/);
 });
 
 test('Shizuku owns the PTY and transports ordinary pipes with the same process lifecycle', () => {

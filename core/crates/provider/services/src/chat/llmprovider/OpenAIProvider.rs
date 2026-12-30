@@ -276,6 +276,33 @@ pub struct NativeToolCallBuffer {
     closed: bool,
 }
 
+/// Ordered media waiting for the end of a tool batch or a standalone assistant turn.
+#[derive(Default)]
+struct PendingMedia {
+    seen: HashSet<(String, String)>,
+    parts: Vec<Value>,
+}
+
+impl PendingMedia {
+    /// Pool ids are unique within a media type.
+    fn push(&mut self, kind: String, id: String, part: Value) {
+        if self.seen.insert((kind, id)) {
+            self.parts.push(part);
+        }
+    }
+
+    /// Emits one user message without carrying deduplication across turns.
+    fn flush(&mut self, messages: &mut Vec<Value>, source: &str) {
+        if self.parts.is_empty() { return; }
+        let mut content = vec![json!({
+            "type": "text", "text": format!("Media from the previous {source}."),
+        })];
+        content.append(&mut self.parts);
+        self.seen.clear();
+        messages.push(json!({"role": "user", "content": content}));
+    }
+}
+
 impl OpenAIProvider {
     pub fn new(
         api_endpoint: String,
@@ -740,221 +767,103 @@ impl OpenAIProvider {
         }
     }
 
-    /// Rewrites media links and preserves history images through valid user inputs.
-    /// Shared by OpenAI and DeepSeek after their structured/reasoning message construction.
+    /// Keeps each native call batch contiguous and relays media its source role cannot carry.
     pub(crate) fn rewrite_message_media_content(&self, messages_array: &mut Value) {
-        let Some(messages) = messages_array.as_array_mut() else {
-            return;
-        };
+        let Some(messages) = messages_array.as_array_mut() else { return; };
+        let mut pending = PendingMedia::default();
         let mut rewritten = Vec::with_capacity(messages.len());
-        let mut tool_image_sources = Vec::new();
         for mut message in std::mem::take(messages) {
-            let role = message
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            if role != "tool" && !tool_image_sources.is_empty() {
-                self.append_readable_image_message_if_needed(
-                    &mut rewritten,
-                    &tool_image_sources,
-                    "tool result",
-                );
-                tool_image_sources.clear();
+            let role = message["role"].as_str().unwrap_or_default().to_owned();
+            if role != "tool" {
+                pending.flush(&mut rewritten, "tool result");
             }
-            let content = Self::take_string_content(&mut message);
-            if let (Some(content), Some(object)) = (&content, message.as_object_mut()) {
-                let value = self.build_content_field(content, &role);
-                object.insert("content".to_string(), value);
+            let assistant = role == "assistant"
+                && !message["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty());
+            if let Some(text) = Self::take_string_content(&mut message) {
+                let relay = (role == "tool" || assistant).then_some(&mut pending);
+                message["content"] = self.build_content_field(text, &role, relay);
             }
-            let has_tool_calls = message
-                .get("tool_calls")
-                .and_then(Value::as_array)
-                .is_some_and(|calls| !calls.is_empty());
             rewritten.push(message);
-            if let Some(content) = content {
-                if !self.supports_vision || !MediaLinkParser::has_image_links(&content) {
-                    continue;
-                }
-                if role == "assistant" && !has_tool_calls {
-                    self.append_readable_image_message_if_needed(
-                        &mut rewritten,
-                        &[content],
-                        "assistant message",
-                    );
-                } else if role == "tool" && !self.use_responses_api {
-                    // Keep the entire assistant/tool-result batch uninterrupted. Kotlin
-                    // also deduplicates and emits readable images after all matched results.
-                    tool_image_sources.push(content);
-                }
+            if assistant {
+                pending.flush(&mut rewritten, "assistant message");
             }
         }
-        self.append_readable_image_message_if_needed(
-            &mut rewritten,
-            &tool_image_sources,
-            "tool result",
-        );
+        pending.flush(&mut rewritten, "tool result");
         *messages = rewritten;
     }
 
-    /// Preserves images from roles that cannot directly carry multimodal content.
-    fn append_readable_image_message_if_needed(
+    /// Encodes each supported part once, either inline or in the next user input.
+    fn build_content_field(
         &self,
-        messages: &mut Vec<Value>,
-        source_contents: &[String],
-        source_label: &str,
-    ) {
-        if !self.supports_vision {
-            return;
-        }
-        let mut seen_ids = HashSet::new();
-        let mut images = Vec::new();
-        for source in source_contents {
-            for link in MediaLinkParser::extract_image_links(&self.input_content_text(source)) {
-                if seen_ids.insert(link.id.clone()) {
-                    images.push(link);
-                }
-            }
-        }
-        if images.is_empty() {
-            return;
-        }
-        let description = if images.len() == 1 {
-            format!("The previous {source_label} included this image.")
-        } else {
-            format!("The previous {source_label} included these images.")
-        };
-        let mut content = vec![json!({"type": "text", "text": description})];
-        for image in images {
-            content.push(json!({
-                "type": "image_url",
-                "image_url": {
-                    "url": format!("data:{};base64,{}", image.mime_type, image.base64_data),
-                },
-            }));
-        }
-        messages.push(json!({"role": "user", "content": content}));
-    }
-
-    /// Retains Responses replay records only while building a Responses request.
-    fn input_content_text(&self, text: &str) -> String {
-        if self.use_responses_api {
-            text.to_string()
-        } else {
-            text.to_string()
-        }
-    }
-
-    /// Builds the OpenAI-compatible content field for one provider message.
-    fn build_content_field(&self, text: &str, role: &str) -> Value {
-        let text = self.input_content_text(text);
+        text: String,
+        role: &str,
+        mut relay: Option<&mut PendingMedia>,
+    ) -> Value {
         let has_images = MediaLinkParser::has_image_links(&text);
         let has_media = MediaLinkParser::has_media_links(&text);
         if !has_images && !has_media {
             return Value::String(text);
         }
 
-        let allow_user_rich_content = canCarryUserRichContent(role);
-        let allow_responses_tool_images = self.canCarryToolImages(role);
-
-        let media_links = if has_media {
-            MediaLinkParser::extract_media_links(&text)
-        } else {
-            Vec::new()
-        };
-        let image_links = if has_images {
-            MediaLinkParser::extract_image_links(&text)
-        } else {
-            Vec::new()
-        };
-
-        let audio_links: Vec<_> = media_links
-            .iter()
-            .filter(|link| link.link_type == "audio")
-            .cloned()
-            .collect();
-        let video_links: Vec<_> = media_links
-            .iter()
-            .filter(|link| link.link_type == "video")
-            .cloned()
-            .collect();
-        let file_links: Vec<_> = media_links
-            .iter()
-            .filter(|link| link.link_type == "file")
-            .cloned()
-            .collect();
-
-        let has_supported_media = (self.supports_audio && !audio_links.is_empty())
-            || (self.supports_video && !video_links.is_empty());
-
-        let mut text_without_links = text;
+        let inline = canCarryUserRichContent(role);
+        let mut parts = Vec::new();
+        let (mut has_av, mut has_image, mut has_file) = (false, false, false);
+        let mut plain = text;
         if has_media {
-            text_without_links = MediaLinkParser::remove_media_links(&text_without_links);
+            for link in MediaLinkParser::extract_media_links(&plain) {
+                if link.link_type == "file" {
+                    has_file = true;
+                    continue;
+                }
+                has_av = true;
+                let part = match link.link_type.as_str() {
+                    "audio" if self.supports_audio => json!({
+                        "type": "input_audio", "input_audio": self.build_input_audio_payload(&link),
+                    }),
+                    "video" if self.supports_video => json!({
+                        "type": "video_url",
+                        "video_url": {"url": format!("data:{};base64,{}", link.mime_type, link.base64_data)},
+                    }),
+                    _ => continue,
+                };
+                if inline {
+                    parts.push(part);
+                } else if let Some(batch) = relay.as_deref_mut() {
+                    batch.push(link.link_type, link.id, part);
+                }
+            }
+            plain = MediaLinkParser::remove_media_links(&plain);
         }
         if has_images {
-            text_without_links = MediaLinkParser::remove_image_links(&text_without_links);
-        }
-        let text_without_links = text_without_links.trim().to_string();
-
-        let has_any_supported_rich_content = (allow_user_rich_content && has_supported_media)
-            || ((allow_user_rich_content || allow_responses_tool_images)
-                && self.supports_vision
-                && !image_links.is_empty());
-
-        if !has_any_supported_rich_content {
-            if !text_without_links.is_empty() {
-                return json!(text_without_links);
-            }
-            if !audio_links.is_empty() || !video_links.is_empty() {
-                return json!("[Audio/Video omitted]");
-            }
-            if !image_links.is_empty() {
-                return json!("[Image omitted]");
-            }
-            if !file_links.is_empty() {
-                return json!("[File omitted]");
-            }
-            return json!("[Empty]");
-        }
-
-        let mut content_array = Vec::new();
-
-        if allow_user_rich_content && self.supports_audio {
-            for link in audio_links {
-                content_array.push(json!({
-                    "type": "input_audio",
-                    "input_audio": self.build_input_audio_payload(&link),
-                }));
-            }
-        }
-
-        if allow_user_rich_content && self.supports_video {
-            for link in video_links {
-                content_array.push(json!({
-                    "type": "video_url",
-                    "video_url": {
-                        "url": format!("data:{};base64,{}", link.mime_type, link.base64_data),
-                    },
-                }));
-            }
-        }
-
-        if (allow_user_rich_content || allow_responses_tool_images) && self.supports_vision {
-            for link in image_links {
-                content_array.push(json!({
+            for image in MediaLinkParser::extract_image_links(&plain) {
+                has_image = true;
+                if !self.supports_vision { continue; }
+                let part = json!({
                     "type": "image_url",
-                    "image_url": {
-                        "url": format!("data:{};base64,{}", link.mime_type, link.base64_data),
-                    },
-                }));
+                    "image_url": {"url": format!("data:{};base64,{}", image.mime_type, image.base64_data)},
+                });
+                if inline || self.canCarryToolImages(role) {
+                    parts.push(part);
+                } else if let Some(batch) = relay.as_deref_mut() {
+                    batch.push(image.link_type, image.id, part);
+                }
             }
+            plain = MediaLinkParser::remove_image_links(&plain);
         }
-
-        if !text_without_links.is_empty() {
-            content_array.push(json!({"type": "text", "text": text_without_links}));
+        let plain = plain.trim();
+        if parts.is_empty() {
+            if !plain.is_empty() { return json!(plain); }
+            return json!(match (has_av, has_image, has_file) {
+                (true, _, _) => "[Audio/Video omitted]",
+                (_, true, _) => "[Image omitted]",
+                (_, _, true) => "[File omitted]",
+                _ => "[Empty]",
+            });
         }
-
-        Value::Array(content_array)
+        if !plain.is_empty() {
+            parts.push(json!({"type": "text", "text": plain}));
+        }
+        Value::Array(parts)
     }
 
     /// Encodes registered audio using the provider's request payload format.

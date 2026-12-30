@@ -299,6 +299,8 @@ interface RuntimeNativeModule {
   runtimeBootstrapWrite(defaultRuntimeRoot: string, content: string): string;
   /** Creates a retained direct Dart connection to the host runtime. */
   connectCoreFfi(handle: bigint): string;
+  /** Replaces the embedded Core on a native worker while retaining the current handle. */
+  switchRuntimeIdentity(handle: bigint, runtimeRoot: string, workspaceRoot: string): Promise<string>;
   destroy(handle: bigint): void;
   emitRuntimeEvent(handle: bigint, eventJson: string): string;
 }
@@ -322,6 +324,8 @@ export class OperitRuntimeChannel {
   private runtimeHandle: bigint = BigInt(0);
   private runtimeCreation: Promise<bigint> | null = null;
   private persistedRuntimeRoots: StoragePaths | null = null;
+  private desktopRegistry: string | null = null;
+  private readonly desktopWindows: boolean = hostInteractionMode() === 'desktop';
   private waitingRuntime: Promise<bigint> | null = null;
   private resolveRootsWaiter: (() => void) | null = null;
   private rejectRootsWaiter: ((error: Error) => void) | null = null;
@@ -491,8 +495,10 @@ export class OperitRuntimeChannel {
             .catch((error: Object): void => { result.error('RUNTIME_BRIDGE_ERROR', `${error}`, null); });
           return;
         case 'switchRuntimeIdentity':
-          result.success('{"ok":true,"restartRequired":true}')
-          break
+          this.switchRuntimeIdentity(this.storagePaths(call))
+            .then((response: string): void => { result.success(response); })
+            .catch((error: Object): void => { result.error('RUNTIME_BRIDGE_ERROR', `${error}`, null); });
+          return;
         case 'restartApplication':
           this.restartApplication()
             .then((): void => {
@@ -682,6 +688,9 @@ export class OperitRuntimeChannel {
       throw new Error('Runtime and workspace roots cannot change after runtime creation starts; restart the application to select different roots');
     }
     this.assertNativeStorageRoots(roots);
+    if (this.desktopRegistry) {
+      this.persistedRuntimeRoots = this.persistedRoots(this.desktopRegistry, roots);
+    }
     this.runtimeRoot = roots.runtimeRoot;
     this.workspaceRoot = roots.workspaceRoot;
     this.releaseWaitingRuntime();
@@ -693,15 +702,20 @@ export class OperitRuntimeChannel {
       const result = JSON.parse(response) as RuntimeBootstrapResponse;
       if (result.ok !== true) return;
       const value = content === undefined ? result.value : content;
-      this.persistedRuntimeRoots = value === null || value === undefined ? null : this.persistedRoots(value);
+      const registry = value === undefined ? null : value;
+      if (this.desktopWindows) this.desktopRegistry = registry;
+      this.persistedRuntimeRoots = registry === null ? null : this.persistedRoots(registry,
+        this.desktopWindows && this.runtimeRoot.length > 0 ?
+          { runtimeRoot: this.runtimeRoot, workspaceRoot: this.workspaceRoot } : undefined);
     } catch (_) {
+      this.desktopRegistry = null;
       this.persistedRuntimeRoots = null;
     }
     this.releaseWaitingRuntime();
   }
 
   /// Resolves the same identity paths that the Flutter bootstrap passes to the Host.
-  private persistedRoots(content: string): StoragePaths | null {
+  private persistedRoots(content: string, selected?: StoragePaths): StoragePaths | null {
     const config = JSON.parse(content) as RuntimeBootstrapConfig;
     if (config.confirmed !== true || typeof config.runtimeRoot !== 'string' ||
       typeof config.workspaceRoot !== 'string' || typeof config.activeIdentityId !== 'string' ||
@@ -724,7 +738,10 @@ export class OperitRuntimeChannel {
       ids.add(item.id);
     }
     if (!ids.has(identity)) return null;
-    const suffix = `identities/${identity}`;
+    // A desktop instance may select any registered identity under both stored roots.
+    const selectedId = selected === undefined ? identity : selected.runtimeRoot.slice(selected.runtimeRoot.lastIndexOf('/') + 1);
+    if (!ids.has(selectedId)) return null;
+    const suffix = `identities/${selectedId}`;
     const resolvedRuntime = `${runtimeRoot}${runtimeRoot.endsWith('/') ? '' : '/'}${suffix}`.trim();
     const resolvedWorkspace = `${workspaceRoot}${workspaceRoot.endsWith('/') ? '' : '/'}${suffix}`.trim();
     if (!resolvedRuntime.startsWith('/') || !resolvedWorkspace.startsWith('/')) return null;
@@ -790,13 +807,28 @@ export class OperitRuntimeChannel {
     return this.runtimeCreation;
   }
 
+  /// Stages the selected terminal and publishes its paths only after Core admission.
+  private async switchRuntimeIdentity(roots: StoragePaths): Promise<string> {
+    const handle = await this.ensureRuntimeHandle();
+    await this.stageOhosVrootAssets(roots.runtimeRoot);
+    if (this.destroyed) throw new Error('Runtime channel was destroyed during asset staging');
+    const response = await nativeBridge.switchRuntimeIdentity(handle, roots.runtimeRoot, roots.workspaceRoot);
+    if ((JSON.parse(response) as RuntimeBootstrapResponse).ok) {
+      OperitRuntimeChannel.nativeRuntimeRoots = roots;
+      this.runtimeRoot = roots.runtimeRoot;
+      this.workspaceRoot = roots.workspaceRoot;
+      if (!this.destroyed) this.refreshOhosNetwork(this.hostEventGeneration);
+    }
+    return response;
+  }
+
   /// Creates Core from explicit owner roots without blocking ArkUI.
   private async createRuntimeHandle(): Promise<bigint> {
     if (this.runtimeRoot.length === 0 || this.workspaceRoot.length === 0) {
       throw new Error('Runtime and workspace roots must be set before runtime creation');
     }
     await this.folderGrantsReady;
-    await this.stageOhosVrootAssets();
+    await this.stageOhosVrootAssets(this.runtimeRoot);
     if (this.destroyed) throw new Error('Runtime channel was destroyed during asset staging');
     try {
       await this.installHostEventMonitoring();
@@ -828,8 +860,8 @@ export class OperitRuntimeChannel {
   }
 
   /// Stages runtime assets only when the packaged checksum changes.
-  private async stageOhosVrootAssets(): Promise<void> {
-    const directory = `${this.runtimeRoot}/${OHOS_VROOT_RAWFILE_DIRECTORY}`;
+  private async stageOhosVrootAssets(runtimeRoot: string): Promise<void> {
+    const directory = `${runtimeRoot}/${OHOS_VROOT_RAWFILE_DIRECTORY}`;
     if (!await fs.access(directory)) {
       await fs.mkdir(directory, true);
     }

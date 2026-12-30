@@ -124,6 +124,28 @@ impl CoreApplication {
         Ok(application)
     }
 
+    /// Transfers the process-wide SDK endpoint and routing to a replacement embedded identity.
+    #[allow(non_snake_case)]
+    pub fn replaceWithSharedLocalClient(
+        &self,
+        client: Arc<LocalCoreProxy>,
+        device: LinkDeviceInfo,
+    ) -> Result<Self, String> {
+        if let Some(bridge) = &self.pluginSdkIpcBridge {
+            bridge.stop().map_err(|error| error.to_string())?;
+        }
+        match Self::startWithSharedLocalClient(client, device) {
+            Ok(next) => Ok(next),
+            Err(error) => {
+                operit_link::installCoreRouteRuntime(self.nodeRouter.clone());
+                if let Some(bridge) = &self.pluginSdkIpcBridge {
+                    bridge.start().map_err(|restore| format!("{error}; SDK listener restore failed: {restore}"))?;
+                }
+                Err(error)
+            }
+        }
+    }
+
     /// Starts one Core tree while explicitly selecting whether its persistence worker is owned here.
     #[allow(non_snake_case)]
     fn startWithSharedLocalClientConfigured(

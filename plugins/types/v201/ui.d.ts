@@ -84,10 +84,19 @@ export namespace UI {
   }
 
   /**
+   * Describes virtual screens independently of the active native window.
+   */
+  export type VirtualDisplayStatus = "selected" | "open" | "available" | "needsOverlay" | "unavailable";
+
+  /**
    * Contains the native windows available for subsequent focus and tree requests.
    */
   export interface WindowList {
     windows: Window[];
+    /**
+     * Hosted display status: selected, open, available, needsOverlay or unavailable.
+     */
+    virtualDisplay?: VirtualDisplayStatus;
   }
 
   /**

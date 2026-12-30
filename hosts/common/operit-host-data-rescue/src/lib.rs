@@ -1066,11 +1066,14 @@ impl RescueHost for NativeRescueHost {
                 let config = self.staged_path(id, "cli-config/storage.json")?;
                 if config.is_file() {
                     let mut value: Value = serde_json::from_slice(&fs::read(&config).map_err(text)?).map_err(text)?;
-                    value["runtimeRoot"] = json!(self.roots["runtime"]);
-                    value["workspaceRoot"] = json!(self.roots["workspaces"]);
-                    let mut file = OpenOptions::new().write(true).truncate(true).open(config).map_err(text)?;
-                    file.write_all(&serde_json::to_vec(&value).map_err(text)?).map_err(text)?;
-                    file.sync_all().map_err(text)?;
+                    // Only legacy full profiles contain roots. A CLI selection owns no paths.
+                    if value.get("identities").is_some() {
+                        value["runtimeRoot"] = json!(self.roots["runtime"]);
+                        value["workspaceRoot"] = json!(self.roots["workspaces"]);
+                        let mut file = OpenOptions::new().write(true).truncate(true).open(config).map_err(text)?;
+                        file.write_all(&serde_json::to_vec(&value).map_err(text)?).map_err(text)?;
+                        file.sync_all().map_err(text)?;
+                    }
                 }
             }
         }

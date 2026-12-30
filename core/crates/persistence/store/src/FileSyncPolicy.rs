@@ -59,14 +59,33 @@ impl FileSyncPolicy {
         let bytes = readLimitedForScan(host, &path, MAX_POLICY_BYTES)?;
         let policy: Self =
             serde_json::from_slice(&bytes).map_err(|e| HostError::new(format!("Invalid {path}: {e}")))?;
-        if policy.version != 1 {
-            return Err(HostError::new(format!("Unsupported sync policy version in {path}")));
-        }
-        for name in &policy.ignoreFiles {
-            validateRelative(name).map_err(HostError::new)?;
-        }
+        policy.validate(&path).map_err(HostError::new)?;
         Ok(policy)
     }
+
+    /// Validates both edited and stored policies before resolving any ignore files.
+    fn validate(&self, path: &str) -> Result<(), String> {
+        if self.version != 1 {
+            return Err(format!("Unsupported sync policy version in {path}"));
+        }
+        for name in &self.ignoreFiles {
+            validateRelative(name)?;
+        }
+        Ok(())
+    }
+
+    /// Commits a complete policy only after the scanner can parse its rules.
+    pub fn save(&self, host: &dyn RuntimeStorageHost, root: &str) -> Result<(), String> {
+        let path = format!("{root}/{POLICY_PATH}");
+        self.validate(&path)?;
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_POLICY_BYTES {
+            return Err(format!("Sync policy exceeds {MAX_POLICY_BYTES} bytes"));
+        }
+        self.rules(host, root)?;
+        host.writeBytesAtomically(&path, &bytes).map_err(|e| e.to_string())
+    }
+
     /// Seeds a visible, editable policy without replacing the user's configuration.
     pub fn ensure(host: &dyn RuntimeStorageHost, root: &str) -> Result<(), String> {
         let path = format!("{root}/{POLICY_PATH}");

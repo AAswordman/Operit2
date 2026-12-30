@@ -1271,6 +1271,13 @@ impl RuntimeSqliteConnection for RusqliteRuntimeConnection {
 
     sqlite_access!(connection);
 
+    /// Let the first query pin a WAL snapshot without competing with writers.
+    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
+        let transaction = self.connection.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
+            .map_err(|error| HostError::new(error.to_string()))?;
+        Ok(Box::new(RusqliteRuntimeTransaction { transaction }))
+    }
+
     fn beginTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
         let transaction = self
             .connection

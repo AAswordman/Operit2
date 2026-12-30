@@ -468,6 +468,7 @@ class CoreApplicationService with WidgetsBindingObserver {
       case KeepAliveExitMode.stopCore:
         _stoppingCore = true;
         ClientLogger.i('tray exit requested mode=stopCore', tag: _logTag);
+        await _runtimeManager.leaveDesktopWindow();
         try {
           await platformCoreProxy.stopGateway();
         } catch (error) {

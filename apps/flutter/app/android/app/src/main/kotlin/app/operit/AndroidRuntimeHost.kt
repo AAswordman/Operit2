@@ -35,8 +35,7 @@ class AndroidRuntimeHost(context: Context) {
     fun canExitForRescue(): Boolean = !runtimeStarting && !activeWork && !runtimeExecutor.isShutdown
 
     private val pendingRuntimeEvents = ArrayDeque<String>()
-    private var configuredRuntimeRoot: File? = null
-    private var configuredWorkspaceRoot: File? = null
+    @Volatile private var configuredRoots: Pair<File, File>? = null
     @Volatile
     private var runtimeStartupState = "preparing"
     @Volatile
@@ -77,14 +76,11 @@ class AndroidRuntimeHost(context: Context) {
         val workspaceRoot = requiredAbsoluteRoot(workspacePath, "workspaceRoot")
         synchronized(runtimeLock) {
             if (runtimeStarting || runtimeHandle != 0L) {
-                if (configuredRuntimeRoot != runtimeRoot ||
-                    configuredWorkspaceRoot != workspaceRoot
-                ) {
+                if (configuredRoots != Pair(runtimeRoot, workspaceRoot)) {
                     throw IllegalStateException("Runtime and workspace roots cannot change after runtime startup begins")
                 }
             }
-            configuredRuntimeRoot = runtimeRoot
-            configuredWorkspaceRoot = workspaceRoot
+            configuredRoots = Pair(runtimeRoot, workspaceRoot)
         }
     }
 
@@ -116,9 +112,27 @@ class AndroidRuntimeHost(context: Context) {
     }
 
     /** Returns whether Flutter has installed the roots required by the native Runtime. */
-    fun isStorageConfigured(): Boolean {
-        synchronized(runtimeLock) {
-            return configuredRuntimeRoot != null && configuredWorkspaceRoot != null
+    fun isStorageConfigured(): Boolean = configuredRoots != null
+
+    /** Moves the active Core and terminal mounts together while retaining every Flutter connection. */
+    fun switchRuntimeIdentity(runtimePath: String?, workspacePath: String?): String {
+        val runtime = requiredAbsoluteRoot(runtimePath, "runtimeRoot")
+        val workspace = requiredAbsoluteRoot(workspacePath, "workspaceRoot")
+        val handle = ensureRuntimeHandle()
+        val previous = storageRoots()
+        val rootfs = File(requireNotNull(android.system.Os.getenv("OPERIT_ANDROID_ROOTFS_DIR")))
+        var admitted = false
+        try {
+            AndroidRuntimeAssets.installIdentityRoots(rootfs, runtime, workspace)
+            val response = OperitRuntimeNative.switchRuntimeIdentity(handle, runtime.path, workspace.path)
+            admitted = JSONObject(response).getBoolean("ok")
+            if (admitted) {
+                configuredRoots = Pair(runtime, workspace)
+                prepareStorageDirectories(runtime, workspace)
+            }
+            return response
+        } finally {
+            if (!admitted) AndroidRuntimeAssets.installIdentityRoots(rootfs, previous.first, previous.second)
         }
     }
 
@@ -135,7 +149,7 @@ class AndroidRuntimeHost(context: Context) {
                 if (runtimeHandle != 0L) {
                     return runtimeHandle
                 }
-                val roots = configuredStorageRootsLocked()
+                val roots = storageRoots()
                 runtimeStarting = true
                 roots
             }
@@ -255,24 +269,24 @@ class AndroidRuntimeHost(context: Context) {
 
     /** Prepares Android runtime assets for the configured storage roots. */
     fun prepareAndroidRuntimePaths(): AndroidRuntimePaths {
-        val roots = synchronized(runtimeLock) { configuredStorageRootsLocked() }
+        val roots = storageRoots()
         return prepareAndroidRuntimePaths(roots.first, roots.second)
     }
 
-    /** Captures both configured roots while the caller holds the state lock. */
-    private fun configuredStorageRootsLocked(): Pair<File, File> {
-        val runtimeRoot = configuredRuntimeRoot
-            ?: throw IllegalStateException("runtimeRoot is not configured")
-        val workspaceRoot = configuredWorkspaceRoot
-            ?: throw IllegalStateException("workspaceRoot is not configured")
-        return Pair(runtimeRoot, workspaceRoot)
-    }
+    /** Captures both roots from one published identity. */
+    private fun storageRoots(): Pair<File, File> = checkNotNull(configuredRoots) { "Storage roots are not configured" }
 
     /** Prepares filesystem assets outside the state lock using one immutable root snapshot. */
     private fun prepareAndroidRuntimePaths(
         runtimeRoot: File,
         workspaceRoot: File,
     ): AndroidRuntimePaths {
+        prepareStorageDirectories(runtimeRoot, workspaceRoot)
+        return AndroidRuntimeAssets.prepare(applicationContext, runtimeRoot, workspaceRoot)
+    }
+
+    /** Creates storage directories and media markers only for an admitted identity. */
+    private fun prepareStorageDirectories(runtimeRoot: File, workspaceRoot: File) {
         runtimeRoot.mkdirs()
         workspaceRoot.mkdirs()
         val sharedStorageRoots = sharedStorageRoots()
@@ -280,11 +294,6 @@ class AndroidRuntimeHost(context: Context) {
             runCatching { AndroidRuntimeMediaExclusion.ensureMarker(root, sharedStorageRoots) }
                 .onFailure { Log.w(TAG, "Could not create .nomedia in ${root.path}", it) }
         }
-        return AndroidRuntimeAssets.prepare(
-            applicationContext,
-            runtimeRoot,
-            workspaceRoot,
-        )
     }
 
     @Suppress("DEPRECATION")
