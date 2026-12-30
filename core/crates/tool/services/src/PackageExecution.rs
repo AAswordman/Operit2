@@ -221,6 +221,12 @@ mod tests {
         let scheduler = operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new();
         let first = payload(manager.wait(&[execution.clone()], &scheduler, 5, false).await.unwrap());
         assert_eq!(first, json!({"execution_id":"one", "tool_name":"fixture:slow", "status":"running"}));
+        // Model channel carries wait guidance while the presentation channel stays unchanged.
+        let receipt = manager.wait(&[execution.clone()], &scheduler, 0, false).await.unwrap();
+        let model: Value = serde_json::from_str(&receipt.result.modelData().toBusinessValue().to_string()).unwrap();
+        assert_eq!(model["wait"], json!({"execution_id":"one"}));
+        assert!(model["hint"].as_str().unwrap().contains("package_wait"));
+        assert!(model["hint"].as_str().unwrap().contains("do NOT invoke fixture:slow again"));
         let selected = [execution.clone()];
         let observing = manager.wait(&selected, &scheduler, PACKAGE_WAIT_MS, true);
         tokio::pin!(observing);
@@ -230,6 +236,8 @@ mod tests {
         assert!(futures_util::poll!(&mut observing).is_pending());
         let snapshot = payload(manager.wait(&selected, &scheduler, 0, true).await.unwrap());
         assert_eq!(snapshot["status"], "running");
+        assert!(snapshot.get("hint").is_none(), "package_wait receipts stay compact");
+        assert!(snapshot.get("wait").is_none());
         assert_eq!(snapshot["output"], json!(["first"]));
         chrono::DateTime::parse_from_rfc3339(snapshot["current_time"].as_str().unwrap()).unwrap();
         emit("last".into());
@@ -573,6 +581,13 @@ impl PackageExecution {
                 Some(Err(_)) => {},
                 None => {},
             }
+        }
+        if state.result.is_none() {
+            modelValue["hint"] = json!(format!(
+                "This execution is still running in the background; do NOT invoke {} again for the same operation, because duplicate invocations queue extra work on the target service. When further progress needs its result, call package_wait with the given wait parameters to collect it (repeat package_wait with the same execution_id while it is still running).",
+                self.toolName
+            ));
+            modelValue["wait"] = json!({"execution_id": self.id});
         }
         let data = if value == modelValue {
             ToolResultData::JsonResultData(JsonResultData { value })

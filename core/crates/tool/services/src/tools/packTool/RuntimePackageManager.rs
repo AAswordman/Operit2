@@ -5285,6 +5285,7 @@ impl RuntimePackageManager {
             "Description: {}\n\n",
             toolPackage.description.resolve(false)
         ));
+        prompt.push_str("Execution notes: Tools in this MCP server may take a long time and are wrapped in background package executions. If a call returns status=\"running\" with an execution_id, that invocation has already started: never re-invoke the same tool for the same operation; call package_wait with that execution_id to collect the result instead. Prefer serial calls over concurrent calls on this server.\n\n");
         prompt.push_str("Available tools:\n");
 
         for tool in &toolPackage.tools {

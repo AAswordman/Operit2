@@ -24,6 +24,7 @@ pub use inputs::McpInputHandler;
 const REQUEST_TIMEOUT_MS: u64 = 180_000;
 const SPAWN_TIMEOUT_MS: u64 = 180_000;
 const REMOTE_RESULT_TIMEOUT_MS: u64 = 60_000;
+const REMOTE_TOOL_TIMEOUT_GUIDANCE: &str = "The server-side operation may still be running after this timeout; do NOT immediately retry the same call or start duplicate operations. Probe with a lightweight read-only call (limit 1) first, and only retry after confirming the service responds.";
 const REMOTE_CONNECT_TIMEOUT_SECONDS: u64 = 15;
 const STATELESS_VERSION: &str = "2026-07-28";
 const STDIO_DISCOVERY_TIMEOUT_MS: u64 = 3_000;
@@ -1256,9 +1257,15 @@ async fn exchange(
             Ok(Some(response)) => response,
             Ok(None) => return Err(format!("Remote MCP {method} returned an empty response")),
             Err(error) => {
-                // Stateless requests have no remote session to invalidate.
-                if !active.stateless {
+                let timeout = isRemoteTimeoutError(&error);
+                // A timed-out Streamable HTTP POST stream is closed on drop and every response
+                // is matched by request id, so the session remains usable for later calls.
+                // Fatal HTTP, SSE stream, or non-timeout errors still force a reconnect.
+                if !active.stateless && !timeout {
                     active.ready = false;
+                }
+                if method == "tools/call" && timeout {
+                    return Err(format!("MCP {method}: {error}. {REMOTE_TOOL_TIMEOUT_GUIDANCE}"));
                 }
                 return Err(format!("MCP {method}: {error}"));
             }
@@ -1276,6 +1283,11 @@ async fn exchange(
         return Err(error.to_string());
     }
     Ok(response)
+}
+
+/// Recognizes request deadline timeouts that leave a stateless-per-request HTTP session reusable.
+fn isRemoteTimeoutError(error: &str) -> bool {
+    error.contains("Remote MCP HTTP request timed out") || error.contains("MCP deadline exceeded")
 }
 
 /// Sends JSON-RPC over the configured remote transport.
