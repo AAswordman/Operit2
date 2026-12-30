@@ -6685,7 +6685,7 @@ impl OperitTui {
     async fn load_status_panel(&mut self) -> Result<ControlPanelData, String> {
         let text = self.text();
         let mut lines = Vec::new();
-        let (identities, active_id) = crate::bootstrap::cli_identities();
+        let (identities, active_id) = crate::bootstrap::cli_identities()?;
         if let Some(active) = identities.iter().find(|identity| identity.id == active_id) {
             lines.push(text.control_status_identity(&active.id, &active.name));
         }

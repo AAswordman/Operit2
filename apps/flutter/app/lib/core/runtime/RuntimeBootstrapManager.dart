@@ -76,6 +76,7 @@ class RuntimeBootstrapManager extends ChangeNotifier {
   ThemeMode _startupThemeMode = ThemeMode.system;
   Future<void>? _bootstrapWriteTail;
   String? _nextIdentityId;
+  int? _persistedUpdatedAt;
   /// Releases owner subscriptions before dispatch changes identity.
   Future<void> Function()? prepareIdentitySwitch;
   /// Restores owner subscriptions after admission succeeds or fails.
@@ -109,6 +110,7 @@ class RuntimeBootstrapManager extends ChangeNotifier {
       final encoded = await platformCoreProxy.runtimeBootstrapRead();
       final LocalRuntimeStorageConfig storedConfig;
       if (encoded == null) {
+        _persistedUpdatedAt = null;
         _startupThemeMode = ThemeMode.system;
         storedConfig = LocalRuntimeStorageConfig.platformDefault();
         await _serializeBootstrapWrite(
@@ -293,7 +295,6 @@ class RuntimeBootstrapManager extends ChangeNotifier {
         );
         final roots = await LocalRuntimeStorageBridge.pathsForConfig(candidate);
         var applied = false;
-        _nextIdentityId = identityId;
         try {
           await prepareIdentitySwitch?.call();
           final switched = await platformCoreProxy.switchRuntimeIdentity(
@@ -302,6 +303,8 @@ class RuntimeBootstrapManager extends ChangeNotifier {
           );
           if (switched == null) {
             await _writeBootstrapConfig(candidate);
+            // Later writes must retain the saved selection until the new process starts.
+            _nextIdentityId = identityId;
             await platformCoreProxy.restartApplication();
             return;
           }
@@ -324,9 +327,9 @@ class RuntimeBootstrapManager extends ChangeNotifier {
             rethrow;
           }
           _config = candidate;
+          _nextIdentityId = null;
           applied = true;
         } finally {
-          _nextIdentityId = null;
           try {
             await finishIdentitySwitch?.call();
           } finally {
@@ -454,6 +457,7 @@ class RuntimeBootstrapManager extends ChangeNotifier {
       );
     } else {
       _config = config;
+      _persistedUpdatedAt = config.updatedAt;
       _nextIdentityId = null;
       notifyListeners();
     }
@@ -504,9 +508,12 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     config.validate();
     final encodedConfig = <String, Object?>{
       ...config.toJson(),
+      // The Host checks this against the saved registry before replacing it.
+      'expectedUpdatedAt': _persistedUpdatedAt,
       _startupThemeModeKey: (startupThemeMode ?? _startupThemeMode).name,
     };
     await platformCoreProxy.runtimeBootstrapWrite(jsonEncode(encodedConfig));
+    _persistedUpdatedAt = config.updatedAt;
   }
 }
 
