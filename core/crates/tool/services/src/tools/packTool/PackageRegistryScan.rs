@@ -5,7 +5,6 @@ use super::*;
 pub(super) struct PackageRegistryScanner {
     pub(super) runtimeSupport: Arc<dyn ToolRuntimeSupport>,
     pub(super) registrationExecutor: Arc<dyn operit_plugin_sdk::javascript::JsPackageExecutor>,
-    pub(super) resources: resource_reader::ToolPkgResourceReader,
     pub(super) dataStore: CoreNodeStateStore,
     pub(super) filesystem: Arc<VisualFileSystem>,
     pub(super) storePaths: RuntimeStorePaths,
@@ -64,9 +63,8 @@ impl PackageRegistryScanner {
                 .filter(|entry| entry.signature == signature && activation.matches(&entry.result)) {
                 Some(entry) => entry.result.clone(),
                 None => {
-                    let bytes = asset.readBytes();
                     self.parseCandidate(
-                        asset.name, bytes.as_deref().map_err(Clone::clone), ToolPkgSourceType::ASSET,
+                        asset.name, asset.readBytes(), ToolPkgSourceType::ASSET,
                         Ok(ToolPkgConfigScope::Device), Some(activation),
                     ).await
                 }
@@ -118,22 +116,8 @@ impl PackageRegistryScanner {
                 .filter(|entry| entry.signature == signature && activation.matches(&entry.result)) {
                 Some(entry) => entry.result.clone(),
                 None => {
-                    let bytes = self.filesystem.readFileBytes(&cacheKey);
-                    // Installed archives passed authentication at import/update; startup reads identity only.
-                    let sourceType = if file.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("toolpkg")) {
-                        bytes.as_ref().map_err(Clone::clone).and_then(|bytes| {
-                            let archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|error| error.to_string())?;
-                            Ok(if archive.file_names().any(|name| name.eq_ignore_ascii_case(ToolPkgProtection::MARKET_INSTALL_SEAL_ENTRY_NAME)) {
-                                ToolPkgSourceType::MARKET
-                            } else { ToolPkgSourceType::EXTERNAL })
-                        })
-                    } else { Ok(ToolPkgSourceType::EXTERNAL) };
-                    let (bytes, sourceType) = match sourceType {
-                        Ok(sourceType) => (bytes, sourceType),
-                        Err(error) => (Err(error), ToolPkgSourceType::EXTERNAL),
-                    };
                     self.parseCandidate(
-                        &cacheKey, bytes.as_deref().map_err(Clone::clone), sourceType,
+                        &cacheKey, self.filesystem.readFileBytes(&cacheKey).map(Into::into), ToolPkgSourceType::EXTERNAL,
                         self.installedPackageConfigScope(&file), Some(activation),
                     ).await
                 }
@@ -158,22 +142,23 @@ impl PackageRegistryScanner {
     }
 
     /// Parses all source kinds through one path; catalog previews never execute registration code.
-    pub(super) async fn parseCandidate(
+    async fn parseCandidate(
         &self,
         sourcePath: &str,
-        bytes: Result<&[u8], String>,
+        bytes: Result<std::borrow::Cow<'static, [u8]>, String>,
         sourceType: ToolPkgSourceType,
         scope: Result<ToolPkgConfigScope, String>,
         activation: Option<&PackageScanActivation>,
     ) -> PackageScanCandidateResult {
         let archive = Path::new(sourcePath).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("toolpkg"));
-        if let (true, Some(activation), Ok(bytes), Ok(scope)) = (archive, activation, &bytes, &scope) {
-            let builtin = sourceType == ToolPkgSourceType::ASSET;
-            let mut result = self.scanToolPkgArchive(bytes, sourceType, sourcePath, builtin, *scope, activation).await;
-            result.phase = if builtin { "asset" } else { "external" }.into();
-            return result;
+        match (archive, activation, bytes, scope) {
+            (true, Some(activation), Ok(bytes), Ok(scope)) => {
+                self.scanToolPkgArchive(bytes, sourceType, sourcePath, scope, activation).await
+            }
+            (_, activation, bytes, scope) => self.parseCatalogCandidate(
+                sourcePath, bytes.as_deref().map_err(Clone::clone), sourceType, scope, activation,
+            ),
         }
-        self.parseCatalogCandidate(sourcePath, bytes, sourceType, scope, activation)
     }
 
     /// Reads metadata without executing package-owned registration code.
@@ -235,20 +220,24 @@ impl PackageRegistryScanner {
     /// Discovers manifests and registers only enabled installations.
     async fn scanToolPkgArchive(
         &self,
-        bytes: &[u8],
-        sourceType: ToolPkgSourceType,
+        bytes: std::borrow::Cow<'static, [u8]>,
+        mut sourceType: ToolPkgSourceType,
         sourcePath: &str,
-        isBuiltIn: bool,
         configScope: ToolPkgConfigScope,
         activation: &PackageScanActivation,
     ) -> PackageScanCandidateResult {
+        let isBuiltIn = sourceType == ToolPkgSourceType::ASSET;
         let mut result = PackageScanCandidateResult {
-            phase: "external".into(), sourcePath: sourcePath.into(), ..Default::default()
+            phase: if isBuiltIn { "asset" } else { "external" }.into(),
+            sourcePath: sourcePath.into(), ..Default::default()
         };
         let mut packageName = None;
         let mut displayName = packageProgressDisplayName(sourcePath);
         let scanned = async {
-            let manifest = ToolPkgArchiveParser::readToolPkgManifest(bytes)?;
+            let archive = Arc::new(IndexedToolPkg::open(bytes)?);
+            // Installed archives passed authentication at import. Startup only classifies the seal.
+            if !isBuiltIn && archive.hasMarketSeal() { sourceType = ToolPkgSourceType::MARKET; }
+            let manifest = &archive.preview().manifest;
             packageName = Some(manifest.toolpkgId.clone());
             displayName = manifest.displayName.resolve(false);
             if !isBuiltIn {
@@ -258,7 +247,7 @@ impl PackageRegistryScanner {
                 }
             }
             let package = ToolPackage {
-                name: manifest.toolpkgId, is_built_in: isBuiltIn,
+                name: manifest.toolpkgId.clone(), is_built_in: isBuiltIn,
                 enabled_by_default: manifest.enabledByDefault, ..Default::default()
             };
             let requiredScope = manifest.installationScope;
@@ -267,19 +256,14 @@ impl PackageRegistryScanner {
             }
             result.registrationEnabled = activation.isEnabled(&package)
                 && (!isBuiltIn || activation.acceptsBuiltin(&package.name, &self.extensionStore)?);
-            if !result.registrationEnabled {
-                return ToolPkgArchiveParser::readToolPkgCatalog(
-                    bytes, sourceType.clone(), sourcePath, isBuiltIn,
-                ).map(Some);
-            }
-            beginPackageLoadProgress(sourcePath);
+            if result.registrationEnabled { beginPackageLoadProgress(sourcePath); }
+            let catalog = archive.catalog(sourceType.clone(), sourcePath, isBuiltIn)?;
+            if !result.registrationEnabled { return Ok(Some(catalog)); }
             let issues = RefCell::new(Vec::new());
-            let catalog = ToolPkgArchiveParser::readToolPkgCatalog(bytes, sourceType.clone(), sourcePath, isBuiltIn)?;
-            let resources = self.resources.registrationResources(&catalog.containerRuntime, bytes)?;
             let loaded = {
-                ToolPkgLoader::loadToolPkgFromArchiveBytes(
-                    bytes, sourceType.clone(), sourcePath, isBuiltIn,
-                    configScope, self.registrationExecutor.as_ref(), resources, |packageName, error| {
+                archive.load(
+                    sourceType.clone(), sourcePath, isBuiltIn, configScope,
+                    self.registrationExecutor.as_ref(), archive.clone(), |packageName, error| {
                         issues.borrow_mut().push(newToolPkgLoadIssue(
                             sourcePath.into(), nonEmptyString(packageName), packageName.into(),
                             "toolpkg_registration", error.into(),

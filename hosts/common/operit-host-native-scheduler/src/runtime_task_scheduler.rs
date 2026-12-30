@@ -197,6 +197,33 @@ impl NativeHostRuntimeTaskSchedulerHost {
 }
 
 impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
+    /// Identifies this owner without sampling process counters.
+    #[cfg(any(windows, all(unix, not(target_os = "espidf"))))]
+    fn runtimeProcessId(&self) -> Option<u32> { Some(std::process::id()) }
+
+    /// Signal zero checks for existence without delivering a signal or waiting.
+    #[cfg(all(unix, not(target_os = "espidf")))]
+    fn processHasExited(&self, pid: u32) -> bool {
+        let Ok(pid) = libc::pid_t::try_from(pid) else { return false; };
+        // SAFETY: only positive process IDs are queried, with no signal delivery.
+        pid > 0 && unsafe { libc::kill(pid, 0) } == -1
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+
+    /// Windows distinguishes a nonexistent process from one we cannot inspect.
+    #[cfg(windows)]
+    fn processHasExited(&self, pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_INVALID_PARAMETER};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        // SAFETY: a successful query returns one owned handle, closed exactly once here.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() { return GetLastError() == ERROR_INVALID_PARAMETER; }
+            CloseHandle(handle);
+            false
+        }
+    }
+
     /// Collects process data only for explicitly requested profiler samples.
     fn performanceSample(&self, threads: bool) -> HostResult<operit_host_api::HostProcessSample> {
         crate::performance::sample(threads)

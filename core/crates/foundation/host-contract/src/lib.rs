@@ -2960,6 +2960,12 @@ pub trait HostJavaScriptRuntimeHost: Send + Sync {
 }
 
 pub trait HostRuntimeTaskSchedulerHost: Send + Sync {
+    /// Identifies the process on hosts where independent processes can share runtime files.
+    fn runtimeProcessId(&self) -> Option<u32> { None }
+
+    /// Reports only confirmed absence. An inaccessible process may still own files.
+    fn processHasExited(&self, _pid: u32) -> bool { false }
+
     /// Returns counters for this runtime process and optionally its live threads.
     fn performanceSample(&self, _threads: bool) -> HostResult<HostProcessSample> {
         Err(HostError::new("Process counters unavailable on this host"))

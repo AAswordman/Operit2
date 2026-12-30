@@ -963,10 +963,27 @@ impl ToolPkgArchiveParser {
         let mut archive = zip::ZipArchive::new(Cursor::new(archiveBytes))
             .map_err(|error| error.to_string())?;
         let index = Self::buildZipEntryIndex(&mut archive);
+        let preview = Self::indexedManifest(&mut archive, &index)?;
+        Self::indexedCatalog(&mut archive, &index, &preview, sourceType, sourcePath, isBuiltIn)
+    }
+
+    /// Reads the manifest from the captured index and preserves validation diagnostics.
+    pub(super) fn indexedManifest<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>, index: &ToolPkgEntryIndex,
+    ) -> Result<ToolPkgManifestPreview, String> {
         let entry = findManifestEntry(&index.entryNames).ok_or("ToolPkg manifest is missing")?;
-        let text = Self::readZipEntryText(&mut archive, &index, &entry)
-            .ok_or("Cannot read ToolPkg manifest")?;
-        let manifest = parseIndexedToolPkgManifest(&text, &entry, &index)?;
+        let text = Self::readZipEntryText(archive, index, &entry).ok_or("Cannot read ToolPkg manifest")?;
+        let manifest = parseIndexedToolPkgManifest(&text, &entry, index)?;
+        Ok(ToolPkgManifestPreview { entryName: entry, manifest })
+    }
+
+    /// Validates the catalog without reopening the ZIP or rebuilding its entry map.
+    pub(super) fn indexedCatalog<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>, index: &ToolPkgEntryIndex, preview: &ToolPkgManifestPreview,
+        sourceType: ToolPkgSourceType, sourcePath: &str, isBuiltIn: bool,
+    ) -> Result<ToolPkgLoadResult, String> {
+        let entry = &preview.entryName;
+        let manifest = preview.manifest.clone();
         if manifest.toolpkgId.trim().is_empty() {
             return Err("manifest.toolpkg_id is required".into());
         }
@@ -986,7 +1003,7 @@ impl ToolPkgArchiveParser {
             }
             let path = Self::resolveManifestRelativeZipEntryPath(base, &child.entry)
                 .ok_or("Invalid subpackage entry")?;
-            let source = Self::readZipEntryText(&mut archive, &index, &path)
+            let source = Self::readZipEntryText(archive, index, &path)
                 .ok_or_else(|| format!("Cannot read subpackage entry: {}", child.entry))?;
             let metadata = crate::JsPackageLoader::JsPackageLoader::extract_metadata(&source);
             let package = crate::JsPackageLoader::JsPackageLoader::parse_metadata_with_default_api_version(&metadata, "", &apiVersion.to_string())?;
@@ -1044,7 +1061,7 @@ impl ToolPkgArchiveParser {
                 .map(|value| serde_json::from_value::<ToolPkgMarketOrigin>(value.clone()))
                 .transpose().map_err(|error| error.to_string())?
         } else if matches!(sourceType, ToolPkgSourceType::MARKET | ToolPkgSourceType::EXTERNAL) {
-            let source = Self::readZipEntryText(&mut archive, &index, &mainEntry)
+            let source = Self::readZipEntryText(archive, index, &mainEntry)
                 .ok_or("Cannot read marketplace provenance from main entry")?;
             crate::toolpkg::ToolPkgProtection::readMainScriptMarketOrigin(&source, &manifest.toolpkgId)?
         } else {
@@ -1098,9 +1115,17 @@ impl ToolPkgArchiveParser {
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archiveBytes)).map_err(|error| error.to_string())?;
         let index = Self::buildZipEntryIndex(&mut archive);
         let preview = Self::readToolPkgManifestPreview(&mut archive, &index).ok_or("ToolPkg manifest is missing or invalid")?;
-        let text = Self::readZipEntryText(&mut archive, &index, &preview.entryName).ok_or("Cannot read ToolPkg manifest")?;
+        Self::indexedThemeTemplates(&mut archive, &index, &preview, archiveBytes)
+    }
+
+    /// Uses the same archive for template validation and script registration.
+    pub(super) fn indexedThemeTemplates<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>, index: &ToolPkgEntryIndex,
+        preview: &ToolPkgManifestPreview, bytes: &[u8],
+    ) -> Result<Vec<operit_plugin_theme::ValidatedThemeTemplate>, String> {
+        let text = Self::readZipEntryText(archive, index, &preview.entryName).ok_or("Cannot read ToolPkg manifest")?;
         let value = parseToolPkgManifestValue(&text, &preview.entryName)?;
-        operit_plugin_theme::validate_declared_theme_templates(archiveBytes, &preview.entryName, text.as_bytes(), &value)
+        operit_plugin_theme::validate_indexed_theme_templates(archive, bytes, &preview.entryName, text.as_bytes(), &value)
             .map_err(|error| error.to_string())
     }
 
@@ -2039,13 +2064,7 @@ impl ToolPkgArchiveParser {
         archive: &mut zip::ZipArchive<R>,
         entryIndex: &ToolPkgEntryIndex,
     ) -> Option<ToolPkgManifestPreview> {
-        let entryName = findManifestEntry(&entryIndex.entryNames)?;
-        let manifestText = Self::readZipEntryText(archive, entryIndex, &entryName)?;
-        let manifest = parseIndexedToolPkgManifest(&manifestText, &entryName, entryIndex).ok()?;
-        Some(ToolPkgManifestPreview {
-            entryName,
-            manifest,
-        })
+        Self::indexedManifest(archive, entryIndex).ok()
     }
 
     /// Reads one indexed directory entry as UTF-8 text.

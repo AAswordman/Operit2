@@ -291,9 +291,15 @@ impl RecordingScheduler {
 }
 
 impl HostRuntimeTaskSchedulerHost for RecordingScheduler {
+    /// Assigns this fixture one process in a simulated shared cache.
+    fn runtimeProcessId(&self) -> Option<u32> { Some(101) }
+
+    /// Only the departed owner is safe to collect.
+    fn processHasExited(&self, pid: u32) -> bool { pid == 303 }
+
     fn monotonicTimeMillis(&self) -> HostResult<u64> { self.inner.monotonicTimeMillis() }
     fn scheduleHostRuntimeTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
-        if self.recordNotifications && name == "operit-toolpkg-runtime-change" {
+        if self.recordNotifications && matches!(name, "operit-toolpkg-runtime-change" | "operit-toolpkg-cleanup") {
             self.pending.lock().unwrap().push(task);
             Ok(())
         } else { self.inner.scheduleHostRuntimeTask(name, task) }
@@ -1178,6 +1184,67 @@ async fn duplicated_scope_records_are_not_merged_or_overwritten() {
     assert_eq!(fixture.storage.readBytes(&shadowKey).unwrap(), shadow);
     assert_eq!(fixture.storage.readBytes(&originalArchiveKey).unwrap(), snapshot.archive);
     snapshot.assertData(&fixture);
+}
+
+/// Registration must use the captured bytes even when two candidates share runtime metadata.
+#[tokio::test(flavor = "current_thread")]
+async fn toolpkg_cache_registration_reads_without_extraction() {
+    let _serial = serialTest().await;
+    let bytes = packageArchive(TEST_ID, Some("device"), "1.0.0", "v1", &[]);
+    let fixture = LocalUpdateFixture::withAssets(bundledAsset("builtin-fixture.toolpkg", bytes), &[]).await;
+    let manager = fixture.manager.load();
+    use operit_plugin_sdk::javascript::ToolPkgTextResourceHost;
+    assert!(manager.getToolPkgContainerRuntime(TEST_ID).is_some());
+    let reader = manager.resourceReader();
+    let candidate = packageArchive(TEST_ID, Some("device"), "1.0.0", "v2", &[]);
+    let allocation = candidate.as_ptr();
+    let resources = IndexedToolPkg::open(candidate.into()).unwrap();
+    assert_eq!(resources.bytes().as_ptr(), allocation);
+    let read = |path| resources.read_toolpkg_text_resource(TEST_ID, path);
+    assert!(read("MAIN.js").unwrap().unwrap().contains("'v2'"));
+    assert_eq!(read("api.ts").unwrap().as_deref(), Some("export {};"));
+    assert_eq!(read("absent").unwrap(), None);
+    assert!(resources.read_toolpkg_text_resource("other", "main.js").is_err());
+    let root = vfsPathString(&reader.storePaths.toolpkg_cache_dir());
+    assert!(!reader.filesystem.fileExists(&root).unwrap().exists || reader.filesystem.listFiles(&root).unwrap().is_empty());
+}
+
+/// A fresh manager collects interrupted copies without deleting live or unrelated directories.
+#[tokio::test(flavor = "current_thread")]
+async fn toolpkg_cache_restart_reclaims_only_abandoned_revisions() {
+    let _serial = serialTest().await;
+    let fixture = LocalUpdateFixture::build(&[], &[], true).await;
+    fixture.scheduler.runNotificationsInReverse();
+    fixture.install("device").await;
+    let manager = fixture.manager.load_full();
+    let runtime = manager.getToolPkgContainerRuntime(TEST_ID).unwrap();
+    let live = manager.ensureToolPkgCache(&runtime).unwrap();
+    let root = live.parent().unwrap();
+    let base = format!("{TEST_ID}-{}", javaStringHashCodeHex(TEST_ID));
+    let orphan = root.join(format!("{base}-{}", uuid::Uuid::new_v4().simple()));
+    let incomplete = root.join(format!("{base}-{}", uuid::Uuid::new_v4().simple()));
+    let departed = root.join(format!("{base}-{}.303", uuid::Uuid::new_v4().simple()));
+    let foreign = root.join(format!("{base}-{}.202", uuid::Uuid::new_v4().simple()));
+    let preserved = [foreign, root.join(base), root.join(".market-download-test"),
+        root.join(format!("{TEST_ID}-bad-{}", uuid::Uuid::new_v4().simple()))];
+    let fs = &manager.filesystem;
+    fs.copyFile(&vfsPathString(&live), &vfsPathString(&orphan), true).unwrap();
+    fs.makeDirectory(&vfsPathString(&incomplete), true).unwrap();
+    fs.makeDirectory(&vfsPathString(&departed), true).unwrap();
+    for dir in &preserved { fs.makeDirectory(&vfsPathString(dir), true).unwrap(); }
+    let restarted = AIToolHandler::new(fixture.handler.getContext(), fixture.handler.runtimeDependencies());
+    let shared = restarted.getOrCreatePackageManager();
+    assert!(shared.load().claimInitialPackageRegistryLoad().unwrap());
+    RuntimePackageManager::reloadRegistry(shared.clone()).await.unwrap();
+    shared.load().packageRegistryReadiness().require_ready().unwrap();
+    assert!(shared.load().isPackageEnabled(TEST_ID));
+    assert!(fs.fileExists(&vfsPathString(&orphan)).unwrap().exists);
+    fixture.scheduler.runNotificationsInReverse();
+    assert_eq!(fs.listFiles(&vfsPathString(root)).unwrap().len(), preserved.len() + 1);
+    for dir in &preserved { assert!(fs.fileExists(&vfsPathString(dir)).unwrap().exists); }
+    assert!(fs.fileExists(&vfsPathString(&live.join("main.js"))).unwrap().exists);
+    assert_eq!(manager.ensureToolPkgCache(&runtime).unwrap(), live);
+    shared.load().executionEngineShutdown()();
 }
 
 #[tokio::test(flavor = "current_thread")]

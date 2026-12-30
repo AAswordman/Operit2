@@ -15,7 +15,8 @@ mod schema;
 mod toolpkg;
 
 pub use toolpkg::{
-    toolpkg_manifest_value, validate_authored_toolpkg_theme_templates, validate_declared_theme_templates, validate_toolpkg_theme_template,
+    toolpkg_manifest_value, validate_authored_toolpkg_theme_templates, validate_declared_theme_templates,
+    validate_indexed_theme_templates, validate_toolpkg_theme_template,
     validate_toolpkg_theme_templates,
 };
 

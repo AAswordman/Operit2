@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use arc_swap::ArcSwap;
 
@@ -10,6 +10,7 @@ use operit_plugin_sdk::toolpkg::ToolPkgParser::{
 };
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_util::AppLogger::AppLogger;
+use operit_util::in_flight::{Claim, InFlight};
 
 use super::text_resource_cache::{read_text_resources, ToolPkgTextResourceCache};
 use super::{bundledPluginAssetByName, vfsPathString, javaStringHashCodeHex};
@@ -23,6 +24,7 @@ use super::PACKAGE_MANAGER_LOG_TAG;
 pub(super) struct ToolPkgResourceReader {
     pub(super) storePaths: RuntimeStorePaths,
     pub(super) filesystem: Arc<VisualFileSystem>,
+    pub(super) scheduler: Arc<dyn operit_host_api::HostRuntimeTaskSchedulerHost>,
     pub(super) runtimeSupport: Arc<dyn ToolRuntimeSupport>,
     pub(super) toolPkgArchiveCache: Arc<ToolPkgArchiveCache>,
     pub(super) toolPkgTextResourceCache: Arc<ToolPkgTextResourceCache>,
@@ -34,7 +36,11 @@ type PackageRevisions = Arc<ArcSwap<BTreeMap<String, Arc<ExtractedRevision>>>>;
 #[derive(Default)]
 pub(super) struct ToolPkgArchiveCache(ArcSwap<BTreeMap<String, PackageRevisions>>);
 
+// The identity owner can have concurrent managers, readers and unpublished extractions.
+static LIVE_REVISIONS: LazyLock<InFlight> = LazyLock::new(InFlight::default);
+
 struct ExtractedRevision {
+    _claim: Claim<'static>,
     filesystem: Arc<VisualFileSystem>,
     root: PathBuf,
 }
@@ -72,39 +78,57 @@ impl ToolPkgArchiveCache {
     }
 }
 
-/// Reads only requested entries from the existing extracted revision cache.
-struct RegistrationResources {
-    filesystem: Arc<VisualFileSystem>,
-    revision: Arc<ExtractedRevision>,
-    index: operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgEntryIndex,
-    package: String,
-}
-
-impl operit_plugin_sdk::javascript::ToolPkgTextResourceHost for RegistrationResources {
-    /// Resolves archive spelling before reading and decrypting one cached text entry.
-    fn read_toolpkg_text_resource(&self, package: &str, path: &str) -> Result<Option<String>, String> {
-        if package != self.package { return Err("Registration resource owner mismatch".into()); }
-        let Some(entry) = self.index.resolveEntryName(path) else { return Ok(None); };
-        let bytes = self.filesystem.readFileBytes(&vfsPathString(&self.revision.root.join(entry)))?;
-        operit_plugin_sdk::toolpkg::ToolPkgProtection::decodeUtf8(&bytes).map(Some)
-    }
-}
-
 impl ToolPkgResourceReader {
-    /// Reuses the normal extracted cache instead of building a registration-only text snapshot.
-    pub(super) fn registrationResources(
-        &self, runtime: &ToolPkgContainerRuntime, bytes: &[u8],
-    ) -> Result<Arc<dyn operit_plugin_sdk::javascript::ToolPkgTextResourceHost>, String> {
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|error| error.to_string())?;
-        let index = ToolPkgArchiveParser::buildZipEntryIndex(&mut archive);
-        let signature = self.buildToolPkgCacheSignatureForRuntime(runtime)
-            .ok_or("Registration source is unavailable")?;
-        let revision = self.ensureArchiveRevision(
-            &runtime.packageName, &signature, &runtime.mainEntry,
-            |destination| ToolPkgArchiveParser::extractZipEntriesFromAssetBytes(bytes, self.filesystem.as_ref(), &vfsPathString(destination)),
-        ).ok_or("Cannot prepare package resource cache")?;
-        Ok(Arc::new(RegistrationResources { filesystem: self.filesystem.clone(), revision, index, package: runtime.packageName.clone() }))
+    /// Checks the original package/hash/UUID format and the process suffix on new native caches.
+    fn mayCollectRevision(&self, name: &str) -> bool {
+        let Some((base, suffix)) = name.rsplit_once('-') else { return false; };
+        let Some((package, _)) = base.rsplit_once('-') else { return false; };
+        if Self::toolPkgCacheDirName(package) != base { return false; }
+        let (uuid, owner) = match suffix.split_once('.') {
+            Some((uuid, pid)) => {
+                let Ok(pid) = pid.parse::<std::num::NonZeroU32>() else { return false; };
+                (uuid, Some(pid.get()))
+            }
+            None => (suffix, None),
+        };
+        let Ok(id) = uuid::Uuid::parse_str(uuid) else { return false; };
+        if id.get_version_num() != 4 || id.get_variant() != uuid::Variant::RFC4122
+            || id.simple().to_string() != uuid { return false; }
+        match owner {
+            Some(pid) if Some(pid) != self.scheduler.runtimeProcessId() => self.scheduler.processHasExited(pid),
+            _ => true,
+        }
     }
+
+    /// Queues filesystem cleanup after publication so registry users never wait for deletion.
+    pub(super) fn scheduleRevisionCleanup(self) {
+        let scheduler = self.scheduler.clone();
+        let task = Box::new(move || {
+            if let Err(error) = self.removeAbandonedRevisions() {
+                AppLogger::e(PACKAGE_MANAGER_LOG_TAG, &error);
+            }
+        });
+        if let Err(error) = scheduler.scheduleHostRuntimeTask("operit-toolpkg-cleanup", task) {
+            AppLogger::e(PACKAGE_MANAGER_LOG_TAG, &error.to_string());
+        }
+    }
+
+    /// Reclaims interrupted extractions during the identity owner's initial registry scan.
+    fn removeAbandonedRevisions(&self) -> Result<(), String> {
+        let root = self.storePaths.toolpkg_cache_dir();
+        let path = vfsPathString(&root);
+        if !self.filesystem.fileExists(&path)?.exists { return Ok(()); }
+        for entry in self.filesystem.listFiles(&path)? {
+            if !entry.isDirectory || !self.mayCollectRevision(&entry.name) { continue; }
+            let path = vfsPathString(&root.join(entry.name));
+            let Ok(_claim) = LIVE_REVISIONS.claim(&path) else { continue; };
+            if let Err(error) = self.filesystem.deleteFile(&path, true) {
+                AppLogger::e(PACKAGE_MANAGER_LOG_TAG, &format!("Cannot remove {path}: {error}"));
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the virtual cache root for package resources.
     #[allow(non_snake_case)]
     fn toolPkgCacheRootDir(&self) -> PathBuf {
@@ -160,10 +184,12 @@ impl ToolPkgResourceReader {
     ) -> Option<Arc<ExtractedRevision>> {
         let revisions = self.toolPkgArchiveCache.revisions(packageName);
         if let Some(revision) = revisions.load().get(signature) { return Some(revision.clone()); }
-        let root = self.toolPkgCacheRootDir().join(format!("{}-{}",
-            Self::toolPkgCacheDirName(packageName), uuid::Uuid::new_v4().simple()));
-        self.filesystem.makeDirectory(&vfsPathString(&root), true).ok()?;
-        let revision = Arc::new(ExtractedRevision { filesystem: self.filesystem.clone(), root });
+        let mut name = format!("{}-{}", Self::toolPkgCacheDirName(packageName), uuid::Uuid::new_v4().simple());
+        if let Some(pid) = self.scheduler.runtimeProcessId() { name.push_str(&format!(".{pid}")); }
+        let root = self.toolPkgCacheRootDir().join(name);
+        let claim = LIVE_REVISIONS.claim(&vfsPathString(&root)).ok()?;
+        self.filesystem.makeDirectory(claim.key(), true).ok()?;
+        let revision = Arc::new(ExtractedRevision { _claim: claim, filesystem: self.filesystem.clone(), root });
         if !extractArchive(&revision.root) { return None; }
         if !mainEntry.is_empty() && !self.filesystem.fileExists(&vfsPathString(&revision.root.join(mainEntry)))
             .is_ok_and(|info| info.exists && !info.isDirectory) { return None; }
@@ -359,7 +385,7 @@ impl ToolPkgResourceReader {
         Ok(text)
     }
 
-    /// Reads runtime text through the same extracted revision cache used by registration.
+    /// Reads runtime text from the captured directory or extracted revision.
     #[allow(non_snake_case)]
     fn readSourceText(&self, runtime: &ToolPkgContainerRuntime, signature: &str, path: &str) -> Result<String, String> {
         let bytes = if runtime.sourceType != ToolPkgSourceType::ASSET
