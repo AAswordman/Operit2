@@ -167,6 +167,15 @@ void main() {
       expect(find.text('1 MiB / 256 MiB'), findsOneWidget);
       expect(find.byTooltip('同步设置'), findsOneWidget);
     }
+    final browser = tester.getRect(find.byType(WorkspaceFileBrowserContent));
+    final toolbar = tester.getRect(find.byType(WorkspacePathBar));
+    final footer = tester.getRect(find.byTooltip('同步设置'));
+    expect(toolbar.top, browser.top);
+    expect(footer.bottom, browser.bottom);
+    expect(footer.height, lessThanOrEqualTo(40));
+    await tester.tap(find.text('1 MiB / 256 MiB'));
+    await tester.pumpAndSettle();
+    expect(find.text('同步设置'), findsOneWidget);
   });
   testWidgets('an unavailable preview displays the file operation error', (
     tester,
