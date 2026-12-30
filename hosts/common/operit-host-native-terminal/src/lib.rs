@@ -321,6 +321,24 @@ impl<P: PtyPlatform> PtyHost<P> {
         }
     }
 
+    /// Pin the system sh and its tool search path for the probe and all subsequent sessions.
+    pub fn systemShellIn(searchPath: &str) -> HostResult<Self> {
+        let program = std::env::split_paths(searchPath)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join("sh"))
+            .find(|program| program.is_file())
+            .ok_or_else(|| HostError::new(format!("No system sh visible in {searchPath}")))?;
+        let mut host = Self::systemShell();
+        let spec = Arc::make_mut(&mut host.commandSpec);
+        spec.program = program.to_string_lossy().into_owned();
+        spec.description = format!("Privileged system {} terminal", spec.program);
+        spec.environment = vec![
+            ("SHELL".into(), spec.program.clone()),
+            ("PATH".into(), searchPath.into()),
+        ];
+        Ok(host)
+    }
+
     /// Creates a host that starts one explicitly configured POSIX shell process in a PTY.
     pub fn customShell(command: NativePtyShellCommand) -> HostResult<Self> {
         Ok(Self {
@@ -1426,6 +1444,28 @@ fn nextSessionId() -> String {
 mod tests {
     use super::*;
     use operit_host_api::TerminalHost;
+
+    /// A relocated sh and its tools must stay selected even when the session changes directories.
+    #[test]
+    fn system_shell_uses_the_host_search_path() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let relocated = root.join("var/jb/bin");
+        let system = root.join("bin");
+        let path = std::env::join_paths([&relocated, &system]).unwrap();
+        let path = path.to_str().unwrap();
+        assert!(NativePtyTerminalHost::systemShellIn(path).is_err());
+        for directory in [&system, &relocated] {
+            std::fs::create_dir_all(directory).unwrap();
+            let program = directory.join("sh");
+            std::fs::write(&program, b"").unwrap();
+            let host = NativePtyTerminalHost::systemShellIn(path).unwrap();
+            let command = posixPtyCommand("/", &host.commandSpec);
+            assert_eq!(command.get_argv()[0], program.as_os_str());
+            assert_eq!(command.get_env("SHELL"), Some(program.as_os_str()));
+            assert_eq!(command.get_env("PATH"), Some(std::ffi::OsStr::new(path)));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     /// ECH with the cursor past the end of a short line must not panic, even
     /// when the erase count would overflow usize.
