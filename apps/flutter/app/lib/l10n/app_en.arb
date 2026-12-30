@@ -3316,7 +3316,7 @@
   "peerQrMethodsHint": "You can also scan a QR code to connect and join the other device’s Space.",
   "toolParametersLabel": "Parameters",
   "toolResultLabel": "Result",
-  "toolDetailsPending": "Waiting for tool details",
+  "toolDetailsPending": "Receiving tool arguments",
   "toolDetailsUnavailable": "Tool details temporarily unavailable",
   "toolGroupThinkingCount": "{count} thinking",
   "toolGroupCallCount": "{count, plural, one{{count} call} other{{count} calls}}",

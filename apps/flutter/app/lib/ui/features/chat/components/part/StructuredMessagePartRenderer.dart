@@ -240,7 +240,16 @@ class _StreamingStructuredMessageRendererState
         continue;
       final index = _partIndices[part.partId];
       if (index == null) return false;
-      final current = _parts[index].content;
+      final live = _parts[index];
+      // The final call replaces raw JSON text with typed arguments. Its empty
+      // content must not pin the preview over later results and thinking.
+      if (part.kind == core_proxy.MessagePartKind.toolCall &&
+          live.kind == core_proxy.MessagePartKind.toolCall) {
+        if (!live.incomplete && live.arguments != null) return true;
+        if (!part.incomplete && part.arguments != null) return false;
+        if (index < _parts.length - 1) return true;
+      }
+      final current = live.content;
       return current.length >= part.content.length ||
           !part.content.startsWith(current);
     }
@@ -268,7 +277,7 @@ class _StreamingStructuredMessageRendererState
           widget.contentStream != oldWidget.contentStream)
         _stageReply();
     } else if (_source == null ||
-        _error != null && !identical(_source, widget.contentStream)) {
+        (_done || _error != null) && !identical(_source, widget.contentStream)) {
       _attach(widget.contentStream);
     }
   }
@@ -466,15 +475,17 @@ class _StreamingStructuredMessageRendererState
                     attributes: const {},
                   )
                 : _parts[index];
+            _textBuffers
+                .putIfAbsent(id, () => StringBuffer(part.content))
+                .write(event.text);
+            _dirtyText.add(id);
+            // No row consumes raw argument text. Flush on checkpoint or end.
+            if (event.kind == core_proxy.MessagePartKind.toolCall) return;
             if (index == null ||
                 part.content.isEmpty && event.text.isNotEmpty ||
                 part.content.trim().isEmpty && event.text.trim().isNotEmpty) {
               _layoutDirty = true;
             }
-            _textBuffers
-                .putIfAbsent(id, () => StringBuffer(part.content))
-                .write(event.text);
-            _dirtyText.add(id);
             _ensureMarkdown(part);
             if (index == null) _appendPart(part);
             // The mounted Markdown surface consumes its own native events.

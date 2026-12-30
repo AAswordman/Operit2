@@ -185,6 +185,25 @@ impl Default for OpenAIProviderState {
     }
 }
 
+/// Combine adjacent argument fragments only within one read and one call.
+/// The decoder retains its original events for reasoning replay and interrupted turns.
+fn publish_stream_batch(events: &[AiResponseEvent], mut publish: impl FnMut(AiResponseEvent)) {
+    let mut iter = events.iter().peekable();
+    while let Some(event) = iter.next() {
+        let mut event = event.clone();
+        if let AiResponseEvent::TextDelta { partId, kind: MessagePartKind::ToolCall, text } = &mut event {
+            while let Some(AiResponseEvent::TextDelta {
+                partId: next, kind: MessagePartKind::ToolCall, text: fragment,
+            }) = iter.peek() {
+                if next != partId { break; }
+                text.push_str(fragment);
+                iter.next();
+            }
+        }
+        publish(event);
+    }
+}
+
 pub struct StreamingState {
     pub chunks: Vec<AiResponseEvent>,
     pub extendedUsage: ExtendedTokenCounts,
@@ -978,31 +997,34 @@ impl OpenAIProvider {
                         operit_util::AppLogger::VERBOSE_LEVEL_3,
                     );
                 }
+                let start = state.chunks.len();
+                let mut status = Ok(());
                 for data in decoder.push(&bytes)? {
-                    let emitted_before = state.chunks.len();
-                    let processed = self.process_streaming_line(&format!("data: {data}"), &mut state, on_tool_invocation);
-                    if state.hasModelOutput {
-                        first_output.mark_output();
-                    }
-                    for event in state.chunks[emitted_before..].iter().cloned() {
-                        match &event {
-                            AiResponseEvent::Text { text, .. }
-                            | AiResponseEvent::TextDelta { kind: MessagePartKind::Thinking, text, .. } => emitter.emit_chunk(text),
-                            _ => {}
-                        }
-                        output.emit(event);
-                    }
-                    processed?;
-                    if let Some(error) = state.decodingError.take() { return Err(AiServiceError::RequestFailed(error)); }
-                    // Keep completion accounting available when this stream is interrupted.
-                    self.set_estimated_output_tokens(&emitter.received_content);
-                    if state.streamEndReceived {
+                    status = self.process_streaming_line(&format!("data: {data}"), &mut state, on_tool_invocation);
+                    if status.is_err() || state.decodingError.is_some() || state.streamEndReceived {
                         break;
                     }
                 }
-                if state.streamEndReceived {
-                    break;
+                if state.hasModelOutput {
+                    first_output.mark_output();
                 }
+                // Flush within this read, even on failure. Never wait for another network packet.
+                let before = emitter.received_content.len();
+                publish_stream_batch(&state.chunks[start..], |event| {
+                    match &event {
+                        AiResponseEvent::Text { text, .. }
+                        | AiResponseEvent::TextDelta { kind: MessagePartKind::Thinking, text, .. } => emitter.emit_chunk(text),
+                        _ => {}
+                    }
+                    output.emit(event);
+                });
+                // Argument deltas and metadata never change the text used for estimation.
+                if emitter.received_content.len() != before {
+                    self.set_estimated_output_tokens(&emitter.received_content);
+                }
+                status?;
+                if let Some(error) = state.decodingError.take() { return Err(AiServiceError::RequestFailed(error)); }
+                if state.streamEndReceived { break; }
             }
 
             if !state.streamEndReceived { decoder.finish()?; }
@@ -1095,6 +1117,7 @@ impl OpenAIProvider {
         on_tool_invocation: Option<&Arc<dyn Fn(String) + Send + Sync>>, snapshot: bool,
     ) {
         let call = state.accumulatedToolCalls.entry(index).or_default();
+        if call.closed { return; }
         let mut metadataChanged = false;
         if let Some(id) = deltaCall.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) { metadataChanged |= id != call.id; id.clone_into(&mut call.id); }
         let function = deltaCall.get("function");
@@ -1493,6 +1516,9 @@ impl OpenAIProvider {
                     state,
                     on_tool_invocation, true,
                 );
+                if eventType == "response.output_item.done" {
+                    self.closeToolCallIfOpen(outputIndex, state);
+                }
                 state.lastProcessedToolIndex = Some(outputIndex);
             }
             "response.function_call_arguments.delta" => {
@@ -1508,7 +1534,8 @@ impl OpenAIProvider {
                 }
                 let mut functionObj = Map::new();
                 let name = normalized.get("name").and_then(Value::as_str).unwrap_or("");
-                if !name.is_empty() {
+                // Some Responses gateways repeat the full function name with every fragment.
+                if !name.is_empty() && !state.accumulatedToolCalls.get(&outputIndex).is_some_and(|call| call.name == name) {
                     functionObj.insert("name".to_string(), json!(name));
                 }
                 let delta = normalized
@@ -1536,6 +1563,11 @@ impl OpenAIProvider {
                     .and_then(Value::as_i64)
                     .unwrap_or(-1) as i32;
                 if outputIndex >= 0 {
+                    if let Some(call) = state.accumulatedToolCalls.get_mut(&outputIndex).filter(|call| !call.closed) {
+                        if let Some(full) = normalized.get("arguments").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                            full.clone_into(&mut call.arguments);
+                        }
+                    }
                     self.closeToolCallIfOpen(outputIndex, state);
                     state.lastProcessedToolIndex = Some(outputIndex);
                 }

@@ -628,3 +628,58 @@ fn context_limit_preserves_the_advertised_window() {
     assert!(matches!(classify(serde_json::json!({"code":"invalid_request_error","message":"Bad model"})),
         super::AiServiceError::RequestFailed(_)));
 }
+
+#[test]
+fn argument_batch_preserves_call_boundaries_and_partial_unicode() {
+    use operit_model::AiResponseStream::AiResponseEvent;
+    use operit_model::MessagePart::MessagePartKind;
+    let delta = |id: &str, text: &str| AiResponseEvent::TextDelta {
+        partId: id.into(), kind: MessagePartKind::ToolCall, text: text.into(),
+    };
+    let mut batch = Vec::new();
+    super::publish_stream_batch(&[
+        delta("a", "中"), delta("a", "🌙"), delta("b", "b"),
+        AiResponseEvent::text("message".to_owned()), delta("b", "end"),
+    ], |event| batch.push(event));
+    assert_eq!(batch.len(), 4);
+    assert!(matches!(&batch[0], AiResponseEvent::TextDelta { text, .. } if text == "中🌙"));
+    assert!(matches!(&batch[1], AiResponseEvent::TextDelta { text, .. } if text == "b"));
+    assert!(matches!(&batch[2], AiResponseEvent::Text { .. }));
+    assert!(matches!(&batch[3], AiResponseEvent::TextDelta { text, .. } if text == "end"));
+}
+
+#[test]
+fn responses_repeated_proxy_name_and_done_snapshots_finalize_only_once() {
+    use operit_model::AiResponseStream::{AiResponseEvent, AiResponseState};
+    let provider = testProvider();
+    let raw = r#"{"tool_name":"super_admin:terminal","params":{"command":"pwd"}}"#;
+    for arguments_done in [true, false] {
+        let mut state = streamingState();
+        let mut item = json!({"type":"function_call","call_id":"c","name":"package_proxy","arguments":""});
+        provider.processResponsesStreamingEvent(&json!({
+            "type":"response.output_item.added","output_index":1,"item":item
+        }), &mut state, None).unwrap();
+        for fragment in ["{", "\"tool_name\":"] {
+            provider.processResponsesStreamingEvent(&json!({
+                "type":"response.function_call_arguments.delta","output_index":1,
+                "name":"package_proxy","delta":fragment
+            }), &mut state, None).unwrap();
+        }
+        if arguments_done {
+            provider.processResponsesStreamingEvent(&json!({
+                "type":"response.function_call_arguments.done","output_index":1,"arguments":raw
+            }), &mut state, None).unwrap();
+        }
+        item["arguments"] = json!(raw);
+        provider.processResponsesStreamingEvent(&json!({
+            "type":"response.output_item.done","output_index":1,"item":item
+        }), &mut state, None).unwrap();
+        assert_eq!(state.decodingError, None);
+        let mut accepted = AiResponseState::default();
+        for event in &state.chunks { accepted.apply(event).unwrap(); }
+        assert_eq!(state.chunks.iter().filter(|e| matches!(e, AiResponseEvent::Part(p) if !p.incomplete)).count(), 1);
+        let part = accepted.parts().last().unwrap();
+        assert_eq!(part.toolName.as_deref(), Some("package_proxy"));
+        assert_eq!(part.arguments.as_ref().unwrap().string("tool_name"), Some("super_admin:terminal"));
+    }
+}
