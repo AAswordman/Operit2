@@ -70,8 +70,12 @@ Each application has its own `DisplayWindow` and opaque UUID window identity.
 Repeated launches of an app use its existing display. The server owns the handles,
 SurfaceView, VirtualDisplay and input injection. Each VirtualDisplay owns a permanent
 PRIVATE GPU buffer consumer. Buffers are acquired and released without reading
-pixels on the CPU. The SurfaceView parents a WindowManager display-layer mirror;
-destroying or hiding the preview removes only that mirror. The application's
+pixels on the CPU. On Android 12 and 12L the fixed-size SurfaceView receives a
+non-secure projection of the hosted display's logical layer stack. This uses the
+same source as still capture, since a WindowManager mirror can show a black
+preview even when application frames are present. Other versions parent a
+WindowManager display-layer mirror under the SurfaceView. Destroying or hiding
+the preview removes only its projection or mirror. The application's
 display output, tasks, snapshots and input remain available. Private Binder protocol 4 also accepts one native
 video consumer Surface for an exact hosted display. DisplayManager mirrors that
 display to the consumer without replacing the permanent GPU output. The
@@ -127,7 +131,13 @@ authentication and secure-window capture restrictions.
 Private Binder protocol 4 appends executeAutomation to the existing endpoint;
 large trees and still snapshots travel through a pipe. Separate snapshot and input
 workers keep encoding off the native window Looper and input queue. Android 14+
-snapshots use WindowManager captureDisplay. Android 11-13 project the selected
+snapshots use WindowManager captureDisplay. On Android 12/12L, whole-display
+requests for a hosted window with a live preview copy its fixed-size Surface
+using PixelCopy. This avoids creating and destroying another compositor display
+on every snapshot. The copy excludes the physical screen and window controls.
+A failed copy or detached Surface invalidates the read. Requests made while the
+preview is absent still work through the independent display output.
+For other snapshots Android 11-13 project the selected
 display's layer stack into a temporary non-secure ImageReader in logical screen
 coordinates. SurfaceFlinger on Android 11 and 12 rejects captureLayers on a
 detached mirror. A frame callback or a two-second deadline releases the projection
@@ -207,6 +217,12 @@ keyboard on the primary screen. Window creation, launch and input failures are
 reported directly. The server always runs as shell.
 
 ## Device verification
+
+On Android 12/12L compare a static, non-sensitive browser page in the expanded,
+docked and restored preview against a snapshot of that hosted display. Wait for
+the page to finish loading. Sample inside the card, excluding handles and rounded
+corners. Also recreate the preview Surface and close the window with its Surface
+still attached. A solid-color test overlay alone does not cover app content.
 
 Build the normal main application, grant UI automation in the existing onboarding
 flow, and authorize either Shizuku or Root. Test each authorization separately.

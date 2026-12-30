@@ -24,6 +24,7 @@ import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.PixelCopy;
 import android.view.Surface;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -672,11 +673,21 @@ final class ShellUiAutomation implements AutoCloseable {
 
     /** Delivers a still frame on the capture worker without blocking it on an ImageReader callback. */
     void capture(JSONObject request, Executor worker, BiConsumer<JSONObject, Exception> complete) {
+        capture(request, worker, null, complete);
+    }
+
+    /** Prefer the already projected application buffer, never a crop of the physical screen. */
+    void capture(JSONObject request, Executor worker, DisplayWindow.Preview preview,
+            BiConsumer<JSONObject, Exception> complete) {
         try {
             if (stopping) throw new IllegalStateException("Android UI server is stopping");
             JSONObject parameters = request.getJSONObject("parameters");
             Target target = target(parameters);
             boolean jpeg = request.getString("operation").equals("capture_surface");
+            if (preview != null) {
+                complete.accept(capturePreview(preview, target, parameters, jpeg), null);
+                return;
+            }
             if (Build.VERSION.SDK_INT >= 34) {
                 complete.accept(encodeScreenshot(captureDisplay(target), target, parameters, jpeg), null);
                 return;
@@ -713,6 +724,41 @@ final class ShellUiAutomation implements AutoCloseable {
                 } catch (Exception error) { complete.accept(null, error); }
             }, worker);
         } catch (Exception error) { complete.accept(null, error); }
+    }
+
+    /** Copy the latest full-resolution buffer without creating a compositor display per read. */
+    private JSONObject capturePreview(DisplayWindow.Preview preview, Target target, JSONObject parameters,
+            boolean jpeg) throws Exception {
+        if (target.id != null || target.display <= Display.DEFAULT_DISPLAY || target.display != preview.displayId
+                || !preview.valid()) throw new IllegalStateException("Hosted preview changed before capture");
+        if (Looper.myLooper() == Looper.getMainLooper())
+            throw new IllegalStateException("Hosted preview capture requires the capture worker");
+        Bitmap image = Bitmap.createBitmap(target.bounds.width(), target.bounds.height(), Bitmap.Config.ARGB_8888);
+        CompletableFuture<Integer> copied = new CompletableFuture<>();
+        try {
+            PixelCopy.request(preview.surface, image, copied::complete, new Handler(Looper.getMainLooper()));
+        } catch (RuntimeException failure) {
+            image.recycle();
+            throw failure;
+        }
+        // Bound outstanding full-size buffers on the single capture worker. The
+        // callback runs on the window Looper and does no encoding or pipe I/O.
+        int status;
+        try {
+            status = copied.get(2, TimeUnit.SECONDS);
+        } catch (Exception failure) {
+            // PixelCopy may still own the destination when the wait ends.
+            copied.thenRun(image::recycle);
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new IllegalStateException("Hosted preview copy interrupted or timed out", failure);
+        }
+        if (stopping || !preview.valid() || status != PixelCopy.SUCCESS) {
+            image.recycle();
+            throw new IllegalStateException("Hosted preview unavailable during capture: " + status);
+        }
+        JSONObject frame = encodeScreenshot(image, target, parameters, jpeg);
+        if (!preview.valid() || stopping) throw new IllegalStateException("Hosted preview closed during capture");
+        return frame;
     }
 
     /** Copies the queued frame before returning its hardware buffer to the compositor. */
