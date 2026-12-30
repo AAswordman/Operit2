@@ -101,6 +101,40 @@ test('hosted displays request trust, an independent power group and local IME on
   assert.match(create, /createVirtualDisplay\([\s\S]*if \(!trusted\) return;[\s\S]*newWakeLock[\s\S]*setDisplayImePolicy[\s\S]*setShouldShowIme/);
 });
 
+test('Android 12 preview projects the exact hosted stack and releases it before display teardown', () => {
+  const window = source(payload + 'src/main/java/app/operit/uiserver/DisplayWindow.java');
+  const create = window.slice(window.indexOf('public void surfaceCreated'), window.indexOf('public void surfaceChanged'));
+  const destroy = window.slice(window.indexOf('public void surfaceDestroyed'), window.indexOf('private void detachProjection'));
+  const close = window.slice(window.indexOf('void close()'));
+  assert.match(create, /SDK_INT == 31 \|\| Build\.VERSION\.SDK_INT == 32/);
+  assert.match(create, /detachProjection\(\);[\s\S]*new Rect\(0, 0, displayWidth, displayHeight\)/);
+  assert.match(create, /projectLayerStack\(display\.getDisplay\(\),\s*holder\.getSurface\(\), Surface\.ROTATION_0, bounds, bounds\)/);
+  assert.match(create, /else \{\s*output\.attachPreview/);
+  assert.match(destroy, /detachProjection\(\);/);
+  assert.match(close, /detachProjection\(\);[\s\S]*releasing\.release\(\)/);
+  assert.doesNotMatch(create, /DEFAULT_DISPLAY|\.setSurface\(|getSurface\(\)\.release/);
+});
+
+test('hosted snapshots read the live projection and reject stale preview generations', () => {
+  const dir = payload + 'src/main/java/app/operit/uiserver/';
+  const main = source(dir + 'UiServerMain.java');
+  const shell = source(dir + 'ShellUiAutomation.java');
+  const window = source(dir + 'DisplayWindow.java');
+  assert.match(main, /params\.has\("window_id"\) \? null\s*: windows\.get\(params\.optInt\("display_id", -1\)\)/);
+  assert.match(main, /hosted\.previewForCapture\(\);\s*worker\.execute\(\(\) -> automation\.capture\(request, worker, preview,/);
+  assert.match(window, /previewProjection = ShellDisplayMirror\.projectLayerStack[\s\S]*preview = new Preview\(displayId\(\), holder\.getSurface\(\)\)/);
+  assert.match(window, /preview\.detached = true;\s*preview = null;/);
+  assert.match(shell, /target\.display != preview\.displayId/);
+  const copy = shell.slice(shell.indexOf('private CompletableFuture<Void> capturePreview('), shell.indexOf('private static Bitmap readFrame('));
+  assert.match(copy, /PixelCopy\.request\(preview\.surface, image,/);
+  assert.match(copy, /PixelCopy\.ERROR_SOURCE_NO_DATA[\s\S]*postDelayed/);
+  assert.match(copy, /postDelayed\(timeout, 2000\)/);
+  assert.match(copy, /copied\.handleAsync[\s\S]*removeCallbacks\(timeout\)[\s\S]*encodeScreenshot[\s\S]*!preview\.valid\(\)[\s\S]*complete\.accept\(frame, null\)/);
+  assert.match(copy, /PixelCopy\.SUCCESS[\s\S]*image\.recycle\(\)/);
+  assert.doesNotMatch(copy, /\.(?:get|join|await)\(/);
+  assert.doesNotMatch(copy, /projectLayerStack|createDisplay|ImageReader|captureDisplay\(/);
+});
+
 test('hosted output survives preview destruction without CPU pixel transport or display replacement', () => {
   const window = source(payload + 'src/main/java/app/operit/uiserver/DisplayWindow.java');
   const output = source(payload + 'src/main/java/app/operit/uiserver/DisplayOutput.java');
