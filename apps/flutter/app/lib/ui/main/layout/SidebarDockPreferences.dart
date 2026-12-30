@@ -70,6 +70,12 @@ class SidebarDockLayout {
   }
 }
 
+/// Keeps pin and collapse changes in the same sidebar preference snapshot.
+typedef SidebarDirectoryState = ({
+  Set<SidebarDirectory> pinned,
+  Set<String> collapsed,
+});
+
 /// Provides Core-backed persistence for the Flutter sidebar dock state.
 class SidebarDockPreferences {
   /// Creates a sidebar preference store using the shared preference host API.
@@ -81,6 +87,7 @@ class SidebarDockPreferences {
 
   static const String _fileName = 'sidebar_dock.preferences.json';
   static const String _layoutKey = 'layout';
+  static const String _collapsedPrefix = 'collapsed:';
 
   final GeneratedCoreProxyClients _clients;
 
@@ -116,21 +123,38 @@ class SidebarDockPreferences {
     );
   }
 
-  Stream<Set<SidebarDirectory>> watchDirectoryPins() {
+  /// Observes directory pins and folded headings through one Core subscription.
+  Stream<SidebarDirectoryState> watchDirectories() {
     return _clients.preferencesPreferenceStorageManager
         .preferencesFlow(fileName: _fileName)
         .map((values) {
-          final directories = <SidebarDirectory>{};
+          final pinned = <SidebarDirectory>{};
+          final collapsed = <String>{};
           for (final entry in values.entries) {
-            if (!entry.key.startsWith(SidebarDirectory._keyPrefix)) continue;
-            final directory = SidebarDirectory.fromPreferenceKey(entry.key);
-            if (_decodeDirectoryPinned(entry.value)) {
-              directories.add(directory);
+            if (entry.key.startsWith(_collapsedPrefix)) {
+              if (entry.value == true) {
+                collapsed.add(entry.key.substring(_collapsedPrefix.length));
+              }
+            } else if (entry.key.startsWith(SidebarDirectory._keyPrefix)) {
+              final directory = SidebarDirectory.fromPreferenceKey(entry.key);
+              if (_decodeDirectoryPinned(entry.value)) pinned.add(directory);
             }
           }
-          return Set<SidebarDirectory>.unmodifiable(directories);
+          return (pinned: pinned, collapsed: collapsed);
         })
-        .distinct((left, right) => setEquals(left, right));
+        .distinct(
+          (a, b) => setEquals(a.pinned, b.pinned) &&
+              setEquals(a.collapsed, b.collapsed),
+        );
+  }
+
+  /// Saves only the changed heading so independent folds cannot overwrite it.
+  Future<void> setSectionCollapsed(String section, bool collapsed) {
+    final store = _clients.preferencesPreferenceStorageManager;
+    final key = '$_collapsedPrefix$section';
+    return collapsed
+        ? store.setPreference(fileName: _fileName, key: key, value: true)
+        : store.removePreference(fileName: _fileName, key: key);
   }
 
   Future<bool> isDirectoryPinned(SidebarDirectory directory) async {

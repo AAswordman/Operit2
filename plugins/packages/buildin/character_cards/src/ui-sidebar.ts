@@ -40,8 +40,11 @@ export interface ConversationSidebarScope { id: string; title: string; ownerSele
 /** Returns only the actual catalog of the explicitly registered sidebar tab. */
 export type SidebarCatalog = { view: "characters"; sections: CharacterSidebarSection[] } | { view: "groups"; scopes: ConversationSidebarScope[] };
 
+/** Includes device-local heading preferences with the first visible catalog. */
+export type SidebarSnapshot = SidebarCatalog & { collapsed: string[] };
+
 /** Opaque warm-start data passed through the generic host without exposing role semantics. */
-export interface PreparedSidebar { context: string; data: SidebarCatalog; defaultAvatar: string | null }
+export interface PreparedSidebar { context: string; data: SidebarSnapshot; defaultAvatar: string | null }
 
 /** Matches only directory-relevant input; current selection and streaming remain live host state. */
 export function sidebarCatalogKey(value: CurrentSidebar): string {
@@ -57,8 +60,9 @@ export function preparedSidebar(value: unknown, current: CurrentSidebar): Prepar
   if (data.view !== current.input.view) return null;
   const sections = data.view === "characters" ? data.sections : data.scopes;
   if (!Array.isArray(sections)) throw new Error("Prepared sidebar must contain sections or scopes");
+  if (!Array.isArray(data.collapsed) || data.collapsed.some(id => typeof id !== "string")) throw new Error("Invalid sidebar folds");
   if (prepared.defaultAvatar !== null && typeof prepared.defaultAvatar !== "string") throw new Error("Prepared default avatar must be text or null");
-  return { context: prepared.context as string, data: prepared.data as SidebarCatalog, defaultAvatar: prepared.defaultAvatar as string | null };
+  return { context: prepared.context as string, data: prepared.data as SidebarSnapshot, defaultAvatar: prepared.defaultAvatar as string | null };
 }
 
 /** Prepares the registered role tab in the main service runtime, without evaluating its DSL screen. */
@@ -217,12 +221,40 @@ export function reconcileSidebarCatalog(catalog: SidebarCatalog, current: Curren
     : {view: "groups", scopes: projected.map(value => value.scope)};
 }
 
+/** Opens the local heading preferences independently of chat and role records. */
+function sidebarPreferences() {
+  return Tools.Storage.dataStore.open({ path: ToolPkg.getLocalDataDir() + "/sidebar.preferences.json" });
+}
+
+/** Loads only explicitly folded headings, including folders below a folded role. */
+async function readCollapsedSections(): Promise<string[]> {
+  const store = await sidebarPreferences();
+  try {
+    return (await store.data()).entries().filter(([, value]) => value === true).map(([id]) => id);
+  } finally { await store.close(); }
+}
+
+/** Commits one heading without replacing other sections or chat metadata. */
+async function setSectionCollapsed(value: { id: string; collapsed: boolean }): Promise<void> {
+  const id = sidebarIdentity(value.id, "sidebar section");
+  if (typeof value.collapsed !== "boolean") throw new Error("Invalid sidebar fold state");
+  const store = await sidebarPreferences();
+  try {
+    await store.edit(preferences => {
+      if (value.collapsed) preferences.set(id, true);
+      else preferences.remove(id);
+    });
+  } finally { await store.close(); }
+}
+
 /** Reads the actual sidebar catalog from namespace extensions and the same database-backed service used by every other plugin surface. */
-export async function readSidebarCatalog(value: CurrentSidebar): Promise<SidebarCatalog> {
+export async function readSidebarCatalog(value: CurrentSidebar): Promise<SidebarSnapshot> {
   return traceCharacterLoad(3, "main.sidebar.catalog", async () => {
     const current = parseCurrentSidebar(value), service = await getService();
     // Resolve stored selections against the current directory when projecting categories.
-    const [directory, selections] = await Promise.all([service.sidebarDirectory(), readSidebarSelections(current.chatSidebar.chats)]);
+    const [directory, selections, collapsed] = await Promise.all([
+      service.sidebarDirectory(), readSidebarSelections(current.chatSidebar.chats), readCollapsedSections(),
+    ]);
     const sections = characterSidebarSections(directory, selections, current.chatSidebar.chats);
     if (!sections.some(
       /** Ensures an explicit unbound grouping scope remains available for real empty group creation. */
@@ -237,11 +269,11 @@ export async function readSidebarCatalog(value: CurrentSidebar): Promise<Sidebar
         section.conversationGroups = scope.groups;
         section.ungroupedChats = scope.ungrouped;
       }
-      return { view: "characters", sections };
+      return { view: "characters", sections, collapsed };
     }
     const scopes = [];
     for (const section of sections) scopes.push(conversationSidebarScope(section));
-    return { view: "groups", scopes };
+    return { view: "groups", scopes, collapsed };
   });
 }
 /** Reads authoritative extensions with bounded overlap, independently of the role directory query. */
@@ -249,9 +281,10 @@ async function readSidebarSelections(chats: readonly SidebarChatSummary[]): Prom
   const bindings = await bindingsForChats(chats.map(chat => chat.id));
   return chats.map(chat => ({ chatId: chat.id, selection: bindings.has(chat.id) ? bindings.get(chat.id)! : null }));
 }
-/** Registers the one actual sidebar catalog handler without reading native chats or opening the file repository. */
+/** Registers sidebar reads and heading changes without opening storage at startup. */
 export function registerSidebarChannel(): void {
-  ToolPkg.ipc.on<CurrentSidebar, SidebarCatalog>("character-sidebar.catalog", readSidebarCatalog);
+  ToolPkg.ipc.on<CurrentSidebar, SidebarSnapshot>("character-sidebar.catalog", readSidebarCatalog);
+  ToolPkg.ipc.on<{ id: string; collapsed: boolean }, void>("character-sidebar.collapse", setSectionCollapsed);
 }
 
 /** Sidebar content is native Compose DSL; only the separate management editor uses a WebView. */

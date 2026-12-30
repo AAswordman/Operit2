@@ -1,6 +1,6 @@
 import { InputError, uiFeedback } from "./ui-feedback";
 import type { ComposeDslContext, ComposeLazyItems, ComposeNode } from "../../../../types/v201/compose-dsl";
-import { reconcileSidebarCatalog, parseCurrentSidebar, preparedSidebar, sidebarCatalogKey, type CurrentSidebar, type SidebarCatalog, type ConversationSidebarGroup, type ConversationSidebarScope } from "./ui-sidebar";
+import { reconcileSidebarCatalog, parseCurrentSidebar, preparedSidebar, sidebarCatalogKey, type CurrentSidebar, type SidebarCatalog, type SidebarSnapshot, type ConversationSidebarGroup, type ConversationSidebarScope } from "./ui-sidebar";
 import { callMainDomain, encodeSelection } from "./ui-contributions";
 import { parseChatSelection } from "./chat-bindings";
 import { createChatInput } from "./chat-lifecycle";
@@ -34,7 +34,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
     [parsed.input, parsed.chatSidebar.chats]), colors = ctx.MaterialTheme.colorScheme;
   const [state, setState] = ctx.useState<SidebarState>("native-sidebar-state", {
     data: prepared?.data ?? null, defaultAvatar: prepared?.defaultAvatar ?? null, context: prepared?.context ?? "", loading: prepared === null, busy: false, error: "", query: "", search: false,
-    collapsed: [], expandedGroups: [], previewExtras: {}, dialog: null,
+    collapsed: prepared === null ? [] : prepared.data.collapsed, expandedGroups: [], previewExtras: {}, dialog: null,
   });
   const latest = ctx.useRef("native-sidebar-state-ref", state); latest.current = state;
   const pending = ctx.useRef<{ key: string; promise: Promise<void> } | null>("native-sidebar-pending", null);
@@ -53,6 +53,7 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
   /** Loads the exact native context and discards superseded responses, never publishing a guessed empty catalog. */
   async function refresh(): Promise<void> {
     const request = current.current, key = catalogKey(request);
+    const initialFolds = latest.current.collapsed;
     const active = pending.current;
     if (active?.key === key && typeof active.promise?.then === "function") return active.promise;
     const promise = load();
@@ -62,10 +63,12 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
     update({ loading: latest.current.data === null || latest.current.data.view !== request.input.view, error: "" });
     try {
       const data = await traceCharacterLoad(3, "ipc.sidebar.catalog",
-        () => ToolPkg.ipc.call<CurrentSidebar, SidebarCatalog>("character-sidebar.catalog", request, { targetRuntime: "main" }));
+        () => ToolPkg.ipc.call<CurrentSidebar, SidebarSnapshot>("character-sidebar.catalog", request, { targetRuntime: "main" }));
       if (catalogKey(current.current) === key) {
         if (data.view !== request.input.view) throw new Error("The sidebar catalog belongs to another view");
-        update({ data, context: key, loading: false });
+        // A tap during preloading takes precedence over an older snapshot.
+        update({ data, context: key, loading: false,
+          ...(latest.current.collapsed === initialFolds ? { collapsed: data.collapsed } : {}) });
         if ((data.view === "characters" ? data.sections : data.scopes).some(section => section.kind === "card" && section.avatarUri === null) && latest.current.defaultAvatar === null) {
           const resource = avatarResource.current ?? ToolPkg.readResource("character_default_avatar", "operit-avatar.png");
           avatarResource.current = resource;
@@ -354,8 +357,16 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
       : latest.current.context === catalogKey(current.current) ? data : reconcileSidebarCatalog(data, current.current);
   }
   const data = ctx.useMemo('native-sidebar-visible-catalog', visibleCatalog, [state.data, state.context, identity]);
-  const toggleSection = (id: string): void => update({ collapsed: state.collapsed.includes(id)
-    ? state.collapsed.filter(key => key !== id) : [...state.collapsed, id] });
+  /** Persists heading clicks independently of preview pages and child chats. */
+  async function toggleSection(id: string): Promise<void> {
+    const collapsed = !latest.current.collapsed.includes(id);
+    try {
+      await ToolPkg.ipc.call("character-sidebar.collapse", { id, collapsed }, { targetRuntime: "main" });
+      const folds = new Set(latest.current.collapsed);
+      if (collapsed) folds.add(id); else folds.delete(id);
+      update({ collapsed: [...folds] });
+    } catch (failure) { update({ error: uiFeedback(failure) }); }
+  }
   const toggleGroup = (id: string): void => update({ expandedGroups: state.expandedGroups.includes(id)
     ? state.expandedGroups.filter(key => key !== id) : [...state.expandedGroups, id] });
   /** Tracks additional visible chats separately for each directory. */
