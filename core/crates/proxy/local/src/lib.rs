@@ -545,6 +545,15 @@ mod tests {
             assert_eq!(operit_link::fromCoreValue::<serde_json::Value>(response.result.unwrap()).unwrap(), expected);
         }
         for (method, args) in [
+            ("syncClockDigest", serde_json::json!({})),
+            ("syncOperationsSince", serde_json::json!({"clock":{"ranges":{}}, "domains":["chat"], "limit":1})),
+        ] {
+            let request = CoreCallRequest::new(method, app, method, operit_link::toCoreValue(args).unwrap());
+            let response = tokio::time::timeout(timeout, CoreLinkSharedClient::call(&proxy, request))
+                .await.expect("Sync reads must not wait for the application lock");
+            assert!(response.result.is_ok(), "{response:?}");
+        }
+        for (method, args) in [
             ("getToolPkgNavigationEntries", serde_json::json!({"useEnglish": false})),
             ("getToolPkgUiRoutes", serde_json::json!({"useEnglish": false, "runtime": "compose_dsl"})),
         ] {

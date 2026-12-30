@@ -236,11 +236,19 @@ impl OperitApplication {
 
     /// Seal before advertising a receipt, never while a transfer page is being applied.
     pub(super) async fn sealExpiredTransactions(&self, now: i64) -> Result<(), String> {
-        let Some((cutoff, sql_writer)) = self.runtimeNetworkControlStore()?.transaction_retention(now)? else {
-            return Ok(());
-        };
+        let control = self.runtimeNetworkControlStore()?;
+        let Some((cutoff, sql_writer)) = control.transaction_retention(now)? else { return Ok(()); };
         let journal = self.runtimeSyncOperationStore()?;
+        let Some(_retention) = journal.tryRetention() else { return Ok(()); };
+        let chat = sql_writer.then(|| self.runtimeChatSyncStore()).transpose()?;
+        let prepared = match &chat {
+            Some(chat) => chat.prepareRetention(cutoff)?,
+            None => None,
+        };
+
+        // Delivery may have changed the policy or parked work during the capture.
         let _application = journal.lockApplication().await;
+        if control.transaction_retention(now)? != Some((cutoff, sql_writer)) { return Ok(()); }
         let sources = self.transactionSourceRegistry()?;
         let mut blocked = std::collections::BTreeSet::new();
         for operation in journal.pendingOperations().map_err(|e| e.to_string())?.into_iter()
@@ -253,7 +261,7 @@ impl OperitApplication {
         PreferenceMerge::seal_expired_transactions(storage, &PreferenceSpaceMerge::schema(), cutoff, &blocked)?;
         if sql_writer {
             if !blocked.contains(operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH) {
-                self.runtimeChatSyncStore()?.sealExpiredTransactions(cutoff)?;
+                if let Some(seal) = prepared { seal.commit()?; }
             }
             let host = self.pluginSqliteHost()?;
             let node = journal.localDeviceId().map_err(|e| e.to_string())?;

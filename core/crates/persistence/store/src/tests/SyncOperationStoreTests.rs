@@ -2572,7 +2572,10 @@ fn transaction_retention_policy_defaults_and_replays_valid_updates() {
     let store = NetworkControlStore::new(Arc::new(MemoryStorageHost::default())).unwrap();
     let initial = store.bootstrapCurrentSpace().unwrap();
     assert_eq!(initial.transactionRetentionDays(), 7);
-    assert_eq!(store.transaction_retention(604_800_017).unwrap(), Some((17, true)));
+    let week = 604_800_000;
+    assert_eq!(store.transaction_retention(2 * week - 1).unwrap(), Some((-1, true)));
+    assert_eq!(store.transaction_retention(2 * week).unwrap(), Some((week - 1, true)));
+    assert_eq!(store.transaction_retention(3 * week - 1).unwrap(), Some((week - 1, true)));
     assert_eq!(initial.policies[policy], "7");
 
     store.updatePolicy("display".into(), "off".into()).unwrap();
@@ -2587,7 +2590,7 @@ fn transaction_retention_policy_defaults_and_replays_valid_updates() {
     store.updatePolicy(policy.into(), "14".into()).unwrap();
     let state = store.currentState().unwrap();
     assert_eq!(state.transactionRetentionDays(), 14);
-    assert_eq!(store.transaction_retention(1_209_600_018).unwrap(), Some((18, true)));
+    assert_eq!(store.transaction_retention(4 * week + 18).unwrap(), Some((2 * week - 1, true)));
     assert_eq!(state.policies[policy], "14");
     assert_eq!(state.policies["display"], "off");
     let operations = store.currentSpaceOperations().unwrap();

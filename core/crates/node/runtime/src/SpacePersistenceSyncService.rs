@@ -1451,6 +1451,13 @@ impl SpacePersistenceSyncService {
             // Managed files first exchange metadata. Each receiving device's
             // syncClock requests only subscribed, policy-eligible bodies.
             if WorkspaceFileSyncStore::owns(value) && value.payload.get("transactionBlob").is_none() { continue; }
+            if let Some(blocks) = RuntimeFileSyncStore::chatBlockReferences(value)? {
+                for block in blocks {
+                    sources.entry(block.contentHash.clone()).or_default().push(value.opId.clone());
+                    references.push(block);
+                }
+                continue;
+            }
             let Some(reference) = RuntimeFileSyncStore::requiredBlob(value)? else { continue };
             if value.isSqlInitialization() && !self.prepareInitialization(
                 targetNodeId, localExported.contains(&value.opId), value, &reference).await? {

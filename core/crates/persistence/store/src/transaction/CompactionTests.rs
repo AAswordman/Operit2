@@ -857,13 +857,14 @@ fn initialization_coverage_migrates_sparse_ids_and_keeps_replay_exact() {
     peer.observe(origin, i64::MAX);
     assert!(initialization_for_peer(&fixture.store, &peer, None).unwrap().is_some());
     peer.ranges.get_mut(origin).unwrap().insert(1, [2, 2]);
+    // The numeric receipt for 4 does not acknowledge the distinct legacy ID 04.
+    assert!(initialization_for_peer(&fixture.store, &peer, None).unwrap().is_some());
+    peer.observe("checkpoint", 1);
     assert!(initialization_for_peer(&fixture.store, &peer, None).unwrap().is_none());
 
     let missing = format!("{origin}:3");
     fixture.store.transaction(|tx| {
-        let mut restored = BTreeSet::new();
-        collect_coverage(tx, &mut restored)?;
-        assert_eq!(restored, ids);
+        assert_eq!(Coverage::read(tx)?.into_ids(), ids);
         assert!(contains_coverage(tx, &format!("{origin}:4"))?);
         assert!(!contains_coverage(tx, &missing)?);
         let mut incomplete = ids.clone();
@@ -880,9 +881,26 @@ fn initialization_coverage_migrates_sparse_ids_and_keeps_replay_exact() {
     });
     assert!(result.is_err());
     fixture.store.transaction(|tx| {
-        let mut restored = BTreeSet::new();
-        collect_coverage(tx, &mut restored)?;
-        assert_eq!(restored, ids);
+        assert_eq!(Coverage::read(tx)?.into_ids(), ids);
         Ok(())
     }).unwrap();
+}
+
+/// Sparse author clocks and noncanonical spellings must survive a V3 round trip exactly.
+#[test]
+fn transaction_retention_chat_coverage_intervals() {
+    let ids = BTreeSet::from(["device:sql:1", "device:sql:3", "device:sql:4", "device:sql:02", "opaque", "~init:abc:1"].map(String::from));
+    let bytes = serde_json::to_vec(&Coverage::from_ids(&ids)).unwrap();
+    let decoded: Coverage = serde_json::from_slice(&bytes).unwrap();
+    decoded.validate_manifest().unwrap();
+    assert!(!decoded.contains("device:sql:2"));
+    let mut receipt = SyncReceipt::default();
+    for id in &ids { observe_id(&mut receipt, id); }
+    assert_eq!(receipt.ranges["device:sql"], [[1, 1], [3, 4]]);
+    assert_eq!(decoded.into_ids(), ids);
+    for ranges in [vec![[1, i64::MAX]], vec![[1, 3], [3, 4]], vec![[4, 1]]] {
+        let mut bad = Coverage::default();
+        bad.ranges.ranges.insert("device".into(), ranges);
+        assert!(bad.validate_manifest().is_err());
+    }
 }

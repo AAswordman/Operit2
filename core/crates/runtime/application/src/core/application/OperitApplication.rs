@@ -1137,6 +1137,15 @@ impl OperitApplication {
             for reference in managedFiles.deferredBlobs()? {
                 blobs.insert(reference.contentHash.clone(), reference);
             }
+            for operation in pending.iter().filter(|op| op.domain == "chat" && op.isSqlInitialization()) {
+                match RuntimeFileSyncStore::chatBlockReferences(operation) {
+                    Ok(Some(blocks)) => {
+                        for block in blocks { blobs.insert(block.contentHash.clone(), block); }
+                    }
+                    Ok(None) => {}
+                    Err(error) => errors.push(format!("pending chat blocks op={}: {error}", operation.opId)),
+                }
+            }
             for operation in states.into_values() {
                 if !store.shouldApplyOperation(operation).map_err(|e|e.to_string())? { continue; }
                 if operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::owns(operation) && !managedFiles.wantsBlob(operation)? { continue; }
