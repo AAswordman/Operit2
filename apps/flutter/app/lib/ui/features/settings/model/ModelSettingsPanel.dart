@@ -821,15 +821,33 @@ class _RequestCompressionSelector extends StatelessWidget {
                 spacing: 5,
                 runSpacing: 5,
                 children: [
-                  ProviderChoiceChip(
+                  Semantics(
+                    container: true,
+                    excludeSemantics: true,
                     label: l10n.settingsModelUncompressed,
-                    selected: !gzip,
+                    checked: !gzip,
+                    inMutuallyExclusiveGroup: true,
+                    enabled: true,
                     onTap: () => onChanged(false),
+                    child: ProviderChoiceChip(
+                      label: l10n.settingsModelUncompressed,
+                      selected: !gzip,
+                      onTap: () => onChanged(false),
+                    ),
                   ),
-                  ProviderChoiceChip(
+                  Semantics(
+                    container: true,
+                    excludeSemantics: true,
                     label: 'gzip',
-                    selected: gzip,
+                    checked: gzip,
+                    inMutuallyExclusiveGroup: true,
+                    enabled: true,
                     onTap: () => onChanged(true),
+                    child: ProviderChoiceChip(
+                      label: 'gzip',
+                      selected: gzip,
+                      onTap: () => onChanged(true),
+                    ),
                   ),
                 ],
               ),

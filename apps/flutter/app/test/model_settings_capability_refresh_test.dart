@@ -40,6 +40,8 @@ void main() {
   testWidgets(
     'request parameters save numeric overrides and clear independently',
     (tester) async {
+      final semantics = tester.ensureSemantics();
+      addTearDown(semantics.dispose);
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(850, 940);
       addTearDown(tester.view.reset);
@@ -53,22 +55,67 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text(l.settingsModelRequestParameters));
       await tester.pumpAndSettle();
-      Future<void> enter(String label, String text) async {
+      Finder fieldFor(String label) {
         final row = find
             .ancestor(of: find.text(label), matching: find.byType(Column))
             .first;
-        final field = find
+        return find
             .descendant(of: row, matching: find.byType(TextField))
             .first;
+      }
+
+      for (final (label, range) in [
+        (l.settingsModelMaxTokens, '≥ 1'),
+        (l.settingsModelTemperature, '0 – 2'),
+        (l.settingsModelTopP, '0 – 1'),
+        (l.settingsModelTopK, '0 – 100'),
+        (l.settingsModelPresencePenalty, '-2 – 2'),
+        (l.settingsModelFrequencyPenalty, '-2 – 2'),
+        (l.settingsModelRepetitionPenalty, '0 – 2'),
+      ]) {
+        final field = fieldFor(label);
+        await tester.ensureVisible(field);
+        await tester.pumpAndSettle();
+        final node = tester.getSemantics(field);
+        expect(node.getSemanticsData().label, contains(label));
+        expect(
+          node,
+          isSemantics(
+            isTextField: true,
+            isReadOnly: false,
+            hasSetTextAction: true,
+            hasTapAction: true,
+          ),
+          reason: label,
+        );
+        expect(tester.widget<TextField>(field).decoration?.hintText, range);
+      }
+
+      Future<void> enter(
+        String label,
+        String text, {
+        bool submit = true,
+      }) async {
+        final field = fieldFor(label);
+        await tester.ensureVisible(field);
         await tester.enterText(field, text);
-        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pump();
+        final data = tester.getSemantics(field).getSemanticsData();
+        expect(data.label, contains(label));
+        expect(data.value, text);
+        if (submit) {
+          await tester.testTextInput.receiveAction(TextInputAction.done);
+        }
         await tester.pumpAndSettle();
       }
 
       await enter(l.settingsModelMaxTokens, '0');
       expect(bridge.parameters, isEmpty);
       await enter(l.settingsModelMaxTokens, '65536');
-      await enter(l.settingsModelTemperature, '0.7');
+      await enter(l.settingsModelTemperature, '0.7', submit: false);
+      expect(bridge.parameters, hasLength(1));
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
       expect((bridge.parameters.first as Map)['apiName'], 'max_tokens');
       expect((bridge.parameters.first as Map)['currentValue'], isA<int>());
       expect((bridge.parameters.first as Map)['currentValue'], 65536);

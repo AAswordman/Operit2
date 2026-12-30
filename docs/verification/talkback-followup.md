@@ -130,3 +130,47 @@ Flutter 修复 [#186826](https://github.com/flutter/flutter/pull/186826) 已合�
 角色卡依赖从本地 pnpm 缓存恢复；Node 生产 bootstrap fixture 还需要 workflow 包的同版本 `esbuild@0.25.10`，本地仅在忽略的 `node_modules` 中链接既有缓存，未修改依赖清单或锁文件。
 
 当前环境没有 `fvm`、`flutter` 或 `dart` 可执行文件，也没有找到可用的缓存 Flutter SDK，因此 `test/workspace_media_semantics_test.dart` 与 `test/phone_layout_test.dart` 本轮未运行，Flutter 分析、原生构建及 TalkBack 真机验收亦未完成。需要维护者在具备项目固定 SDK 和 Cargo 的环境继续执行这些检查；不能将本轮文本冲突已解决视为全量编译或无障碍真机验收通过。
+
+
+## 2026-12-30 RC4 新增交互语义补齐（PR #753）
+
+本轮在 RC4 合并提交 `5ed78c670bbedeebf1bad61c3dfec1a2a33b7923` 之后补齐此前静态审查确认的五项调用端缺口；继续使用原 `fix/talkback-followup` 分支，不新增 SDK API、用户配置或依赖。
+
+### 本轮改动
+
+- **模型请求参数**：七个数值编辑框局部绑定各自的参数名称，保留范围 hint、原生编辑语义、输入校验及完成/失焦提交逻辑，不改通用数值组件的其他调用。
+- **请求压缩**：仅给“不压缩 / gzip”提供互斥组选中态和一次语义点击动作，排除内部重复节点；保留原文字、视觉和保存回调，不改其他计费选项。
+- **离线救援插件管理**：将插件 ID、作用域、默认状态与唯一原生开关/停用操作合为一个语义节点，保留 toggled、忙碌禁用及原业务回调，避免操作与目标分离。
+- **最近会话**：共用标题提供 button 和真实 expanded 状态，保留原点击、折叠偏好和搜索期间强制展开的行为，不把搜索时的偏好切换误报为列表已经折叠。
+- **语音助手气泡**：保留 Box、唯一 Tooltip、56×56 Canvas 和原展开手势，名称包含当前阶段和“展开为半屏”，错误阶段包含错误详情；复用既有阶段文案，补齐中、英、法、俄的等待提问、朗读、结束、错误及展开动作文案。名称不含麦克风 level，不新增主动 announce，也不改半屏/全屏布局。
+
+### 图片预览误报更正
+
+此前审查曾将 `ToolDisplayComponents.dart` 的图片正则误判为“只有一个捕获组却访问第二组”。重新读取原始文件并转义尖括号后，确认正则中的图片 link 标记原先被工具展示隐藏；源码实际上同时捕获文件路径与图片 ID。仅含文本头的结果不会匹配完整正则，原越界结论不成立。本轮没有修改正确的图片预览实现；这不是声称上游刚修复了它，也不是图片预览运行测试通过的结论。
+
+### 本轮实际检查与限制
+
+在仓库根目录实际运行：
+
+```sh
+node plugins/packages/buildin/character_cards/node_modules/typescript/bin/tsc -p plugins/packages/external/voice_assistant/tsconfig.json
+node --test --test-timeout=20000 plugins/packages/external/voice_assistant/tests/assistant.test.mjs
+```
+
+两条命令均退出 0；语音助手现有测试文件 **5 项通过**。新增用例检查编译后的 screen 节点属性：各阶段及四语言的气泡名称、错误信息、唯一展开动作、外观结构保持，以及麦克风电平变化不改变名称。该 Node 检查不等同于 Flutter 语义树或 TalkBack 实听验收。TypeScript 生成的 `dist` 为本地忽略文件，未提交。改动的 `git diff --check` 通过。
+
+按贡献指南再次运行 `python3 plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload`，仍在 SDK 类型生成阶段因缺少 `cargo` 退出 1；**完整插件同步及生产加载器验证未完成**。
+
+当前无可用的 `fvm`、`flutter`、`dart`，因此本轮没有执行 Dart 分析、格式化或 Flutter 组件测试。已在以下现有用例补入针对性语义/动作断言，留待具备项目固定 SDK 和生成资源的环境运行，不将它们记为通过：
+
+```sh
+# 在 apps/flutter/app 中执行；这些命令本轮未运行。
+fvm flutter test --no-pub \
+  test/model_settings_capability_refresh_test.dart \
+  test/provider_limit_fields_validation_test.dart \
+  test/data_rescue_app_test.dart \
+  test/drawer_history_preview_test.dart \
+  --name 'request parameters save numeric overrides and clear independently|provider limit fields reject non-integer text and save integers|manages plugins|desktop recents combine|desktop search reveals folds'
+```
+
+这些断言覆盖七字段名称与编辑保留、压缩语义动作与选择结果、救援操作目标及一次请求/禁用状态、最近会话点击和搜索时的真实展开态。未运行本轮原生构建、安装或 TalkBack 真机验收，也没有生成新 APK；不与上节或其他历史版本的测试数累加。

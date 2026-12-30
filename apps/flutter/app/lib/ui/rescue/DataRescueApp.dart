@@ -809,26 +809,29 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
       plugin['scope'] == 'space' ? l.rescueSpace : l.rescueDevice,
       if (enabled == null) l.rescueDefault,
     ];
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      title: Text(id, style: Theme.of(context).textTheme.titleSmall),
-      subtitle: Text(
-        details.join(' · '),
-        style: Theme.of(context).textTheme.bodySmall,
+    return MergeSemantics(
+      child: ListTile(
+        enabled: !_busy,
+        contentPadding: EdgeInsets.zero,
+        title: Text(id, style: Theme.of(context).textTheme.titleSmall),
+        subtitle: Text(
+          details.join(' · '),
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+        trailing: enabled == null
+            ? OutlinedButton(
+                onPressed: _busy
+                    ? null
+                    : () => _managePlugins(id: id, enabled: false),
+                child: Text(l.rescueDisable),
+              )
+            : Switch(
+                value: enabled,
+                onChanged: _busy
+                    ? null
+                    : (value) => _managePlugins(id: id, enabled: value),
+              ),
       ),
-      trailing: enabled == null
-          ? OutlinedButton(
-              onPressed: _busy
-                  ? null
-                  : () => _managePlugins(id: id, enabled: false),
-              child: Text(l.rescueDisable),
-            )
-          : Switch(
-              value: enabled,
-              onChanged: _busy
-                  ? null
-                  : (value) => _managePlugins(id: id, enabled: value),
-            ),
     );
   }
 

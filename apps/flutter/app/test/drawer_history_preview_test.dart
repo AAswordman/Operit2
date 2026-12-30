@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:operit2/ui/features/chat/components/WorkspaceShell.dart';
@@ -355,6 +356,8 @@ void main() {
   testWidgets(
     'desktop recents combine projects and unbound chats in activity order',
     (tester) async {
+      final semantics = tester.ensureSemantics();
+      addTearDown(semantics.dispose);
       final bridge = _DrawerBridge();
       final histories = [
         _history('A', 0, pinned: true, updatedAt: '2026-11-04T06:00:00Z'),
@@ -385,6 +388,14 @@ void main() {
         conversationsOnly: true,
       );
       expect(find.text('最近会话'), findsOneWidget);
+      final header = find.semantics.byLabel('最近会话');
+      expect(header, findsOne);
+      final headerNode = header.evaluate().single;
+      final headerData = headerNode.getSemanticsData();
+      expect(headerData.flagsCollection.isButton, isTrue);
+      expect(headerData.flagsCollection.isExpanded, ui.Tristate.isTrue);
+      expect(headerData.hasAction(ui.SemanticsAction.tap), isTrue);
+      expect(headerNode.childrenCount, 0);
       expect(find.text('未关联项目'), findsOneWidget);
       expect(_recentIds(tester), ['B-0', 'A-1', 'B-1', 'unbound-0']);
       final recentRow = tester.widget<ConversationDrawerItem>(
@@ -410,9 +421,13 @@ void main() {
         'A-0',
         'missing-0',
       ]);
-      await tester.tap(find.byKey(const ValueKey('recent-history-header')));
+      tester.semantics.tap(header);
       await _pumpSidebar(tester);
       expect(_recentIds(tester), isEmpty);
+      expect(
+        header.evaluate().single.getSemanticsData().flagsCollection.isExpanded,
+        ui.Tristate.isFalse,
+      );
       expect(_workspaceIds(tester), [
         'unbound-0',
         'A-0',
@@ -423,6 +438,10 @@ void main() {
       ]);
       await tester.tap(find.byKey(const ValueKey('recent-history-header')));
       await _pumpSidebar(tester);
+      expect(
+        header.evaluate().single.getSemanticsData().flagsCollection.isExpanded,
+        ui.Tristate.isTrue,
+      );
       await tester.tap(find.byKey(const ValueKey('recent-history-limit')));
       await _pumpSidebar(tester);
       expect(_recentIds(tester), ['B-0', 'A-1', 'B-1', 'unbound-0']);
@@ -603,8 +622,10 @@ void main() {
   );
 
   testWidgets(
-    'desktop search reveals collapsed projects and groups without changing folds',
+    'desktop search reveals folds and recent taps report visible expansion',
     (tester) async {
+      final semantics = tester.ensureSemantics();
+      addTearDown(semantics.dispose);
       await _pumpDrawer(
         tester,
         _DrawerBridge(),
@@ -624,16 +645,38 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('recent-history-header')));
       await _pumpSidebar(tester);
       expect(_recentIds(tester), isEmpty);
+      final header = find.semantics.byLabel('最近会话');
+      expect(header, findsOne);
+      expect(
+        header.evaluate().single.getSemanticsData().flagsCollection.isExpanded,
+        ui.Tristate.isFalse,
+      );
       await tester.tap(find.byTooltip('搜索对话'));
       await _pumpSidebar(tester);
       await tester.enterText(find.byType(TextField), 'B-0');
       await _pumpSidebar(tester);
       expect(_workspaceIds(tester), ['B-0']);
       expect(_recentIds(tester), ['B-0']);
+      expect(
+        header.evaluate().single.getSemanticsData().flagsCollection.isExpanded,
+        ui.Tristate.isTrue,
+      );
+      tester.semantics.tap(header);
+      await _pumpSidebar(tester);
+      expect(_recentIds(tester), ['B-0']);
+      expect(
+        header.evaluate().single.getSemanticsData().flagsCollection.isExpanded,
+        ui.Tristate.isTrue,
+      );
       expect(find.text('Design'), findsOneWidget);
       await tester.tap(find.byTooltip('收起搜索'));
       await _pumpSidebar(tester);
-      expect(_recentIds(tester), isEmpty);
+      // The search-time tap changed the saved fold, not the forced-open results.
+      expect(_recentIds(tester), ['A-0', 'B-0']);
+      expect(
+        header.evaluate().single.getSemanticsData().flagsCollection.isExpanded,
+        ui.Tristate.isTrue,
+      );
       expect(_workspaceIds(tester), ['A-0']);
       await tester.tap(
         find.byKey(const ValueKey('workspace-header:workspace:unbound')),

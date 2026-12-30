@@ -1,5 +1,6 @@
 import 'package:archive/archive.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:file_selector_android/file_selector_android.dart';
@@ -125,20 +126,59 @@ void main() {
     expect(find.text('已准备就绪'), findsOneWidget);
   });
 
-  /// Exercises the phone layout and keeps filtering local to the standalone list.
+  /// Exercises named native controls and keeps filtering local to the standalone list.
   testWidgets('manages plugins without running the application', (
     tester,
   ) async {
+    final semantics = tester.ensureSemantics();
+    addTearDown(semantics.dispose);
     await tester.binding.setSurfaceSize(const Size(360, 740));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final host = _MaintenanceHost();
+    final saving = Completer<void>();
+    addTearDown(() {
+      if (!saving.isCompleted) saving.complete();
+    });
     await tester.pumpWidget(
-      DataRescueApp(request: host.request, canManageFiles: true),
+      DataRescueApp(
+        request: (request) async {
+          final task = request['request'];
+          if (task is Map &&
+              task['operation'] == 'setRescuePlugin' &&
+              task['id'] == 'broken') {
+            await saving.future;
+          }
+          return host.request(request);
+        },
+        canManageFiles: true,
+      ),
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('插件管理'));
     await tester.pumpAndSettle();
     expect(find.text('built_in'), findsOneWidget);
+    final disable = find.semantics.byLabel(
+      'built_in\n内置 · 空间共享 · 默认\n停用',
+    );
+    expect(disable, findsOne);
+    final disableNode = disable.evaluate().single;
+    expect(
+      disableNode,
+      isSemantics(
+        isButton: true,
+        hasEnabledState: true,
+        isEnabled: true,
+        hasTapAction: true,
+      ),
+    );
+    expect(disableNode.childrenCount, 0);
+    tester.semantics.tap(disable);
+    await tester.pumpAndSettle();
+    expect(host.pluginChanges, hasLength(1));
+    expect(
+      find.semantics.byLabel('built_in\n内置 · 空间共享').evaluate().single,
+      isSemantics(hasToggledState: true, isToggled: false),
+    );
     await tester.enterText(find.byType(TextField), 'BROKEN');
     await tester.pumpAndSettle();
     expect(find.text('built_in'), findsNothing);
@@ -146,11 +186,55 @@ void main() {
       'open',
       'configureAutomatic',
       'listRescuePlugins',
+      'setRescuePlugin',
     ]);
-    await tester.tap(find.byType(Switch));
+    final toggle = find.semantics.byLabel('broken\n本机');
+    expect(toggle, findsOne);
+    final toggleNode = toggle.evaluate().single;
+    expect(
+      toggleNode,
+      isSemantics(
+        hasToggledState: true,
+        isToggled: true,
+        hasEnabledState: true,
+        isEnabled: true,
+        hasTapAction: true,
+      ),
+    );
+    expect(toggleNode.childrenCount, 0);
+    tester.semantics.tap(toggle);
+    await tester.pump();
+    expect(
+      toggle.evaluate().single,
+      isSemantics(
+        hasToggledState: true,
+        isToggled: true,
+        hasEnabledState: true,
+        isEnabled: false,
+        hasTapAction: false,
+      ),
+    );
+    saving.complete();
     await tester.pumpAndSettle();
-    expect(host.operations.last, 'setRescuePlugin');
+    expect(host.pluginChanges, [
+      {
+        'operation': 'setRescuePlugin',
+        'identityId': 'identity-a',
+        'id': 'built_in',
+        'enabled': false,
+      },
+      {
+        'operation': 'setRescuePlugin',
+        'identityId': 'identity-a',
+        'id': 'broken',
+        'enabled': false,
+      },
+    ]);
     expect(host.pluginIdentity, 'identity-a');
+    expect(
+      toggle.evaluate().single,
+      isSemantics(isToggled: false, isEnabled: true, hasTapAction: true),
+    );
     expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
     expect(find.text('已保存，重新启动后生效。'), findsOneWidget);
     await tester.tap(find.byType(BackButtonIcon));
@@ -616,6 +700,8 @@ class _MaintenanceHost {
   String? restoredIdentity;
   String? inspectedIdentity;
   String? pluginIdentity;
+  final pluginChanges = <Map<String, Object?>>[];
+  final pluginStates = <String, bool?>{'broken': true, 'built_in': null};
 
   /// Accepts only automatic preparation and the maintenance operations exercised by these tests.
   Future<Object?> request(Map<String, Object?> request) async {
@@ -689,20 +775,20 @@ class _MaintenanceHost {
       case 'setRescuePlugin':
         pluginIdentity = request['identityId'] as String;
         if (operation == 'setRescuePlugin') {
-          expect(request['id'], 'broken');
-          expect(request['enabled'], false);
+          pluginChanges.add(Map<String, Object?>.from(request));
+          pluginStates[request['id']! as String] = request['enabled']! as bool;
         }
         return {
           'plugins': [
             {
               'id': 'broken',
-              'enabled': operation == 'listRescuePlugins',
+              'enabled': pluginStates['broken'],
               'scope': 'device',
               'builtin': false,
             },
             {
               'id': 'built_in',
-              'enabled': null,
+              'enabled': pluginStates['built_in'],
               'scope': 'space',
               'builtin': true,
             },
