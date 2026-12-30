@@ -590,8 +590,38 @@ impl RuntimeFileSyncStore {
         }
     }
 
+    /// A chat block manifest is itself the immutable header, not one monolithic blob.
+    pub fn chatBlockReferences(operation: &SyncOperation) -> Result<Option<Vec<RuntimeFileSyncReference>>, String> {
+        crate::Transaction::chat_blocks::references(operation)
+    }
+
+    /// Lease each distinct hash before publication and flush the batch before indexing it.
+    pub(crate) fn storeChatBlocks(&self, blocks: &[Vec<u8>]) -> Result<Vec<RuntimeFileSyncReference>, String> {
+        if blocks.is_empty() { return Ok(Vec::new()); }
+        let refs: Vec<_> = blocks.iter().map(|bytes| RuntimeFileSyncReference {
+            contentHash: contentHash(bytes), size: bytes.len() as i64,
+        }).collect();
+        let mut seen = std::collections::BTreeSet::new();
+        let unique: Vec<_> = refs.iter().zip(blocks).filter(|(r, _)| seen.insert(r.contentHash.as_str())).collect();
+        let hashes = seen.into_iter().collect::<Vec<_>>();
+        self.syncOperationStore.withJournal(|journal| journal.lease_blobs(&hashes)).map_err(|e| e.to_string())?;
+        let paths = self.mapIndependentFiles(&unique, |_, (reference, bytes)| {
+            let path = self.blobPath(&reference.contentHash)?;
+            if !self.storageHost.exists(&path).map_err(|e| e.to_string())? {
+                let mut writer = self.storageHost.openWriteSession(&path).map_err(|e| e.to_string())?
+                    .ok_or("Storage host cannot stream synchronization blobs")?;
+                writer.writeChunk(bytes).map_err(|e| e.to_string())?;
+                writer.commitFile().map_err(|e| e.to_string())?;
+            }
+            Ok(path)
+        })?.into_iter().collect::<Result<Vec<_>, _>>()?;
+        self.storageHost.flushDirectories(&paths.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|e| e.to_string())?;
+        Ok(refs)
+    }
+
     /// Sends large immutable originals through the existing verified blob transport.
     pub fn prepareTransactionForTransport(&self, mut operation: SyncOperation) -> Result<SyncOperation,String> {
+        if crate::Transaction::chat_blocks::is_manifest(&operation) { return Ok(operation); }
         // Ordinary files can change as soon as the page leaves the exporter. Pin the
         // verified bytes now; managed files transfer only on subscription demand.
         if Self::isCompleteState(&operation) && !crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::owns(&operation) {
@@ -643,6 +673,9 @@ impl RuntimeFileSyncStore {
 
     /// Return the same validated initialization used for partition export.
     pub fn readSqlInitialization(&self, operation: &SyncOperation) -> Result<Initialization, String> {
+        if crate::Transaction::chat_blocks::is_manifest(operation) {
+            return crate::Transaction::chat_blocks::decode(self.storageHost.clone(), operation);
+        }
         self.readSealedInitialization(operation).map(|(original, _)| original)
     }
 

@@ -1358,8 +1358,10 @@ fn tool_leading_symbol(tool_name: &str) -> &'static str {
         | "delete_memory_link" => return "→",
         _ => {}
     }
-    let tool = BuiltinToolName::from_name(tool_name)
-        .unwrap_or_else(|| panic!("unclassified tool for tui display: {tool_name}"));
+    // A model can emit an unknown or still incomplete tool name.
+    let Some(tool) = BuiltinToolName::from_name(tool_name) else {
+        return "?";
+    };
     // New built-in tools must receive a symbol here before the CLI can compile.
     match tool {
         BuiltinToolName::ListFiles
@@ -2132,6 +2134,16 @@ mod tests {
                 assert!(text.ends_with(status), "{text}");
             }
         }
+    }
+
+    /// Keeps unrecognized names visible independently of the execution result.
+    #[test]
+    fn renders_unknown_tool_in_pending_and_failed_rows() {
+        let name = "list_fileslist_files";
+        let lines = render_tool_call_part(name, &[], 80);
+        assert_eq!(lines[0].to_string(), "? list_fileslist_files");
+        let failed = render_merged_tool_call_result_line(name, &[], false, 80);
+        assert_eq!(failed.to_string(), "? list_fileslist_files ×");
     }
 
     /// Ensures every canonical built-in can render tool rows.

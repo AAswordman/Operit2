@@ -1,3 +1,4 @@
+use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::AIService::InputEstimate;
 use operit_model::MessagePartData::{MessageProviderData, ResponseReasoning, ResponseOutputItem, ResponseText};
 use super::ProviderResponse::{decode_metadata, provider_data};
@@ -750,28 +751,34 @@ impl AIService for DeepseekProvider {
             return Ok(self.decode_parent_stream(parent, result));
         }
 
-        let response = super::ProviderHttp::post(&self.api_endpoint)
-            .http_options(&self.http_options)
-            .key_getter(self.key_getter.clone(), KeyAuthentication::Bearer)
-            .headers(self.headers()?)
-            .json(&request_body)
-            .send()
-            .await?;
+        let first_output = FirstOutputDeadline::new(self.http_options.firstOutputTimeoutSeconds);
+        first_output
+            .run(async {
+                let response = super::ProviderHttp::post(&self.api_endpoint)
+                    .http_options(&self.http_options)
+                    .key_getter(self.key_getter.clone(), KeyAuthentication::Bearer)
+                    .headers(self.headers()?)
+                    .json(&request_body)
+                    .send()
+                    .await?;
 
-        let status = response.status();
-        if !status.is_success() {
-            let message = response
-                .text()
-                .await?;
-            return Err(AiServiceError::RequestFailed(format!(
-                "{status}: {message}"
-            )));
-        }
+                let status = response.status();
+                if !status.is_success() {
+                    let message = response
+                        .text()
+                        .await?;
+                    return Err(AiServiceError::RequestFailed(format!(
+                        "{status}: {message}"
+                    )));
+                }
 
-        let json_response: Value = response
-            .json()
-            .await?;
-        Ok(response_stream_from_events(self.parse_response_chunks(&json_response)?))
+                let json_response: Value = response
+                    .json()
+                    .await?;
+                self.parse_response_chunks(&json_response)
+            })
+            .await
+            .map(response_stream_from_events)
     }
 
     async fn test_connection(&self) -> Result<String, AiServiceError> {

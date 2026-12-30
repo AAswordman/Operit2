@@ -227,7 +227,7 @@ impl Journal {
                 if !host.exists(path)? { continue; }
                 let mut database = host.openTransactionDatabase(path)?;
                 database.executeBatch("PRAGMA busy_timeout=0")?;
-                for (table,column) in [("_operit_transaction_initialization","original"),("_operit_log","payload"),("_operit_transaction_checkpoint","snapshot")] {
+                for (table,column) in [("_operit_transaction_initialization","original"),("_operit_chat_blocks","refs"),("_operit_log","payload"),("_operit_transaction_checkpoint","snapshot")] {
                     if database.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",vec![text(table)])?.is_empty() { continue; }
                     for row in database.query(&format!("SELECT DISTINCT j.value FROM {table} s,json_tree(s.{column}) j WHERE j.key='contentHash' AND j.type='text' AND length(j.value)=64"),vec![])? {
                         roots.push((path.clone(),row.valueAt(0)?.asString()?));

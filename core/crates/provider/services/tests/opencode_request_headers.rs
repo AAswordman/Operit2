@@ -247,6 +247,7 @@ async fn opencode_go_preserves_identity_headers_for_every_protocol() {
                             gzipRequestBody: true,
                             connectTimeoutSeconds: 7,
                             readTimeoutSeconds: 90,
+                            ..Default::default()
                         });
                     }
                     let mut message =

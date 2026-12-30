@@ -53,6 +53,7 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
         FlutterEngine engine;
         FlutterView view;
         Dialog glass;
+        boolean blurEnabled = true;
         WindowManager manager;
         Context windowContext;
         WindowManager.LayoutParams params;
@@ -212,6 +213,8 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
             shape.setColor(Color.TRANSPARENT);
             shape.setCornerRadius(surface.fill ? 0 : density * 28);
             surface.glass.getWindow().setBackgroundDrawable(shape);
+            surface.blurEnabled = flag(args, "backgroundBlur", surface.blurEnabled);
+            if (surface.attached) applyBlur(surface);
         }
         if (surface.attached) updateLayout(surface, next);
         surface.params = next;
@@ -226,6 +229,14 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
         manager.getDefaultDisplay().getRealSize(size);
         return size;
     }
+    /** Applies the current layout's blur to the existing dialog, including after reattachment. */
+    private static void applyBlur(Surface surface) {
+        if (Build.VERSION.SDK_INT >= 31) {
+            float density = surface.windowContext.getResources().getDisplayMetrics().density;
+            surface.glass.getWindow().setBackgroundBlurRadius(surface.blurEnabled ? Math.round(28 * density) : 0);
+        }
+    }
+
     /** Uses window background blur, which only samples pixels under this surface. */
     private static void attach(Surface surface) {
         if (surface.glass == null) {
@@ -234,9 +245,7 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
             Window window = surface.glass.getWindow();
             window.setAttributes(surface.params);
             surface.glass.show();
-            if (Build.VERSION.SDK_INT >= 31) {
-                window.setBackgroundBlurRadius(Math.round(28 * surface.windowContext.getResources().getDisplayMetrics().density));
-            }
+            applyBlur(surface);
         }
         surface.attached = true;
         surface.view.attachToFlutterEngine(surface.engine);

@@ -643,6 +643,8 @@ struct SyncOperationStoreSharedState {
     localDeviceId: arc_swap::ArcSwapOption<String>,
     identityWrite: Mutex<()>,
     application: tokio::sync::Mutex<()>,
+    #[cfg(feature = "full")]
+    retention: tokio::sync::Mutex<()>,
 }
 
 // Keep the journal index and its read predicate identical for SQLite partial-index matching.
@@ -1156,6 +1158,12 @@ impl SyncOperationStore {
             ),
         );
         self.decodeOperationPayload(serde_json::from_reader(reader)?)
+    }
+
+    /// Concurrent clock requests share one maintenance pass without queuing behind file I/O.
+    #[cfg(feature = "full")]
+    pub fn tryRetention(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.sharedState.retention.try_lock().ok()
     }
 
     /// Serializes receipt and materialization so concurrent peers cannot replay one transaction.

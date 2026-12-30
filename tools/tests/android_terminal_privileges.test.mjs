@@ -63,8 +63,12 @@ test('chroot binds local directories and keeps the FUSE device out of the app', 
   const launch = host.slice(host.indexOf('fn buildAndroidChrootProcess('), host.indexOf('pub(crate) fn buildAndroidChrootRuntimeCommand('));
   const restrictedLaunch = launch.slice(0, launch.indexOf('if fullAccess {\n        for mount in mounts'));
   assert.match(restrictedLaunch, /"operation": "chrootMounts"/);
-  assert.doesNotMatch(restrictedLaunch, /androidWorkspaceRoots|mount\.source|\/sdcard|\/storage|\bproot|AndroidProot|_PROOT/i);
+  assert.doesNotMatch(restrictedLaunch, /androidWorkspaceRoots|mount\.source|\bproot|AndroidProot|_PROOT/i);
   assert.match(launch, /if fullAccess \{\s*for mount in mounts/);
+  assert.match(launch, /for path in \[[^\]]*"\/storage"[^\]]*\] \{\s*arguments\.extend\(\[path\.into\(\), path\.into\(\), "rbind"/);
+  assert.match(launch, /"\/sdcard"\.into\(\), "bind"/);
+  assert.match(launch, /for path in \["\/system", "\/apex", "\/linkerconfig"\]/);
+  assert.match(source('hosts/android/src/terminal_chroot.rs'), /PATH=[^"\n]*:\/system\/bin:\/system\/xbin(?::\/vendor\/bin)?"/);
   const bootstrap = source(android + 'AndroidChrootProcess.kt');
   const app = source(android + 'ChrootFuse.kt');
   assert.match(app, /if \(documents\.isEmpty\(\)\) return plan[\s\S]*LocalServerSocket\(endpoint\)/);

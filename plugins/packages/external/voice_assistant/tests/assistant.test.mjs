@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import { Assistant } from '../dist/assistant.js';
 import { registerToolPkg } from '../dist/main.js';
 
+/** Emits a complete snapshot for the same assistant message on each revision. */
+function snapshot(content, other = []) {
+  return { type: 'part', messageTimestamp: 7, parts: [...other, { kind: 'markdown', content, attributes: {} }] };
+}
+
+const completed = { type: 'completed', result: { outcome: { type: 'committed', status: 'completed' } } };
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
 /** Verifies system scope, the permission return path and preservation across backgrounding. */
 test('both entry points open one system overlay only after user authorization', async () => {
   const entries = {}, calls = [], hooks = {};
@@ -51,9 +59,10 @@ test('one utterance uses current chat, stops speaking before next capture and di
     Stt: { transcribe: () => ++transcriptions === 1 ? { text: ' hello ' } : late.promise },
     Chat: {
       listChats: () => ({ currentChatId: 'chat' }),
-      sendMessage: request => {
+      async *sendMessageStreaming(request) {
         events.push([request.chatId, request.input.text]);
-        return { outcome: { type: 'committed' }, aiResponse: 'Hi', sentAt: 7 };
+        yield snapshot('Hi');
+        yield completed;
       },
     },
     Tts: {
@@ -72,7 +81,7 @@ test('one utterance uses current chat, stops speaking before next capture and di
   await assistant.dispose();
   late.resolve({ text: 'discard' });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(events, ['mic', ['chat', 'hello'], 'Hi', 'assistant-chat-7', 'mic']);
+  assert.deepEqual(events, ['mic', ['chat', 'hello'], 'Hi', 'assistant-1-1', 'mic']);
 });
 
 /** Checks one-shot screen sharing, explicit review and a resize during recording. */
@@ -100,7 +109,7 @@ test('hides before capture, docks live speech and sends a confirmed image once',
     },
     Chat: {
       listChats: async () => ({ currentChatId: 'active' }),
-      sendMessage: async ({ input }) => { sent.push(input); return { outcome: { type: 'committed' }, aiResponse: 'answer' }; },
+      async *sendMessageStreaming({ input }) { sent.push(input); yield snapshot('answer'); yield completed; },
     },
     Stt: { transcribe: async () => ({ text: 'What is here?' }) },
   };
@@ -160,4 +169,91 @@ test('capture errors restore the overlay without retaining a screenshot', async 
   assert.deepEqual(calls, ['hide', 'show']);
   assert.equal(assistant.snapshot().preview, null);
   assert.equal(assistant.snapshot().error, 'capture denied');
+});
+
+/** Holds speech and generation independently so the test observes real intermediate states. */
+test('streams structured work and revises queued text without waiting for narration', async () => {
+  const speech = Promise.withResolvers(), more = Promise.withResolvers(), finish = Promise.withResolvers();
+  const spoken = [];
+  const work = [
+    { kind: 'thinking', content: '查一下。', attributes: {} },
+    { kind: 'tool_call', toolName: 'weather', content: '', attributes: {} },
+    { kind: 'tool_result', toolName: 'weather', content: '晴。', attributes: { status: 'success' } },
+    { kind: 'status', content: '完成。', attributes: {} },
+  ];
+  globalThis.ToolPkg = { ui: { floatingWindows: { record: async () => ({ audio: [1] }) } } };
+  globalThis.Tools = {
+    Stt: { transcribe: async () => ({ text: '天气？' }) },
+    Chat: {
+      listChats: async () => ({ currentChatId: 'chat' }),
+      async *sendMessageStreaming() {
+        yield snapshot('**晴天**。待修改。', work);
+        await more.promise;
+        yield snapshot('**晴天**。温度 3.5 度。带水', work);
+        await finish.promise;
+        yield completed;
+      },
+    },
+    Tts: { speak: ({ text }) => { spoken.push(text); return speech.promise; } },
+  };
+  const assistant = new Assistant(() => {});
+  await assistant.primary();
+  await tick();
+  assert.deepEqual(assistant.snapshot().parts.map(p => p.kind), [...work.map(p => p.kind), 'markdown']);
+  assert.equal(assistant.snapshot().parts[1].toolName, 'weather');
+  assert.equal(assistant.snapshot().generating, true);
+  assert.deepEqual(spoken, ['晴天。']);
+  more.resolve();
+  await tick();
+  assert.equal(assistant.snapshot().answer, '**晴天**。温度 3.5 度。带水');
+  assert.deepEqual(spoken, ['晴天。']);
+  speech.resolve();
+  await tick();
+  assert.deepEqual(spoken, ['晴天。', '温度 3.5 度。']);
+  finish.resolve();
+  await tick();
+  assert.deepEqual(spoken, ['晴天。', '温度 3.5 度。', '带水']);
+  assert.equal(assistant.snapshot().phase, 'done');
+});
+
+/** Muting stops the current sentence only. Closing cancels both ongoing operations. */
+test('mute keeps streaming and closing drops late speech and text', async () => {
+  const next = Promise.withResolvers(), end = Promise.withResolvers(), speech = Promise.withResolvers();
+  const spoken = [], stopped = [];
+  globalThis.ToolPkg = { ui: { floatingWindows: { record: async () => ({ audio: [1] }) } } };
+  globalThis.Tools = {
+    Stt: { transcribe: async () => ({ text: 'hello' }) },
+    Chat: {
+      listChats: async () => ({ currentChatId: 'chat' }),
+      async *sendMessageStreaming() {
+        yield snapshot('One. Two.');
+        await next.promise;
+        yield snapshot('One. Two. Three.');
+        await end.promise;
+        yield snapshot('Late.');
+      },
+      cancel: async id => stopped.push(id),
+    },
+    Tts: {
+      speak: ({ text }) => { spoken.push(text); return speech.promise; },
+      cancel: async id => stopped.push(id),
+    },
+  };
+  const assistant = new Assistant(() => {});
+  await assistant.primary();
+  await tick();
+  await assistant.toggleAudio();
+  assert.deepEqual(stopped, ['assistant-1-1']);
+  assert.equal(assistant.snapshot().generating, true);
+  await assistant.toggleAudio();
+  next.resolve();
+  await tick();
+  assert.deepEqual(spoken, ['One.', 'Three.']);
+  await assistant.dispose();
+  speech.resolve();
+  end.resolve();
+  await tick();
+  assert.deepEqual(stopped, ['assistant-1-1', 'assistant-1-3', 'chat']);
+  assert.equal(assistant.snapshot().answer, 'One. Two. Three.');
+  assert.deepEqual(spoken, ['One.', 'Three.']);
 });

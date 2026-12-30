@@ -70,6 +70,7 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
             "chrootBootstrap" -> JSONObject()
                 .put("classpath", context.applicationInfo.sourceDir)
                 .put("nativeLibraryDir", context.applicationInfo.nativeLibraryDir)
+                .put("primaryStorage", android.os.Environment.getExternalStorageDirectory().absolutePath)
             "rootfsAuthorization" -> JSONObject().put("authorized", AndroidPrivilegeAuthorization.hasRootConsent(context))
             "rootfs" -> AndroidTerminalStorage.execute(context, request.getJSONObject("request"))
             "privileges" -> {

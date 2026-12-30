@@ -35,6 +35,12 @@ pub struct ExtensionCatalogEntry {
     pub source: String,
     pub display_name: String,
     pub description: String,
+    /// Marks a plugin as deprecated without changing activation or dependencies.
+    #[serde(default)]
+    pub deprecated: bool,
+    /// Identifies the recommended successor by its exact ToolPkg ID.
+    #[serde(default)]
+    pub replacement: Option<String>,
     pub version: String,
     pub authors: Vec<String>,
     pub category: String,
@@ -63,6 +69,12 @@ pub struct ExtensionCatalogCandidate {
     pub kind: String,
     pub display_name: String,
     pub description: String,
+    /// Marks a plugin as deprecated without changing activation or dependencies.
+    #[serde(default)]
+    pub deprecated: bool,
+    /// Identifies the recommended successor by its exact ToolPkg ID.
+    #[serde(default)]
+    pub replacement: Option<String>,
     pub version: String,
     pub authors: Vec<String>,
     pub category: String,
@@ -164,7 +176,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
     let mcp_scopes = extension_scopes(tools, "mcp")?;
     let market_origins = MarketInstallSupport::installed_marker_origins(tools, &skills)?;
 
-    let mut bundled_updates = BTreeSet::<String>::new();
+    let mut bundled_updates = BTreeMap::new();
     let mut bundled_available = Vec::<ExtensionCatalogCandidate>::new();
 
     let packageManager = tools.getOrCreatePackageManager();
@@ -192,7 +204,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
 
     for candidate in &bundled_candidates {
         if package_scopes.contains_key(&candidate.packageName) {
-            bundled_updates.insert(candidate.packageName.clone());
+            bundled_updates.insert(&candidate.packageName, candidate);
             continue;
         }
         bundled_available.push(ExtensionCatalogCandidate {
@@ -200,6 +212,8 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             kind: if candidate.isToolPkg { "toolpkg" } else { "script" }.into(),
             display_name: candidate.displayName.resolve(false),
             description: candidate.description.resolve(false),
+            deprecated: candidate.deprecated,
+            replacement: candidate.replacement.clone(),
             version: candidate.version.clone(),
             authors: candidate.author.clone(),
             category: candidate.category.clone(),
@@ -221,7 +235,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             ToolPkgSourceType::EXTERNAL => {
                 if customized_names.contains(&runtime.packageName) {
                     "builtin"
-                } else if bundled_updates.contains(&runtime.packageName) {
+                } else if bundled_updates.contains_key(&runtime.packageName) {
                     "bundled"
                 } else {
                     "manual"
@@ -232,7 +246,14 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
         let failures = runtime.dependencyIssues.iter().filter(|issue| {
             enabled && !matches!(issue.code.as_str(), "suspended" | "suspended_by")
         }).count();
+        // Show the retirement notice before users install a pending bundled update.
+        let (deprecated, replacement) = match bundled_updates.get(&runtime.packageName) {
+            Some(update) if update.deprecated => (true, update.replacement.clone()),
+            _ => (runtime.deprecated, runtime.replacement.clone()),
+        };
         installed.push(ExtensionCatalogEntry {
+            deprecated,
+            replacement,
             source: source.into(),
             display_name: runtime.displayName.resolve(false),
             description: runtime.description.resolve(false),
@@ -266,7 +287,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             dependency_issue_count: failures,
             ..catalog_entry(
                 &runtime.packageName, "toolpkg", &package_scopes,
-                market_marker, bundled_updates.contains(&runtime.packageName),
+                market_marker, bundled_updates.contains_key(&runtime.packageName),
             )
         });
     }
@@ -280,7 +301,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             "builtin"
         } else if market_marker.is_some() {
             "market"
-        } else if bundled_updates.contains(&package.name) {
+        } else if bundled_updates.contains_key(&package.name) {
             "bundled"
         } else {
             "manual"
@@ -304,7 +325,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             tool_count: package.tools.len(),
             ..catalog_entry(
                 &package.name, "script", &package_scopes,
-                market_marker, bundled_updates.contains(&package.name),
+                market_marker, bundled_updates.contains_key(&package.name),
             )
         });
     }

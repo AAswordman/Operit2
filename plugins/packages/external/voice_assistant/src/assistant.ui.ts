@@ -50,7 +50,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   const [, publish] = ctx.useState<ReturnType<Assistant["snapshot"]> | null>("turn", null);
   const assistant = session.current ??= new Assistant(publish);
   const state = assistant.snapshot();
-  const { phase, question, answer, preview, layout: windowLayout, muted } = state;
+  const { phase, question, answer, parts, preview, layout: windowLayout, muted } = state;
   const half = windowLayout === "half";
   const [zoom, setZoom] = ctx.useState("zoom", false);
   const [short, setShort] = ctx.useState("short", false);
@@ -100,14 +100,57 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   ]);
 
   const prompt = { idle: preview ? words.ask : "", listening: words.listen, recognizing: words.transcribe,
-    thinking: words.think, silent: words.again, noChat: words.missing, noReply: words.empty,
+    thinking: parts.length ? "" : words.think, silent: words.again, noChat: words.missing, noReply: words.empty,
     capturing: words.capturing, preparing: words.preparing, stopping: words.stopping,
     review: "", speaking: "", done: "", error: "" }[phase];
-  const reading = !!(question || answer || state.error);
+  const reading = !!(question || parts.length || state.error);
   const content: ComposeNode[] = [];
   if (question) content.push(ui.Text({ text: question, fontSize: answer ? 15 : 18,
     color: answer ? soft : ink, lineHeight: 1.45, fillMaxWidth: true }));
-  if (answer) content.push(ui.Text({ text: answer, fontSize: half ? 17 : 20, color: ink, lineHeight: 1.58, fillMaxWidth: true }));
+  // One disclosure covers the turn even when many tools run between text segments.
+  const work = parts.filter(p => p.kind === "thinking" || p.kind === "tool_call" || p.kind === "tool_result");
+  const expanded = state.detailsOpen && work.length > 0;
+  if (work.length) {
+    const calls = work.filter(p => p.kind === "tool_call").length;
+    const failed = work.some(p => p.failed);
+    const current = state.generating ? parts[parts.length - 1] : null;
+    const summary: string[] = [];
+    if (current?.kind === "tool_call" && current.toolName) summary.push(current.toolName);
+    else if (work.some(p => p.kind === "thinking")) summary.push(current?.kind === "thinking" ? words.think : words.thinking);
+    if (calls) summary.push(words.calls(calls));
+    else if (work.some(p => p.kind === "tool_result")) summary.push(words.result);
+    if (failed) summary.unshift(words.failure);
+    const tint = failed ? "#8C2626" : "#474177";
+    content.push(ui.Row({ key: "work", fillMaxWidth: true, height: 44, paddingHorizontal: 12,
+      verticalAlignment: "center", spacing: 6, backgroundColor: "#66FFFFFF", backgroundShape: { radius: 14 },
+      onClick: () => assistant.toggleDetails() }, [
+      ui.Text({ text: summary.join(" · "), weight: 1, maxLines: 1, fontSize: 14, fontWeight: "600", color: tint }),
+      ui.Icon({ name: expanded ? "expand_less_rounded" : "expand_more_rounded", size: 20, tint }),
+    ]));
+  }
+  for (const part of parts) {
+    if (part.kind === "markdown") {
+      if (part.content.trim()) content.push(ui.Text({ text: part.content, fontSize: half ? 17 : 20,
+        color: ink, lineHeight: 1.58, fillMaxWidth: true }));
+      continue;
+    }
+    if (part.kind === "status") {
+      if (part.content) content.push(ui.Text({ text: part.content, fontSize: 14, color: soft }));
+      continue;
+    }
+    if (!expanded) continue;
+    const label = part.kind === "thinking" ? words.thinking : part.kind === "tool_call" ? words.call :
+      part.failed ? words.failure : words.result;
+    content.push(ui.Column({ fillMaxWidth: true, spacing: 4, padding: 10,
+      backgroundColor: "#66FFFFFF", backgroundShape: { radius: 14 } }, [
+      ui.Text({ text: part.toolName ? `${label} · ${part.toolName}` : label, fontSize: 14,
+        fontWeight: "600", color: part.failed ? "#8C2626" : "#474177" }),
+      ...(part.content ? [ui.Text({ text: part.content, fontSize: 14, lineHeight: 1.4, color: soft,
+        ...(part.kind === "tool_result" ? { maxLines: 3 } : {}) })] : []),
+    ]));
+  }
+  if (state.generating && parts.length) content.push(ui.LinearProgressIndicator({ fillMaxWidth: true,
+    height: 2, color: "#6053B0", trackColor: "#206053B0" }));
   if (prompt) content.push(ui.Text({ text: prompt, fontSize: reading ? 15 : 19, color: ink, textAlign: reading ? "start" : "center" }));
   if (state.error) content.push(ui.Text({ text: state.error, color: "#8C2626", fontSize: 14 }));
   // Keep the canvas mounted as the transcript opens so its motion clock survives.
@@ -118,9 +161,8 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     ]),
     ui.Box({ key: "transcript", modifier: ctx.Modifier.align("topEnd"),
       animation: { animateContentSize: true, alignment: "topStart", durationMillis: 380, curve: "easeInOut" } },
-      reading ? [ui.ScrollArea({ fillMaxSize: true, paddingStart: 65, paddingVertical: 12 }, [
-        ui.Column({ spacing: 9, paddingTop: 8, fillMaxWidth: true }, content),
-      ])] : []),
+      reading ? [ui.LazyColumn({ fillMaxSize: true, spacing: 9, autoScrollToEnd: state.generating && !expanded,
+        paddingStart: 65, contentPadding: { top: 20, bottom: 12 } }, content)] : []),
   ]);
 
   const attachment = preview ? ui.Row({ fillMaxWidth: true, verticalAlignment: "center", spacing: 10,

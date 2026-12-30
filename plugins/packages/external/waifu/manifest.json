@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "toolpkg_id": "com.operit.waifu",
-  "version": "1.1.8",
+  "version": "1.2.0",
   "supported_platforms": ["android", "ios", "ohos", "windows", "macos", "linux", "web"],
-  "api_version": "2.0.0",
+  "api_version": "2.0.1",
   "main": "dist/main.js",
   "public_api": "src/api.ts",
   "display_name": {
@@ -11,8 +11,9 @@
     "en": "Waifu Mode", "ru": "Режим Waifu"
   },
   "description": {
-    "zh": "普通聊天中的分句气泡、打字节奏、角色绑定、情绪表情和自拍提示，并提供依赖插件公开 API。",
-    "en": "Role-bound sentence bubbles, typing rhythm, stickers and selfie prompts for native chat and dependent plugins.", "ru": "Отдельные реплики, имитация печати, стикеры и селфи для персонажей в чатах и связанных плагинах."
+    "zh": "为角色卡、角色组或模型对话选择自动分句或 AI 自主分段。AI 自主分段需开启工具。两种方式共用合并发送、打字速度、自定义提示词、标点、表情包和自拍设置。提供插件公开 API。",
+    "en": "Choose “By sentence” or “AI decides” for each character card, group or model chat. “AI decides” requires tools. Both modes share message merging, typing speed, custom prompts, punctuation, stickers and selfie settings. Includes a public plugin API.",
+    "ru": "Выберите «По предложениям» или «Решает ИИ» для карточки персонажа, группы или чата с моделью. Режим «Решает ИИ» требует включённых инструментов. Оба режима используют общие настройки объединения сообщений, скорости печати, инструкций, пунктуации, стикеров и селфи. Есть API для плагинов."
   },
   "enabled_by_default": false,
   "subpackages": [

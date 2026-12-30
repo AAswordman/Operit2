@@ -5,6 +5,8 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { readFile, access, writeFile } from 'node:fs/promises';
 import { buildUiScreenScripts } from '../scripts/build.mjs';
+import { createDiskHarness } from './disk-files.mjs';
+import { loadModule } from './runtime.mjs';
 import { packageRuntime, sdkScript } from './package-runtime.mjs';
 import { composeNodes, keyedNode } from './selector-render.mjs';
 
@@ -13,7 +15,7 @@ test.before(async () => { modules = await buildUiScreenScripts(); });
 const summary = (id, changes = {}) => ({ id, title: '对话 ' + id, updatedAt: '1791059541109', displayOrder: Number(id.slice(1)) || 0,
   workspaceId: null, workspaceName: null, locked: false, pinned: false, group: id === "c1" || id === "c2" ? "行程分组" : null, parentChatId: null, ...changes });
 function context(chats, changes = {}) { return { input: { view: 'characters' }, chatSidebar: { chats, currentChatId: 'c1', activeStreamingChatIds: [], ...changes } }; }
-function catalog(chats) { return { view: 'characters', sections: [
+function catalog(chats) { return { view: 'characters', collapsed: [], sections: [
   { id: 'card:travel', title: '旅行角色', avatarUri: null, kind: 'card', selection: 'card:travel', chats,
     conversationGroups: [{ id: '1', name: '行程分组', pinned: true, displayOrder: 0, chats: chats.slice(0, 2) }], ungroupedChats: chats.slice(2) },
   { id: 'card:empty', title: '没有对话的角色', avatarUri: null, kind: 'card', selection: 'card:empty', chats: [], conversationGroups: [], ungroupedChats: [] },
@@ -22,6 +24,7 @@ function catalog(chats) { return { view: 'characters', sections: [
 function mount(current, data, adapters = {}) {
   const calls = [], globals = { getLang: () => 'zh-CN', ToolPkg: {
     ipc: { call: async (name, request, options) => { calls.push({ name, request, options }); if (name === 'character-sidebar.catalog') return adapters.catalog ? adapters.catalog(request) : data;
+      if (name === 'character-sidebar.collapse') return adapters.collapse?.(request);
       assert.equal(name, 'character-memory.domain');
       if (adapters.domain) return adapters.domain(request);
       throw new Error('No labelled domain adapter supplied'); } },
@@ -203,6 +206,32 @@ test('chat selection changes decoration values without replacing the ripple modi
     assert.equal(surface(before.tree).border.color.alpha, id === 'c1' ? 0.08 : 0);
     assert.equal(surface(after.tree).border.color.alpha, id === 'c2' ? 0.08 : 0);
   }
+});
+
+test('role heading folds survive sidebar recreation and reopening', async t => {
+  const disk = await createDiskHarness(t, { legacyIdentity: 'default' });
+  const channels = new Map();
+  const sidebar = loadModule('src/ui-sidebar.ts', { ...disk.globals, ToolPkg: {
+    ...disk.globals.ToolPkg, ipc: { on: (name, handler) => channels.set(name, handler) },
+  } });
+  sidebar.registerSidebarChannel();
+  const chats = [summary('c1')], current = context(chats);
+  const bindings = await disk.storage.dataStore.open({ path: disk.directory + '/chats.preferences.json' });
+  await bindings.edit(prefs => prefs.set('binding_c1', { version: 1, selection: 'card:default' }));
+  await bindings.close();
+  const adapters = { catalog: channels.get('character-sidebar.catalog'), collapse: channels.get('character-sidebar.collapse') };
+  /** Finds the actual clickable role header in each new screen. */
+  const heading = tree => composeNodes(keyedNode(tree, 'sidebar-section-card:default'), node => node.props.onClick)[0].props.onClick;
+  const first = mount(current, null, adapters);
+  const loaded = await first.load();
+  assert.ok(keyedNode(loaded.tree, 'sidebar-chat-c1'));
+  await first.dispatch(heading(loaded.tree));
+  const prepared = { context: JSON.stringify({ input: current.input, chats }), data: await adapters.catalog(current), defaultAvatar: null };
+  const second = mount({ ...current, chatSidebarPrepared: prepared }, null, adapters);
+  assert.equal(composeNodes(second.first.tree, node => node.props.key === 'sidebar-chat-c1').length, 0);
+  await second.dispatch(heading(second.first.tree));
+  const reopened = await mount(current, null, adapters).load();
+  assert.ok(keyedNode(reopened.tree, 'sidebar-chat-c1'));
 });
 
 test('native group collapse keeps the category and other conversations visible', async () => {
@@ -734,7 +763,7 @@ test('prepared role data and avatars appear in the first DSL tree before IPC com
   const loading = session.load();
   await Promise.resolve();
   assert.equal(session.calls.filter(call => call.name === 'character-sidebar.catalog').length, 1, 'Warm state must still revalidate');
-  finish({ view: 'characters', sections: [] });
+  finish({ view: 'characters', collapsed: [], sections: [] });
   await loading;
   assert.equal(composeNodes(session.render().tree, node => node.props?.key === 'sidebar-section-card:travel').length, 0,
     'Fresh catalog must replace stale prepared roles');

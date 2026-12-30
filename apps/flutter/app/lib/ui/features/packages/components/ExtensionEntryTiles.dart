@@ -140,6 +140,14 @@ class ExtensionEntrySummary extends StatelessWidget {
       showScope: showScope,
     );
     final parts = <InlineSpan>[
+      if (entry.deprecated)
+        TextSpan(
+          text: context.l10n.extensionDeprecated,
+          style: TextStyle(
+            color: colorScheme.error,
+            fontWeight: OperitFontWeight.bold,
+          ),
+        ),
       if (showEnabledState || problem || !status.restatesSwitch)
         TextSpan(
           children: <InlineSpan>[

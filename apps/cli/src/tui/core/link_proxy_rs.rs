@@ -698,6 +698,7 @@ mod tests {
 
         let initial = ChatState {
             currentChatId: "handoff-chat".to_string(),
+            chatExists: true,
             currentChatTitle: "stable chat title ".repeat(100),
             currentWorkspacePath: Some("/workspace/b".to_string()),
             currentFileDirectory: None,
@@ -763,6 +764,7 @@ mod tests {
         };
         let mut state = ChatState {
             currentChatId: "handoff-chat".to_string(),
+            chatExists: true,
             currentChatTitle: "title".to_string(),
             currentWorkspacePath: None,
             currentFileDirectory: None,

@@ -34,57 +34,29 @@ class WorkspaceSyncBar extends StatelessWidget {
   final String folder;
   final Future<void> Function(FileSyncPolicy) onSave;
 
-  /// Opens the editable policy without navigating away from the file tree.
+  /// Keeps the whole status row clickable without adding a separate button.
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final satin = SettingsSatinPalette.of(theme);
-    return Container(
-      margin: const EdgeInsets.fromLTRB(10, 6, 10, 7),
-      padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+    final colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
       decoration: BoxDecoration(
-        color: colors.surfaceContainerHigh.withValues(
-          alpha: theme.brightness == Brightness.dark ? .26 : .56,
-        ),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: colors.onSurface.withValues(alpha: .075),
-          width: .9,
+        border: Border(
+          top: BorderSide(color: colors.outlineVariant.withValues(alpha: .36)),
         ),
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              color: satin.primaryFill,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: Icon(
-              Icons.cloud_sync_outlined,
-              color: colors.primary,
-              size: 18,
-            ),
+      child: Tooltip(
+        message: context.l10n.workspaceSyncSettings,
+        child: InkWell(
+          onTap: () => showSatinModalDialog<void>(
+            context: context,
+            useRootNavigator: false,
+            builder: (_) => _SyncSettings(bar: this),
           ),
-          const SizedBox(width: 10),
-          Expanded(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             child: _Meter(usage: usage, limit: usage.policy.maxTotalBytes),
           ),
-          const SizedBox(width: 10),
-          SatinModalIconButton(
-            tooltip: context.l10n.workspaceSyncSettings,
-            icon: Icons.settings_outlined,
-            size: 36,
-            iconSize: 18,
-            onPressed: () => showSatinModalDialog<void>(
-              context: context,
-              useRootNavigator: false,
-              builder: (_) => _SyncSettings(bar: this),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -117,42 +89,26 @@ class _Meter extends StatelessWidget {
       fontWeight: FontWeight.w600,
     );
     final sizes = '${_size(used)} / ${_size(limit)}';
+    final progress = LinearProgressIndicator(
+      value: fraction,
+      color: accent,
+      backgroundColor: accent.withValues(alpha: .13),
+      minHeight: preview ? 7 : 3,
+      trackGap: 0,
+      stopIndicatorRadius: 0,
+      borderRadius: BorderRadius.circular(5),
+    );
     final meter = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(
-          width: double.infinity,
-          child: Wrap(
+        if (preview) ...[
+          Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 8,
             children: [
-              if (preview)
-                Text(sizes, style: style)
-              else
-                Tooltip(
-                  message:
-                      '${l10n.workspaceSyncProtectionHint}\n${l10n.workspaceMountStorageHint}',
-                  triggerMode: TooltipTriggerMode.tap,
-                  showDuration: const Duration(seconds: 8),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(l10n.workspaceSyncUsage, style: style),
-                      ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        Icons.info_outline_rounded,
-                        size: 14,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ],
-                  ),
-                ),
-              if (!preview)
-                Text(sizes, style: style?.copyWith(color: accent))
-              else if (!full)
+              Text(sizes, style: style),
+              if (!full)
                 Text(
                   l10n.workspaceSyncAvailable(_size(limit - used)),
                   style: theme.textTheme.bodySmall?.copyWith(
@@ -161,15 +117,40 @@ class _Meter extends StatelessWidget {
                 ),
             ],
           ),
-        ),
-        const SizedBox(height: 6),
-        LinearProgressIndicator(
-          value: fraction,
-          color: accent,
-          backgroundColor: accent.withValues(alpha: .13),
-          minHeight: preview ? 7 : 5,
-          borderRadius: BorderRadius.circular(5),
-        ),
+          const SizedBox(height: 6),
+          progress,
+        ] else
+          LayoutBuilder(
+            builder: (context, constraints) => Row(
+              children: [
+                Icon(Icons.cloud_sync_outlined, size: 18, color: accent),
+                const SizedBox(width: 10),
+                Expanded(child: progress),
+                const SizedBox(width: 10),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: constraints.maxWidth * .6,
+                  ),
+                  child: Text(
+                    sizes,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: blocked || full
+                          ? colors.error
+                          : colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Icon(
+                  Icons.settings_outlined,
+                  size: 16,
+                  color: colors.onSurfaceVariant,
+                ),
+              ],
+            ),
+          ),
         if (blocked || full) ...[
           const SizedBox(height: 6),
           Text(

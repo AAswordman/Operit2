@@ -7,14 +7,161 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/ChatAvatarImage.dart';
+import 'package:operit2/ui/common/ChatAvatarScope.dart';
+import 'package:operit2/ui/features/chat/components/style/bubble/BubbleAvatar.dart';
 import 'package:operit2/ui/common/ChatResponsePresentation.dart';
 import 'package:operit2/ui/features/chat/components/part/StructuredMessagePartRenderer.dart';
+import 'package:operit2/ui/features/chat/components/ChatMessageSlotHost.dart';
+import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/features/chat/components/style/ThemedChatMessage.dart';
 import 'package:operit2/ui/features/chat/components/style/bubble/BubbleAiMessageComposable.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 /// Exercises generic native response delivery through the actual production message renderer.
 void main() {
+  for (final style in ['cursor', 'bubble']) {
+    testWidgets('$style exposes only delivered bubbles in the chat', (
+      tester,
+    ) async {
+      final original = message(
+        ['First', 'Second'],
+        bubblesOnly: true,
+        structural: [
+          part('reasoning', kind: MessagePartKind.thinking),
+          part('call', kind: MessagePartKind.toolCall),
+          part('result', kind: MessagePartKind.toolResult),
+          part('progress', kind: MessagePartKind.status),
+        ],
+      );
+      await pumpMessage(tester, original, style);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('response-structure')), findsNothing);
+      expect(find.text('First', findRichText: true), findsOneWidget);
+      expect(find.text('Second', findRichText: true), findsOneWidget);
+      expect(
+        find.textContaining('canonical', findRichText: true),
+        findsNothing,
+      );
+      expect(original.copySourceText, 'First\nSecond');
+      expect(pluginMessageState(original)['parts'], [
+        part('First').toJson(),
+        part('Second').toJson(),
+      ]);
+      expect(original.parts, hasLength(5));
+      expect(original.editableText, contains('<think>reasoning</think>'));
+      expect(original.editableText, contains('canonical'));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+  testWidgets('empty delivery exposes its source only after completion', (
+    tester,
+  ) async {
+    await pumpMessage(
+      tester,
+      message([], pending: true, bubblesOnly: true),
+      'bubble',
+    );
+    expect(find.text('查看原始回复'), findsNothing);
+    await pumpMessage(tester, message([], bubblesOnly: true), 'bubble');
+    expect(find.textContaining('canonical', findRichText: true), findsNothing);
+    await tester.tap(find.text('查看原始回复'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<SelectableText>(find.byType(SelectableText)).data,
+      contains('canonical'),
+    );
+  });
+  test('bubblesOnly defaults to false and rejects non-boolean values', () {
+    final original = message(['First']);
+    expect(readChatResponsePresentation(original)!.bubblesOnly, isFalse);
+    final extension =
+        original.pluginExtensions[responsePresentationExtension] as Map;
+    extension['bubblesOnly'] = false;
+    expect(readChatResponsePresentation(original)!.bubblesOnly, isFalse);
+    extension['bubblesOnly'] = 'true';
+    expect(() => readChatResponsePresentation(original), throwsFormatException);
+  });
+  testWidgets('current frames follow the author across saved and split replies', (
+    tester,
+  ) async {
+    const photo =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+    const frame = (
+      uri:
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      scale: 1.0,
+      offsetX: 0.0,
+      offsetY: 0.0,
+    );
+    const profile = ChatAvatarProfile(
+      owner: 'example',
+      userName: 'Alex',
+      user: (uri: photo, frame: frame),
+      participants: {
+        'a': (uri: photo, frame: frame),
+        'b': (uri: photo, frame: null),
+      },
+    );
+    final reply = message(['First', 'Second']);
+    final saved = {
+      'example': {'participantId': 'a'},
+      'host.chat.identity': {
+        'title': 'Alice',
+        'avatarUri': 'old-composite.image',
+      },
+    };
+    final history = ChatMessage.fromJson({
+      ...reply.toJson(),
+      'pluginExtensions': saved,
+    });
+    final images = find.byType(ChatAvatarImage);
+    await pumpMessage(tester, history, 'bubble', profile: profile);
+    expect(
+      tester
+          .widgetList<ChatAvatarImage>(images)
+          .map((image) => image.avatarUri),
+      [photo, frame.uri],
+    );
+    final slot = tester.getRect(find.byType(BubbleAvatar));
+    expect(tester.getRect(images.first), slot);
+    expect(tester.getRect(images.last).center, slot.center);
+    expect(tester.getSize(images.last).width, slot.width * 1.25);
+    final split = ChatMessage.fromJson({
+      ...reply.toJson(),
+      'pluginExtensions': {...reply.pluginExtensions, ...saved},
+    });
+    await pumpMessage(tester, split, 'bubble', profile: profile);
+    expect(
+      tester
+          .widgetList<ChatAvatarImage>(images)
+          .map((image) => image.avatarUri),
+      [photo, frame.uri, photo, frame.uri],
+    );
+    await pumpMessage(
+      tester,
+      history,
+      'bubble',
+      profile: const ChatAvatarProfile(
+        owner: 'example',
+        participants: {'a': (uri: photo, frame: null)},
+      ),
+    );
+    expect(tester.getRect(find.byType(BubbleAvatar)), slot);
+    expect(tester.widget<ChatAvatarImage>(images).avatarUri, photo);
+    final user = ChatMessage.fromJson({...history.toJson(), 'sender': 'user'});
+    await pumpMessage(tester, user, 'bubble', profile: profile);
+    expect(images, findsNWidgets(2));
+    expect(
+      find.descendant(
+        of: find.byType(BubbleAvatar),
+        matching: find.byType(ColoredBox),
+      ),
+      findsNothing,
+    );
+    expect(history.pluginExtensions, saved);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('split bubbles show the card image instead of the default avatar', (
     tester,
   ) async {
@@ -302,6 +449,7 @@ ChatMessage message(
   bool includePresentation = true,
   String canonicalContent =
       'canonical model response with <emotion>happy</emotion>',
+  bool? bubblesOnly,
   List<MessagePart> structural = const [],
   Stream<MarkdownStreamEvent>? stream,
 }) => ChatMessage(
@@ -314,6 +462,7 @@ ChatMessage message(
           responsePresentationExtension: {
             'bubbles': bubbles.map((text) => [part(text).toJson()]).toList(),
             'pending': pending,
+            if (bubblesOnly != null) 'bubblesOnly': bubblesOnly,
           },
         }
       : const <String, Object?>{},
@@ -340,6 +489,7 @@ Future<void> pumpMessage(
   String style, {
   bool showThinking = true,
   String? chatAvatarUri,
+  ChatAvatarProfile profile = const ChatAvatarProfile(),
 }) async {
   final snapshot = ThemePreferenceSnapshot.fromJson({
     ...UserPreferencesManager.defaultThemePreferenceSnapshot.toJson(),
@@ -365,14 +515,17 @@ Future<void> pumpMessage(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
-          body: Builder(
-            builder: (context) => buildThemedChatMessage(
-              snapshot: snapshot,
-              colorScheme: Theme.of(context).colorScheme,
-              message: message,
-              chatAvatarUri: chatAvatarUri,
-              enableDialogs: false,
-              splitMarkdownContent: splitMarkdownEventFixture,
+          body: ChatAvatarScope(
+            profile: profile,
+            child: Builder(
+              builder: (context) => buildThemedChatMessage(
+                snapshot: snapshot,
+                colorScheme: Theme.of(context).colorScheme,
+                message: message,
+                chatAvatarUri: chatAvatarUri,
+                enableDialogs: true,
+                splitMarkdownContent: splitMarkdownEventFixture,
+              ),
             ),
           ),
         ),

@@ -702,6 +702,7 @@ fn assistant_presentation_survives_reload_and_final_commit() {
     let mut presentation = ChatMessagePresentation {
         bubbles: vec![first],
         pending: true,
+        bubbles_only: true,
     };
     message.pluginExtensions.insert(
         PRESENTATION_EXTENSION.into(),
@@ -792,6 +793,7 @@ fn cancelled_presentation_keeps_only_delivered_bubbles() {
             "first。".into(),
         )]],
         pending: true,
+        bubbles_only: true,
     };
     message.pluginExtensions.insert(
         PRESENTATION_EXTENSION.into(),
@@ -896,6 +898,25 @@ fn locator_previews_preserve_saved_participant_names() {
         assert_eq!(previews[0].displayName, expectedName);
         assert_eq!(previews[0].timestamp, 42);
     }
+    manager.writePluginExtension(PRESENTATION_EXTENSION, &messageTarget(2), json!({
+        "pending": false, "bubblesOnly": true,
+        "bubbles": [[MessagePart::markdown("a".into(), 0, "第一段".into())],
+                    [MessagePart::markdown("b".into(), 0, "visible".into())]]
+    })).unwrap();
+    manager.selectMessageVariant("extensions-chat".into(), 42, 2).unwrap();
+    for query in ["", "visible"] {
+        let previews = manager.loadChatMessageLocatorPreviews("extensions-chat".into(), query.into()).unwrap();
+        assert_eq!(previews[0].displayName, "另一个参与者");
+        assert_eq!(previews[0].previewContent, "第一段\nvisible");
+        assert_eq!(previews[0].contentLength, 11);
+    }
+    assert!(manager.loadChatMessageLocatorPreviews("extensions-chat".into(), "variant-2".into()).unwrap().is_empty());
+    manager.writePluginExtension(PRESENTATION_EXTENSION, &messageTarget(2), json!({
+        "pending": false, "bubblesOnly": true, "bubbles": []
+    })).unwrap();
+    let index = manager.loadChatMessageLocatorPreviews("extensions-chat".into(), "".into()).unwrap();
+    assert_eq!(index[0].contentLength, 0);
+    assert!(index[0].previewContent.is_empty());
     for query in ["", "locator-body"] {
         let previews = manager.loadChatMessageLocatorPreviews(
             "extensions-chat".to_string(), query.to_string()).unwrap();

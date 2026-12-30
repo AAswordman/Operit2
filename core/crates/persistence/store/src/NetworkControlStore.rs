@@ -407,7 +407,11 @@ impl NetworkControlStore {
             return Ok(None);
         }
         let window = i64::from(state.transactionRetentionDays()) * 86_400_000;
-        Ok(Some((now.saturating_sub(window), model.bootstrap_node(&space)?.as_ref() == Some(&self.localNodeId))))
+        // Fixed half-open UTC blocks. Keep the current and the preceding block:
+        // even its youngest original must reach the configured minimum age.
+        let boundary = now.saturating_sub(now.rem_euclid(window));
+        let cutoff = boundary.saturating_sub(window).saturating_sub(1);
+        Ok(Some((cutoff, model.bootstrap_node(&space)?.as_ref() == Some(&self.localNodeId))))
     }
 
     /// Reads the accepted projection without copying its collections or loading command history.

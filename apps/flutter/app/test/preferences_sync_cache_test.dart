@@ -717,7 +717,10 @@ void main() {
         clients: GeneratedCoreProxyClients(bridge),
       );
       final values = <Set<SidebarDirectory>>[];
-      final subscription = preferences.watchDirectoryPins().listen(values.add);
+      final subscription = preferences
+          .watchDirectories()
+          .map((state) => state.pinned)
+          .listen(values.add);
       addTearDown(subscription.cancel);
       await _drainEvents();
       expect(values.single, isEmpty);

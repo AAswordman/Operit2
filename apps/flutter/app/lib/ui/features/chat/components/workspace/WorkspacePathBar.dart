@@ -62,20 +62,13 @@ class WorkspacePathBar extends StatelessWidget {
     return _WorkspacePathStrip(
       onRefresh: onRefresh,
       leading: leading,
-      compactActions: editing,
       scrollable: !editing,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          _WorkspacePathIconButton(
-            tooltip: editing ? l10n.ok : l10n.edit,
-            compact: editing,
-            onPressed: editing
-                ? () => onSubmitted?.call(controller?.text ?? path)
-                : onEditToggle,
-            icon: editing ? Icons.check : Icons.edit_outlined,
-          ),
-        ],
+      trailing: WorkspacePathIconButton(
+        tooltip: editing ? l10n.ok : l10n.edit,
+        onPressed: editing
+            ? () => onSubmitted?.call(controller?.text ?? path)
+            : onEditToggle,
+        icon: editing ? Icons.check : Icons.edit_outlined,
       ),
       child: editing
           ? ConstrainedBox(
@@ -122,7 +115,6 @@ class _WorkspacePathStrip extends StatelessWidget {
     this.onRefresh,
     this.leading,
     this.trailing,
-    this.compactActions = false,
   });
 
   final Widget child;
@@ -130,7 +122,6 @@ class _WorkspacePathStrip extends StatelessWidget {
   final VoidCallback? onRefresh;
   final Widget? leading;
   final Widget? trailing;
-  final bool compactActions;
 
   @override
   Widget build(BuildContext context) {
@@ -145,17 +136,10 @@ class _WorkspacePathStrip extends StatelessWidget {
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+        padding: EdgeInsets.fromLTRB(leading == null ? 14 : 4, 1, 4, 1),
         child: Row(
           children: <Widget>[
             ?leading,
-            if (onRefresh != null)
-              _WorkspacePathIconButton(
-                tooltip: l10n.refresh,
-                compact: compactActions,
-                onPressed: onRefresh,
-                icon: Icons.refresh,
-              ),
             Expanded(
               child: scrollable
                   ? _WorkspaceScrollablePathContent(child: child)
@@ -164,6 +148,12 @@ class _WorkspacePathStrip extends StatelessWidget {
                       child: child,
                     ),
             ),
+            if (onRefresh != null)
+              WorkspacePathIconButton(
+                tooltip: l10n.refresh,
+                onPressed: onRefresh,
+                icon: Icons.refresh,
+              ),
             ?trailing,
           ],
         ),
@@ -178,49 +168,23 @@ class WorkspacePathIconButton extends StatelessWidget {
     required this.tooltip,
     required this.icon,
     this.onPressed,
-    this.compact = false,
   });
 
   final String tooltip;
   final IconData icon;
   final VoidCallback? onPressed;
-  final bool compact;
 
+  /// Aligns navigation and path actions with the file tree toolbar.
   @override
   Widget build(BuildContext context) {
-    return _WorkspacePathIconButton(
-      tooltip: tooltip,
-      icon: icon,
-      compact: compact,
-      onPressed: onPressed,
-    );
-  }
-}
-
-class _WorkspacePathIconButton extends StatelessWidget {
-  const _WorkspacePathIconButton({
-    required this.tooltip,
-    required this.icon,
-    this.onPressed,
-    this.compact = false,
-  });
-
-  final String tooltip;
-  final IconData icon;
-  final VoidCallback? onPressed;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    final size = 36.0;
     return IconButton(
       tooltip: tooltip,
       onPressed: onPressed,
-      icon: Icon(icon, size: 20),
+      icon: Icon(icon, size: 18),
       visualDensity: VisualDensity.compact,
       style: const ButtonStyle(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
       padding: EdgeInsets.zero,
-      constraints: BoxConstraints.tightFor(width: size, height: size),
+      constraints: const BoxConstraints.tightFor(width: 40, height: 40),
     );
   }
 }

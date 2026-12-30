@@ -3510,6 +3510,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sync_wrapper",
  "tungstenite",
  "uuid",
  "zbus",
@@ -4040,7 +4041,7 @@ dependencies = [
 
 [[package]]
 name = "operit-runtime"
-version = "2.0.0-rc.4"
+version = "2.1.0-preview.1"
 dependencies = [
  "aes 0.8.4",
  "arc-swap",

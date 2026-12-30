@@ -179,6 +179,8 @@ windows_control.toolpkg (ZIP 压缩包)
 |------|------|------|------|
 | `schema_version` | number | 是 | 清单格式版本，当前为 `1`；不是 ToolPkg API 版本 |
 | `api_version` | string | 否 | ToolPkg API 契约版本。Operit2 新建包显式填写 `2.0.1`；省略时按旧版 `1.0.0` 契约加载，启用对应适配和运行依赖。`1.0.0`、`1.0.1` 的兼容加载支持并不完整 |
+| `deprecated` | boolean | 否 | 设为 `true` 时，插件列表和详情显示“已废弃”。不改变安装或启用状态。 |
+| `replacement` | string | 否 | 已废弃插件推荐使用的另一个插件的 `toolpkg_id`，例如 `com.operit.waifu`。不声明时只显示废弃提示。此字段不建立依赖。 |
 | `supported_platforms` | string[] | 否 | 按本版本实际支持范围填写。可用值为 `android`、`ios`、`ohos`、`windows`、`macos`、`linux` 和 `web`。发布表单可调整预选结果，省略表示未声明。 |
 | `toolpkg_id` | string | 是 | 包的唯一标识符，建议使用反向域名格式（如 `com.operit.windows_bundle`） |
 | `version` | string | 否 | 插件自身的发布版本，建议使用语义化版本（如 `0.2.0`）；与 `api_version`、`schema_version` 分别声明 |

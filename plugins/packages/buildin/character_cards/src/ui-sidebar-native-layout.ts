@@ -9,7 +9,7 @@ export interface SidebarLayoutState {
 }
 export interface SidebarLayoutActions {
   activate(chatId: string): { type: string; chatId: string };
-  toggleSection(id: string): void;
+  toggleSection(id: string): Promise<void>;
   toggleGroup(id: string): void;
   /** Sets the number of additional chats in one preview. */
   setPreviewExtra(id: string, count: number): void;
@@ -50,7 +50,7 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
   const ungroupedName = text("ungrouped");
   /** Matches the already lower-cased query against the localized group name. */
   const ungroupedSearch = ungroupedName.toLocaleLowerCase();
-  const collapsed = new Set(state.collapsed), expandedGroups = new Set(state.expandedGroups);
+  const collapsed = new Set(query === '' ? state.collapsed : []), expandedGroups = new Set(state.expandedGroups);
   const streaming = new Set(current.chatSidebar.activeStreamingChatIds);
   const muted = colors.onSurfaceVariant.copy({ alpha: 0.80 });
   const rows: SidebarRowBuilder[] = [];

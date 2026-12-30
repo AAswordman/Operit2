@@ -712,6 +712,8 @@ export interface ToolPkgContainerRuntime {
   readonly version: string;
   readonly apiVersion: string;
   readonly supportedPlatforms: Array<string> | null;
+  readonly deprecated: boolean;
+  readonly replacement: string | null;
   readonly publicApi: string | null;
   readonly publicApis: Array<ToolPkgRegisteredFunctionHook>;
   readonly requires: Array<ToolPkgManifestRequirement>;
@@ -776,6 +778,8 @@ export function decodeToolPkgContainerRuntime(value: unknown): ToolPkgContainerR
     version: input['version'] as string,
     apiVersion: input['apiVersion'] as string,
     supportedPlatforms: input['supportedPlatforms'] == null ? null : (input['supportedPlatforms'] as unknown[]).map((item) => item) as Array<string> | null,
+    deprecated: input['deprecated'] as boolean,
+    replacement: input['replacement'] == null ? null : input['replacement'] as string | null,
     publicApi: input['publicApi'] == null ? null : input['publicApi'] as string | null,
     publicApis: (input['publicApis'] as unknown[]).map((item) => decodeToolPkgRegisteredFunctionHook(item)) as Array<ToolPkgRegisteredFunctionHook>,
     requires: (input['requires'] as unknown[]).map((item) => decodeToolPkgManifestRequirement(item)) as Array<ToolPkgManifestRequirement>,
@@ -841,6 +845,8 @@ export function encodeToolPkgContainerRuntime(value: ToolPkgContainerRuntime): R
     'version': value.version,
     'apiVersion': value.apiVersion,
     'supportedPlatforms': value.supportedPlatforms === null ? null : value.supportedPlatforms.map(item => item),
+    'deprecated': value.deprecated,
+    'replacement': value.replacement === null ? null : value.replacement,
     'publicApi': value.publicApi === null ? null : value.publicApi,
     'publicApis': value.publicApis.map(item => encodeToolPkgRegisteredFunctionHook(item)),
     'requires': value.requires.map(item => encodeToolPkgManifestRequirement(item)),
@@ -1532,6 +1538,8 @@ export interface ExtensionCatalogCandidate {
   readonly kind: string;
   readonly display_name: string;
   readonly description: string;
+  readonly deprecated: boolean;
+  readonly replacement: string | null;
   readonly version: string;
   readonly authors: Array<string>;
   readonly category: string;
@@ -1549,6 +1557,8 @@ export function decodeExtensionCatalogCandidate(value: unknown): ExtensionCatalo
     kind: input['kind'] as string,
     display_name: input['displayName'] as string,
     description: input['description'] as string,
+    deprecated: input['deprecated'] as boolean,
+    replacement: input['replacement'] == null ? null : input['replacement'] as string | null,
     version: input['version'] as string,
     authors: (input['authors'] as unknown[]).map((item) => item) as Array<string>,
     category: input['category'] as string,
@@ -1567,6 +1577,8 @@ export function encodeExtensionCatalogCandidate(value: ExtensionCatalogCandidate
     'kind': value.kind,
     'displayName': value.display_name,
     'description': value.description,
+    'deprecated': value.deprecated,
+    'replacement': value.replacement === null ? null : value.replacement,
     'version': value.version,
     'authors': value.authors.map(item => item),
     'category': value.category,
@@ -1620,6 +1632,8 @@ export interface ExtensionCatalogEntry {
   readonly source: string;
   readonly display_name: string;
   readonly description: string;
+  readonly deprecated: boolean;
+  readonly replacement: string | null;
   readonly version: string;
   readonly authors: Array<string>;
   readonly category: string;
@@ -1648,6 +1662,8 @@ export function decodeExtensionCatalogEntry(value: unknown): ExtensionCatalogEnt
     source: input['source'] as string,
     display_name: input['displayName'] as string,
     description: input['description'] as string,
+    deprecated: input['deprecated'] as boolean,
+    replacement: input['replacement'] == null ? null : input['replacement'] as string | null,
     version: input['version'] as string,
     authors: (input['authors'] as unknown[]).map((item) => item) as Array<string>,
     category: input['category'] as string,
@@ -1677,6 +1693,8 @@ export function encodeExtensionCatalogEntry(value: ExtensionCatalogEntry): Recor
     'source': value.source,
     'displayName': value.display_name,
     'description': value.description,
+    'deprecated': value.deprecated,
+    'replacement': value.replacement === null ? null : value.replacement,
     'version': value.version,
     'authors': value.authors.map(item => item),
     'category': value.category,

@@ -1,3 +1,4 @@
+import { text as label } from "./lang.js";
 import { modeForChat } from "./mode.js";
 import { identifier } from "./settings.js";
 
@@ -90,6 +91,7 @@ async function accept(event: ToolPkg.ChatInputHookEvent): Promise<ToolPkg.ChatIn
   const payload = event.eventPayload, chatId = payload.chatId;
   if (chatId === undefined) throw new Error("Waifu input requires a native chat identity");
   const mode = await modeForChat(chatId);
+  if (mode?.replyMode === "ai" && payload.toolsEnabled === false) return { action: "Block", message: label("toolsRequired") };
   // Group input and speaker planning belong to the character plugin.
   if (mode?.selection.startsWith("group:")) return;
   const pending = batches.has(chatId) || deliveries.has(chatId);

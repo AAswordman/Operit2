@@ -975,6 +975,38 @@ void main() {
     }
   });
 
+  for (final replacement in <String?>[null, 'official_extra']) {
+    testWidgets('deprecated plugin detail with replacement $replacement', (
+      tester,
+    ) async {
+      final bridge = _CatalogBridge()..dependencyRuntimes.add(_toolpkgRuntime(id: 'retired'));
+      bridge.dependencyEntries.add(
+        _entry(
+          id: 'retired',
+          kind: 'toolpkg',
+          source: 'bundled',
+          deprecated: true,
+          replacement: replacement,
+        ),
+      );
+      await tester.pumpWidget(
+        _manager(
+          bridge,
+          child: ExtensionDetailScreen(
+            kind: 'toolpkg',
+            id: 'retired',
+            clients: GeneratedCoreProxyClients(bridge),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已废弃'), findsOneWidget);
+      final expected = replacement == null ? findsNothing : findsOneWidget;
+      expect(find.text('建议改用 official_extra'), expected);
+      expect(find.text('Official Extra'), expected);
+    });
+  }
+
   for (final hasRequired in <bool>[true, false]) {
     testWidgets('detail shows optional dependencies (required: $hasRequired)', (
       tester,
@@ -2105,6 +2137,8 @@ core_proxy.ExtensionCatalogEntry _entry({
   required String id,
   required String kind,
   required String source,
+  bool deprecated = false,
+  String? replacement,
   bool enabled = false,
   bool hasUi = false,
   String runtimeState = 'ready',
@@ -2116,6 +2150,8 @@ core_proxy.ExtensionCatalogEntry _entry({
     kind: kind,
     source: source,
     displayName: 'Demo $id',
+    deprecated: deprecated,
+    replacement: replacement,
     description: 'Demo description',
     version: version,
     authors: const <String>['Operit'],

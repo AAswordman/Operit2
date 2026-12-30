@@ -23,3 +23,32 @@ pub(crate) fn reclaim(db: &mut dyn RuntimeSqliteConnection) -> HostResult<()> {
     db.visitRows(&format!("PRAGMA incremental_vacuum({pages})"), vec![], &mut |_| Ok(()))?;
     Ok(())
 }
+
+/// Delete only retired chat bodies. Keep the parent and its durable queue entry until
+/// every child table is empty, even when one snapshot spans multiple idle passes.
+fn remove_chat_rows(tx: &mut dyn operit_host_api::RuntimeSqliteTransaction) -> HostResult<()> {
+    const HEAD: &str = "SELECT opId FROM _operit_chat_reclaim ORDER BY rowid LIMIT 128";
+    let mut remaining = 1024usize;
+    for table in ["sync_sql_message_part_rows", "sync_sql_message_variant_rows",
+                  "sync_sql_message_rows", "sync_sql_chat_rows", "sync_sql_deletions"] {
+        // Drive indexed lookups from the queue even when most of the journal is live.
+        let sql = format!("DELETE FROM {table} WHERE rowid IN (
+            SELECT d.rowid FROM ({HEAD}) q CROSS JOIN {table} d ON d.opId=q.opId LIMIT {remaining})");
+        remaining -= tx.execute(&sql, vec![])?;
+        if remaining == 0 { return Ok(()); }
+    }
+    tx.execute(&format!("DELETE FROM sync_sql_operations WHERE opId IN ({HEAD})"), vec![])?;
+    Ok(())
+}
+
+/// One committed slice is independently restartable. Page vacuum runs on a separate pass.
+pub(crate) fn reclaim_chat_batch(db: &mut dyn RuntimeSqliteConnection) -> HostResult<bool> {
+    if db.query("SELECT 1 FROM _operit_chat_reclaim LIMIT 1", vec![])?.is_empty() { return Ok(false); }
+    let mut tx = db.beginTransaction()?;
+    if let Err(error) = remove_chat_rows(tx.as_mut()) {
+        tx.rollback()?;
+        return Err(error);
+    }
+    tx.commit()?;
+    Ok(true)
+}

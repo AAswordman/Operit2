@@ -18,6 +18,7 @@ import '../../settings/components/SettingsControlStyles.dart';
 import '../components/DeviceSpaceVisuals.dart';
 import '../components/ExtensionAvatar.dart';
 import '../components/ExtensionMotion.dart';
+import '../components/ExtensionNavigation.dart';
 import '../components/ExtensionScopeControls.dart';
 import '../components/ExtensionTopBar.dart';
 import '../components/StoreDetailKit.dart';
@@ -415,6 +416,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
       ),
       children: <Widget>[
         StoreStatsStrip(stats: _installedStats(entry, enabled)),
+        if (entry.deprecated) _deprecationNotice(entry.replacement),
         if (mcpError != null)
           Padding(
             padding: const EdgeInsets.only(top: 20),
@@ -1799,6 +1801,31 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     );
   }
 
+  /// Shows the declared ID even when the successor is outside the local catalog.
+  Widget _deprecationNotice(String? replacement) {
+    final name = replacement == null
+        ? null
+        : _controller.findEntry('toolpkg', replacement)?.displayName ??
+              _controller.findCandidate('toolpkg', replacement)?.displayName;
+    return Padding(
+      padding: const EdgeInsets.only(top: 20),
+      child: StoreNoticeCard(
+        icon: Icons.info_outline_rounded,
+        title: context.l10n.extensionDeprecated,
+        message: replacement == null
+            ? null
+            : context.l10n.extensionReplacement(replacement),
+        action: name == null || replacement == null
+            ? null
+            : TextButton(
+                onPressed: () =>
+                    openExtensionDetail(kind: 'toolpkg', id: replacement),
+                child: Text(name),
+              ),
+      ),
+    );
+  }
+
   // ---------------------------------------------------------------- candidate
 
   Widget _buildCandidate(
@@ -1897,6 +1924,7 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
             ),
           ],
         ),
+        if (candidate.deprecated) _deprecationNotice(candidate.replacement),
         if (candidate.description.trim().isNotEmpty)
           StoreDetailSection(
             title: context.l10n.uiMCPConfigDialogsLabelText,

@@ -860,6 +860,8 @@ class ToolPkgContainerRuntime {
     required this.version,
     required this.apiVersion,
     required this.supportedPlatforms,
+    required this.deprecated,
+    required this.replacement,
     required this.publicApi,
     required this.publicApis,
     required this.requires,
@@ -923,6 +925,8 @@ class ToolPkgContainerRuntime {
     version: value['version'] as String,
     apiVersion: value['apiVersion'] as String,
     supportedPlatforms: value['supportedPlatforms'] == null ? null : (value['supportedPlatforms'] as List<Object?>).map((item) => item as String).toList(growable: false),
+    deprecated: value['deprecated'] as bool,
+    replacement: value['replacement'] == null ? null : value['replacement'] as String,
     publicApi: value['publicApi'] == null ? null : value['publicApi'] as String,
     publicApis: (value['publicApis'] as List<Object?>).map((item) => ToolPkgRegisteredFunctionHook.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     requires: (value['requires'] as List<Object?>).map((item) => ToolPkgManifestRequirement.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
@@ -986,6 +990,8 @@ class ToolPkgContainerRuntime {
     'version': version,
     'apiVersion': apiVersion,
     'supportedPlatforms': supportedPlatforms == null ? null : supportedPlatforms!.map((item) => item).toList(growable: false),
+    'deprecated': deprecated,
+    'replacement': replacement == null ? null : replacement!,
     'publicApi': publicApi == null ? null : publicApi!,
     'publicApis': publicApis.map((item) => item.toMessagePackValue()).toList(growable: false),
     'requires': requires.map((item) => item.toMessagePackValue()).toList(growable: false),
@@ -1047,6 +1053,8 @@ class ToolPkgContainerRuntime {
   final String version;
   final String apiVersion;
   final List<String>? supportedPlatforms;
+  final bool deprecated;
+  final String? replacement;
   final String? publicApi;
   final List<ToolPkgRegisteredFunctionHook> publicApis;
   final List<ToolPkgManifestRequirement> requires;
@@ -1858,6 +1866,8 @@ class ExtensionCatalogCandidate {
     required this.kind,
     required this.display_name,
     required this.description,
+    required this.deprecated,
+    required this.replacement,
     required this.version,
     required this.authors,
     required this.category,
@@ -1874,6 +1884,8 @@ class ExtensionCatalogCandidate {
     kind: value['kind'] as String,
     display_name: value['displayName'] as String,
     description: value['description'] as String,
+    deprecated: value['deprecated'] as bool,
+    replacement: value['replacement'] == null ? null : value['replacement'] as String,
     version: value['version'] as String,
     authors: (value['authors'] as List<Object?>).map((item) => item as String).toList(growable: false),
     category: value['category'] as String,
@@ -1890,6 +1902,8 @@ class ExtensionCatalogCandidate {
     'kind': kind,
     'displayName': display_name,
     'description': description,
+    'deprecated': deprecated,
+    'replacement': replacement == null ? null : replacement!,
     'version': version,
     'authors': authors.map((item) => item).toList(growable: false),
     'category': category,
@@ -1904,6 +1918,8 @@ class ExtensionCatalogCandidate {
   final String kind;
   final String display_name;
   final String description;
+  final bool deprecated;
+  final String? replacement;
   final String version;
   final List<String> authors;
   final String category;
@@ -1965,6 +1981,8 @@ class ExtensionCatalogEntry {
     required this.source,
     required this.display_name,
     required this.description,
+    required this.deprecated,
+    required this.replacement,
     required this.version,
     required this.authors,
     required this.category,
@@ -1992,6 +2010,8 @@ class ExtensionCatalogEntry {
     source: value['source'] as String,
     display_name: value['displayName'] as String,
     description: value['description'] as String,
+    deprecated: value['deprecated'] as bool,
+    replacement: value['replacement'] == null ? null : value['replacement'] as String,
     version: value['version'] as String,
     authors: (value['authors'] as List<Object?>).map((item) => item as String).toList(growable: false),
     category: value['category'] as String,
@@ -2019,6 +2039,8 @@ class ExtensionCatalogEntry {
     'source': source,
     'displayName': display_name,
     'description': description,
+    'deprecated': deprecated,
+    'replacement': replacement == null ? null : replacement!,
     'version': version,
     'authors': authors.map((item) => item).toList(growable: false),
     'category': category,
@@ -2044,6 +2066,8 @@ class ExtensionCatalogEntry {
   final String source;
   final String display_name;
   final String description;
+  final bool deprecated;
+  final String? replacement;
   final String version;
   final List<String> authors;
   final String category;

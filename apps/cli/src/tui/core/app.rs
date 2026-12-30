@@ -1291,6 +1291,7 @@ impl OperitTui {
                 route_permission_error = Some(error.to_string());
                 ChatState {
                     currentChatId: active_chat_id.clone(),
+                    chatExists: chats.iter().any(|chat| chat.id == active_chat_id),
                     currentChatTitle: String::new(),
                     currentWorkspacePath: None,
                     currentFileDirectory: None,

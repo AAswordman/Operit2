@@ -12,7 +12,9 @@ import 'style/MessageHeaderMetadata.dart';
 import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../../common/ChatResponsePresentation.dart';
 import '../../../common/interactions/MessagePressShield.dart';
+import 'OriginalReplyDialog.dart';
 import '../../../common/icons/MaterialIconNameResolver.dart';
 import '../../../../util/ChatMarkupRegex.dart';
 import '../viewmodel/ChatViewModel.dart';
@@ -228,6 +230,12 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
           icon: Icons.content_copy,
           label: l10n.chatCopyMessage,
         ),
+      if (message.sender == 'ai' && showsOnlyResponseBubbles(message))
+        _menuItem(
+          value: _MessageMenuAction.viewOriginalReply,
+          icon: Icons.description_outlined,
+          label: l10n.chatViewOriginalReply,
+        ),
     ];
     items.add(
       _menuItem(
@@ -395,6 +403,9 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
           ),
         );
         break;
+      case _MessageMenuAction.viewOriginalReply:
+        await showOriginalReplyDialog(context, widget.message);
+        break;
       case _MessageMenuAction.favorite:
         try {
           await widget.onToggleFavoriteMessage(
@@ -479,6 +490,10 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
   Map<String, Object?> _toolPkgMessageSnapshot() {
     return <String, Object?>{
       ...widget.message.toJson(),
+      if (showsOnlyResponseBubbles(widget.message))
+        'parts': [
+          for (final part in responseDisplayParts(widget.message)) part.toJson(),
+        ],
       'content': widget.message.displayText,
     };
   }
@@ -680,6 +695,7 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
 
 enum _MessageMenuAction {
   copy,
+  viewOriginalReply,
   favorite,
   editAndResend,
   modifyMemory,

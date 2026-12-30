@@ -10,10 +10,18 @@ class ChatResponsePresentation {
   const ChatResponsePresentation({
     required this.bubbles,
     required this.pending,
+    this.bubblesOnly = false,
   });
 
   final List<List<core_proxy.MessagePart>> bubbles;
   final bool pending;
+  final bool bubblesOnly;
+}
+
+/// Checks the display policy without decoding each bubble for every chat surface.
+bool showsOnlyResponseBubbles(core_proxy.ChatMessage message) {
+  final value = message.pluginExtensions[responsePresentationExtension];
+  return value is Map && value['bubblesOnly'] == true;
 }
 
 /// Reads the generic native presentation protocol without consulting plugin-specific settings.
@@ -22,28 +30,42 @@ ChatResponsePresentation? readChatResponsePresentation(
 ) {
   final value = message.pluginExtensions[responsePresentationExtension];
   if (value == null) return null;
-  if (value is! Map || value['bubbles'] is! List || value['pending'] is! bool) {
+  if (value is! Map ||
+      value['bubbles'] is! List ||
+      value['pending'] is! bool ||
+      (value.containsKey('bubblesOnly') && value['bubblesOnly'] is! bool)) {
     throw const FormatException('Invalid saved response presentation.');
   }
+  final bubblesOnly = showsOnlyResponseBubbles(message);
   final bubbles = <List<core_proxy.MessagePart>>[];
   for (final bubble in value['bubbles'] as List) {
     if (bubble is! List || bubble.isEmpty) {
       throw const FormatException('Response bubbles require semantic parts.');
     }
-    bubbles.add(
-      bubble
-          .map(
-            (part) => core_proxy.MessagePart.fromJson(
-              Map<String, Object?>.from(part as Map),
-            ),
-          )
-          .toList(growable: false),
-    );
+    final parts = <core_proxy.MessagePart>[];
+    for (final item in bubble) {
+      final part = core_proxy.MessagePart.fromJson(
+        Map<String, Object?>.from(item as Map),
+      );
+      if (!bubblesOnly || part.kind == core_proxy.MessagePartKind.markdown) {
+        parts.add(part);
+      }
+    }
+    if (parts.isNotEmpty) bubbles.add(parts);
   }
   return ChatResponsePresentation(
     bubbles: bubbles,
     pending: value['pending'] as bool,
+    bubblesOnly: bubblesOnly,
   );
+}
+
+/// Supplies only delivered parts to surfaces that consume a flat message.
+List<core_proxy.MessagePart> responseDisplayParts(core_proxy.ChatMessage message) {
+  if (!showsOnlyResponseBubbles(message)) return message.parts;
+  return readChatResponsePresentation(message)!.bubbles
+      .expand((bubble) => bubble)
+      .toList(growable: false);
 }
 
 /// Copies native identity and metrics to one independent display bubble.

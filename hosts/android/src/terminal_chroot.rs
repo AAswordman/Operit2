@@ -157,7 +157,7 @@ pub fn enter(rootfs: &str, request: &str) -> HostResult<()> {
             // Linux tools stay first; Android scripts can resolve getprop/cmd/am as well.
             "PATH=/run/operit/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/system/bin:/system/xbin:/vendor/bin".into()
         } else {
-            "PATH=/run/operit/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into()
+            "PATH=/run/operit/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/system/bin:/system/xbin".into()
         },
         format!("PROMPT_COMMAND={}", launch.prompt),
     ];

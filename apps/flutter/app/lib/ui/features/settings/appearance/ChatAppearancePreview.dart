@@ -225,11 +225,15 @@ class _ChatAppearancePreviewState extends State<ChatAppearancePreview> {
         attributes: const <String, String>{},
       ),
     ];
+    final avatars = ChatAvatarScope.of(context);
     return ChatUiMessage(
       pluginExtensions: {
-        if (!isUser)
-          if (ChatAvatarScope.of(context).previewAiAvatarUri case final String uri)
-          'host.chat.identity': {'title': roleName, 'avatarUri': uri},
+        if (!isUser) ...{
+          if (avatars.previewAiAvatarUri case final String uri)
+            'host.chat.identity': {'title': roleName, 'avatarUri': uri},
+          if (avatars.previewParticipantId case final String id)
+            avatars.owner!: {'participantId': id},
+        },
       },
       sender: isUser ? 'user' : 'ai',
       parts: parts,

@@ -4,21 +4,16 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart'
-    show
-        OperitFontWeight,
-        resolveThemeBubbleMaxWidth,
-        themeBubbleAvatarGap,
-        themeBubbleAvatarSize;
+    show OperitFontWeight, resolveThemeBubbleMaxWidth, themeBubbleAvatarGap;
 
 import '../../../../../../core/runtime/RuntimeBootstrapManager.dart';
 import '../../../../../../data/preferences/UserPreferencesManager.dart';
 import '../../../../../../util/ChatMarkupRegex.dart';
-import '../../../../../common/ChatAvatarImage.dart';
 import '../../../../../common/ChatAvatarScope.dart';
 import '../../../../../theme/OperitTheme.dart';
-import '../../../../../theme/OperitThemeAssets.dart';
 import '../../attachments/ChatMessageImageAttachments.dart';
 import '../../../viewmodel/ChatViewModel.dart';
+import 'BubbleAvatar.dart';
 import 'BubbleSurface.dart';
 import '../common/HiddenUserMessagePlaceholder.dart';
 import '../common/UserMessageText.dart';
@@ -88,7 +83,14 @@ class _BubbleUserMessageComposableState
         parseResult.proxySenderName!.isNotEmpty;
     final backgroundColor = widget.backgroundColor;
     final textColor = widget.textColor;
-    final shouldShowAvatar = snapshot.bubbleShowAvatar;
+    final avatar = snapshot.bubbleShowAvatar
+        ? BubbleAvatar.user(
+            isProxySender: isProxySender,
+            imagePath: isProxySender
+                ? widget.proxyAvatarImagePath
+                : snapshot.customUserAvatarUri,
+          )
+        : null;
     final resolvedDisplayName = isProxySender
         ? parseResult.proxySenderName!
         : ChatAvatarScope.of(context).userName ??
@@ -135,13 +137,10 @@ class _BubbleUserMessageComposableState
               _WideUserBubbleLayout(
                 parseResult: parseResult,
                 enableDialogs: widget.enableDialogs,
-                shouldShowAvatar: shouldShowAvatar,
+                avatar: avatar,
                 shouldShowResolvedName: shouldShowResolvedName,
                 resolvedDisplayName: resolvedDisplayName,
                 isProxySender: isProxySender,
-                avatarImagePath: isProxySender
-                    ? widget.proxyAvatarImagePath
-                    : snapshot.customUserAvatarUri,
                 bubbleShape: bubbleShape,
                 backgroundColor: backgroundColor,
                 textColor: textColor,
@@ -155,13 +154,10 @@ class _BubbleUserMessageComposableState
               _NormalUserBubbleLayout(
                 parseResult: parseResult,
                 enableDialogs: widget.enableDialogs,
-                shouldShowAvatar: shouldShowAvatar,
+                avatar: avatar,
                 shouldShowResolvedName: shouldShowResolvedName,
                 resolvedDisplayName: resolvedDisplayName,
                 isProxySender: isProxySender,
-                avatarImagePath: isProxySender
-                    ? widget.proxyAvatarImagePath
-                    : snapshot.customUserAvatarUri,
                 bubbleShape: bubbleShape,
                 backgroundColor: backgroundColor,
                 textColor: textColor,
@@ -348,11 +344,10 @@ class _WideUserBubbleLayout extends StatelessWidget {
   const _WideUserBubbleLayout({
     required this.parseResult,
     required this.enableDialogs,
-    required this.shouldShowAvatar,
+    required this.avatar,
     required this.shouldShowResolvedName,
     required this.resolvedDisplayName,
     required this.isProxySender,
-    required this.avatarImagePath,
     required this.bubbleShape,
     required this.backgroundColor,
     required this.textColor,
@@ -364,11 +359,10 @@ class _WideUserBubbleLayout extends StatelessWidget {
 
   final MessageParseResult parseResult;
   final bool enableDialogs;
-  final bool shouldShowAvatar;
+  final Widget? avatar;
   final bool shouldShowResolvedName;
   final String? resolvedDisplayName;
   final bool isProxySender;
-  final String? avatarImagePath;
   final BorderRadius bubbleShape;
   final Color backgroundColor;
   final Color textColor;
@@ -379,7 +373,7 @@ class _WideUserBubbleLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final headerVisible = shouldShowAvatar || shouldShowResolvedName;
+    final headerVisible = avatar != null || shouldShowResolvedName;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
@@ -404,16 +398,12 @@ class _WideUserBubbleLayout extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (shouldShowAvatar && shouldShowResolvedName)
+                if (avatar != null && shouldShowResolvedName)
                   const SizedBox(width: themeBubbleAvatarGap),
-                if (shouldShowAvatar)
-                  _MessageAvatar(
-                    imagePath: avatarImagePath,
-                    isProxySender: isProxySender,
-                  ),
+                ?avatar,
               ],
             ),
-            const SizedBox(height: 6),
+            SizedBox(height: avatar == null ? 6 : themeBubbleAvatarGap),
           ],
           LayoutBuilder(
             builder: (context, constraints) {
@@ -449,11 +439,10 @@ class _NormalUserBubbleLayout extends StatelessWidget {
   const _NormalUserBubbleLayout({
     required this.parseResult,
     required this.enableDialogs,
-    required this.shouldShowAvatar,
+    required this.avatar,
     required this.shouldShowResolvedName,
     required this.resolvedDisplayName,
     required this.isProxySender,
-    required this.avatarImagePath,
     required this.bubbleShape,
     required this.backgroundColor,
     required this.textColor,
@@ -465,11 +454,10 @@ class _NormalUserBubbleLayout extends StatelessWidget {
 
   final MessageParseResult parseResult;
   final bool enableDialogs;
-  final bool shouldShowAvatar;
+  final Widget? avatar;
   final bool shouldShowResolvedName;
   final String? resolvedDisplayName;
   final bool isProxySender;
-  final String? avatarImagePath;
   final BorderRadius bubbleShape;
   final Color backgroundColor;
   final Color textColor;
@@ -534,12 +522,9 @@ class _NormalUserBubbleLayout extends StatelessWidget {
               ),
             ),
           ),
-          if (shouldShowAvatar) ...<Widget>[
+          if (avatar != null) ...<Widget>[
             const SizedBox(width: themeBubbleAvatarGap),
-            _MessageAvatar(
-              imagePath: avatarImagePath,
-              isProxySender: isProxySender,
-            ),
+            avatar!,
           ],
         ],
       ),
@@ -588,59 +573,6 @@ class _UserBubbleBody extends StatelessWidget {
           ).textTheme.bodyMedium?.copyWith(color: textColor),
         ),
       ),
-    );
-  }
-}
-
-class _MessageAvatar extends StatelessWidget {
-  /// Creates a message avatar that can render an imported theme asset.
-  const _MessageAvatar({
-    required this.imagePath,
-    required this.isProxySender,
-  });
-
-  final String? imagePath;
-  final bool isProxySender;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
-    final square =
-        snapshot.avatarShape == UserPreferencesManager.AVATAR_SHAPE_SQUARE;
-    final profile = ChatAvatarScope.of(context);
-    final userPortrait = isProxySender ? null : profile.userAvatarUri;
-    final avatarImagePath = userPortrait ?? imagePath;
-    final size = isProxySender
-        ? snapshot.userAvatarSize
-        : profile.userSize(snapshot.userAvatarSize);
-    final icon = isProxySender ? Icons.assistant : Icons.person;
-    final backgroundColor = isProxySender
-        ? colorScheme.secondaryContainer
-        : colorScheme.primaryContainer;
-    final tint = isProxySender
-        ? colorScheme.onSecondaryContainer
-        : colorScheme.onPrimaryContainer;
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: backgroundColor,
-        shape: square ? BoxShape.rectangle : BoxShape.circle,
-        borderRadius: square
-            ? BorderRadius.circular(snapshot.avatarCornerRadius)
-            : null,
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: isProxySender || userPortrait != null
-          ? ChatAvatarImage(avatarUri: avatarImagePath, fit: BoxFit.cover)
-          : avatarImagePath != null && avatarImagePath.isNotEmpty
-          ? ThemeAssetImage(storagePath: avatarImagePath, fit: BoxFit.cover)
-          : Icon(
-              icon,
-              color: tint,
-              size: 22 * size / themeBubbleAvatarSize,
-            ),
     );
   }
 }

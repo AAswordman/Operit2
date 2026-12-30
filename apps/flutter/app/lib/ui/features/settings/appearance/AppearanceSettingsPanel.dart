@@ -944,13 +944,6 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
         : _messageColorPresetFromSnapshot(snapshot);
     const defaults = ThemePreferenceDefaults.snapshot;
 
-    final avatars = ChatAvatarScope.of(context);
-
-    /// Shows the base diameter and its effective size when a frame is active.
-    String avatarLabel(double base, double effective) => base == effective
-        ? '${base.round()} dp'
-        : '${base.round()} → ${effective.round()} dp';
-
     /// Builds one live, independently resettable layout adjustment.
     Widget layoutSlider({
       required IconData icon,
@@ -1317,7 +1310,7 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                             min: 24,
                             max: 64,
                             step: 1,
-                            format: (value) => avatarLabel(value, avatars.userSize(value)),
+                            format: (value) => '${value.round()} dp',
                             preview: (value) => themeController
                                 .previewThemeSettings(userAvatarSize: value),
                             save: (value) => themeController
@@ -1333,10 +1326,7 @@ class _AppearanceThemeEditorState extends State<_AppearanceThemeEditor>
                             min: 24,
                             max: 64,
                             step: 1,
-                            format: (value) => avatarLabel(
-                              value,
-                              avatars.aiSize(value, avatars.previewAiAvatarUri),
-                            ),
+                            format: (value) => '${value.round()} dp',
                             preview: (value) => themeController
                                 .previewThemeSettings(aiAvatarSize: value),
                             save: (value) => themeController

@@ -129,67 +129,19 @@ class _WorkspaceFileBrowserContentState
     return LayoutBuilder(
       builder: (context, constraints) => Column(
         children: <Widget>[
-          if (widget.protectWorkspaceRoots)
-            FutureBuilder<(WorkspaceFileEntry, WorkspaceSyncUsage?)?>(
-              key: ValueKey(widget.rootLabel),
-              future: _syncInfo,
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return ListTile(
-                    dense: true,
-                    leading: Icon(
-                      Icons.warning_amber_rounded,
-                      color: theme.colorScheme.error,
-                    ),
-                    title: Text(
-                      snapshot.error.toString(),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: IconButton(
-                      tooltip: l10n.retry,
-                      icon: const Icon(Icons.refresh),
-                      onPressed: _filesChanged,
-                    ),
-                  );
-                }
-                final info = snapshot.data;
-                if (info == null) return const SizedBox.shrink();
-                final (root, usage) = info;
-                if (usage == null) {
-                  return ListTile(
-                    dense: true,
-                    tileColor: theme.colorScheme.errorContainer,
-                    leading: const Icon(Icons.warning_amber_rounded),
-                    title: Text(l10n.workspaceSyncPolicyWarning(root.name)),
-                  );
-                }
-                return WorkspaceSyncBar(
-                  usage: usage,
-                  folder: root.name,
-                  onSave: (policy) async {
-                    await widget.clients.application
-                        .workspaceService()
-                        .saveWorkspaceSyncPolicy(
-                          path: root.path,
-                          policy: policy,
-                        );
-                    _filesChanged();
-                  },
-                );
-              },
-            ),
           WorkspacePathBar.editable(
             path: _displayPath(),
             controller: _pathController,
             isEditing: _editingPath && !_selectingCurrentDirectory,
-            leading: WorkspacePathIconButton(
-              tooltip: l10n.back,
-              onPressed: _history.isEmpty || _selectingCurrentDirectory
-                  ? null
-                  : _openPreviousPath,
-              icon: Icons.arrow_back,
-            ),
+            leading: _history.isEmpty
+                ? null
+                : WorkspacePathIconButton(
+                    tooltip: l10n.back,
+                    onPressed: _selectingCurrentDirectory
+                        ? null
+                        : _openPreviousPath,
+                    icon: Icons.arrow_back,
+                  ),
             onRefresh: _selectingCurrentDirectory
                 ? null
                 : () => setState(_loadCurrentPath),
@@ -344,6 +296,56 @@ class _WorkspaceFileBrowserContentState
                     },
                   ),
           ),
+          if (widget.protectWorkspaceRoots)
+            FutureBuilder<(WorkspaceFileEntry, WorkspaceSyncUsage?)?>(
+              key: ValueKey(widget.rootLabel),
+              future: _syncInfo,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return ListTile(
+                    dense: true,
+                    leading: Icon(
+                      Icons.warning_amber_rounded,
+                      color: theme.colorScheme.error,
+                    ),
+                    title: Text(
+                      snapshot.error.toString(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: IconButton(
+                      tooltip: l10n.retry,
+                      icon: const Icon(Icons.refresh),
+                      onPressed: _filesChanged,
+                    ),
+                  );
+                }
+                final info = snapshot.data;
+                if (info == null) return const SizedBox.shrink();
+                final (root, usage) = info;
+                if (usage == null) {
+                  return ListTile(
+                    dense: true,
+                    tileColor: theme.colorScheme.errorContainer,
+                    leading: const Icon(Icons.warning_amber_rounded),
+                    title: Text(l10n.workspaceSyncPolicyWarning(root.name)),
+                  );
+                }
+                return WorkspaceSyncBar(
+                  usage: usage,
+                  folder: root.name,
+                  onSave: (policy) async {
+                    await widget.clients.application
+                        .workspaceService()
+                        .saveWorkspaceSyncPolicy(
+                          path: root.path,
+                          policy: policy,
+                        );
+                    _filesChanged();
+                  },
+                );
+              },
+            ),
           if (_directorySelectionEnabled)
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: constraints.maxHeight / 2),

@@ -55,9 +55,11 @@ class StoreOfficialExtensionRow extends StatelessWidget {
         ),
       ),
       title: candidate.displayName,
-      subtitle: candidate.description.trim().isEmpty
-          ? kind.label
-          : '${kind.label} · ${candidate.description}',
+      subtitle: [
+        if (candidate.deprecated) context.l10n.extensionDeprecated,
+        kind.label,
+        if (candidate.description.trim().isNotEmpty) candidate.description,
+      ].join(' · '),
       footer: StorePlatformLabel(platforms: candidate.supportedPlatforms),
       action: StoreGetButton(
         label: context.l10n.uiStoreCardsLabel,

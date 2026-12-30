@@ -538,6 +538,7 @@ pub const PERSONA_CARD_CHAT_HISTORY_PREFERENCES_PATH: &str =
     "runtime/config/preferences/persona_card_chat_history.preferences.json";
 pub const RUNTIME_STATE_DIR_PATH: &str = "runtime/state";
 pub const CURRENT_CHAT_ID_PREFERENCES_PATH: &str = "runtime/state/current_chat_id.preferences.json";
+pub const MODEL_CONFIG_MIGRATIONS_STATE_PATH: &str = "runtime/state/model_config_migrations.preferences.json";
 pub const RUNTIME_DATABASE_DIR_PATH: &str = "runtime/data/database";
 pub const SQLITE_DATABASE_PATH: &str = "runtime/data/database/operit2.sqlite";
 
@@ -603,6 +604,7 @@ pub const RUNTIME_STORAGE_PATH_DEFINITIONS: &[RuntimeStoragePathDefinition] = &[
     // Preserve ownership of files created by the earlier local-workspace layout.
     RuntimeStoragePathDefinition::tree("runtime/local_workspaces", RuntimeStorageOwnership::CoreNode),
     RuntimeStoragePathDefinition::exact(CURRENT_CHAT_ID_PREFERENCES_PATH, RuntimeStorageOwnership::CoreNode),
+    RuntimeStoragePathDefinition::exact(MODEL_CONFIG_MIGRATIONS_STATE_PATH, RuntimeStorageOwnership::CoreNode),
     CLIENT_RUNTIME_BOOTSTRAP,
     RUNTIME_APPLICATION_ZOOM,
     APP_LANGUAGE_PREFERENCES,

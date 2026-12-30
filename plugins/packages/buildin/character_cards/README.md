@@ -75,8 +75,11 @@ user portrait before adding a frame. Set `userAvatar.avatarFrameUri` to `null`
 to remove it. These display settings apply to chats with this character and
 are excluded from shared character exports. An empty name uses the current
 identity name. The chat theme stores independent user and AI portrait sizes.
-Framed images use 125% of the saved size so changing or removing frames never
-compounds the scale or overwrites a manual adjustment.
+Chat bubbles resolve the current layers by API owner and participant ID. The
+portrait keeps its theme size. The frame paints on a transparent canvas at
+125% of that size, with the same scale and offsets as the editor. Existing
+cards provide both layers directly. Message revisions and single-image
+surfaces keep their stored portraits.
 
 The package build uses Cargo with the `wasm32-unknown-unknown` target to build
 `vendor/avatar` into `resources/avatar.wasm`. Run `node scripts/build-wasm.mjs`
