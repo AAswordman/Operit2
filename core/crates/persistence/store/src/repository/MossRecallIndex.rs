@@ -55,25 +55,64 @@ impl Index {
                 .map(|(at, _)| *at)
                 .collect();
         }
-        let mut votes: BTreeMap<i64, usize> = BTreeMap::new();
-        for term in keywords {
-            if let Some(set) = self.postings.get(&token(term)) {
+        // Merge newest first. Once the weakest retained hit matches the
+        // combined weight of every still-open list, older ties cannot win.
+        use std::{cmp::Reverse, collections::BinaryHeap};
+        let limit = MOSS_PROMPT_ROWS as usize;
+        let mut lists = Vec::new();
+        let mut heads = BinaryHeap::new();
+        let mut possible = 0;
+        for set in keywords.iter().filter_map(|word| self.postings.get(&token(word))) {
+            let mut times = set.range(start..=through).rev();
+            if let Some(&at) = times.next() {
                 let weight = 1 + 256 / (set.len() + 1);
-                for at in set.range(start..=through) {
-                    *votes.entry(*at).or_default() += weight;
-                }
+                possible += weight;
+                heads.push((at, lists.len()));
+                lists.push((times, weight));
             }
         }
-        let mut ordered = votes.into_iter().collect::<Vec<_>>();
-        ordered.sort_unstable_by_key(|(at, n)| std::cmp::Reverse((*n, *at)));
-        ordered.truncate(MOSS_PROMPT_ROWS as usize);
-        let mut ids = ordered.into_iter().map(|(at, _)| at).collect::<Vec<_>>();
+        let mut best = BinaryHeap::with_capacity(limit);
+        let mut score = 0;
+        while let Some((at, i)) = heads.pop() {
+            let (times, weight) = &mut lists[i];
+            score += *weight;
+            if let Some(&next) = times.next() {
+                heads.push((next, i));
+            } else {
+                possible -= *weight;
+            }
+            if heads.peek().is_some_and(|&(next, _)| next == at) { continue; }
+            let hit = Reverse((score, at));
+            if best.len() < limit {
+                best.push(hit);
+            } else if let Some(mut weakest) = best.peek_mut() {
+                if hit < *weakest { *weakest = hit; }
+            }
+            if best.len() == limit && best.peek().is_some_and(|Reverse((n, _))| *n >= possible) {
+                break;
+            }
+            score = 0;
+        }
+        let mut ids: Vec<_> = best.into_iter().map(|Reverse((_, at))| at).collect();
         ids.sort_unstable();
         ids
     }
 }
 
 impl ChatHistoryManager {
+    /// An opt-in or edit fence includes every sender and visibility state.
+    pub fn moss_latest_timestamp(&self) -> ChatHistoryManagerResult<i64> {
+        Ok(self.database.store().queryScalar(
+            "SELECT COALESCE(MAX(timestamp), 0) FROM messages WHERE chatId = ?1", sqliteParams![MOSS_CHAT_ID],
+        )?)
+    }
+
+    /// Assistants count toward the recent window, but their bodies are never
+    /// needed when verifying a user's original input.
+    pub fn moss_recent_inputs(&self, through: i64) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
+        self.moss_window(through, MOSS_PROMPT_ROWS, true)
+    }
+
     /// A single base markdown part is the only original user projection.
     /// Neither attachments, alternate messages, assistants, reasoning nor
     /// tool bodies are hydrated on this path. Selection is checked in SQL.
@@ -132,33 +171,35 @@ impl ChatHistoryManager {
             ORDER BY timestamp"#,
             sqliteParams![MOSS_CHAT_ID],
         )?;
-        let mut current = BTreeMap::new();
+        // Both sequences are chronological. Only changes need a second copy.
+        let mut known = index.entries.iter().peekable();
+        let mut missing = BTreeMap::new();
+        let mut obsolete = Vec::new();
         for row in rows {
-            current.insert(row.get::<_, i64>(0)?, row.get::<_, String>(1)?);
+            let at = row.get::<_, i64>(0)?;
+            let digest = row.get::<_, String>(1)?;
+            while let Some((&gone, _)) = known.next_if(|&(&t, _)| t < at) {
+                obsolete.push(gone);
+            }
+            if let Some((_, (old, _))) = known.next_if(|&(&t, _)| t == at) {
+                if *old == digest { continue; }
+                obsolete.push(at);
+            }
+            missing.insert(at, digest);
         }
-        let obsolete = index
-            .entries
-            .iter()
-            .filter_map(|(at, (digest, _))| (current.get(at) != Some(digest)).then_some(*at))
-            .collect::<Vec<_>>();
-        for at in obsolete {
-            index.remove(at)
-        }
-        let missing = current
-            .keys()
-            .filter(|at| !index.entries.contains_key(*at))
-            .copied()
-            .collect::<Vec<_>>();
-        for chunk in missing.chunks(96) {
+        obsolete.extend(known.map(|(&at, _)| at));
+        for at in obsolete { index.remove(at); }
+        let times = missing.keys().copied().collect::<Vec<_>>();
+        for chunk in times.chunks(MOSS_PROMPT_ROWS as usize) {
             for original in self.moss_originals(chunk)? {
                 let at = original.timestamp;
                 let Some(turn) = original.pluginExtensions.get("host.moss.turn") else {
                     continue;
                 };
-                if turn["inputDigest"].as_str() != Some(current[&at].as_str()) {
-                    continue;
+                let digest = missing.remove(&at).expect("one original per requested timestamp");
+                if turn["inputDigest"].as_str() == Some(digest.as_str()) {
+                    index.replace(at, digest, tokenize(&original));
                 }
-                index.replace(at, current[&at].clone(), tokenize(&original));
             }
         }
         let hits = index.rank(keywords, start, through);
@@ -190,5 +231,29 @@ mod tests {
         index.remove(500);
         assert!(index.rank(&topic, 0, 900).is_empty());
         assert!(!index.postings.contains_key(&token("白昼")));
+    }
+
+    #[test]
+    fn moss_top_window_matches_full_weighted_ranking_across_ties_and_rare_hits() {
+        let mut index = Index::default();
+        let words = BTreeSet::from(["常见".into(), "同组".into(), "少见".into(), "无命中".into()]);
+        for at in 1..=800 {
+            let mut terms = BTreeSet::from(["常见".into()]);
+            if at % 3 == 0 { terms.insert("同组".into()); }
+            if at == 7 || at == 23 { terms.insert("少见".into()); }
+            index.replace(at, at.to_string(), terms);
+        }
+        for (start, end) in [(0, 800), (10, 500), (100, 800), (790, 800), (20, 3)] {
+            let mut full = (start..=end).map(|at| {
+                let votes: usize = index.postings.values().filter(|list| list.contains(&at))
+                    .map(|list| 1 + 256 / (list.len() + 1)).sum();
+                (votes, at)
+            }).filter(|&(votes, _)| votes > 0).collect::<Vec<_>>();
+            full.sort_unstable();
+            let mut expected: Vec<_> = full.into_iter().rev().take(MOSS_PROMPT_ROWS as usize)
+                .map(|(_, at)| at).collect();
+            expected.sort_unstable();
+            assert_eq!(index.rank(&words, start, end), expected);
+        }
     }
 }

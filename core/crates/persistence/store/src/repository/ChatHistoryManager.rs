@@ -535,9 +535,14 @@ impl ChatHistoryManager {
         sql: &str,
         params: Vec<SqliteValue>,
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
-        let snapshot = operit_host_api::anr::run("chat.readMessageSnapshot", || {
-            self.messageDao.getSnapshot(chatId, sql, params)
-        })?;
+        self.read_snapshot(|| self.messageDao.getSnapshot(chatId, sql, params))
+    }
+
+    fn read_snapshot(
+        &self,
+        read: impl FnOnce() -> Result<MessageSnapshot, SqliteStoreError>,
+    ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
+        let snapshot = operit_host_api::anr::run("chat.readMessageSnapshot", read)?;
         operit_host_api::anr::run("chat.hydrateMessages", || {
             self.hydrateMessages(snapshot.messages, snapshot.variants, snapshot.parts)
         })
@@ -2160,7 +2165,10 @@ impl ChatHistoryManager {
     /// Reads a bounded window of selected, visible replies without loading historical
     /// tool payloads, provider replay data, reasoning, or alternate revision bodies.
     pub fn loadMossPromptMessages(&self, through: i64, limit: i32) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
-        let limit = limit.clamp(0, MOSS_PROMPT_ROWS);
+        self.moss_window(through, limit.clamp(0, MOSS_PROMPT_ROWS), false)
+    }
+
+    fn moss_window(&self, through: i64, limit: i32, inputs_only: bool) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
         let (messages, variants, parts) = self.database.store().transaction(|tx| {
             let rows = tx.queryRows(r#"
                 WITH checkpoint AS (
@@ -2174,7 +2182,8 @@ impl ChatHistoryManager {
                 )
                 SELECT * FROM messages WHERE chatId = ?1 AND timestamp IN (
                     SELECT timestamp FROM recent UNION ALL SELECT boundary FROM checkpoint
-                ) ORDER BY timestamp"#, sqliteParams![MOSS_CHAT_ID, through, limit])?;
+                ) AND (?4 = 0 OR (sender = 'user' AND selectedVariantIndex = 0))
+                ORDER BY timestamp"#, sqliteParams![MOSS_CHAT_ID, through, limit, i32::from(inputs_only)])?;
             let messages = rows.iter().map(mapMessageEntity).collect::<Result<Vec<_>, _>>()?;
             let mut variants = Vec::new();
             let mut parts = Vec::new();
@@ -2184,10 +2193,12 @@ impl ChatHistoryManager {
                 params.extend(messages.iter().map(|m| crate::SqliteStore::toSqliteValue(&m.timestamp)));
                 // Hydration needs the metadata count even when the user reselects
                 // the base answer. Only the selected body is fetched below.
-                variants = tx.queryRows(&format!("SELECT * FROM message_variants
-                    WHERE chatId = ? AND messageTimestamp IN ({slots})"), params.clone())?
-                    .iter().map(crate::dao::MessageVariantDao::mapMessageVariantEntity)
-                    .collect::<Result<Vec<_>, _>>()?;
+                if !inputs_only {
+                    variants = tx.queryRows(&format!("SELECT * FROM message_variants
+                        WHERE chatId = ? AND messageTimestamp IN ({slots})"), params.clone())?
+                        .iter().map(crate::dao::MessageVariantDao::mapMessageVariantEntity)
+                        .collect::<Result<Vec<_>, _>>()?;
+                }
                 // A tool can have preliminary speech before its last call. Keep only
                 // the final answer, just like the Moss transcript.
                 let rows = tx.queryRows(&format!("WITH selected AS (
@@ -2308,12 +2319,7 @@ impl ChatHistoryManager {
         &self, chatId: &str, timestamps: &[i64],
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
         if timestamps.is_empty() { return Ok(Vec::new()); }
-        let slots = vec!["?"; timestamps.len()].join(",");
-        let mut params = sqliteParams![chatId];
-        params.extend(timestamps.iter().map(crate::SqliteStore::toSqliteValue));
-        self.loadMessagesSnapshot(chatId,
-            &format!("SELECT * FROM messages WHERE chatId = ? AND timestamp IN ({slots}) ORDER BY timestamp"),
-            params)
+        self.read_snapshot(|| self.messageDao.selected_snapshot(chatId, timestamps))
     }
 
     /// Loads hydrated messages after a timestamp in ascending order.

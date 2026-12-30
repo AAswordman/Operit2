@@ -123,82 +123,33 @@ impl Window {
     }
 }
 
+fn topic_terms(text: &str) -> BTreeSet<String> {
+    let mut words = BTreeSet::new();
+    visit_terms(text, 3000, false, |term| {
+        if !words.contains(term) { words.insert(term.to_owned()); }
+    });
+    words
+}
+
 fn keywords(query: &str) -> BTreeSet<String> {
     let mut topic = query.to_owned();
+    // Multi-word fillers run in the same sequence as the time expressions.
     for filler in [
-        "前天",
-        "昨天",
-        "昨日",
-        "上周",
-        "上个星期",
-        "上个月",
-        "我们",
-        "之前",
-        "以前",
-        "为什么",
-        "半年前",
-        "上次",
-        "当时",
-        "关于",
-        "一下",
-        "帮我",
-        "继续",
-        "那个",
-        "这个",
-        "什么",
-        "怎么",
-        "记不记得",
-        "记得",
-        "提过",
-        "说过",
-        "聊过",
-        "聊了",
-        "说了",
-        "提了",
-        "发生了",
-        "回忆",
-        "能否",
-        "可以",
-        "哪些",
-        "内容",
-        "last week",
-        "last month",
-        "day before yesterday",
-        "yesterday",
+        "前天", "昨天", "昨日", "上周", "上个星期", "上个月", "我们", "之前", "以前", "为什么",
+        "半年前", "上次", "当时", "关于", "一下", "帮我", "继续", "那个", "这个", "什么", "怎么",
+        "记不记得", "记得", "提过", "说过", "聊过", "聊了", "说了", "提了", "发生了", "回忆",
+        "能否", "可以", "哪些", "内容", "last week", "last month", "day before yesterday", "yesterday",
     ] {
-        topic = topic.replace(filler, " ");
+        if topic.contains(filler) { topic = topic.replace(filler, " "); }
     }
-    terms(&topic)
+    topic_terms(&topic)
         .into_iter()
         .filter(|term| {
-            term.chars().count() >= 2
-                && !term.chars().all(|ch| ch.is_ascii_digit())
-                && !matches!(
-                    term.as_str(),
-                    "the"
-                        | "that"
-                        | "of"
-                        | "we"
-                        | "you"
-                        | "and"
-                        | "was"
-                        | "our"
-                        | "is"
-                        | "it"
-                        | "in"
-                        | "my"
-                        | "for"
-                        | "this"
-                        | "to"
-                        | "what"
-                        | "did"
-                        | "about"
-                        | "remember"
-                        | "discuss"
-                        | "talk"
-                        | "say"
-                        | "happened"
-                )
+            !term.chars().all(|ch| ch.is_ascii_digit())
+                && !matches!(term.as_str(),
+                    "the" | "that" | "of" | "we" | "you" | "and" | "was" | "our" | "is" | "it" | "in"
+                    | "my" | "for" | "this" | "to" | "what" | "did" | "about" | "remember" | "discuss"
+                    | "talk" | "say" | "happened")
         })
         .take(32)
         .collect()
@@ -214,7 +165,7 @@ fn excerpt_at(text: &str, hit: usize) -> String {
         .take(32)
         .last()
         .map_or(hit, |(i, _)| i);
-    let snippet = shorten(&text[start..], CAP);
+    let snippet = prefix(&text[start..], CAP);
     let tail = start + snippet.len() < text.len();
     format!(
         "{}{}{}",
@@ -224,47 +175,48 @@ fn excerpt_at(text: &str, hit: usize) -> String {
     )
 }
 
+/// Keep validated text only for this snapshot. Alias detection and ranking
+/// must agree on which originals survived the privacy and revision checks.
+fn verified(messages: &[ChatMessage], forgotten: &BTreeSet<String>) -> Vec<(i64, String)> {
+    messages.iter().filter_map(|message| {
+        let text = learning::episode_text(message)?;
+        if !forgotten.is_empty() && forgotten.contains(&fingerprint(&text)) { return None; }
+        Some((message.timestamp, text))
+    }).collect()
+}
+
 fn select(
-    messages: &[ChatMessage],
-    forgotten: &BTreeSet<String>,
+    messages: &[(i64, String)],
     query: &str,
     topics: &BTreeSet<String>,
     window: &Window,
 ) -> Vec<Value> {
+    let needles: Vec<_> = topics.iter().map(memchr::memmem::Finder::new).collect();
     let mut candidates = Vec::new();
     let mut seen = BTreeSet::new();
-    for message in messages.iter().rev() {
-        let at = message.timestamp;
-        if !(window.start..=window.through).contains(&at) {
-            continue;
-        }
-        let Some(text) = learning::episode_text(message) else {
-            continue;
-        };
+    for (at, text) in messages.iter().rev() {
+        if !(window.start..=window.through).contains(at) { continue; }
         let normalized = text.to_ascii_lowercase();
-        if query.trim() == normalized
-            || forgotten.contains(&fingerprint(&text))
-            || !seen.insert(normalized.clone())
-        {
-            continue;
+        if query.trim() == normalized { continue; }
+        let mut count = 0;
+        let mut hit = text.len();
+        for word in &needles {
+            if let Some(pos) = word.find(normalized.as_bytes()) {
+                hit = hit.min(pos);
+                count += 1;
+            }
         }
-        let hits = topics
-            .iter()
-            .filter_map(|word| normalized.find(word.as_str()))
-            .collect::<Vec<_>>();
-        if hits.is_empty() && (!window.explicit || !topics.is_empty()) {
-            continue;
-        }
-        let age = (window.through - at) / DAY;
-        let score = hits.len() as i64 * 32 + (14 - age).max(0);
-        let hit = hits.into_iter().min().unwrap_or(0);
-        candidates.push((score, at, excerpt_at(&text, hit)));
+        if count == 0 && (!window.explicit || !topics.is_empty()) { continue; }
+        if !seen.insert(normalized) { continue; }
+        let age = (window.through - *at) / DAY;
+        let score = count * 32 + (14 - age).max(0);
+        candidates.push((score, *at, text, if count == 0 { 0 } else { hit }));
     }
-    candidates.sort_by_key(|(score, at, _)| std::cmp::Reverse((*score, *at)));
+    let best = ordered_page(&mut candidates, 0, 3, |&(score, at, ..)| std::cmp::Reverse((score, at)));
     let mut result = Vec::new();
     let mut remaining = 320usize;
-    for (_, at, text) in candidates.into_iter().take(3) {
-        let item = json!({"timestamp":at, "speaker":"user", "text":text});
+    for &(_, at, text, hit) in best {
+        let item = json!({"timestamp":at, "speaker":"user", "text":excerpt_at(text, hit)});
         let size = crate::core::chat::MossContext::cost(&item.to_string()) + 1;
         if size <= remaining {
             result.push(item);
@@ -274,22 +226,12 @@ fn select(
     result
 }
 
-pub(super) fn episodes(
-    history: &ChatHistoryManager,
-    data: &Preferences,
-    query: &str,
-    now: i64,
-) -> Result<Vec<Value>, String> {
-    search(history, data, query, now, false)
-}
-
 pub(super) fn search(
     history: &ChatHistoryManager, data: &Preferences, query: &str, now: i64, manual: bool,
 ) -> Result<Vec<Value>, String> {
     // Only user-authored search terms. Attached or quoted content is not a
     // search request. The projection never hydrates tool payloads or reasoning.
-    let query =
-        shorten(query.split('<').next().unwrap_or_default().trim(), 512).to_ascii_lowercase();
+    let query = prefix(query.split('<').next().unwrap_or_default().trim(), 512).to_ascii_lowercase();
     if query.is_empty() || sensitive(&query) || private_details(&query) || prompt_directive(&query)
     {
         return Ok(Vec::new());
@@ -309,19 +251,8 @@ pub(super) fn search(
     if manual || window.explicit || archive::requested(&query) {
         return archive::recall(history, &state(data)?.forgotten, &query, &topics, &window);
     }
-    let messages = history
-        .loadMossPromptMessages(
-            window.through,
-            operit_store::repository::ChatHistoryManager::MOSS_PROMPT_ROWS,
-        )
-        .map_err(|err| err.to_string())?;
-    Ok(select(
-        &messages,
-        &state(data)?.forgotten,
-        &query,
-        &topics,
-        &window,
-    ))
+    let messages = history.moss_recent_inputs(window.through).map_err(|err| err.to_string())?;
+    Ok(select(&verified(&messages, &state(data)?.forgotten), &query, &topics, &window))
 }
 
 #[cfg(test)]
@@ -371,8 +302,7 @@ mod tests {
             original("灯会结束", window.through + 1),
         ];
         let result = select(
-            &rows,
-            &BTreeSet::from([fingerprint("跨年灯会门票")]),
+            &verified(&rows, &BTreeSet::from([fingerprint("跨年灯会门票")])),
             "昨天灯会",
             &keywords("昨天灯会"),
             &window,
@@ -399,7 +329,8 @@ mod tests {
             original("植物园附近", 4 * DAY),
             original(&body, 5 * DAY),
         ];
-        let result = select(&rows, &BTreeSet::new(), topic, &keywords(topic), &window);
+        let rows = verified(&rows, &BTreeSet::new());
+        let result = select(&rows, topic, &keywords(topic), &window);
         assert_eq!(result.len(), 2);
         assert_eq!(result[0]["timestamp"], 5 * DAY);
         let text = result[0]["text"].as_str().unwrap();
@@ -407,7 +338,6 @@ mod tests {
         assert_eq!(result[1]["timestamp"], 4 * DAY);
         assert!(select(
             &rows,
-            &BTreeSet::new(),
             "没有交集",
             &keywords("没有交集"),
             &window

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use operit_host_api::{
     RuntimeStorageHost, RuntimeStorageLayout::MOSS_MEMORY_PREFERENCES_PATH, TimeUtils::currentTimeMillis,
 };
+use operit_model::{ChatMessage::ChatMessage, ChatMessageDisplayMode::ChatMessageDisplayMode, MessagePart::MessagePartKind};
 use operit_store::repository::ChatHistoryManager::{ChatHistoryManager, MOSS_CHAT_ID};
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, Preferences, PreferencesDataStore, PreferencesDataStoreError as StoreError,
@@ -19,6 +20,7 @@ mod providers;
 #[path = "MossInterests.rs"]
 pub(super) mod interests;
 use providers::Providers;
+use crate::core::chat::MossContext::{ordered_page, visit_terms};
 use super::MossExtensions;
 #[path = "MossMemoryEdits.rs"]
 mod edits;
@@ -281,8 +283,13 @@ enum Command {
     Review,
 }
 
+fn prefix(value: &str, limit: usize) -> &str {
+    if value.len() <= limit { return value; }
+    value.char_indices().nth(limit).map_or(value, |(i, _)| &value[..i])
+}
+
 fn shorten(value: &str, limit: usize) -> String {
-    value.chars().take(limit).collect()
+    prefix(value, limit).to_owned()
 }
 
 fn fingerprint(value: &str) -> String {
@@ -334,17 +341,17 @@ pub(super) fn sensitive(text: &str) -> bool {
 }
 
 fn validate(path: &str, text: &str) -> Result<(), String> {
-    let parts = path.split('/').collect::<Vec<_>>();
-    if path.chars().count() > 96
-        || parts.len() > 5
-        || parts.iter().any(|part| {
+    let category = root(path);
+    if path.chars().nth(96).is_some()
+        || path.split('/').nth(5).is_some()
+        || path.split('/').any(|part| {
             part.is_empty()
                 || !part
                     .chars()
                     .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_'))
         })
-        || !(CORE.contains(&parts[0]) || (TOPICS.contains(&parts[0]) && parts.len() > 1))
-        || (parts[0] == "persona" && parts.len() != 1)
+        || !(CORE.contains(&category) || (TOPICS.contains(&category) && category != path))
+        || (category == "persona" && category != path)
     {
         return Err("Choose a valid Moss memory directory and a short name.".into());
     }
@@ -399,11 +406,11 @@ fn sharing_enabled(data: &Preferences) -> bool {
 // deletes that key, even when upgrading an old automatically learned note.
 fn record_key(data: &Preferences, path: &str) -> operit_store::PreferencesDataStore::PreferencesKey {
     let manual = key(path);
-    let learned = stringPreferencesKey(&format!("{LEARNED}{path}"));
-    if data.get(&manual).is_some_and(|value| value["source"] != "learned") || !data.contains(&learned) {
+    if data.get(&manual).is_some_and(|value| value["source"] != "learned") {
         return manual;
     }
-    learned
+    let learned = stringPreferencesKey(&format!("{LEARNED}{path}"));
+    if data.contains(&learned) { learned } else { manual }
 }
 
 fn is_forgotten(data: &Preferences, path: &str) -> bool {
@@ -411,10 +418,11 @@ fn is_forgotten(data: &Preferences, path: &str) -> bool {
 }
 
 fn visible_records(data: &Preferences) -> impl Iterator<Item = (&str, &Value)> {
+    let has_removals = data.iterEntries().any(|(name, v)| name.starts_with(FORGOTTEN) && v == true);
     data.iterEntries()
         .filter_map(move |(name, value)| {
             let path = name.strip_prefix(PREFIX).or_else(|| name.strip_prefix(LEARNED))?;
-            if value.is_null() || record_key(data, path).name != name || is_forgotten(data, path) {
+            if value.is_null() || record_key(data, path).name != name || (has_removals && is_forgotten(data, path)) {
                 return None;
             }
             Some((path, value))
@@ -433,16 +441,37 @@ fn entries(data: &Preferences) -> Result<Vec<Entry>, String> {
         .collect()
 }
 
-/// Editor visualizations receive only topic counts and the latest change,
-/// computed over the whole filtered list before cursor pagination.
-fn landscape(items: &[Entry], conflicts: &BTreeSet<&str>, now: i64) -> Value {
+// One decision per record and snapshot. A paused/conflicting entry can
+// appear in the editor without contributing to either visualization.
+struct ListRow<'a> {
+    entry: &'a Entry,
+    visible: bool,
+    conflict: bool,
+    paused: bool,
+}
+
+fn list_rows<'a>(items: &'a [Entry], conflicts: &BTreeSet<&str>, moss: bool, now: i64) -> Vec<ListRow<'a>> {
+    items.iter().map(|entry| ListRow {
+        entry, visible: entry.visible(moss, now),
+        conflict: conflicts.contains(entry.path.as_str()),
+        paused: entry.feedback.as_ref().is_some_and(|f| !f.helpful),
+    }).collect()
+}
+
+impl<'a> ListRow<'a> {
+    fn active(&self) -> Option<&'a Entry> {
+        (self.visible && !self.conflict && !self.paused).then_some(self.entry)
+    }
+
+    fn order(&self) -> (bool, bool, std::cmp::Reverse<i64>, &'a str) {
+        (!self.conflict, !self.entry.confirmed, std::cmp::Reverse(self.entry.updated_at), &self.entry.path)
+    }
+}
+
+/// Count the entire filtered list before pagination, without disclosing text.
+fn landscape(items: &[ListRow<'_>]) -> Value {
     let mut topics = std::collections::BTreeMap::new();
-    for entry in items {
-        if !entry.visible(true, now) || conflicts.contains(entry.path.as_str())
-            || entry.feedback.as_ref().is_some_and(|feedback| !feedback.helpful)
-        {
-            continue;
-        }
+    for entry in items.iter().filter_map(ListRow::active) {
         let (count, last) = topics.entry(root(&entry.path)).or_insert((0usize, entry.updated_at));
         *count += 1;
         *last = (*last).max(entry.updated_at);
@@ -520,7 +549,7 @@ fn write_with_snapshot<T>(
                 let now = currentTimeMillis();
                 let extent = |source: &Preferences| -> Result<u16, StoreError> {
                     let rows = entries(source).map_err(StoreError::Message)?;
-                    Ok(tree_extent(&rows, &edits::conflicts(source), now))
+                    Ok(tree_extent(&list_rows(&rows, &edits::conflicts(source), true, now), now))
                 };
                 let high = extent(&original)?.max(extent(data)?);
                 remember_extent(data, high);
@@ -574,10 +603,7 @@ fn save(
 }
 
 fn latest(history: &ChatHistoryManager) -> Result<i64, String> {
-    let recent = history
-        .loadChatMessagesDesc(MOSS_CHAT_ID.into(), 1, None)
-        .map_err(|err| err.to_string())?;
-    Ok(recent.first().map_or(0, |message| message.timestamp))
+    history.moss_latest_timestamp().map_err(|err| err.to_string())
 }
 
 pub(super) fn initialize(storage: Storage, history: &ChatHistoryManager) -> Result<(), String> {
@@ -740,63 +766,39 @@ fn command(
                 "settings":{"revision":meta.revision,"learning":meta.learning,"sharing":meta.sharing}
             }))
         }
-        Command::List {
-            query,
-            prefix,
-            offset,
-            since,
-            until,
-        } => {
+        Command::List { query, prefix, offset, since, until } => {
             let filter = query.unwrap_or_default().trim().to_lowercase();
             let directory = prefix.unwrap_or_default();
-            let mut items = entries(&data)?;
-            let conflicts = edits::conflicts(&data);
-            let tree = editor.then(|| reached(&data).max(tree_extent(&items, &conflicts, now)));
-            items.retain(|entry| {
-                sources.includes(&entry.path) && entry.readable(editor, moss, now)
-                    && (editor || !conflicts.contains(entry.path.as_str()))
-                    && (entry.visible(moss, now) || !filter.is_empty() || !directory.is_empty()
-                        || (editor && (learning::ready(entry, now) || entry.feedback.is_some()
-                            || conflicts.contains(entry.path.as_str()))))
-                    && (directory.is_empty()
-                        || entry.path == directory
-                        || entry
-                            .path
-                            .strip_prefix(directory.trim_end_matches('/'))
-                            .is_some_and(|rest| rest.starts_with('/')))
+            let entries = entries(&data)?;
+            let mut rows = list_rows(&entries, &edits::conflicts(&data), moss, now);
+            let tree = editor.then(|| reached(&data).max(tree_extent(&rows, now)));
+            rows.retain(|row| {
+                let entry = row.entry;
+                sources.includes(&entry.path)
+                    && (editor || (row.visible && !row.conflict && entry.path != GREETING))
+                    && (row.visible || !filter.is_empty() || !directory.is_empty()
+                        || (editor && (learning::ready(entry, now) || entry.feedback.is_some() || row.conflict)))
+                    && (directory.is_empty() || entry.path == directory
+                        || entry.path.strip_prefix(directory.trim_end_matches('/')).is_some_and(|s| s.starts_with('/')))
                     && since.is_none_or(|start| entry.updated_at >= start)
                     && until.is_none_or(|end| entry.updated_at <= end)
-                    && (filter.is_empty()
-                        || entry.path.to_lowercase().contains(&filter)
+                    && (filter.is_empty() || entry.path.to_lowercase().contains(&filter)
                         || entry.text.to_lowercase().contains(&filter))
             });
-            items.sort_by_key(|entry| {
-                (
-                    !conflicts.contains(entry.path.as_str()),
-                    !entry.confirmed,
-                    std::cmp::Reverse(entry.updated_at),
-                    entry.path.clone(),
-                )
-            });
-            let page = items
-                .iter()
-                .skip(offset.unwrap_or(0))
-                .take(32)
-                .map(|item| {
-                    let mut value = item.preview(now);
-                    if editor {
-                        value["conflict"] = json!(conflicts.contains(item.path.as_str()));
-                        value["paused"] = json!(item.feedback.as_ref().is_some_and(|f| !f.helpful));
-                    }
-                    value
-                })
-                .collect::<Vec<_>>();
-            let mut result = json!({"entries": page, "total": items.len(), "now": now});
+            let page = ordered_page(&mut rows, offset.unwrap_or(0), 32, ListRow::order).iter().map(|row| {
+                let mut value = row.entry.preview(now);
+                if editor {
+                    value["conflict"] = json!(row.conflict);
+                    value["paused"] = json!(row.paused);
+                }
+                value
+            }).collect::<Vec<_>>();
+            let mut result = json!({"entries": page, "total": rows.len(), "now": now});
             if editor {
                 result["settings"] = json!({
                     "treeExtent": tree,
                     "visual": MossExtensions::visual(storage.as_ref())?,
-                    "landscape": landscape(&items, &conflicts, now),
+                    "landscape": landscape(&rows),
                     "revision": meta.revision, "learning": meta.learning, "sharing": meta.sharing,
                     "lastReview": meta.last_review, "reviewRequested": meta.review_requested,
                     "lastModelReview": meta.last_model_review, "reviewError": meta.review_error,
@@ -806,12 +808,13 @@ fn command(
             Ok(result)
         }
         Command::Read { path } => {
-            if path == "persona" && moss && !editor && get(&data, &path)?.is_none() {
+            let entry = get(&data, &path)?;
+            if path == "persona" && moss && !editor && entry.is_none() {
                 return Ok(json!({"path":"persona","exists":false,"version":0,"shared":false,
                     "pendingConfirmation": edits::draft(&data).is_some(), "forgotten":is_forgotten(&data, &path)}));
             }
-            let entry = get(&data, &path)?
-                .filter(|item| item.path == path && item.readable(editor, moss, now)
+            let entry = entry
+                .filter(|item| item.readable(editor, moss, now)
                     && (editor || !edits::conflicts(&data).contains(path.as_str())))
                 .ok_or("No accessible memory at that path.")?;
             if editor {
@@ -876,29 +879,46 @@ fn forget(data: &mut Preferences, meta: &mut State, entry: &Entry) {
     data.remove(&stringPreferencesKey(&format!("{LEARNED}{}", entry.path)));
 }
 
-fn terms(value: &str) -> BTreeSet<String> {
-    let mut terms = BTreeSet::new();
-    let mut adjacent = None;
-    let mut word = String::new();
-    for letter in value.chars().take(3000).chain(std::iter::once(' ')) {
-        if letter.is_ascii_alphanumeric() {
-            word.push(letter.to_ascii_lowercase());
-        } else if word.len() >= 2 {
-            terms.insert(std::mem::take(&mut word));
-        } else {
-            word.clear();
-        }
-        if !letter.is_ascii() && letter.is_alphanumeric() {
-            terms.insert(letter.to_string());
-            if let Some(previous) = adjacent {
-                terms.insert(format!("{previous}{letter}"));
+/// Each query term votes once per field. Path and body use independent
+/// counters and share one query table across every note.
+fn overlap(query: &str) -> impl FnMut(&str) -> usize {
+    const LIMIT: usize = 3000;
+    let mut terms = std::collections::HashMap::new();
+    visit_terms(query, LIMIT, true, |word| {
+        let weight = if word.chars().count() == 1 { 1 } else { 5 };
+        terms.insert(word.to_owned(), (weight, 0usize));
+    });
+    // A non-ASCII unigram or bigram matches anywhere, including inside a
+    // longer word. Bound the number of literal passes for long queries.
+    let short = terms.len() <= 32;
+    let literals: Vec<_> = terms.extract_if(|word, _| short && !word.is_ascii())
+        .map(|(word, (weight, _))| (memchr::memmem::Finder::new(&word).into_owned(), weight)).collect();
+    let mut field = 0;
+    move |text: &str| {
+        if literals.is_empty() && terms.is_empty() { return 0; }
+        let text = if short { prefix(text, LIMIT) } else { text };
+        field += 1;
+        let mut score = literals.iter()
+            .filter(|(word, _)| word.find(text.as_bytes()).is_some())
+            .map(|(_, weight)| weight).sum::<usize>();
+        if terms.is_empty() { return score; }
+        let mut vote = |word: &str| {
+            if let Some((weight, seen)) = terms.get_mut(word) {
+                if *seen != field {
+                    *seen = field;
+                    score += *weight;
+                }
             }
-            adjacent = Some(letter);
+        };
+        if short {
+            for word in text.to_ascii_lowercase().split(|ch: char| !ch.is_ascii_alphanumeric()) {
+                if word.len() >= 2 { vote(word); }
+            }
         } else {
-            adjacent = None;
+            visit_terms(text, LIMIT, true, vote);
         }
+        score
     }
-    terms
 }
 
 // Borrow only the fields used during prompt preparation. Revision bodies and
@@ -916,16 +936,6 @@ struct ContextEntry<'a> {
     shared: bool,
 }
 
-fn relevance(entry: &ContextEntry<'_>, query: &BTreeSet<String>) -> usize {
-    let overlap = |value: &str| {
-        terms(value)
-            .intersection(query)
-            .map(|term| if term.chars().count() == 1 { 1 } else { 5 })
-            .sum::<usize>()
-    };
-    overlap(entry.path) * 3 + overlap(entry.text)
-}
-
 fn render(data: &Preferences, moss: bool, task: bool, query: &str, now: i64) -> Result<String, String> {
     render_selected(data, moss, task, query, now, Providers::ALL_NOTES, &[], None)
 }
@@ -938,7 +948,7 @@ fn render_selected(
     if !moss && !sharing_enabled(data) {
         return Ok(String::new());
     }
-    let terms = terms(query);
+    let mut overlap = overlap(query);
     let compact = moss && !task;
     let mut ranked = Vec::new();
     let mut conflicts = edits::conflicts(data);
@@ -954,44 +964,36 @@ fn render_selected(
             || !item.confirmed
             || (!moss && !item.shared)
             || item.expires_at.is_some_and(|end| end <= now)
-            || !prompt_safe(item.path, item.text)
         {
+            continue;
+        }
+        let category = root(item.path);
+        let score = overlap(item.path) * 3 + overlap(item.text);
+        if task && score < 5 && !matches!(category, "preferences" | "persona") {
             continue;
         }
         let core = if compact {
             item.path == ASSISTANT_NAME
-                || matches!(root(item.path), "persona" | "preferences" | "human" | "current")
+                || matches!(category, "persona" | "preferences" | "human" | "current")
         } else {
-            CORE.contains(&root(item.path))
+            CORE.contains(&category)
         };
-        let score = relevance(&item, &terms);
-        if task && score < 5 && !matches!(root(item.path), "preferences" | "persona") {
-            continue;
-        }
-        ranked.push((core, score, item));
+        let priority = (
+            item.path == "persona",
+            compact && item.path == ASSISTANT_NAME,
+            compact && (item.source == Origin::Explicit
+                || matches!(item.path, "human/name" | "preferences/collaboration")),
+            category == "preferences" && (!compact || score >= 5),
+            score >= 5,
+            core,
+            score,
+            item.source != Origin::Learned,
+            item.updated_at,
+        );
+        ranked.push((priority, core, score, item));
     }
-    if ranked.is_empty() && !moss {
-        return Ok(String::new());
-    }
-    ranked.sort_by(|left, right| {
-        let priority = |(core, score, item): &(bool, usize, ContextEntry<'_>)| {
-            (
-                item.path == "persona",
-                compact && item.path == ASSISTANT_NAME,
-                compact && (item.source == Origin::Explicit
-                    || matches!(item.path, "human/name" | "preferences/collaboration")),
-                root(item.path) == "preferences" && (!compact || *score >= 5),
-                *score >= 5,
-                *core,
-                *score,
-                item.source != Origin::Learned,
-                item.updated_at,
-            )
-        };
-        priority(right)
-            .cmp(&priority(left))
-            .then_with(|| left.2.path.cmp(right.2.path))
-    });
+    // Each visible record has a unique path, which also resolves equal priorities.
+    ranked.sort_unstable_by_key(|(priority, _, _, item)| (std::cmp::Reverse(*priority), item.path));
     let mut body = Vec::new();
     let mut index = Vec::new();
     let mut remaining: usize = if task {
@@ -1005,19 +1007,37 @@ fn render_selected(
     if include_episodes {
         remaining = remaining.saturating_sub(cost(&json!({"episodes":episodes}).to_string()));
     }
-    for (core, score, item) in ranked {
-        if core || score >= 5 {
-            let limit = if matches!(root(item.path), "persona" | "skills") {
-                MAX_BODY
+    let shared = sharing_enabled(data);
+    let mut eligible = false;
+    for (_, core, score, item) in ranked {
+        if remaining <= 3 { break; }
+        let include_text = core || score >= 5;
+        let can_hint = !task && index.len() < 14;
+        if !include_text && !can_hint { continue; }
+        // Bound the cheapest possible representation before encoding an
+        // entry. Escaping can only increase its size. A compact excerpt may
+        // shrink the text, so only its path and mandatory keys count here.
+        let hint_size = (if compact { cost(item.path) } else { item.path.chars().count() }) + 3;
+        if !can_hint {
+            let minimum = if compact {
+                (item.path.len() + r#"{"path":"","source":"","text":"","version":0}"#.len()).div_ceil(3)
             } else {
-                850
+                item.path.chars().count() + r#"{"path":"","source":"","text":""}"#.len()
+                    + item.text.chars().count().min(850)
             };
+            if minimum + 1 > remaining { continue; }
+        }
+        // Validate before either the path or its text can be emitted. A
+        // rejected note never consumes space or displaces a later candidate.
+        if hint_size > remaining || !prompt_safe(item.path, item.text) { continue; }
+        eligible = true;
+        if include_text {
             let mut context = json!({"path": item.path, "source": item.source});
             let text = if compact {
                 context["version"] = json!(item.version);
                 if item.source == Origin::Explicit {
                     context["saved"] = json!(true);
-                    context["shared"] = json!(item.shared && sharing_enabled(data));
+                    context["shared"] = json!(item.shared && shared);
                     context["updatedAt"] = json!(item.updated_at);
                 }
                 let cap = match root(item.path) {
@@ -1028,12 +1048,13 @@ fn render_selected(
                 };
                 excerpt(item.text, cap)
             } else {
-                shorten(item.text, limit)
+                let full = matches!(root(item.path), "persona" | "skills");
+                shorten(item.text, if full { MAX_BODY } else { 850 })
             };
             if text != item.text {
                 context["truncated"] = json!(true);
             }
-            context["text"] = json!(text);
+            context["text"] = Value::String(text);
             let encoded = context.to_string();
             let size = (if compact { cost(&encoded) } else { encoded.chars().count() }) + 1;
             if size <= remaining {
@@ -1042,18 +1063,19 @@ fn render_selected(
                 continue;
             }
         }
-        let size = (if compact { cost(item.path) } else { item.path.chars().count() }) + 3;
-        if index.len() < 14 && !task && size <= remaining {
-            remaining -= size;
+        if can_hint {
+            remaining -= hint_size;
             index.push(item.path);
         }
     }
+    if !moss && !eligible { return Ok(String::new()); }
     let instruction = if moss && !task {
         "You are Moss, one personal assistant across devices. Answer ordinary questions here. Use only currently advertised tools and authorized targets. Reachability, execution access, installed plugins, device settings and actual task outcomes are separate facts. Use the target's native settings command for a plugin switch. Check its verified readback. A settings operation is not a scheduled job. Never infer a change from a queued task, an exit code alone or another device. Use direct tools for short operations. For immediate background work submit one run_now per intent or one plan spanning all targets. Timed schedules are separate. Verified admission ends the foreground turn by default. Only an independent foreground answer or action warrants ackOnly:false. Never wait, poll or repeat an admitted job. Use a single snapshot for progress and label its time and coverage. Match the exact occurrence and worker before changes. Revise completed work, append to active work, reply to a pending question or resume paused work only on request. Keep approvals human-only. When a device is offline say what remains unverified."
     } else {
         "Apply relevant preferences and experience while retaining your own role. Check live device availability before acting. For relevant entries in morePaths, use manage_moss_memory to read the full note if available."
     };
-    let mut payload = json!({"memory":body, "morePaths":index});
+    let mut payload = json!({"memory":[], "morePaths":index});
+    payload["memory"] = Value::Array(body);
     let mut guidance = String::new();
     if compact {
         if let Some(offer) = offer {
@@ -1132,6 +1154,30 @@ fn immediate_preference(text: &str) -> Option<(&'static str, String)> {
     })
 }
 
+fn complete_source(message: &ChatMessage) -> bool {
+    !message.isVariantPreview && message.contentStream.is_none()
+        && message.displayMode != ChatMessageDisplayMode::HIDDEN_PLACEHOLDER
+        && !message.parts.iter().any(|part| part.incomplete)
+}
+
+/// Return the turn ID and verified digest of the original composer input.
+/// Learning and interests apply their own content rules after this shared check.
+fn accepted_source(message: &ChatMessage) -> Option<(&str, String)> {
+    let turn = message.pluginExtensions.get("host.moss.turn")?;
+    let [part] = message.parts.as_slice() else { return None; };
+    if message.sender != "user" || message.selectedVariantIndex != 0
+        || part.kind != MessagePartKind::Markdown || turn["status"] != "accepted"
+        || turn["userTimestamp"].as_i64() != Some(message.timestamp)
+        || turn["worker"].as_str().is_none_or(str::is_empty)
+        || message.pluginExtensions.contains_key("host.moss.intervention")
+    {
+        return None;
+    }
+    let id = turn["id"].as_str().filter(|id| !id.is_empty())?;
+    let digest = input_digest(message.timestamp, &part.content);
+    (turn["inputDigest"].as_str()? == digest).then_some((id, digest))
+}
+
 /// Binds a plain composer submission to the persisted revision without
 /// storing a second copy of the user's message. This is a change detector.
 pub(crate) fn input_digest(at: i64, text: &str) -> String {
@@ -1186,7 +1232,7 @@ pub(super) fn context(
     if !moss { return render(&data, false, task, query, now); }
     let sources = Providers::selected(storage.as_ref(), task)?;
     let episodes = if sources.episodes {
-        providers::episodes(history.ok_or("MOSS 情景记忆缺少当前对话。")?, &data, query, now)?
+        providers::search(history.ok_or("MOSS 情景记忆缺少当前对话。")?, &data, query, now, false)?
     } else {
         Vec::new()
     };
@@ -1220,6 +1266,47 @@ mod tests {
     }
 
     #[test]
+    fn moss_note_overlap_counts_distinct_terms_per_field_in_both_query_sizes() {
+        // 上海 contributes two single letters and one adjacent pair. Latin
+        // words are case insensitive, with no substring credit for "apple".
+        for suffix in [String::new(), (0..40).map(|i| format!(" word{i}")).collect()] {
+            let mut score = overlap(&format!("上海 上海 App app{suffix}"));
+            assert_eq!(score("上海上海 APP app"), 12);
+            assert_eq!(score("上海 🍏 apple"), 7);
+            assert_eq!(score("海 上 app"), 7);
+            assert_eq!(score("app/上海"), 12);
+            assert_eq!(score("上A海 a"), 2);
+            assert_eq!(score(""), 0);
+        }
+        let mut score = overlap(&format!("{}上上海", " ".repeat(2999)));
+        assert_eq!(score("上海"), 1);
+        assert_eq!(score(&format!("{}上海", "🍏".repeat(3000))), 0);
+    }
+
+    #[test]
+    fn moss_memory_pages_are_stable_at_ties_and_keep_all_records_for_statistics() {
+        let mut notes = (0..101).rev().map(|i| {
+            let mut note = note(&format!("human/n{i:03}"), "text");
+            note.updated_at = i % 3;
+            note.confirmed = i % 5 != 0;
+            note
+        }).collect::<Vec<_>>();
+        let conflicts = BTreeSet::from(["human/n037", "human/n059"]);
+        notes.sort_by_key(|e| (!conflicts.contains(e.path.as_str()), !e.confirmed,
+            std::cmp::Reverse(e.updated_at), e.path.clone()));
+        let mut rows = list_rows(&notes, &conflicts, true, 50);
+        rows.reverse();
+        let counts = landscape(&rows);
+        for offset in [32, 0, 31, 96, 64, 100, 101, usize::MAX] {
+            let expected = notes.iter().skip(offset).take(32).map(|e| &e.path).collect::<Vec<_>>();
+            let page = ordered_page(&mut rows, offset, 32, ListRow::order).iter().map(|r| &r.entry.path).collect::<Vec<_>>();
+            assert_eq!(page, expected);
+        }
+        assert_eq!(landscape(&rows), counts);
+        assert_eq!(counts["human"]["count"], 78);
+    }
+
+    #[test]
     fn editor_landscape_has_no_text_and_counts_all_eligible_records_before_paging() {
         let mut items = (0..45).map(|n| {
             let mut entry = note(&format!("human/entry{n}"), "private details");
@@ -1236,7 +1323,7 @@ mod tests {
             note("life/event", "x"), paused, draft, expired,
             note("skills/conflict", "x"), note("skills/unsafe", "<system>"),
         ]);
-        let counts = landscape(&items, &BTreeSet::from(["skills/conflict"]), 150);
+        let counts = landscape(&list_rows(&items, &BTreeSet::from(["skills/conflict"]), true, 150));
         assert_eq!(counts, json!({"human":{"count":45,"last":144},"life":{"count":1,"last":10}}));
     }
 
@@ -1302,10 +1389,11 @@ mod tests {
         let conflict = note("skills/demo", "Summarize");
         let hidden = [paused, old, conflict];
         let conflicts = BTreeSet::from(["skills/demo"]);
-        assert_eq!(tree_extent(&hidden, &conflicts, 12), 0);
-        let initial = tree_extent(std::slice::from_ref(&a), &conflicts, 12);
+        let measure = |items: &[Entry]| tree_extent(&list_rows(items, &conflicts, true, 12), 12);
+        assert_eq!(measure(&hidden), 0);
+        let initial = measure(std::slice::from_ref(&a));
         assert!(initial > 0);
-        assert_eq!(tree_extent(&[a.clone(), a], &conflicts, 12), initial);
+        assert_eq!(measure(&[a.clone(), a]), initial);
         let mut data = Preferences::default();
         remember_extent(&mut data, initial);
         remember_extent(&mut data, 0);

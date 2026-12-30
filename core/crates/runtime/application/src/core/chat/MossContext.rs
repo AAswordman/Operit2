@@ -15,6 +15,7 @@ use operit_util::AppLogger::AppLogger;
 
 #[path = "MossHistoryRetrieval.rs"]
 mod retrieval;
+pub(crate) use retrieval::{ordered_page, visit_terms};
 
 const HISTORY_ROWS: usize = operit_store::repository::ChatHistoryManager::MOSS_PROMPT_ROWS as usize;
 const RECENT_MESSAGES: usize = 24;
@@ -29,51 +30,57 @@ pub(crate) fn load(history: &ChatHistoryManager) -> Result<Vec<ChatMessage>, Str
 }
 
 pub(crate) fn cost(text: &str) -> usize {
-    // ChatUtils counts CJK and Latin. The byte bound also covers other scripts.
-    (ChatUtils::estimate_token_count(text) as usize).max(text.len().div_ceil(3))
+    // The byte bound always dominates the quarter-token estimate for ASCII.
+    let bytes = text.len().div_ceil(3);
+    if text.is_ascii() { bytes } else { bytes.max(ChatUtils::estimate_token_count(text) as usize) }
+}
+
+// A long result can exceed the byte bound by megabytes. Only count characters
+// if it could still fit, and carry the exact cost into the caller's budget.
+fn fitted_cost(text: &str, budget: usize) -> Option<usize> {
+    (text.len().div_ceil(3) <= budget).then(|| cost(text)).filter(|&size| size <= budget)
 }
 
 pub(crate) fn excerpt(text: &str, budget: usize) -> String {
-    if cost(text) <= budget {
-        return text.to_owned();
-    }
-    let mut head = String::new();
-    let mut tail = Vec::new();
-    let allowance = budget.saturating_sub(3);
-    // Use conservative quarter-token weights when splitting UTF-8 text.
+    if fitted_cost(text, budget).is_some() { text.to_owned() } else { clip(text, budget) }
+}
+
+fn clip(text: &str, budget: usize) -> String {
+    // Conservative quarter-token weights, three parts head to one part tail.
     let weight = |ch: char| if ch.is_ascii() { 2usize } else { 6 };
-    let mut left = allowance * 3;
+    let mut right = budget.saturating_sub(3);
+    let mut left = right * 3;
+    let mut head = 0;
     for ch in text.chars() {
         if left < weight(ch) { break; }
-        head.push(ch);
+        head += ch.len_utf8();
         left -= weight(ch);
     }
-    let mut right = allowance;
+    let mut tail = text.len();
     for ch in text.chars().rev() {
         if right < weight(ch) { break; }
-        tail.push(ch);
+        tail -= ch.len_utf8();
         right -= weight(ch);
     }
-    head.push('…');
-    head.extend(tail.into_iter().rev());
-    head
+    [&text[..head], "…", &text[tail..]].concat()
 }
 
 /// Preserve the locator, including the original node, without replaying a past
 /// attachment body. The active submission is appended after this projection.
-fn history_text(mut text: String) -> String {
+fn history_text<'a>(text: impl Into<std::borrow::Cow<'a, str>>) -> std::borrow::Cow<'a, str> {
+    let mut text = text.into();
     if text.contains("<attachment") {
         for (start, end) in ChatMarkupRegex::attachment_ranges(&text).into_iter().rev() {
             if text[start..end].ends_with("/>") { continue; }
             if let Some(open) = text[start..end].find('>') {
                 let body = start + open + 1;
-                text.replace_range(body..end, "</attachment>");
+                text.to_mut().replace_range(body..end, "</attachment>");
             }
         }
     }
     if text.contains("<link") {
-        text = MediaLinkParser::replace_image_links(&text, |_| "[image]".into());
-        text = MediaLinkParser::replace_media_links(&text, |kind, _| format!("[{kind}]"));
+        let images = MediaLinkParser::replace_image_links(&text, |_| "[image]".into());
+        text = MediaLinkParser::replace_media_links(&images, |kind, _| format!("[{kind}]")).into();
     }
     text
 }
@@ -141,45 +148,48 @@ pub(crate) fn project_for_input(
     let mut recent = Vec::new();
     let mut older = Vec::new();
     let mut previous = String::new();
-    let mut rolling = false;
+    // Leave space for the question that prompted even a very long reply.
+    let cap = (recent_limit / 2).saturating_sub(TURN_COST);
     for (index, mut message) in messages.into_iter().rev().enumerate() {
         if message.sender == "summary" {
-            previous = history_text(message.displayText());
+            previous = history_text(message.displayText()).into_owned();
             continue;
         }
         if index >= HISTORY_ROWS { continue; }
-        let text = if message.sender == "ai" { final_text(&message) } else { message.displayText() };
-        if text.trim().is_empty() { continue; }
-        let text = history_text(text);
-        let timestamp = message.timestamp;
-        message.replace_with_markdown(text);
-        // Apply participant isolation and speaker labeling before producing
-        // excerpts. Never expose another participant's tool results.
-        let notice = message.sender == "ai" && (message.pluginExtensions.contains_key("host.moss.schedule")
-            || message.pluginExtensions.contains_key("host.moss.intervention"));
-        let turns = if notice {
-            vec![PromptTurn::new(PromptTurnKind::ASSISTANT, message.displayText())]
-        } else {
-            AIMessageManager::getMemoryFromMessages(vec![message], configuration)?
+        let ai = message.sender == "ai";
+        let text = match message.parts.as_mut_slice() {
+            [part] if part.kind == MessagePartKind::Markdown && !(ai && part.incomplete) =>
+                std::mem::take(&mut part.content),
+            _ if ai => final_text(&message),
+            _ => message.displayText(),
         };
-        for turn in turns {
-            let text = if turn.parts.is_empty() { turn.content } else {
-                turn.parts.into_iter().map(|part| part.content).collect::<String>()
-            };
-            // Leave space for the question that prompted even a very long reply.
-            let cap = recent_limit / 2;
-            let size = cost(&text).min(cap.saturating_sub(TURN_COST)) + TURN_COST;
-            if recent.len() >= RECENT_MESSAGES || (!recent.is_empty() && size > remaining) {
-                rolling = true;
-            }
-            if rolling || remaining <= TURN_COST || cap <= TURN_COST {
-                older.push((turn.kind, timestamp, text));
+        if text.trim().is_empty() { continue; }
+        let text = history_text(text).into_owned();
+        let timestamp = message.timestamp;
+        let notice = ai && (message.pluginExtensions.contains_key("host.moss.schedule")
+            || message.pluginExtensions.contains_key("host.moss.intervention"));
+        let turn = if notice {
+            PromptTurn::new(PromptTurnKind::ASSISTANT, text)
+        } else {
+            let Some(turn) = AIMessageManager::speaker_turn(message, configuration, Some(text))? else { continue; };
+            turn
+        };
+        // Once a turn rolls into the digest, older rows need no token counts.
+        let room = remaining.saturating_sub(TURN_COST);
+        if older.is_empty() && recent.len() < RECENT_MESSAGES && cap > 0 && room > 0 {
+            if let Some(size) = fitted_cost(&turn.content, cap.min(room)) {
+                remaining -= size + TURN_COST;
+                recent.push(turn);
                 continue;
             }
-            let text = excerpt(&text, remaining.min(cap).saturating_sub(TURN_COST));
-            remaining = remaining.saturating_sub(cost(&text) + TURN_COST);
-            recent.push(PromptTurn::new(turn.kind, text));
+            if cap <= room {
+                let text = clip(&turn.content, cap);
+                remaining = remaining.saturating_sub(cost(&text) + TURN_COST);
+                recent.push(PromptTurn::new(turn.kind, text));
+                continue;
+            }
         }
+        older.push((turn.kind, timestamp, turn.content));
     }
     let mut history = Vec::new();
     let (digest, matched) = retrieval::digest(&older, &previous, input, digest_limit);
@@ -263,8 +273,7 @@ fn history_page(
         cursor = Some(message.timestamp);
         if message.displayMode == ChatMessageDisplayMode::HIDDEN_PLACEHOLDER
             || !matches!(message.sender.as_str(), "user" | "ai") { continue; }
-        let text = if message.sender == "user" { message.displayText() } else { final_text(message) };
-        let text = history_text(text);
+        let text = || history_text(if message.sender == "user" { message.displayText() } else { final_text(message) });
         let same_author = message.sender == "ai" && message.pluginExtensions
             .get(owner).and_then(|v| v["participantId"].as_str()) == Some(author);
         let turn_usage = (same_author && (message.inputTokens > 0 || message.outputTokens > 0))
@@ -274,31 +283,32 @@ fn history_page(
                 "uncachedInput":(message.inputTokens - message.cachedInputTokens).max(0),
                 "output":message.outputTokens,
             }));
-        let results: Vec<_> = message.parts.iter().filter(|part| {
+        let mut results = message.parts.iter().filter(|part| {
             same_author && part.kind == MessagePartKind::ToolResult && !part.incomplete
                 && part.toolName.as_deref().is_some_and(|name| !name.is_empty() && name != MOSS_MEMORY_TOOL_NAME)
-        }).collect();
+        });
         if exact {
             let result = match sequence {
                 Some(index) => {
-                    let part = results.iter().find(|part| part.sequence == index)
+                    let part = results.find(|part| part.sequence == index)
                         .ok_or("That tool result is unavailable to this participant.")?;
-                    history_text(part.attributes.get("model_content").unwrap_or(&part.content).clone())
+                    history_text(part.attributes.get("model_content").unwrap_or(&part.content).as_str())
                 }
-                None => text,
+                None => text(),
             };
-            let page: String = result.chars().skip(offset).take(1600).collect();
-            let next = offset.saturating_add(page.chars().count());
-            return Ok(json!({"timestamp": message.timestamp, "sequence": sequence, "text": page, "turnUsage":turn_usage,
-                "nextOffset": (next < result.chars().count()).then_some(next)}));
+            let mut chars = result.chars().skip(offset);
+            let page: String = chars.by_ref().take(1600).collect();
+            let next = chars.next().map(|_| offset + 1600);
+            return Ok(json!({"timestamp": message.timestamp, "sequence": sequence, "text": page,
+                "turnUsage":turn_usage, "nextOffset":next}));
         }
-        if text.is_empty() && results.is_empty() { continue; }
+        let text = text();
         let hit = retrieval::locate(&text, filter);
         let text_matches = filter.is_empty() || hit.is_some();
-        let tools: Vec<_> = results.iter().filter(|part| text_matches
+        let tools: Vec<_> = results.filter(|part| text_matches
             || part.toolName.as_ref().is_some_and(|name| retrieval::locate(name, filter).is_some()))
             .take(8).map(|part| json!({"sequence": part.sequence, "name": part.toolName})).collect();
-        if !text_matches && tools.is_empty() { continue; }
+        if tools.is_empty() && (!text_matches || text.is_empty()) { continue; }
         matches.push(json!({"timestamp":message.timestamp, "speaker":message.sender, "turnUsage":turn_usage,
             "text":retrieval::snippet(&text, hit, 105), "results":tools}));
         if matches.len() == 5 { break; }
@@ -313,6 +323,27 @@ mod tests {
     use super::*;
     use operit_model::MessagePart::MessagePart;
     use serde_json::json;
+
+    #[test]
+    fn moss_exact_pages_count_unicode_scalars_and_stop_on_the_last_full_page() {
+        for n in [0, 1599, 1600, 1601, 3200, 3201] {
+            let text = "🌱中a".chars().cycle().take(n).collect::<String>();
+            let row = ChatMessage::new_with_markdown_timestamp("user".into(), text.clone(), 42);
+            let mut joined = String::new();
+            let mut offset = 0;
+            loop {
+                let got = history_page(std::slice::from_ref(&row), "owner", "p", "", true, None, offset).unwrap();
+                joined.push_str(got["text"].as_str().unwrap());
+                if offset + 1600 >= n {
+                    assert!(got["nextOffset"].is_null());
+                    break;
+                }
+                offset += 1600;
+                assert_eq!(got["nextOffset"], offset);
+            }
+            assert_eq!(joined, text);
+        }
+    }
 
     #[test]
     fn recall_pages_are_scoped_to_the_selected_participant_and_model_view() {

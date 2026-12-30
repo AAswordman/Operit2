@@ -365,6 +365,35 @@ fn moss_deliveries_use_the_current_variant_and_an_exclusive_cursor() {
 }
 
 #[test]
+fn moss_sparse_review_loads_only_requested_selected_parts_in_one_snapshot() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (history, _, _) = workspaceMetadataFixture("moss-sparse");
+    history.ensureMossChat("desktop").unwrap();
+    assert_eq!(history.moss_latest_timestamp().unwrap(), 0);
+    let message = |at, text: &str| ChatMessage::new_with_markdown_timestamp("ai".into(), text.into(), at);
+    for (at, text) in [(1, "first"), (30, "unrelated"), (90, "base")] {
+        history.addMessage(MOSS_CHAT_ID.into(), message(at, text)).unwrap();
+    }
+    history.addMessageVariant(MOSS_CHAT_ID.into(), 30, message(30, "unused")).unwrap();
+    history.addMessageVariant(MOSS_CHAT_ID.into(), 90, message(90, "selected")).unwrap();
+    let ids = [90, 1, 90, 25];
+    let snapshot = history.messageDao.selected_snapshot(MOSS_CHAT_ID, &ids).unwrap();
+    assert_eq!(snapshot.messages.len(), 2);
+    assert_eq!(snapshot.variants.len(), 1);
+    assert_eq!(snapshot.parts.iter().map(|p| p.content.as_str()).collect::<Vec<_>>(), ["first", "selected"]);
+    let rows = history.loadMessagesByTimestamp(MOSS_CHAT_ID, &ids).unwrap();
+    assert_eq!(rows[1].selectedVariantIndex, 1);
+    assert_eq!(rows[1].variantCount, 2);
+    assert_eq!(rows[1].displayText(), "selected");
+    assert!(history.loadMessagesByTimestamp(MOSS_CHAT_ID, &[]).unwrap().is_empty());
+    assert_eq!(history.moss_latest_timestamp().unwrap(), 90);
+    let mut hidden = message(100, "pending");
+    hidden.displayMode = operit_model::ChatMessageDisplayMode::ChatMessageDisplayMode::HIDDEN_PLACEHOLDER;
+    history.addMessage(MOSS_CHAT_ID.into(), hidden).unwrap();
+    assert_eq!(history.moss_latest_timestamp().unwrap(), 100);
+}
+
+#[test]
 fn moss_prompt_reads_selected_final_markdown_without_altering_the_journal() {
     let _guard = DATABASE_MUTEX.lock().unwrap();
     let (manager, _, _) = workspaceMetadataFixture("moss-prompt");
@@ -387,6 +416,13 @@ fn moss_prompt_reads_selected_final_markdown_without_altering_the_journal() {
     assert_eq!(snapshot.iter().map(ChatMessage::displayText).collect::<Vec<_>>(),
         vec!["checkpoint", "recent", "done"]);
     assert_eq!(snapshot[2].parts.len(), 1);
+    // Episode lookup counts both speakers before filtering, and stops at the
+    // same summary even if there is room left in the window.
+    let inputs = manager.moss_recent_inputs(40).unwrap();
+    assert_eq!(inputs, snapshot[1..2]);
+    assert!(manager.moss_window(40, 1, true).unwrap().is_empty());
+    assert_eq!(manager.moss_window(40, 2, true).unwrap(), inputs);
+    assert!(manager.moss_recent_inputs(20).unwrap().is_empty());
     manager.addMessageVariant(MOSS_CHAT_ID.into(), 40,
         ChatMessage::new_with_markdown_timestamp("ai".into(), "revised".into(), 40)).unwrap();
     let updated = manager.loadMossPromptMessages(i64::MAX, 1).unwrap();

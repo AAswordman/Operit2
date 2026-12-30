@@ -31,10 +31,8 @@ pub(super) fn occurrence(message: &ChatMessage) -> Option<(i64, String)> {
 }
 
 fn revision(message: &ChatMessage) -> Option<String> {
-    if message.contentStream.is_some() || message.isVariantPreview
-        || message.displayMode == ChatMessageDisplayMode::HIDDEN_PLACEHOLDER
+    if !complete_source(message)
         || message.pluginExtensions.get(PRESENTATION_EXTENSION).is_some_and(|p| p["pending"] == true)
-        || message.parts.iter().any(|part| part.incomplete)
     {
         return None;
     }

@@ -104,7 +104,7 @@ fn load(data: &Preferences) -> Result<Book, Error> {
     let Some(value) = data.get(&stringPreferencesKey(RECORD)) else {
         return Ok(Book::default());
     };
-    let book: Book = serde_json::from_value(value.clone())?;
+    let book = Book::deserialize(value)?;
     for (key, item) in &book.items {
         if item.id != *key
             || item.version == 0

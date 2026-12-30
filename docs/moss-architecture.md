@@ -326,6 +326,8 @@ stateDiagram-v2
 
 ## 8. 记忆、上下文与学习的边界
 
+主对话有三条读取路径。[请求窗口](moss-context.md#请求视图)读取选中版本的最终答复、摘要和近期消息。[情景回忆](moss-memory.md#情景回忆的检索顺序)只用可核验的用户原话。整理任务按时间戳复核原记录，在同一个 SQLite 事务内读取点名消息、版本元数据和选中版本的片段。两个复核点相隔数月时，中间的工具输出不参与这次读取。
+
 - **长期关注。** [MossInterests](../core/crates/runtime/application/src/services/MossInterests.rs) 使用 [本机版本存储](../core/crates/persistence/store/src/MossInterestStore.rs)，主对话和独立 CLI 共用复评逻辑。候选只能在许可的前台交互中领取，单次假设与历史回顾不改变长期决定。它没有独立的调度线程。
 - **回忆原文。** [情景检索](../core/crates/runtime/application/src/services/MossArchiveRecall.rs) 在用户明确回顾时可跨过摘要与近期窗口。[索引](../core/crates/persistence/store/src/repository/MossRecallIndex.rs) 随当前身份的聊天仓库存在，保存词项摘要、提交摘要和位置。每次命中都重新读原文、核对选中版本和隐私限制。改名记录也必须有效。
 - **学习范围。** [MossLearningPolicy](../core/crates/runtime/application/src/services/MossLearningPolicy.rs) 分别限制偏好、项目经验的起点与会话修订。项目可独立开启，使用原有验证条件。学习总开关、可读取来源、普通对话共享和 Space 数据同步可分别决定。

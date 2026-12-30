@@ -24,6 +24,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 heic-rs = { version = "0.1.4", default-features = false }
 json5.workspace = true
 md-5 = "0.10"
+memchr = "2"
 operit-host-api = { path = "../../foundation/host-api" }
 operit-route-macros = { path = "../../node/route-macros" }
 operit-rslink-runtime = { path = "../../rslink/runtime" }

@@ -57,6 +57,30 @@ impl MessageDao {
         })
     }
 
+    /// Sparse reads (e.g. two MOSS reviews months apart) must not load the
+    /// interval between the requested rows. Retain the variant count but only
+    /// deserialize parts of the selected revision, all under the same snapshot.
+    pub(crate) fn selected_snapshot(&self, chat: &str, times: &[i64]) -> Result<MessageSnapshot, SqliteStoreError> {
+        let slots = vec!["?"; times.len()].join(",");
+        let mut params = sqliteParams![chat];
+        params.extend(times.iter().map(crate::SqliteStore::toSqliteValue));
+        self.store.transaction(|tx| {
+            let messages = tx.queryRows(&format!(
+                "SELECT * FROM messages WHERE chatId = ? AND timestamp IN ({slots}) ORDER BY timestamp"
+            ), params.clone())?.iter().map(mapMessageEntity).collect::<Result<_, _>>()?;
+            let variants = tx.queryRows(&format!(
+                "SELECT * FROM message_variants WHERE chatId = ? AND messageTimestamp IN ({slots})"
+            ), params.clone())?.iter().map(mapMessageVariantEntity).collect::<Result<_, _>>()?;
+            let parts = tx.queryRows(&format!(
+                "SELECT p.* FROM messages m CROSS JOIN message_parts p
+                    ON p.chatId = m.chatId AND p.messageTimestamp = m.timestamp AND p.variantIndex = m.selectedVariantIndex
+                 WHERE m.chatId = ? AND m.timestamp IN ({slots})
+                 ORDER BY m.timestamp, p.sequence"
+            ), params)?.iter().map(mapMessagePartEntity).collect::<Result<_, _>>()?;
+            Ok(MessageSnapshot { messages, variants, parts })
+        })
+    }
+
     /// Reads one unfiltered, timestamp-ordered interval of a single chat in this transaction.
     pub(crate) fn getSnapshotInTransaction(
         transaction: &mut SqliteTransaction<'_>,

@@ -24,12 +24,17 @@ fn testPaths(name: &str) -> RuntimeStorePaths {
     RuntimeStorePaths::default()
 }
 
-/// Opens an isolated database through the shared runtime host test fixture.
-pub(crate) fn openTestStore(name: &str) -> (RuntimeStorePaths, Arc<AppDatabase>, SqlChatSyncStore) {
+/// Migration fixtures need the physical schema before sync installs its indexes.
+pub(crate) fn openTestDatabase(name: &str) -> (RuntimeStorePaths, Arc<AppDatabase>) {
     AppDatabase::closeDatabase();
     let paths = testPaths(name);
     crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost()).initialize().unwrap();
     let database = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
+    (paths, database)
+}
+
+pub(crate) fn openTestStore(name: &str) -> (RuntimeStorePaths, Arc<AppDatabase>, SqlChatSyncStore) {
+    let (paths, database) = openTestDatabase(name);
     let syncStore = SqlChatSyncStore::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.clone(), &database).unwrap();
     (paths, database, syncStore)
 }
@@ -1672,7 +1677,10 @@ fn large_sql_export_uses_bounded_entity_lookups_after_reopen() {
     drop(store);
     let _reopened = SqlChatSyncStore::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths, &database).unwrap();
     let connection = rusqlite::Connection::open_in_memory().unwrap();
-    for row in database.store().queryRows("SELECT sql FROM sqlite_master WHERE tbl_name='sync_sql_operations' AND sql IS NOT NULL ORDER BY type DESC",vec![]).unwrap() {
+    // Only the table and its indexes participate in this read plan. Receipt
+    // triggers belong to the complete journal and require additional tables.
+    for row in database.store().queryRows("SELECT sql FROM sqlite_master WHERE tbl_name='sync_sql_operations'
+        AND type IN ('table','index') AND sql IS NOT NULL ORDER BY type DESC",vec![]).unwrap() {
         connection.execute_batch(&row.get::<_,String>(0).unwrap()).unwrap();
     }
     connection.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<30000)

@@ -4,16 +4,13 @@ use super::*;
 // A drawing parameter for the local editor only. The data store merges keys
 // independently, so an older, disconnected editor cannot retract a milestone.
 // No per-message IDs, text, timestamps or topic names are recorded here.
-pub(super) fn tree_extent(items: &[Entry], conflicts: &BTreeSet<&str>, now: i64) -> u16 {
+pub(super) fn tree_extent(items: &[ListRow<'_>], now: i64) -> u16 {
     let mut topics = BTreeSet::new();
     let mut days = BTreeSet::new();
     let mut learned = 0usize;
-    for item in items {
+    for item in items.iter().filter_map(ListRow::active) {
         let topic = root(&item.path);
-        if conflicts.contains(item.path.as_str())
-            || !item.visible(true, now)
-            || item.feedback.as_ref().is_some_and(|f| !f.helpful)
-            || matches!(topic, "devices" | "current" | "routes" | "pending")
+        if matches!(topic, "devices" | "current" | "routes" | "pending")
             || item.path == GREETING
             || item.path == ASSISTANT_NAME
         {

@@ -157,6 +157,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b588b76d00fde79687d7646a9b5bdf3cc0f655e0bbd080335a95d7e96f3587da"
 
 [[package]]
+name = "bitmaps"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "031043d04099746d8db04daf1fa424b2bc8bd69d92b25962dcde24da39ab64a2"
+dependencies = [
+ "typenum",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1208,6 +1217,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "im"
+version = "15.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0acd33ff0285af998aaf9b57342af478078f53492322fafc47450e09397e0e9"
+dependencies = [
+ "bitmaps",
+ "rand_core 0.6.4",
+ "rand_xoshiro",
+ "sized-chunks",
+ "typenum",
+ "version_check",
+]
+
+[[package]]
 name = "image"
 version = "0.25.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1637,6 +1660,7 @@ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 name = "operit-command-core"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "operit-host-api",
  "operit-local-models",
  "operit-model",
@@ -1733,6 +1757,7 @@ dependencies = [
  "getrandom 0.2.17",
  "image",
  "md-5 0.10.6",
+ "once_cell",
  "operit-host-api",
  "operit-plugin-sdk",
  "operit-store",
@@ -1779,6 +1804,7 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]
@@ -1787,6 +1813,7 @@ version = "2.0.0-preview.17"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "once_cell",
  "operit-host-api",
  "operit-link",
  "operit-util",
@@ -1799,6 +1826,7 @@ dependencies = [
 name = "operit-node-runtime"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "base64 0.22.1",
  "bytes",
@@ -1852,9 +1880,11 @@ dependencies = [
 name = "operit-plugin-sdk"
 version = "2.0.0-preview.17"
 dependencies = [
+ "arc-swap",
  "chacha20poly1305",
  "chrono",
  "json5",
+ "once_cell",
  "operit-host-api",
  "operit-model",
  "operit-plugin-sdk-codegen",
@@ -1923,6 +1953,7 @@ dependencies = [
 name = "operit-providers"
 version = "2.0.0-preview.17"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "base64 0.22.1",
  "chrono",
@@ -1969,6 +2000,7 @@ dependencies = [
 name = "operit-proxy-local"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "async-trait",
  "operit-command-core",
  "operit-edge-contract",
@@ -2074,6 +2106,7 @@ dependencies = [
  "js-sys",
  "json5",
  "md-5 0.10.6",
+ "memchr",
  "operit-data-rescue",
  "operit-edge-contract",
  "operit-host-api",
@@ -2131,6 +2164,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 1.0.69",
+ "tokio",
  "turso_parser",
  "uuid",
 ]
@@ -2179,11 +2213,14 @@ dependencies = [
 name = "operit-util"
 version = "2.0.0-preview.17"
 dependencies = [
+ "arc-swap",
  "base64 0.22.1",
  "chrono",
+ "crossbeam-utils",
  "flate2",
  "futures-util",
  "heic-rs",
+ "im",
  "image",
  "lopdf",
  "operit-host-api",
@@ -2204,6 +2241,7 @@ dependencies = [
  "operit-host-contract",
  "serde",
  "serde_json",
+ "url",
  "uuid",
 ]
 
@@ -2872,6 +2910,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rand_xoshiro"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f97cdb2a36ed4183de61b2f824cc45c9f1037f28afe0a322e9fff4c108b5aaa"
+dependencies = [
+ "rand_core 0.6.4",
+]
+
+[[package]]
 name = "rangemap"
 version = "1.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3243,6 +3290,16 @@ name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
+
+[[package]]
+name = "sized-chunks"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16d69225bde7a69b235da73377861095455d298f2b970996eec25ddbb42b3d1e"
+dependencies = [
+ "bitmaps",
+ "typenum",
+]
 
 [[package]]
 name = "slab"
