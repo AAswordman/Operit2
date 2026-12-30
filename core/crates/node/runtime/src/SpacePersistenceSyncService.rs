@@ -6,6 +6,8 @@ use queue::{PeerQueue, Trigger, Turn};
 
 use crate::PeerSync::{PeerSyncMethod, SyncRequest, NODE_SYNC_TARGET};
 use futures_util::{stream, StreamExt};
+use operit_util::in_flight::{Claim, InFlight};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_link::{fromCoreValue, toCoreValue, CoreCallRequest, CorePushRequest, CoreValue};
@@ -81,6 +83,10 @@ pub(crate) struct PeerSyncStatus {
 struct PeerSyncGate {
     /// Every caller uses the same peer pass, including route changes.
     execution: Arc<PeerQueue>,
+    /// The sender callback reports chunks to the current group, never to a later group.
+    fileProgress: Weak<AtomicI64>,
+    /// Offers and direct pulls share the receiver's data-stream budget for this peer.
+    downloadSlots: Option<Arc<Semaphore>>,
     /// Summarized remote clock observed at the last completed full pass.
     lastRemoteClockSummary: Option<String>,
     /// Local summary captured before the last verified empty-export boundary.
@@ -188,6 +194,7 @@ struct SpacePersistenceSyncState {
     synchronizationReasons: ArcSwap<BTreeSet<&'static str>>,
     workspaceScan: tokio::sync::Mutex<Weak<WorkspaceScanFlight>>,
     peerGates: ArcSwap<BTreeMap<String, PeerSyncGate>>,
+    downloads: BlobDownloads,
     progress: SyncProgressTracker,
 }
 
@@ -212,6 +219,7 @@ impl SpacePersistenceSyncService {
             synchronizationReasons: Default::default(),
             workspaceScan: tokio::sync::Mutex::new(Weak::new()),
             peerGates: Default::default(),
+            downloads: Default::default(),
             progress: SyncProgressTracker::default(),
         });
         loop {
@@ -1523,15 +1531,14 @@ impl SpacePersistenceSyncService {
         for (reference, local) in pending {
             if local { to_remote.push(reference); } else { to_local.push(reference); }
         }
-        RuntimeFileSyncStore::new(self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH)
-            .prepareBlobReads(&to_remote)?;
-        let sent = AtomicI64::new(0);
+        let sent = Arc::new(AtomicI64::new(0));
+        self.updateGate(target, |gate| gate.fileProgress = Arc::downgrade(&sent));
         self.state.progress.beginFile(target, size);
-        let groups = blobBatches(&mut to_remote).map(|batch| (batch, true))
-            .chain(blobBatches(&mut to_local).map(|batch| (batch, false)));
-        let mut errors = stream::iter(groups)
-            .map(|(batch, source)| self.transferBlobBatch(target, batch, source, &sent))
-            .buffer_unordered(SYNC_BLOB_TRANSFER_CONCURRENCY)
+        // Offers carry metadata only. The receiver schedules actual streams after deduplication.
+        let groups = to_remote.chunks(512).map(|batch| (batch, true))
+            .chain(to_local.chunks(512).map(|batch| (batch, false)));
+        let mut errors = groups.map(|(batch, source)| self.transferBlobBatch(target, batch, source, &sent))
+            .collect::<stream::FuturesUnordered<_>>()
             .filter_map(|result| async move { result.err() }).collect::<Vec<_>>().await;
         let (remote, local) = tokio::join!(
             self.blobPresence(target, &to_remote, false),
@@ -1559,59 +1566,87 @@ impl SpacePersistenceSyncService {
         Ok(presence)
     }
 
-    /// Prepares local carriers and streams them back to the authenticated requesting peer.
-    pub(crate) async fn sendBlobsTo(&self, target: &str, references: &[RuntimeFileSyncReference]) -> Result<(), String> {
-        references.iter().try_fold(0i64, |size, reference|
-            size.checked_add(reference.size).ok_or("Synchronization blob batch size overflow"))?;
-        let references = references.iter().collect::<Vec<_>>();
-        RuntimeFileSyncStore::new(self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH)
-            .prepareBlobReads(&references)?;
-        self.transferBlobBatch(target, &references, true, &AtomicI64::new(0)).await
+    /// Both directions go through the receiver before the sender reads any file contents.
+    async fn transferBlobBatch(&self, peer: &str, batch: &[&RuntimeFileSyncReference], localSource: bool,
+        sent: &AtomicI64) -> Result<(), String> {
+        self.state.nodeRouter.requirePeerStorageProviders(&self.state.nodeRouter.localNodeId(), peer)
+            .map_err(|error| error.to_string())?;
+        let size = batch.iter().map(|reference| reference.size).sum::<i64>();
+        let transferred = if localSource {
+            callRemote::<i64>(&self.state.nodeRouter, peer, PeerSyncMethod::SyncOfferBlobs,
+                json!({"references": batch})).await?
+        } else {
+            let received = self.requestBlobsFrom(peer, batch).await?;
+            self.state.progress.fileOffset(peer, sent.fetch_add(received, Ordering::Relaxed) + received, false);
+            received
+        };
+        if !(0..=size).contains(&transferred) { return Err("Invalid synchronization transfer size".into()); }
+        if transferred < size { self.state.progress.reuseFileBytes(peer, size - transferred); }
+        Ok(())
     }
 
-    /// The file holder streams continuously instead of serving one remote call per chunk.
-    async fn transferBlobBatch(
-        &self,
-        targetNodeId: &str,
-        references: &[&RuntimeFileSyncReference],
-        localSource: bool,
-        sent: &AtomicI64,
-    ) -> Result<(), String> {
-        self.state.nodeRouter.requirePeerStorageProviders(&self.state.nodeRouter.localNodeId(), targetNodeId)
-            .map_err(|error| error.to_string())?;
-        if !localSource {
-            callRemote::<()>(&self.state.nodeRouter, targetNodeId, PeerSyncMethod::SyncSendBlobs,
-                json!({"references": references})).await?;
-            let size = references.iter().map(|reference| reference.size).sum::<i64>();
-            self.state.progress.fileOffset(targetNodeId, sent.fetch_add(size, Ordering::Relaxed) + size, false);
-            return Ok(());
+    /// Dispatch ready batches independently of batches that only subscribe to other peers.
+    pub(crate) async fn requestBlobsFrom(&self, peer: &str, batch: &[&RuntimeFileSyncReference]) -> Result<i64, String> {
+        let files = RuntimeFileSyncStore::new(self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH);
+        let slots = self.updateGate(peer, |gate| gate.downloadSlots
+            .get_or_insert_with(|| Arc::new(Semaphore::new(SYNC_BLOB_TRANSFER_CONCURRENCY))).clone());
+        let mut references = batch.to_vec();
+        let mut requests = blobBatches(&mut references)
+            .map(|group| self.requestBlobBatch(peer, &files, &slots, group))
+            .collect::<stream::FuturesUnordered<_>>();
+        let mut received = 0i64;
+        let mut errors = Vec::new();
+        while let Some(result) = requests.next().await {
+            match result {
+                Ok(bytes) => received = received.checked_add(bytes).ok_or("Synchronization blob batch size overflow")?,
+                Err(error) => errors.push(error),
+            }
         }
-        let offsets: Vec<i64> = if references.iter().any(|r| r.size > SYNC_BLOB_CHUNK_BYTES as i64) {
-            callRemote(&self.state.nodeRouter, targetNodeId, PeerSyncMethod::SyncBlobOffsets,
-                json!({"references":references})).await?
-        } else { vec![0; references.len()] };
-        if offsets.len() != references.len() { return Err("Blob resume response length differs".into()); }
-        let mut manifest = Vec::with_capacity(references.len());
-        for (&reference, offset) in references.iter().zip(offsets) {
-            let transfer = BlobTransfer { reference: reference.clone(), offset };
-            transfer.validate()?;
-            manifest.push(transfer);
+        if errors.is_empty() { Ok(received) } else { Err(errors.join("; ")) }
+    }
+
+    /// Recheck shared files after the current owner finishes or cancels.
+    async fn requestBlobBatch(&self, peer: &str, files: &RuntimeFileSyncStore, slots: &Semaphore,
+        batch: &[&RuntimeFileSyncReference]) -> Result<i64, String> {
+        let mut pending = batch.to_vec();
+        let mut received = 0i64;
+        while !pending.is_empty() {
+            let request = self.state.downloads.plan(files, slots, &pending).await?;
+            if !request.manifest.is_empty() {
+                self.state.nodeRouter.requirePeerStorageProviders(&self.state.nodeRouter.localNodeId(), peer)
+                    .map_err(|e| e.to_string())?;
+                callRemote::<()>(&self.state.nodeRouter, peer, PeerSyncMethod::SyncSendBlobs,
+                    json!({"references": request.manifest})).await?;
+                received = received.checked_add(request.bytes).ok_or("Synchronization blob batch size overflow")?;
+            }
+            pending = request.remaining().await;
         }
+        Ok(received)
+    }
+
+    /// Pin and stream only the verified receiver's missing ranges.
+    pub(crate) async fn sendBlobsTo(&self, targetNodeId: &str, manifest: &[BlobTransfer]) -> Result<(), String> {
+        let localFiles = RuntimeFileSyncStore::new(self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH);
+        let references = manifest.iter().map(|item| &item.reference).collect::<Vec<_>>();
+        localFiles.prepareBlobReads(&references)?;
+        let progress = self.state.peerGates.load().get(targetNodeId).and_then(|gate| gate.fileProgress.upgrade());
+        let report = |bytes| {
+            if let Some(sent) = &progress {
+                self.state.progress.fileOffset(targetNodeId, sent.fetch_add(bytes, Ordering::Relaxed) + bytes, false);
+            }
+        };
         let request = CorePushRequest::new(operit_link::nextCoreRouteRequestId("space-persistence-blob"), NODE_SYNC_TARGET, "syncReceiveBlobs")
             .withArgs(toCoreValue(json!({"references":manifest})).map_err(|error| error.to_string())?);
         let mut push = self.state.nodeRouter.openPushNode(targetNodeId.to_string(), request).await
             .map_err(syncLinkError)?;
-        let localFiles = RuntimeFileSyncStore::new(
-            self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH);
         let mut buffer = Vec::with_capacity(SYNC_BLOB_CHUNK_BYTES);
-        for transfer in &manifest {
+        for transfer in manifest {
             let reference = &transfer.reference;
             let path = localFiles.blobStoragePath(reference)?;
             let mut offset = transfer.offset;
             if offset > 0 {
                 operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
                     "sync_blobs.resume target={targetNodeId} hash={} offset={offset} remaining={}", reference.contentHash, reference.size - offset));
-                self.state.progress.fileOffset(targetNodeId, sent.fetch_add(offset, Ordering::Relaxed) + offset, false);
             }
             while offset < reference.size {
                 let chunk = self.state.localRuntime.runtimeStorageHost()
@@ -1628,8 +1663,7 @@ impl SpacePersistenceSyncService {
                     self.state.nodeRouter.requirePeerStorageProviders(&self.state.nodeRouter.localNodeId(), targetNodeId)
                         .map_err(|error| error.to_string())?;
                     push.send(CoreValue::Bytes(std::mem::take(&mut buffer).into())).await.map_err(syncLinkError)?;
-                    self.state.progress.fileOffset(targetNodeId,
-                        sent.fetch_add(SYNC_BLOB_CHUNK_BYTES as i64, Ordering::Relaxed) + SYNC_BLOB_CHUNK_BYTES as i64, false);
+                    report(SYNC_BLOB_CHUNK_BYTES as i64);
                 }
             }
         }
@@ -1638,7 +1672,7 @@ impl SpacePersistenceSyncService {
         if !buffer.is_empty() {
             let length = buffer.len() as i64;
             push.send(CoreValue::Bytes(buffer.into())).await.map_err(syncLinkError)?;
-            self.state.progress.fileOffset(targetNodeId, sent.fetch_add(length, Ordering::Relaxed) + length, false);
+            report(length);
         }
         push.close().await.map_err(syncLinkError)?;
         Ok(())
@@ -1933,6 +1967,71 @@ impl SyncOperationPage {
     }
 }
 
+/// All peers on this receiver share one claim per content hash.
+#[derive(Default)]
+struct BlobDownloads {
+    active: InFlight,
+}
+
+struct BlobRequest<'a, 'b> {
+    manifest: Vec<BlobTransfer>,
+    bytes: i64,
+    _slot: SemaphorePermit<'b>,
+    _owners: Vec<Claim<'b>>,
+    shared: Vec<(&'a RuntimeFileSyncReference, tokio::sync::watch::Receiver<()>)>,
+}
+
+impl BlobDownloads {
+    /// A queued batch cannot reserve hashes before it has room to start a transfer.
+    async fn plan<'a, 'b>(&'b self, files: &RuntimeFileSyncStore, slots: &'b Semaphore,
+        batch: &[&'a RuntimeFileSyncReference]) -> Result<BlobRequest<'a, 'b>, String> {
+        let slot = slots.acquire().await.map_err(|e| e.to_string())?;
+        let mut unique = BTreeMap::new();
+        for &reference in batch {
+            if unique.insert(&reference.contentHash, reference).is_some_and(|other| other.size != reference.size) {
+                return Err("Conflicting synchronization blob sizes".into());
+            }
+        }
+        let mut selected = Vec::new();
+        let mut owners = Vec::new();
+        let mut shared = Vec::new();
+        for reference in unique.into_values() {
+            match self.active.claim(&reference.contentHash) {
+                Ok(owner) => {
+                    owners.push(owner);
+                    selected.push(reference.clone());
+                }
+                Err(signal) => shared.push((reference, signal)),
+            }
+        }
+        let mut manifest = Vec::new();
+        let mut bytes = 0i64;
+        if !selected.is_empty() {
+            let presence = files.blobPresence(&selected)?;
+            for (reference, present) in selected.into_iter().zip(presence) {
+                if present? { continue; }
+                let offset = files.blobResumeOffset(&reference)?;
+                bytes = bytes.checked_add(reference.size - offset).ok_or("Synchronization blob batch size overflow")?;
+                manifest.push(BlobTransfer { reference, offset });
+            }
+        }
+        Ok(BlobRequest { manifest, bytes, _slot: slot, _owners: owners, shared })
+    }
+}
+
+impl<'a> BlobRequest<'a, '_> {
+    /// Release our slot and hashes before awaiting any other owner, including on mixed batches.
+    async fn remaining(mut self) -> Vec<&'a RuntimeFileSyncReference> {
+        let shared = std::mem::take(&mut self.shared);
+        drop(self);
+        let (pending, signals): (Vec<_>, Vec<_>) = shared.into_iter().unzip();
+        let mut events = signals.into_iter().map(|mut signal| async move { signal.changed().await })
+            .collect::<stream::FuturesUnordered<_>>();
+        let _ = events.next().await;
+        pending
+    }
+}
+
 /// Start long resumable streams first. Keep small files off their critical path and
 /// distribute them across the same bounded set of concurrent Link streams.
 fn blobBatches<'a, 'b>(files: &'a mut [&'b RuntimeFileSyncReference])
@@ -2050,6 +2149,55 @@ fn pageAddsNewOperations(
 #[cfg(test)]
 mod page_budget_tests {
     use super::*;
+
+    /// Overlapping peers share one download; cancellation releases the hash for a resumed request.
+    #[tokio::test]
+    async fn blob_requests_share_downloads_across_peers() {
+        use operit_host_api::RuntimeStorageHost;
+        use operit_host_native_storage::NativeRuntimeStorageHost;
+        use sha2::{Digest, Sha256};
+        let root = std::env::temp_dir().join(format!("sync-reserve-{}", uuid::Uuid::new_v4()));
+        let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
+        let files = RuntimeFileSyncStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH);
+        let other = RuntimeFileSyncStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH);
+        let data = vec![7; SYNC_BLOB_CHUNK_BYTES + 3];
+        let shared = RuntimeFileSyncReference { contentHash: format!("{:x}", Sha256::digest(&data)), size: data.len() as i64 };
+        let unique = RuntimeFileSyncReference { contentHash: "a".repeat(64), size: 4 };
+        let downloads = BlobDownloads::default();
+        let slots = Semaphore::new(1);
+        let other_slots = Semaphore::new(1);
+        let first = downloads.plan(&files, &slots, &[&shared]).await.unwrap();
+        assert_eq!(first.bytes, shared.size);
+        let second = downloads.plan(&other, &other_slots, &[&unique, &shared, &shared]).await.unwrap();
+        assert_eq!(second.bytes, unique.size);
+        assert_eq!(second.manifest.len(), 1);
+        assert_eq!(second.manifest[0].reference.contentHash, unique.contentHash);
+        let mut waiting = Box::pin(second.remaining());
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert_eq!(slots.available_permits(), 0);
+        assert_eq!(other_slots.available_permits(), 1);
+        assert!(!downloads.active.contains(&unique.contentHash));
+        let prefix = format!("{}/first.part", files.partialBlobDirectory(&shared).unwrap());
+        host.writeBytes(&prefix, &data[..SYNC_BLOB_CHUNK_BYTES]).unwrap();
+        drop(first);
+        let resumed = downloads.plan(&other, &other_slots, &waiting.await).await.unwrap();
+        assert_eq!(resumed.bytes, 3);
+        assert_eq!(resumed.manifest.len(), 1);
+        let args = toCoreValue(json!({"references": resumed.manifest})).unwrap();
+        let wire = PeerSyncMethod::SyncSendBlobs.request("test".into(), args.clone());
+        assert_eq!(PeerSyncMethod::fromRequest(&wire).unwrap(), PeerSyncMethod::SyncSendBlobs);
+        let invalid = PeerSyncMethod::SyncOfferBlobs.request("offer".into(), args);
+        assert!(PeerSyncMethod::fromRequest(&invalid).is_err());
+        let duplicate = downloads.plan(&files, &slots, &[&shared]).await.unwrap();
+        assert!(duplicate.manifest.is_empty());
+        let mut pending = Box::pin(duplicate.remaining());
+        assert!(futures_util::poll!(&mut pending).is_pending());
+        other.writeBlob(&shared, &data).unwrap();
+        assert!(resumed.remaining().await.is_empty());
+        assert!(downloads.plan(&files, &slots, &pending.await).await.unwrap().manifest.is_empty());
+        drop((files, other, host));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn borrowed_application_batch_preserves_wire_arguments() {

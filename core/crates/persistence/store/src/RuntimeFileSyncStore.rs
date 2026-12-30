@@ -743,20 +743,23 @@ impl RuntimeFileSyncStore {
         Ok(format!("{}/partial/{}-{}", self.syncRootPath, reference.contentHash, reference.size))
     }
 
-    /// Select one private upload with a complete prefix, never its final block.
-    pub fn blobCheckpoint(&self, reference: &RuntimeFileSyncReference) -> Result<Option<(i64, String)>, String> {
+    /// Only a live writer can advance beyond a block boundary while a resume is in flight.
+    pub fn blobCheckpoint(&self, reference: &RuntimeFileSyncReference, isLive: impl Fn(&str) -> bool)
+        -> Result<Option<(i64, String)>, String> {
         let directory = self.partialBlobDirectory(reference)?;
         let block = SYNC_BLOB_CHUNK_BYTES as i64;
         if reference.size <= block { return Ok(None); }
         Ok(self.storageHost.list(&directory).map_err(|e| e.to_string())?.into_iter()
             .filter(|entry| !entry.isDirectory && entry.path.ends_with(".part"))
-            .filter(|e| e.size > 0 && e.size < reference.size && e.size % block == 0)
+            .filter(|e| e.size >= block && e.size <= reference.size)
+            // Older receivers could leave a suffix in a .part file. Never round it down to a prefix.
+            .filter(|e| (e.size < reference.size && e.size % block == 0) || isLive(&e.path))
             .map(|e| (e.size, e.path)).max())
     }
 
-    /// Advertise only bytes that can be replayed from a private upload.
+    /// Advertise only complete, non-final blocks.
     pub fn blobResumeOffset(&self, reference: &RuntimeFileSyncReference) -> Result<i64, String> {
-        Ok(self.blobCheckpoint(reference)?.map_or(0, |(offset, _)| offset))
+        Ok(self.blobCheckpoint(reference, |_| false)?.map_or(0, |(size, _)| size))
     }
 
     /// Validate per file and acquire the valid transfer leases in a single journal commit.
@@ -1136,6 +1139,37 @@ mod tests {
         let store = RuntimeFileSyncStore::new(host, RUNTIME_SYNC_DIR_PATH);
         assert!(store.writeOrdinaryBytes(RUNTIME_CLIENT_LOG_PATH, b"log").is_err());
     }
+    /// A large first original must reach blob preparation without poisoning the rest of its batch.
+    #[test]
+    fn journal_export_streams_large_originals_alongside_small_edits() {
+        use crate::SyncOperationStore::readPlannedSyncOperations;
+        let (_directory, host) = storage();
+        let files = RuntimeFileSyncStore::new(host, RUNTIME_SYNC_DIR_PATH);
+        let journal = &files.syncOperationStore;
+        let edit = |sequence, payload| SyncOperation {
+            opId: format!("source:{sequence}"), originDeviceId: "source".into(), sequence,
+            domain: "usage_statistics".into(), entityType: "transaction".into(), entityId: "test".into(),
+            operation: "commit".into(), semantics: SyncOperationSemantics::Transaction,
+            payload, createdAt: sequence, schemaVersion: 1,
+        };
+        let edits = [edit(1, serde_json::json!("大".repeat(3 * 1024 * 1024))), edit(2, serde_json::json!(42))];
+        journal.appendUnobservedOperations(&edits).unwrap();
+        // An active writer must not prevent a large export from reading its committed snapshot.
+        journal.withJournal(|writer| writer.transaction(|_| {
+            let mut reader = crate::Transaction::Journal::open_reader(files.storageHost.as_ref(), RUNTIME_SYNC_DIR_PATH)?;
+            assert_eq!(reader.read_large_original(&edits[0].opId)?.opId, edits[0].opId);
+            Ok(())
+        })).unwrap();
+        let plan = journal.planOperationsSinceWithInventory(&SyncClock::empty(), &[], 2, None).unwrap();
+        let (page, errors) = readPlannedSyncOperations(plan, 2, 4096, |op| files.prepareTransactionForTransport(op)).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[1], edits[1]);
+        let blob = RuntimeFileSyncStore::requiredBlob(&page[0]).unwrap().unwrap();
+        assert!(blob.size > 9 * 1024 * 1024);
+        assert_eq!(files.hydrateTransaction(page[0].clone()).unwrap(), edits[0]);
+    }
+
     /// Blob transport preserves ordinary and initialization identities under corrupt or forged delivery.
     #[test]
     fn large_operations_use_verified_blobs_and_preserve_their_immutable_envelope() {

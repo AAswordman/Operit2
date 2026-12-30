@@ -332,6 +332,11 @@ impl SyncProgressTracker {
         });
     }
 
+    /// Exclude completed downloads and resumed prefixes from this group's network total.
+    pub(crate) fn reuseFileBytes(&self, peer: &str, bytes: i64) {
+        self.changePeer(peer, |item| item.fileSize = (item.fileSize - bytes).max(item.fileBytes));
+    }
+
     /// Chunk traffic can be fast; publish at most five updates per second,
     /// always publishing the final offset. Accumulate bytes since the last emit.
     pub(crate) fn fileOffset(&self, peer: &str, offset: i64, flush: bool) {
@@ -581,7 +586,8 @@ mod tests {
         progress.reveal("peer");
         progress.beginFile("peer", 1024);
         progress.fileOffset("peer", 1024, false);
-        progress.beginFile("peer", 1024);
+        progress.beginFile("peer", 4096);
+        progress.reuseFileBytes("peer", 3072);
         progress.fileOffset("peer", 1024, false);
         let item = progress.flow().value().remove(0);
         assert_eq!(item.fileSize, 1024);

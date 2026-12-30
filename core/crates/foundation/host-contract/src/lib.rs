@@ -2608,6 +2608,10 @@ pub trait RuntimeSqliteConnection: Send {
     }
     fn lastInsertRowId(&self) -> HostResult<i64>;
     fn beginTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>>;
+    /// Start a read snapshot without reserving SQLite's writer slot.
+    fn beginReadTransaction(&mut self) -> HostResult<Box<dyn RuntimeSqliteTransaction + '_>> {
+        Err(HostError::new("SQLite host does not support read snapshots"))
+    }
 }
 
 /// Sequential view for Hosts exposing column contents through bounded byte ranges.
