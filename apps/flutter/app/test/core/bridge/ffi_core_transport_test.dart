@@ -1293,63 +1293,60 @@ void main() {
   test(
     'malformed native deliveries close with FormatException and safe diagnostics',
     () async {
-      Pointer<TestDartCObject> allocObj() => calloc<TestDartCObject>();
-      Pointer<TestDartCObject> rawObj(int value) {
-        final obj = allocObj();
-        obj.ref.type = 3;
-        obj.ref.payload = value;
+      final arena = Arena();
+      addTearDown(arena.releaseAll);
+
+      /// Encodes an integer or string as a native scalar.
+      Pointer<_TestDartCObject> scalar(int type, int payload) {
+        final obj = arena<_TestDartCObject>();
+        obj.ref.type = type;
+        obj.ref.payload = payload;
         return obj;
       }
 
-      Pointer<TestDartCObject> stringObj(String text) {
-        final obj = allocObj();
-        final bytes = Uint8List.fromList([...utf8.encode(text), 0]);
-        final ptr = calloc<Uint8>(bytes.length);
-        ptr.asTypedList(bytes.length).setAll(0, bytes);
-        obj.ref.type = 5;
-        obj.ref.payload = ptr.address;
-        return obj;
-      }
-
-      Pointer<TestDartCObject> arrayObj(List<Pointer<TestDartCObject>> items) {
-        final obj = allocObj();
-        final slots = calloc<Pointer<TestDartCObject>>(items.length);
+      /// Builds a native array whose children live until the test completes.
+      Pointer<_TestDartCObject> arrayObj(
+        List<Pointer<_TestDartCObject>> items,
+      ) {
+        final obj = arena<_TestDartCObject>();
+        final slots = arena<Pointer<_TestDartCObject>>(items.length);
         for (var i = 0; i < items.length; i++) {
           slots[i] = items[i];
         }
         obj.ref.type = 6;
         obj.ref.payload = items.length;
-        obj.ref.arrayValues = slots.cast<Int64>();
+        obj.ref.arrayValues = slots;
         return obj;
       }
 
       final postNative = NativeApi.postCObject
           .asFunction<int Function(int, Pointer<Dart_CObject>)>();
-      final cases = <(String, Pointer<TestDartCObject>)>[
-        ('non-List root', rawObj(42)),
-        ('non-List frame', arrayObj([rawObj(7)])),
+      final cases = <(String, Pointer<_TestDartCObject>)>[
+        ('non-List root', scalar(3, 42)),
+        ('non-List frame', arrayObj([scalar(3, 7)])),
         (
           'non-Uint8List metadata',
           arrayObj([
-            arrayObj([rawObj(1)]),
+            arrayObj([scalar(3, 1)]),
           ]),
         ),
         (
           'string metadata',
           arrayObj([
-            arrayObj([stringObj('bad')]),
+            arrayObj([scalar(5, 'bad'.toNativeUtf8(allocator: arena).address)]),
           ]),
         ),
       ];
       for (final (label, root) in cases) {
-        final directTransport = FfiCoreTransport();
         final hostConn = _HostConnection();
         _connections[hostConn.token.address] = hostConn;
-        final portId = await directTransport.debugNativePortForTest(
+        final directTransport = FfiCoreTransport.fromDescriptor(
           hostConn.descriptor(),
         );
+        addTearDown(directTransport.close);
+        addTearDown(() => _connections.remove(hostConn.token.address));
         final failureCountBefore = _nativeFailures.length;
-        expect(postNative(portId, root.cast<Dart_CObject>()), isNot(0));
+        expect(postNative(hostConn.port, root.cast<Dart_CObject>()), isNot(0));
         await pumpEventQueue();
         final logs = _nativeFailures.sublist(failureCountBefore).join('\n');
         final expectedMessage = switch (label) {
@@ -1357,10 +1354,13 @@ void main() {
           'non-List frame' => 'Core FFI frame 0 is not a List',
           _ => 'Core FFI metadata slot is not Uint8List',
         };
-        expect(logs, contains(expectedMessage), reason: label);
+        expect(
+          logs,
+          contains('FormatException: $expectedMessage'),
+          reason: label,
+        );
         expect(logs, contains('diagnostics=ffi-v1-safe'), reason: label);
         expect(logs, isNot(contains('TypeError')), reason: label);
-        await directTransport.close();
       }
     },
   );
@@ -1369,16 +1369,18 @@ void main() {
     'receiver diagnostics never query runtimeType on untrusted batch objects',
     () async {
       final failureCount = _nativeFailures.length;
-      final directTransport = FfiCoreTransport();
       final hostConn = _HostConnection();
       _connections[hostConn.token.address] = hostConn;
-      await directTransport.debugNativePortForTest(hostConn.descriptor());
+      final directTransport = FfiCoreTransport.fromDescriptor(
+        hostConn.descriptor(),
+      );
+      addTearDown(directTransport.close);
+      addTearDown(() => _connections.remove(hostConn.token.address));
       directTransport.debugDeliverForTest(_TrapRuntimeTypeObject());
       await pumpEventQueue();
       final logs = _nativeFailures.sublist(failureCount).join('\n');
       expect(logs, contains('batchType=unknown'));
       expect(logs, isNot(contains('ffi_rx_diagnostic_error')));
-      await directTransport.close();
     },
   );
 }
@@ -1461,7 +1463,7 @@ Map<String, Object?> _watchPayload(
 };
 
 /// Layout-compatible Dart_CObject struct for constructing test-only native messages.
-final class TestDartCObject extends Struct {
+final class _TestDartCObject extends Struct {
   @Int32()
   external int type;
 
@@ -1470,7 +1472,7 @@ final class TestDartCObject extends Struct {
   external int payload;
 
   /// kArray `values` field at offset 16 in native Dart_CObject.
-  external Pointer<Int64> arrayValues;
+  external Pointer<Pointer<_TestDartCObject>> arrayValues;
 }
 
 class _TrapRuntimeTypeObject {
