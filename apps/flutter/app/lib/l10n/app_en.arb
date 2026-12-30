@@ -5774,6 +5774,11 @@
   "uiWorkspaceDeviceSurfaceContentChild": "Device screen is open in a separate page",
   "uiWorkspaceDeviceSurfaceContentTitle": "Video & Streaming",
   "uiWorkspaceDeviceSurfaceFixed": "Pin view",
+  "deviceSurfaceDirectHint": "Drag to control the remote screen. The view stays in place.",
+  "deviceSurfacePanHint": "Drag to pan, hold to drag remotely, pinch to zoom.",
+  "deviceSurfaceTrackpadHint": "Slide to move the pointer, tap to click, use two fingers to scroll.",
+  "deviceSurfaceViewHint": "Pinch to zoom or drag to pan.",
+  "deviceSurfacePinnedHint": "Keep the full screen centered and fitted.",
   "uiWorkspaceDeviceSurfaceContentChildren": "Max FPS: {maxFps} FPS",
   "@uiWorkspaceDeviceSurfaceContentChildren": {
     "description": "UI copy in ui/features/chat/components/workspace/device/WorkspaceDeviceSurfaceContent.dart",
@@ -5834,8 +5839,8 @@
   "uiWorkspaceDeviceSurfaceContentChild5": "Change locked window",
   "uiWorkspaceDeviceSurfaceContentChild6": "Return to home screen",
   "uiWorkspaceDeviceSurfaceContentChild7": "Open in separate page",
-  "uiWorkspaceDeviceSurfaceContentChild8": "Switch to direct touch",
-  "uiWorkspaceDeviceSurfaceContentChild9": "Switch to trackpad",
+  "uiWorkspaceDeviceSurfaceContentChild8": "Direct touch",
+  "uiWorkspaceDeviceSurfaceContentChild9": "Trackpad",
   "uiWorkspaceDeviceSurfaceContentChild10": "Switching window...",
   "uiWorkspaceDeviceSurfaceContentChild11": "Connecting display...",
   "uiWorkspaceDeviceSurfacePickerTitle": "Select Device Screen",
@@ -7529,7 +7534,7 @@
     }
   },
   "deviceSurfaceReleasingControlReason": "Releasing previous control session, please wait before taking over again.",
-  "deviceSurfaceViewOnlyReason": "View-only mode. Take over control from the remote control menu.",
+  "deviceSurfaceViewOnlyReason": "View only. Tap Take control in the bottom bar.",
   "hostCannotOpenSystemShare": "Unable to open system share sheet",
   "hostIncomingAttachmentFailed": "Unable to receive attachment: {error}",
   "@hostIncomingAttachmentFailed": {
