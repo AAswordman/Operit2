@@ -3510,6 +3510,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sync_wrapper",
  "tungstenite",
  "uuid",
  "zbus",

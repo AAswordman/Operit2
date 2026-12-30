@@ -13,6 +13,7 @@ use operit_host_api::{
     HostRuntimeEventSink,
 };
 use serde_json::Value;
+use sync_wrapper::SyncWrapper;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 use zbus::MatchRule;
@@ -46,7 +47,8 @@ impl HostRuntimeEventRegistration for UnavailableRuntimeEvents {}
 
 pub struct LinuxHostRuntimeEventRegistration {
     running: Arc<AtomicBool>,
-    workers: Vec<JoinHandle<()>>,
+    // Only Drop can access the task receivers, through exclusive ownership.
+    workers: SyncWrapper<Vec<JoinHandle<()>>>,
     systemConnection: Option<Connection>,
     sessionConnection: Option<Connection>,
 }
@@ -68,7 +70,7 @@ impl Drop for LinuxHostRuntimeEventRegistration {
         {
             let _ = connection.close();
         }
-        let workers = std::mem::take(&mut self.workers);
+        let workers = std::mem::take(self.workers.get_mut());
         let deadline = std::time::Instant::now() + Duration::from_millis(500);
         for worker in workers {
             let _ =
@@ -131,7 +133,7 @@ impl HostRuntimeEventHost for LinuxHostRuntimeEventHost {
         )?;
         let registration = LinuxHostRuntimeEventRegistration {
             running,
-            workers,
+            workers: SyncWrapper::new(workers),
             systemConnection: Some(systemConnection),
             sessionConnection: Some(sessionConnection),
         };
