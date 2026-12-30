@@ -17,6 +17,7 @@ import 'package:operit2/ui/features/chat/components/ChatScreenContent.dart';
 import 'package:operit2/ui/features/chat/components/NewChatIntro.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatInputSection.dart';
 import 'package:operit2/ui/features/chat/components/style/input/classic/ClassicChatInputSection.dart';
+import 'package:operit2/ui/features/chat/screens/AIChatScreen.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
@@ -25,6 +26,57 @@ import 'support/chat_voice_input_session.dart';
 /// Checks transcript updates against the production composer and selection UI.
 void main() {
   setUp(ClientLogger.initialize);
+  testWidgets('a draft waits for its routed chat and sends only once', (
+    tester,
+  ) async {
+    final dispatcher = tester.binding.platformDispatcher;
+    dispatcher.localesTestValue = const [Locale('zh')];
+    addTearDown(dispatcher.clearLocalesTestValue);
+    final bridge = _PendingMetadataBridge();
+    final model = _SyncChatModel(bridge: bridge);
+    addTearDown(model.states.close);
+    await tester.pumpWidget(
+      OperitTheme(
+        initialThemePreferenceSnapshot:
+            UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: Scaffold(body: AIChatEmbed(viewModel: model)),
+      ),
+    );
+    await tester.pump();
+    model.states.add(false);
+    await tester.pump();
+    final content = tester.widget<ChatScreenContent>(
+      find.byType(ChatScreenContent),
+    );
+    content.messageController.text = '同步测试';
+    content.onSendMessage();
+    await tester.pump();
+    expect(find.text('同步后自动发送'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    expect(find.text('同步后自动发送'), findsNothing);
+    expect(content.messageController.text, '同步测试');
+    content.onSendMessage();
+    content.onSendMessage();
+    model.states.add(false);
+    await tester.pump();
+    expect(bridge.submissions, isEmpty);
+    expect(find.text('同步后自动发送'), findsOneWidget);
+    model.states.add(true);
+    await tester.pump();
+    model.states.add(true);
+    await tester.pump();
+    expect(find.text('同步后自动发送'), findsNothing);
+    final args = bridge.submissions.single.args as Map<String, Object?>;
+    expect(args['chatIdOverride'], 'sync-chat');
+    expect(args['messageText'], '同步测试');
+    expect(content.messageController.text, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final style in ['agent', 'classic']) {
     testWidgets('$style transcript snapshots retain the composer and draft', (
       tester,
@@ -367,6 +419,41 @@ ChatMessage _message(int timestamp) => ChatMessage(
   contentStream: null,
 );
 
+/// Keeps the selected id constant while the executor receives its metadata.
+class _SyncChatModel extends ChatViewModel {
+  /// Uses the same captured Core calls as the other chat surface tests.
+  _SyncChatModel({required super.bridge});
+
+  final states = StreamController<bool>();
+
+  /// Selects the new conversation before its remote copy exists.
+  @override
+  Stream<String?> watchCurrentChatId() => Stream.value('sync-chat');
+
+  /// Publishes the routed state without requiring a transport in this test.
+  @override
+  Stream<ChatWindowUpdate> watchChatWindow(String chatId, {Stopwatch? timer}) =>
+      states.stream.map(
+        (exists) => (
+          messages: const <ChatMessage>[],
+          state: ChatState(
+            currentChatId: chatId,
+            chatExists: exists,
+            currentChatTitle: '',
+            currentWorkspacePath: null,
+            isLoading: false,
+            inputProcessingState: InputProcessingState.idle(),
+            hasOlderDisplayHistory: false,
+            hasNewerDisplayHistory: false,
+            isLoadingDisplayWindow: false,
+            pendingQueueMessages: const [],
+            isPendingQueueExpanded: false,
+            toolPermissionRequests: const [],
+          ),
+        ),
+      );
+}
+
 class _PendingMetadataBridge extends OperitRuntimeBridge {
   final pending = Completer<Uint8List>();
 
@@ -375,6 +462,9 @@ class _PendingMetadataBridge extends OperitRuntimeBridge {
   /// Resolves timed model reads and captures sends while other metadata is pending.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'dispatchChatInputSubmitRequested') {
+      return encodeCoreLink({'Ok': null});
+    }
     if (request.methodName == 'sendUserMessage') {
       submissions.add(request);
       return encodeCoreLink({'Ok': null});
@@ -389,7 +479,8 @@ class _PendingMetadataBridge extends OperitRuntimeBridge {
         },
       });
     }
-    if (request.methodName == 'getProviderProfiles' ||
+    if (request.methodName == 'attachments' ||
+        request.methodName == 'getProviderProfiles' ||
         request.methodName == 'getAllModelSummaries' ||
         request.methodName == 'getToolPkgPublicApiOwners') {
       return encodeCoreLink({'Ok': <Object?>[]});

@@ -21,6 +21,7 @@ import '../voice_input/ChatVoiceInputSession.dart';
 import 'ChatArea.dart';
 import 'ChatReplyStatus.dart';
 import 'NewChatIntro.dart';
+import 'part/ChatActivityRowStyle.dart';
 import 'ChatLayoutMetrics.dart';
 import 'ChatMultiSelectBar.dart';
 import 'ChatScrollNavigator.dart';
@@ -39,6 +40,7 @@ class ChatScreenContent extends StatelessWidget {
     super.key,
     required this.messagesListenable,
     required this.loading,
+    this.onCancelSyncSend,
     required this.errorMessage,
     required this.messageController,
     required this.inputFocusNode,
@@ -127,6 +129,7 @@ class ChatScreenContent extends StatelessWidget {
   /// Reads the latest transcript for actions without rebuilding the composer.
   List<ChatUiMessage> get messages => messagesListenable.value;
   final bool loading;
+  final VoidCallback? onCancelSyncSend;
   final String? errorMessage;
   final TextEditingController messageController;
   final FocusNode inputFocusNode;
@@ -295,6 +298,31 @@ class ChatScreenContent extends StatelessWidget {
                           onRespond: onToolPermissionDecision,
                         ),
                       ),
+                    ),
+                  ),
+                if (onCancelSyncSend != null && showInput && !isMultiSelectMode)
+                  Semantics(
+                    liveRegion: true,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            context.l10n.chatSendAfterSync,
+                            style: ChatActivityRowStyle.textStyle(context).copyWith(
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: onCancelSyncSend,
+                          style: TextButton.styleFrom(
+                            textStyle: ChatActivityRowStyle.textStyle(context),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          child: Text(context.l10n.cancel),
+                        ),
+                      ],
                     ),
                   ),
                 // Keep the input subtree mounted during chat switches: tearing

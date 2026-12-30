@@ -245,6 +245,7 @@ final Map<String, Map<String?, TextEditingValue>> _chatInputDraftStores =
 class _ChatContentData {
   const _ChatContentData({
     required this.loading,
+    required this.waitingForChatSync,
     required this.errorMessage,
     required this.currentChatId,
     required this.hasOlderDisplayHistory,
@@ -261,6 +262,7 @@ class _ChatContentData {
   });
 
   final bool loading;
+  final bool waitingForChatSync;
   final String? errorMessage;
   final String? currentChatId;
   final bool hasOlderDisplayHistory;
@@ -279,6 +281,7 @@ class _ChatContentData {
   /// Compares screen structure independently of the live processing subscription.
   bool hasSamePresentation(_ChatContentData other) =>
       loading == other.loading &&
+      waitingForChatSync == other.waitingForChatSync &&
       errorMessage == other.errorMessage &&
       currentChatId == other.currentChatId &&
       hasOlderDisplayHistory == other.hasOlderDisplayHistory &&
@@ -336,6 +339,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       );
 
   bool _loading = true;
+  bool _chatExists = false;
+  Completer<bool>? _pendingChatSync;
   final Set<String> _regeneratingChatIds = <String>{};
   core_proxy.InputProcessingState _inputProcessingState =
       core_proxy.InputProcessingState.idle();
@@ -529,6 +534,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Releases chat state and subscriptions.
   @override
   void dispose() {
+    _finishChatSyncWait(false);
     IncomingAttachmentService.instance.clearComposer(this);
     _saveCurrentInputDraft();
     ChatSelectionTransition.requests.removeListener(_onChatSelectionTransition);
@@ -654,6 +660,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (acceptedValue != proposedValue) {
       _applyMessageControllerValue(acceptedValue);
     }
+    if (previousValue.text != acceptedValue.text) _cancelChatSyncWait();
     _previousMessageInputValue = acceptedValue;
     final removedMentionToken = normalization.removedMentionToken;
     if (removedMentionToken != null &&
@@ -1874,6 +1881,12 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (!mounted || _currentChatId != chatId) {
       return;
     }
+    _applyComposerAttachments(attachments);
+  }
+
+  /// Keep a waiting send intact when the initial attachment read changes nothing.
+  void _applyComposerAttachments(List<AttachmentInfo> attachments) {
+    if (!listEquals(_attachments, attachments)) _finishChatSyncWait(false);
     _attachments = attachments;
     _publishChatContentData();
   }
@@ -2172,8 +2185,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       if (!_isPluginAttachmentRequestCurrent(request)) return;
       final attachments = await _viewModel.attachments();
       if (_isPluginAttachmentRequestCurrent(request)) {
-        _attachments = attachments;
-        _publishChatContentData();
+        _applyComposerAttachments(attachments);
       }
     } catch (error, stackTrace) {
       ClientLogger.e(
@@ -2254,6 +2266,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Rebinds the two per-chat Core watches after the selected chat changes.
   void _bindChatFlows(String? chatId) {
     _watchToolVoice(null);
+    _cancelChatSyncWait();
+    _chatExists = false;
     _requestedChatFlowChatId = chatId;
     IncomingAttachmentService.instance.clearComposer(this);
     _chatSelectionGeneration += 1;
@@ -2356,6 +2370,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       ChatSelectionTransition.complete(request.chatId);
       return;
     }
+    _finishChatSyncWait(false);
     _pendingChatSwitchTargetId = request.chatId;
     _setAutoScrollToBottom(true);
     _mutateChatContentData(() {
@@ -2385,6 +2400,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _selectedMessageTimestamps = const <int>{};
       _restoreInputDraftForChat(state.currentChatId);
     }
+    _chatExists = state.chatExists;
+    if (_chatExists) _finishChatSyncWait(!chatChanged);
     _currentChatTitle = state.currentChatTitle;
     if (chatChanged) {
       _chatUiContext = null;
@@ -2465,6 +2482,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         : error is CoreLinkError
         ? error.message
         : error.toString();
+    _finishChatSyncWait(false);
     _chatFlowError = error;
     if (_pendingChatSwitchTargetId case final chatId?) {
       ChatSelectionTransition.complete(chatId);
@@ -2494,6 +2512,21 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
   }
 
+  /// Releases a submitted draft once, before publishing the next screen state.
+  void _finishChatSyncWait(bool ready) {
+    final pending = _pendingChatSync;
+    _pendingChatSync = null;
+    pending?.complete(ready);
+  }
+
+  /// Leaves the draft in the editor when the user cancels or changes it.
+  void _cancelChatSyncWait() {
+    if (_pendingChatSync == null) return;
+    _finishChatSyncWait(false);
+    _publishChatContentData();
+  }
+
+  /// Submits the current composer draft.
   void _sendMessage() {
     unawaited(_sendMessageWithHooks(_BusyDraftSendMode.queue));
   }
@@ -2553,6 +2586,14 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     }
 
     final chatId = _currentChatId!;
+    if (_requestedChatFlowChatId != chatId || _isPreparingChatSwitch) return;
+    if (!_chatExists) {
+      if (_pendingChatSync != null || _chatFlowError != null) return;
+      final pending = Completer<bool>();
+      _pendingChatSync = pending;
+      _publishChatContentData();
+      if (!await pending.future || !mounted || _currentChatId != chatId) return;
+    }
     final inputValue = _messageController.value;
     final decision = await _viewModel.dispatchChatInputSubmitRequested(
       chatId: chatId,
@@ -2952,6 +2993,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
   void _replyToMessageTarget(ChatUiMessage message) {
     _mutateChatContentData(() {
+      _finishChatSyncWait(false);
       _replyToMessage = message;
     });
     _inputFocusNode.requestFocus();
@@ -3366,6 +3408,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           showInput: widget.showInput,
           messagesListenable: _chatMessagesNotifier,
           loading: data.loading,
+          onCancelSyncSend: data.waitingForChatSync ? _cancelChatSyncWait : null,
           errorMessage: data.errorMessage,
           messageController: _messageController,
           inputFocusNode: _inputFocusNode,
@@ -3591,6 +3634,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   }) {
     return _ChatContentData(
       loading: _loading,
+      waitingForChatSync: _pendingChatSync != null,
       errorMessage: _errorMessage,
       currentChatId: _currentChatId,
       hasOlderDisplayHistory: _hasOlderDisplayHistory,

@@ -2527,6 +2527,7 @@
   "chatRouteLocal": "местный",
   "chatRouteRemote": "Удаленное {platform}",
   "chatRouteRemoteOffline": "Удаленное {platform} офлайн",
+  "chatSendAfterSync": "Отправим после синхронизации",
   "chatRouteLoading": "Загрузка исполнительного устройства",
   "chatRouteUnknown": "Статус устройства исполнения неизвестен",
   "chatRouteClaimHostPrompt": "Хост устройства для этого чата не найден. Переключите его на это устройство?",

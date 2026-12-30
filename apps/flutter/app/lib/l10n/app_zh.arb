@@ -2414,6 +2414,7 @@
   "chatRouteLocal": "本地",
   "chatRouteRemote": "远程{platform}",
   "chatRouteRemoteOffline": "远程{platform} 离线",
+  "chatSendAfterSync": "同步后自动发送",
   "chatRouteLoading": "正在读取运行设备",
   "chatRouteUnknown": "运行设备状态未知",
   "chatRouteClaimHostPrompt": "当前设备宿主未找到，是否切换为当前设备？",

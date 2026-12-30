@@ -2591,6 +2591,7 @@
   "chatRouteLocal": "Local",
   "chatRouteRemote": "Remote {platform}",
   "chatRouteRemoteOffline": "Remote {platform} offline",
+  "chatSendAfterSync": "Will send after sync",
   "chatRouteLoading": "Loading execution device",
   "chatRouteUnknown": "Execution device status unknown",
   "chatRouteClaimHostPrompt": "The device host for this chat was not found. Switch it to this device?",

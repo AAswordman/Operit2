@@ -2520,6 +2520,7 @@
   "chatRouteLocal": "Local",
   "chatRouteRemote": "{platform} distant",
   "chatRouteRemoteOffline": "{platform} distant hors ligne",
+  "chatSendAfterSync": "Envoi après synchronisation",
   "chatRouteLoading": "Chargement de l'appareil d'exécution",
   "chatRouteUnknown": "État de l'appareil d'exécution inconnu",
   "chatRouteClaimHostPrompt": "L'appareil hôte de cette discussion est introuvable. Basculer vers cet appareil ?",
