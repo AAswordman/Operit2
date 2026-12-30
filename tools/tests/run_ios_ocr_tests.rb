@@ -46,10 +46,10 @@ Xcodeproj::Plist.write_to_path({
   }
 }, File.join(output, 'Host-Info.plist'))
 project = Xcodeproj::Project.new(File.join(output, 'OCRTests.xcodeproj'))
-app = project.new_target(:application, 'OCRTestHost', :ios, '16.4')
+app = project.new_target(:application, 'OCRTestHost', :ios, '15.0')
 app.source_build_phase.add_file_reference(project.main_group.new_file(File.join(output, 'Host.swift')))
 app.source_build_phase.add_file_reference(project.main_group.new_file(File.join(repo, 'apps/flutter/app/ios/Runner/AppleTextRecognizer.swift')))
-tests = project.new_target(:unit_test_bundle, 'OCRTests', :ios, '16.4')
+tests = project.new_target(:unit_test_bundle, 'OCRTests', :ios, '15.0')
 tests.add_dependency(app)
 tests.source_build_phase.add_file_reference(project.main_group.new_file(File.join(repo, 'apps/flutter/app/ios/RunnerTests/AppleTextRecognizerTests.swift')))
 [app, tests].each do |target|

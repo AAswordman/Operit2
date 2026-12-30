@@ -81,9 +81,9 @@ Xcodeproj::Plist.write_to_path({
 }, File.join(output, 'Host-Info.plist'))
 
 project = Xcodeproj::Project.new(File.join(output, 'WebViewGeometry.xcodeproj'))
-app = project.new_target(:application, 'WebViewTestHost', :ios, '16.4')
+app = project.new_target(:application, 'WebViewTestHost', :ios, '15.0')
 app.source_build_phase.add_file_reference(project.main_group.new_file(File.join(output, 'Host.m')))
-tests = project.new_target(:unit_test_bundle, 'WebViewGeometryTests', :ios, '16.4')
+tests = project.new_target(:unit_test_bundle, 'WebViewGeometryTests', :ios, '15.0')
 tests.add_dependency(app)
 source = File.join(repo, 'apps/flutter/thirdparty/webview_flutter_wkwebview/darwin')
 %w[WebViewGeometryTests.m WebViewProxyAPITests.swift TestProxyApiRegistrar.swift TestBinaryMessenger.swift].each do |file|
