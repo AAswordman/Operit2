@@ -133,12 +133,16 @@ fn tableRows(store: &SqliteStore) -> BTreeMap<String, Vec<SqliteRow>> {
     tableNames(store)
         .into_iter()
         .map(|table| {
-            // Coverage tables use WITHOUT ROWID. Compare their full composite keys.
-            let order = match table.as_str() {
-                "_operit_initialization_coverage" => "id",
-                "_operit_initialization_coverage_ranges" => "origin,first",
-                _ => "rowid",
-            };
+            // WITHOUT ROWID tables are ordered by the complete declared key.
+            // SQLite's result-column positions start at 1, table_info at 0.
+            let order: String = store.queryScalar(
+                "SELECT CASE WHEN wr = 0 THEN 'rowid' ELSE (
+                    SELECT group_concat(cid + 1) FROM (
+                        SELECT cid FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk
+                    )
+                 ) END FROM pragma_table_list WHERE schema = 'main' AND name = ?1",
+                crate::sqliteParams![table.as_str()],
+            ).unwrap();
             let rows = store
                 .queryRows(
                     &format!("SELECT * FROM \"{table}\" ORDER BY {order}"),
@@ -680,8 +684,12 @@ fn structured_parts_pair_across_pages_and_flush_unmatched_calls() {
 #[test]
 fn version33_compacts_small_journals_before_sync_and_preserves_source_on_failure() {
     let _guard = DATABASE_MUTEX.lock().unwrap();
-    let (paths, database, _) = openTestStore("early-compaction");
+    let (paths, database) = crate::sync::SqlChatSyncStore::tests::openTestDatabase("early-compaction");
     let store = database.store();
+    // This journal predates receipt triggers. Start with the historical
+    // compaction tables, then open the current sync store only after migration.
+    crate::sync::SqlChatSyncStore::prepareChatSchema(store).unwrap();
+    crate::Transaction::compaction::migrate_coverage(store).unwrap();
     for table in ["message_parts", "sync_sql_message_part_rows"] {
         for column in ["argumentsJson", "providerDataJson", "incomplete"] {
             store.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), vec![]).unwrap();
@@ -689,7 +697,7 @@ fn version33_compacts_small_journals_before_sync_and_preserves_source_on_failure
     }
     store.executeBatch(r#"
         PRAGMA user_version=33;
-        DELETE FROM _operit_compaction_progress WHERE version=2;
+        INSERT INTO _operit_compaction_progress VALUES(1);
         INSERT INTO sync_sql_operations VALUES
             ('old','a',1,'chat','message','x','upsert','entity_state',1,8),
             ('keep','a',2,'chat','message','y','upsert','entity_state',2,8),
@@ -720,5 +728,8 @@ fn version33_compacts_small_journals_before_sync_and_preserves_source_on_failure
     assert_eq!(tableRows(store), early);
     crate::sync::SqlChatSyncStore::SqlChatSyncStore::newWithStorage(
         crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths, &database).unwrap();
+    // All three IDs are noncanonical, so opening sync adds an empty range
+    // table while preserving every pre-existing record.
+    assert!(early.insert("_operit_receipt_ranges".into(), Vec::new()).is_none());
     assert_eq!(tableRows(store), early);
 }
