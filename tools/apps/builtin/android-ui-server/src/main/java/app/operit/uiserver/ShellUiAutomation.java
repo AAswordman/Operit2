@@ -52,6 +52,8 @@ final class ShellUiAutomation implements AutoCloseable {
     private UiAutomation automation;
     private Exception semanticFailure;
     private volatile boolean stopping;
+    // Accessed only on the capture worker. Allocate one preview bitmap at a time.
+    private CompletableFuture<Void> previewTail = CompletableFuture.completedFuture(null);
     private final Map<String, VideoSource> videoSources = new LinkedHashMap<>();
     private int pointerDisplay, pointerButtons;
     private long pointerDown;
@@ -671,12 +673,7 @@ final class ShellUiAutomation implements AutoCloseable {
         if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) throw new IllegalStateException("Android rejected text input");
     }
 
-    /** Delivers a still frame on the capture worker without blocking it on an ImageReader callback. */
-    void capture(JSONObject request, Executor worker, BiConsumer<JSONObject, Exception> complete) {
-        capture(request, worker, null, complete);
-    }
-
-    /** Prefer the already projected application buffer, never a crop of the physical screen. */
+    /** Delivers a still frame on the capture worker without waiting for callbacks. */
     void capture(JSONObject request, Executor worker, DisplayWindow.Preview preview,
             BiConsumer<JSONObject, Exception> complete) {
         try {
@@ -685,7 +682,10 @@ final class ShellUiAutomation implements AutoCloseable {
             Target target = target(parameters);
             boolean jpeg = request.getString("operation").equals("capture_surface");
             if (preview != null) {
-                complete.accept(capturePreview(preview, target, parameters, jpeg), null);
+                if (target.id != null || target.display <= Display.DEFAULT_DISPLAY || target.display != preview.displayId)
+                    throw new IllegalStateException("Hosted preview does not match the requested display");
+                previewTail = previewTail.thenComposeAsync(ignored ->
+                        capturePreview(preview, target, parameters, jpeg, worker, complete), worker);
                 return;
             }
             if (Build.VERSION.SDK_INT >= 34) {
@@ -726,39 +726,59 @@ final class ShellUiAutomation implements AutoCloseable {
         } catch (Exception error) { complete.accept(null, error); }
     }
 
-    /** Copy the latest full-resolution buffer without creating a compositor display per read. */
-    private JSONObject capturePreview(DisplayWindow.Preview preview, Target target, JSONObject parameters,
-            boolean jpeg) throws Exception {
-        if (target.id != null || target.display <= Display.DEFAULT_DISPLAY || target.display != preview.displayId
-                || !preview.valid()) throw new IllegalStateException("Hosted preview changed before capture");
-        if (Looper.myLooper() == Looper.getMainLooper())
-            throw new IllegalStateException("Hosted preview capture requires the capture worker");
-        Bitmap image = Bitmap.createBitmap(target.bounds.width(), target.bounds.height(), Bitmap.Config.ARGB_8888);
-        CompletableFuture<Integer> copied = new CompletableFuture<>();
+    /** Serializes preview buffers while leaving the worker free for other display requests. */
+    private CompletableFuture<Void> capturePreview(DisplayWindow.Preview preview, Target target,
+            JSONObject parameters, boolean jpeg, Executor worker, BiConsumer<JSONObject, Exception> complete) {
+        Handler main = new Handler(Looper.getMainLooper());
+        CompletableFuture<Bitmap> copied = new CompletableFuture<>();
+        Runnable timeout = () -> copied.completeExceptionally(new IllegalStateException("Hosted preview copy timed out"));
+        main.postDelayed(timeout, 2000);
         try {
-            PixelCopy.request(preview.surface, image, copied::complete, new Handler(Looper.getMainLooper()));
-        } catch (RuntimeException failure) {
-            image.recycle();
-            throw failure;
-        }
-        // Bound outstanding full-size buffers on the single capture worker. The
-        // callback runs on the window Looper and does no encoding or pipe I/O.
-        int status;
+            Bitmap image = Bitmap.createBitmap(target.bounds.width(), target.bounds.height(), Bitmap.Config.ARGB_8888);
+            requestPreview(preview, image, main, worker, copied);
+        } catch (RuntimeException error) { copied.completeExceptionally(error); }
+        return copied.handleAsync((image, failure) -> {
+            main.removeCallbacks(timeout);
+            if (failure != null) {
+                complete.accept(null, new IllegalStateException(failure.getMessage(), failure));
+                return null;
+            }
+            try {
+                if (stopping || !preview.valid()) {
+                    image.recycle();
+                    throw new IllegalStateException("Hosted preview changed before encoding");
+                }
+                JSONObject frame = encodeScreenshot(image, target, parameters, jpeg);
+                if (stopping || !preview.valid()) throw new IllegalStateException("Hosted preview closed during capture");
+                complete.accept(frame, null);
+            } catch (Exception error) { complete.accept(null, error); }
+            return null;
+        }, worker);
+    }
+
+    /** Waits for the first queued buffer on this exact Surface within the original deadline. */
+    private void requestPreview(DisplayWindow.Preview preview, Bitmap image, Handler main, Executor worker,
+            CompletableFuture<Bitmap> copied) {
         try {
-            status = copied.get(2, TimeUnit.SECONDS);
-        } catch (Exception failure) {
-            // PixelCopy may still own the destination when the wait ends.
-            copied.thenRun(image::recycle);
-            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-            throw new IllegalStateException("Hosted preview copy interrupted or timed out", failure);
-        }
-        if (stopping || !preview.valid() || status != PixelCopy.SUCCESS) {
+            if (copied.isDone() || stopping || !preview.valid())
+                throw new IllegalStateException("Hosted preview changed before capture");
+            PixelCopy.request(preview.surface, image, status -> {
+                if (status == PixelCopy.ERROR_SOURCE_NO_DATA && !copied.isDone() && !stopping && preview.valid()) {
+                    main.postDelayed(() -> {
+                        if (stopping || copied.isDone()) image.recycle();
+                        else worker.execute(() -> requestPreview(preview, image, main, worker, copied));
+                    }, 16);
+                    return;
+                }
+                if (status == PixelCopy.SUCCESS && copied.complete(image)) return;
+                // A timeout cannot release the destination until PixelCopy has finished writing it.
+                image.recycle();
+                copied.completeExceptionally(new IllegalStateException("Hosted preview copy failed: " + status));
+            }, main);
+        } catch (RuntimeException error) {
             image.recycle();
-            throw new IllegalStateException("Hosted preview unavailable during capture: " + status);
+            copied.completeExceptionally(error);
         }
-        JSONObject frame = encodeScreenshot(image, target, parameters, jpeg);
-        if (!preview.valid() || stopping) throw new IllegalStateException("Hosted preview closed during capture");
-        return frame;
     }
 
     /** Copies the queued frame before returning its hardware buffer to the compositor. */

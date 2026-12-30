@@ -124,13 +124,14 @@ test('hosted snapshots read the live projection and reject stale preview generat
   assert.match(main, /hosted\.previewForCapture\(\);\s*worker\.execute\(\(\) -> automation\.capture\(request, worker, preview,/);
   assert.match(window, /previewProjection = ShellDisplayMirror\.projectLayerStack[\s\S]*preview = new Preview\(displayId\(\), holder\.getSurface\(\)\)/);
   assert.match(window, /preview\.detached = true;\s*preview = null;/);
-  assert.match(shell, /if \(preview != null\) \{\s*complete\.accept\(capturePreview\(.*\);\s*return;/);
-  const copy = shell.slice(shell.indexOf('private JSONObject capturePreview('), shell.indexOf('private static Bitmap readFrame('));
-  assert.match(copy, /target\.display != preview\.displayId/);
+  assert.match(shell, /target\.display != preview\.displayId/);
+  const copy = shell.slice(shell.indexOf('private CompletableFuture<Void> capturePreview('), shell.indexOf('private static Bitmap readFrame('));
   assert.match(copy, /PixelCopy\.request\(preview\.surface, image,/);
-  assert.match(copy, /!preview\.valid\(\) \|\| status != PixelCopy\.SUCCESS/);
-  assert.match(copy, /copied\.get\(2, TimeUnit\.SECONDS\)/);
-  assert.match(copy, /copied\.thenRun\(image::recycle\)/);
+  assert.match(copy, /PixelCopy\.ERROR_SOURCE_NO_DATA[\s\S]*postDelayed/);
+  assert.match(copy, /postDelayed\(timeout, 2000\)/);
+  assert.match(copy, /copied\.handleAsync[\s\S]*removeCallbacks\(timeout\)[\s\S]*encodeScreenshot[\s\S]*!preview\.valid\(\)[\s\S]*complete\.accept\(frame, null\)/);
+  assert.match(copy, /PixelCopy\.SUCCESS[\s\S]*image\.recycle\(\)/);
+  assert.doesNotMatch(copy, /\.(?:get|join|await)\(/);
   assert.doesNotMatch(copy, /projectLayerStack|createDisplay|ImageReader|captureDisplay\(/);
 });
 
