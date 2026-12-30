@@ -134,7 +134,7 @@ pub fn enter(rootfs: &str, request: &str) -> HostResult<()> {
         "TERM=xterm-256color".into(),
         "LANG=C.UTF-8".into(),
         "PS1=$PWD $ ".into(),
-        "PATH=/run/operit/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into(),
+        "PATH=/run/operit/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/system/bin:/system/xbin".into(),
         format!("PROMPT_COMMAND={}", launch.prompt),
     ]
     .into_iter().chain(pager)
