@@ -121,6 +121,11 @@ class FloatingWindowFrameState extends State<FloatingWindowFrame>
         widget.launch,
         options,
         fill: fullscreen,
+        backgroundBlur: switch (layout) {
+          FloatingWindowLayout.bubble => false,
+          _ when _layout == FloatingWindowLayout.bubble => true,
+          _ => null,
+        },
       );
       if (!mounted) return;
       if (_dockedDisplay == null && display != null) {

@@ -1,4 +1,4 @@
-import type { JsonValue, ActivePrompt, Snapshot } from "./model";
+import type { Card, JsonValue, ActivePrompt, Snapshot } from "./model";
 import type { DomainInput, DomainOperation, DomainOutput, ChatBindingRecord } from "./api";
 import { parseDomainPayload, record } from "./domain";
 import { parseChatSelection, resolveChatSelection, selectionForActive as encodeSelection } from "./chat-bindings";
@@ -14,6 +14,7 @@ import type { ChatConfigurationService } from "./domain";
 import { uiRequest } from "./ui-controls";
 import { createChatInput } from "./chat-lifecycle";
 import { traceCharacterLoad } from "./diagnostics";
+import { avatarFrames, avatarSource } from "./character-avatar";
 import { groupAvatarUri } from "./group-avatar-image";
 
 /** Describes every possible sender's model without choosing a group executor. */
@@ -67,10 +68,30 @@ export interface ContextSelection { chatId: string | null; selection: string | n
 export interface UiAction { routeId: string; input: JsonValue }
 /** Describes display-only title text and an explicitly avatar-scoped preview action. */
 export interface UiIdentity { title: string; avatarUri: string | null; avatarAction: UiAction }
+/** Keeps chat layers independent of the flattened image used by single-image surfaces. */
+interface ChatPortrait {
+  uri: string | null;
+  frame: ({ uri: string } & Card["avatarFrameTransform"]) | null;
+}
+
+/** Resolves packaged artwork on this device and leaves private uploads in shared storage. */
+async function chatPortrait(value: Card["userAvatar"]): Promise<ChatPortrait> {
+  const uri = avatarSource(value);
+  if (!value.avatarFrameUri) return { uri, frame: null };
+  const preset = avatarFrames.find(frame => frame.uri === value.avatarFrameUri);
+  const frameUri = preset ? await preset.open() : value.avatarFrameUri;
+  return { uri, frame: { uri: frameUri, ...value.avatarFrameTransform } };
+}
+
 /** Returns only generic chat context presentation fields at the host boundary. */
 export interface ContextActions {
   identity: UiIdentity | null; backgroundUri: string | null;
-  avatars?: { userName: string | null; userAvatarUri: string | null; userFramed: boolean; framedAiAvatarUris: string[] };
+  avatars?: {
+    userName: string | null;
+    user: ChatPortrait | null;
+    participants: Record<string, ChatPortrait>;
+    previewParticipantId: string | null;
+  };
 }
 /** Uses the real generic Flutter chat history summary contract without legacy domain fields. */
 export interface ChatSummary {
@@ -165,7 +186,7 @@ export function requireUiCaller(caller: string): void {
 
 
 /** Publishes chat identity and background independently of the plugin-rendered input menu. */
-export function contextActions(routes: ChatUiRoutes, target: ContextSelection, directory: Pick<Snapshot, "cards" | "groups">): ContextActions {
+export async function contextActions(routes: ChatUiRoutes, target: ContextSelection, directory: Pick<Snapshot, "cards" | "groups">): Promise<ContextActions> {
   const selected = parseChatSelection(resolveChatSelection(target.selection, directory.cards, directory.groups));
   if (selected.kind === "model") return { identity: null, backgroundUri: null };
   const record = (selected.kind === "card" ? directory.cards : directory.groups).find(item => item.id === selected.id)!;
@@ -175,13 +196,14 @@ export function contextActions(routes: ChatUiRoutes, target: ContextSelection, d
   };
   const card = "members" in record ? null : record;
   const members = "members" in record ? new Set(record.members.map(member => member.characterCardId)) : null;
-  const framedAiAvatarUris = directory.cards.filter(item => (item === card || members?.has(item.id)) && item.avatarFrameUri && item.avatarUri)
-    .map(item => item.avatarUri!);
-  const userName = card?.userName?.trim() || null;
-  const userAvatarUri = card?.userAvatar?.avatarUri ?? null;
-  if (userName || userAvatarUri || framedAiAvatarUris.length) {
-    actions.avatars = { userName, userAvatarUri, userFramed: Boolean(card?.userAvatar?.avatarFrameUri), framedAiAvatarUris };
-  }
+  const participants = directory.cards.filter(item => item === card || members?.has(item.id));
+  const portraits = await Promise.all(participants.map(chatPortrait));
+  actions.avatars = {
+    userName: card?.userName?.trim() || null,
+    user: card?.userAvatar?.avatarUri ? await chatPortrait(card.userAvatar) : null,
+    participants: Object.fromEntries(participants.map((item, index) => [item.id, portraits[index]])),
+    previewParticipantId: card?.id ?? null,
+  };
   return actions;
 }
 
@@ -220,7 +242,7 @@ export async function chatContextActionsApi(event: ToolPkg.PublicApiEvent<{ chat
   const directory = await service.sidebarDirectory();
   const binding = input.chatId === null ? null : await findChatBinding(input.chatId);
   const selection = input.chatId === null ? encodeSelection(await service.dispatchDomain("activePrompt.get", {})) : binding?.selection ?? null;
-  const actions = contextActions(chatUiRoutes, { chatId: input.chatId, selection }, directory);
+  const actions = await contextActions(chatUiRoutes, { chatId: input.chatId, selection }, directory);
   const group = directory.groups.find(group => selection === "group:" + group.id);
   if (actions.identity !== null && group !== undefined) actions.identity.avatarUri = await groupAvatarUri(group, directory.cards);
   return actions;

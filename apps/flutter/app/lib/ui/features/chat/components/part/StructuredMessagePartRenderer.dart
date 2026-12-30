@@ -205,6 +205,13 @@ class _StreamingStructuredMessageRendererState
         oldWidget.splitMarkdownContent != widget.splitMarkdownContent) {
       _partWidgets.clear();
     }
+    // An unfinished window placeholder does not end the active response.
+    if (!widget.isComplete &&
+        widget.contentStream == null &&
+        widget.parts.isEmpty &&
+        _source != null) {
+      return;
+    }
     if (widget.isComplete || widget.contentStream == null) {
       _flushText();
       _subscription?.cancel();
@@ -220,8 +227,7 @@ class _StreamingStructuredMessageRendererState
       _textBuffers.clear();
       _dirtyText.clear();
       _done = true;
-    } else if (_source == null ||
-        _error != null && !identical(_source, widget.contentStream)) {
+    } else if (_source != widget.contentStream) {
       _attach(widget.contentStream);
     }
   }
@@ -232,22 +238,37 @@ class _StreamingStructuredMessageRendererState
     _subscription?.cancel();
     _source = source;
     _receivingSnapshot = false;
-    _snapshotParts = const {};
     _done = false;
     _error = null;
-    _replaceParts(const []);
-    _clearPartViews();
-    _textBuffers.clear();
-    _dirtyText.clear();
-    for (final stream in _markdownStreams.values) {
-      stream.close();
-    }
-    _markdownStreams.clear();
-    _checkpoints.clear();
-    _activityStarts.clear();
-    _activityCompletedAtMs = null;
+    var first = true;
+    List<core_proxy.MarkdownStreamEvent>? replacement;
     _subscription = source.listen(
-      _onEvent,
+      (raw) {
+        final event = raw as core_proxy.MarkdownStreamEvent;
+        if (first || event.eventType == 'messageSnapshotStart') {
+          first = false;
+          // Only stage a replay when there is already a visible revision.
+          if (event.eventType == 'messageSnapshotStart' && _parts.isNotEmpty) {
+            replacement = [];
+            return;
+          }
+          _resetProjection();
+        }
+        final pending = replacement;
+        if (pending != null) {
+          if (event.eventType != 'messageSnapshotEnd') {
+            pending.add(event);
+            return;
+          }
+          replacement = null;
+          _resetProjection();
+          _receivingSnapshot = true;
+          for (final item in pending) {
+            _onEvent(item);
+          }
+        }
+        _onEvent(event);
+      },
       onError: (Object error) {
         _closeMarkdownStreams();
         if (mounted) {
@@ -266,9 +287,24 @@ class _StreamingStructuredMessageRendererState
     );
   }
 
+  /// Discards the prior projection only when its replacement can be applied.
+  void _resetProjection() {
+    _renderTimer?.cancel();
+    _renderTimer = null;
+    _snapshotParts = const {};
+    _replaceParts(const []);
+    _clearPartViews();
+    _textBuffers.clear();
+    _dirtyText.clear();
+    _closeMarkdownStreams();
+    _markdownStreams.clear();
+    _checkpoints.clear();
+    _activityStarts.clear();
+    _activityCompletedAtMs = null;
+  }
+
   /// Applies typed deltas; neither prose nor tool data is parsed for semantic tags.
-  void _onEvent(Object raw) {
-    final transport = raw as core_proxy.MarkdownStreamEvent;
+  void _onEvent(core_proxy.MarkdownStreamEvent transport) {
     final markdown = _markdownStreams[transport.chatId];
     if (markdown != null) {
       if (!markdown.isClosed) {

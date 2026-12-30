@@ -6,12 +6,12 @@ import { interfaceMembers, loadModule, plain } from "./runtime.mjs";
 const roots = ["character", "group", "tag", "active-prompt", "memory"];
 
 /** Keeps input-menu layout out of public display metadata now that the actual DSL route owns rendering. */
-test("chat context projection publishes identity only while its menu renders through DSL", () => {
+test("chat context projection publishes display data while its menu renders through DSL", async () => {
   const api = loadModule("src/ui-contributions.ts"), directory = fixture().snapshot;
   const routes = { editor: "editor-route", selection: "selection-route", execution: "execution-route" };
   for (const selection of [null, "model:chat", "card:missing", "group:missing", "card:operit", "card:travel", "group:group-one"]) {
-    const context = plain(api.contextActions(routes, { chatId: "explicit-chat", selection }, directory));
-    assert.deepEqual(Object.keys(context).sort(), ["backgroundUri", "identity"]);
+    const context = plain(await api.contextActions(routes, { chatId: "explicit-chat", selection }, directory));
+    assert.deepEqual(Object.keys(context).sort(), context.identity ? ["avatars", "backgroundUri", "identity"] : ["backgroundUri", "identity"]);
     if (selection === null || selection === "model:chat" || selection.endsWith(":missing")) assert.equal(context.identity, null);
     else {
       assert.deepEqual(Object.keys(context.identity).sort(), ["avatarAction", "avatarUri", "title"]);
@@ -26,21 +26,35 @@ test("chat context projection publishes identity only while its menu renders thr
   assert.deepEqual(sections.find(section => section.id === "card:operit").chatIds, ["chat-3"]);
 });
 
-/** Keeps per-card user overrides private to that chat and sizes only framed participants. */
-test("chat avatar settings follow frame changes and member selection", () => {
-  const api = loadModule("src/ui-contributions.ts"), directory = fixture().snapshot;
-  const card = directory.cards[0];
+/** Exercises stored composites, device-local presets, group isolation and removal. */
+test("chat avatar settings follow frame changes and member selection", async () => {
+  const api = loadModule("src/ui-contributions.ts", {
+    ToolPkg: { readResource: async key => `/exports/${key}.webp` },
+  });
+  const directory = fixture().snapshot, [card, other] = directory.cards;
+  const transform = { scale: 110, offsetX: 5, offsetY: -8 };
   card.userName = "Alex";
-  card.userAvatar = { avatarUri: "user.gif", avatarFrameUri: "frame.webp" };
-  card.avatarUri = "ai.gif";
-  card.avatarFrameUri = "moon.webp";
-  const avatars = selection => plain(api.contextActions({ editor: "edit" }, { chatId: null, selection }, directory)).avatars;
-  assert.deepEqual(avatars("card:operit"), { userName: "Alex", userAvatarUri: "user.gif", userFramed: true, framedAiAvatarUris: ["ai.gif"] });
-  assert.deepEqual(avatars("group:group-one"), { userName: null, userAvatarUri: null, userFramed: false, framedAiAvatarUris: ["ai.gif"] });
-  assert.equal(avatars("card:travel"), undefined);
+  card.userAvatar = { avatarUri: "user.gif", avatarSourceUri: "photo.png", avatarFrameUri: "frame.webp", avatarFrameTransform: transform };
+  Object.assign(card, { avatarUri: "ai.gif", avatarSourceUri: "shared.png", avatarFrameUri: "resources/frames/moon.webp",
+    avatarFrameTransform: { scale: 100, offsetX: 0, offsetY: 0 } });
+  other.avatarUri = "shared.png";
+  /** Reads the same selection projection as the host. */
+  async function avatars(selection) {
+    return plain(await api.contextActions({ editor: "edit" }, { chatId: null, selection }, directory)).avatars;
+  }
+  const operit = { uri: "shared.png", frame: { uri: "/exports/avatar_frame_moon.webp", scale: 100, offsetX: 0, offsetY: 0 } };
+  const travel = { uri: "shared.png", frame: null };
+  assert.deepEqual(await avatars("card:operit"), {
+    userName: "Alex", user: { uri: "photo.png", frame: { uri: "frame.webp", ...transform } },
+    participants: { operit }, previewParticipantId: "operit",
+  });
+  assert.deepEqual(await avatars("group:group-one"), {
+    userName: null, user: null, participants: { operit, travel }, previewParticipantId: null,
+  });
+  assert.deepEqual((await avatars("card:travel")).participants, { travel });
   card.avatarFrameUri = null;
-  card.userAvatar.avatarFrameUri = null;
-  assert.deepEqual(avatars("card:operit"), { userName: "Alex", userAvatarUri: "user.gif", userFramed: false, framedAiAvatarUris: [] });
+  card.avatarUri = "shared.png";
+  assert.deepEqual((await avatars("card:operit")).participants.operit, travel);
 });
 
 /** Builds a real SDK-shaped command event for parser/help checks without business persistence. */

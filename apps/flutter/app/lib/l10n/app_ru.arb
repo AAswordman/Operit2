@@ -1874,7 +1874,7 @@
   "settingsAppearanceAvatarDefault": "Аватар по умолчанию",
   "settingsAppearanceUserAvatarSize": "Ваш аватар",
   "settingsAppearanceAiAvatarSize": "Аватар ИИ",
-  "settingsAppearanceAvatarSizeDetail": "С рамкой аватар увеличивается на 25 %. Без рамки восстанавливается исходный размер.",
+  "settingsAppearanceAvatarSizeDetail": "Размер портрета. Рамка выходит за его края и не меняет разметку сообщений.",
   "settingsAppearanceAvatarShape": "Форма аватара",
   "settingsAppearanceAvatarShapeCircle": "Круг",
   "settingsAppearanceAvatarShapeSquare": "Квадрат",

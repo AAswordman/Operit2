@@ -1761,7 +1761,7 @@
   "settingsAppearanceAvatarDefault": "默认头像",
   "settingsAppearanceUserAvatarSize": "用户头像大小",
   "settingsAppearanceAiAvatarSize": "AI 头像大小",
-  "settingsAppearanceAvatarSizeDetail": "戴框时自动放大 25%，移除后恢复原尺寸。",
+  "settingsAppearanceAvatarSizeDetail": "设置头像本体的大小。头像框向外延伸，不改变消息布局。",
   "settingsAppearanceAvatarShape": "头像形状",
   "settingsAppearanceAvatarShapeCircle": "圆形",
   "settingsAppearanceAvatarShapeSquare": "方形",
