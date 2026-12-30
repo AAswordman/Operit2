@@ -47,6 +47,22 @@ class CodeEditorScrollController extends ScrollController {
   );
 }
 
+/// Leaves body gestures to the zoom viewport but allows Flutter's thumb drag.
+class CodeEditorPanPhysics extends NeverScrollableScrollPhysics {
+  /// Keeps the platform's boundary and ballistic behavior.
+  const CodeEditorPanPhysics({super.parent});
+
+  /// Composes this policy with the enclosing scroll behavior.
+  @override
+  CodeEditorPanPhysics applyTo(ScrollPhysics? ancestor) =>
+      CodeEditorPanPhysics(parent: buildParent(ancestor));
+
+  /// A scrollbar starts a position drag before checking each thumb update.
+  @override
+  bool shouldAcceptUserOffset(ScrollMetrics position) =>
+      position is _WorkspaceZoomScrollPosition && position._draggingThumb;
+}
+
 class _WorkspaceZoomScrollPosition extends ScrollPositionWithSingleContext {
   /// Shares pending zoom geometry across scroll-position recreation.
   _WorkspaceZoomScrollPosition({
@@ -60,6 +76,11 @@ class _WorkspaceZoomScrollPosition extends ScrollPositionWithSingleContext {
 
   final CodeEditorScrollController controller;
   bool _correctingZoom = false;
+  bool _applyingDimensions = false;
+
+  /// Layout queries must never enable a competing drag recognizer on the list.
+  bool get _draggingThumb =>
+      !_applyingDimensions && activity is DragScrollActivity;
 
   /// Commits a focal-point correction as soon as new viewport metrics exist.
   @override
@@ -71,6 +92,7 @@ class _WorkspaceZoomScrollPosition extends ScrollPositionWithSingleContext {
     if (resolve != null) {
       correctPixels(resolve().clamp(minScrollExtent, maxScrollExtent));
     }
+    _applyingDimensions = true;
     try {
       final accepted = super.applyContentDimensions(
         minScrollExtent,
@@ -80,6 +102,7 @@ class _WorkspaceZoomScrollPosition extends ScrollPositionWithSingleContext {
       // layout pass. RenderEditable reads the corrected offset directly.
       return accepted && before == pixels;
     } finally {
+      _applyingDimensions = false;
       _correctingZoom = false;
     }
   }
