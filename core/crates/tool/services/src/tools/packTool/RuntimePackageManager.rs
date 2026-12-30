@@ -243,6 +243,12 @@ pub struct BundledExternalPackageCandidate {
     pub subpackageCount: usize,
     #[serde(default)]
     pub supportedPlatforms: Vec<String>,
+    /// Marks a plugin as deprecated without changing activation or dependencies.
+    #[serde(default)]
+    pub deprecated: bool,
+    /// Identifies the recommended successor by its exact ToolPkg ID.
+    #[serde(default)]
+    pub replacement: Option<String>,
     #[serde(default)]
     pub apiVersion: String,
     /// Manifest-declared installation restriction; absent when users may choose a scope.
@@ -3129,6 +3135,8 @@ impl RuntimePackageManager {
                 category: package.category,
                 toolCount,
                 subpackageCount: 0,
+                deprecated: false,
+                replacement: None,
                 supportedPlatforms: package.supported_platforms.unwrap_or_default(),
                 apiVersion: package.api_version,
                 requiredInstallationScope: None,
@@ -3156,6 +3164,8 @@ impl RuntimePackageManager {
                 category: "ToolPkg".to_string(),
                 toolCount,
                 subpackageCount,
+                deprecated: runtime.deprecated,
+                replacement: runtime.replacement,
                 supportedPlatforms: runtime.supportedPlatforms.unwrap_or_default(),
                 apiVersion: runtime.apiVersion,
                 requiredInstallationScope,
@@ -3946,6 +3956,7 @@ impl RuntimePackageManager {
             || actual.sourcePath != expected.sourcePath || actual.version != expected.version
             || actual.apiVersion != expected.apiVersion || actual.mainEntry != expected.mainEntry
             || actual.supportedPlatforms != expected.supportedPlatforms
+            || actual.deprecated != expected.deprecated || actual.replacement != expected.replacement
             || resources(&actual) != resources(expected)
             || childNames(&actual) != childNames(expected)
             || self.extensionStore().record("package", &record.id)? != *record
@@ -5453,6 +5464,8 @@ fn bundledToolPkgCatalogCandidate(
         category: "ToolPkg".into(),
         toolCount: 0,
         subpackageCount: manifest.subpackages.len(),
+        deprecated: manifest.deprecated,
+        replacement: manifest.replacement,
         supportedPlatforms: manifest.supportedPlatforms.unwrap_or_default(),
         apiVersion: manifest.apiVersion,
         requiredInstallationScope: manifest.installationScope.map(|scope| scope.as_str().into()),

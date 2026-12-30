@@ -110,12 +110,11 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
     super.dispose();
   }
 
-  /// Loads browser stores and registers the automation bridge handler.
+  /// Registers automation handlers. Browser operations await their own store load.
   void _enable() {
     if (_disposeBridgeHandler != null) {
       return;
     }
-    unawaited(_browserSessionStore.ensureLoaded());
     RuntimeWebVisitRegistry.instance.attachHost(
       WebViewPlatform.instance?.webVisitHost,
     );

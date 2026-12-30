@@ -389,6 +389,10 @@ pub struct SdkToolPkgContainerRuntime {
     pub apiVersion: String,
     #[serde(rename = "supportedPlatforms")]
     pub supportedPlatforms: Option<Vec<String>>,
+    #[serde(rename = "deprecated")]
+    pub deprecated: bool,
+    #[serde(rename = "replacement")]
+    pub replacement: Option<String>,
     #[serde(rename = "publicApi")]
     pub publicApi: Option<String>,
     #[serde(rename = "publicApis")]
@@ -828,6 +832,10 @@ pub struct SdkExtensionCatalogCandidate {
     pub display_name: String,
     #[serde(rename = "description")]
     pub description: String,
+    #[serde(rename = "deprecated")]
+    pub deprecated: bool,
+    #[serde(rename = "replacement")]
+    pub replacement: Option<String>,
     #[serde(rename = "version")]
     pub version: String,
     #[serde(rename = "authors")]
@@ -878,6 +886,10 @@ pub struct SdkExtensionCatalogEntry {
     pub display_name: String,
     #[serde(rename = "description")]
     pub description: String,
+    #[serde(rename = "deprecated")]
+    pub deprecated: bool,
+    #[serde(rename = "replacement")]
+    pub replacement: Option<String>,
     #[serde(rename = "version")]
     pub version: String,
     #[serde(rename = "authors")]

@@ -631,6 +631,12 @@ pub struct ToolPkgContainerRuntime {
     pub apiVersion: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supportedPlatforms: Option<Vec<String>>,
+    /// Marks a plugin as deprecated without changing activation or dependencies.
+    #[serde(default)]
+    pub deprecated: bool,
+    /// Identifies the recommended successor by its exact ToolPkg ID.
+    #[serde(default)]
+    pub replacement: Option<String>,
     #[serde(rename = "publicApi", default)]
     pub publicApi: Option<String>,
     #[serde(rename = "publicApis", default)]
@@ -768,6 +774,12 @@ pub struct ToolPkgManifest {
     pub apiVersion: String,
     #[serde(rename = "supported_platforms", default, skip_serializing_if = "Option::is_none")]
     pub supportedPlatforms: Option<Vec<String>>,
+    /// Marks a plugin as deprecated without changing activation or dependencies.
+    #[serde(default)]
+    pub deprecated: bool,
+    /// Identifies the recommended successor by its exact ToolPkg ID.
+    #[serde(default)]
+    pub replacement: Option<String>,
     /// Names the self-contained TypeScript client distributed to dependent packages.
     #[serde(rename = "public_api", default)]
     pub publicApi: Option<String>,
@@ -1088,6 +1100,8 @@ impl ToolPkgArchiveParser {
                 packageName: manifest.toolpkgId, displayName, description,
                 version: manifest.version, apiVersion: apiVersion.to_string(), requires, optionalRequires,
                 supportedPlatforms: manifest.supportedPlatforms,
+                deprecated: manifest.deprecated,
+                replacement: manifest.replacement,
                 suspends: manifest.suspends,
                 author: manifest.author, sourceType, sourcePath: sourcePath.into(),
                 mainEntry, subpackages, resources, logoResource, manifestExtensions,
@@ -1840,6 +1854,8 @@ impl ToolPkgArchiveParser {
             version: manifest.version.clone(),
             apiVersion: apiVersionText,
             supportedPlatforms: manifest.supportedPlatforms,
+            deprecated: manifest.deprecated,
+            replacement: manifest.replacement,
             publicApi,
             publicApis: mainRegistration.publicApis.clone(),
             requires,
@@ -3043,6 +3059,11 @@ fn validateDeclaredPackagePath(path: &str) -> Result<(), String> {
 fn parseToolPkgManifest(content: &str, manifestEntryName: &str) -> Result<ToolPkgManifest, String> {
     let manifest: ToolPkgManifest = serde_json::from_value(parseToolPkgManifestValue(content, manifestEntryName)?)
         .map_err(|error| error.to_string())?;
+    if let Some(id) = &manifest.replacement {
+        if !manifest.deprecated || id.is_empty() || id.trim() != id || id == &manifest.toolpkgId {
+            return Err("manifest.replacement requires deprecated=true and another ToolPkg ID".into());
+        }
+    }
     let mut targets = BTreeSet::new();
     for target in &manifest.suspends {
         if target.trim().is_empty() || target.trim() != target || target == &manifest.toolpkgId
@@ -3256,6 +3277,8 @@ mod api_compatibility_tests {
             let mut manifest = serde_json::json!({
                 "schema_version": 1,
                 "toolpkg_id": "compat_fixture",
+                "deprecated": true,
+                "replacement": "successor",
                 "supported_platforms": ["ios", "macos"],
                 "main": "main.js",
                 "subpackages": [{"id": "child", "entry": "sub.js"}]
@@ -3312,6 +3335,10 @@ mod api_compatibility_tests {
             let catalog = ToolPkgArchiveParser::readToolPkgCatalog(&archive, ToolPkgSourceType::EXTERNAL, "compat_fixture.toolpkg", false).unwrap();
             assert_eq!(catalog.subpackagePackages[0].api_version, version);
             assert_eq!(catalog.containerRuntime.supportedPlatforms, loaded.containerRuntime.supportedPlatforms);
+            for runtime in [&catalog.containerRuntime, &loaded.containerRuntime] {
+                assert!(runtime.deprecated);
+                assert_eq!(runtime.replacement.as_deref(), Some("successor"));
+            }
             let requirements = &loaded.containerRuntime.requires;
             if version.starts_with("2.") {
                 assert!(requirements.is_empty());

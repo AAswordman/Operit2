@@ -77,7 +77,9 @@ class _WorkspaceBrowserDownloadSheetState
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               child: Text(
-                l10n.browserDownloadStorageHint,
+                widget.store.historyDamaged
+                    ? l10n.browserDownloadHistoryDamaged
+                    : l10n.browserDownloadStorageHint,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),

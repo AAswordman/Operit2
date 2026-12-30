@@ -524,6 +524,7 @@
   "bookmarks": "Bookmarks",
   "downloads": "Downloads",
   "browserDownloadsAll": "All",
+  "browserDownloadHistoryDamaged": "Download history is damaged. Previous entries cannot be shown. Downloaded files were left untouched.",
   "browserDownloadStorageHint": "Files are kept in the browser's download folder on the browser device. Open copies the file into this workspace first. You can also save it to the workspace directly.",
   "browserDownloadWorkspaceTarget": "Save to this workspace:",
   "browserDownloadSaveToWorkspace": "Save to workspace",
@@ -5078,6 +5079,8 @@
       }
     }
   },
+  "extensionDeprecated": "Deprecated",
+  "extensionReplacement": "Switch to {plugin}",
   "extensionDependencyMissing": "Not installed",
   "extensionDependencyDisabled": "Not enabled",
   "extensionDependencyIncompatible": "Incompatible version",

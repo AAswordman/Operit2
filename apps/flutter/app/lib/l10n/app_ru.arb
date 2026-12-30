@@ -509,6 +509,7 @@
   "bookmarks": "Закладки",
   "downloads": "Загрузки",
   "browserDownloadsAll": "Все",
+  "browserDownloadHistoryDamaged": "История загрузок повреждена. Старые записи недоступны. Скачанные файлы не изменены.",
   "browserDownloadStorageHint": "Файлы хранятся в папке загрузок на устройстве с браузером. При открытии файл сначала копируется в текущую рабочую область. Его также можно сохранить туда вручную.",
   "browserDownloadWorkspaceTarget": "Сохранить в этой рабочей области:",
   "browserDownloadSaveToWorkspace": "Сохранить в рабочую область",
@@ -4979,6 +4980,8 @@
       }
     }
   },
+  "extensionDeprecated": "Устарел",
+  "extensionReplacement": "Рекомендуем перейти на {plugin}",
   "extensionDependencyMissing": "Не установлен",
   "extensionDependencyDisabled": "Не допускается",
   "extensionDependencyIncompatible": "Несовместимая версия",
