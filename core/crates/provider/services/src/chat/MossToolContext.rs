@@ -124,17 +124,22 @@ pub(super) fn compact(history: &mut [PromptTurn], window: i64, scope: Scope, mod
         let part = &mut history[row].parts[index];
         let projected = project_model_payload(part);
         let text = &part.content;
-        if text.chars().count() <= per_result
-            && !MediaLinkParser::has_image_links(text) && !MediaLinkParser::has_media_links(text) {
+        let tags = text.contains('<');
+        if text.chars().nth(per_result).is_none()
+            && (!tags || (!MediaLinkParser::has_image_links(text) && !MediaLinkParser::has_media_links(text))) {
             changed += usize::from(projected);
             continue;
         }
-        let text = MediaLinkParser::replace_image_links(text, |_| "[earlier image]".into());
-        let text = MediaLinkParser::replace_media_links(&text, |kind, _| format!("[earlier {kind}]"));
+        let stripped;
+        let text = if tags {
+            let images = MediaLinkParser::replace_image_links(text, |_| "[earlier image]".into());
+            stripped = MediaLinkParser::replace_media_links(&images, |kind, _| format!("[earlier {kind}]"));
+            &stripped
+        } else { text };
         part.content = if part.toolName.as_deref() == Some("visit_web") {
-            web_excerpt(&text, per_result)
+            web_excerpt(text, per_result)
         } else {
-            evidence(&text, per_result)
+            evidence(text, per_result)
         };
         part.attributes.insert("moss_excerpt".into(), "true".into());
         changed += 1;
@@ -205,11 +210,12 @@ fn web_excerpt(text: &str, limit: usize) -> String {
 /// Only inspect model-facing evidence. Preserve scalar locators and failure
 /// reasons buried between long fields without copying arrays or display data.
 fn evidence(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit { return text.to_owned(); }
+    if text.chars().nth(limit).is_none() { return text.to_owned(); }
     let mut facts = String::new();
-    let parsed = serde_json::from_str::<Value>(text).ok();
+    // A plain log or a top-level array cannot carry receipt fields.
+    let parsed = text.trim_start().starts_with('{').then(|| serde_json::from_str::<Value>(text));
     let mut body = text;
-    if let Some(Value::Object(fields)) = &parsed {
+    if let Some(Ok(Value::Object(fields))) = &parsed {
         // A live receipt is actionable only with its complete native handle.
         // It may be longer than the ordinary 96-character excerpt budget.
         if fields.get("sessionState").is_some_and(|s| s == "running")
@@ -250,21 +256,49 @@ fn evidence(text: &str, limit: usize) -> String {
             if facts.chars().count() + line.chars().count() <= budget { facts.push_str(&line); }
         }
     }
-    let text = body.replace(OMITTED, "");
-    let remaining = limit - facts.chars().count();
-    if text.chars().count() <= remaining {
-        return format!("{facts}{text}");
+    let cleaned;
+    if body.contains(OMITTED) {
+        cleaned = body.replace(OMITTED, "");
+        body = &cleaned;
     }
-    let available = remaining.saturating_sub(OMITTED.chars().count());
-    let front = available * 2 / 3;
-    let head: String = text.chars().take(front).collect();
-    let tail: String = text.chars().rev().take(available - front).collect::<Vec<_>>().into_iter().rev().collect();
-    format!("{facts}{head}{OMITTED}{tail}")
+    let remaining = limit - facts.chars().count();
+    if body.chars().nth(remaining).is_none() {
+        facts.push_str(body);
+    } else {
+        let available = remaining.saturating_sub(OMITTED.chars().count());
+        let front = available * 2 / 3;
+        facts.extend(body.chars().take(front));
+        facts.push_str(OMITTED);
+        let tail = body.char_indices().rev().take(available - front).last();
+        if let Some((start, _)) = tail { facts.push_str(&body[start..]); }
+    }
+    facts
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_arrays_unicode_and_existing_omission_markers_keep_exact_boundaries() {
+        let raw = json!(["文".repeat(600), {"nodeId":"not a receipt"}]).to_string();
+        let excerpt = evidence(&raw, 96);
+        assert!(excerpt.starts_with("[\"文") && excerpt.ends_with("receipt\"}]"));
+        assert_eq!(excerpt.chars().count(), 96);
+        assert!(!excerpt.contains("nodeId="));
+        let prior = format!("{}{}{}", "🌱".repeat(200), OMITTED, "尾".repeat(200));
+        let excerpt = evidence(&prior, 96);
+        assert_eq!(excerpt.matches(OMITTED).count(), 1);
+        assert_eq!(excerpt.chars().count(), 96);
+        assert!(excerpt.starts_with('🌱') && excerpt.ends_with('尾'));
+        let mut image = result("a", "read_file");
+        image.content = "<LINK TYPE='IMAGE' ID='x'/>".into();
+        let mut turns = vec![PromptTurn::from_parts(PromptTurnKind::ASSISTANT, vec![
+            call("a", "read_file"), image, call("b", "read_file"), result("b", "read_file"),
+        ])];
+        assert_eq!(compact(&mut turns, 25_000, Scope::Foreground, 80_000), 1);
+        assert_eq!(turns[0].parts[1].content, "[earlier image]");
+    }
 
     #[test]
     fn terminal_compaction_keeps_the_exact_pending_owner_and_drops_closed_handles() {
