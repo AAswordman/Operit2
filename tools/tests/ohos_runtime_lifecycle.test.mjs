@@ -212,6 +212,24 @@ test('failed persistence preserves the wait and allows a different confirmed cho
   runtime.destroy();
 });
 
+test('desktop launches use both roots of a registered sibling without changing the default', async () => {
+  const f = unconfigured();
+  const runtime = f.instance;
+  runtime.desktopWindows = true;
+  const stored = bootstrap('/custom/runtime', '/custom/workspace');
+  stored.config.identities.push({id: 'identity-next', name: 'Next', createdAt: 2});
+  f.bootstrapRead(JSON.stringify({ok: true, value: JSON.stringify(stored.config)}));
+  await invoke(runtime, 'runtimeBootstrapRead');
+  const roots = {runtimeRoot: '/custom/runtime/identities/identity-next',
+    workspaceRoot: '/custom/workspace/identities/identity-next'};
+  await invoke(runtime, 'setLocalRuntimeStorage', {...roots, workspaceRoot: stored.roots.workspaceRoot});
+  assert.equal(runtime.storageRootsReady(), false);
+  await invoke(runtime, 'setLocalRuntimeStorage', roots);
+  assert.equal(runtime.storageRootsReady(), true);
+  assert.equal(f.calls.bootstrapWrites.length, 0);
+  runtime.destroy();
+});
+
 test('cold startup accepts a confirmed read followed by matching roots without a write', async () => {
   const f = unconfigured();
   const { instance: runtime, calls } = f;

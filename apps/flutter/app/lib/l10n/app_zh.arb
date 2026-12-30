@@ -5277,6 +5277,7 @@
   "hostSpeechRecordingTooShort": "录音时间过短，请说完后再停止",
   "trayExitApp": "退出 {appName}",
   "trayExitKeepCore": "仅保留内核退出",
+  "trayOpenNewWindow": "打开新窗口",
   "trayOpenApp": "打开 {appName}",
   "workspaceThisDevice": "本设备",
   "workspaceUserscriptRan": "已在 {url} 运行",

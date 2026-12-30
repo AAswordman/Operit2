@@ -52,6 +52,9 @@ class KeepAliveReport {
   final String detail;
 }
 
+/// Main-window commands from the desktop residency owner.
+enum DesktopWindowAction { newWindow, hidden, shown, closing, exit }
+
 /// The explicit tray exit actions a native surface can request.
 enum KeepAliveExitMode { stopCore }
 
@@ -73,9 +76,10 @@ class KeepAliveExitRequest {
   final KeepAliveExitMode mode;
 }
 
-/// Labels of the three process actions shared by desktop tray hosts.
+/// Labels of the process actions shared by desktop tray hosts.
 typedef KeepAliveMenuLabels = ({
   String openLabel,
+  String newWindowLabel,
   String exitKeepCoreLabel,
   String exitLabel,
 });
@@ -105,6 +109,7 @@ class KeepAliveOptions {
 /// Uses the same menu payload for initialization and live translation.
 Map<String, String> _menuArguments(KeepAliveMenuLabels labels) => {
   'openLabel': labels.openLabel,
+  'newWindowLabel': labels.newWindowLabel,
   'exitKeepCoreLabel': labels.exitKeepCoreLabel,
   'exitLabel': labels.exitLabel,
 };
@@ -177,6 +182,17 @@ class OperitKeepAlive {
   /// Controls display idle prevention independently of process residency.
   Future<void> setKeepScreenOn(bool enabled) =>
       _channel.invokeMethod<void>('setKeepScreenOn', {'enabled': enabled});
+
+  /// Routes main-window commands to the desktop identity owner.
+  Future<void> Function(DesktopWindowAction action)? onWindowAction;
+
+  /// Starts an independent instance using the desktop host's launch API.
+  Future<void> launchWindow() =>
+      _channel.invokeMethod<void>('launchWindow', <String, Object>{});
+
+  /// Presents the retained main window in response to another launcher.
+  Future<void> showWindow() =>
+      _channel.invokeMethod<void>('showWindow', <String, Object>{});
 
   /// Quits the frontend through the native residency owner. Callers stop the
   /// gateway first when the exit must end the Core as well.
@@ -275,6 +291,11 @@ class OperitKeepAlive {
 
   /// Publishes expiration and host failures through the same report observed by the app.
   Future<void> _handleHostEvent(MethodCall call) async {
+    if (call.method == 'windowAction') {
+      final action = DesktopWindowAction.values.byName(call.arguments as String);
+      await onWindowAction!(action);
+      return;
+    }
     if (call.method == 'workPresentationError') {
       final arguments = call.arguments;
       if (arguments is! Map<Object?, Object?> ||

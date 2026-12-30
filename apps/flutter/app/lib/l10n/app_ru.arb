@@ -6118,6 +6118,7 @@
   "hostSpeechRecordingTooShort": "Запись слишком короткая. Договорите, прежде чем останавливать.",
   "trayExitApp": "Выйти из {appName}",
   "trayExitKeepCore": "Выйти, оставив ядро",
+  "trayOpenNewWindow": "Открыть новое окно",
   "trayOpenApp": "Открыть {appName}",
   "workspaceThisDevice": "Это устройство",
   "workspaceUserscriptRan": "Выполнен на странице {url}",

@@ -7575,6 +7575,7 @@
     }
   },
   "trayExitKeepCore": "Quit UI (keep core running)",
+  "trayOpenNewWindow": "Open New Window",
   "trayOpenApp": "Open {appName}",
   "@trayOpenApp": {
     "placeholders": {

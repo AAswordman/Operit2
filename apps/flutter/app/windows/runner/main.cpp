@@ -379,36 +379,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       if (sdk_owner == nullptr) {
         throw std::runtime_error("Cannot create Operit Plugin SDK process identity");
       }
-      const bool existing_owner = ::GetLastError() == ERROR_ALREADY_EXISTS;
-      if (existing_owner) {
-        // A duplicate must not keep the old identity alive during a restart.
+      // All GUI processes retain this marker. Only SDK activation is a singleton.
+      if (::GetLastError() == ERROR_ALREADY_EXISTS && sdk_activation) {
         ::CloseHandle(sdk_owner);
-        sdk_owner = nullptr;
-        if (sdk_activation) {
-          ::CoUninitialize();
-          return EXIT_SUCCESS;
-        }
-        // A duplicate launch must not start a second Core with the same identity:
-        // a paired phone accepts one authenticated channel per peer, so two Cores
-        // evict each other in a sync retry loop. Hand off to the running instance,
-        // waiting briefly for its window while it finishes starting up.
-        const std::optional<std::string> pending_notification =
-            NotificationActivationArgument(command_line_arguments);
-        for (int attempt = 0; attempt < 100; ++attempt) {
-          if (pending_notification.has_value()) {
-            if (ForwardNotificationActivationToExistingWindow(*pending_notification)) {
-              break;
-            }
-          } else {
-            HWND window = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", kOperitAppName);
-            if (window != nullptr) {
-              ::ShowWindow(window, ::IsIconic(window) ? SW_RESTORE : SW_SHOW);
-              ::SetForegroundWindow(window);
-              break;
-            }
-          }
-          ::Sleep(100);
-        }
         ::CoUninitialize();
         return EXIT_SUCCESS;
       }

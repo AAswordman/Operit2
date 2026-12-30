@@ -23,13 +23,18 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
 
   /// Launches this bundle with the standalone rescue argument and no normal route.
   @objc private func openDataRescue() {
+    launchProcess(arguments: ["--data-rescue"])
+  }
+
+  /// Starts a separate GUI process with the same bundle and storage profile.
+  private func launchProcess(arguments: [String]) {
     guard let executable = Bundle.main.executableURL else {
       NSApp.presentError(NSError(domain: "Operit2", code: 1, userInfo: [NSLocalizedDescriptionKey: "Operit executable is unavailable."]))
       return
     }
     let process = Process()
     process.executableURL = executable
-    process.arguments = ["--data-rescue"]
+    process.arguments = arguments
     do {
       try process.run()
     } catch {
@@ -57,11 +62,15 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     return false
   }
 
-  /// Dock activation restores the main UI even when an auxiliary window is visible.
+  /// Routes repeated app launches through the same identity selection as the tray.
   override func applicationShouldHandleReopen(
     _ sender: NSApplication,
     hasVisibleWindows _: Bool
   ) -> Bool {
+    if !ProcessInfo.processInfo.arguments.contains("--data-rescue") {
+      launchProcess(arguments: [])
+      return false
+    }
     if let window = sender.windows.first(where: { $0 is MainFlutterWindow }) {
       if window.isMiniaturized { window.deminiaturize(nil) }
       window.makeKeyAndOrderFront(nil)

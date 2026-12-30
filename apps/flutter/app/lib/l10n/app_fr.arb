@@ -5383,6 +5383,7 @@
   "hostSpeechRecordingTooShort": "L'enregistrement est trop court. Veuillez finir de parler avant d'arrêter.",
   "trayExitApp": "Quitter {appName}",
   "trayExitKeepCore": "Quitter l'interface (garder le noyau actif)",
+  "trayOpenNewWindow": "Ouvrir une nouvelle fenêtre",
   "trayOpenApp": "Ouvrir {appName}",
   "workspaceThisDevice": "Cet appareil",
   "workspaceUserscriptRan": "Exécuté sur {url}",

@@ -68,10 +68,26 @@ class Residency {
     gtk_window_present(self->window_);
   }
 
+  /// Routes main-window actions through the identity session.
+  void WindowAction(const char* action) {
+    g_autoptr(FlValue) value = fl_value_new_string(action);
+    fl_method_channel_invoke_method(channel_, "windowAction", value, nullptr, nullptr, nullptr);
+  }
+
+  /// Opens the next identity through the ordinary launch path.
+  static void NewWindow(GtkMenuItem*, gpointer data) {
+    static_cast<Residency*>(data)->WindowAction("newWindow");
+  }
+
+  /// Records returns from the tray independently of minimization.
+  static void Shown(GtkWidget*, gpointer data) {
+    static_cast<Residency*>(data)->WindowAction("shown");
+  }
+
   /// Exits the frontend while the gateway keeps serving other frontends.
   static void ExitKeepingCore(GtkMenuItem*, gpointer data) {
     auto* self = static_cast<Residency*>(data);
-    g_application_quit(G_APPLICATION(self->application_));
+    self->WindowAction("exit");
   }
 
   /// Full-stop exit: Dart stops the gateway through the runtime Host before
@@ -122,6 +138,7 @@ class Residency {
       // acknowledged; hiding then would leave no route back into the app.
       if (!self->available_) throw std::runtime_error("The tray has not acknowledged the application icon");
       gtk_widget_hide(GTK_WIDGET(self->window_));
+      self->WindowAction("hidden");
     } catch (const std::exception& error) {
       self->available_ = false;
       g_autoptr(FlValue) report = self->Report(error.what());
@@ -164,12 +181,15 @@ class Residency {
     menu_ = gtk_menu_new();
     g_object_ref_sink(menu_);
     open_item_ = gtk_menu_item_new_with_label(open.c_str());
+    new_window_item_ = gtk_menu_item_new_with_label(String(arguments, "newWindowLabel").c_str());
     keep_core_item_ = gtk_menu_item_new_with_label(exit_keep_core.c_str());
     exit_item_ = gtk_menu_item_new_with_label(exit.c_str());
     gtk_menu_shell_append(GTK_MENU_SHELL(menu_), open_item_);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu_), new_window_item_);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu_), keep_core_item_);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu_), exit_item_);
     g_signal_connect(open_item_, "activate", G_CALLBACK(Open), this);
+    g_signal_connect(new_window_item_, "activate", G_CALLBACK(NewWindow), this);
     g_signal_connect(keep_core_item_, "activate", G_CALLBACK(ExitKeepingCore), this);
     g_signal_connect(exit_item_, "activate", G_CALLBACK(Exit), this);
     gtk_widget_show_all(menu_);
@@ -191,6 +211,7 @@ class Residency {
         G_SIGNAL_MATCH_DATA, 0, 0, nullptr, nullptr, view_)) > 0) {
       g_signal_handler_disconnect(window_, engine_handler);
     }
+    g_signal_connect(window_, "show", G_CALLBACK(Shown), this);
     g_signal_connect(window_, "delete-event", G_CALLBACK(Close), this);
   }
 
@@ -201,6 +222,7 @@ class Residency {
     const auto keep_core = String(arguments, "exitKeepCoreLabel");
     const auto exit = String(arguments, "exitLabel");
     gtk_menu_item_set_label(GTK_MENU_ITEM(open_item_), open.c_str());
+    gtk_menu_item_set_label(GTK_MENU_ITEM(new_window_item_), String(arguments, "newWindowLabel").c_str());
     gtk_menu_item_set_label(GTK_MENU_ITEM(keep_core_item_), keep_core.c_str());
     gtk_menu_item_set_label(GTK_MENU_ITEM(exit_item_), exit.c_str());
   }
@@ -332,10 +354,25 @@ class Residency {
         return;
       }
       if (method == "workActionsReady") { fl_method_call_respond_success(call, nullptr, nullptr); return; }
+      if (method == "launchWindow") {
+        g_autoptr(GError) error = nullptr;
+        g_autofree gchar* executable = g_file_read_link("/proc/self/exe", &error);
+        if (!executable) throw std::runtime_error(error->message);
+        gchar* argv[] = {executable, nullptr};
+        if (!g_spawn_async(nullptr, argv, nullptr, G_SPAWN_DEFAULT, nullptr, nullptr, nullptr, &error))
+          throw std::runtime_error(error->message);
+        fl_method_call_respond_success(call, nullptr, nullptr);
+        return;
+      }
+      if (method == "showWindow") {
+        Open(nullptr, self);
+        fl_method_call_respond_success(call, nullptr, nullptr);
+        return;
+      }
       if (method == "quit") {
         // Dart stops the gateway before calling this; quit the application last.
         fl_method_call_respond_success(call, nullptr, nullptr);
-        g_application_quit(G_APPLICATION(self->application_));
+        g_application_quit(g_application_get_default());
         return;
       }
       if (method == "updateMenuLabels") {
@@ -393,6 +430,7 @@ class Residency {
   GtkApplication* application_ = nullptr;
   GtkWidget* menu_ = nullptr;
   GtkWidget* open_item_ = nullptr;
+  GtkWidget* new_window_item_ = nullptr;
   GtkWidget* keep_core_item_ = nullptr;
   GtkWidget* exit_item_ = nullptr;
   AppIndicator* indicator_ = nullptr;

@@ -322,6 +322,8 @@ export class OperitRuntimeChannel {
   private runtimeHandle: bigint = BigInt(0);
   private runtimeCreation: Promise<bigint> | null = null;
   private persistedRuntimeRoots: StoragePaths | null = null;
+  private desktopRegistry: string | null = null;
+  private readonly desktopWindows: boolean = hostInteractionMode() === 'desktop';
   private waitingRuntime: Promise<bigint> | null = null;
   private resolveRootsWaiter: (() => void) | null = null;
   private rejectRootsWaiter: ((error: Error) => void) | null = null;
@@ -682,6 +684,9 @@ export class OperitRuntimeChannel {
       throw new Error('Runtime and workspace roots cannot change after runtime creation starts; restart the application to select different roots');
     }
     this.assertNativeStorageRoots(roots);
+    if (this.desktopRegistry) {
+      this.persistedRuntimeRoots = this.persistedRoots(this.desktopRegistry, roots);
+    }
     this.runtimeRoot = roots.runtimeRoot;
     this.workspaceRoot = roots.workspaceRoot;
     this.releaseWaitingRuntime();
@@ -693,15 +698,20 @@ export class OperitRuntimeChannel {
       const result = JSON.parse(response) as RuntimeBootstrapResponse;
       if (result.ok !== true) return;
       const value = content === undefined ? result.value : content;
-      this.persistedRuntimeRoots = value === null || value === undefined ? null : this.persistedRoots(value);
+      const registry = value === undefined ? null : value;
+      if (this.desktopWindows) this.desktopRegistry = registry;
+      this.persistedRuntimeRoots = registry === null ? null : this.persistedRoots(registry,
+        this.desktopWindows && this.runtimeRoot.length > 0 ?
+          { runtimeRoot: this.runtimeRoot, workspaceRoot: this.workspaceRoot } : undefined);
     } catch (_) {
+      this.desktopRegistry = null;
       this.persistedRuntimeRoots = null;
     }
     this.releaseWaitingRuntime();
   }
 
   /// Resolves the same identity paths that the Flutter bootstrap passes to the Host.
-  private persistedRoots(content: string): StoragePaths | null {
+  private persistedRoots(content: string, selected?: StoragePaths): StoragePaths | null {
     const config = JSON.parse(content) as RuntimeBootstrapConfig;
     if (config.confirmed !== true || typeof config.runtimeRoot !== 'string' ||
       typeof config.workspaceRoot !== 'string' || typeof config.activeIdentityId !== 'string' ||
@@ -724,7 +734,10 @@ export class OperitRuntimeChannel {
       ids.add(item.id);
     }
     if (!ids.has(identity)) return null;
-    const suffix = `identities/${identity}`;
+    // A desktop instance may select any registered identity under both stored roots.
+    const selectedId = selected === undefined ? identity : selected.runtimeRoot.slice(selected.runtimeRoot.lastIndexOf('/') + 1);
+    if (!ids.has(selectedId)) return null;
+    const suffix = `identities/${selectedId}`;
     const resolvedRuntime = `${runtimeRoot}${runtimeRoot.endsWith('/') ? '' : '/'}${suffix}`.trim();
     const resolvedWorkspace = `${workspaceRoot}${workspaceRoot.endsWith('/') ? '' : '/'}${suffix}`.trim();
     if (!resolvedRuntime.startsWith('/') || !resolvedWorkspace.startsWith('/')) return null;
