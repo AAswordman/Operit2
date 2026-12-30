@@ -69,13 +69,18 @@ pub(crate) fn content_dirty_sql(qualifier: &str) -> String {
 /// Prepares scope metadata and lookup indices for both existing and new databases.
 pub(super) fn prepare(store: &SqliteStore) -> Result<(), SqliteStoreError> {
     store.transaction(|tx| {
+        tx.execute("CREATE TABLE IF NOT EXISTS _operit_chat_reclaim(
+            opId TEXT NOT NULL PRIMARY KEY REFERENCES sync_sql_operations(opId) ON DELETE CASCADE)", vec![])?;
+        // Only this view exposes replayable bodies. Receipts still include retired identities.
+        tx.execute("CREATE VIEW IF NOT EXISTS _operit_chat_live AS
+            SELECT * FROM sync_sql_operations WHERE opId NOT IN _operit_chat_reclaim", vec![])?;
         tx.execute("CREATE INDEX IF NOT EXISTS sync_sql_operations_entity_state ON sync_sql_operations(originDeviceId,domain,entityType,entityId,sequence) WHERE semantics='entity_state'", vec![])?;
         let existing = tx.queryOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_sql_versions'", vec![])?.is_some();
         tx.execute("CREATE TABLE IF NOT EXISTS sync_sql_versions (kind TEXT NOT NULL,chatId TEXT NOT NULL,timestamp INTEGER NOT NULL,variantIndex INTEGER NOT NULL,createdAt INTEGER NOT NULL,origin TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(kind,chatId,timestamp,variantIndex))", vec![])?;
         tx.execute("CREATE INDEX IF NOT EXISTS sync_sql_versions_chat ON sync_sql_versions(chatId,kind,timestamp,variantIndex)", vec![])?;
         if existing { return Ok(()); }
         // One-time import of the scope clocks retained by the previous SQL journal.
-        for row in tx.queryRows("SELECT * FROM sync_sql_operations ORDER BY createdAt,originDeviceId,sequence", vec![])? {
+        for row in tx.queryRows("SELECT * FROM _operit_chat_live ORDER BY createdAt,originDeviceId,sequence", vec![])? {
             let operation = mapOperationMetadata(&row)?;
             let payload = readPayload(&mut |sql, params| tx.queryRows(sql, params), &operation.opId)?;
             observe_payload(tx, &operation, &payload)?;

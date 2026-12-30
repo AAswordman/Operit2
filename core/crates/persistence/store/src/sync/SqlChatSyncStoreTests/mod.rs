@@ -34,6 +34,138 @@ pub(crate) fn openTestStore(name: &str) -> (RuntimeStorePaths, Arc<AppDatabase>,
     (paths, database, syncStore)
 }
 
+/// The same group stays immutable across rotations; changed and deleted groups do not leak.
+#[test]
+fn transaction_retention_chat_block_reuse() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, db, source) = openTestStore("retention-blocks");
+    insertChatMessage(&db, "keep", 100, "first");
+    source.recordChatMetadata("keep").unwrap();
+    let peer = source.receipt().unwrap();
+    let cutoff: i64 = db.store().queryScalar("SELECT MAX(createdAt) FROM sync_sql_operations", vec![]).unwrap();
+    insertChatMessage(&db, "recent", 200, "second");
+    source.recordChatMetadata("recent").unwrap();
+    db.store().execute("UPDATE sync_sql_operations SET createdAt=?1 WHERE sequence=2", sqliteParams![cutoff+1]).unwrap();
+    assert!(source.sealExpiredTransactions(cutoff).unwrap());
+    let page = source.operationsSince(&peer, &[], 10).unwrap();
+    let init = page.iter().find(|op| op.isSqlInitialization()).unwrap();
+    assert!(page.iter().any(|op| op.entityId == "recent"));
+    assert_eq!(source.operationIdsSince(&peer, &[]).unwrap(), page.iter().map(|op| op.opId.clone()).collect());
+    assert!(source.sealExpiredTransactions(cutoff+1).unwrap());
+    assert_eq!(crate::Transaction::compaction::initialization_identity(db.store()).unwrap().unwrap().0, init.opId);
+    let refs = |chat: &str| db.store().queryScalar::<String>("SELECT group_concat(refs) FROM (SELECT refs FROM _operit_chat_blocks WHERE chat=?1 ORDER BY slot)", sqliteParams![chat]).unwrap();
+    let keep = refs("keep");
+    let changed = refs("recent");
+    db.store().execute("UPDATE message_parts SET content='updated' WHERE chatId='recent'",vec![]).unwrap();
+    source.recordChatMetadata("recent").unwrap();
+    assert!(!db.store().transaction(|tx| crate::Transaction::chat_blocks::current(tx, init)).unwrap());
+    assert!(source.sealExpiredTransactions(i64::MAX).unwrap());
+    assert_eq!(keep, refs("keep"));
+    assert_ne!(changed, refs("recent"));
+    let next = source.dataset().initialization().unwrap().unwrap();
+    assert_ne!(next.opId, init.opId);
+    assert_eq!(source.files.readSqlInitialization(&next).unwrap().data, source.syncSnapshot().unwrap().data);
+    let mut forged = next.clone();
+    forged.payload["blocks"][0]["size"] = serde_json::json!(1);
+    assert!(RuntimeFileSyncStore::chatBlockReferences(&forged).is_err());
+    db.store().execute("DELETE FROM message_parts WHERE chatId='recent'",vec![]).unwrap();
+    source.recordChatMetadata("recent").unwrap();
+    assert!(source.sealExpiredTransactions(i64::MAX).unwrap());
+    let last = source.dataset().initialization().unwrap().unwrap();
+    let decoded = source.files.readSqlInitialization(&last).unwrap();
+    assert_eq!(decoded.data, source.syncSnapshot().unwrap().data);
+
+    // V2 carried the same rows with a literal ID set in the metadata blob.
+    let mut legacy = decoded.clone();
+    legacy.data.sql = None;
+    let mut v2 = last;
+    v2.schemaVersion = 2;
+    v2.payload["metadata"] = serde_json::json!(source.files.storeJsonBlob(&legacy).unwrap());
+    let hash = crate::Transaction::digest(&("chat-blocks-v2", crate::Transaction::CanonicalValue(&v2.payload))).unwrap();
+    v2.originDeviceId = format!("~init:{hash}");
+    v2.opId = format!("~init:{hash}:1");
+    assert_eq!(source.files.readSqlInitialization(&v2).unwrap(), decoded);
+}
+
+/// An isolated SQLite backup has no external carriers, including for unchanged hours.
+#[test]
+fn transaction_retention_chat_restore_rebuilds_missing_blocks() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, db, source) = openTestStore("retention-restore");
+    insertChatMessage(&db, "saved", 7_200_000, "preserved");
+    source.recordChatMetadata("saved").unwrap();
+    assert!(source.sealExpiredTransactions(i64::MAX).unwrap());
+    let old = source.dataset().initialization().unwrap().unwrap();
+    let host = crate::RuntimeStorageHost::defaultRuntimeStorageHost();
+    for blob in RuntimeFileSyncStore::chatBlockReferences(&old).unwrap().unwrap() {
+        host.delete(&source.files.blobStoragePath(&blob).unwrap(), false).unwrap();
+    }
+    source.recordChatMetadata("saved").unwrap();
+    assert!(source.prepareRetention(i64::MAX).is_err());
+    assert_eq!(source.dataset().initialization().unwrap().unwrap(), old);
+    assert_eq!(db.store().queryScalar::<i64>("SELECT count(*) FROM _operit_chat_live", vec![]).unwrap(), 1);
+
+    source.establishRestoreBaseline(None).unwrap();
+    source.recordChatMetadata("saved").unwrap();
+    assert!(source.sealExpiredTransactions(i64::MAX).unwrap());
+    let op = source.dataset().initialization().unwrap().unwrap();
+    assert_eq!(source.files.readSqlInitialization(&op).unwrap().data, source.syncSnapshot().unwrap().data);
+}
+
+/// A prepared generation cannot retire a concurrent edit, and no delivery lock is needed to build it.
+#[tokio::test]
+async fn transaction_retention_chat_rechecks_after_delivery() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, db, source) = openTestStore("retention-concurrent");
+    insertChatMessage(&db, "active", 100, "first");
+    source.recordChatMetadata("active").unwrap();
+    let journal = &source.syncOperationStore;
+    let _maintenance = journal.tryRetention().unwrap();
+    assert!(journal.tryRetention().is_none());
+    let delivery = journal.lockApplication().await;
+    let seal = source.prepareRetention(i64::MAX).unwrap().unwrap();
+    insertChatMessage(&db, "late", 200, "second");
+    source.recordChatMetadata("late").unwrap();
+    drop(delivery);
+    let _commit = journal.lockApplication().await;
+    assert!(!seal.commit().unwrap());
+    assert!(source.dataset().initialization().unwrap().is_none());
+    assert_eq!(db.store().queryScalar::<i64>("SELECT count(*) FROM _operit_chat_live", vec![]).unwrap(), 2);
+}
+
+/// A queued body stays invisible after reopening, and idle collection preserves the receipt.
+#[test]
+fn transaction_retention_chat_reclaim_after_reopen() {
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (paths, db, source) = openTestStore("retention-reclaim");
+    insertChatMessage(&db, "saved", 100, "value");
+    source.recordChatSnapshot("saved").unwrap();
+    let original = source.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
+    assert!(source.sealExpiredTransactions(i64::MAX).unwrap());
+    let receipt = source.receipt().unwrap();
+    let queued = || db.store().queryScalar::<i64>("SELECT count(*) FROM _operit_chat_reclaim",vec![]).unwrap();
+    let lease = db.store().beginChatExecution("saved").unwrap();
+    db.store().chat_maintenance().reclaim().unwrap();
+    assert!(queued() > 0);
+    drop(lease);
+    drop(source);
+    drop(db);
+    AppDatabase::closeDatabase();
+    let db = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
+    let source = SqlChatSyncStore::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths, &db).unwrap();
+    source.applyOperations(&original).unwrap();
+    assert!(!source.sealExpiredTransactions(i64::MAX).unwrap());
+    let page = source.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
+    assert_eq!(page.len(), 1);
+    assert!(page[0].isSqlInitialization());
+    assert!(sqlOperationCount(&db) > 0);
+    db.store().chat_maintenance().reclaim().unwrap();
+    assert_eq!(sqlOperationCount(&db), 0);
+    assert_eq!(db.store().queryScalar::<i64>("SELECT count(*) FROM _operit_chat_reclaim",vec![]).unwrap(), 0);
+    assert_eq!(source.receipt().unwrap(), receipt);
+    assert_eq!(db.messagePartDao().getPartsForMessage("saved", 100, 0).unwrap()[0].content, "value");
+}
+
 /// Expired chat payloads become an initialization; unsent edits from an offline peer survive it.
 #[test]
 fn transaction_retention_chat_initialization_keeps_offline_edits() {
@@ -48,9 +180,19 @@ fn transaction_retention_chat_initialization_keeps_offline_edits() {
     assert!(!source.sealExpiredTransactions(time).unwrap());
     let page = source.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
     assert!(page.iter().any(SyncOperation::isSqlInitialization));
+    let retired = before.iter().find(|op| op.createdAt == time).unwrap();
+    assert!(!page.iter().any(|op| op.opId == retired.opId));
+    assert!(!source.operationIdsSince(&SyncClock::empty(), &[]).unwrap().contains(&retired.opId));
     let (_, peer_db, peer) = openTestStore("retention-peer");
     insertChatMessage(&peer_db, "offline", 200, "unsent");
     peer.recordChatSnapshot("offline").unwrap();
+    let wire = source.files.prepareTransactionForTransport(page.iter().find(|op|op.isSqlInitialization()).unwrap().clone()).unwrap();
+    assert_eq!(wire.schemaVersion, 3);
+    let blocks = RuntimeFileSyncStore::chatBlockReferences(&wire).unwrap().unwrap();
+    assert!(peer.applyOperation(&wire).is_err());
+    for block in blocks {
+        peer.files.writeBlob(&block, &source.files.readBlob(&block).unwrap()).unwrap();
+    }
     peer.applyOperations(&page).unwrap();
     for id in ["online", "offline"] {
         assert!(peer.store.queryOne("SELECT 1 FROM chats WHERE id=?1", sqliteParams![id]).unwrap().is_some());
@@ -1672,7 +1814,7 @@ fn large_sql_export_uses_bounded_entity_lookups_after_reopen() {
     drop(store);
     let _reopened = SqlChatSyncStore::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths, &database).unwrap();
     let connection = rusqlite::Connection::open_in_memory().unwrap();
-    for row in database.store().queryRows("SELECT sql FROM sqlite_master WHERE tbl_name='sync_sql_operations' AND sql IS NOT NULL ORDER BY type DESC",vec![]).unwrap() {
+    for row in database.store().queryRows("SELECT sql FROM sqlite_master WHERE tbl_name IN ('sync_sql_operations','_operit_chat_reclaim','_operit_chat_live') AND type IN ('table','index','view') AND sql IS NOT NULL ORDER BY type='table' DESC",vec![]).unwrap() {
         connection.execute_batch(&row.get::<_,String>(0).unwrap()).unwrap();
     }
     connection.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<30000)

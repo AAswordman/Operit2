@@ -696,6 +696,51 @@ void main() {
     },
   );
 
+  for (final desktop in [false, true]) {
+    testWidgets('drawer restores folded headings on remount desktop:$desktop', (
+      tester,
+    ) async {
+      final bridge = _DrawerBridge();
+      final histories = [
+        _history('A', 0),
+        _history('B', 0, unbound: true, groupName: 'Design'),
+      ];
+
+      /// Recreates the drawer while retaining only the preference store.
+      Future<void> reopen() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _pumpDrawer(
+          tester,
+          bridge,
+          histories,
+          conversationsOnly: desktop,
+          showRecents: true,
+        );
+      }
+
+      await reopen();
+      final project = find.byKey(const ValueKey('workspace-header:workspace:A'));
+      final recent = find.byKey(const ValueKey('recent-history-header'));
+      for (final header in [project, recent, find.text('Design')]) {
+        await tester.tap(header);
+        await _pumpSidebar(tester);
+      }
+      await reopen();
+      expect(_workspaceIds(tester), isEmpty);
+      expect(_recentIds(tester), isEmpty);
+      final recentHeader = find.semantics.byLabel('最近会话').evaluate().single;
+      expect(
+        recentHeader.getSemanticsData().flagsCollection.isExpanded,
+        ui.Tristate.isFalse,
+      );
+      await tester.tap(project);
+      await _pumpSidebar(tester);
+      await reopen();
+      expect(_workspaceIds(tester), ['A-0']);
+      expect(_recentIds(tester), isEmpty);
+    });
+  }
+
   testWidgets(
     'desktop starts with all projects open independently of the mobile drawer',
     (tester) async {

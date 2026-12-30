@@ -58,10 +58,17 @@ impl ChatMaintenance {
     /// Skip a busy database, a restore, or a running conversation until the next scheduled pass.
     pub(crate) fn reclaim(&self) -> Result<(), HostError> {
         let (Some(leases), Some(connection)) = (self.leases.upgrade(), self.connection.upgrade()) else { return Ok(()); };
-        let Ok(guard) = connection.try_lock() else { return Ok(()); };
-        let mut guard = LockWait::new("sqlite.maintenance", connection.as_ref()).acquired(guard);
-        let Ok(_reservation) = leases.reserve(DatabaseOperation::Idle) else { return Ok(()); };
-        if let Some(db) = guard.as_deref_mut() { crate::SqliteMaintenance::reclaim(db)?; }
+        // Release the handle and idle reservation between slices. Foreground work takes priority.
+        for pass in 0..8 {
+            let Ok(guard) = connection.try_lock() else { return Ok(()); };
+            let mut guard = LockWait::new("sqlite.maintenance", connection.as_ref()).acquired(guard);
+            let Ok(_reservation) = leases.reserve(DatabaseOperation::Idle) else { return Ok(()); };
+            let Some(db) = guard.as_deref_mut() else { return Ok(()); };
+            if !crate::SqliteMaintenance::reclaim_chat_batch(db)? {
+                if pass == 0 { crate::SqliteMaintenance::reclaim(db)?; }
+                break;
+            }
+        }
         Ok(())
     }
 }

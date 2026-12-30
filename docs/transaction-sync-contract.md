@@ -10,7 +10,7 @@
 
 **事务时效性原则。** 设备空间决定可直接重放的事务保存期，默认 **7 天**。超过保存期、且已经由可导出的基线完整承接的事务，不再作为独立修改传播。副本缺少这部分历史时，对相应数据集的增量资格过期；重连时合并基线差异和未覆盖修改，再接续增量。过期不删除设备、成员资格或业务数据。
 
-保存期按正整数天设置，一天为 24 小时。有 `network.policy.update` 权限的成员可在设备空间修改，或用 `operit2 cli link control policy set sync.transactionRetentionDays 14` 设为 14 天；`operit2 cli link control policy list` 查看当前值。延长保存期不会还原已封存的原文。
+保存期按正整数天设置，一天为 24 小时。以 Unix 纪元起算，按保存期等宽分块，保留当前块和上一个完整块；默认 7 天时每笔事务至少保留 7 天，通常在 7～14 天之间进入候选。有 `network.policy.update` 权限的成员可在设备空间修改，或用 `operit2 cli link control policy set sync.transactionRetentionDays 14` 设为 14 天；`operit2 cli link control policy list` 查看当前值。延长保存期不会还原已封存的原文。
 
 两端完成迁移和本轮增量交换后，比较最终同步内容。各端以自己的导出范围检查比较是否过期；有新事务则继续增量交换。内容仍有差异时，对每个 owner 优先以同步业务内容字节数更大的一方为权威；大小相同时按业务修订、节点优先序决定。强制校正并保存同一条初始化事务，再比较确认一致。
 

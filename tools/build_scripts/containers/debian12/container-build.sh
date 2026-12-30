@@ -35,7 +35,7 @@ if ! command -v rustup >/dev/null 2>&1; then
   /tmp/rustup-init -y --profile minimal --default-toolchain none --no-modify-path
 fi
 rustup toolchain install "$rust_version" --profile minimal
-rustup target add --toolchain "$rust_version" "$rust_target"
+rustup target add --toolchain "$rust_version" "$rust_target" wasm32-unknown-unknown
 export RUSTUP_TOOLCHAIN="$rust_version"
 
 cd /work

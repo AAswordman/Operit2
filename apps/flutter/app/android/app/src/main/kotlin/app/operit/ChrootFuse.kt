@@ -26,7 +26,8 @@ internal class ChrootFuse private constructor(private val socket: LocalSocket, p
         fun plan(request: JSONObject, files: Operation, tree: (String) -> Pair<String, String>?): JSONObject {
             val roots = linkedMapOf<String, String>()
             val home = request.getString("home")
-            val reserved = listOf(home, "/dev", "/proc", "/sys", "/system", "/apex", "/linkerconfig", "/data/adb", "/data/local/tmp", "/run/operit")
+            val storage = listOf("/storage", "/sdcard")
+            val reserved = storage + listOf(home, "/dev", "/proc", "/sys", "/system", "/apex", "/linkerconfig", "/data/adb", "/data/local/tmp", "/run/operit")
             /** Forbid targets inside existing system mounts or above them. */
             fun add(target: String, source: String) {
                 require(target.startsWith('/') && target.drop(1).split('/').none { it in listOf("", ".", "..") })
@@ -48,6 +49,7 @@ internal class ChrootFuse private constructor(private val socket: LocalSocket, p
             for (i in -1 until directories.length()) {
                 val path = if (i < 0) cwd else directories.getString(i)
                 if (path == home || path.startsWith("$home/")) continue
+                if (storage.any { path == it || path.startsWith("$it/") }) continue
                 if (configured.any { (target, source) -> path == target || path.startsWith("$target/") || path == source || path.startsWith("$source/") }) continue
                 val document = tree(path)
                 if (document != null) add(document.first, document.second)

@@ -338,10 +338,12 @@ impl OperitApplication {
             RuntimeStorePaths::default(),
         )
         .map_err(|error| error.to_string())?;
-        crate::data::preferences::ThemeAppearanceMigration::migrate(
-            self.hostManager.runtimeStorageHost.clone().ok_or("Application runtime storage is unavailable")?,
-        )
-        .map_err(|error| error.to_string())?;
+        let storage = self.hostManager.runtimeStorageHost.clone()
+            .ok_or("Application runtime storage is unavailable")?;
+        crate::data::preferences::ThemeAppearanceMigration::migrate(storage.clone())
+            .map_err(|error| error.to_string())?;
+        crate::data::preferences::ModelConfigManager::ModelConfigManager::migrateProviderConcurrencyDefault(storage)
+            .map_err(|error| error.to_string())?;
         self.preloadDatabase();
         AppLogger::v(
             "OperitApplication",
@@ -1136,6 +1138,15 @@ impl OperitApplication {
             let mut blobs = BTreeMap::new();
             for reference in managedFiles.deferredBlobs()? {
                 blobs.insert(reference.contentHash.clone(), reference);
+            }
+            for operation in pending.iter().filter(|op| op.domain == "chat" && op.isSqlInitialization()) {
+                match RuntimeFileSyncStore::chatBlockReferences(operation) {
+                    Ok(Some(blocks)) => {
+                        for block in blocks { blobs.insert(block.contentHash.clone(), block); }
+                    }
+                    Ok(None) => {}
+                    Err(error) => errors.push(format!("pending chat blocks op={}: {error}", operation.opId)),
+                }
             }
             for operation in states.into_values() {
                 if !store.shouldApplyOperation(operation).map_err(|e|e.to_string())? { continue; }

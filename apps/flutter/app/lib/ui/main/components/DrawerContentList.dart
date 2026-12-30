@@ -75,7 +75,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
   Widget _recentHeader() {
     final appearance = widget.appearance;
     final open =
-        _searchController.text.trim().isNotEmpty || !_recentHistoryCollapsed;
+        _searchController.text.trim().isNotEmpty || !_isCollapsed('recent');
     return Padding(
       key: const ValueKey('recent-history-section'),
       padding: const EdgeInsetsDirectional.fromSTEB(14, 2, 12, 0),
@@ -85,7 +85,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
         child: InkWell(
           key: const ValueKey('recent-history-header'),
           borderRadius: BorderRadius.circular(8),
-          onTap: _toggleRecentHistory,
+          onTap: () => _toggleSection('recent'),
           child: Padding(
             padding: const EdgeInsetsDirectional.fromSTEB(8, 4, 6, 4),
             child: Row(
@@ -177,9 +177,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     bool searching, {
     required double topPadding,
   }) sync* {
-    final expanded =
-        searching && widget.conversationsOnly ||
-        !_collapsedWorkspaces.contains(section.key);
+    final expanded = searching || !_isCollapsed(section.key);
     yield _SidebarRow(
       'header:${section.key}',
       () => Padding(
@@ -198,7 +196,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
             ),
             appearance: widget.appearance,
             canCreate: section.canCreate,
-            onToggleExpanded: () => _toggleWorkspace(section.key),
+            onToggleExpanded: () => _toggleSection(section.key),
             onCreateConversation: () => unawaited(
               _createConversation(workspaceId: section.workspaceId),
             ),
@@ -264,9 +262,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     final groups = _nativeGroups(section);
     for (var index = 0; index < groups.length; index++) {
       final group = groups[index];
-      final open =
-          searching && widget.conversationsOnly ||
-          !_collapsedGroups.contains(group.key);
+      final open = searching || !_isCollapsed('group:${group.key}');
       final top = widget.conversationsOnly && index > 0 ? 4.0 : 0.0;
       yield _SidebarRow(
         'group:${group.key}',
@@ -280,7 +276,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
             compact: widget.conversationsOnly,
             appearance: widget.appearance,
             canCreate: section.canCreate,
-            onToggleExpanded: () => _toggleGroup(group.key),
+            onToggleExpanded: () => _toggleSection('group:${group.key}'),
             onCreateChat: () => unawaited(
               _runGroupMutation(
                 () => _createGroupedConversation(section, group.name),
@@ -405,7 +401,7 @@ extension _LazyWorkspaceContent on _DrawerContentState {
     bool searching,
   ) sync* {
     yield _SidebarRow('recent:header', _recentHeader);
-    if (!searching && _recentHistoryCollapsed) return;
+    if (!searching && _isCollapsed('recent')) return;
     const initialLimit = _DrawerContentState._previewLimit;
     final limit = initialLimit + (_previewExtras[null] ?? 0);
     for (final chat in searching ? histories : histories.take(limit)) {

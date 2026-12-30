@@ -91,26 +91,21 @@ class DrawerContent extends StatefulWidget {
 class _DrawerContentState extends State<DrawerContent> {
   static const int _previewLimit = 4;
   static const int _previewStep = 10;
-  static final Set<String> _rememberedCollapsedWorkspaces = <String>{};
   late _DrawerHistoryIndex _historyIndex = _DrawerHistoryIndex(widget.histories);
   final ScrollController _historyScrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
-  final Set<String> _collapsedWorkspaces = Set<String>.of(
-    _rememberedCollapsedWorkspaces,
-  );
+  Set<String> _collapsedSections = const {};
   // Null identifies the recent list, separate from every directory.
   final _previewExtras = <String?, int>{};
   final Set<String> _expandedChatBranches = <String>{};
-  final Set<String> _collapsedGroups = <String>{};
   Set<SidebarDirectory> _pinnedDirectories = const <SidebarDirectory>{};
   bool _searchExpanded = false;
-  bool _recentHistoryCollapsed = false;
   String? _errorMessage;
   bool _groupMutationPending = false;
   List<core_proxy.Workspace> _workspaces = const <core_proxy.Workspace>[];
   int _workspaceLoadGeneration = 0;
   StreamSubscription<List<core_proxy.Workspace>>? _workspacesSubscription;
-  StreamSubscription<Set<SidebarDirectory>>? _directoryPinsSubscription;
+  late final StreamSubscription<SidebarDirectoryState> _directorySubscription;
 
   late final StreamSubscription<Map<String, String>> _repliesSubscription;
   Set<String> _unreadChatIds = const {};
@@ -134,7 +129,6 @@ class _DrawerContentState extends State<DrawerContent> {
       (replies) => setState(() => _unreadChatIds = replies.keys.toSet()),
       onError: (Object error) => debugPrint('Failed to watch chat replies: $error'),
     );
-    if (widget.conversationsOnly) _collapsedWorkspaces.clear();
     _searchController.addListener(_onSearchChanged);
     unawaited(_loadWorkspaces());
     _workspacesSubscription = _clients.repositoryWorkspacePreferenceStore
@@ -150,18 +144,19 @@ class _DrawerContentState extends State<DrawerContent> {
             debugPrint('Failed to watch workspaces: $error');
           },
         );
-    _directoryPinsSubscription = _directoryPreferences
-        .watchDirectoryPins()
-        .listen(
-          (directories) {
-            if (!mounted) return;
-            setState(() => _pinnedDirectories = directories);
-          },
-          onError: (Object error) {
-            debugPrint('Failed to watch sidebar directory pins: $error');
-            if (mounted) setState(() => _errorMessage = error.toString());
-          },
-        );
+    _directorySubscription = _directoryPreferences.watchDirectories().listen(
+      (directories) {
+        if (!mounted) return;
+        setState(() {
+          _pinnedDirectories = directories.pinned;
+          _collapsedSections = directories.collapsed;
+        });
+      },
+      onError: (Object error) {
+        debugPrint('Failed to watch sidebar directories: $error');
+        if (mounted) _showGroupError(error);
+      },
+    );
   }
 
   /// Clears local errors only after fresh canonical drawer state arrives.
@@ -169,15 +164,6 @@ class _DrawerContentState extends State<DrawerContent> {
   void didUpdateWidget(covariant DrawerContent oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.errorMessage != widget.errorMessage) _errorMessage = null;
-    if (oldWidget.conversationsOnly != widget.conversationsOnly) {
-      _collapsedWorkspaces
-        ..clear()
-        ..addAll(
-          widget.conversationsOnly
-              ? const <String>{}
-              : _rememberedCollapsedWorkspaces,
-        );
-    }
     if (!identical(oldWidget.histories, widget.histories)) {
       _historyIndex = _DrawerHistoryIndex(widget.histories);
       if (_workspaceMembershipChanged(oldWidget.histories)) {
@@ -223,7 +209,7 @@ class _DrawerContentState extends State<DrawerContent> {
   @override
   void dispose() {
     unawaited(_workspacesSubscription?.cancel());
-    unawaited(_directoryPinsSubscription?.cancel());
+    unawaited(_directorySubscription.cancel());
     _searchController.removeListener(_onSearchChanged);
     _repliesSubscription.cancel();
     _searchController.dispose();
@@ -617,12 +603,14 @@ class _DrawerContentState extends State<DrawerContent> {
         SidebarDirectory.workspace(workspaceId),
         false,
       );
+      for (final layout in ['mobile', 'desktop']) {
+        await _directoryPreferences.setSectionCollapsed(
+          '$layout:${section.key}',
+          false,
+        );
+      }
       if (!mounted) return;
-      setState(() {
-        _collapsedWorkspaces.remove(section.key);
-        _rememberedCollapsedWorkspaces.remove(section.key);
-        _previewExtras.remove(section.key);
-      });
+      setState(() => _previewExtras.remove(section.key));
       await _loadWorkspaces();
     });
   }
@@ -859,15 +847,24 @@ class _DrawerContentState extends State<DrawerContent> {
   void _showGroupError(Object error) =>
       setState(() => _errorMessage = error.toString());
 
-  /// Remembers workspace expansion without retaining deleted domain grouping state.
-  void _toggleWorkspace(String key) => setState(() {
-    if (!_collapsedWorkspaces.remove(key)) _collapsedWorkspaces.add(key);
-    if (!widget.conversationsOnly) {
-      _rememberedCollapsedWorkspaces
-        ..clear()
-        ..addAll(_collapsedWorkspaces);
+  /// Keeps desktop and mobile headings independent across drawer recreation.
+  String _sectionKey(String id) =>
+      widget.conversationsOnly ? 'desktop:$id' : 'mobile:$id';
+
+  /// Reads the saved state independently of temporary search results.
+  bool _isCollapsed(String id) => _collapsedSections.contains(_sectionKey(id));
+
+  /// The preference subscription publishes the committed state to the drawer.
+  Future<void> _toggleSection(String id) async {
+    try {
+      await _directoryPreferences.setSectionCollapsed(
+        _sectionKey(id),
+        !_isCollapsed(id),
+      );
+    } catch (error) {
+      if (mounted) _showGroupError(error);
     }
-  });
+  }
 
   /// Reveals one more page or resets the preview after the last page.
   void _advancePreview(String? key, bool complete) => setState(() {
@@ -876,15 +873,6 @@ class _DrawerContentState extends State<DrawerContent> {
     } else {
       _previewExtras[key] = (_previewExtras[key] ?? 0) + _previewStep;
     }
-  });
-
-  /// Stores group expansion outside the recycled row widgets.
-  void _toggleGroup(String key) => setState(() {
-    if (!_collapsedGroups.remove(key)) _collapsedGroups.add(key);
-  });
-
-  void _toggleRecentHistory() => setState(() {
-    _recentHistoryCollapsed = !_recentHistoryCollapsed;
   });
 
   /// Limits native reordering to conversations within the same workspace.

@@ -1545,12 +1545,15 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
         request.to_string(),
         classpath.into(), nativeLibraryDir.into(),
     ];
-    for path in ["/proc", "/dev", "/sys", "/data/local/tmp"] {
+    for path in ["/proc", "/dev", "/sys", "/storage", "/data/local/tmp"] {
         arguments.extend([path.into(), path.into(), "rbind".into()]);
     }
     for path in ["/system", "/apex", "/linkerconfig"] {
         arguments.extend([path.into(), path.into(), "rbind".into()]);
     }
+    let primaryStorage = bootstrap.get("primaryStorage").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| HostError::new("Android chroot primary storage is missing"))?;
+    arguments.extend([primaryStorage.into(), "/sdcard".into(), "bind".into()]);
     arguments.extend([suDirectory.to_string_lossy().into_owned(), "/run/operit/bin".into(), "bind".into()]);
     arguments.extend([launch.home.clone(), launch.home, "bind".into()]);
     let argv = if rootArguments.is_empty() {

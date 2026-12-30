@@ -838,12 +838,20 @@ pub struct ProviderHttpOptions {
     pub gzipRequestBody: bool,
     pub connectTimeoutSeconds: u32,
     pub readTimeoutSeconds: u32,
+    /// Overrides the provider default for waiting on the first model output.
+    #[serde(default)]
+    pub firstOutputTimeoutSeconds: Option<u32>,
 }
 
 impl Default for ProviderHttpOptions {
     /// Retains the original provider transport settings for existing profiles.
     fn default() -> Self {
-        Self { gzipRequestBody: false, connectTimeoutSeconds: 60, readTimeoutSeconds: 1000 }
+        Self {
+            gzipRequestBody: false,
+            connectTimeoutSeconds: 60,
+            readTimeoutSeconds: 1000,
+            firstOutputTimeoutSeconds: None,
+        }
     }
 }
 

@@ -4273,6 +4273,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sync_wrapper",
  "tokio",
  "tungstenite",
  "uuid",

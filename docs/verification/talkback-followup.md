@@ -205,3 +205,11 @@ fvm flutter test --no-pub test/usage_statistics_detail_screen_test.dart \
 ```
 
 尚需在同一版本、同一数据下确认 TalkBack 触摸每张卡片/模块时不再整串播报，滑动仍可遍历既有控件；普通滚动、图表操作及视觉对照也尚未进行设备验收。没有构建、安装或生成新 APK，不声称设备问题已验证消失。
+
+## 2026-12-30 同步 RC4 后的 main：最近会话折叠状态（PR #753）
+
+将 `a45907f59d675e3d245646e6d646304f96041347` 合到包含 Token 报告修复 `457654b6` 的分支。唯一冲突位于 `DrawerContentList.dart` 的“最近会话”标题。沿用上游 `_toggleSection('recent')` 和手机、桌面各自的持久化偏好，语义 `expanded` 与箭头共用 `open`：搜索时按实际展开状态播报，其余时间读取 `_isCollapsed('recent')`，不增加点击处理器。
+
+- 源码还原断言通过：移除该标题的 `Semantics(button: true, expanded: open)` 包装并还原缩进后，整个文件与上游逐字节一致。此检查不代表渲染或读屏实测通过。
+- 在上游已有的手机和桌面重开侧栏用例中增加断言：折叠后重开，“最近会话”的语义仍为收起。既有搜索和语义点击用例保留。
+- 上游已将 Flutter 固定版本更新为 `3.41.10-ohos-0.0.2-beta.operit.25.11`。本机没有 FVM、Flutter 或 Dart，未运行 `fvm flutter test --no-pub test/drawer_history_preview_test.dart test/usage_statistics_detail_screen_test.dart`，也未构建 APK 或进行真机 TalkBack 验收。

@@ -185,6 +185,40 @@ impl ModelConfigManager {
 
     const PREFERENCES_VERSION: u32 = 11;
 
+    /// Resets the old provider form default once before the local Core is ready.
+    pub(crate) fn migrateProviderConcurrencyDefault(
+        storage: Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Result<(), PreferencesDataStoreError> {
+        let state = CoreNodeStateStore::newWithStorage(
+            storage.clone(),
+            operit_util::RuntimeStorageLayout::MODEL_CONFIG_MIGRATIONS_STATE_PATH,
+        );
+        let completed = stringPreferencesKey("provider_concurrency_default_migrated");
+        if state.data()?.getTyped::<bool>(&completed)? == Some(true) {
+            return Ok(());
+        }
+        Self::preferenceStore(storage, operit_util::RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH)
+            .try_edit_result(|preferences| {
+                let records = preferences
+                    .iterEntries()
+                    .filter(|(key, record)| {
+                        key.starts_with("provider_")
+                            && record
+                                .get("maxConcurrentRequests")
+                                .and_then(serde_json::Value::as_i64)
+                                == Some(1)
+                    })
+                    .map(|(key, record)| (key.to_owned(), record.clone()))
+                    .collect::<Vec<_>>();
+                for (key, mut record) in records {
+                    record["maxConcurrentRequests"] = serde_json::json!(0);
+                    preferences.set(&stringPreferencesKey(&key), record);
+                }
+                Ok::<(), PreferencesDataStoreError>(())
+            })?;
+        state.edit(|preferences| preferences.set(&completed, true))
+    }
+
     fn migrateModelStore(
         from: u32,
         context: &mut operit_store::Transaction::migration::Context,

@@ -8,19 +8,29 @@ use tokio::sync::Notify;
 use super::AIService::AiServiceError;
 
 /// Bounds one model attempt until its first decoded content, reasoning or tool output.
-#[derive(Default)]
 pub(super) struct FirstOutputDeadline {
-    unbounded: bool,
+    timeout_seconds: Option<u32>,
     output: Notify,
     received_output: AtomicBool,
 }
 
-impl FirstOutputDeadline {
-    const TIMEOUT_MS: u64 = 120_000;
+impl Default for FirstOutputDeadline {
+    /// Uses the standard watchdog duration for model attempts.
+    fn default() -> Self {
+        Self::new(Some(Self::DEFAULT_SECONDS))
+    }
+}
 
-    /// Tracks first output for stream idle detection without timing out slow model starts.
-    pub(super) fn unbounded() -> Self {
-        Self { unbounded: true, ..Self::default() }
+impl FirstOutputDeadline {
+    pub(super) const DEFAULT_SECONDS: u32 = 120;
+
+    /// Tracks first output even when the provider has no deadline.
+    pub(super) fn new(timeout_seconds: Option<u32>) -> Self {
+        Self {
+            timeout_seconds,
+            output: Notify::new(),
+            received_output: AtomicBool::new(false),
+        }
     }
 
     /// Releases the deadline only after a provider decodes actual model output.
@@ -40,12 +50,13 @@ impl FirstOutputDeadline {
         &self,
         operation: impl Future<Output = Result<T, AiServiceError>>,
     ) -> Result<T, AiServiceError> {
-        if self.unbounded {
+        let Some(seconds) = self.timeout_seconds else {
             return operation.await;
-        }
+        };
         self.run_with_delay(
             operation,
-            defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(Self::TIMEOUT_MS),
+            seconds,
+            defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(u64::from(seconds) * 1000),
         )
         .await
     }
@@ -54,6 +65,7 @@ impl FirstOutputDeadline {
     async fn run_with_delay<T>(
         &self,
         operation: impl Future<Output = Result<T, AiServiceError>>,
+        seconds: u32,
         elapsed: impl Future<Output = HostResult<()>>,
     ) -> Result<T, AiServiceError> {
         tokio::pin!(operation);
@@ -67,7 +79,7 @@ impl FirstOutputDeadline {
                     return operation.await;
                 }
                 result.map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;
-                Err(AiServiceError::FirstOutputTimeout)
+                Err(AiServiceError::FirstOutputTimeout { seconds })
             }
         }
     }
@@ -94,7 +106,7 @@ mod tests {
         });
         assert_eq!(
             deadline
-                .run_with_delay(operation, async { Ok(()) })
+                .run_with_delay(operation, 120, async { Ok(()) })
                 .await
                 .unwrap(),
             "continued response"
@@ -105,7 +117,7 @@ mod tests {
     #[tokio::test]
     async fn host_timer_failure_is_not_a_first_output_timeout() {
         let result: Result<(), _> = FirstOutputDeadline::default()
-            .run_with_delay(std::future::pending(), async {
+            .run_with_delay(std::future::pending(), 120, async {
                 Err(operit_host_api::HostError::new("timer unavailable"))
             })
             .await;

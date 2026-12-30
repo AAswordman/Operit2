@@ -273,6 +273,14 @@ void main() {
           l10n.settingsModelMaxConcurrent,
         ),
       );
+      final firstOutputTimeoutField = find.widgetWithText(
+        TextFormField,
+        l10n.settingsModelFirstOutputTimeout,
+      );
+      expect(
+        tester.widget<TextFormField>(firstOutputTimeoutField).controller!.text,
+        isEmpty,
+      );
       final saveButton = find.descendant(
         of: dialog,
         matching: find.text(l10n.save),
@@ -281,6 +289,7 @@ void main() {
       // Hardware-keyboard text must not reach int.parse in the save callback.
       await tester.enterText(limitField, 'abc');
       await tester.enterText(concurrentField, '1.5');
+      await tester.enterText(firstOutputTimeoutField, '0');
       await tester.ensureVisible(saveButton);
       await tester.tap(saveButton);
       await tester.pump();
@@ -289,7 +298,7 @@ void main() {
       expect(dialog, findsOneWidget);
       expect(
         find.text(l10n.settingsModelProviderInvalidNumber),
-        findsNWidgets(2),
+        findsNWidgets(3),
       );
       expect(
         tester.widget<TextFormField>(concurrentField).controller!.text,
@@ -358,6 +367,7 @@ void main() {
       );
       await tester.enterText(limitField, '12');
       await tester.enterText(concurrentField, '3');
+      await tester.enterText(firstOutputTimeoutField, '240');
       FocusManager.instance.primaryFocus?.unfocus();
       await tester.pumpAndSettle();
       await tester.ensureVisible(testButton);
@@ -378,6 +388,7 @@ void main() {
         expect(profile.httpOptions.gzipRequestBody, isTrue);
         expect(profile.httpOptions.connectTimeoutSeconds, 7);
         expect(profile.httpOptions.readTimeoutSeconds, 90);
+        expect(profile.httpOptions.firstOutputTimeoutSeconds, 240);
       }
     },
   );

@@ -17,18 +17,33 @@ impl RuntimeSqliteHost for StagingHost {
     fn openSqliteDatabase(&self, path: &str) -> HostResult<Box<dyn RuntimeSqliteConnection>> { self.0.openTransactionDatabase(path) }
 }
 
+pub(super) const MAX_ROW_BYTES: usize = 8 * 1024 * 1024;
+
 /// Retains one encoded row within the synchronization decoder budget.
 struct RowBuffer(Vec<u8>);
 impl std::io::Write for RowBuffer {
     /// Rejects oversized JSON before extending the row buffer.
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > (8*1024*1024usize).saturating_sub(self.0.len()) {
+        if bytes.len() > MAX_ROW_BYTES.saturating_sub(self.0.len()) {
             return Err(std::io::Error::other("SQL record exceeds the bounded synchronization decoder budget"));
         }
         std::io::Write::write(&mut self.0, bytes)
     }
     /// Row bytes are already retained in memory.
     fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+/// Stream typed cells through the canonical serializer without allocating a second row.
+pub(super) fn encode_row(values: Vec<SqliteValue>) -> std::io::Result<String> {
+    let mut row = RowBuffer(Vec::with_capacity(256));
+    serde_json::Serializer::new(&mut row).collect_seq(values.into_iter().map(Cell::from))?;
+    String::from_utf8(row.0).map_err(std::io::Error::other)
+}
+
+/// Read the positional column order shared by snapshot capture, block encoding and installation.
+pub(super) fn column_names(tx: &mut SqliteTransaction<'_>, name: &str) -> std::result::Result<Vec<String>, SqliteStoreError> {
+    tx.queryRows(&format!("PRAGMA table_info({})", sql_identifier(name)), vec![])?
+        .iter().map(|row| row.get("name")).collect()
 }
 
 /// Raw partition hashes from the same staged rows that produced the CAS token.
@@ -194,20 +209,27 @@ impl SqlSnapshot {
     ) -> std::result::Result<Arc<Self>, SqliteStoreError> {
         let mut snapshot = Self::new(storage).map_err(fail)?;
         for name in tables {
-            snapshot.columns.insert((*name).into(), tx.queryRows(&format!("PRAGMA table_info({})",sql_identifier(name)),vec![])?.iter()
-                .map(|row|row.get("name")).collect::<std::result::Result<_,_>>()?);
+            snapshot.columns.insert((*name).into(), column_names(tx, name)?);
         }
         snapshot.store().transaction(|stage| {
             for (name,columns) in &snapshot.columns {
                 if columns.is_empty() { continue; }
+                let mut batch = Vec::new();
+                let mut bytes = 0;
+                let mut flush = |rows: &mut Vec<SqliteValue>| {
+                    Self::insert_staged_batch(name, rows, |sql, params| stage.execute(sql, params))
+                };
                 tx.visitRows(&select(name, columns), vec![], &mut |row| {
-                    let cells=row.values.into_iter().map(Cell::from).collect::<Vec<_>>();
-                    let mut value = RowBuffer(Vec::new());
-                    serde_json::to_writer(&mut value, &cells).map_err(host_error)?;
-                    let value = String::from_utf8(value.0).map_err(host_error)?;
-                    stage.execute(INSERT_ROW,vec![SqliteValue::Text(name.clone()),SqliteValue::Text(value)]).map_err(host_error)?;
+                    let value = encode_row(row.values).map_err(host_error)?;
+                    if !batch.is_empty() && (batch.len() == 64 || bytes + value.len() > 256 * 1024) {
+                        flush(&mut batch).map_err(host_error)?;
+                        bytes = 0;
+                    }
+                    bytes += value.len();
+                    batch.push(SqliteValue::Text(value));
                     Ok(())
                 })?;
+                flush(&mut batch)?;
             }
             Ok(())
         })?;
@@ -233,13 +255,14 @@ impl SqlSnapshot {
         Ok(())
     }
     /// Inserts a bounded group of encoded rows with the same duplicate accounting as a single insert.
-    fn insert_staged_batch(&self, name: &str, rows: &mut Vec<SqliteValue>) -> Result<()> {
+    fn insert_staged_batch(name: &str, rows: &mut Vec<SqliteValue>,
+        execute: impl FnOnce(&str, Vec<SqliteValue>) -> std::result::Result<usize, SqliteStoreError>,
+    ) -> std::result::Result<(), SqliteStoreError> {
         if rows.is_empty() { return Ok(()); }
         let values = vec!["(?1,?)"; rows.len()].join(",");
         rows.insert(0, SqliteValue::Text(name.into()));
-        self.store().execute(&format!("INSERT INTO rows(name,value) VALUES {values}
-            ON CONFLICT(name,value) DO UPDATE SET copies=copies+1"), std::mem::take(rows))
-            .map_err(|error| error.to_string())?;
+        execute(&format!("INSERT INTO rows(name,value) VALUES {values}
+            ON CONFLICT(name,value) DO UPDATE SET copies=copies+1"), std::mem::take(rows))?;
         Ok(())
     }
 
@@ -266,7 +289,7 @@ impl SqlSnapshot {
                 self.storage.as_ref(), &self.path, range.offset, range.length);
             let mut input = StagedInput::new(reader, range.length);
             input.digest = Some(Sha256::new());
-            input.records(8 * 1024 * 1024, |row, _| visitor(row))?;
+            input.records(MAX_ROW_BYTES, |row, _| visitor(row))?;
             if input.offset != range.length || input.finish_digest() != range.digest {
                 return Err("SQL initialization rows changed during installation".into());
             }
@@ -298,8 +321,7 @@ impl SqlSnapshot {
             })).map(|_| ()).map_err(fail);
         }
         for name in names {
-            let expected = tx.queryRows(&format!("PRAGMA table_info({})",sql_identifier(name)),vec![])?.iter()
-                .map(|row|row.get::<_,String>("name")).collect::<std::result::Result<Vec<_>,_>>()?;
+            let expected = column_names(tx, name)?;
             let insert = insert_sql(name, &expected);
             self.visit_table(name, &expected, &mut |row| {
                 tx.execute(&insert, row.into_iter().map(SqliteValue::from).collect()).map_err(|e|e.to_string())?;
@@ -430,6 +452,12 @@ mod tests {
         let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"),root.join("workspace")));
         let row = vec![Cell::Null,Cell::Integer(i64::MIN),Cell::Real((-0.0f64).to_bits()),
             Cell::Text("中文\n\t\\\"".into()),Cell::Blob(vec![0,127,255])];
+        let mut cells = row.clone();
+        cells.push(Cell::Text((0..=127u8).map(char::from).collect()));
+        cells.push(Cell::Text("中文🙂a\"\\\n中文".repeat(32)));
+        assert_eq!(encode_row(cells.iter().cloned().map(SqliteValue::from).collect()).unwrap(),
+            serde_json::to_string(&cells).unwrap());
+        assert!(encode_row(vec![SqliteValue::Text("x".repeat(MAX_ROW_BYTES))]).is_err());
         let table = serde_json::json!({"columns":["null","integer","real","text","blob"],"rows":[row.clone(),row]});
         let snapshot = SqlSnapshot::from_values(storage,&BTreeMap::from([("records".into(),table)])).unwrap();
         let mut rows = Vec::new();
@@ -482,19 +510,19 @@ impl Serialize for Payload<'_> {
     }
 }
 /// Builds the immutable envelope from its canonical payload identity.
-fn initialization_header(initialization: &super::compaction::Initialization, domain: &str, origin: String)
+pub(super) fn initialization_header(data: &super::Data, domain: &str, origin: String)
     -> crate::SyncOperationStore::SyncOperation {
     use crate::SyncOperationStore::{SyncOperation,SyncOperationSemantics};
     SyncOperation { opId:format!("{origin}:1"),originDeviceId:origin,sequence:1,domain:domain.into(),
-        entityType:"initialization".into(),entityId:initialization.data.owner.path.clone(),operation:"initialize".into(),semantics:SyncOperationSemantics::Transaction,
-        payload:Value::Null,createdAt:initialization.data.revision.as_ref().map_or(0,|r|r.createdAt),schemaVersion:1 }
+        entityType:"initialization".into(),entityId:data.owner.path.clone(),operation:"initialize".into(),semantics:SyncOperationSemantics::Transaction,
+        payload:Value::Null,createdAt:data.revision.as_ref().map_or(0,|r|r.createdAt),schemaVersion:1 }
 }
 
 /// Encode the canonical initializer inline or as a verified content-addressed original.
 pub(crate) fn operation(initialization:&super::compaction::Initialization,domain:&str,encrypted:bool) -> Result<crate::SyncOperationStore::SyncOperation> {
     let payload = Payload { initialization, encrypted };
     let origin = format!("~init:{}", super::digest(&(domain, &payload))?);
-    let mut header = initialization_header(initialization, domain, origin);
+    let mut header = initialization_header(&initialization.data, domain, origin);
     let original = header.with_payload(payload);
     let (hash, size) = super::serialized_digest(&original)?;
     if size <= 32 * 1024 { return serde_json::from_value(serde_json::to_value(&original).map_err(|e|e.to_string())?).map_err(|e|e.to_string()); }
@@ -510,7 +538,7 @@ pub(crate) fn publish_initialization(wire: &crate::SyncOperationStore::SyncOpera
     let reference = RuntimeFileSyncStore::requiredBlob(wire)?.ok_or("Missing SQL initialization blob")?;
     let payload = Payload { initialization, encrypted };
     let origin = format!("~init:{}", super::digest(&(&wire.domain, &payload))?);
-    if !wire.isSqlInitialization() || wire.with_payload(Value::Null) != initialization_header(initialization, &wire.domain, origin) {
+    if !wire.isSqlInitialization() || wire.with_payload(Value::Null) != initialization_header(&initialization.data, &wire.domain, origin) {
         return Err("Invalid initialization transaction identity".into());
     }
     files.writeInitializationBlob(&wire.with_payload(payload), &reference)
@@ -647,13 +675,17 @@ impl<R: Read> StagedInput<R> {
                 "rows" if !rows => {
                     let offset = self.offset;
                     let mut previous = String::new();
+                    let flush = |rows: &mut Vec<SqliteValue>| {
+                        SqlSnapshot::insert_staged_batch(name, rows, |sql, params| snapshot.store().execute(sql, params))
+                            .map_err(|e| e.to_string())
+                    };
                     let mut batch = Vec::new();
                     let mut bytes = 0;
                     // Compare each typed row directly with its input slice. Only the envelope
                     // with empty arrays needs canonical serialization after this pass.
                     let metadata = self.metadata.take();
                     if snapshot.store.is_none() { self.digest = Some(Sha256::new()); }
-                    self.records(8 * 1024 * 1024, |row: Vec<Cell>, raw| {
+                    self.records(MAX_ROW_BYTES, |row: Vec<Cell>, raw| {
                         let value = serde_json::to_string(&row).map_err(|e| e.to_string())?;
                         if metadata.is_some() && (value.as_bytes() != raw || previous > value) {
                             return Err("Noncanonical SQL initialization rows".into());
@@ -665,7 +697,7 @@ impl<R: Read> StagedInput<R> {
                         if metadata.is_some() { previous.clone_from(&value); }
                         if snapshot.store.is_some() {
                             if !batch.is_empty() && (batch.len() == 64 || bytes + value.len() > 256 * 1024) {
-                                snapshot.insert_staged_batch(name, &mut batch)?;
+                                flush(&mut batch)?;
                                 bytes = 0;
                             }
                             bytes += value.len();
@@ -679,7 +711,7 @@ impl<R: Read> StagedInput<R> {
                             offset, length: self.offset - offset, digest: self.finish_digest(),
                         });
                     } else {
-                        snapshot.insert_staged_batch(name, &mut batch)?;
+                        flush(&mut batch)?;
                     }
                     rows = true;
                 }
@@ -800,7 +832,7 @@ pub(crate) fn validate_initialization(wire:&crate::SyncOperationStore::SyncOpera
     let encrypted = original.payload["encrypted"].as_bool().ok_or("Missing initialization encryption flag")?;
     let mut initialization: super::compaction::Initialization = serde::Deserialize::deserialize(&original.payload["initialization"]).map_err(|e| e.to_string())?;
     drop(original);
-    let header = initialization_header(&initialization, &wire.domain, wire.originDeviceId.clone());
+    let header = initialization_header(&initialization.data, &wire.domain, wire.originDeviceId.clone());
     if !wire.isSqlInitialization() || header != wire.with_payload(Value::Null) { return Err("Initialization blob differs from its envelope".into()); }
     initialization.data.values = sql.columns.iter().map(|(name, columns)|
         (name.clone(), serde_json::json!({"columns":columns, "rows":[]}))).collect();

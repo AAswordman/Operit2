@@ -487,10 +487,11 @@ impl OpenAIProvider {
 
     /// Slow Chat Completions requests can still be computing when the usual deadline expires.
     fn first_output_deadline(&self) -> FirstOutputDeadline {
-        match self.provider_type.as_str() {
-            "OPENAI" | "OPENAI_GENERIC" => FirstOutputDeadline::unbounded(),
-            _ => FirstOutputDeadline::default(),
-        }
+        let default_seconds = match self.provider_type.as_str() {
+            "OPENAI" | "OPENAI_GENERIC" => None,
+            _ => Some(FirstOutputDeadline::DEFAULT_SECONDS),
+        };
+        FirstOutputDeadline::new(self.http_options.firstOutputTimeoutSeconds.or(default_seconds))
     }
 
     /// Preserves the previous attempt's measurements before the provider retry loop continues.
