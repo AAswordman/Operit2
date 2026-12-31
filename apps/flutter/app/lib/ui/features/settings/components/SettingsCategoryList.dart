@@ -126,7 +126,7 @@ class SettingsCategoryTile extends StatelessWidget {
     final foreground = selected
         ? colorScheme.onSecondaryContainer
         : colorScheme.onSurface;
-    return Padding(
+    final tile = Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: OperitGlassSurface(
         color: background,
@@ -200,6 +200,12 @@ class SettingsCategoryTile extends StatelessWidget {
           ),
         ),
       ),
+    );
+    return Semantics(
+      container: true,
+      button: true,
+      selected: selected,
+      child: tile,
     );
   }
 }
