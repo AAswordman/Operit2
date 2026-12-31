@@ -20,11 +20,13 @@ class ThreadView extends StatefulWidget {
     required this.id,
     required this.model,
     required this.drafts,
+    required this.replies,
     this.detached = false,
   });
   final String id;
   final ChatViewModel model;
   final Map<String, String> drafts;
+  final Map<String, ChatUiMessage> replies;
   final bool detached;
   @override
   State<ThreadView> createState() => _ThreadState();
@@ -41,6 +43,7 @@ class _ThreadState extends State<ThreadView> {
   List<ChatUiMessage> rows = const [];
   core.ChatState? state;
   List<AttachmentInfo> attachments = const [];
+  ChatUiMessage? get reply => widget.replies[id];
   Object? error;
   bool sending = false, uploading = false;
   int attachmentRevision = 0;
@@ -117,7 +120,43 @@ class _ThreadState extends State<ThreadView> {
     }
   }
 
-  Future<void> pick() async {
+  Future<void> addAttachment() async {
+    if (uploading || sending) return;
+    final l = context.l10n;
+    final paste = await osSheet<bool>(
+      context,
+      l.addAttachment,
+      (ctx) => Column(
+        children: [
+          MiuixBasicComponent(
+            title: l.selectFile,
+            onClick: () => Navigator.pop(ctx, false),
+          ),
+          MiuixBasicComponent(
+            title: l.attachmentPastedText,
+            onClick: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || paste == null || uploading || sending) return;
+    if (paste) {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      if (!mounted || uploading || sending) return;
+      final text = data?.text;
+      if (text == null || text.trim().isEmpty) {
+        fail(l.noData);
+        return;
+      }
+      setState(() => uploading = true);
+      try {
+        await model.attachPastedText(text);
+        if (mounted) await refreshFiles();
+      } finally {
+        if (mounted) setState(() => uploading = false);
+      }
+      return;
+    }
     final files = await SelectedFileInput.pick();
     try {
       if (mounted) {
@@ -156,10 +195,13 @@ class _ThreadState extends State<ThreadView> {
     if (state == null ||
         sending ||
         uploading ||
-        value.text.trim().isEmpty && files.isEmpty)
+        value.text.trim().isEmpty && files.isEmpty) {
       return;
+    }
     final l = context.l10n;
     final drafts = widget.drafts;
+    final replies = widget.replies;
+    final quoted = reply;
     final target = id;
     final api = model;
     setState(() => sending = true);
@@ -180,24 +222,28 @@ class _ThreadState extends State<ThreadView> {
                     summary: l.chatWaitForToolDescription,
                     onClick: () => Navigator.pop(ctx, _Delivery.wait),
                   ),
-                  MiuixBasicComponent(
-                    title: l.chatGuideCurrentTurn,
-                    summary: l.chatGuideCurrentTurnDescription,
-                    onClick: () => Navigator.pop(ctx, _Delivery.guide),
-                  ),
+                  if (quoted == null)
+                    MiuixBasicComponent(
+                      title: l.chatGuideCurrentTurn,
+                      summary: l.chatGuideCurrentTurnDescription,
+                      onClick: () => Navigator.pop(ctx, _Delivery.guide),
+                    ),
                 ],
               ),
             )
           : _Delivery.send;
       if (mode == null || !mounted) return;
-      final decision = await api.dispatchChatInputSubmitRequested(
-        chatId: target,
-        text: value.text.trim(),
-        selectionStart: value.selection.start,
-        selectionEnd: value.selection.end,
-        attachments: files,
-        replyToMessageTimestamp: null,
-      );
+      // Core runs the submit hook when a queued draft is delivered.
+      final decision = mode == _Delivery.queue
+          ? null
+          : await api.dispatchChatInputSubmitRequested(
+              chatId: target,
+              text: value.text.trim(),
+              selectionStart: value.selection.start,
+              selectionEnd: value.selection.end,
+              attachments: files,
+              replyToMessageTimestamp: quoted?.timestamp,
+            );
       if (!mounted) return;
       if (decision?.message case final String message) {
         if (message.isNotEmpty) fail(message);
@@ -217,6 +263,7 @@ class _ThreadState extends State<ThreadView> {
           case _Delivery.send:
             await api.sendUserMessage(
               text,
+              replyToMessage: quoted,
               chatIdOverride: target,
               attachments: files,
               fromComposer: true,
@@ -226,6 +273,7 @@ class _ThreadState extends State<ThreadView> {
               chatId: target,
               messageText: text,
               attachments: files,
+              replyToMessage: quoted,
             );
           case _Delivery.guide:
             await api.steerMessage(
@@ -239,7 +287,7 @@ class _ThreadState extends State<ThreadView> {
               chatId: target,
               messageText: text,
               attachments: files,
-              replyToMessage: null,
+              replyToMessage: quoted,
               fromComposer: true,
             );
         }
@@ -247,6 +295,7 @@ class _ThreadState extends State<ThreadView> {
       if (drafts[target] == value.text) {
         drafts.remove(target);
       }
+      if (identical(replies[target], quoted)) replies.remove(target);
       if (!mounted) return;
       if (controller.text == value.text) {
         controller.clear();
@@ -275,6 +324,11 @@ class _ThreadState extends State<ThreadView> {
       l.extensionsMore,
       (ctx) => Column(
         children: [
+          if (message.contentStream == null)
+            MiuixBasicComponent(
+              title: l.chatReply,
+              onClick: () => Navigator.pop(ctx, 'reply'),
+            ),
           MiuixBasicComponent(
             title: l.workspaceFileCopy,
             onClick: () => Navigator.pop(ctx, 'copy'),
@@ -292,14 +346,20 @@ class _ThreadState extends State<ThreadView> {
         ],
       ),
     );
+    if (!mounted) return;
     switch (action) {
       case 'copy':
         await Clipboard.setData(ClipboardData(text: text));
+      case 'reply':
+        setState(() => widget.replies[id] = message);
       case 'favorite':
         await model.setMessageFavorite(message.timestamp, !message.isFavorite);
       case 'delete':
-        if (mounted && await confirmAction(this.context, l.delete, l.delete)) {
+        if (await confirmAction(this.context, l.delete, l.delete) && mounted) {
           await model.deleteMessage(id, message.timestamp);
+          if (mounted && reply?.timestamp == message.timestamp) {
+            setState(() => widget.replies.remove(id));
+          }
         }
     }
   }
@@ -427,6 +487,28 @@ class _ThreadState extends State<ThreadView> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (reply case final quoted?)
+              Row(
+                children: [
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: MiuixText(
+                      '${l.chatReply} · ${quoted.displayText}',
+                      style: theme.textStyles.body2,
+                      color: theme.colors.onSurfaceSecondary,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  OsAction(
+                    icons.close,
+                    l.cancel,
+                    sending
+                        ? null
+                        : () => setState(() => widget.replies.remove(id)),
+                  ),
+                ],
+              ),
             if (attachments.isNotEmpty)
               SizedBox(
                 height: 48,
@@ -436,16 +518,30 @@ class _ThreadState extends State<ThreadView> {
                     for (final file in attachments)
                       Row(
                         children: [
-                          MiuixText(file.fileName),
+                          MiuixPressable(
+                            onPressed: () => osSheet<void>(
+                              context,
+                              file.fileName,
+                              (_) => MiuixText(
+                                '${file.mimeType} · ${file.fileSize} B',
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.all(10),
+                              child: MiuixText(file.fileName),
+                            ),
+                          ),
                           OsAction(
                             icons.close,
                             l.delete,
-                            () => guard(context, () async {
-                              await model.removeAttachment(file.filePath);
-                              if (mounted) {
-                                await refreshFiles();
-                              }
-                            }),
+                            sending || uploading
+                                ? null
+                                : () => guard(context, () async {
+                                    await model.removeAttachment(file.filePath);
+                                    if (mounted) {
+                                      await refreshFiles();
+                                    }
+                                  }),
                           ),
                         ],
                       ),
@@ -461,18 +557,18 @@ class _ThreadState extends State<ThreadView> {
                   OsAction(
                     icons.add,
                     l.addAttachment,
-                    () => guard(context, pick),
+                    sending ? null : () => guard(context, addAttachment),
                   ),
                 Expanded(
-                  child: OsEditor(
-                    controller,
-                    l.askOperitHint,
-                    multiline: true,
-                    onChanged: update,
-                    onSend:
-                        UserPreferencesManager.enterSendsMessage.value == true
-                        ? submit
-                        : null,
+                  child: ValueListenableBuilder(
+                    valueListenable: UserPreferencesManager.enterSendsMessage,
+                    builder: (context, enterSends, _) => OsEditor(
+                      controller,
+                      l.askOperitHint,
+                      multiline: true,
+                      onChanged: update,
+                      onSend: enterSends == true ? submit : null,
+                    ),
                   ),
                 ),
                 if (busy)

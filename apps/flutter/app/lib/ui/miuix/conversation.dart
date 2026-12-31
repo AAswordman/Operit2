@@ -29,6 +29,7 @@ class MiuixHome extends StatefulWidget {
 class _MiuixHomeState extends State<MiuixHome> {
   Destination tab = Destination.chat;
   final drafts = <String, String>{};
+  final replies = <String, ChatUiMessage>{};
   String? id;
   Object? error;
   bool changing = false;
@@ -78,8 +79,9 @@ class _MiuixHomeState extends State<MiuixHome> {
 
   void resolve() {
     final list = items;
-    if (resolved || widget.detached || !selected || list == null || changing)
+    if (resolved || widget.detached || !selected || list == null || changing) {
       return;
+    }
     resolved = true;
     if (list.any((entry) => entry.id == id)) return;
     unawaited(select(list.firstOrNull?.id));
@@ -175,6 +177,7 @@ class _MiuixHomeState extends State<MiuixHome> {
                 id: id!,
                 model: model,
                 drafts: drafts,
+                replies: replies,
                 detached: widget.detached,
               ),
       Destination.history => HistoryPage(
@@ -188,17 +191,6 @@ class _MiuixHomeState extends State<MiuixHome> {
         model: model,
       ),
     };
-    final navigation = MiuixGlassNavigationBar(
-      items: [
-        for (final (label, icon) in tabs)
-          MiuixGlassNavigationItem(
-            label: label,
-            icon: MiuixIcon(vector: icon, size: 23),
-          ),
-      ],
-      selectedIndex: tab.index,
-      onSelect: (i) => changeTab(Destination.values[i]),
-    );
     final bar = Padding(
       padding: const EdgeInsets.fromLTRB(18, 7, 12, 8),
       child: Row(
@@ -253,6 +245,7 @@ class _MiuixHomeState extends State<MiuixHome> {
                         const SizedBox(height: 24),
                         for (final (i, (label, icon)) in tabs.indexed)
                           MiuixBasicComponent(
+                            key: ValueKey(Destination.values[i]),
                             title: label,
                             startAction: MiuixIcon(vector: icon, size: 22),
                             holdDownState: i == tab.index,
@@ -282,12 +275,15 @@ class _MiuixHomeState extends State<MiuixHome> {
                           },
                         ),
                       Expanded(
-                        child: MotionEntrance(key: ValueKey(tab), child: body),
+                        child: MotionEntrance(
+                          key: ValueKey(tab.name),
+                          child: body,
+                        ),
                       ),
                       if (!wide && !widget.detached && keyboard == 0)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
-                          child: navigation,
+                          child: _Navigation(tabs, tab, changeTab),
                         ),
                     ],
                   ),
@@ -295,6 +291,98 @@ class _MiuixHomeState extends State<MiuixHome> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+// The package navigation bar looks up Flutter's Material theme for its
+// platform. Keep the OS4 glass and press feedback local to this frontend.
+class _Navigation extends StatelessWidget {
+  const _Navigation(this.tabs, this.active, this.select);
+  final List<(String, MiuixVectorIcon)> tabs;
+  final Destination active;
+  final ValueChanged<Destination> select;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = MiuixTheme.of(context);
+    final colors = theme.colors;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 280);
+    return MiuixGlassPanel(
+      shape: const MiuixGlassShape(cornerRadius: 40),
+      fill: colors.surface,
+      child: Padding(
+        padding: const EdgeInsets.all(5),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: AnimatedAlign(
+                alignment: AlignmentDirectional(
+                  2 * active.index / (tabs.length - 1) - 1,
+                  0,
+                ),
+                duration: duration,
+                curve: MiuixMotion.standardDecelerate,
+                child: FractionallySizedBox(
+                  widthFactor: 1 / tabs.length,
+                  heightFactor: 1,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(alpha: .12),
+                      borderRadius: BorderRadius.circular(36),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Row(
+              children: [
+                for (final dest in Destination.values)
+                  Expanded(
+                    child: Semantics(
+                      selected: dest == active,
+                      child: MiuixPressable(
+                        key: ValueKey(dest),
+                        onPressed: () => select(dest),
+                        feedbackType: MiuixPressFeedbackType.sink,
+                        borderRadius: BorderRadius.circular(36),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 7,
+                            horizontal: 4,
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              MiuixIcon(
+                                vector: tabs[dest.index].$2,
+                                size: 23,
+                                tint: dest == active
+                                    ? colors.primary
+                                    : colors.onSurface,
+                              ),
+                              MiuixText(
+                                tabs[dest.index].$1,
+                                style: theme.textStyles.footnote2,
+                                color: dest == active
+                                    ? colors.primary
+                                    : colors.onSurface,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ),
       ),
     );

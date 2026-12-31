@@ -1241,7 +1241,7 @@ class OperitThemeController {
       }
       stage = 'validate_palette';
       final palette = snapshot.themePaletteJson;
-      if (palette != null) {
+      if (!snapshot.usesMiuixEngine && palette != null) {
         final colors = jsonDecode(palette) as Map<String, dynamic>;
         for (final brightness in Brightness.values) {
           ThemeVisualSpecV1.colorSchemeFromPalette(colors, brightness);

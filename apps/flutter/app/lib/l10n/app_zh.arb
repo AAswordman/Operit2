@@ -1711,7 +1711,7 @@
   "settingsAppearanceThemeLight": "浅色",
   "settingsAppearanceThemeDark": "深色",
   "settingsAppearanceUiEngineTitle": "界面引擎",
-  "settingsAppearanceUiEngineDescription": "在 Material 与 Miuix HyperOS 4 之间切换顶栏、输入框操作按钮和设置选择器等共享界面组件。颜色、背景和字体保持不变。",
+  "settingsAppearanceUiEngineDescription": "Material 和 Miuix 使用独立界面。Miuix 仅提供已移植的功能。切换会关闭当前页面，请先保存草稿。",
   "settingsAppearanceUiEngineMaterial": "Material",
   "settingsAppearanceUiEngineMiuix": "Miuix OS4",
   "settingsAppearanceInputSection": "输入框",

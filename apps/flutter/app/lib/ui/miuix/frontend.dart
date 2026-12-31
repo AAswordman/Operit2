@@ -171,7 +171,9 @@ class _SessionState extends State<_Session> {
       value: OnboardingAgreement.version,
     );
     if (mounted) {
-      setState(() => consent = Future.value(true));
+      setState(() {
+        consent = Future.value(true);
+      });
     }
   }
 
@@ -219,7 +221,9 @@ class _SessionState extends State<_Session> {
               if (result.hasError)
                 MiuixTextButton(
                   l.retry,
-                  onPressed: () => setState(() => consent = _readConsent()),
+                  onPressed: () => setState(() {
+                    consent = _readConsent();
+                  }),
                 ),
               if (result.hasData)
                 MiuixTextButton(

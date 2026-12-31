@@ -1753,7 +1753,10 @@ Future<void> _pumpEditor(
     captureKey == null ? app : RepaintBoundary(key: captureKey, child: app),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const ValueKey('theme-edit:day')));
+  final edit = find.byKey(const ValueKey('theme-edit:day'));
+  await tester.ensureVisible(edit);
+  await tester.pumpAndSettle();
+  await tester.tap(edit);
   await tester.pumpAndSettle();
   expect(find.byKey(const ValueKey('appearance-editor-tabs')), findsOneWidget);
 }

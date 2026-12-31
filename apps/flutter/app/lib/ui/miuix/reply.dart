@@ -170,8 +170,9 @@ class _MessageBubbleState extends State<MessageBubble>
         .map((p) => p.toolName)
         .whereType<String>()
         .join(' · ');
-    if (text.isEmpty && tools.isEmpty && !wantKeepAlive)
+    if (text.isEmpty && tools.isEmpty && !wantKeepAlive) {
       return const SizedBox.shrink();
+    }
     return Align(
       alignment: user
           ? AlignmentDirectional.centerEnd

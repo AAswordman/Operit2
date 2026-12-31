@@ -14,7 +14,7 @@ Future<void> guard(
     if (context.mounted) {
       await osSheet<void>(
         context,
-        context.l10n.uiOperitScreensTitle,
+        context.l10n.uiDataRescueAppRun2,
         (_) => Text(error.toString()),
       );
     }
@@ -156,8 +156,9 @@ Future<T?> osSheet<T>(BuildContext context, String title, WidgetBuilder body) {
                         GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onVerticalDragEnd: (details) {
-                            if ((details.primaryVelocity ?? 0) > 240)
+                            if ((details.primaryVelocity ?? 0) > 240) {
                               Navigator.of(context).maybePop();
+                            }
                           },
                           child: Row(
                             children: [
@@ -263,8 +264,9 @@ class _EntryState extends State<_Entry> {
       MiuixTextButton(
         context.l10n.save,
         onPressed: () {
-          if (controller.text.trim().isNotEmpty)
+          if (controller.text.trim().isNotEmpty) {
             Navigator.pop(context, controller.text.trim());
+          }
         },
       ),
     ],

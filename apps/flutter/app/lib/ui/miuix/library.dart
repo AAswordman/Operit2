@@ -41,6 +41,10 @@ class _HistoryState extends State<HistoryPage> {
             onClick: () => Navigator.pop(ctx, 'pin'),
           ),
           MiuixBasicComponent(
+            title: item.locked ? l.unlock : l.lock,
+            onClick: () => Navigator.pop(ctx, 'lock'),
+          ),
+          MiuixBasicComponent(
             title: l.workspaceFileRename,
             onClick: () => Navigator.pop(ctx, 'rename'),
           ),
@@ -65,6 +69,8 @@ class _HistoryState extends State<HistoryPage> {
         if (title != null) {
           await api.updateChatTitle(chatId: item.id, title: title);
         }
+      case 'lock':
+        await api.updateChatLocked(chatId: item.id, locked: !item.locked);
       case 'delete':
         if (await confirmAction(context, item.title, l.delete)) {
           await api.deleteChatHistory(chatId: item.id);
@@ -75,8 +81,9 @@ class _HistoryState extends State<HistoryPage> {
   @override
   Widget build(BuildContext context) {
     final list = widget.items;
-    if (list == null)
+    if (list == null) {
       return const Center(child: MiuixCircularProgressIndicator());
+    }
     final l = context.l10n;
     final query = search.text.trim().toLowerCase();
     final rows = list
@@ -171,6 +178,13 @@ class ToolLibrary extends StatefulWidget {
 }
 
 class _ToolsState extends State<ToolLibrary> {
+  final search = TextEditingController();
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
   late final packages = widget.model.clients.application.packageManager();
   late var loaded = load();
   final changing = <String>{};
@@ -186,6 +200,12 @@ class _ToolsState extends State<ToolLibrary> {
         '';
   }
 
+  void reload() {
+    setState(() {
+      loaded = load();
+    });
+  }
+
   Future<void> toggle(String name, bool enabled) async {
     if (!changing.add(name)) return;
     setState(() {});
@@ -198,47 +218,127 @@ class _ToolsState extends State<ToolLibrary> {
     } finally {
       changing.remove(name);
       if (mounted) {
-        setState(() => loaded = load());
+        reload();
       }
     }
   }
+
+  Future<void> details(core.ToolPackage item) => osSheet<void>(
+    context,
+    localized(item.displayName).isEmpty
+        ? item.name
+        : localized(item.displayName),
+    (ctx) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        MiuixText(localized(item.description)),
+        const SizedBox(height: 10),
+        MiuixText(
+          [
+            item.isBuiltIn ? ctx.l10n.builtIn : ctx.l10n.external,
+            if (item.category.isNotEmpty) item.category,
+          ].join(' · '),
+          style: MiuixTheme.of(ctx).textStyles.footnote1,
+        ),
+        if (item.supportedPlatforms case final platforms?
+            when platforms.isNotEmpty)
+          MiuixText(platforms.join(' · ')),
+        const SizedBox(height: 10),
+        MiuixText(
+          '${ctx.l10n.tools} · ${item.tools.length}',
+          style: MiuixTheme.of(ctx).textStyles.subtitle,
+        ),
+        for (final tool in item.tools)
+          MiuixBasicComponent(
+            title:
+                tool.display?.label[Localizations.localeOf(ctx).languageCode] ??
+                tool.name,
+            summary: localized(tool.description),
+          ),
+        if (item.author.isNotEmpty)
+          MiuixText(
+            item.author.join(' · '),
+            style: MiuixTheme.of(ctx).textStyles.footnote1,
+          ),
+      ],
+    ),
+  );
 
   @override
   Widget build(BuildContext context) => FutureBuilder(
     future: loaded,
     builder: (context, snapshot) {
       final data = snapshot.data;
-      if (snapshot.hasError)
+      if (snapshot.hasError) {
         return Center(
-          child: MiuixTextButton(
-            context.l10n.retry,
-            onPressed: () => setState(() => loaded = load()),
-          ),
+          child: MiuixTextButton(context.l10n.retry, onPressed: reload),
         );
-      if (data == null)
+      }
+      if (data == null) {
         return const Center(child: MiuixCircularProgressIndicator());
+      }
       if (data.$1.isEmpty) return Center(child: MiuixText(context.l10n.noData));
-      final names = data.$1.keys.toList()..sort();
-      return ListView.builder(
-        padding: const EdgeInsets.all(12),
-        itemCount: names.length,
-        itemBuilder: (ctx, i) {
-          final name = names[i];
-          final item = data.$1[name]!;
-          final title = localized(item.displayName);
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: MiuixCard(
-              child: MiuixSwitchPreference(
-                title: title.isEmpty ? name : title,
-                summary: localized(item.description),
-                value: data.$2.contains(name),
-                enabled: !changing.contains(name),
-                onChanged: (value) => guard(ctx, () => toggle(name, value)),
-              ),
+      final query = search.text.trim().toLowerCase();
+      final names = data.$1.keys.where((name) {
+        if (query.isEmpty) return true;
+        final item = data.$1[name]!;
+        return [
+          name,
+          localized(item.displayName),
+          localized(item.description),
+          for (final tool in item.tools) tool.name,
+        ].any((value) => value.toLowerCase().contains(query));
+      }).toList()..sort();
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: OsEditor(
+              search,
+              context.l10n.attachmentPackageSearchPlaceholder,
+              onChanged: (_) => setState(() {}),
             ),
-          );
-        },
+          ),
+          Expanded(
+            child: names.isEmpty
+                ? Center(
+                    child: MiuixText(context.l10n.attachmentPackageSearchEmpty),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: names.length,
+                    itemBuilder: (ctx, i) {
+                      final name = names[i];
+                      final item = data.$1[name]!;
+                      final title = localized(item.displayName);
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: MiuixCard(
+                                child: MiuixSwitchPreference(
+                                  title: title.isEmpty ? name : title,
+                                  summary: localized(item.description),
+                                  value: data.$2.contains(name),
+                                  enabled: !changing.contains(name),
+                                  onChanged: (value) =>
+                                      guard(ctx, () => toggle(name, value)),
+                                ),
+                              ),
+                            ),
+                            OsAction(
+                              MiuixIcons.os4.info,
+                              context.l10n.toolDetailsExpandHint,
+                              () => details(item),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
       );
     },
   );

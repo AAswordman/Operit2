@@ -50,6 +50,12 @@ class _PreferencesState extends State<MiuixPreferences> {
                   l.settingsAppearanceUiEngineTitle,
                   style: MiuixTheme.of(context).textStyles.subtitle,
                 ),
+                const SizedBox(height: 6),
+                MiuixText(
+                  l.settingsAppearanceUiEngineDescription,
+                  style: MiuixTheme.of(context).textStyles.footnote1,
+                  color: MiuixTheme.of(context).colors.onSurfaceSecondary,
+                ),
                 const SizedBox(height: 12),
                 MiuixGlassSegmentedTabRow(
                   tabs: [
@@ -140,6 +146,16 @@ class _PreferencesState extends State<MiuixPreferences> {
                       guard(context, () => prefs.saveEnterSendsMessage(v)),
                 ),
               ),
+              ValueListenableBuilder(
+                valueListenable: UserPreferencesManager.keepScreenOnDuringWork,
+                builder: (context, enabled, _) => MiuixSwitchPreference(
+                  title: l.settingsGlobalBehaviorKeepScreenOn,
+                  summary: l.settingsGlobalBehaviorKeepScreenOnDescription,
+                  value: enabled,
+                  onChanged: (v) =>
+                      guard(context, () => prefs.saveKeepScreenOnDuringWork(v)),
+                ),
+              ),
             ],
           ),
         ),
@@ -158,6 +174,11 @@ Future<void> chooseModel(BuildContext context, ChatViewModel model) =>
         await providers(context, model);
         return;
       }
+      final functions = model.clients.preferencesFunctionalConfigManager;
+      final current = await functions.getModelBindingForFunction(
+        functionType: core.FunctionType.chat,
+      );
+      if (!context.mounted) return;
       final selected = await osSheet<core.ProviderModelSummary>(
         context,
         l.model,
@@ -167,18 +188,25 @@ Future<void> chooseModel(BuildContext context, ChatViewModel model) =>
               MiuixBasicComponent(
                 title: item.modelId,
                 summary: item.providerName,
+                endActions: [
+                  if (item.providerId == current.providerId &&
+                      item.modelId == current.modelId)
+                    MiuixIcon(
+                      vector: MiuixIcons.basic.check,
+                      tint: MiuixTheme.of(ctx).colors.primary,
+                    ),
+                ],
                 onClick: () => Navigator.pop(ctx, item),
               ),
           ],
         ),
       );
       if (selected != null) {
-        await model.clients.preferencesFunctionalConfigManager
-            .setModelForFunction(
-              functionType: core.FunctionType.chat,
-              providerId: selected.providerId,
-              modelId: selected.modelId,
-            );
+        await functions.setModelForFunction(
+          functionType: core.FunctionType.chat,
+          providerId: selected.providerId,
+          modelId: selected.modelId,
+        );
       }
     });
 
@@ -262,13 +290,22 @@ Future<void> manage(
     (ctx) => Column(
       children: [
         MiuixBasicComponent(
-          title: l.settingsModelEditModelSettings,
+          title: l.speechProviderName,
+          summary: provider.name,
+          onClick: () => Navigator.pop(ctx, 'rename'),
+        ),
+        MiuixBasicComponent(
+          title: l.settingsModelApiEndpoint,
           summary: provider.endpoint,
           onClick: () => Navigator.pop(ctx, 'endpoint'),
         ),
         MiuixBasicComponent(
           title: l.settingsModelApiKey,
-          summary: provider.apiKey.isEmpty ? 'Not configured' : 'Configured',
+          summary: l.settingsModelApiKeyPoolCount(
+            provider.apiKeyPool.isEmpty && provider.apiKey.isNotEmpty
+                ? 1
+                : provider.apiKeyPool.length,
+          ),
           onClick: () => Navigator.pop(ctx, 'key'),
         ),
         MiuixBasicComponent(
@@ -282,36 +319,55 @@ Future<void> manage(
         for (final m in provider.models)
           MiuixBasicComponent(
             title: m.id,
-            summary: m.custom ? 'custom' : 'catalog',
+            summary: m.custom ? l.settingsModelCustomModel : null,
             onClick: () => Navigator.pop(ctx, 'model:${m.id}'),
           ),
+        MiuixBasicComponent(
+          title: l.settingsModelDeleteProviderConfirmAction,
+          onClick: () => Navigator.pop(ctx, 'delete'),
+        ),
       ],
     ),
   );
   if (!context.mounted || action == null) return;
   if (action == 'add') {
     final name = await editValue(context, l.settingsModelModelId);
-    if (name != null)
+    if (name != null) {
       await api.createProviderModel(providerId: id, modelId: name);
+    }
   } else if (action == 'sync') {
     await api.syncProviderModels(providerId: id);
   } else if (action == 'key') {
     final value = await editValue(context, l.settingsModelApiKey, secret: true);
-    if (value != null)
+    if (value != null) {
       await api.addProviderAccount(providerId: id, apiKey: value);
-  } else if (action == 'endpoint') {
+    }
+  } else if (action == 'delete') {
+    if (await confirmAction(
+      context,
+      l.settingsModelDeleteProviderConfirm(
+        provider.name,
+        provider.models.length,
+      ),
+      l.settingsModelDeleteProviderConfirmAction,
+    )) {
+      await api.deleteProvider(providerId: id);
+    }
+  } else if (action == 'endpoint' || action == 'rename') {
+    final rename = action == 'rename';
     final value = await editValue(
       context,
-      l.settingsModelApiEndpoint,
-      initial: provider.endpoint,
+      rename ? l.speechProviderName : l.settingsModelApiEndpoint,
+      initial: rename ? provider.name : provider.endpoint,
     );
-    if (value != null)
+    if (value != null) {
       await api.updateProviderProfile(
         provider: core.ProviderProfile.fromJson({
           ...provider.toJson(),
-          'endpoint': value,
+          if (rename) 'name': value else 'endpoint': value,
         }),
       );
+    }
   } else if (action.startsWith('model:')) {
     final modelId = action.substring(6);
     await model.clients.preferencesFunctionalConfigManager.setModelForFunction(

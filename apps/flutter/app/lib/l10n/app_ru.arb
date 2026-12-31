@@ -1824,7 +1824,7 @@
   "settingsAppearanceThemeLight": "Светлая",
   "settingsAppearanceThemeDark": "Тёмная",
   "settingsAppearanceUiEngineTitle": "Движок интерфейса",
-  "settingsAppearanceUiEngineDescription": "Переключайте общие элементы интерфейса, такие как верхняя панель, кнопки ввода и переключатели настроек, между Material и Miuix HyperOS 4. Цвета, фон и шрифты остаются прежними.",
+  "settingsAppearanceUiEngineDescription": "У Material и Miuix отдельные интерфейсы. В Miuix доступны только перенесённые функции. При переключении текущая страница закроется. Сначала сохраните черновики.",
   "settingsAppearanceUiEngineMaterial": "Material",
   "settingsAppearanceUiEngineMiuix": "Miuix OS4",
   "settingsAppearanceInputSection": "Ввод",

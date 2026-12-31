@@ -1817,7 +1817,7 @@
   "settingsAppearanceThemeLight": "Clair",
   "settingsAppearanceThemeDark": "Sombre",
   "settingsAppearanceUiEngineTitle": "Moteur d'interface",
-  "settingsAppearanceUiEngineDescription": "Basculez les éléments partagés comme la barre supérieure, les actions de saisie et les sélecteurs de réglages entre Material et Miuix HyperOS 4. Les couleurs, arrière-plans et polices restent inchangés.",
+  "settingsAppearanceUiEngineDescription": "Material et Miuix ont des interfaces distinctes. Seules les fonctions adaptées à Miuix y sont disponibles. Le changement ferme la page en cours. Enregistrez d’abord vos brouillons.",
   "settingsAppearanceUiEngineMaterial": "Material",
   "settingsAppearanceUiEngineMiuix": "Miuix OS4",
   "settingsAppearanceInputSection": "Saisie",

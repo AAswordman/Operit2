@@ -1846,7 +1846,7 @@
   "settingsAppearanceThemeLight": "Light",
   "settingsAppearanceThemeDark": "Dark",
   "settingsAppearanceUiEngineTitle": "UI engine",
-  "settingsAppearanceUiEngineDescription": "Switch shared chrome such as the top bar, composer actions, and settings selectors between Material and Miuix HyperOS 4. Colors, backgrounds, and fonts stay unchanged.",
+  "settingsAppearanceUiEngineDescription": "Material and Miuix have separate interfaces. Miuix supports only the features ported to it. Switching closes the current page, so save your drafts first.",
   "settingsAppearanceUiEngineMaterial": "Material",
   "settingsAppearanceUiEngineMiuix": "Miuix OS4",
   "settingsAppearanceInputSection": "Input",
