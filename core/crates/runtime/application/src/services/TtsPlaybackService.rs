@@ -14,7 +14,6 @@ use operit_host_api::HostManager::HostManager;
 use operit_model::TtsConfig::{
     TtsConfig, TtsHostPlaybackResult, TtsPlaybackResult, TtsProviderType,
 };
-use operit_util::TtsCleaner::TtsCleaner;
 
 #[derive(Clone)]
 /// Coordinates generated audio playback and host TTS playback controls.
@@ -68,7 +67,7 @@ impl TtsPlaybackService {
         if ttsConfigId.is_empty() {
             return Err("tts config id is empty".to_string());
         }
-        let cleanedText = TtsCleaner::clean(text);
+        let cleanedText = self.ttsConfigManager.clean_speech(text)?;
         if cleanedText.is_empty() {
             return Err("tts text is empty".to_string());
         }
@@ -115,9 +114,9 @@ impl TtsPlaybackService {
         waitForCompletion: bool,
         playbackKey: Option<(String, String)>,
     ) -> Result<TtsHostPlaybackResult, String> {
-        let text = TtsCleaner::clean(&text);
-        validateSpeech(&text, config.speed, pitch)?;
         let playback = Self::getInstance(context)?;
+        let text = playback.ttsConfigManager.clean_speech(&text)?;
+        validateSpeech(&text, config.speed, pitch)?;
         let host = playback.ttsPlaybackHost()?;
         let system =
             TtsProviderType::normalize(&config.providerType) == TtsProviderType::SYSTEM_TTS;

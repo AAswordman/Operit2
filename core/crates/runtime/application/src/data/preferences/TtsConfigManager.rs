@@ -4,6 +4,7 @@ use operit_store::PreferencesDataStore::{
 };
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use uuid::Uuid;
+use operit_util::TtsCleaner::TtsCleaner;
 
 use operit_local_models::LocalEngineManifest::LocalPlatformTarget;
 use operit_local_models::LocalModelManifest::{LocalModelDriver, LocalModelKind};
@@ -24,6 +25,37 @@ pub struct TtsConfigManager {
 }
 
 impl TtsConfigManager {
+    /// Reads the global speech rules, preserving an explicitly empty editor.
+    #[allow(non_snake_case)]
+    pub fn getTtsCleanerRules(&self) -> Result<String, String> {
+        let preferences = self.dataStore.dataFlow().first().map_err(|e| e.to_string())?;
+        let rules = preferences.getTyped::<String>(&stringPreferencesKey("tts_cleaner_rules"))
+            .map_err(|e| e.to_string())?;
+        Ok(rules.unwrap_or_else(|| TtsCleaner::DEFAULT_RULES.to_owned()))
+    }
+
+    /// Returns the built-in Markdown rules for the editor's reset action.
+    #[allow(non_snake_case)]
+    pub fn getDefaultTtsCleanerRules(&self) -> String {
+        TtsCleaner::DEFAULT_RULES.to_owned()
+    }
+
+    /// Validates the entire draft with the speech engine before committing it.
+    #[allow(non_snake_case)]
+    pub async fn setTtsCleanerRules(&self, rules: &str) -> Result<(), String> {
+        TtsCleaner::new(rules)?;
+        let rules = rules.to_owned();
+        self.dataStore.edit(|preferences| {
+            preferences.set(&stringPreferencesKey("tts_cleaner_rules"), rules);
+        }).await.map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Applies the current global rules to a single utterance.
+    pub(crate) fn clean_speech(&self, text: &str) -> Result<String, String> {
+        Ok(TtsCleaner::new(&self.getTtsCleanerRules()?)?.clean(text))
+    }
+
     /// Opens this owner's versioned store through the supplied runtime storage host.
     pub(crate) fn preferenceStore(
         storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
