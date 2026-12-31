@@ -473,6 +473,31 @@ fn responsesStreamCompletesAndDeduplicatesWebSearch() {
     assert_eq!(parts.iter().filter(|part| !part.providerData.responsesOutputItems.is_empty()).count(), 1);
 }
 
+/// Preserves each completed plaintext reasoning item even if its output ID is absent.
+#[test]
+fn deepseek_stream_preserves_mixed_reasoning_metadata() {
+    use crate::chat::llmprovider::ProviderResponse::response_parts;
+    let provider = testProvider().with_responses_stream_protocol(ResponsesStreamProtocol::Deepseek);
+    let mut state = streamingState();
+    let first = json!({"type":"reasoning","id":"r1","content":[{"type":"reasoning_text","text":"first"}]});
+    let second = json!({"type":"reasoning","content":[{"type":"reasoning_text","text":"second"}]});
+    let third = json!({"type":"reasoning","content":[{"type":"reasoning_text","text":"second"}]});
+    for event in [
+        json!({"type":"response.reasoning_text.delta","item_id":"r1","output_index":0,"content_index":0,"delta":"first"}),
+        json!({"type":"response.output_item.done","output_index":0,"item":first}),
+        json!({"type":"response.reasoning_text.delta","output_index":1,"content_index":0,"delta":"second"}),
+        json!({"type":"response.output_item.done","output_index":1,"item":second}),
+        json!({"type":"response.output_item.done","output_index":2,"item":third}),
+        json!({"type":"response.completed","response":{"usage":{"input_tokens":2,"output_tokens":3}}}),
+    ] {
+        provider.processResponsesStreamingEvent(&event, &mut state, None).unwrap();
+    }
+    let parts = response_parts(state.chunks);
+    let records: Vec<_> = parts.iter().flat_map(|part| &part.providerData.responsesReasoning)
+        .map(|record| (record.reasoning_id.as_str(), record.content[0].text.as_str())).collect();
+    assert_eq!(records, [("r1", "first"), ("", "second"), ("", "second")]);
+}
+
 /// Verifies a completed event does not discard later DeepSeek reasoning replay metadata.
 #[test]
 fn responsesStreamAcceptsReasoningItemAfterCompletedEvent() {
