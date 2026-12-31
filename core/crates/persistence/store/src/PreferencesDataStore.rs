@@ -497,7 +497,7 @@ struct StateFlowDispatch<T> {
 }
 
 struct StateFlowSubscriber<T> {
-    callback: Box<dyn FnMut(T) + Send>,
+    callback: Box<dyn FnMut(Arc<T>) + Send>,
     lastVersion: Option<u64>,
 }
 
@@ -510,9 +510,11 @@ impl<T: Clone + PartialEq + Sync> StateFlowDispatch<T> {
                 return;
             };
             while self.pending.swap(false, Ordering::SeqCst) {
-                let (value, version) = flow.versionedValue();
-                if subscriber.lastVersion.is_none_or(|previous| previous < version) {
-                    subscriber.lastVersion = Some(version);
+                let snapshot = flow.inner.snapshot.load();
+                if subscriber.lastVersion.is_none_or(|previous| previous < snapshot.version) {
+                    subscriber.lastVersion = Some(snapshot.version);
+                    let value = Arc::clone(&snapshot.value);
+                    drop(snapshot);
                     (subscriber.callback)(value);
                 }
             }
@@ -722,14 +724,25 @@ where
     where
         F: FnMut(T) + Send + 'static,
     {
+        let mut subscriber = subscriber;
+        self.subscribeShared(None, move |value| subscriber(value.as_ref().clone()))
+    }
+
+    /// Register a shared-value observer and reconcile publications during initialization.
+    fn subscribeShared<F>(&self, lastVersion: Option<u64>, subscriber: F) -> usize
+    where
+        F: FnMut(Arc<T>) + Send + 'static,
+    {
         let dispatch = Arc::new(StateFlowDispatch {
             pending: AtomicBool::new(false),
             subscriber: tokio::sync::Mutex::new(StateFlowSubscriber {
                 callback: Box::new(subscriber),
-                lastVersion: None,
+                lastVersion,
             }),
         });
-        dispatch.notify(self);
+        if lastVersion.is_none() {
+            dispatch.notify(self);
+        }
         let id = self.inner.nextSubscriberId.fetch_add(1, Ordering::Relaxed);
         self.inner.subscribers.rcu(|current| {
             let mut subscribers = (**current).clone();
@@ -757,15 +770,19 @@ where
         U: Clone + PartialEq + Send + Sync + 'static,
         F: Fn(T) -> U + Send + Sync + 'static,
     {
-        let initialValue = self.value();
-        let stateFlow = StateFlow::new(transform(initialValue.clone()));
-        let target = Arc::downgrade(&stateFlow.inner);
-        let mut latest = initialValue;
-        let subscriptionId = self.subscribe(move |value| {
-            if let Some(inner) = target.upgrade() {
-                if latest != value {
-                    latest = value.clone();
-                    StateFlow { inner }.set_value(transform(value));
+        let snapshot = self.inner.snapshot.load();
+        let version = snapshot.version;
+        let mut latest = Arc::clone(&snapshot.value);
+        drop(snapshot);
+        let stateFlow = StateFlow::new(transform(latest.as_ref().clone()));
+        let target = stateFlow.weakTarget();
+        let subscriptionId = self.subscribeShared(Some(version), move |value| {
+            if let Some(target) = target() {
+                // Release the previous allocation even when an equal value was republished.
+                let changed = latest != value;
+                latest = value;
+                if changed {
+                    target.set_value(transform(latest.as_ref().clone()));
                 }
             }
         });

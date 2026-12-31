@@ -403,6 +403,29 @@ async fn local_log_writes_do_not_recover_unrelated_workspace_operations() {
     }
 }
 
+/// Observe actual inventory and transaction paths across store instances, then clear them.
+#[tokio::test]
+async fn workspace_sync_activity_tracks_scan_and_apply() {
+    use crate::WorkspaceFileSyncStore::{WorkspaceFileActivity, WorkspaceFileSyncStore};
+    let source = host();
+    let path = "workspaces/demo/notes.md";
+    source.writeBytes(path, b"draft").unwrap();
+    let activity = WorkspaceFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH).fileActivityFlow();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = seen.clone();
+    let subscription = activity.subscribe(move |file| {
+        if let Some(file) = file { events.lock().unwrap().push(file); }
+    });
+    let inventory = WorkspaceFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH).inventory().await;
+    inventory.scan().await.unwrap();
+    assert!(seen.lock().unwrap().contains(&WorkspaceFileActivity::Scanning(path.into())));
+    assert!(activity.value().is_none());
+    inventory.apply(path, "delete", serde_json::Value::Null).await.unwrap();
+    assert!(seen.lock().unwrap().contains(&WorkspaceFileActivity::Applying(path.into())));
+    assert!(activity.value().is_none());
+    activity.unsubscribe(subscription);
+}
+
 /// Preserves managed snapshots and tombstones when an edit includes a root ancestor and a local log.
 #[tokio::test]
 async fn managed_file_tracking_captures_ancestor_edits_and_mixed_local_paths() {

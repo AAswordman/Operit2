@@ -70,6 +70,48 @@ fn combine2_emits_initial_and_updates_from_each_source() {
     assert_eq!(collected(&values), vec![11, 12, 22]);
 }
 
+/// Counts owned inputs created for a projection independently of shared snapshot handles.
+#[test]
+fn state_flow_map_clones_only_distinct_delivered_inputs() {
+    #[derive(PartialEq)]
+    struct Input(u32);
+    static CLONES: AtomicUsize = AtomicUsize::new(0);
+    impl Clone for Input {
+        /// Record each owned copy of the source value.
+        fn clone(&self) -> Self {
+            CLONES.fetch_add(1, Ordering::Relaxed);
+            Self(self.0)
+        }
+    }
+
+    let source = mutableStateFlow(Input(1)).asStateFlow();
+    let mapped = source.map(|input| input.0);
+    assert_eq!(mapped.value(), 1);
+    assert_eq!(CLONES.load(Ordering::Relaxed), 1);
+    assert!(source.compare_and_set(Input(1), Input(1)));
+    assert_eq!(CLONES.load(Ordering::Relaxed), 1);
+    source.set_value(Input(2));
+    assert_eq!(mapped.value(), 2);
+    assert_eq!(CLONES.load(Ordering::Relaxed), 2);
+    drop(mapped);
+    source.set_value(Input(3));
+    assert_eq!(CLONES.load(Ordering::Relaxed), 2);
+}
+
+/// Reconcile a publication between the first projection and subscriber registration.
+#[test]
+fn state_flow_map_catches_updates_during_initial_projection() {
+    let source = mutableStateFlow(1).asStateFlow();
+    let publisher = source.clone();
+    let mapped = source.map(move |value| {
+        if value == 1 {
+            publisher.set_value(2);
+        }
+        value * 10
+    });
+    assert_eq!(mapped.value(), 20);
+}
+
 /// Verifies that a mutable state-flow update emits only an actual state change.
 #[test]
 fn mutable_state_flow_update_publishes_one_changed_value() {
