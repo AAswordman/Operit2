@@ -357,7 +357,7 @@ const superAdmin = (function () {
             const { profileId, sessionName, sessionFamily } = await selectProfile(params.profileId);
             await manageSessions({ action: "acquire_family", sessionName: sessionFamily });
             acquiredFamily = sessionFamily;
-            console.log(`执行终端命令: ${command}`);
+            console.log("执行终端命令");
             for await (const event of Tools.System.terminal.runStream({
                 sessionName,
                 profileId,
