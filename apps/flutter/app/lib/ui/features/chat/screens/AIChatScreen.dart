@@ -2287,13 +2287,29 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       setState(() {
         _loading = false;
         _messages = const [];
+        _inputDraftsByChatId.remove(_currentChatId);
         _currentChatId = null;
+        _currentChatTitle = '';
+        _chatUiContext = null;
+        _isPreparingChatSwitch = false;
+        _pendingChatSwitchTargetId = null;
+        _isMultiSelectMode = false;
+        _selectedMessageTimestamps = const <int>{};
+        _hasOlderDisplayHistory = false;
+        _hasNewerDisplayHistory = false;
+        _isLoadingDisplayWindow = false;
+        _toolPermissionRequests = const [];
+        _replyToMessage = null;
+        _attachments = const [];
+        _restoreInputDraftForChat(null);
         _currentWorkspacePath = null;
         _currentFileDirectory = null;
         _selectWorkspaceSession();
         if (!widget.embedded) _workspaceSession.pluginHostState = const {};
         _inputProcessingState = core_proxy.InputProcessingState.idle();
-        _publishChatContentData();
+        _chatMessagesNotifier.value = _messages;
+        _publishProcessingState();
+        _setChatContentData(_currentChatContentData());
       });
       _updateTopBarActions();
       _mainLayoutController?.refreshAttachment(owner: _mainLayoutOwner);
@@ -2583,6 +2599,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
 
   /// Applies the submit decision before changing the composer or starting a send.
   Future<void> _sendMessageWithHooksInner(_BusyDraftSendMode busyMode) async {
+    final chatId = _activeChatIdForMessageAction();
+    if (chatId == null) return;
     final text = _messageController.text.trim();
     final submittedAttachments = _attachments;
     if (text.isEmpty && submittedAttachments.isEmpty) {
@@ -2600,12 +2618,6 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       _showLocalToast(AppLocalizationContext.current.chatGuidanceRemoveReply);
       return;
     }
-    if (_currentChatId == null || _currentChatId!.trim().isEmpty) {
-      _showLocalToast(AppLocalizationContext.current.chatPleaseCreateNewChat);
-      return;
-    }
-
-    final chatId = _currentChatId!;
     if (_requestedChatFlowChatId != chatId || _isPreparingChatSwitch) return;
     if (!_chatExists) {
       if (_pendingChatSync != null || _chatFlowError != null) return;

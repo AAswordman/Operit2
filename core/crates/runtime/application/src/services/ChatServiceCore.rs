@@ -4075,12 +4075,12 @@ mod chat_deletion_tests {
         assert!(streams[1].try_emit(operit_model::AiResponseStream::AiResponseEvent::text("still live")));
         assert!(!streams[0].try_emit(operit_model::AiResponseStream::AiResponseEvent::text("must be closed")));
         assert!(deletedFlow.value().is_empty());
-        assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("live-chat"));
-        assert_eq!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().as_deref(), Some("live-chat"));
+        assert!(core.chatHistoryDelegate.currentChatIdFlow.value().is_none());
+        assert!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().is_none());
         assert!(!core.pendingQueueStateFlow().value().contains_key("deleted-chat"));
         assert!(core.pendingQueueStateFlow().value().contains_key("live-chat"));
         assert!(!core.chatHistoryDelegate.chatConfigurationsFlow.value().contains_key("deleted-chat"));
-        assert!(!core.chatHistoryDelegate.chatConfigurationsFlow.value().contains_key("live-chat"));
+        assert!(core.chatHistoryDelegate.chatConfigurationsFlow.value().contains_key("live-chat"));
         assert!(core.chatHistoryDelegate.chatHistoryManager.loadChatHistory("deleted-chat".into()).await.unwrap().is_none());
         drop(runtimes);
 
@@ -4103,7 +4103,7 @@ mod chat_deletion_tests {
         assert!(!observer.isChatProcessing("missing-chat"));
         assert_eq!(observer.chatRuntimes.load().len(), runtimeCount);
 
-        // A local selection follows deletion without changing the main selection.
+        // A local selection clears on deletion without changing the main selection.
         database.chatDao().insertChat(ChatEntity::new("local-next".into(), "Local successor".into(), 15)).await.unwrap();
         core.chatHistoryDelegate.openChatHistory("older-chat".into(), true).await.unwrap();
         let mut local = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap());
@@ -4111,14 +4111,14 @@ mod chat_deletion_tests {
         assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap()).await.unwrap().deleteChat("live-chat").await.unwrap());
         local.clearDeletedChatState("live-chat".into()).await.unwrap();
         core.applySynchronizedChatDeletion("live-chat".into()).await.unwrap();
-        assert_eq!(local.currentChatIdFlow.value().as_deref(), Some("local-next"));
+        assert!(local.currentChatIdFlow.value().is_none());
         assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("older-chat"));
         assert_eq!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().as_deref(), Some("older-chat"));
 
         assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.unwrap()).await.unwrap().deleteChat("local-next").await.unwrap());
         local.clearDeletedChatState("local-next".into()).await.unwrap();
         core.applySynchronizedChatDeletion("local-next".into()).await.unwrap();
-        assert_eq!(local.currentChatIdFlow.value().as_deref(), Some("older-chat"));
+        assert!(local.currentChatIdFlow.value().is_none());
         assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("older-chat"));
 
         // Removing the final chat leaves an empty selection in both runtimes.

@@ -1764,7 +1764,7 @@ impl ChatHistoryDelegate {
         Ok(true)
     }
 
-    /// Clears a committed deletion and opens the latest remaining history when the active chat was deleted.
+    /// Clears a committed deletion, leaving the affected window without a selection.
     pub(crate) async fn clearDeletedChatState(&mut self, chatId: String) -> Result<(), String> {
         let wasCurrentChat = self.currentChatIdFlow.value().as_ref() == Some(&chatId);
         if self.chatHistoryManager.currentChatIdFlow()
@@ -1783,13 +1783,6 @@ impl ChatHistoryDelegate {
         });
         self.clearChatFlow(&chatId);
         self.finishDestructiveHistoryMutation(chatId);
-        if wasCurrentChat {
-            if let Some(nextChatId) = self.chatHistoryManager.mostRecentChatId().await
-                .map_err(|error| error.to_string())?
-            {
-                self.openChatHistory(nextChatId, true).await?;
-            }
-        }
         Ok(())
     }
 

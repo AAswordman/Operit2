@@ -362,7 +362,7 @@ class ChatScreenContent extends StatelessWidget {
                               ),
                             )
                           : DrawerGestureExclusion(
-                              child: _buildChatInputSection(inputStyle),
+                              child: _buildChatInputSection(context, inputStyle),
                             ),
                     ),
                   ),
@@ -383,7 +383,18 @@ class ChatScreenContent extends StatelessWidget {
   }
 
   /// Builds the chat input section selected by the saved input style.
-  Widget _buildChatInputSection(String inputStyle) {
+  Widget _buildChatInputSection(BuildContext context, String inputStyle) {
+    if (currentChatId == null) {
+      return Padding(
+        padding: const EdgeInsets.all(12),
+        child: FilledButton.icon(
+          key: const ValueKey('chat.send'),
+          onPressed: null,
+          icon: const Icon(Icons.send_rounded),
+          label: Text(context.l10n.settingsToolsDisabled),
+        ),
+      );
+    }
     return ChatRouteStatusHint(
       chatId: currentChatId,
       viewModel: viewModel,
