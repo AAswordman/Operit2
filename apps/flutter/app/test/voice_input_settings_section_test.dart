@@ -48,8 +48,10 @@ void main() {
     SatinScrubCapsule control() => tester.widget<SatinScrubCapsule>(slider);
     expect(control().valueText, 'Standard');
     expect(control().max, 3);
+    expect(control().semanticStep, 1);
     const labels = ['Detailed', 'Expand while running', 'Standard', 'Minimal'];
     for (final (step, label) in labels.indexed) {
+      expect(control().semanticValueFormatter(step.toDouble()), label);
       control().onChanged(step.toDouble());
       await tester.pump();
       expect(control().valueText, label);

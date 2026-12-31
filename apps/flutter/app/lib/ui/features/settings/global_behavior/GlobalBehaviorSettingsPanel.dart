@@ -264,6 +264,14 @@ class _ToolDisplayControlState extends State<_ToolDisplayControl> {
                 value: mode.index.toDouble(),
                 min: 0,
                 max: divisions.toDouble(),
+                semanticStep: 1,
+                semanticValueFormatter: (value) =>
+                    switch (ToolDisplayMode.values[value.round()]) {
+                      ToolDisplayMode.detailed => l10n.toolDisplayDetailed,
+                      ToolDisplayMode.whileRunning => l10n.toolDisplayWhileRunning,
+                      ToolDisplayMode.standard => l10n.toolDisplayStandard,
+                      ToolDisplayMode.minimal => l10n.toolDisplayMinimal,
+                    },
                 tickCount: divisions,
                 isActiveValue: true,
                 enabled: !_saving,

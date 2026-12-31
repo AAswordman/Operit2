@@ -244,3 +244,19 @@ fvm flutter test --no-pub test/usage_statistics_detail_screen_test.dart
 ```
 
 格式检查范围：整个合并的 `git diff --cached --check` 报告 `ChatVoiceInputSession.dart` 八处行末空白；已比对 index 与 `7403290a5` 的 blob SHA 完全相同，属于本轮原样合入的上游内容，未为消除此既有问题顺便修改语音输入实现。本轮手工处理的报表文件及新增验证记录另作定向差异格式检查。
+
+## 2027-01-01 引用反馈 #891：补齐工具显示模式的语义参数
+
+核对 PR 引用的反馈时，确认 `_ToolDisplayControl` 调用 `SatinScrubCapsule` 漏传 `semanticStep` 和 `semanticValueFormatter`，与构造函数的两个 required 参数不匹配。本次仅在该调用处补入步长 `1`，并按既有四档枚举映射到同一套本地化模式名称；没有修改布局、拖动/点击、草稿或保存逻辑。
+
+- 在现有 `voice_input_settings_section_test.dart` 的四档预览用例中补充步长为 `1`、四档语义格式化结果与可见名称一致的断言。底层调节动作、保存回调、禁用及边界断言仍见 `settings_satin_semantics_test.dart`。
+- 针对性源码断言通过：移除本次新增的两个命名参数后，完整生产文件与本次起点 `eb82fcf90` 逐字节一致；四档映射均使用原有本地化 key。定向 `git diff --check` 通过。这些是静态检查，不是 Dart 编译或 Flutter 测试通过。
+- 本机仍缺项目所需 FVM / Flutter / Dart；未运行新增断言、analyze、格式化、构建或天坦/TalkBack 真机验收。可用工具链环境的最小命令如下，本轮未运行：
+
+```sh
+cd apps/flutter/app
+fvm flutter test --no-pub test/voice_input_settings_section_test.dart \
+  test/settings_satin_semantics_test.dart
+```
+
+模式顺序仍为“详细 → 运行时展开 → 标准 → 最简”，语义调节在两端钳制、不循环；因此不能将 #891 的“最简继续上滑回到详细”写为已实现。#890 的真实 section/action tile 组合焦点问题另行保留，不由本次补参宣称解决。
