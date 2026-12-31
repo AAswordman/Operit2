@@ -574,10 +574,13 @@ class _BentoInteractivePillState extends State<BentoInteractivePill> {
       ),
     );
 
+    final semanticPill = widget.onTap == null
+        ? pill
+        : Semantics(container: true, button: true, child: pill);
     if (widget.tooltip != null) {
-      return Tooltip(message: widget.tooltip!, child: pill);
+      return Tooltip(message: widget.tooltip!, child: semanticPill);
     }
-    return pill;
+    return semanticPill;
   }
 }
 
