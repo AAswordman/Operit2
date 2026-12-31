@@ -1,15 +1,18 @@
 use crate::BridgeExports::*;
-use crate::BridgeExports::{last_create_error, panic_payload_message, set_last_create_error};
+use crate::BridgeExports::panic_payload_message;
 use crate::OperitFlutterBridge;
 use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jlong, jstring};
 use jni::JNIEnv;
 use std::ffi::CStr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 #[path = "AndroidJniTaskScheduler.rs"]
 mod task_scheduler;
+#[cfg(feature = "android-module-app")]
+pub(crate) use task_scheduler::scheduleJavaCompletion;
 
 /// Preserves provider flags on the borrowed descriptor without requiring Android 11's Os.fcntlInt.
 #[no_mangle]
@@ -149,7 +152,7 @@ fn jni_bool_arg(env: &mut JNIEnv, value: &JString, name: &str) -> Result<bool, S
     }
 }
 
-/// Creates the reference-counted runtime and installs Android's Java host services.
+/// Schedules startup and transfers one runtime reference on successful completion.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_create(
     mut env: JNIEnv,
@@ -159,105 +162,63 @@ pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_create(
     archive_runtime_root: JString,
     device_model: JString,
     host: JObject,
-) -> jlong {
-    let runtime_root = match env.get_string(&runtime_root) {
-        Ok(value) => PathBuf::from(String::from(value)),
-        Err(error) => {
-            set_last_create_error(format!("runtime storage root is invalid: {error}"));
-            return 0;
+    completion: JObject,
+) {
+    let result = (|| -> Result<(), String> {
+        let runtime_root = PathBuf::from(read_string(&mut env, &runtime_root)?);
+        let workspace_root = PathBuf::from(read_string(&mut env, &workspace_root)?);
+        let archive_runtime_root = PathBuf::from(read_string(&mut env, &archive_runtime_root)?);
+        if !archive_runtime_root.is_absolute() {
+            return Err("Private archive storage root must be absolute".into());
         }
-    };
-    let workspace_root = match env.get_string(&workspace_root) {
-        Ok(value) => PathBuf::from(String::from(value)),
-        Err(error) => {
-            set_last_create_error(format!("workspace storage root is invalid: {error}"));
-            return 0;
+        let device_model = read_string(&mut env, &device_model)?;
+        if device_model.trim().is_empty() {
+            return Err("Android startup device model must not be empty".into());
         }
-    };
-    let archive_runtime_root = match env.get_string(&archive_runtime_root) {
-        Ok(value) => PathBuf::from(String::from(value)),
-        Err(error) => {
-            set_last_create_error(format!("private archive storage root is invalid: {error}"));
-            return 0;
-        }
-    };
-    if !archive_runtime_root.is_absolute() {
-        set_last_create_error("Private archive storage root must be absolute".to_string());
-        return 0;
-    }
-    let device_model: String = match env.get_string(&device_model) {
-        Ok(value) => value.into(),
-        Err(error) => {
-            set_last_create_error(format!("Android startup device model is invalid: {error}"));
-            return 0;
-        }
-    };
-    if device_model.trim().is_empty() {
-        set_last_create_error("Android startup device model must not be empty".to_string());
-        return 0;
-    }
-    let java_vm = match env.get_java_vm() {
-        Ok(value) => value,
-        Err(error) => {
-            set_last_create_error(format!("Android Java VM is unavailable: {error}"));
-            return 0;
-        }
-    };
-    let host = match env.new_global_ref(host) {
-        Ok(value) => value,
-        Err(error) => {
-            set_last_create_error(format!("Android host secret bridge is invalid: {error}"));
-            return 0;
-        }
-    };
-    if let Err(error) =
-        operit_host_android_native::setAndroidHostSecretStoreBridge(java_vm, host.clone())
-    {
-        set_last_create_error(error.to_string());
-        return 0;
-    }
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        OperitFlutterBridge::new_with_storage_roots(runtime_root, workspace_root, archive_runtime_root, device_model)
-    })) {
-        Ok(Ok(bridge)) => {
-            let installed = env
-                .get_java_vm()
-                .map_err(|error| error.to_string())
-                .and_then(|vm| install_work_presentation(vm, host));
-            if let Err(error) = installed {
-                set_last_create_error(error);
-                return 0;
+        let secret_vm = env.get_java_vm().map_err(|error| error.to_string())?;
+        let work_vm = env.get_java_vm().map_err(|error| error.to_string())?;
+        let host = env.new_global_ref(host).map_err(|error| error.to_string())?;
+        task_scheduler::scheduleJavaCompletion(&mut env, completion, "android-core-startup", move || async move {
+            use futures_util::FutureExt as _;
+            operit_host_android_native::setAndroidHostSecretStoreBridge(secret_vm, host.clone())
+                .map_err(|error| error.to_string())?;
+            let startup = std::panic::AssertUnwindSafe(OperitFlutterBridge::new_with_storage_roots(
+                runtime_root, workspace_root, archive_runtime_root, device_model,
+            )).catch_unwind().await;
+            match startup {
+                Ok(Ok(bridge)) => {
+                    install_work_presentation(work_vm, host)?;
+                    Ok((Arc::into_raw(Arc::new(bridge)) as jlong, None))
+                }
+                Ok(Err(error)) => {
+                    operit_host_android_native::clearAndroidHostSecretStoreBridge();
+                    Err(error)
+                }
+                Err(payload) => {
+                    operit_host_android_native::clearAndroidHostSecretStoreBridge();
+                    std::panic::resume_unwind(payload)
+                }
             }
-            Arc::into_raw(Arc::new(bridge)) as jlong
-        }
-        Ok(Err(error)) => {
-            operit_host_android_native::clearAndroidHostSecretStoreBridge();
-            set_last_create_error(error);
-            0
-        }
-        Err(payload) => {
-            operit_host_android_native::clearAndroidHostSecretStoreBridge();
-            set_last_create_error(format!(
-                "FATAL_CORE_PANIC: {}",
-                panic_payload_message(payload.as_ref())
-            ));
-            0
-        }
+        })
+    })();
+    if let Err(error) = result {
+        let _ = env.throw_new("java/lang/IllegalStateException", error);
     }
 }
 
-#[no_mangle]
-pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_createError(
-    env: JNIEnv,
-    _class: JClass,
-) -> jstring {
-    new_java_string(
-        env,
-        &last_create_error()
-            .lock()
-            .expect("create error lock")
-            .clone(),
-    )
+/// Copies a Java string before handing owned data to the scheduler.
+fn read_string(env: &mut JNIEnv, value: &JString) -> Result<String, String> {
+    env.get_string(value).map(String::from).map_err(|error| error.to_string())
+}
+
+/// Clones the Java owner's reference before an operation can outlive the JNI call.
+unsafe fn retain_bridge(handle: jlong) -> Result<Arc<OperitFlutterBridge>, String> {
+    let handle = handle as *const OperitFlutterBridge;
+    if handle.is_null() {
+        return Err("Runtime bridge is not initialized".into());
+    }
+    Arc::increment_strong_count(handle);
+    Ok(Arc::from_raw(handle))
 }
 
 /// Reads the client bootstrap record before the Android Runtime is created.
@@ -342,7 +303,7 @@ pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_destroy(
     operit_flutter_bridge_destroy(handle as *mut OperitFlutterBridge);
 }
 
-/// Switches the Android-owned Core on the host worker without replacing its JNI handle.
+/// Admits an embedded identity asynchronously while retaining the existing bridge.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_switchRuntimeIdentity(
     mut env: JNIEnv,
@@ -350,23 +311,23 @@ pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_switchRuntimeI
     handle: jlong,
     runtime: JString,
     workspace: JString,
-) -> jstring {
-    let mut path = |value: &JString| {
-        let text = env.get_string(value).map_err(|error| error.to_string())?;
-        std::ffi::CString::new(String::from(text)).map_err(|error| error.to_string())
-    };
-    match (path(&runtime), path(&workspace)) {
-        (Ok(runtime), Ok(workspace)) => {
-            let response = operit_flutter_bridge_switch_identity(
-                handle as *mut OperitFlutterBridge, runtime.as_ptr(), workspace.as_ptr(),
-            );
-            let result = new_java_string(env, CStr::from_ptr(response).to_str().expect("identity JSON"));
-            operit_flutter_bridge_free_string(response);
-            result
-        }
-        (Err(error), _) | (_, Err(error)) => new_java_string(
-            env, &serde_json::json!({"ok": false, "error": error}).to_string(),
-        ),
+    completion: JObject,
+) {
+    let result = (|| -> Result<(), String> {
+        let runtime = PathBuf::from(read_string(&mut env, &runtime)?);
+        let workspace = PathBuf::from(read_string(&mut env, &workspace)?);
+        let bridge = retain_bridge(handle)?;
+        task_scheduler::scheduleJavaCompletion(&mut env, completion, "android-identity-switch", move || async move {
+            let outcome = crate::PlatformRuntimeFactory::switch_embedded_identity(&bridge, &runtime, &workspace).await;
+            let response = match outcome {
+                Ok(identity_id) => serde_json::json!({"ok": true, "identityId": identity_id}),
+                Err(error) => serde_json::json!({"ok": false, "error": error}),
+            };
+            Ok((0, Some(response.to_string())))
+        })
+    })();
+    if let Err(error) = result {
+        let _ = env.throw_new("java/lang/IllegalStateException", error);
     }
 }
 
@@ -431,23 +392,33 @@ pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_writeModuleBoo
     }
 }
 
+/// Delivers one owner event without blocking a Java worker on Core acknowledgement.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_emitRuntimeEvent(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
-    eventJson: JString,
-) -> jstring {
-    let Some(bridge) = (handle as *mut OperitFlutterBridge).as_ref() else {
-        return new_java_string(env, &serde_json::json!({"ok": false}).to_string());
-    };
-    let eventJson = match env.get_string(&eventJson) {
-        Ok(value) => String::from(value),
-        Err(_) => return new_java_string(env, &serde_json::json!({"ok": false}).to_string()),
-    };
-    new_java_string(env, &bridge.emitRuntimeEvent(&eventJson))
+    event_json: JString,
+    completion: JObject,
+) {
+    let result = (|| -> Result<(), String> {
+        let event_json = read_string(&mut env, &event_json)?;
+        let bridge = retain_bridge(handle)?;
+        task_scheduler::scheduleJavaCompletion(&mut env, completion, "android-runtime-event", move || async move {
+            use crate::PlatformRuntimeFactory::{runtimeEventRequest, runtimeEventResponse};
+            let result = match runtimeEventRequest(&event_json) {
+                Ok(request) => bridge.prepareCall(request).execute().await.result,
+                Err(error) => Err(error),
+            };
+            Ok((0, Some(runtimeEventResponse(result))))
+        })
+    })();
+    if let Err(error) = result {
+        let _ = env.throw_new("java/lang/IllegalStateException", error);
+    }
 }
 
+/// Sends a scheduled firing after the Android Core owner reaches readiness.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_emitHostRuntimeEventSchedule(
     env: JNIEnv,
@@ -532,57 +503,44 @@ pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_dataRescue(
     new_java_string(env, &response)
 }
 
-/// Stops a service notification's exact execution without routing through a Flutter engine.
+/// Stops a notification's exact execution through the native async scheduler.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_stopBackgroundWork(
     mut env: JNIEnv,
     _class: JClass,
     handle: jlong,
     work_id: JString,
-) -> jstring {
-    let outcome = (|| -> Result<(), String> {
-        let bridge = (handle as *const OperitFlutterBridge)
-            .as_ref()
-            .ok_or_else(|| "Background work has no Core owner".to_string())?;
-        let work_id = String::from(
-            env.get_string(&work_id)
-                .map_err(|error| error.to_string())?,
-        );
-        let context = bridge
-            .localCore.application()
-            .ok_or_else(|| "Background work requires the in-process Core owner".to_string())?
-            .localClient().hostManager()
-            .clone();
-        bridge.runHostRuntimeAsyncTask("stop-background-work", move || async move {
-            operit_runtime::services::WorkActivityService::WorkActivityService::getInstance(
-                &context,
-            )
-            .stopWork(work_id)
-            .await
-        })?
+    completion: JObject,
+) {
+    let result = (|| -> Result<(), String> {
+        let work_id = read_string(&mut env, &work_id)?;
+        let bridge = retain_bridge(handle)?;
+        task_scheduler::scheduleJavaCompletion(&mut env, completion, "android-stop-background-work", move || async move {
+            let context = bridge.localCore.application()
+                .ok_or_else(|| "Background work requires the in-process Core owner".to_string())?
+                .localClient().hostManager().clone();
+            let outcome = operit_runtime::services::WorkActivityService::WorkActivityService::getInstance(&context)
+                .stopWork(work_id).await;
+            let response = match outcome {
+                Ok(()) => serde_json::json!({"ok": true}),
+                Err(error) => serde_json::json!({"ok": false, "error": error}),
+            };
+            Ok((0, Some(response.to_string())))
+        })
     })();
-    let encoded = match outcome {
-        Ok(()) => serde_json::json!({"ok": true}),
-        Err(error) => serde_json::json!({"ok": false, "error": error}),
-    };
-    new_java_string(env, &encoded.to_string())
+    if let Err(error) = result {
+        let _ = env.throw_new("java/lang/IllegalStateException", error);
+    }
 }
 
 /// Owns the process notification observer independently of any Flutter engine.
-static WORK_PRESENTATION_SUBSCRIPTION: std::sync::Mutex<Option<usize>> =
-    std::sync::Mutex::new(None);
+static WORK_PRESENTATION_SUBSCRIPTION: AtomicUsize = AtomicUsize::new(0);
 
 /// Delivers complete Core revisions to the Java service owner on every work transition.
 pub(crate) fn install_work_presentation(
     vm: jni::JavaVM,
     owner: jni::objects::GlobalRef,
 ) -> Result<(), String> {
-    let mut subscription = WORK_PRESENTATION_SUBSCRIPTION
-        .lock()
-        .map_err(|error| error.to_string())?;
-    if subscription.is_some() {
-        return Err("Android work presentation is already installed".to_string());
-    }
     let id = operit_runtime::services::WorkActivityService::subscribeWorkUpdates(move |encoded| {
         let delivery = (|| -> Result<(), String> {
             let mut env = operit_host_android_native::attachCurrentThread(&vm)
@@ -613,17 +571,20 @@ pub(crate) fn install_work_presentation(
             );
         }
     });
-    *subscription = Some(id);
+    if WORK_PRESENTATION_SUBSCRIPTION
+        .compare_exchange(0, id + 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        operit_runtime::services::WorkActivityService::unsubscribeWorkUpdates(id);
+        return Err("Android work presentation is already installed".into());
+    }
     Ok(())
 }
 
 /// Releases only the observer installed by this Android Core bridge.
 pub(crate) fn release_work_presentation() {
-    let id = WORK_PRESENTATION_SUBSCRIPTION
-        .lock()
-        .expect("Android work subscription mutex poisoned")
-        .take();
-    if let Some(id) = id {
-        operit_runtime::services::WorkActivityService::unsubscribeWorkUpdates(id);
+    let subscription = WORK_PRESENTATION_SUBSCRIPTION.swap(0, Ordering::AcqRel);
+    if subscription != 0 {
+        operit_runtime::services::WorkActivityService::unsubscribeWorkUpdates(subscription - 1);
     }
 }

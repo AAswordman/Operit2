@@ -177,7 +177,7 @@ fn storedRecords(storage: &Arc<Storage>, path: &str) -> BTreeMap<String, serde_j
         storage.clone(),
         path,
     )
-    .data()
+    .committedData()
     .expect("peer state preferences must parse");
     preferences
         .iterEntries()
@@ -188,7 +188,7 @@ fn storedRecords(storage: &Arc<Storage>, path: &str) -> BTreeMap<String, serde_j
         .collect()
 }
 
-fn node(
+async fn node(
     bounded: bool,
 ) -> (
     Arc<Storage>,
@@ -202,9 +202,9 @@ fn node(
         Mutex::default(),
         Mutex::default(),
         Default::default(),
-    )))
+    ))).await
 }
-fn node_from_storage(
+async fn node_from_storage(
     storage: Arc<Storage>,
 ) -> (
     Arc<Storage>,
@@ -219,7 +219,7 @@ fn node_from_storage(
         .exists("runtime/link_access/host_config.preferences.json")
         .unwrap();
     let id = operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone())
-        .initialize()
+        .initialize().await
         .unwrap()
         .nodeId;
     let router = EdgePeerRouter::new(id.clone());
@@ -243,7 +243,7 @@ fn node_from_storage(
         operit_edge_sdk::runtime::HostRuntimePeerService::PeerRuntimeLimits::default(),
     )
     .unwrap();
-    let space = NodeSpaceService::new(storage.clone(), peer.clone()).unwrap();
+    let space = NodeSpaceService::new(storage.clone(), peer.clone()).await.unwrap();
     space
         .initialize(CoreSpaceDeviceProfile {
             protocolVersion: None,
@@ -265,7 +265,7 @@ fn node_from_storage(
             coreVersion: None,
             pairingIncarnation: None,
             updatedAt: 1,
-        })
+        }).await
         .unwrap();
     router.installSpace(space.clone()).unwrap();
     router
@@ -283,7 +283,7 @@ fn node_from_storage(
                 discoveryEnabled: false,
                 portMode: PeerHostPortMode::Automatic,
                 updatedAt: 1,
-            })
+            }).await
             .unwrap();
     }
     (storage, router, peer, space)
@@ -308,28 +308,28 @@ async fn wait_for_peer_availability(peers: &HostRuntimePeerService, node: &str, 
 
 #[tokio::test]
 async fn endpoint_restart_completes_durable_member_removal_without_peer_redelivery() {
-    let (storage, _, peers, service) = node(true);
+    let (storage, _, peers, service) = node(true).await;
     let peer = "retired-offline-peer";
-    service.spaceStore().admitRemoteMember(peer.into(), "Peer".into(), "test".into(), "test".into(), "test".into()).unwrap();
-    service.networkControlStore().admitMember(peer.into()).unwrap();
+    service.spaceStore().admitRemoteMember(peer.into(), "Peer".into(), "test".into(), "test".into(), "test".into()).await.unwrap();
+    service.networkControlStore().admitMember(peer.into()).await.unwrap();
     let original = service.spaceStore().space().unwrap();
     let profile = service.spaceStore().deviceProfiles().unwrap().remove(&service.localNodeId()).unwrap();
-    service.networkControlStore().removeMember(peer.into()).unwrap();
+    service.networkControlStore().removeMember(peer.into()).await.unwrap();
     assert!(service.spaceStore().space().unwrap().members.contains(&peer.to_string()),
         "fixture must retain the interrupted membership projection");
-    let identity = operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone()).initialize().unwrap();
+    let identity = operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone()).initialize().await.unwrap();
     let authority = service.networkControlStore().currentSpaceOperations().unwrap();
-    let restored = NodeSpaceService::new(storage.clone(), peers).unwrap();
-    restored.initialize(profile.clone()).unwrap();
+    let restored = NodeSpaceService::new(storage.clone(), peers).await.unwrap();
+    restored.initialize(profile.clone()).await.unwrap();
     let current = restored.spaceStore().space().unwrap();
     assert_eq!(current.spaceId, original.spaceId);
     assert_eq!(current.members, vec![identity.nodeId.clone()]);
     assert!(!restored.spaceStore().deviceProfiles().unwrap().contains_key(peer));
     assert_eq!(restored.networkControlStore().currentSpaceOperations().unwrap(), authority);
     let before = storage.0.lock().unwrap().clone();
-    restored.initialize(profile).unwrap();
+    restored.initialize(profile).await.unwrap();
     assert_eq!(*storage.0.lock().unwrap(), before, "completed startup recovery must be idempotent");
-    assert_eq!(operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage).initialize().unwrap(), identity);
+    assert_eq!(operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage).initialize().await.unwrap(), identity);
 }
 
 fn print_size(stage: &str, storage: &Storage) {
@@ -367,8 +367,8 @@ fn print_size(stage: &str, storage: &Storage) {
 #[tokio::test]
 async fn constrained_gateway_prunes_receipts_without_decoding_or_rewriting_evidence() {
     use operit_edge_sdk::storage::PreferencesDataStore::{CoreNodeStateStore, stringPreferencesKey};
-    let (a_store, _a_router, a_peer, a_space) = node(false);
-    let (b_store, _b_router, b_peer, b_space) = node(true);
+    let (a_store, _a_router, a_peer, a_space) = node(false).await;
+    let (b_store, _b_router, b_peer, b_space) = node(true).await;
     let result = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         a_peer.startListening(&[PeerTransport::Tcp]).await.unwrap();
         b_peer.startListening(&[PeerTransport::Tcp]).await.unwrap();
@@ -403,7 +403,7 @@ async fn constrained_gateway_prunes_receipts_without_decoding_or_rewriting_evide
                 record["accepted"] = record["source"].clone();
                 prefs.set(&stringPreferencesKey(&id), record);
             }
-        }).unwrap();
+        }).await.unwrap();
         let before = storedRecords(&b_store, path);
         *b_store.3.lock().unwrap() = Some(0);
         assert!(b_space.incomingDeviceSpaceJoins().await.unwrap().is_empty());
@@ -437,8 +437,8 @@ async fn constrained_gateway_prunes_receipts_without_decoding_or_rewriting_evide
 
 #[tokio::test]
 async fn paired_edge_requires_explicit_approval_and_restores_space() {
-    let (a_store, _a_router, a_peer, a_space) = node(false);
-    let (b_store, b_router, b_peer, b_space) = node(true);
+    let (a_store, _a_router, a_peer, a_space) = node(false).await;
+    let (b_store, b_router, b_peer, b_space) = node(true).await;
     print_size("bootstrap", &b_store);
     let result = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         a_peer.startListening(&[PeerTransport::Tcp]).await.unwrap();
@@ -472,14 +472,14 @@ async fn paired_edge_requires_explicit_approval_and_restores_space() {
             use operit_link::{CoreCallRequest, CoreLinkResponse, CoreValue, RoutedCoreRequest, RoutedCoreRequestKind};
             let call = CoreCallRequest::new("snapshot-parity", NODE_SPACE_TARGET, "snapshot", CoreValue::Null);
             let routed = RoutedCoreRequest {
-                spaceId: a_space.spaceStore().initialize().unwrap().spaceId,
+                spaceId: a_space.spaceStore().initialize().await.unwrap().spaceId,
                 originNodeId: a_id.clone(), targetNodeId: b_id.clone(), ttl: 0,
                 routeKind: RoutedCoreRequestKind::Target, payload: call.clone(),
             };
-            let encoded = b_router.prepareRoutedCall(&a_id, &routed).unwrap().unwrap();
+            let encoded = b_router.prepareRoutedCall(&a_id, &routed).await.unwrap().unwrap();
             let CoreLinkResponse::Call(decoded) = operit_link::decodeLink(&encoded).unwrap() else { panic!("Call reply expected") };
             assert_eq!(decoded.requestId, call.requestId);
-            assert_eq!(decoded.result.unwrap(), b_space.acceptPeerSpaceCall(&a_id, call).unwrap());
+            assert_eq!(decoded.result.unwrap(), b_space.acceptPeerSpaceCall(&a_id, call).await.unwrap());
             for invalid in 0..4 {
                 let mut altered = routed.clone();
                 match invalid {
@@ -488,11 +488,11 @@ async fn paired_edge_requires_explicit_approval_and_restores_space() {
                     2 => altered.ttl = 1,
                     _ => altered.routeKind = RoutedCoreRequestKind::SpaceRoute,
                 }
-                let encoded = b_router.prepareRoutedCall(&a_id, &altered).unwrap().unwrap();
+                let encoded = b_router.prepareRoutedCall(&a_id, &altered).await.unwrap().unwrap();
                 let CoreLinkResponse::Call(decoded) = operit_link::decodeLink(&encoded).unwrap() else { panic!("Call reply expected") };
                 assert!(decoded.result.is_err());
             }
-            let encoded = b_router.prepareRoutedCall("unpaired", &RoutedCoreRequest { originNodeId: "unpaired".into(), ..routed }).unwrap().unwrap();
+            let encoded = b_router.prepareRoutedCall("unpaired", &RoutedCoreRequest { originNodeId: "unpaired".into(), ..routed }).await.unwrap().unwrap();
             let CoreLinkResponse::Call(decoded) = operit_link::decodeLink(&encoded).unwrap() else { panic!("Call reply expected") };
             assert!(decoded.result.is_err());
         }
@@ -506,7 +506,7 @@ async fn paired_edge_requires_explicit_approval_and_restores_space() {
         assert_eq!(request.status, SpaceJoinStatus::Pending);
         assert!(!b_space
             .spaceStore()
-            .initialize()
+            .initialize().await
             .unwrap()
             .members
             .contains(&a_id));
@@ -561,7 +561,7 @@ async fn paired_edge_requires_explicit_approval_and_restores_space() {
             .unwrap());
         {
             use operit_edge_sdk::runtime::PeerRouter::PeerRouter as _;
-            let snapshot = b_space.acceptPeerSpaceCall(&a_id, CoreCallRequest::new("snapshot", NODE_SPACE_TARGET, "snapshot", CoreValue::Null)).unwrap();
+            let snapshot = b_space.acceptPeerSpaceCall(&a_id, CoreCallRequest::new("snapshot", NODE_SPACE_TARGET, "snapshot", CoreValue::Null)).await.unwrap();
             let call = CoreCallRequest::new("typed-observe", NODE_SPACE_TARGET, "observeSpaceSnapshot", snapshot);
             let routed = operit_link::RoutedCoreRequest {
                 spaceId: b_space.spaceStore().space().unwrap().spaceId,
@@ -575,16 +575,16 @@ async fn paired_edge_requires_explicit_approval_and_restores_space() {
                 operit_link::encodeLink(operit_link::CoreLinkRequest::Call(wire)).unwrap()
             };
             let mut ingress = encode(routed.clone(), false);
-            let encoded = b_router.prepareEncodedCall(&a_id, &mut ingress).unwrap().unwrap();
+            let encoded = b_router.prepareEncodedCall(&a_id, &mut ingress).await.unwrap().unwrap();
             assert!(ingress.is_empty(), "handled ingress retained its consumed frame");
             let mut unsupported = routed.clone();
             unsupported.payload.methodName = "snapshot".into();
             let mut untouched = encode(unsupported, false);
             let original = untouched.clone();
-            assert!(b_router.prepareEncodedCall(&a_id, &mut untouched).is_none());
+            assert!(b_router.prepareEncodedCall(&a_id, &mut untouched).await.is_none());
             assert_eq!(untouched, original, "fallback ingress was consumed");
             let operit_link::CoreLinkResponse::Call(decoded) = operit_link::decodeLink(&encoded).unwrap() else { panic!("Call reply expected") };
-            assert_eq!(decoded.result.unwrap(), b_space.acceptPeerSpaceCall(&a_id, call).unwrap());
+            assert_eq!(decoded.result.unwrap(), b_space.acceptPeerSpaceCall(&a_id, call).await.unwrap());
             let mut control = routed.clone();
             control.ttl = 4; // Same-Space control routes retain their ordinary positive budget.
             control.payload.target = operit_edge_sdk::runtime::NodeSpaceService::NODE_SPACE_CONTROL_TARGET.into();
@@ -592,7 +592,7 @@ async fn paired_edge_requires_explicit_approval_and_restores_space() {
             control.payload.args = operit_link::toCoreValue(b_space.networkControlStore().currentSpaceOperations().unwrap()).unwrap();
             let expected = operit_edge_sdk::runtime::NodeSpaceService::acceptSpaceControlCall(b_space.as_ref(), &a_id, control.payload.clone()).unwrap();
             let mut ingress = encode(control.clone(), false);
-            let encoded = b_router.prepareEncodedCall(&a_id, &mut ingress).unwrap().unwrap();
+            let encoded = b_router.prepareEncodedCall(&a_id, &mut ingress).await.unwrap().unwrap();
             assert!(ingress.is_empty());
             let operit_link::CoreLinkResponse::Call(decoded) = operit_link::decodeLink(&encoded).unwrap() else { panic!("Call reply expected") };
             assert_eq!(decoded.result.unwrap(), expected);
@@ -604,7 +604,7 @@ async fn paired_edge_requires_explicit_approval_and_restores_space() {
             })).unwrap();
             let expected = operit_edge_sdk::runtime::NodeSpaceService::acceptSpaceControlCall(b_space.as_ref(), &a_id, bounded.payload.clone()).unwrap();
             let mut ingress = encode(bounded, false);
-            let encoded = b_router.prepareEncodedCall(&a_id, &mut ingress).unwrap().unwrap();
+            let encoded = b_router.prepareEncodedCall(&a_id, &mut ingress).await.unwrap().unwrap();
             assert!(ingress.is_empty());
             let operit_link::CoreLinkResponse::Call(decoded) = operit_link::decodeLink(&encoded).unwrap() else { panic!("Call reply expected") };
             assert_eq!(decoded.result.unwrap(), expected);
@@ -615,7 +615,7 @@ async fn paired_edge_requires_explicit_approval_and_restores_space() {
                     1 => altered.targetNodeId = "other-node".into(),
                     _ => altered.originNodeId = "other-peer".into(),
                 }
-                let encoded = b_router.prepareEncodedCall(&a_id, &mut encode(altered, false)).unwrap().unwrap();
+                let encoded = b_router.prepareEncodedCall(&a_id, &mut encode(altered, false)).await.unwrap().unwrap();
                 let operit_link::CoreLinkResponse::Call(decoded) = operit_link::decodeLink(&encoded).unwrap() else { panic!("Call reply expected") };
                 assert!(decoded.result.is_err());
             }
@@ -628,7 +628,7 @@ async fn paired_edge_requires_explicit_approval_and_restores_space() {
                     3 => altered.routeKind = operit_link::RoutedCoreRequestKind::SpaceRoute,
                     _ => {},
                 }
-                let encoded = b_router.prepareEncodedCall(&a_id, &mut encode(altered, invalid == 4)).unwrap().unwrap();
+                let encoded = b_router.prepareEncodedCall(&a_id, &mut encode(altered, invalid == 4)).await.unwrap().unwrap();
                 let operit_link::CoreLinkResponse::Call(decoded) = operit_link::decodeLink(&encoded).unwrap() else { panic!("Call reply expected") };
                 assert!(decoded.result.is_err());
             }
@@ -654,7 +654,7 @@ async fn paired_edge_requires_explicit_approval_and_restores_space() {
                 );
             }
         }
-        let restored = NodeSpaceService::new(b_store.clone(), b_peer.clone()).unwrap();
+        let restored = NodeSpaceService::new(b_store.clone(), b_peer.clone()).await.unwrap();
         assert_eq!(
             restored.spaceChannelScope(&a_id).unwrap(),
             b_space.spaceChannelScope(&a_id).unwrap()
@@ -710,8 +710,8 @@ async fn paired_edge_requires_explicit_approval_and_restores_space() {
 
 #[tokio::test]
 async fn failed_local_cancellation_preserves_pending_request_and_can_retry() {
-    let (storage, _applicantRouter, applicantPeer, applicant) = node(false);
-    let (gatewayStorage, _gatewayRouter, gatewayPeer, gateway) = node(true);
+    let (storage, _applicantRouter, applicantPeer, applicant) = node(false).await;
+    let (gatewayStorage, _gatewayRouter, gatewayPeer, gateway) = node(true).await;
     applicantPeer
         .startListening(&[PeerTransport::Tcp])
         .await
@@ -787,8 +787,8 @@ async fn failed_local_cancellation_preserves_pending_request_and_can_retry() {
 }
 
 /// Cleanup must not evict the cache when the host rejects the durable delete.
-#[test]
-fn node_local_delete_failure_preserves_shared_snapshot_and_durable_file() {
+#[tokio::test]
+async fn node_local_delete_failure_preserves_shared_snapshot_and_durable_file() {
     use operit_edge_sdk::storage::PreferencesDataStore::{
         emptyPreferences, stringPreferencesKey, CoreNodeStateStore,
     };
@@ -801,24 +801,24 @@ fn node_local_delete_failure_preserves_shared_snapshot_and_durable_file() {
         &stringPreferencesKey("record"),
         "unchanged-profile".to_string(),
     );
-    first.replaceRecoverably(snapshot.clone()).unwrap();
+    first.replaceRecoverably(snapshot.clone()).await.unwrap();
     *storage.3.lock().unwrap() = Some(0);
-    assert!(first.delete().is_err());
+    assert!(first.delete().await.is_err());
     assert!(storage.exists(path).unwrap());
-    assert_eq!(second.data().unwrap(), snapshot);
-    first.delete().unwrap();
+    assert_eq!(second.data().await.unwrap(), snapshot);
+    first.delete().await.unwrap();
     assert!(!storage.exists(path).unwrap());
-    assert_eq!(second.data().unwrap(), emptyPreferences());
-    second.replaceRecoverably(snapshot.clone()).unwrap();
+    assert_eq!(second.data().await.unwrap(), emptyPreferences());
+    second.replaceRecoverably(snapshot.clone()).await.unwrap();
     assert!(storage.exists(path).unwrap());
-    assert_eq!(first.data().unwrap(), snapshot);
+    assert_eq!(first.data().await.unwrap(), snapshot);
 }
 
 #[tokio::test]
 async fn approval_retry_recovers_each_partial_write_without_duplicate_admission() {
     for failure in 0..32 {
-        let (_, _applicant_router, applicant_peer, applicant) = node(false);
-        let (mut storage, mut gateway_router, mut gateway_peer, mut gateway) = node(true);
+        let (_, _applicant_router, applicant_peer, applicant) = node(false).await;
+        let (mut storage, mut gateway_router, mut gateway_peer, mut gateway) = node(true).await;
         let result = tokio::time::timeout(std::time::Duration::from_secs(20), async {
             applicant_peer.startListening(&[PeerTransport::Tcp]).await.unwrap();
             gateway_peer.startListening(&[PeerTransport::Tcp]).await.unwrap();
@@ -850,7 +850,7 @@ async fn approval_retry_recovers_each_partial_write_without_duplicate_admission(
                     gateway_peer.stop().await.unwrap();
                     wait_for_peer_availability(&applicant_peer, &gateway.localNodeId(), false).await;
                     let recovered = Arc::new(Storage(Mutex::new(storage.0.lock().unwrap().clone()), true, Mutex::new(storage.2.lock().unwrap().clone()), Mutex::default(), storage.4.clone()));
-                    (storage, gateway_router, gateway_peer, gateway) = node_from_storage(recovered);
+                    (storage, gateway_router, gateway_peer, gateway) = node_from_storage(recovered).await;
                     gateway_peer.startListening(&[PeerTransport::Tcp]).await.unwrap();
                     wait_for_peer_availability(&applicant_peer, &gateway.localNodeId(), true).await;
                 }
@@ -864,7 +864,7 @@ async fn approval_retry_recovers_each_partial_write_without_duplicate_admission(
             assert_eq!(admissions, 1, "failure point {failure} appended duplicate admissions");
             // Reopen fresh storage identity: no process-shared store caches.
             let reopened = Arc::new(Storage(Mutex::new(storage.0.lock().unwrap().clone()), true, Mutex::new(storage.2.lock().unwrap().clone()), Mutex::default(), storage.4.clone()));
-            let restored = NodeSpaceService::new(reopened, gateway_peer.clone()).unwrap();
+            let restored = NodeSpaceService::new(reopened, gateway_peer.clone()).await.unwrap();
             assert_eq!(restored.spaceChannelScope(&applicant_id).unwrap(), gateway.spaceChannelScope(&applicant_id).unwrap());
         }).await;
         applicant_peer.stop().await.unwrap();
@@ -1031,10 +1031,10 @@ mod core_edge {
                 .unwrap();
         }
     }
-    fn core_node() -> CoreFixture {
-        core_node_with_storage(Arc::new(Storage::default()))
+    async fn core_node() -> CoreFixture {
+        core_node_with_storage(Arc::new(Storage::default())).await
     }
-    fn core_node_with_storage(storage: Arc<Storage>) -> CoreFixture {
+    async fn core_node_with_storage(storage: Arc<Storage>) -> CoreFixture {
         operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
             NativeHostRuntimeTaskSchedulerHost,
         ));
@@ -1058,7 +1058,7 @@ mod core_edge {
             }),
             application.clone(),
         );
-        let router = Arc::new(CoreNodeRouter::new(runtime.clone()).unwrap());
+        let router = Arc::new(CoreNodeRouter::new(runtime.clone()).await.unwrap());
         let info = operit_link::protocol::LinkDeviceInfo {
             platform: "windows".into(),
             model: "Windows desktop".into(),
@@ -1071,7 +1071,7 @@ mod core_edge {
             .installNodeServices(NodeServices::new(peers.clone()))
             .unwrap();
         let service = RuntimeRemoteLinkService::newWithRouter(runtime.clone(), (*router).clone());
-        service.initializeDeviceInfo(info).unwrap();
+        service.initializeDeviceInfo(info).await.unwrap();
         let sync = SpacePersistenceSyncService::new(
             Arc::new(runtime),
             (*router).clone(),
@@ -1086,13 +1086,13 @@ mod core_edge {
             application,
         }
     }
-    fn edge_node(storage: Arc<Storage>) -> EdgeFixture {
-        edge_node_with_limits(storage, operit_edge_sdk::runtime::HostRuntimePeerService::PeerRuntimeLimits::default())
+    async fn edge_node(storage: Arc<Storage>) -> EdgeFixture {
+        edge_node_with_limits(storage, operit_edge_sdk::runtime::HostRuntimePeerService::PeerRuntimeLimits::default()).await
     }
-    fn edge_node_with_limits(storage: Arc<Storage>, limits: operit_edge_sdk::runtime::HostRuntimePeerService::PeerRuntimeLimits) -> EdgeFixture {
+    async fn edge_node_with_limits(storage: Arc<Storage>, limits: operit_edge_sdk::runtime::HostRuntimePeerService::PeerRuntimeLimits) -> EdgeFixture {
         configure_listener(&storage);
         let id = operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone())
-            .initialize()
+            .initialize().await
             .unwrap()
             .nodeId;
         let inner = EdgePeerRouter::new(id.clone());
@@ -1113,7 +1113,7 @@ mod core_edge {
             limits,
         )
         .unwrap();
-        let service = NodeSpaceService::new(storage.clone(), peers.clone()).unwrap();
+        let service = NodeSpaceService::new(storage.clone(), peers.clone()).await.unwrap();
         service
             .initialize(CoreSpaceDeviceProfile {
                 protocolVersion: None,
@@ -1125,7 +1125,7 @@ mod core_edge {
                 coreVersion: None,
                 updatedAt: 1,
                 pairingIncarnation: None,
-            })
+            }).await
             .unwrap();
         inner.installSpace(service.clone()).unwrap();
         let scene = Arc::new(operit_edge_sdk::scene::SceneService::new_with_limits(
@@ -1152,14 +1152,14 @@ mod core_edge {
             scene,
         }
     }
-    fn fresh_edge() -> EdgeFixture {
+    async fn fresh_edge() -> EdgeFixture {
         edge_node(Arc::new(Storage(
             Mutex::default(),
             true,
             Mutex::default(),
             Mutex::default(),
             Default::default(),
-        )))
+        ))).await
     }
     fn reopened(storage: &Arc<Storage>) -> Arc<Storage> {
         Arc::new(Storage(
@@ -1227,8 +1227,8 @@ mod core_edge {
     }
     #[tokio::test]
     async fn code_only_pairing_in_both_directions_keeps_space_approval() {
-        let core = core_node();
-        let edge = edge_node(Arc::new(Storage::default()));
+        let core = core_node().await;
+        let edge = edge_node(Arc::new(Storage::default())).await;
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(20), async {
             start(&core, &edge).await;
             let core_config = PeerStateStore::new(core.storage.clone())
@@ -1309,12 +1309,12 @@ mod core_edge {
     #[tokio::test]
     async fn two_core_pairings_survive_restart_with_only_one_admitted_space() {
         let _guard = TEST_LOCK.lock().await;
-        let a = core_node();
-        let b = core_node();
+        let a = core_node().await;
+        let b = core_node().await;
         let edge = edge_node_with_limits(Arc::new(Storage(
             Mutex::default(), true, Mutex::default(), Mutex::default(),
             Default::default(),
-        )), runtime_profile::peer_limits());
+        )), runtime_profile::peer_limits()).await;
         let outcome = tokio::time::timeout(Duration::from_secs(30), async {
             start(&a, &edge).await;
             b.peers.startListening(&[PeerTransport::Tcp]).await.unwrap();
@@ -1347,7 +1347,7 @@ mod core_edge {
             assert_eq!(edge.service.spaceChannelScope(&b_id).unwrap(), None);
             assert_eq!(edge.peers.pairedPeers().unwrap().len(), 2);
             edge.peers.stop().await.unwrap();
-            let restored = edge_node_with_limits(reopened(&edge.storage), runtime_profile::peer_limits());
+            let restored = edge_node_with_limits(reopened(&edge.storage), runtime_profile::peer_limits()).await;
             assert_eq!(restored.peers.pairedPeers().unwrap().len(), 2);
             assert_eq!(restored.service.spaceStore().space().unwrap().spaceId, selected_space);
             assert_eq!(restored.service.spaceChannelScope(&a_id).unwrap(), Some(selected_space));
@@ -1365,8 +1365,8 @@ mod core_edge {
     async fn first_pairing_preserves_other_pending_confirmation_attempts() {
         let _guard = TEST_LOCK.lock().await;
         for core_initiates in [true, false] {
-            let core = core_node();
-            let edge = fresh_edge();
+            let core = core_node().await;
+            let edge = fresh_edge().await;
             let result = tokio::time::timeout(Duration::from_secs(20), async {
                 start(&core, &edge).await;
                 let (source, target, target_id, storage) = if core_initiates {
@@ -1430,8 +1430,8 @@ mod core_edge {
     #[tokio::test]
     async fn upstream_control_removal_retires_edge_pairing_before_fresh_pairing() {
         let _guard = TEST_LOCK.lock().await;
-        let core = core_node();
-        let edge = fresh_edge();
+        let core = core_node().await;
+        let edge = fresh_edge().await;
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             start(&core, &edge).await;
             let core_id = core.router.localNodeId();
@@ -1468,7 +1468,7 @@ mod core_edge {
             let control =
                 operit_edge_sdk::storage::NetworkControlStore::NetworkControlStore::new(core.storage.clone())
                     .unwrap();
-            control.removeMember(edge_id.clone()).unwrap();
+            control.removeMember(edge_id.clone()).await.unwrap();
             let operations = control.currentSpaceOperations().unwrap();
             operit_edge_sdk::runtime::NodeSpaceService::acceptSpaceControlCall(
                 edge.service.as_ref(),
@@ -1522,8 +1522,8 @@ mod core_edge {
         let _guard = TEST_LOCK.lock().await;
         for core_initiates in [true, false] {
             for reverse_original in [false, true] {
-                let core = core_node();
-                let edge = fresh_edge();
+                let core = core_node().await;
+                let edge = fresh_edge().await;
                 start(&core, &edge).await;
                 let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
                     let core_id = core.router.localNodeId();
@@ -1650,7 +1650,7 @@ mod core_edge {
                     // the old secret cannot authenticate after replacement.
                     if !reverse_original {
                         if core_initiates {
-                            let stale = core_node_with_storage(stale_source_storage);
+                            let stale = core_node_with_storage(stale_source_storage).await;
                             assert!(stale
                                 .service
                                 .requestDeviceSpaceJoin(edge_id.clone())
@@ -1658,7 +1658,7 @@ mod core_edge {
                                 .is_err());
                             stale.peers.stop().await.unwrap();
                         } else {
-                            let stale = edge_node(stale_source_storage);
+                            let stale = edge_node(stale_source_storage).await;
                             assert!(stale
                                 .service
                                 .requestDeviceSpaceJoin(core_id.clone())
@@ -1710,9 +1710,9 @@ mod core_edge {
         use base64::Engine;
         use serde_json::json;
         let _guard = TEST_LOCK.lock().await;
-        let core = core_node();
+        let core = core_node().await;
         let edge = edge_node_with_limits(Arc::new(Storage(Mutex::default(), true,
-            Mutex::default(), Mutex::default(), Default::default())), runtime_profile::peer_limits());
+            Mutex::default(), Mutex::default(), Default::default())), runtime_profile::peer_limits()).await;
         let outcome = tokio::time::timeout(Duration::from_secs(60), async {
             start(&core, &edge).await;
             let core_id = core.router.localNodeId();
@@ -1788,7 +1788,7 @@ mod core_edge {
             scene_call(&core, &edge, "pack.remove", json!({"v":1,"packId":previous.unwrap()})).await;
             // Stop the live identity before restoring its pre-clear snapshot.
             edge.peers.stop().await.unwrap();
-            let restored = edge_node_with_limits(transient_snapshot, runtime_profile::peer_limits());
+            let restored = edge_node_with_limits(transient_snapshot, runtime_profile::peer_limits()).await;
             assert!(!restored.scene.render_state().0, "stale transient tasks must not reactivate after reboot");
             assert_eq!(restored.peers.pairedPeers().unwrap().len(), 1);
             assert_eq!(restored.service.spaceStore().space().unwrap().spaceId, core.service.deviceSpace().unwrap().spaceId);
@@ -1827,12 +1827,12 @@ mod core_edge {
     #[tokio::test]
     async fn core_uses_endpoint_control_pages_and_stops_oversized_reverse_projection() {
         let _guard = TEST_LOCK.lock().await;
-        let core = core_node();
+        let core = core_node().await;
         let edge = edge_node_with_limits(Arc::new(Storage(Mutex::default(), true,
             Mutex::default(), Mutex::default(),
             Default::default(),
         )),
-            operit_edge_sdk::runtime::HostRuntimePeerService::PeerRuntimeLimits::constrained());
+            operit_edge_sdk::runtime::HostRuntimePeerService::PeerRuntimeLimits::constrained()).await;
         start(&core, &edge).await;
         let result = tokio::time::timeout(Duration::from_secs(30), async {
             let core_id = core.router.localNodeId();
@@ -1855,13 +1855,13 @@ mod core_edge {
             // Metadata-only observations must bind to the exact durable export;
             // they cannot import control, cross Spaces or invent membership.
             let inspect = |method: &str| edge.service.acceptPeerSpaceCall(&core_id,
-                CoreCallRequest::new("reference-inspect", NODE_SPACE_TARGET, method, operit_link::CoreValue::Null)).unwrap();
+                CoreCallRequest::new("reference-inspect", NODE_SPACE_TARGET, method, operit_link::CoreValue::Null)).await.unwrap();
             let header: serde_json::Value = operit_link::fromCoreValue(inspect("snapshotHeader")).unwrap();
             let valid = serde_json::json!({"controlRevision":header["controlRevision"], "space":header["space"],
                 "deviceProfiles":header["deviceProfiles"], "topology":header["topology"]});
             let apply = |args: serde_json::Value| edge.service.acceptPeerSpaceCall(&core_id,
                 CoreCallRequest::new("reference-test", NODE_SPACE_TARGET, "observeSpaceProjection",
-                    operit_link::toCoreValue(args).unwrap()));
+                    operit_link::toCoreValue(args).unwrap())).await;
             let before = edge.storage.0.lock().unwrap().clone();
             for field in ["controlRevision", "spaceId", "unauthorizedMember"] {
                 let mut invalid = valid.clone();
@@ -1915,7 +1915,7 @@ mod core_edge {
             large.payload["commandId"] = serde_json::json!(large.entityId);
             // It remains in the current Space export, but a second bootstrap is
             // ignored by policy replay rather than granting additional rights.
-            projection.setTypedEntry(&large.opId, &large).unwrap();
+            projection.setTypedEntry(&large.opId, &large).await.unwrap();
             edge.router.traffic.lock().unwrap().clear();
             let before = edge.storage.0.lock().unwrap().clone();
             let error = core.sync.synchronizeOnce().await.unwrap_err();
@@ -1932,7 +1932,7 @@ mod core_edge {
                 let request = CoreCallRequest::new("oversized-ingress", target, method,
                     operit_link::CoreValue::String("x".repeat(9000)));
                 let ordinary = if target == NODE_SPACE_TARGET {
-                    edge.service.acceptPeerSpaceCall(&core_id, request.clone())
+                    edge.service.acceptPeerSpaceCall(&core_id, request.clone()).await
                 } else {
                     operit_edge_sdk::runtime::NodeSpaceService::acceptSpaceControlCall(edge.service.as_ref(), &core_id, request.clone())
                 };
@@ -1942,7 +1942,7 @@ mod core_edge {
                     routeKind: RoutedCoreRequestKind::Target, payload: request.clone() };
                 let wire = CoreCallRequest::new(request.requestId.0.clone(), target, method, operit_link::toCoreValue(routed).unwrap());
                 let mut ingress = operit_link::encodeLink(operit_link::CoreLinkRequest::Call(wire)).unwrap();
-                let encoded = edge.router.inner.prepareEncodedCall(&core_id, &mut ingress).unwrap().unwrap();
+                let encoded = edge.router.inner.prepareEncodedCall(&core_id, &mut ingress).await.unwrap().unwrap();
                 let operit_link::CoreLinkResponse::Call(response) = operit_link::decodeLink(&encoded).unwrap() else { panic!("Call expected") };
                 assert!(response.result.unwrap_err().message.contains("SPACE_MESSAGE_LIMIT"));
                 assert_eq!(*edge.storage.0.lock().unwrap(), before);
@@ -1957,8 +1957,8 @@ mod core_edge {
     #[tokio::test]
     async fn full_core_pairs_with_edge_and_only_explicit_approval_joins() {
         let _guard = TEST_LOCK.lock().await;
-        let core = core_node();
-        let edge = fresh_edge();
+        let core = core_node().await;
+        let edge = fresh_edge().await;
         start(&core, &edge).await;
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             let core_id = core.router.localNodeId();
@@ -2095,8 +2095,8 @@ mod core_edge {
     #[tokio::test]
     async fn edge_initiated_pairing_lets_the_dialed_core_join_the_edge_space() {
         let _guard = TEST_LOCK.lock().await;
-        let core = core_node();
-        let edge = fresh_edge();
+        let core = core_node().await;
+        let edge = fresh_edge().await;
         start(&core, &edge).await;
         let result = tokio::time::timeout(Duration::from_secs(30), async {
             let core_id = core.router.localNodeId();
@@ -2186,8 +2186,8 @@ mod core_edge {
     async fn membership_projection_survives_restart_and_rejects_mismatched_admission() {
         use operit_edge_sdk::storage::PreferencesDataStore::CoreNodeStateStore;
         let _guard = TEST_LOCK.lock().await;
-        let mut core = core_node();
-        let mut edge = fresh_edge();
+        let mut core = core_node().await;
+        let mut edge = fresh_edge().await;
         start(&core, &edge).await;
         let result = tokio::time::timeout(Duration::from_secs(40), async {
             let edge_id = edge.service.localNodeId();
@@ -2207,7 +2207,7 @@ mod core_edge {
                 "links": [{"targetNodeId":edge_id.clone(), "channelEpoch":"topology-roundtrip", "sequence":7,
                     "measuredAt":now, "expiresAt":now + 60_000, "smoothedRttMs":123, "lossPermille":17, "congestionPermille":29}]
             })).unwrap();
-            edge.service.spaceStore().importTopologyRecords(vec![topology.clone()]).unwrap();
+            edge.service.spaceStore().importTopologyRecords(vec![topology.clone()]).await.unwrap();
             let topology_path = format!("runtime/space/topology/{}.preferences.json", core.router.localNodeId());
             let compact: serde_json::Value = serde_json::from_slice(&edge.storage.readBytes(&topology_path).unwrap()).unwrap();
             assert!(compact["topologyV1"].is_array());
@@ -2230,8 +2230,8 @@ mod core_edge {
             let history = edge.service.networkControlStore().currentSpaceOperations().unwrap();
             core.peers.stop().await.unwrap();
             edge.peers.stop().await.unwrap();
-            core = core_node_with_storage(reopened(&core.storage));
-            edge = edge_node(reopened(&edge.storage));
+            core = core_node_with_storage(reopened(&core.storage)).await;
+            edge = edge_node(reopened(&edge.storage)).await;
             start(&core, &edge).await;
             wait_for_peer_availability(&core.peers, &edge_id, true).await;
             assert_eq!(edge.service.spaceStore().topologyRecords().unwrap()[&core.router.localNodeId()], topology,
@@ -2239,7 +2239,7 @@ mod core_edge {
             assert!(serde_json::to_value(&topology).unwrap().is_object(), "local encoding escaped onto the wire");
             let wire = edge.service.acceptPeerSpaceCall(&core.router.localNodeId(), CoreCallRequest::new(
                 "bounded-receipt", NODE_SPACE_TARGET, "joinStatus",
-                operit_link::toCoreValue(request.requestId.clone()).unwrap())).unwrap();
+                operit_link::toCoreValue(request.requestId.clone()).unwrap())).await.unwrap();
             let wire: serde_json::Value = operit_link::fromCoreValue(wire).unwrap();
             assert!(wire["accepted"].get("controlOperations").is_none(),
                 "approval response duplicated authority instead of using the paged target export");
@@ -2256,12 +2256,12 @@ mod core_edge {
                     "approvedDecision" => serde_json::json!(false),
                     _ => serde_json::Value::Null,
                 };
-                prefs.setTypedEntry(&request.requestId, &invalid).unwrap();
+                prefs.setTypedEntry(&request.requestId, &invalid).await.unwrap();
                 assert!(core.service.refreshDeviceSpaceJoin(request.requestId.clone()).await.is_err(),
                     "invalid {field} manufactured membership");
                 assert_ne!(core.service.deviceSpace().unwrap().spaceId, edge.service.spaceStore().space().unwrap().spaceId);
             }
-            prefs.setTypedEntry(&request.requestId, &receipt).unwrap();
+            prefs.setTypedEntry(&request.requestId, &receipt).await.unwrap();
             assert_eq!(core.service.refreshDeviceSpaceJoin(request.requestId.clone()).await.unwrap().status, SpaceJoinStatus::Joined);
             assert_eq!(core.service.deviceSpace().unwrap(), edge.service.spaceStore().space().unwrap());
             assert_eq!(edge.service.networkControlStore().currentSpaceOperations().unwrap(), history,
@@ -2269,10 +2269,10 @@ mod core_edge {
             // Even an exact committed admission cannot resurrect a member
             // removed by later policy. Exercise the gateway response directly.
             let core_id = core.router.localNodeId();
-            edge.service.networkControlStore().removeMember(core_id.clone()).unwrap();
+            edge.service.networkControlStore().removeMember(core_id.clone()).await.unwrap();
             let revoked = edge.service.acceptPeerSpaceCall(&core_id, CoreCallRequest::new(
                 "revoked-receipt", NODE_SPACE_TARGET, "joinStatus",
-                operit_link::toCoreValue(request.requestId.clone()).unwrap()));
+                operit_link::toCoreValue(request.requestId.clone()).unwrap())).await;
             assert!(revoked.is_err(), "obsolete approval resurrected a removed member");
             assert_no_replica(&core, &edge);
         }).await;
@@ -2286,8 +2286,8 @@ mod core_edge {
     #[tokio::test]
     async fn same_core_rejoins_edge_after_local_exit_without_losing_member_profiles() {
         let _guard = TEST_LOCK.lock().await;
-        let core = core_node();
-        let edge = fresh_edge();
+        let core = core_node().await;
+        let edge = fresh_edge().await;
         start(&core, &edge).await;
         let result = tokio::time::timeout(Duration::from_secs(30), async {
             let core_id = core.router.localNodeId();
@@ -2314,7 +2314,7 @@ mod core_edge {
                 let former = core.service.deviceSpace().unwrap();
                 assert!(former.members.contains(&edge_id) && former.members.contains(&core_id));
                 let credentials = edge.peers.pairedPeers().unwrap();
-                let singleton = edge.service.leaveDeviceSpace().unwrap();
+                let singleton = edge.service.leaveDeviceSpace().await.unwrap();
                 assert_eq!(singleton.members, vec![edge_id.clone()]);
                 assert_eq!(
                     core.service.deviceSpace().unwrap(),
@@ -2413,8 +2413,8 @@ mod core_edge {
     #[tokio::test]
     async fn committed_rejoin_with_missing_profile_recovers_after_cancel_and_restart() {
         let _guard = TEST_LOCK.lock().await;
-        let mut core = core_node();
-        let mut edge = fresh_edge();
+        let mut core = core_node().await;
+        let mut edge = fresh_edge().await;
         start(&core, &edge).await;
         let result = tokio::time::timeout(Duration::from_secs(40), async {
             let core_id = core.router.localNodeId();
@@ -2433,7 +2433,7 @@ mod core_edge {
                 .refreshDeviceSpaceJoin(first.requestId)
                 .await
                 .unwrap();
-            edge.service.leaveDeviceSpace().unwrap();
+            edge.service.leaveDeviceSpace().await.unwrap();
             let request = core
                 .service
                 .requestDeviceSpaceJoin(edge_id.clone())
@@ -2470,7 +2470,7 @@ mod core_edge {
                 serde_json::from_value(record["source"]["deviceProfiles"].clone()).unwrap();
             edge.service
                 .spaceStore()
-                .importDeviceProfiles(profiles)
+                .importDeviceProfiles(profiles).await
                 .unwrap();
             edge.service
                 .networkControlStore()
@@ -2482,7 +2482,7 @@ mod core_edge {
                         .map(|node| (node.clone(), "user".into()))
                         .collect(),
                     &format!("{}-{}", request.requestId, request.assignmentVersion),
-                )
+                ).await
                 .unwrap();
             let mut joined = edge.service.spaceStore().space().unwrap();
             joined.members.extend(source_space.members);
@@ -2491,13 +2491,14 @@ mod core_edge {
             joined.spaceRevision = record["decisionRevision"].as_i64().unwrap();
             edge.service
                 .spaceStore()
-                .adoptAt(joined, request.createdAt)
+                .adoptAt(joined, request.createdAt).await
                 .unwrap();
             operit_edge_sdk::storage::PreferencesDataStore::CoreNodeStateStore::newWithStorage(
                 edge.storage.clone(),
                 format!("runtime/space/device_profiles/{core_id}.preferences.json"),
             )
             .delete()
+            .await
             .unwrap();
             assert!(edge
                 .service
@@ -2524,13 +2525,13 @@ mod core_edge {
             // applicant's persisted completed receipt must survive too.
             core.peers.stop().await.unwrap();
             edge.peers.stop().await.unwrap();
-            core = core_node_with_storage(reopened(&core.storage));
-            edge = edge_node(reopened(&edge.storage));
+            core = core_node_with_storage(reopened(&core.storage)).await;
+            edge = edge_node(reopened(&edge.storage)).await;
             assert_eq!(core.router.localNodeId(), core_id);
             assert_eq!(edge.service.localNodeId(), edge_id);
             assert_eq!(
                 core.service
-                    .outgoingDeviceSpaceJoins()
+                    .outgoingDeviceSpaceJoins().await
                     .unwrap()
                     .into_iter()
                     .find(|saved| saved.requestId == request.requestId)
@@ -2598,8 +2599,8 @@ mod core_edge {
     #[tokio::test]
     async fn same_core_pending_rejoin_cancel_intent_survives_both_restarts() {
         let _guard = TEST_LOCK.lock().await;
-        let mut core = core_node();
-        let mut edge = fresh_edge();
+        let mut core = core_node().await;
+        let mut edge = fresh_edge().await;
         start(&core, &edge).await;
         let result = tokio::time::timeout(Duration::from_secs(30), async {
             let core_id = core.router.localNodeId();
@@ -2619,7 +2620,7 @@ mod core_edge {
                 .await
                 .unwrap();
             let former = core.service.deviceSpace().unwrap();
-            let singleton = edge.service.leaveDeviceSpace().unwrap();
+            let singleton = edge.service.leaveDeviceSpace().await.unwrap();
             let request = core
                 .service
                 .requestDeviceSpaceJoin(edge_id.clone())
@@ -2650,7 +2651,7 @@ mod core_edge {
             );
             assert_eq!(
                 core.service
-                    .outgoingDeviceSpaceJoins()
+                    .outgoingDeviceSpaceJoins().await
                     .unwrap()
                     .into_iter()
                     .find(|saved| saved.requestId == request.requestId)
@@ -2659,8 +2660,8 @@ mod core_edge {
                 SpaceJoinStatus::Pending
             );
             core.peers.stop().await.unwrap();
-            core = core_node_with_storage(reopened(&core.storage));
-            edge = edge_node(reopened(&edge.storage));
+            core = core_node_with_storage(reopened(&core.storage)).await;
+            edge = edge_node(reopened(&edge.storage)).await;
             start(&core, &edge).await;
             wait_for_peer_availability(&core.peers, &edge_id, true).await;
             wait_for_peer_availability(&edge.peers, &core_id, true).await;
@@ -2733,8 +2734,8 @@ mod core_edge {
     #[tokio::test]
     async fn uncommitted_claim_cannot_restore_profiles_from_unapproved_source() {
         let _guard = TEST_LOCK.lock().await;
-        let core = core_node();
-        let edge = fresh_edge();
+        let core = core_node().await;
+        let edge = fresh_edge().await;
         start(&core, &edge).await;
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             let core_id = core.router.localNodeId();
@@ -2765,7 +2766,7 @@ mod core_edge {
             let mut inconsistent = edge.service.spaceStore().space().unwrap();
             inconsistent.members.push(core_id.clone());
             inconsistent.spaceRevision += 1;
-            edge.service.spaceStore().adopt(inconsistent).unwrap();
+            edge.service.spaceStore().adopt(inconsistent).await.unwrap();
             assert!(!edge
                 .service
                 .spaceStore()
@@ -2804,9 +2805,9 @@ mod core_edge {
     #[tokio::test]
     async fn edge_can_leave_an_offline_admin_space_and_approve_a_new_core() {
         let _guard = TEST_LOCK.lock().await;
-        let old = core_node();
-        let new = core_node();
-        let edge = fresh_edge();
+        let old = core_node().await;
+        let new = core_node().await;
+        let edge = fresh_edge().await;
         start(&old, &edge).await;
         new.peers
             .startListening(&[PeerTransport::Tcp])
@@ -2825,7 +2826,7 @@ mod core_edge {
                     nodeId: format!("previous-space-peer-{index}"), displayName: format!("Unrelated desktop {index}"),
                     userName: String::new(), platform: "windows".into(), model: "Previous desktop".into(), coreVersion: None, updatedAt: 1,
                     pairingIncarnation: None,
-                }]).unwrap();
+                }]).await.unwrap();
             }
             pair(&edge.peers, &old.peers, &old.storage, old_id.clone()).await;
             let join = edge.service.requestDeviceSpaceJoin(old_id.clone()).await.unwrap();
@@ -2850,7 +2851,7 @@ mod core_edge {
                 assert!(receipt["source"][field].as_array().unwrap().is_empty(), "cancelled request retained a complete source snapshot: {field}");
             }
             let credentials = edge.peers.pairedPeers().unwrap();
-            let identity = operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore::new(edge.storage.clone()).initialize().unwrap();
+            let identity = operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore::new(edge.storage.clone()).initialize().await.unwrap();
 
             // Firmware updates preserve NVS, including files from the retired
             // single-device schema. Exit must delete them, not decode them.
@@ -2868,7 +2869,7 @@ mod core_edge {
             // independent: a transient ancillary failure cannot trap a device
             // in an offline administrator's Space.
             print_size("before-leave", &edge.storage);
-            let left = edge.service.leaveDeviceSpace().unwrap();
+            let left = edge.service.leaveDeviceSpace().await.unwrap();
             for path in retired { assert!(!edge.storage.exists(path).unwrap(), "retired approval file survived exit: {path}"); }
             print_size("after-leave", &edge.storage);
             assert_ne!(left.spaceId, previous.spaceId);
@@ -2876,18 +2877,18 @@ mod core_edge {
             assert_eq!(edge.service.spaceStore().deviceProfiles().unwrap().len(), 1, "endpoint retained retired profile history");
             assert_eq!(edge.storage.list("runtime/space/members").unwrap().len(), 1, "endpoint retained retired membership history");
             assert_eq!(edge.peers.pairedPeers().unwrap(), credentials, "leave must preserve direct pairing");
-            assert_eq!(operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore::new(edge.storage.clone()).initialize().unwrap(), identity);
+            assert_eq!(operit_edge_sdk::storage::CoreNodeIdentityStore::CoreNodeIdentityStore::new(edge.storage.clone()).initialize().await.unwrap(), identity);
             assert_eq!(edge.service.spaceChannelScope(&old_id).unwrap(), None);
             assert_eq!(edge.service.spaceChannelScope(&new_id).unwrap(), None);
             assert!(edge.service.networkControlStore().nodeHasCapability(&edge_id, "network.approval", None).unwrap());
             let current_policy = edge.service.networkControlStore().currentSpaceOperations().unwrap();
             let current_audit = edge.service.networkControlStore().audit().unwrap();
-            edge.service.spaceStore().pruneNodeLocalProjection().unwrap();
-            edge.service.networkControlStore().pruneNodeLocalProjection().unwrap();
+            edge.service.spaceStore().pruneNodeLocalProjection().await.unwrap();
+            edge.service.networkControlStore().pruneNodeLocalProjection().await.unwrap();
             assert_eq!(edge.service.networkControlStore().currentSpaceOperations().unwrap(), current_policy);
             assert_eq!(edge.service.networkControlStore().audit().unwrap(), current_audit, "cache eviction changed current authority");
             assert_eq!(old.service.deviceSpace().unwrap(), previous, "a local exit must not rewrite the old Core's Space");
-            let restored = NodeSpaceService::new(reopened(&edge.storage), edge.peers.clone()).unwrap();
+            let restored = NodeSpaceService::new(reopened(&edge.storage), edge.peers.clone()).await.unwrap();
             assert_eq!(restored.spaceStore().space().unwrap(), left);
             assert!(restored.networkControlStore().nodeHasCapability(&edge_id, "network.approval", None).unwrap());
 
@@ -2900,8 +2901,8 @@ mod core_edge {
             assert_eq!(record["source"]["deviceProfiles"].as_array().unwrap().len(), 1, "unrelated historical profiles entered the admission wire snapshot");
             let core_policy = new.service.networkControlStore().currentSpaceOperations().unwrap();
             let core_files = new.storage.0.lock().unwrap().clone();
-            new_store.pruneNodeLocalProjection().unwrap();
-            new.service.networkControlStore().pruneNodeLocalProjection().unwrap();
+            new_store.pruneNodeLocalProjection().await.unwrap();
+            new.service.networkControlStore().pruneNodeLocalProjection().await.unwrap();
             assert_eq!(*new.storage.0.lock().unwrap(), core_files, "endpoint pruning changed full Core history or audit");
             assert_eq!(new.service.networkControlStore().currentSpaceOperations().unwrap(), core_policy);
             assert_eq!(new_store.deviceProfiles().unwrap().len(), 5, "history remains on its owning Core");
@@ -2928,8 +2929,8 @@ mod core_edge {
     #[tokio::test]
     async fn full_core_never_replicates_business_data_to_a_non_storage_edge() {
         let _guard = TEST_LOCK.lock().await;
-        let core = core_node();
-        let edge = fresh_edge();
+        let core = core_node().await;
+        let edge = fresh_edge().await;
         start(&core, &edge).await;
         let result = tokio::time::timeout(Duration::from_secs(25), async {
             let core_id = core.router.localNodeId();
@@ -2997,6 +2998,7 @@ mod core_edge {
                     "brightness",
                     Some(serde_json::json!(75)),
                 )
+                .await
                 .unwrap();
             edge.service.synchronizePreferences().await.unwrap();
             assert_eq!(
@@ -3117,7 +3119,7 @@ mod core_edge {
             profile.updatedAt += 1;
             core.service
                 .spaceStore()
-                .importDeviceProfiles(vec![profile.clone()])
+                .importDeviceProfiles(vec![profile.clone()]).await
                 .unwrap();
             core.sync.synchronizeOnce().await.unwrap();
             assert_no_replica(&core, &edge);
@@ -3125,7 +3127,7 @@ mod core_edge {
             profile.updatedAt += 1;
             core.service
                 .spaceStore()
-                .importDeviceProfiles(vec![profile])
+                .importDeviceProfiles(vec![profile]).await
                 .unwrap();
             // Even an accidental role grant cannot install the absent Core store.
             core.service
@@ -3133,13 +3135,13 @@ mod core_edge {
                     roleId: "replica".into(),
                     displayName: "Test replica".into(),
                     capabilities: std::collections::BTreeSet::from(["storage.provide".into()]),
-                })
+                }).await
                 .unwrap();
             core.service
                 .setDeviceSpaceIdentity(NetworkControlIdentityAssignment {
                     nodeId: edge_id.clone(),
                     roleId: "replica".into(),
-                })
+                }).await
                 .unwrap();
             core.sync.synchronizeOnce().await.unwrap();
             assert!(
@@ -3159,7 +3161,7 @@ mod core_edge {
             core.service
                 .setDeviceSpaceIdentity(NetworkControlIdentityAssignment {
                     nodeId: edge_id.clone(), roleId: "edge".into(),
-                })
+                }).await
                 .unwrap();
             core.sync.synchronizeOnce().await.unwrap();
             assert!(!edge
@@ -3178,8 +3180,8 @@ mod core_edge {
     #[tokio::test]
     async fn full_core_edge_rejection_and_failed_cancellation_never_admit() {
         let _guard = TEST_LOCK.lock().await;
-        let core = core_node();
-        let edge = fresh_edge();
+        let core = core_node().await;
+        let edge = fresh_edge().await;
         start(&core, &edge).await;
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             let edge_id = edge.service.localNodeId();
@@ -3265,8 +3267,8 @@ mod core_edge {
     #[tokio::test]
     async fn full_core_edge_approval_retry_and_restart_keep_the_original_pairing() {
         let _guard = TEST_LOCK.lock().await;
-        let core = core_node();
-        let mut edge = fresh_edge();
+        let core = core_node().await;
+        let mut edge = fresh_edge().await;
         start(&core, &edge).await;
         let result = tokio::time::timeout(Duration::from_secs(25), async {
             let edge_id = edge.service.localNodeId();
@@ -3293,7 +3295,7 @@ mod core_edge {
                 .contains(&core_id));
             edge.peers.stop().await.unwrap();
             wait_for_peer_availability(&core.peers, &edge_id, false).await;
-            edge = edge_node(reopened(&edge.storage));
+            edge = edge_node(reopened(&edge.storage)).await;
             edge.peers
                 .startListening(&[PeerTransport::Tcp])
                 .await
@@ -3320,7 +3322,7 @@ mod core_edge {
             // Reconstruct identity, store caches, router, peer engine and listener.
             edge.peers.stop().await.unwrap();
             wait_for_peer_availability(&core.peers, &edge_id, false).await;
-            edge = edge_node(reopened(&edge.storage));
+            edge = edge_node(reopened(&edge.storage)).await;
             edge.peers
                 .startListening(&[PeerTransport::Tcp])
                 .await
@@ -3356,8 +3358,8 @@ mod core_edge {
         operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
             NativeHostRuntimeTaskSchedulerHost,
         ));
-        let a = fresh_edge();
-        let c = fresh_edge();
+        let a = fresh_edge().await;
+        let c = fresh_edge().await;
         a.peers.startListening(&[PeerTransport::Tcp]).await.unwrap();
         c.peers.startListening(&[PeerTransport::Tcp]).await.unwrap();
         let result = tokio::time::timeout(Duration::from_secs(20), async {
@@ -3378,9 +3380,9 @@ mod core_edge {
                 .await
                 .unwrap();
             let original = a.service.spaceStore().space().unwrap().spaceId;
-            let own = c.service.leaveDeviceSpace().unwrap();
+            let own = c.service.leaveDeviceSpace().await.unwrap();
             assert_ne!(own.spaceId, original);
-            let reopened = NodeSpaceService::new(c.storage.clone(), c.peers.clone()).unwrap();
+            let reopened = NodeSpaceService::new(c.storage.clone(), c.peers.clone()).await.unwrap();
             // C was only the pairing receiver; its caller A discovers and acks
             // the receipt without C gaining a reverse pairing or storage grant.
             reopened.synchronizePreferences().await.unwrap();

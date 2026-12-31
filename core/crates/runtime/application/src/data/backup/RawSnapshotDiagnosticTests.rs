@@ -53,9 +53,9 @@ impl ArchiveSource for DiagnosticArchiveSource {
 }
 
 /// Restores an external snapshot exclusively into a newly allocated diagnostic Host root.
-#[test]
+#[tokio::test]
 #[ignore]
-fn diagnose_external_raw_snapshot_in_isolated_storage() {
+async fn diagnose_external_raw_snapshot_in_isolated_storage() {
     use operit_store::RuntimeStorageHost::{
         setDefaultHostSecretStore, setDefaultRuntimeSqliteHost, setDefaultRuntimeStorageHost,
     };
@@ -78,7 +78,7 @@ fn diagnose_external_raw_snapshot_in_isolated_storage() {
     eprintln!("Diagnostic storage: {}", root.display());
     let manifest = manager.inspectSnapshotSource(source.clone()).expect("snapshot inspection");
     eprintln!("Snapshot format={} files={}", manifest.formatVersion, manifest.includes.len());
-    manager.restoreSnapshotSource(source.clone()).expect("isolated snapshot restore");
+    manager.restoreSnapshotSource(source.clone()).await.expect("isolated snapshot restore");
 
     let mut zip = zip::ZipArchive::new(ArchiveSourceReader::new(source)).unwrap();
     let mut count = 0;
@@ -118,20 +118,20 @@ fn diagnose_external_raw_snapshot_in_isolated_storage() {
         assert_eq!(integrity, "ok", "database integrity: {path}");
         eprintln!("Database integrity OK: {path}");
     }
-    let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).expect("open restored Core database");
+    let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).await.expect("open restored Core database");
     for table in ["chats", "messages", "message_parts"] {
-        let count: i64 = database.store().queryScalar(&format!("SELECT COUNT(*) FROM {table}"), Vec::new()).unwrap();
+        let count: i64 = database.store().queryScalar(&format!("SELECT COUNT(*) FROM {table}"), Vec::new()).await.unwrap();
         eprintln!("Core {table}={count}");
     }
     let providers = crate::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
-        .getProviderProfiles().expect("read restored model configurations");
+        .getProviderProfiles().await.expect("read restored model configurations");
     let bindings = crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
-        .functionModelBindingFlow().unwrap().first().expect("read restored function bindings");
+        .functionModelBindingFlow().await.unwrap().first().expect("read restored function bindings");
     eprintln!("Model providers={} function bindings={}", providers.len(), bindings.len());
-    let writer = super::CharacterPluginMigration::CharacterPluginWriter::open(host.clone(), host.clone())
+    let writer = super::CharacterPluginMigration::CharacterPluginWriter::open(host.clone(), host.clone()).await
         .expect("open restored character plugin");
     for collection in ["cards", "stores", "owners", "memories", "links"] {
-        eprintln!("Plugin {collection}={}", writer.list(collection).expect("read plugin collection").len());
+        eprintln!("Plugin {collection}={}", writer.list(collection).await.expect("read plugin collection").len());
     }
     operit_store::db::AppDatabase::AppDatabase::closeDatabase();
 }

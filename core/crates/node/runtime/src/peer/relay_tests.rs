@@ -150,7 +150,7 @@ async fn pairing_scenario(ice: bool) {
             vec![PeerTransport::Relay]
         );
         let addresses = receiver.pairingAddresses().await.unwrap();
-        let (id, secret) = receiver.pairingInvitation("test-space").unwrap();
+        let (id, secret) = receiver.pairingInvitation("test-space").await.unwrap();
         let target = PeerEndpoint {
             nodeId: "receiver".into(),
             address: addresses[0].clone(),
@@ -240,7 +240,7 @@ async fn pairing_scenario(ice: bool) {
         receiver.startRelayReceiver(&saved).await.unwrap();
         assert_eq!(receiver.pairingAddresses().await.unwrap(), addresses);
         receiver.configureRelay(&server, "", "家").await.unwrap();
-        let _ = receiver.pairingInvitation("test-space").unwrap();
+        let _ = receiver.pairingInvitation("test-space").await.unwrap();
         receiver.configureRelay("", "", "家").await.unwrap();
         assert!(receiver.relayServer().unwrap().is_empty());
         assert!(receiver.pairingAddresses().await.is_err());
@@ -292,7 +292,7 @@ async fn listenLocally(peer: &HostRuntimePeerService) -> String {
     peer.state.store.saveHostConfig(&PeerHostConfig {
         discovery: None, bindAddress: "127.0.0.1:0".into(), transports: vec![PeerTransport::Tcp],
         discoveryEnabled: false, portMode: PeerHostPortMode::Automatic, updatedAt: 1,
-    }).unwrap();
+    }).await.unwrap();
     peer.startListening(&[PeerTransport::Tcp]).await.unwrap();
     peer.stopAvailabilityWorker().await;
     peer.state.store.hostConfig().unwrap().unwrap().bindAddress
@@ -398,7 +398,7 @@ async fn discovered_relay_impostor_cannot_redirect_an_existing_lan_pairing() {
         impostor.state.store.putRecord(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH, &original.sessionId, &StoredInbound {
             qrJoinConsent: None, deviceId: "caller".into(), deviceInfo: caller.state.info.clone(),
             pairingServiceVersion: PAIRING_SERVICE_VERSION, sessionSecret: BASE64.encode([9; 32]),
-        }).unwrap();
+        }).await.unwrap();
         impostor.configureRelay(&server, &token, "家").await.unwrap();
         caller.configureRelay(&server, &token, "家").await.unwrap();
         caller.refreshDiscovery(1000, false).await.scan.unwrap();
@@ -439,9 +439,9 @@ async fn relay_route_hints_are_scoped_to_configuration_and_drop_departed_devices
             wire::RelayConfig { receiverKey: wire::digest("receiver-key", "other-identity"), ..config.clone() },
             wire::RelayConfig { discoveryToken: "other-group".into(), ..config.clone() },
         ] {
-            caller.state.store.saveRelayConfig(&Some(changed)).unwrap();
+            caller.state.store.saveRelayConfig(&Some(changed)).await.unwrap();
             assert!(caller.discoveredPeerEndpoints("receiver").is_empty());
-            caller.state.store.saveRelayConfig(&Some(config.clone())).unwrap();
+            caller.state.store.saveRelayConfig(&Some(config.clone())).await.unwrap();
             caller.refreshDiscovery(1000, false).await.scan.unwrap();
         }
         receiver.stop().await.unwrap();
@@ -478,7 +478,7 @@ async fn relay_groups_isolate_runtime_discovery_and_pairing_without_extra_user_i
         assert_eq!(found[0].nodeId, "receiver");
         assert!(outsider.discoverPeers(1000).await.unwrap().is_empty());
         let target = PeerEndpoint { nodeId: "receiver".into(), address: found[0].address.clone() };
-        let (invitation, _) = receiver.pairingInvitation("test-space").unwrap();
+        let (invitation, _) = receiver.pairingInvitation("test-space").await.unwrap();
         assert!(outsider.startQrPairing(target.clone(), PeerTransport::Relay, &invitation).await.is_err());
         assert!(outsider.startPairing(target.clone(), Some(PeerTransport::Relay)).await.is_err());
         assert!(receiver.pairingPrompts().unwrap().is_empty());

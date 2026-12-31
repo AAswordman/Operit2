@@ -48,7 +48,7 @@ pub async fn run() -> Result<(), String> {
         } else {
             operit_node_runtime::PeerStateStore::PeerHostPortMode::Fixed
         };
-        store.saveHostConfig(&listenerConfig)?;
+        store.saveHostConfig(&listenerConfig).await?;
     }
     core.accessServices().startListening(vec![PeerTransport::Http]).await.map_err(|error| error.to_string())?;
     let listenerConfig = store.hostConfig()?.ok_or("Node listener preferences are not initialized")?;

@@ -34,7 +34,7 @@ pub async fn run_package_command(
             output.setJsonStdout(serde_json::json!({"packageDirectory": path}));
             Ok(())
         }
-        "list" => list_packages(tool_handler, output),
+        "list" => list_packages(tool_handler, output).await,
         "menu" => list_input_menu_definitions(application, output).await,
         "more" => list_more_packages(tool_handler, output).await,
         "show" => {
@@ -79,7 +79,7 @@ pub async fn run_package_command(
                 .ok_or_else(|| "usage: operit2 package use <name>".to_string())?;
             let package_manager = package_manager(&tool_handler);
             operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::prepareMcpPackage(&package_manager, name).await?;
-            let message = RuntimePackageManager::edit(&package_manager, |owner| owner.usePackage(name)).await;
+            let message = package_manager.load_full().usePackage(name).await;
             output.push_stdout_line(format!("Package ready: {name}"));
             output.push_stdout_line(message.clone());
             output.setJsonStdout(serde_json::json!({
@@ -103,7 +103,7 @@ pub async fn run_package_command(
             {
                 let package_manager = package_manager(&tool_handler);
                 operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::prepareMcpPackage(&package_manager, &package_name).await?;
-                RuntimePackageManager::edit(&package_manager, |owner| owner.usePackage(&package_name)).await;
+                package_manager.load_full().usePackage(&package_name).await;
             }
             tool::exec_tool(tool_handler, tool_name, params_json, output).await
         }
@@ -152,13 +152,13 @@ async fn list_input_menu_definitions(
 }
 
 /// Lists loaded packages as readable rows and JSON objects.
-fn list_packages(
+async fn list_packages(
     tool_handler: AIToolHandler,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
     let guard = package_manager.load_full();
-    let enabled = guard.getEnabledPackageNames();
+    let enabled = guard.getEnabledPackageNames().await;
     let packages = guard.getAvailablePackages().into_iter().collect::<Vec<_>>();
     let mut containers = BTreeMap::new();
     let mut subpackage_enabled = BTreeMap::new();
@@ -381,7 +381,7 @@ async fn load_more_package(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    let message = RuntimePackageManager::edit(&package_manager, |owner| owner.importBundledExternalPackage(name)).await;
+    let message = package_manager.load_full().importBundledExternalPackage(name).await;
     output.push_stdout_line(format!("Package loaded: {name}"));
     output.push_stdout_line(message.clone());
     output.setJsonStdout(serde_json::json!({
@@ -419,27 +419,31 @@ async fn delete_package_load_issue(
 ) -> Result<(), String> {
     const USAGE: &str =
         "usage: operit2 package delete-issue <source-path> <package-kind> <code> [package-name]";
-    let source_path = args.get(1).ok_or_else(|| USAGE.to_string())?;
-    let package_kind = args.get(2).ok_or_else(|| USAGE.to_string())?;
-    let code = args.get(3).ok_or_else(|| USAGE.to_string())?;
-    let package_name = args.get(4);
+    let source_path = args.get(1).cloned().ok_or(USAGE)?;
+    let package_kind = args.get(2).cloned().ok_or(USAGE)?;
+    let code = args.get(3).cloned().ok_or(USAGE)?;
+    let package_name = args.get(4).cloned();
     let package_manager = package_manager(&tool_handler);
-    RuntimePackageManager::edit(&package_manager, |guard| {
-    let issue = guard
-        .getToolPkgLoadIssues()
-        .into_iter()
-        .find(|issue| {
-            issue.sourcePath == *source_path
-                && issue.packageKind == *package_kind
-                && issue.code == *code
-                && package_name
-                    .is_none_or(|name| issue.packageName.as_deref() == Some(name.as_str()))
+    RuntimePackageManager::editAsync(&package_manager, |guard| {
+        Box::pin(async move {
+            let issue = guard
+                .getToolPkgLoadIssues()
+                .into_iter()
+                .find(|issue| {
+                    issue.sourcePath == source_path
+                        && issue.packageKind == package_kind
+                        && issue.code == code
+                        && package_name
+                            .as_ref()
+                            .is_none_or(|name| issue.packageName.as_deref() == Some(name.as_str()))
+                })
+                .ok_or_else(|| {
+                    "Package load issue is no longer present; refresh the package list".to_string()
+                })?;
+            RuntimePackageManager::deleteToolPkgLoadIssueInEdit(guard, issue).await
         })
-        .ok_or_else(|| {
-            "Package load issue is no longer present; refresh the package list".to_string()
-        })?;
-    guard.deleteToolPkgLoadIssue(issue)
-    }).await?;
+    })
+    .await?;
     output.push_stdout_line("Package load issue deleted.");
     output.setJsonStdout(serde_json::json!({"deleted": true}));
     Ok(())
@@ -452,7 +456,7 @@ async fn delete_package(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let package_manager = package_manager(&tool_handler);
-    if !RuntimePackageManager::edit(&package_manager, |owner| owner.deletePackage(name)).await {
+    if !package_manager.load_full().deletePackage(name).await {
         return Err(format!("Failed to delete package: {name}"));
     }
     output.push_stdout_line(format!("Package deleted: {name}"));
@@ -479,7 +483,7 @@ async fn set_package_enabled(
         let enabled = RuntimePackageManager::edit(&package_manager, |owner| owner.enablePackage(name)).await;
         enabled.await
     } else {
-        RuntimePackageManager::edit(&package_manager, |owner| owner.disablePackage(name)).await
+        package_manager.load_full().disablePackage(name).await
     };
     output.push_stdout_line(format!("Package {}: {name}", enabled_status(enabled)));
     output.push_stdout_line(message.clone());

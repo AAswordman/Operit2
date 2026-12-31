@@ -365,7 +365,7 @@ pub trait NodeSpaceContext: Send + Sync {
 
 /// Shared Space protocol dispatch. Each receiver checks its authenticated direct peer first.
 #[inline(never)]
-pub(crate) fn dispatchPeerSpaceCall(
+pub(crate) async fn dispatchPeerSpaceCall(
     service: &dyn NodeSpaceContext, peer: &str, request: CoreCallRequest,
 ) -> Result<CoreValue, String> {
     if service.isSpaceEndpoint() {
@@ -373,28 +373,28 @@ pub(crate) fn dispatchPeerSpaceCall(
     }
     match request.methodName.as_str() {
         "projectionProtocol" => space_projection::negotiate(service, request.args),
-        "snapshotHeader" => toCoreValue(space_projection::header(service, peer)?).map_err(|error| error.to_string()),
-        "snapshotControlPage" => space_projection::controlPage(service, request.args),
-        "observeSpaceProjection" => space_projection::observeProjection(service, peer, request.args),
-        "snapshot" => peerSpaceSnapshotForPeer(service, peer)?.intoCoreValue(),
-        "deviceSpace" => toCoreValue(service.spaceStore().initialize()?).map_err(|e| e.to_string()),
+        "snapshotHeader" => toCoreValue(space_projection::header(service, peer).await?).map_err(|error| error.to_string()),
+        "snapshotControlPage" => space_projection::controlPage(service, request.args).await,
+        "observeSpaceProjection" => space_projection::observeProjection(service, peer, request.args).await,
+        "snapshot" => peerSpaceSnapshotForPeer(service, peer).await?.intoCoreValue(),
+        "deviceSpace" => toCoreValue(service.spaceStore().initialize().await?).map_err(|e| e.to_string()),
         "observeSpaceSnapshot" => {
             let snapshot: PeerSpaceSnapshot = fromCoreValue(request.args).map_err(|e| e.to_string())?;
-            toCoreValue(observePeerSpaceSnapshot(service, peer, snapshot)?).map_err(|e| e.to_string())
+            toCoreValue(observePeerSpaceSnapshot(service, peer, snapshot).await?).map_err(|e| e.to_string())
         }
         "observePairedDeviceSpace" => {
             let space: CoreSpace = fromCoreValue(request.args).map_err(|e| e.to_string())?;
-            toCoreValue(service.spaceStore().observePairedDeviceSpace(peer.to_string(), space)?).map_err(|e| e.to_string())
+            toCoreValue(service.spaceStore().observePairedDeviceSpace(peer.to_string(), space).await?).map_err(|e| e.to_string())
         }
-        "requestJoin" | "joinStatus" | "cancelJoin" => space_join::receive(service, peer, request),
-        "reconcileSharedSpace" => space_reconcile::receive(service, peer, request),
+        "requestJoin" | "joinStatus" | "cancelJoin" => space_join::receive(service, peer, request).await,
+        "reconcileSharedSpace" => space_reconcile::receive(service, peer, request).await,
         "join" => Err("SPACE_JOIN_APPROVAL_REQUIRED: Submit a join request for local approval first".into()),
         _ => Err("Unknown node Space method".into()),
     }
 }
 
 pub(crate) fn peerSpaceSnapshot(service: &dyn NodeSpaceContext) -> Result<PeerSpaceSnapshot, String> {
-    let space = service.spaceStore().initialize()?;
+    let space = service.spaceStore().space()?;
     peerSpaceSnapshotFor(service, space)
 }
 #[inline(never)]
@@ -416,23 +416,23 @@ pub(crate) fn peerSpaceSnapshotFor(service: &dyn NodeSpaceContext, space: CoreSp
 
 /// Only direct former neighbors receive this node's pending exit receipts.
 #[inline(never)]
-pub(crate) fn peerSpaceSnapshotForPeer(service: &dyn NodeSpaceContext, peer: &str) -> Result<PeerSpaceSnapshot, String> {
-    space_projection::requireLegacySnapshotFits(service, peer)?;
+pub(crate) async fn peerSpaceSnapshotForPeer(service: &dyn NodeSpaceContext, peer: &str) -> Result<PeerSpaceSnapshot, String> {
+    space_projection::requireLegacySnapshotFits(service, peer).await?;
     let mut snapshot = peerSpaceSnapshot(service)?;
     snapshot.departures = space_departure::pending(service, peer)?;
     Ok(snapshot)
 }
 
 #[inline(never)]
-pub(crate) fn observePeerSpaceSnapshot(service: &dyn NodeSpaceContext, peerNodeId: &str, snapshot: PeerSpaceSnapshot) -> Result<CoreSpace, String> {
+pub(crate) async fn observePeerSpaceSnapshot(service: &dyn NodeSpaceContext, peerNodeId: &str, snapshot: PeerSpaceSnapshot) -> Result<CoreSpace, String> {
         CoreSpaceStore::validateSpaceProfiles(&snapshot.space, &snapshot.deviceProfiles)?;
         if !snapshot.space.members.iter().any(|node| node == peerNodeId) {
             return Err("Paired device is not present in its announced device space".into());
         }
-        space_departure::observe(service, peerNodeId, &snapshot.departures, &snapshot.controlOperations)?;
+        space_departure::observe(service, peerNodeId, &snapshot.departures, &snapshot.controlOperations).await?;
         // Only the local membership is needed here. Rebuilding its full
         // authority snapshot alongside the received snapshot doubles peak RAM.
-        let local = service.spaceStore().initialize()?;
+        let local = service.spaceStore().initialize().await?;
         let crossing = local.spaceId != snapshot.space.spaceId;
         if crossing {
             let localOperations = service.networkControlStore().currentSpaceOperations()?;
@@ -448,7 +448,7 @@ pub(crate) fn observePeerSpaceSnapshot(service: &dyn NodeSpaceContext, peerNodeI
                 service.networkControlStore().validateSpaceAdmission(&local.spaceId, &snapshot.space.spaceId,
                     &snapshot.space.members.iter().cloned().collect(), &localOperations)?;
                 // This endpoint has already migrated; publish its target projection to the source peer.
-                service.spaceStore().importDeviceProfiles(snapshot.deviceProfiles)?;
+                service.spaceStore().importDeviceProfiles(snapshot.deviceProfiles).await?;
                 return Ok(local);
             }
             if !snapshot.space.members.iter().any(|node| node == &service.localNodeId())
@@ -485,28 +485,28 @@ pub(crate) fn observePeerSpaceSnapshot(service: &dyn NodeSpaceContext, peerNodeI
         drop(snapshot.departures);
         // Only non-replicating endpoints discard obsolete cached projections;
         // authorization validation above still precedes every imported fact.
-        service.spaceStore().pruneNodeLocalProjection()?;
-        service.networkControlStore().pruneNodeLocalProjection()?;
+        service.spaceStore().pruneNodeLocalProjection().await?;
+        service.networkControlStore().pruneNodeLocalProjection().await?;
         // Profiles and authorization must be available before any member reference is published.
-        service.spaceStore().importDeviceProfiles(snapshot.deviceProfiles)?;
-        service.spaceStore().importTopologyRecords(snapshot.topology)?;
+        service.spaceStore().importDeviceProfiles(snapshot.deviceProfiles).await?;
+        service.spaceStore().importTopologyRecords(snapshot.topology).await?;
         // Release each accepted payload before reading/publishing the next
         // durable record; validation above has already checked the full batch.
         for operation in operations {
-            service.networkControlStore().applyBootstrapOperation(&operation)?;
+            service.networkControlStore().applyBootstrapOperation(&operation).await?;
         }
         for json in encoded {
             let operation = serde_json::from_str(&json).map_err(|error| error.to_string())?;
             drop(json);
-            service.networkControlStore().applyBootstrapOperation(&operation)?;
+            service.networkControlStore().applyBootstrapOperation(&operation).await?;
         }
         if crossing {
-            service.spaceStore().adopt(snapshot.space)?;
+            service.spaceStore().adopt(snapshot.space).await?;
         } else {
-            service.spaceStore().observePairedDeviceSpace(peerNodeId.to_string(), snapshot.space)?;
+            service.spaceStore().observePairedDeviceSpace(peerNodeId.to_string(), snapshot.space).await?;
         }
         // All received control payloads have been released before this replay.
-        space_join::applyRemovedMemberLocalEffects(service, &service.networkControlStore().currentSpaceOperations()?)?;
+        space_join::applyRemovedMemberLocalEffects(service, &service.networkControlStore().currentSpaceOperations()?).await?;
         service.spaceStore().space()
     }
 
@@ -519,8 +519,8 @@ pub struct NodeSpaceService {
     localNodeId: String,
 }
 impl NodeSpaceService {
-    pub fn new(storage: Arc<dyn RuntimeStorageHost>, peers: Arc<dyn RuntimePeerService>) -> Result<Arc<Self>, String> {
-        let localNodeId = CoreNodeIdentityStore::new(storage.clone()).initialize()?.nodeId;
+    pub async fn new(storage: Arc<dyn RuntimeStorageHost>, peers: Arc<dyn RuntimePeerService>) -> Result<Arc<Self>, String> {
+        let localNodeId = CoreNodeIdentityStore::new(storage.clone()).initialize().await?.nodeId;
         Ok(Arc::new(Self {
             space: CoreSpaceStore::newNodeLocal(storage.clone()), control: NetworkControlStore::newNodeLocal(storage.clone())?,
             storage, peers, localNodeId,
@@ -528,13 +528,13 @@ impl NodeSpaceService {
     }
     /// Initialize the same membership and creator policy, but keep this endpoint
     /// projection node-local rather than registering a business data replica.
-    pub fn initialize(&self, mut profile: CoreSpaceDeviceProfile) -> Result<(), String> {
+    pub async fn initialize(&self, mut profile: CoreSpaceDeviceProfile) -> Result<(), String> {
         if profile.nodeId != self.localNodeId { return Err("Local profile identity mismatch".into()); }
         profile.protocolVersion = Some(crate::PeerProtocol::VERSION);
-        self.space.initialize()?;
-        self.control.migrateNodeLocalProjection(self.storage.as_ref())?;
-        self.space.pruneNodeLocalProjection()?;
-        self.control.pruneNodeLocalProjection()?;
+        self.space.initialize().await?;
+        self.control.migrateNodeLocalProjection(self.storage.as_ref()).await?;
+        self.space.pruneNodeLocalProjection().await?;
+        self.control.pruneNodeLocalProjection().await?;
         let existing = self.space.deviceProfiles()?.remove(&self.localNodeId);
         if let Some(old) = &existing {
             profile.updatedAt = profile.updatedAt.max(old.updatedAt.saturating_add(1));
@@ -542,13 +542,13 @@ impl NodeSpaceService {
         if !existing.is_some_and(|old| old.displayName == profile.displayName && old.userName == profile.userName
             && old.platform == profile.platform && old.model == profile.model && old.coreVersion == profile.coreVersion
             && old.protocolVersion == profile.protocolVersion) {
-            self.space.importDeviceProfiles(vec![profile])?;
+            self.space.importDeviceProfiles(vec![profile]).await?;
         }
-        self.control.initializeCurrentSpace()?;
+        self.control.initializeCurrentSpace().await?;
         // Authority can commit before a storage failure interrupts projection
         // cleanup. Finish its local effects without waiting for another peer
         // delivery, including when the removed peer is already offline.
-        space_join::applyRemovedMemberLocalEffects(self, &self.control.currentSpaceOperations()?)?;
+        space_join::applyRemovedMemberLocalEffects(self, &self.control.currentSpaceOperations()?).await?;
         Ok(())
     }
     fn requirePairedSpacePeer(&self, peer: &str) -> Result<(), String> {
@@ -569,30 +569,34 @@ impl NodeSpaceService {
             && self.spaceChannelScope(peer).map_err(|e| e.to_string())?.is_some() { return Ok(()); }
         Err("Projection exchange requires a paired peer or an authenticated Space member".into())
     }
-    pub fn acceptPeerSpaceCall(&self, peer: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
+    pub async fn acceptPeerSpaceCall(&self, peer: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
         if isSpaceProjectionMethod(&request.methodName) { self.requireProjectionPeer(peer)?; }
         else { self.requirePairedSpacePeer(peer)?; }
-        dispatchPeerSpaceCall(self, peer, request)
+        dispatchPeerSpaceCall(self, peer, request).await
     }
     /// Encodes the existing snapshot response directly from typed records, without
     /// expanding every JSON authority payload into a second Link value tree.
-    pub fn encodePeerSpaceSnapshotReply(&self, peer: &str, id: &operit_link::CoreRequestId) -> Result<Vec<u8>, String> {
-        let result = self.requireProjectionPeer(peer).and_then(|_| peerSpaceSnapshotForPeer(self, peer))
-            .map_err(spaceCallError);
+    pub async fn encodePeerSpaceSnapshotReply(&self, peer: &str, id: &operit_link::CoreRequestId) -> Result<Vec<u8>, String> {
+        let result = async {
+            self.requireProjectionPeer(peer)?;
+            peerSpaceSnapshotForPeer(self, peer).await
+        }.await.map_err(spaceCallError);
         encodeTypedReply(id, result.map(OwnedSnapshotReply::from))
     }
     /// Decodes applicant commands directly and returns the ordinary consent projection.
-    pub fn encodePeerSpaceJoinReply(&self, peer: &str, bytes: &mut Vec<u8>, id: operit_link::CoreRequestId,
+    pub async fn encodePeerSpaceJoinReply(&self, peer: &str, bytes: &mut Vec<u8>, id: operit_link::CoreRequestId,
         method: &str) -> Result<Vec<u8>, String> {
-        let result = space_projection::requireEncodedFits(bytes, self.peers.maxMessageBytes())
-            .and_then(|()| space_join::receiveEncoded(self, peer, bytes, method)).map_err(spaceCallError);
+        let result = async {
+            space_projection::requireEncodedFits(bytes, self.peers.maxMessageBytes())?;
+            space_join::receiveEncoded(self, peer, bytes, method).await
+        }.await.map_err(spaceCallError);
         encodeTypedReply(&id, result)
     }
 
     /// The router has checked the immutable route header. Decode the same bytes
     /// directly into typed snapshot records and apply the ordinary observation.
-    pub fn encodePeerSpaceObservationReply(&self, peer: &str, bytes: &mut Vec<u8>, id: operit_link::CoreRequestId) -> Result<Vec<u8>, String> {
-        let result = (|| {
+    pub async fn encodePeerSpaceObservationReply(&self, peer: &str, bytes: &mut Vec<u8>, id: operit_link::CoreRequestId) -> Result<Vec<u8>, String> {
+        let result = async {
             self.requireProjectionPeer(peer)?;
             space_projection::requireEncodedFits(bytes, self.peers.maxMessageBytes())?;
             // Reuse the durable JSON record decoder for business arguments only;
@@ -601,20 +605,20 @@ impl NodeSpaceService {
             let mut snapshot = snapshotFromJson(args.metadata)?;
             snapshot.controlOperations = args.operations;
             snapshot.departures = args.departures;
-            toCoreValue(observePeerSpaceSnapshot(self, peer, snapshot)?).map_err(|error| error.to_string())
-        })().map_err(spaceCallError);
+            toCoreValue(observePeerSpaceSnapshot(self, peer, snapshot).await?).map_err(|error| error.to_string())
+        }.await.map_err(spaceCallError);
         operit_link::encodeLink(operit_link::CoreLinkResponse::Call(CoreCallResponse { requestId: id, result })).map_err(|error| error.to_string())
     }
     /// Use the ordinary control admission and publication with a compact input
     /// and a typed standard reply, without a second Link payload tree.
-    pub fn encodePeerSpaceControlReply(&self, peer: &str, bytes: &mut Vec<u8>, id: operit_link::CoreRequestId) -> Result<Vec<u8>, String> {
-        self.encodePeerSpaceControlReplyWithLimit(peer, bytes, id, false)
+    pub async fn encodePeerSpaceControlReply(&self, peer: &str, bytes: &mut Vec<u8>, id: operit_link::CoreRequestId) -> Result<Vec<u8>, String> {
+        self.encodePeerSpaceControlReplyWithLimit(peer, bytes, id, false).await
     }
-    pub fn encodePeerSpaceBoundedControlReply(&self, peer: &str, bytes: &mut Vec<u8>, id: operit_link::CoreRequestId) -> Result<Vec<u8>, String> {
-        self.encodePeerSpaceControlReplyWithLimit(peer, bytes, id, true)
+    pub async fn encodePeerSpaceBoundedControlReply(&self, peer: &str, bytes: &mut Vec<u8>, id: operit_link::CoreRequestId) -> Result<Vec<u8>, String> {
+        self.encodePeerSpaceControlReplyWithLimit(peer, bytes, id, true).await
     }
-    fn encodePeerSpaceControlReplyWithLimit(&self, peer: &str, bytes: &mut Vec<u8>, id: operit_link::CoreRequestId, bounded: bool) -> Result<Vec<u8>, String> {
-        let result = (|| -> Result<Vec<SyncOperation>, String> {
+    async fn encodePeerSpaceControlReplyWithLimit(&self, peer: &str, bytes: &mut Vec<u8>, id: operit_link::CoreRequestId, bounded: bool) -> Result<Vec<u8>, String> {
+        let result = async {
             space_projection::requireEncodedFits(bytes, self.peers.maxMessageBytes())?;
             requireSpaceControlSource(self, peer)?;
             let decoded = if bounded { takeEncodedSpaceArgs::<2>(bytes)? } else { takeEncodedSpaceArgs::<1>(bytes)? };
@@ -629,23 +633,23 @@ impl NodeSpaceService {
 
                 maximum.min(self.peers.maxMessageBytes())
             } else { self.peers.maxMessageBytes() };
-            let operations = exchangeSpaceControl(self, peer, decoded.operations)?;
+            let operations = exchangeSpaceControl(self, peer, decoded.operations).await?;
             space_projection::requirePayloadFits(&operations, maximum)?;
-            Ok(operations)
-        })().map_err(spaceCallError);
+            Ok::<_, String>(operations)
+        }.await.map_err(spaceCallError);
         encodeTypedReply(&id, result.map(OwnedSequence::new))
     }
     pub async fn acceptSpaceApprovalCall(&self, origin: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
-        space_join::receiveApproval(self, origin, request)
+        space_join::receiveApproval(self, origin, request).await
     }
     /// Local exit preserves identity and pairing, and bootstraps a new singleton
     /// policy through the same transition used by full Core.
-    pub fn leaveDeviceSpace(&self) -> Result<CoreSpace, String> { space_join::leave(self) }
+    pub async fn leaveDeviceSpace(&self) -> Result<CoreSpace, String> { space_join::leave(self).await }
     pub async fn requestDeviceSpaceJoin(&self, peer: String) -> Result<SpaceJoinRequest, String> { space_join::request(self, peer).await }
     pub async fn incomingDeviceSpaceJoins(&self) -> Result<Vec<SpaceJoinRequest>, String> {
         // Before admission this singleton has no remote review sources. Avoid
         // materializing policy trees on every idle UI tick with an empty inbox.
-        if self.space.space()?.members.len() == 1 && !space_join::hasInbound(self)? { return Ok(Vec::new()); }
+        if self.space.space()?.members.len() == 1 && !space_join::hasInbound(self).await? { return Ok(Vec::new()); }
         space_join::incoming(self).await
     }
     // Keep the decision future behind a polling boundary. Embeddings await it
@@ -657,7 +661,7 @@ impl NodeSpaceService {
         Box::pin(space_join::decide(self, id, version, approve))
     }
     /// Local outgoing approvals, shared by the Core facade and bounded Edge UI.
-    pub fn outgoingDeviceSpaceJoins(&self) -> Result<Vec<SpaceJoinRequest>, String> { space_join::outgoing(self) }
+    pub async fn outgoingDeviceSpaceJoins(&self) -> Result<Vec<SpaceJoinRequest>, String> { space_join::outgoing(self).await }
     pub async fn refreshDeviceSpaceJoin(&self, id: String) -> Result<SpaceJoinRequest, String> { space_join::refresh(self, id).await }
     pub async fn cancelDeviceSpaceJoin(&self, id: String) -> Result<SpaceJoinRequest, String> { space_join::cancel(self, id).await }
     pub async fn synchronizePreferences(&self) -> Result<(), String> {
@@ -680,7 +684,7 @@ impl NodeSpaceService {
                 || self.spaceChannelScope(&peer).map_err(|e| e.to_string())?.as_deref() != Some(scope.as_str()) {
                 return Err("Device preference response no longer belongs to this Space".into());
             }
-            store.merge(&incoming)?;
+            store.merge(&incoming).await?;
         }
         departures
     }
@@ -725,11 +729,11 @@ impl NodeSpaceContext for NodeSpaceService {
         );
         let response = self.callNode(peer.clone(), request).await;
         let operations = decodeControlExchange(response.result)?;
-        self.control.projectPeerControlOperations(&peer, &operations)?;
+        self.control.projectPeerControlOperations(&peer, &operations).await?;
         // The joined log carries the Space's whole removal history: stale
         // member projections shrink and the credentials a removal revoked are
         // forgotten in the same step.
-        space_join::applyRemovedMemberLocalEffects(self, &operations)?;
+        space_join::applyRemovedMemberLocalEffects(self, &operations).await?;
         Ok(())
     }
 }
@@ -737,7 +741,7 @@ impl NodeSpaceContext for NodeSpaceService {
 
 /// Exchange only issuer-bound authority commands. Never receives chat, files,
 /// profiles or a business replication clock; policy replay remains authoritative.
-pub fn acceptSpaceControlCall(service: &dyn NodeSpaceContext, origin: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
+pub async fn acceptSpaceControlCall(service: &dyn NodeSpaceContext, origin: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
     if service.isSpaceEndpoint() { space_projection::requirePayloadFits(&request, service.peers()?.maxMessageBytes())?; }
     let space = requireSpaceControlSource(service, origin)?;
     if request.methodName == "exchangePreferences" {
@@ -745,7 +749,7 @@ pub fn acceptSpaceControlCall(service: &dyn NodeSpaceContext, origin: &str, requ
         if incoming.spaceId != space.spaceId || (incoming.nodeId != origin && incoming.nodeId != service.localNodeId()) {
             return Err("Device preference exchange scope mismatch".into());
         }
-        let merged = operit_store::DevicePreferencesStore::DevicePreferencesStore::new(service.storage()).merge(&incoming)?;
+        let merged = operit_store::DevicePreferencesStore::DevicePreferencesStore::new(service.storage()).merge(&incoming).await?;
         return toCoreValue(merged).map_err(|e| e.to_string());
     }
     if request.methodName == "exchangeBounded" {
@@ -754,13 +758,13 @@ pub fn acceptSpaceControlCall(service: &dyn NodeSpaceContext, origin: &str, requ
             return Err("SPACE_PROTOCOL_INCOMPATIBLE: Unsupported bounded control exchange".into());
         }
         let maximum = bounded.maxMessageBytes.min(service.peers()?.maxMessageBytes());
-        let operations = exchangeSpaceControl(service, origin, bounded.operations)?;
+        let operations = exchangeSpaceControl(service, origin, bounded.operations).await?;
         space_projection::requirePayloadFits(&operations, maximum)?;
         return operationsIntoCoreValue(operations);
     }
     if request.methodName != "exchange" { return Err("Unknown Space control method".into()); }
     let operations: Vec<SyncOperation> = fromCoreValue(request.args).map_err(|error| error.to_string())?;
-    operationsIntoCoreValue(exchangeSpaceControl(service, origin, operations)?)
+    operationsIntoCoreValue(exchangeSpaceControl(service, origin, operations).await?)
 }
 
 fn requireSpaceControlSource(service: &dyn NodeSpaceContext, origin: &str) -> Result<CoreSpace, String> {
@@ -775,16 +779,16 @@ fn requireSpaceControlSource(service: &dyn NodeSpaceContext, origin: &str) -> Re
     Ok(space)
 }
 
-fn exchangeSpaceControl(service: &dyn NodeSpaceContext, origin: &str, operations: Vec<SyncOperation>) -> Result<Vec<SyncOperation>, String> {
-    service.networkControlStore().projectPeerControlOperations(origin, &operations)?;
+async fn exchangeSpaceControl(service: &dyn NodeSpaceContext, origin: &str, operations: Vec<SyncOperation>) -> Result<Vec<SyncOperation>, String> {
+    service.networkControlStore().projectPeerControlOperations(origin, &operations).await?;
     // Removals take effect locally whatever path delivered them: this device
     // retires itself when the command targets it, shrinks its own member
     // projection for every other removed device, and forgets the pairing
     // credentials the removal revoked.
-    space_join::retireRemovedLocalDevice(service, None)?;
-    space_join::applyRemovedMemberLocalEffects(service, &operations)?;
+    space_join::retireRemovedLocalDevice(service, None).await?;
+    space_join::applyRemovedMemberLocalEffects(service, &operations).await?;
     drop(operations);
-    space_projection::requireLegacyControlFits(service)?;
+    space_projection::requireLegacyControlFits(service).await?;
     service.networkControlStore().currentSpaceOperations()
 }
 

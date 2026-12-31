@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+operit-host-native-scheduler = { path = "../operit-host-native-scheduler", default-features = false }
 fs2 = "0.4"
 operit-host-contract = { path = "../../../core/crates/foundation/host-contract" }
 rusqlite = { version = "0.31", features = ["bundled", "backup", "blob", "limits"] }

@@ -35,7 +35,7 @@ pub(super) async fn run(
             Ok(())
         }
         Some("bootstrap") if args.len() == 1 => {
-            let state = service.bootstrapDeviceSpaceControl()?;
+            let state = service.bootstrapDeviceSpaceControl().await?;
             output.setJsonStdout(serde_json::json!(state));
             output.push_stdout_line("Network control initialized");
             Ok(())
@@ -56,15 +56,15 @@ pub(super) async fn run(
             }
             Ok(())
         }
-        Some("identity") => identity(service, &args[1..], output),
+        Some("identity") => identity(service, &args[1..], output).await,
         Some("device") => device(service, &args[1..], output).await,
-        Some("policy") => policy(service, &args[1..], output),
+        Some("policy") => policy(service, &args[1..], output).await,
         _ => Err(USAGE.to_string()),
     }
 }
 
 /// Runs identity definition, assignment, and revocation commands.
-fn identity(
+async fn identity(
     service: &RuntimeRemoteLinkService,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -84,11 +84,13 @@ fn identity(
         {
             let roleId = new_network_control_id("role");
             let capabilities = network_capabilities(capabilities)?;
-            service.defineDeviceSpaceRole(NetworkControlRole {
-                roleId: roleId.clone(),
-                displayName: displayName.clone(),
-                capabilities,
-            })?;
+            service
+                .defineDeviceSpaceRole(NetworkControlRole {
+                    roleId: roleId.clone(),
+                    displayName: displayName.clone(),
+                    capabilities,
+                })
+                .await?;
             output.setJsonStdout(serde_json::json!({
                 "roleId": roleId,
                 "name": displayName,
@@ -107,10 +109,12 @@ fn identity(
                 .get(&roleId)
                 .map(|role| role.displayName.clone())
                 .ok_or_else(|| format!("network role does not exist: {roleName}"))?;
-            service.setDeviceSpaceIdentity(NetworkControlIdentityAssignment {
-                nodeId: deviceId.clone(),
-                roleId: roleId.clone(),
-            })?;
+            service
+                .setDeviceSpaceIdentity(NetworkControlIdentityAssignment {
+                    nodeId: deviceId.clone(),
+                    roleId: roleId.clone(),
+                })
+                .await?;
             output.setJsonStdout(serde_json::json!({
                 "deviceId": deviceId,
                 "identityId": roleId,
@@ -122,7 +126,7 @@ fn identity(
         [command, deviceName] if command == "clear" => {
             let topology = service.deviceSpaceTopology()?;
             let deviceId = network_device_id(&topology, deviceName)?;
-            service.clearDeviceSpaceIdentity(deviceId.clone())?;
+            service.clearDeviceSpaceIdentity(deviceId.clone()).await?;
             output.setJsonStdout(serde_json::json!({ "deviceId": deviceId, "cleared": true }));
             output.push_stdout_line(format!(
                 "Reset identity of \"{deviceName}\" to the default user"
@@ -154,7 +158,7 @@ async fn device(
             let deviceId = network_device_id(&topology, deviceName)?;
             let deviceLabel = network_device_label_by_id(&topology, &deviceId)?;
             if command == "admit" {
-                service.admitDeviceSpaceMember(deviceId)?;
+                service.admitDeviceSpaceMember(deviceId).await?;
             } else if command == "remove" {
                 service.removeDeviceSpaceMember(deviceId).await?;
             } else {
@@ -169,7 +173,7 @@ async fn device(
 }
 
 /// Lists effective policy values and updates one explicitly named policy.
-fn policy(
+async fn policy(
     service: &RuntimeRemoteLinkService,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -186,7 +190,9 @@ fn policy(
             Ok(())
         }
         [command, policyId, value] if command == "set" => {
-            service.updateDeviceSpacePolicy(policyId.clone(), value.clone())?;
+            service
+                .updateDeviceSpacePolicy(policyId.clone(), value.clone())
+                .await?;
             output.setJsonStdout(serde_json::json!({ "policy": policyId, "updated": true }));
             output.push_stdout_line(format!("Policy updated: {policyId}"));
             Ok(())

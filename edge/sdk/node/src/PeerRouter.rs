@@ -192,9 +192,9 @@ impl PeerRouter for EdgePeerRouter {
                 }
             }
             let result = if request.payload.target == NODE_SPACE_TARGET {
-                space.acceptPeerSpaceCall(&previous, request.payload)
+                space.acceptPeerSpaceCall(&previous, request.payload).await
             } else if request.payload.target == NODE_SPACE_CONTROL_TARGET {
-                acceptSpaceControlCall(space.as_ref(), &previous, request.payload)
+                acceptSpaceControlCall(space.as_ref(), &previous, request.payload).await
             } else {
                 space
                     .acceptSpaceApprovalCall(&previous, request.payload)
@@ -211,7 +211,7 @@ impl PeerRouter for EdgePeerRouter {
             Err(e) => CoreCallResponse::err(id, e),
         }
     }
-    fn prepareRoutedCall(&self, previous: &str, request: &RoutedCoreRequest<CoreCallRequest>) -> Option<Result<Vec<u8>, CoreLinkError>> {
+    async fn prepareRoutedCall(&self, previous: &str, request: &RoutedCoreRequest<CoreCallRequest>) -> Option<Result<Vec<u8>, CoreLinkError>> {
         if request.payload.target != NODE_SPACE_TARGET || request.payload.methodName != "snapshot" { return None; }
         let prepare = || {
             self.check(request)?;
@@ -219,14 +219,14 @@ impl PeerRouter for EdgePeerRouter {
             self.space.get().ok_or_else(|| CoreLinkError::new("EDGE_SPACE_UNAVAILABLE", "Edge Space services are not installed"))
         };
         let result = match prepare() {
-            Ok(space) => space.encodePeerSpaceSnapshotReply(previous, &request.payload.requestId).map_err(CoreLinkError::internal),
+            Ok(space) => space.encodePeerSpaceSnapshotReply(previous, &request.payload.requestId).await.map_err(CoreLinkError::internal),
             Err(error) => operit_link::encodeLink(operit_link::CoreLinkResponse::Call(CoreCallResponse::err(request.payload.requestId.clone(), error)))
                 .map_err(|error| CoreLinkError::internal(error.to_string())),
         };
         Some(result)
     }
     /// Dispatches authenticated Space payloads directly to their typed command decoder.
-    fn prepareEncodedCall(&self, previous: &str, bytes: &mut Vec<u8>) -> Option<Result<Vec<u8>, CoreLinkError>> {
+    async fn prepareEncodedCall(&self, previous: &str, bytes: &mut Vec<u8>) -> Option<Result<Vec<u8>, CoreLinkError>> {
         let (id, request) = operit_node_runtime::NodeSpaceService::encodedSpaceCallHeader(bytes)?;
         let control = request.payload.target == NODE_SPACE_CONTROL_TARGET
             && matches!(request.payload.methodName.as_str(), "exchange" | "exchangeBounded");
@@ -246,10 +246,10 @@ impl PeerRouter for EdgePeerRouter {
         };
         Some(match prepare() {
             Ok(space) => if control {
-                if bounded { space.encodePeerSpaceBoundedControlReply(previous, bytes, id) }
-                else { space.encodePeerSpaceControlReply(previous, bytes, id) }
-            } else if applicant { space.encodePeerSpaceJoinReply(previous, bytes, id, &request.payload.methodName) }
-            else { space.encodePeerSpaceObservationReply(previous, bytes, id) }.map_err(CoreLinkError::internal),
+                if bounded { space.encodePeerSpaceBoundedControlReply(previous, bytes, id).await }
+                else { space.encodePeerSpaceControlReply(previous, bytes, id).await }
+            } else if applicant { space.encodePeerSpaceJoinReply(previous, bytes, id, &request.payload.methodName).await }
+            else { space.encodePeerSpaceObservationReply(previous, bytes, id).await }.map_err(CoreLinkError::internal),
             Err(error) => operit_link::encodeLink(operit_link::CoreLinkResponse::Call(CoreCallResponse::err(id, error)))
                 .map_err(|error| CoreLinkError::internal(error.to_string())),
         })

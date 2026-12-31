@@ -19,7 +19,7 @@ impl PreferenceStorageManager {
     }
 
     /// Reads one value from a named custom preference file.
-    pub fn getPreference(
+    pub async fn getPreference(
         &self,
         fileName: &str,
         key: &str,
@@ -28,19 +28,20 @@ impl PreferenceStorageManager {
         let key = normalizePreferenceKey(key)?;
         Ok(self
             .openStore(&fileName)?
-            .data()?
+            .data()
+            .await?
             .get(&stringPreferencesKey(&key))
             .cloned())
     }
 
     /// Reads selected values from a named custom preference file.
-    pub fn getPreferences(
+    pub async fn getPreferences(
         &self,
         fileName: &str,
         keys: Vec<String>,
     ) -> Result<BTreeMap<String, Value>, PreferencesDataStoreError> {
         let fileName = normalizePreferenceFileName(fileName)?;
-        let preferences = self.openStore(&fileName)?.data()?;
+        let preferences = self.openStore(&fileName)?.data().await?;
         let mut values = BTreeMap::new();
         for key in keys {
             let key = normalizePreferenceKey(&key)?;
@@ -64,7 +65,7 @@ impl PreferenceStorageManager {
     }
 
     /// Writes one value to a named custom preference file.
-    pub fn setPreference(
+    pub async fn setPreference(
         &self,
         fileName: &str,
         key: &str,
@@ -75,10 +76,11 @@ impl PreferenceStorageManager {
         self.openStore(&fileName)?.edit(|preferences| {
             preferences.set(&stringPreferencesKey(&key), value);
         })
+        .await
     }
 
     /// Writes multiple values to a named custom preference file.
-    pub fn setPreferences(
+    pub async fn setPreferences(
         &self,
         fileName: &str,
         values: BTreeMap<String, Value>,
@@ -93,10 +95,11 @@ impl PreferenceStorageManager {
                 preferences.set(&stringPreferencesKey(&key), value);
             }
         })
+        .await
     }
 
     /// Removes one key from a named custom preference file.
-    pub fn removePreference(
+    pub async fn removePreference(
         &self,
         fileName: &str,
         key: &str,
@@ -106,10 +109,11 @@ impl PreferenceStorageManager {
         self.openStore(&fileName)?.edit(|preferences| {
             preferences.remove(&stringPreferencesKey(&key));
         })
+        .await
     }
 
     /// Removes selected keys from a named custom preference file.
-    pub fn removePreferences(
+    pub async fn removePreferences(
         &self,
         fileName: &str,
         keys: Vec<String>,
@@ -124,10 +128,11 @@ impl PreferenceStorageManager {
                 preferences.remove(&stringPreferencesKey(&key));
             }
         })
+        .await
     }
 
     /// Removes every key from a named custom preference file.
-    pub fn clearPreferences(&self, fileName: &str) -> Result<(), PreferencesDataStoreError> {
+    pub async fn clearPreferences(&self, fileName: &str) -> Result<(), PreferencesDataStoreError> {
         let fileName = normalizePreferenceFileName(fileName)?;
         self.openStore(&fileName)?.edit(|preferences| {
             for (key, _) in preferences.entries() {
@@ -135,6 +140,7 @@ impl PreferenceStorageManager {
                 preferences.remove(&stringPreferencesKey(&key));
             }
         })
+        .await
     }
 
     /// Opens each preference file through its declared synchronized or device-local owner.

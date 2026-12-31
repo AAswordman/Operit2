@@ -48,7 +48,7 @@ ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统
 
 先阅读 [当前版本插件创作流程](./PLUGIN_CREATION_WORKFLOW.md)。向 `operit_editor` 传入 `{"args":"skill show PackageBuilder"}` 读取真实 Skill 目录，检查终端 host 与可写文件位置，确定 `<dev_root>`。所有平台都使用现有 host API；不固定到某个平台的下载目录。
 
-独立插件项目放在 `<dev_root>/<package_id>/`，将 Skill 的 `types/` 目录内容完整复制到 `<dev_root>/types/v201/`。贡献 Operit 主项目时，脚本源码位于 `plugins/packages/buildin/` 或 `plugins/packages/external/`；不要把 Skill 内的示例副本当作应用已经安装的包。
+独立插件项目放在 `<dev_root>/<package_id>/`，将 Skill 的 `types/` 完整复制到 `<dev_root>/types/`。贡献 Operit 主项目时，脚本源码位于 `plugins/packages/buildin/` 或 `plugins/packages/external/`；不要把 Skill 内的示例副本当作应用已经安装的包。
 
 ### 2.2. TypeScript 项目配置
 
@@ -66,7 +66,7 @@ ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统
 }
 ```
 
-`tsconfig.json` 示例适用于以下结构：`<dev_root>/types/v201/` 与 `<dev_root>/<package_id>/src/`。ToolPkg 的 main、子包、UI 等编译入口按项目需要放在 `src/` 下，manifest 路径对应 `dist/` 中的产物。
+`tsconfig.json` 示例适用于以下结构：`<dev_root>/types/` 与 `<dev_root>/<package_id>/src/`。ToolPkg 的 main、子包、UI 等编译入口按项目需要放在 `src/` 下，manifest 路径对应 `dist/` 中的产物。
 
 ```json
 {
@@ -80,16 +80,16 @@ ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统
     "strict": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
-    "typeRoots": ["../types"]
+    "types": []
   },
-  "include": ["src/**/*.ts", "../types/v201/**/*.d.ts"],
+  "include": ["src/**/*.ts", "../types/index.d.ts", "../types/quickjs-runtime.d.ts"],
   "exclude": ["node_modules", "dist"]
 }
 ```
 
 - CommonJS 对应当前运行时模块加载方式；不能把构建时使用的 Node.js 当作脚本执行宿主。
 - `lib` 不引入浏览器 DOM；全局 `Tools`、`console` 等声明由随 Skill 携带的类型提供。
-- `include` 纳入完整平台声明。`src/` 内三斜线引用的相对路径为 `../../types/v201/index.d.ts`。
+- `index.d.ts` 引入插件 API，`quickjs-runtime.d.ts` 提供 QuickJS 全局声明。`types: []` 避免自动引入本机的 `@types` 包。
 - 确认真实编译器可用后执行项目声明的构建命令，例如 `npm run build`。检查退出码与 `dist/` 文件，不根据命令已提交宣称构建成功。
 
 ### 2.3. 第一个包的安装与执行
@@ -353,7 +353,7 @@ METADATA
 
 ### 3.3. 使用内置工具 (Tools)
 
-从套件的 `types/index.d.ts` 查全局 `Tools`，再按下表打开同目录的声明。编辑器跳转到定义后，可从重载签名查看参数组合，从 JSDoc 查看调用条件，再沿返回类型查结果字段。`types/quickjs-runtime.d.ts` 描述脚本运行环境。运行时可用性还取决于宿主、权限和当前执行上下文。
+全局 `Tools` 的声明位于随包的 `types/index.d.ts`。下表中的文件均相对于 `types/`。方法重载、返回值及调用条件见对应声明和 JSDoc。
 
 | 任务 | 入口 | 声明文件 |
 | --- | --- | --- |
@@ -367,9 +367,9 @@ METADATA
 | 插件存储 | `Tools.Storage` | `storage.d.ts`、`storage.generated.d.ts` |
 | 指定设备、硬件和双向通道 | `Tools.device(nodeId)` 返回 `DeviceTools`，可用 `catalog()`、`call()`、`cancel()`、`Edge`、`Io`、`transport` | `index.d.ts`、`core.d.ts`、`edge.d.ts` |
 
-按签名决定何时 `await`。例如 `Tools.device(nodeId)` 同步创建视图，`await view.catalog()` 查询目标设备的可执行工具。API 2.0.1 的设备视图包含上表的命名空间，但不含 `UI`。远程调用失败时不会改在本机执行，文件路径和会话 ID 都属于目标设备。
+按返回类型判断是否需要等待结果。例如 `const view = Tools.device(nodeId)` 同步创建指定设备的工具视图，`await view.catalog()` 查询目标设备的可执行工具。使用 `view.UI` 前可通过 `await view.UI.capabilities()` 检查目标设备支持的操作。
 
-工具的返回值可沿 `ToolReturnType` 查找，运行时可用工具用 `getToolCatalog()` 查询。ToolPkg 注册、事件和 Compose 页面请看 [格式指南](./TOOLPKG_FORMAT_GUIDE.md) 第 3.2.5 节以及 `types/toolpkg.d.ts`、`types/compose-dsl.d.ts`。
+ToolPkg 注册和回调见[格式指南](./TOOLPKG_FORMAT_GUIDE.md)第 3.2.5 节及 `toolpkg.d.ts`，页面组件见 `compose-dsl.d.ts`。
 
 **示例：**
 ```typescript
@@ -471,7 +471,7 @@ console.log(context.toString());
 静态字段应显式使用 `getStatic` / `setStatic`，嵌套类应使用完整类名；
 不会通过捕获字段错误去猜测另一种成员调用方式。
 
-TypeScript 开发引用开发目录中的 `types/v201/index.d.ts` 获取 `Java`、`Kotlin` 的类型提示。
+TypeScript 开发引用 `types/index.d.ts` 获取 `Java`、`Kotlin` 的类型提示。
 
 #### 3.4.7. 示例：suspend 调用（callback / Promise）
 
@@ -531,8 +531,6 @@ METADATA
 导出名称与 `METADATA.tools[].name` 保持一致。直接返回真实工具结果，执行错误由当前运行时记录；不要把失败转换成成功返回。
 
 ```typescript
-/// <reference path="../../types/v201/index.d.ts" />
-
 /** Greets the named user after a host-backed sleep operation. */
 async function hello_world(
     params: { name: string }
@@ -549,7 +547,7 @@ exports.hello_world = hello_world;
 
 ### 步骤 4: 使用类型
 
--   在文件顶部添加 `/// <reference path="../../types/v201/index.d.ts" />` 可以让 TypeScript 编译器和你的IDE（如 VS Code）找到全局的类型定义。
+-   按第 2.2 节配置后，编辑器和编译器会自动加载两个声明入口。遇到 `Cannot find name 'Tools'` 时，从 `tsconfig.json` 所在目录检查 `../types/index.d.ts` 是否存在。
 -   `types/` 目录下的 `.d.ts` 文件详细定义了所有可用工具的签名和返回类型。Java Bridge 的签名以随 Skill 携带的声明为准，调用前核对当前宿主能力。
 
 ## 5. 查阅已安装插件
@@ -568,7 +566,7 @@ UI自动化是许多脚本的核心。
 
 ### `UINode` 对象
 
-`Tools.UI.getPageInfo()` 返回的页面结构是一个 `UINode` 对象树。每个 `UINode` 代表一个屏幕上的UI元素，你可以通过它来：
+`Tools.UI.getPageInfo()` 返回 `UIPageResultData`。用 `UINode.fromPageInfo(pageInfo)` 将结果转换为节点树，或用 `await UINode.getCurrentPage()` 直接取得根节点。每个 `UINode` 代表一个屏幕上的UI元素，你可以通过它来：
 -   查找子元素 (`findById`, `findByText`, `findByClass`, `findAllBy...`)
 -   获取元素属性 (`text`, `contentDesc`, `bounds`, `resourceId`)
 -   执行操作 (`click()`)

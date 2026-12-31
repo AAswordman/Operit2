@@ -151,35 +151,35 @@ fn changedSnapshot(key: &str, value: Value) -> BTreeMap<String, Value> {
 }
 
 /// A shared video survives clearing the active background until its final saved reference is gone.
-#[test]
-fn theme_assets_follow_committed_references() {
+#[tokio::test]
+async fn theme_assets_follow_committed_references() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     let files = RuntimeFileSyncStore::new(fixture.host.clone(), RUNTIME_SYNC_DIR_PATH);
     let dir = RUNTIME_THEME_ASSETS_DIR_PATH;
     let video = format!("{dir}/0123456789abcdef.mp4");
     let image = format!("{dir}/abcdef0123456789.png");
-    files.writeOrdinaryBytes(&video, b"video").unwrap();
-    files.writeOrdinaryBytes(&image, b"image").unwrap();
+    files.writeOrdinaryBytes(&video, b"video").await.unwrap();
+    files.writeOrdinaryBytes(&image, b"image").await.unwrap();
     let theme = changedSnapshot("backgroundImageUri", json!(video));
-    let saved = manager.create("saved".into(), theme.clone()).unwrap();
-    manager.useCustomAppearance(theme).unwrap();
-    manager.patchAppearance(snapshot(), BTreeMap::new(), vec!["background_image_uri".into()]).unwrap();
+    let saved = manager.create("saved".into(), theme.clone()).await.unwrap();
+    manager.useCustomAppearance(theme).await.unwrap();
+    manager.patchAppearance(snapshot(), BTreeMap::new(), vec!["background_image_uri".into()]).await.unwrap();
     assert!(fixture.host.exists(&video).unwrap());
-    manager.delete(saved.id).unwrap();
+    manager.delete(saved.id).await.unwrap();
     assert!(!fixture.host.exists(&video).unwrap());
     assert!(fixture.host.exists(&image).unwrap());
-    manager.saveAppearance(changedSnapshot("backgroundImageUri", json!(image))).unwrap();
+    manager.saveAppearance(changedSnapshot("backgroundImageUri", json!(image))).await.unwrap();
     fixture.host.failPreferenceWrite.store(true, Ordering::SeqCst);
-    assert!(manager.saveAppearance(snapshot()).is_err());
+    assert!(manager.saveAppearance(snapshot()).await.is_err());
     assert!(fixture.host.exists(&image).unwrap());
 }
 
 /// Startup covers local orphans and metadata-only files while retaining inactive theme assets.
-#[test]
-fn theme_assets_startup_reclaims_only_unreferenced_paths() {
+#[tokio::test]
+async fn theme_assets_startup_reclaims_only_unreferenced_paths() {
     let fixture = StoreFixture::new();
-    migrateAppearance(&fixture).unwrap();
+    migrateAppearance(&fixture).await.unwrap();
     let files = RuntimeFileSyncStore::new(fixture.host.clone(), RUNTIME_SYNC_DIR_PATH);
     let dir = RUNTIME_THEME_ASSETS_DIR_PATH;
     let font = format!("{dir}/0123456789abcdef.ttf");
@@ -188,18 +188,18 @@ fn theme_assets_startup_reclaims_only_unreferenced_paths() {
     let abandoned = format!("{dir}/fedcba9876543210.jpg");
     fixture.host.writeBytes(&abandoned, b"abandoned").unwrap();
     for path in [&font, &old, &missing] {
-        files.writeOrdinaryBytes(path, b"shared bytes").unwrap();
+        files.writeOrdinaryBytes(path, b"shared bytes").await.unwrap();
     }
-    fixture.manager().create("inactive".into(), changedSnapshot("customFontPath", json!(font))).unwrap();
+    fixture.manager().create("inactive".into(), changedSnapshot("customFontPath", json!(font))).await.unwrap();
     fixture.host.delete(&missing, false).unwrap();
-    assert_eq!(files.liveFilePaths(dir).unwrap().len(), 3);
-    migrateAppearance(&fixture).unwrap();
+    assert_eq!(files.liveFilePaths(dir).await.unwrap().len(), 3);
+    migrateAppearance(&fixture).await.unwrap();
     assert!(!fixture.host.exists(&old).unwrap());
     assert!(!fixture.host.exists(&abandoned).unwrap());
     assert!(fixture.host.exists(&font).unwrap());
-    assert_eq!(files.liveFilePaths(dir).unwrap(), BTreeSet::from([font]));
+    assert_eq!(files.liveFilePaths(dir).await.unwrap(), BTreeSet::from([font]));
     let journal = operit_store::SyncOperationStore::SyncOperationStore::new(fixture.host.clone(), RUNTIME_SYNC_DIR_PATH);
-    let changes = journal.operationsSince(&operit_store::SyncOperationStore::SyncClock::empty(), &["runtime_file".into()], 32).unwrap();
+    let changes = journal.operationsSince(&operit_store::SyncOperationStore::SyncClock::empty(), &["runtime_file".into()], 32).await.unwrap();
     for path in [old, missing, abandoned] {
         assert!(changes.iter().any(|op| op.entityId == path && op.operation == "delete"));
     }
@@ -336,12 +336,12 @@ fn repeat_ordering_and_nullable_colors_are_strict() {
 }
 
 /// Initializes only schema metadata while leaving a new catalog and selection empty.
-#[test]
-fn initial_catalog_initializes_only_schema_metadata() {
+#[tokio::test]
+async fn initial_catalog_initializes_only_schema_metadata() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
-    assert!(manager.list().unwrap().is_empty());
-    assert_eq!(manager.getActive().unwrap(), None);
+    assert!(manager.list().await.unwrap().is_empty());
+    assert_eq!(manager.getActive().await.unwrap(), None);
     assert_eq!(
         manager.watch().first().unwrap(),
         ThemeConfigState {
@@ -350,7 +350,7 @@ fn initial_catalog_initializes_only_schema_metadata() {
         }
     );
     assert_eq!(fixture.writes(), 1);
-    let values = fixture.preferences().data().unwrap();
+    let values = fixture.preferences().data().await.unwrap();
     assert_eq!(values.entries().len(), 1);
     assert_eq!(
         values.get(&stringPreferencesKey(
@@ -361,57 +361,57 @@ fn initial_catalog_initializes_only_schema_metadata() {
 }
 
 /// Runs real persisted CRUD without implicitly applying newly created configurations.
-#[test]
-fn independent_crud_preserves_custom_appearance() {
+#[tokio::test]
+async fn independent_crud_preserves_custom_appearance() {
     let fixture = StoreFixture::new();
     let ordinary = fixture.preferences();
     ordinary
         .edit(|preferences| {
             preferences.set(&stringPreferencesKey("theme_mode"), "dark".to_string())
-        })
+        }).await
         .unwrap();
     let manager = fixture.manager();
     let config = manager
-        .create("First theme".to_string(), snapshot())
+        .create("First theme".to_string(), snapshot()).await
         .unwrap();
-    assert_eq!(manager.get(config.id.clone()).unwrap(), config);
-    assert_eq!(manager.getActive().unwrap(), None);
+    assert_eq!(manager.get(config.id.clone()).await.unwrap(), config);
+    assert_eq!(manager.getActive().await.unwrap(), None);
     let updated = manager
         .update(
             config.id.clone(),
             "Renamed".to_string(),
             changedSnapshot("themeMode", json!("light")),
-        )
+        ).await
         .unwrap();
     assert_eq!(updated.createdAt, config.createdAt);
     assert!(updated.updatedAt >= updated.createdAt);
     assert_eq!(
         ordinary
-            .data()
+            .data().await
             .unwrap()
             .get(&stringPreferencesKey("theme_mode")),
         Some(&json!("dark"))
     );
-    manager.delete(config.id.clone()).unwrap();
-    assert!(manager.list().unwrap().is_empty());
-    assert!(manager.get(config.id).is_err());
+    manager.delete(config.id.clone()).await.unwrap();
+    assert!(manager.list().await.unwrap().is_empty());
+    assert!(manager.get(config.id).await.is_err());
 }
 
 /// Applies the full snapshot and active identifier through one actual preference commit.
-#[test]
-fn apply_commits_snapshot_and_selection_once() {
+#[tokio::test]
+async fn apply_commits_snapshot_and_selection_once() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     let config = manager
         .create(
             "Selected".to_string(),
             changedSnapshot("themeMode", json!("dark")),
-        )
+        ).await
         .unwrap();
     let writes = fixture.writes();
-    assert_eq!(manager.apply(config.id.clone()).unwrap(), config);
+    assert_eq!(manager.apply(config.id.clone()).await.unwrap(), config);
     assert_eq!(fixture.writes(), writes + 1);
-    let ordinary = fixture.preferences().data().unwrap();
+    let ordinary = fixture.preferences().data().await.unwrap();
     assertThemePreferenceSnapshot(&ordinary, &config.snapshot).unwrap();
     assert_eq!(
         serde_json::from_value::<Option<String>>(
@@ -423,105 +423,105 @@ fn apply_commits_snapshot_and_selection_once() {
         .unwrap(),
         Some(config.id.clone())
     );
-    assert_eq!(fixture.manager().getActive().unwrap(), Some(config));
+    assert_eq!(fixture.manager().getActive().await.unwrap(), Some(config));
 }
 
 /// Synchronizes active named updates and ordinary settings saves in the same canonical commits.
-#[test]
-fn active_update_and_ordinary_save_keep_named_snapshot_synchronized() {
+#[tokio::test]
+async fn active_update_and_ordinary_save_keep_named_snapshot_synchronized() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
-    let config = manager.create("Selected".to_string(), snapshot()).unwrap();
-    manager.apply(config.id.clone()).unwrap();
+    let config = manager.create("Selected".to_string(), snapshot()).await.unwrap();
+    manager.apply(config.id.clone()).await.unwrap();
     let writes = fixture.writes();
     let updated = manager
         .update(
             config.id.clone(),
             "Edited name".to_string(),
             changedSnapshot("fontScale", json!(1.2)),
-        )
+        ).await
         .unwrap();
     assert_eq!(fixture.writes(), writes + 1);
-    assertThemePreferenceSnapshot(&fixture.preferences().data().unwrap(), &updated.snapshot)
+    assertThemePreferenceSnapshot(&fixture.preferences().data().await.unwrap(), &updated.snapshot)
         .unwrap();
     let edited = changedSnapshot("customUserAvatarUri", json!("runtime/avatar.png"));
-    let saved = manager.saveAppearance(edited.clone()).unwrap().unwrap();
+    let saved = manager.saveAppearance(edited.clone()).await.unwrap().unwrap();
     assert_eq!(fixture.writes(), writes + 2);
     assert_eq!(saved.id, config.id);
     assert_eq!(saved.name, "Edited name");
     assert_eq!(saved.createdAt, config.createdAt);
     assert_eq!(saved.snapshot, edited);
-    assert_eq!(manager.getActive().unwrap(), Some(saved.clone()));
-    assertThemePreferenceSnapshot(&fixture.preferences().data().unwrap(), &saved.snapshot).unwrap();
+    assert_eq!(manager.getActive().await.unwrap(), Some(saved.clone()));
+    assertThemePreferenceSnapshot(&fixture.preferences().data().await.unwrap(), &saved.snapshot).unwrap();
 }
 
 /// Explicitly selects custom appearance without changing or automatically replacing a saved theme.
-#[test]
-fn explicit_custom_selection_preserves_named_records() {
+#[tokio::test]
+async fn explicit_custom_selection_preserves_named_records() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
-    let named = manager.create("Named".to_string(), snapshot()).unwrap();
-    manager.apply(named.id.clone()).unwrap();
+    let named = manager.create("Named".to_string(), snapshot()).await.unwrap();
+    manager.apply(named.id.clone()).await.unwrap();
     let custom = changedSnapshot("themeMode", json!("light"));
     let writes = fixture.writes();
-    manager.useCustomAppearance(custom.clone()).unwrap();
+    manager.useCustomAppearance(custom.clone()).await.unwrap();
     assert_eq!(fixture.writes(), writes + 1);
-    assert_eq!(manager.getActive().unwrap(), None);
-    assert_eq!(manager.get(named.id.clone()).unwrap(), named);
-    assertThemePreferenceSnapshot(&fixture.preferences().data().unwrap(), &custom).unwrap();
-    manager.delete(named.id).unwrap();
-    assert!(manager.list().unwrap().is_empty());
-    assert_eq!(manager.saveAppearance(custom).unwrap(), None);
+    assert_eq!(manager.getActive().await.unwrap(), None);
+    assert_eq!(manager.get(named.id.clone()).await.unwrap(), named);
+    assertThemePreferenceSnapshot(&fixture.preferences().data().await.unwrap(), &custom).unwrap();
+    manager.delete(named.id).await.unwrap();
+    assert!(manager.list().await.unwrap().is_empty());
+    assert_eq!(manager.saveAppearance(custom).await.unwrap(), None);
 }
 
 /// Rejects active deletion and unknown IDs without changing persisted bytes or commit counts.
-#[test]
-fn rejected_deletion_and_unknown_ids_do_not_mutate_bytes() {
+#[tokio::test]
+async fn rejected_deletion_and_unknown_ids_do_not_mutate_bytes() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
-    let named = manager.create("Named".to_string(), snapshot()).unwrap();
-    manager.apply(named.id.clone()).unwrap();
+    let named = manager.create("Named".to_string(), snapshot()).await.unwrap();
+    manager.apply(named.id.clone()).await.unwrap();
     let bytes = fixture.bytes();
     let writes = fixture.writes();
-    assert!(manager.delete(named.id).is_err());
-    assert!(manager.get("missing".to_string()).is_err());
-    assert!(manager.apply("missing".to_string()).is_err());
+    assert!(manager.delete(named.id).await.is_err());
+    assert!(manager.get("missing".to_string()).await.is_err());
+    assert!(manager.apply("missing".to_string()).await.is_err());
     assert!(manager
-        .update("missing".to_string(), "Valid".to_string(), snapshot())
+        .update("missing".to_string(), "Valid".to_string(), snapshot()).await
         .is_err());
-    assert!(manager.delete("missing".to_string()).is_err());
+    assert!(manager.delete("missing".to_string()).await.is_err());
     assert_eq!(fixture.bytes(), bytes);
     assert_eq!(fixture.writes(), writes);
 }
 
 /// Rejects bad snapshots and blank names before any real preference mutation is committed.
-#[test]
-fn invalid_mutations_do_not_change_bytes() {
+#[tokio::test]
+async fn invalid_mutations_do_not_change_bytes() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
-    let named = manager.create("Named".to_string(), snapshot()).unwrap();
+    let named = manager.create("Named".to_string(), snapshot()).await.unwrap();
     let bytes = fixture.bytes();
     let writes = fixture.writes();
-    assert!(manager.create(" ".to_string(), snapshot()).is_err());
+    assert!(manager.create(" ".to_string(), snapshot()).await.is_err());
     assert!(manager
-        .create("Bad".to_string(), changedSnapshot("fontScale", json!(10)))
+        .create("Bad".to_string(), changedSnapshot("fontScale", json!(10))).await
         .is_err());
     assert!(manager
-        .update(named.id, " ".to_string(), snapshot())
+        .update(named.id, " ".to_string(), snapshot()).await
         .is_err());
     assert!(manager
-        .saveAppearance(changedSnapshot("missing", json!(true)))
+        .saveAppearance(changedSnapshot("missing", json!(true))).await
         .is_err());
     assert!(manager
-        .useCustomAppearance(changedSnapshot("bubbleAiImageScale", json!(0)))
+        .useCustomAppearance(changedSnapshot("bubbleAiImageScale", json!(0))).await
         .is_err());
     assert_eq!(fixture.bytes(), bytes);
     assert_eq!(fixture.writes(), writes);
 }
 
 /// Propagates corrupt catalog JSON through read, watch and mutation instead of treating it as empty.
-#[test]
-fn corrupt_catalog_json_propagates_without_mutating_bytes() {
+#[tokio::test]
+async fn corrupt_catalog_json_propagates_without_mutating_bytes() {
     for invalid in ["{", "null", "{}", "[1]"] {
         let fixture = StoreFixture::new();
         fixture
@@ -531,24 +531,24 @@ fn corrupt_catalog_json_propagates_without_mutating_bytes() {
                     &stringPreferencesKey("theme_config_known"),
                     invalid.to_string(),
                 )
-            })
+            }).await
             .unwrap();
         let bytes = fixture.bytes();
         let writes = fixture.writes();
         let manager = fixture.manager();
-        assert!(manager.list().is_err());
-        assert!(manager.getActive().is_err());
+        assert!(manager.list().await.is_err());
+        assert!(manager.getActive().await.is_err());
         assert!(manager.watch().first().is_err());
-        assert!(manager.create("New".to_string(), snapshot()).is_err());
-        assert!(manager.useCustomAppearance(snapshot()).is_err());
+        assert!(manager.create("New".to_string(), snapshot()).await.is_err());
+        assert!(manager.useCustomAppearance(snapshot()).await.is_err());
         assert_eq!(fixture.bytes(), bytes);
         assert_eq!(fixture.writes(), writes);
     }
 }
 
 /// Rejects missing snapshot fields, unknown record fields, mismatched IDs and dangling active IDs.
-#[test]
-fn invalid_saved_records_and_selections_are_not_repaired() {
+#[tokio::test]
+async fn invalid_saved_records_and_selections_are_not_repaired() {
     let valid = ThemeConfig {
         id: "known".to_string(),
         name: "Known".to_string(),
@@ -571,11 +571,11 @@ fn invalid_saved_records_and_selections_are_not_repaired() {
             .preferences()
             .edit(|preferences| {
                 preferences.set(&stringPreferencesKey("theme_config_known"), record.clone())
-            })
+            }).await
             .unwrap();
         let before = fixture.bytes();
-        assert!(fixture.manager().list().is_err());
-        assert!(fixture.manager().saveAppearance(snapshot()).is_err());
+        assert!(fixture.manager().list().await.is_err());
+        assert!(fixture.manager().saveAppearance(snapshot()).await.is_err());
         assert_eq!(fixture.bytes(), before);
     }
     for active in ["\"deleted\"", "\"\"", "not JSON", "7"] {
@@ -591,18 +591,18 @@ fn invalid_saved_records_and_selections_are_not_repaired() {
                     &stringPreferencesKey(ACTIVE_THEME_CONFIG_ID_KEY),
                     active.clone(),
                 );
-            })
+            }).await
             .unwrap();
         let before = fixture.bytes();
-        assert!(fixture.manager().getActive().is_err());
-        assert!(fixture.manager().apply(valid.id.clone()).is_err());
+        assert!(fixture.manager().getActive().await.is_err());
+        assert!(fixture.manager().apply(valid.id.clone()).await.is_err());
         assert_eq!(fixture.bytes(), before);
     }
 }
 
 /// Keeps catalog reads available during appearance divergence and permits an explicit synchronized save.
-#[test]
-fn active_ordinary_divergence_allows_catalog_reads_and_appearance_save() {
+#[tokio::test]
+async fn active_ordinary_divergence_allows_catalog_reads_and_appearance_save() {
     for (key, value) in [
         ("use_custom_colors", json!(true)),
         ("theme_mode", json!("dark")),
@@ -611,60 +611,60 @@ fn active_ordinary_divergence_allows_catalog_reads_and_appearance_save() {
     ] {
         let fixture = StoreFixture::new();
         let manager = fixture.manager();
-        let named = manager.create("Named".to_string(), snapshot()).unwrap();
-        manager.apply(named.id.clone()).unwrap();
+        let named = manager.create("Named".to_string(), snapshot()).await.unwrap();
+        manager.apply(named.id.clone()).await.unwrap();
         fixture
             .preferences()
-            .edit(|preferences| preferences.set(&stringPreferencesKey(key), value.clone()))
+            .edit(|preferences| preferences.set(&stringPreferencesKey(key), value.clone())).await
             .unwrap();
         let before = fixture.bytes();
-        assert_eq!(manager.list().unwrap(), vec![named.clone()], "{key}");
-        assert_eq!(manager.get(named.id.clone()).unwrap(), named, "{key}");
-        assert_eq!(manager.getActive().unwrap(), Some(named.clone()), "{key}");
+        assert_eq!(manager.list().await.unwrap(), vec![named.clone()], "{key}");
+        assert_eq!(manager.get(named.id.clone()).await.unwrap(), named, "{key}");
+        assert_eq!(manager.getActive().await.unwrap(), Some(named.clone()), "{key}");
         let state = manager.watch().first().unwrap();
         assert_eq!(state.configs, vec![named.clone()], "{key}");
         assert_eq!(state.activeThemeConfigId, Some(named.id), "{key}");
         assert_eq!(fixture.bytes(), before);
-        let saved = manager.saveAppearance(snapshot()).unwrap().unwrap();
-        assertThemePreferenceSnapshot(&fixture.preferences().data().unwrap(), &saved.snapshot)
+        let saved = manager.saveAppearance(snapshot()).await.unwrap().unwrap();
+        assertThemePreferenceSnapshot(&fixture.preferences().data().await.unwrap(), &saved.snapshot)
             .unwrap();
     }
 }
 
 /// Allows selecting another saved theme even when the previously active appearance differs.
-#[test]
-fn apply_replaces_divergent_active_appearance() {
+#[tokio::test]
+async fn apply_replaces_divergent_active_appearance() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
-    let first = manager.create("First".into(), snapshot()).unwrap();
+    let first = manager.create("First".into(), snapshot()).await.unwrap();
     let second = manager
-        .create("Second".into(), changedSnapshot("fontScale", json!(1.2)))
+        .create("Second".into(), changedSnapshot("fontScale", json!(1.2))).await
         .unwrap();
-    manager.apply(first.id).unwrap();
+    manager.apply(first.id).await.unwrap();
     fixture.preferences().edit(|preferences| {
         preferences.set(&stringPreferencesKey("use_custom_colors"), json!(true));
-    }).unwrap();
+    }).await.unwrap();
 
     let writes = fixture.writes();
-    assert_eq!(manager.apply(second.id.clone()).unwrap(), second);
+    assert_eq!(manager.apply(second.id.clone()).await.unwrap(), second);
     assert_eq!(fixture.writes(), writes + 1);
-    assert_eq!(manager.getActive().unwrap(), Some(second.clone()));
-    assertThemePreferenceSnapshot(&fixture.preferences().data().unwrap(), &second.snapshot).unwrap();
+    assert_eq!(manager.getActive().await.unwrap(), Some(second.clone()));
+    assertThemePreferenceSnapshot(&fixture.preferences().data().await.unwrap(), &second.snapshot).unwrap();
 }
 
 /// Propagates the original write error and keeps both real bytes and the observed state unchanged.
-#[test]
-fn host_write_failure_preserves_committed_state() {
+#[tokio::test]
+async fn host_write_failure_preserves_committed_state() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
-    let named = manager.create("Named".to_string(), snapshot()).unwrap();
+    let named = manager.create("Named".to_string(), snapshot()).await.unwrap();
     let before = fixture.bytes();
     let state = manager.watch().first().unwrap();
     fixture
         .host
         .failPreferenceWrite
         .store(true, Ordering::SeqCst);
-    let error = manager.apply(named.id).unwrap_err();
+    let error = manager.apply(named.id).await.unwrap_err();
     match error {
         PreferencesDataStoreError::Host(error) => {
             assert_eq!(error.message, "injected theme preference write failure")
@@ -676,25 +676,25 @@ fn host_write_failure_preserves_committed_state() {
 }
 
 /// Shares real committed changes across manager instances without sharing catalogs across runtime hosts.
-#[test]
-fn actual_runtime_hosts_isolate_catalogs_and_selection() {
+#[tokio::test]
+async fn actual_runtime_hosts_isolate_catalogs_and_selection() {
     let first = StoreFixture::new();
     let second = StoreFixture::new();
     let named = first
         .manager()
-        .create("First runtime".to_string(), snapshot())
+        .create("First runtime".to_string(), snapshot()).await
         .unwrap();
-    first.manager().apply(named.id.clone()).unwrap();
-    assert_eq!(first.manager().getActive().unwrap(), Some(named.clone()));
-    assert!(second.manager().list().unwrap().is_empty());
-    assert_eq!(second.manager().getActive().unwrap(), None);
-    assert!(second.manager().get(named.id).is_err());
+    first.manager().apply(named.id.clone()).await.unwrap();
+    assert_eq!(first.manager().getActive().await.unwrap(), Some(named.clone()));
+    assert!(second.manager().list().await.unwrap().is_empty());
+    assert_eq!(second.manager().getActive().await.unwrap(), None);
+    assert!(second.manager().get(named.id).await.is_err());
     assert_eq!(second.writes(), 1);
 }
 
 /// Emits one coherent state per shared commit and no state for rejected mutations.
-#[test]
-fn watch_observes_cross_context_commits_once() {
+#[tokio::test]
+async fn watch_observes_cross_context_commits_once() {
     operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
         ThemeObserverScheduler,
     ));
@@ -710,12 +710,12 @@ fn watch_observes_cross_context_commits_once() {
         })
         .unwrap();
     let writer = fixture.manager();
-    let named = writer.create("Watched".to_string(), snapshot()).unwrap();
-    writer.apply(named.id.clone()).unwrap();
+    let named = writer.create("Watched".to_string(), snapshot()).await.unwrap();
+    writer.apply(named.id.clone()).await.unwrap();
     writer
-        .saveAppearance(changedSnapshot("themeMode", json!("dark")))
+        .saveAppearance(changedSnapshot("themeMode", json!("dark"))).await
         .unwrap();
-    assert!(writer.delete(named.id.clone()).is_err());
+    assert!(writer.delete(named.id.clone()).await.is_err());
     {
         let states = observed.lock().unwrap();
         assert_eq!(states.len(), 4);
@@ -728,32 +728,32 @@ fn watch_observes_cross_context_commits_once() {
         );
     }
     subscription.cancel();
-    writer.useCustomAppearance(snapshot()).unwrap();
+    writer.useCustomAppearance(snapshot()).await.unwrap();
     assert_eq!(observed.lock().unwrap().len(), 4);
 }
 
 /// Removes the obsolete ordinary flag in the same apply commit so it cannot override theme_mode.
-#[test]
-fn apply_clears_only_obsolete_ordinary_theme_override() {
+#[tokio::test]
+async fn apply_clears_only_obsolete_ordinary_theme_override() {
     let fixture = StoreFixture::new();
     fixture
         .preferences()
         .edit(|preferences| {
             preferences.set(&stringPreferencesKey("use_system_theme"), json!(true));
             preferences.set(&stringPreferencesKey("app_language"), "en".to_string());
-        })
+        }).await
         .unwrap();
     let manager = fixture.manager();
     let named = manager
         .create(
             "Dark".to_string(),
             changedSnapshot("themeMode", json!("dark")),
-        )
+        ).await
         .unwrap();
     let writes = fixture.writes();
-    manager.apply(named.id).unwrap();
+    manager.apply(named.id).await.unwrap();
     assert_eq!(fixture.writes(), writes + 1);
-    let ordinary = fixture.preferences().data().unwrap();
+    let ordinary = fixture.preferences().data().await.unwrap();
     assert!(ordinary
         .get(&stringPreferencesKey("use_system_theme"))
         .is_none());
@@ -768,20 +768,20 @@ fn apply_clears_only_obsolete_ordinary_theme_override() {
 }
 
 /// Keeps partial edits, saved configuration and ordinary appearance in a single real preference commit.
-#[test]
-fn partial_appearance_edits_update_only_the_active_named_configuration() {
+#[tokio::test]
+async fn partial_appearance_edits_update_only_the_active_named_configuration() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
-    let first = manager.create("First".to_string(), snapshot()).unwrap();
-    let second = manager.create("Second".to_string(), snapshot()).unwrap();
-    manager.apply(first.id.clone()).unwrap();
+    let first = manager.create("First".to_string(), snapshot()).await.unwrap();
+    let second = manager.create("Second".to_string(), snapshot()).await.unwrap();
+    manager.apply(first.id.clone()).await.unwrap();
     let writes = fixture.writes();
     let changed = manager
         .patchAppearance(
             snapshot(),
             BTreeMap::from([("font_scale".to_string(), json!(1.2))]),
             vec![],
-        )
+        ).await
         .unwrap()
         .unwrap();
     assert_eq!(fixture.writes(), writes + 1);
@@ -793,26 +793,26 @@ fn partial_appearance_edits_update_only_the_active_named_configuration() {
             snapshot(),
             BTreeMap::from([("theme_mode".to_string(), json!("dark"))]),
             vec![],
-        )
+        ).await
         .unwrap();
-    let current = fixture.manager().getActive().unwrap().unwrap();
+    let current = fixture.manager().getActive().await.unwrap().unwrap();
     assert_eq!(current.snapshot["fontScale"], json!(1.2));
     assert_eq!(current.snapshot["themeMode"], json!("dark"));
-    assert_eq!(manager.get(second.id.clone()).unwrap(), second);
-    manager.apply(second.id.clone()).unwrap();
-    let restored = manager.apply(first.id.clone()).unwrap();
+    assert_eq!(manager.get(second.id.clone()).await.unwrap(), second);
+    manager.apply(second.id.clone()).await.unwrap();
+    let restored = manager.apply(first.id.clone()).await.unwrap();
     assert_eq!(restored.snapshot, current.snapshot);
-    assertThemePreferenceSnapshot(&fixture.preferences().data().unwrap(), &current.snapshot)
+    assertThemePreferenceSnapshot(&fixture.preferences().data().await.unwrap(), &current.snapshot)
         .unwrap();
 }
 
 /// Rejects malformed edits before storage writes and retains the original active configuration.
-#[test]
-fn partial_appearance_rejects_invalid_fields_and_values_without_writing() {
+#[tokio::test]
+async fn partial_appearance_rejects_invalid_fields_and_values_without_writing() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
-    let config = manager.create("Strict".to_string(), snapshot()).unwrap();
-    manager.apply(config.id.clone()).unwrap();
+    let config = manager.create("Strict".to_string(), snapshot()).await.unwrap();
+    manager.apply(config.id.clone()).await.unwrap();
     let before = fixture.bytes();
     for values in [
         BTreeMap::from([("theme_configs".to_string(), json!("[]"))]),
@@ -820,7 +820,7 @@ fn partial_appearance_rejects_invalid_fields_and_values_without_writing() {
         BTreeMap::from([("font_scale".to_string(), json!(9))]),
         BTreeMap::from([("theme_mode".to_string(), json!("unknown"))]),
     ] {
-        assert!(manager.patchAppearance(snapshot(), values, vec![]).is_err());
+        assert!(manager.patchAppearance(snapshot(), values, vec![]).await.is_err());
         assert_eq!(fixture.bytes(), before);
     }
     assert!(manager
@@ -828,21 +828,21 @@ fn partial_appearance_rejects_invalid_fields_and_values_without_writing() {
             snapshot(),
             BTreeMap::from([("font_scale".to_string(), json!(1.1))]),
             vec!["font_scale".to_string()]
-        )
+        ).await
         .is_err());
-    assert_eq!(manager.getActive().unwrap().unwrap().id, config.id);
+    assert_eq!(manager.getActive().await.unwrap().unwrap().id, config.id);
 }
 
 /// Resets explicitly requested fields to their declared initial values while retaining other appearance and preference data.
-#[test]
-fn partial_appearance_reset_preserves_unrelated_values_and_renaming_preserves_edits() {
+#[tokio::test]
+async fn partial_appearance_reset_preserves_unrelated_values_and_renaming_preserves_edits() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     let initial = snapshot();
     let config = manager
-        .create("Original".to_string(), initial.clone())
+        .create("Original".to_string(), initial.clone()).await
         .unwrap();
-    manager.apply(config.id.clone()).unwrap();
+    manager.apply(config.id.clone()).await.unwrap();
     manager
         .patchAppearance(
             initial.clone(),
@@ -854,14 +854,14 @@ fn partial_appearance_reset_preserves_unrelated_values_and_renaming_preserves_ed
                 ),
             ]),
             vec![],
-        )
+        ).await
         .unwrap();
     let reset = manager
         .patchAppearance(
             initial.clone(),
             BTreeMap::new(),
             vec!["font_scale".to_string()],
-        )
+        ).await
         .unwrap()
         .unwrap();
     assert_eq!(reset.snapshot["fontScale"], initial["fontScale"]);
@@ -870,16 +870,16 @@ fn partial_appearance_reset_preserves_unrelated_values_and_renaming_preserves_ed
         json!("host:///avatars/user.png")
     );
     let renamed = manager
-        .rename(config.id.clone(), "Renamed".to_string())
+        .rename(config.id.clone(), "Renamed".to_string()).await
         .unwrap();
     assert_eq!(renamed.snapshot, reset.snapshot);
     assert_eq!(renamed.name, "Renamed");
-    assert_eq!(manager.getActive().unwrap().unwrap(), renamed);
+    assert_eq!(manager.getActive().await.unwrap().unwrap(), renamed);
 }
 
 /// Initializes only explicit custom appearance without manufacturing a saved configuration or active selection.
-#[test]
-fn partial_appearance_without_a_selected_configuration_keeps_an_empty_catalog() {
+#[tokio::test]
+async fn partial_appearance_without_a_selected_configuration_keeps_an_empty_catalog() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     assert!(manager
@@ -887,12 +887,12 @@ fn partial_appearance_without_a_selected_configuration_keeps_an_empty_catalog() 
             snapshot(),
             BTreeMap::from([("theme_mode".to_string(), json!("light"))]),
             vec![]
-        )
+        ).await
         .unwrap()
         .is_none());
-    assert!(manager.list().unwrap().is_empty());
-    assert!(manager.getActive().unwrap().is_none());
-    let preferences = fixture.preferences().data().unwrap();
+    assert!(manager.list().await.unwrap().is_empty());
+    assert!(manager.getActive().await.unwrap().is_none());
+    let preferences = fixture.preferences().data().await.unwrap();
     assert_eq!(
         preferences.get(&stringPreferencesKey("theme_mode")),
         Some(&json!("light"))
@@ -958,16 +958,16 @@ impl operit_host_api::HostRuntimeTaskSchedulerHost for ThemeObserverScheduler {
 }
 
 /// Migrates known user values in version one while preserving ordinary strings exactly.
-#[test]
-fn user_schema_one_migration_preserves_declared_native_types() {
+#[tokio::test]
+async fn user_schema_one_migration_preserves_declared_native_types() {
     let fixture = StoreFixture::new();
     fixture.host.writeBytes(OperitPaths::USER_PREFERENCES_PATH,&serde_json::to_vec(&json!({
         "__operit_preferences_schema_version":"1", "font_scale":"1.25", "use_custom_colors":"true", "custom_primary_color":"4278190080",
         "long_pasted_text_input_enabled":"false", "long_pasted_text_input_threshold":"5000", "theme_configs":"[]", "active_theme_config_id":"null", "app_language":"true"
     })).unwrap()).unwrap();
     let preferences = fixture.preferences();
-    let values = preferences.data().unwrap();
-    assert_eq!(preferences.schemaVersion().unwrap(), 5);
+    let values = preferences.data().await.unwrap();
+    assert_eq!(preferences.schemaVersion().await.unwrap(), 5);
     assert_eq!(
         values.get(&stringPreferencesKey("font_scale")),
         Some(&json!(1.25))
@@ -1003,16 +1003,16 @@ fn user_schema_one_migration_preserves_declared_native_types() {
 }
 
 /// Migrates only API-owned boolean, counter, and map values without guessing text values.
-#[test]
-fn api_schema_one_migration_preserves_declared_native_types() {
+#[tokio::test]
+async fn api_schema_one_migration_preserves_declared_native_types() {
     let fixture = StoreFixture::new();
     fixture.host.writeBytes(OperitPaths::API_PREFERENCES_PATH,&serde_json::to_vec(&json!({
         "__operit_preferences_schema_version":"1", "enable_tools":"false", "token_input_test":"23", "mcp_startup_timeout_seconds":"15",
         "feature_toggles_json":"{\"feature\":true}", "tool_prompt_visibility_json":"{\"tool\":false}", "api_key":"false"
     })).unwrap()).unwrap();
     let store = super::super::ApiPreferences::ApiPreferences::store(fixture.host.clone());
-    let values = store.data().unwrap();
-    assert_eq!(store.schemaVersion().unwrap(), 3);
+    let values = store.data().await.unwrap();
+    assert_eq!(store.schemaVersion().await.unwrap(), 3);
     assert_eq!(
         values.get(&stringPreferencesKey("enable_tools")),
         Some(&json!(false))
@@ -1040,40 +1040,40 @@ fn api_schema_one_migration_preserves_declared_native_types() {
 }
 
 /// Keeps new input appearance fields in ordinary preferences and active saved configurations.
-#[test]
-fn input_appearance_extensions_share_atomic_named_theme_commits() {
+#[tokio::test]
+async fn input_appearance_extensions_share_atomic_named_theme_commits() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     let mut initial = snapshot();
     initial.insert("inputBackgroundColor".into(), Value::Null);
     initial.insert("inputSendAsset".into(), Value::Null);
     initial.insert("inputSendAssetSize".into(), json!(26.0));
-    let saved = manager.create("Shared input appearance".into(), initial.clone()).unwrap();
-    manager.apply(saved.id.clone()).unwrap();
+    let saved = manager.create("Shared input appearance".into(), initial.clone()).await.unwrap();
+    manager.apply(saved.id.clone()).await.unwrap();
     let before = fixture.writes();
     manager.patchAppearance(initial.clone(), BTreeMap::from([
         ("input_background_color".into(), json!(0xff123456u32)),
         ("input_send_asset".into(), json!("host:///icons/send.svg")),
         ("input_send_asset_size".into(), json!(30.0)),
-    ]), Vec::new()).unwrap();
+    ]), Vec::new()).await.unwrap();
     assert_eq!(fixture.writes(), before + 1);
-    let preferences = fixture.preferences().data().unwrap();
+    let preferences = fixture.preferences().data().await.unwrap();
     assert_eq!(preferences.get(&stringPreferencesKey("input_send_asset")), Some(&json!("host:///icons/send.svg")));
-    let updated = manager.get(saved.id).unwrap();
+    let updated = manager.get(saved.id).await.unwrap();
     assert_eq!(updated.snapshot["inputBackgroundColor"], json!(0xff123456u32));
     assert_eq!(updated.snapshot["inputSendAssetSize"], json!(30.0));
     validateThemePreferenceSnapshot(&snapshot()).unwrap();
 }
 
 /// Clears every extended template field when applying an original 78-field configuration.
-#[test]
-fn released_named_theme_clears_previous_template_input_preferences() {
+#[tokio::test]
+async fn released_named_theme_clears_previous_template_input_preferences() {
     use super::super::ThemePreferenceSnapshot::{EXTENDED_SNAPSHOT_FIELDS, FieldKind};
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     let mut released_snapshot = snapshot();
     released_snapshot.remove("chatContentHorizontalPadding");
-    let released = manager.create("Released appearance".into(), released_snapshot).unwrap();
+    let released = manager.create("Released appearance".into(), released_snapshot).await.unwrap();
     let visual: Value = serde_json::from_slice(&operit_plugin_theme::normalize_draft(b"{}").unwrap().canonical_bytes()).unwrap();
     let mut extended_values = BTreeMap::new();
     for field in EXTENDED_SNAPSHOT_FIELDS {
@@ -1092,9 +1092,9 @@ fn released_named_theme_clears_previous_template_input_preferences() {
             preferences.set(&stringPreferencesKey(field.preference_key), extended_values[field.preference_key].clone());
         }
         preferences.set(&stringPreferencesKey("unrelated_setting"), json!("untouched"));
-    }).unwrap();
-    manager.apply(released.id).unwrap();
-    let preferences = fixture.preferences().data().unwrap();
+    }).await.unwrap();
+    manager.apply(released.id).await.unwrap();
+    let preferences = fixture.preferences().data().await.unwrap();
     for field in EXTENDED_SNAPSHOT_FIELDS {
         assert!(preferences.get(&stringPreferencesKey(field.preference_key)).is_none(), "{}", field.preference_key);
     }
@@ -1102,8 +1102,8 @@ fn released_named_theme_clears_previous_template_input_preferences() {
 }
 
 /// Preserves copied complete palettes independently and clears them when applying a released seed configuration.
-#[test]
-fn copied_template_palette_survives_configuration_inheritance() {
+#[tokio::test]
+async fn copied_template_palette_survives_configuration_inheritance() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     let draft = operit_plugin_theme::normalize_draft(b"{}").unwrap();
@@ -1111,54 +1111,54 @@ fn copied_template_palette_survives_configuration_inheritance() {
     let palette = json!(serde_json::to_string(&visual["palette"]).unwrap());
     let mut template = snapshot();
     template.insert("themePaletteJson".into(), palette.clone());
-    let original = manager.create("Template copy".into(), template.clone()).unwrap();
-    manager.apply(original.id.clone()).unwrap();
-    let inherited = manager.create("Inherited copy".into(), manager.get(original.id.clone()).unwrap().snapshot).unwrap();
-    manager.apply(inherited.id).unwrap();
-    assert_eq!(manager.get(original.id).unwrap().snapshot, template);
-    assert_eq!(fixture.preferences().data().unwrap().get(&stringPreferencesKey("theme_palette_json")), Some(&palette));
-    let released = manager.create("Released appearance".into(), snapshot()).unwrap();
-    manager.apply(released.id).unwrap();
-    assert!(fixture.preferences().data().unwrap().get(&stringPreferencesKey("theme_palette_json")).is_none());
+    let original = manager.create("Template copy".into(), template.clone()).await.unwrap();
+    manager.apply(original.id.clone()).await.unwrap();
+    let inherited = manager.create("Inherited copy".into(), manager.get(original.id.clone()).await.unwrap().snapshot).await.unwrap();
+    manager.apply(inherited.id).await.unwrap();
+    assert_eq!(manager.get(original.id).await.unwrap().snapshot, template);
+    assert_eq!(fixture.preferences().data().await.unwrap().get(&stringPreferencesKey("theme_palette_json")), Some(&palette));
+    let released = manager.create("Released appearance".into(), snapshot()).await.unwrap();
+    manager.apply(released.id).await.unwrap();
+    assert!(fixture.preferences().data().await.unwrap().get(&stringPreferencesKey("theme_palette_json")).is_none());
 }
 
 /// Rejects malformed copied palettes before any ordinary preference mutation.
-#[test]
-fn malformed_configuration_palette_is_rejected_without_writes() {
+#[tokio::test]
+async fn malformed_configuration_palette_is_rejected_without_writes() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     let writes = fixture.writes();
     for palette in ["not json", "{}", r#"{"light":{},"dark":{}}"#] {
         let mut config = snapshot();
         config.insert("themePaletteJson".into(), json!(palette));
-        assert!(manager.create("Invalid palette".into(), config).is_err());
+        assert!(manager.create("Invalid palette".into(), config).await.is_err());
     }
     assert_eq!(fixture.writes(), writes);
 }
 
 /// Explicit replacement repairs invalid ordinary appearance without modifying valid saved configurations.
-#[test]
-fn explicit_custom_appearance_repairs_invalid_preferences_and_preserves_catalog() {
+#[tokio::test]
+async fn explicit_custom_appearance_repairs_invalid_preferences_and_preserves_catalog() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
-    let saved = manager.create("Saved appearance".into(), snapshot()).unwrap();
-    manager.apply(saved.id.clone()).unwrap();
+    let saved = manager.create("Saved appearance".into(), snapshot()).await.unwrap();
+    manager.apply(saved.id.clone()).await.unwrap();
     fixture.preferences().edit(|preferences| {
         preferences.set(&stringPreferencesKey("font_scale"), json!("invalid"));
-    }).unwrap();
-    assert_eq!(manager.list().unwrap(), vec![saved.clone()]);
+    }).await.unwrap();
+    assert_eq!(manager.list().await.unwrap(), vec![saved.clone()]);
     let writes = fixture.writes();
-    manager.useCustomAppearance(snapshot()).unwrap();
+    manager.useCustomAppearance(snapshot()).await.unwrap();
     assert_eq!(fixture.writes(), writes + 1);
-    assert_eq!(manager.get(saved.id.clone()).unwrap(), saved);
-    assert!(manager.getActive().unwrap().is_none());
-    assert_eq!(fixture.preferences().data().unwrap().get(&stringPreferencesKey("font_scale")), Some(&snapshot()["fontScale"]));
+    assert_eq!(manager.get(saved.id.clone()).await.unwrap(), saved);
+    assert!(manager.getActive().await.unwrap().is_none());
+    assert_eq!(fixture.preferences().data().await.unwrap().get(&stringPreferencesKey("font_scale")), Some(&snapshot()["fontScale"]));
 }
 
 
 /// Migrates through the user preferences owner before any theme manager is opened.
-#[test]
-fn user_schema_two_migration_preserves_records_and_active_appearance() {
+#[tokio::test]
+async fn user_schema_two_migration_preserves_records_and_active_appearance() {
     let fixture = StoreFixture::new();
     let first = ThemeConfig {
         id: Uuid::new_v4().to_string(), name: "First".into(), snapshot: snapshot(),
@@ -1175,13 +1175,13 @@ fn user_schema_two_migration_preserves_records_and_active_appearance() {
     writeThemePreferenceSnapshot(&mut saved, &second.snapshot).unwrap();
     fixture.host.writeBytes(OperitPaths::USER_PREFERENCES_PATH, &serde_json::to_vec(&saved).unwrap()).unwrap();
     let writes = fixture.writes();
-    let entries = fixture.preferences().data().unwrap();
+    let entries = fixture.preferences().data().await.unwrap();
     assert_eq!(fixture.writes(), writes + 1);
     assert_eq!(entries.get(&stringPreferencesKey("__operit_preferences_schema_version")), Some(&json!(5)));
     let migratedBytes = fixture.bytes();
     let manager = fixture.manager();
-    assert_eq!(manager.list().unwrap(), vec![first.clone(), second.clone()]);
-    assert_eq!(manager.getActive().unwrap(), Some(second.clone()));
+    assert_eq!(manager.list().await.unwrap(), vec![first.clone(), second.clone()]);
+    assert_eq!(manager.getActive().await.unwrap(), Some(second.clone()));
     assert_eq!(fixture.writes(), writes + 1);
     assert_eq!(fixture.bytes(), migratedBytes);
     assert!(!entries.contains(&stringPreferencesKey("theme_configs")));
@@ -1190,8 +1190,8 @@ fn user_schema_two_migration_preserves_records_and_active_appearance() {
 }
 
 /// Splits released chat styles in both active preferences and saved themes without replacing explicit role values.
-#[test]
-fn user_schema_four_migration_preserves_chat_styles_and_saved_themes() {
+#[tokio::test]
+async fn user_schema_four_migration_preserves_chat_styles_and_saved_themes() {
     for style in ["cursor", "bubble"] {
         for (user, ai) in [
             (None, None),
@@ -1236,8 +1236,8 @@ fn user_schema_four_migration_preserves_chat_styles_and_saved_themes() {
                 .unwrap();
             let writes = fixture.writes();
 
-            let values = fixture.preferences().data().unwrap();
-            assert_eq!(fixture.preferences().schemaVersion().unwrap(), 5);
+            let values = fixture.preferences().data().await.unwrap();
+            assert_eq!(fixture.preferences().schemaVersion().await.unwrap(), 5);
             assert_eq!(
                 values.get(&stringPreferencesKey("user_chat_style")),
                 Some(&json!(user.unwrap_or(style)))
@@ -1258,14 +1258,14 @@ fn user_schema_four_migration_preserves_chat_styles_and_saved_themes() {
                 .insert("aiChatStyle".into(), json!(ai.unwrap_or(style)));
             assert_eq!(values.get(&record_key), Some(&json!(expected)));
             assert_eq!(
-                fixture.manager().getActive().unwrap(),
+                fixture.manager().getActive().await.unwrap(),
                 Some(expected.clone())
             );
-            fixture.manager().apply(expected.id.clone()).unwrap();
-            assert_eq!(fixture.manager().getActive().unwrap(), Some(expected));
+            fixture.manager().apply(expected.id.clone()).await.unwrap();
+            assert_eq!(fixture.manager().getActive().await.unwrap(), Some(expected));
             assert_eq!(fixture.writes(), writes + 1);
             let committed = fixture.bytes();
-            fixture.preferences().data().unwrap();
+            fixture.preferences().data().await.unwrap();
             assert_eq!(fixture.bytes(), committed);
             assert_eq!(fixture.writes(), writes + 1);
         }
@@ -1273,8 +1273,8 @@ fn user_schema_four_migration_preserves_chat_styles_and_saved_themes() {
 }
 
 /// Leaves unset role fields unset when no released style exists.
-#[test]
-fn user_schema_four_migration_does_not_invent_chat_style_preferences() {
+#[tokio::test]
+async fn user_schema_four_migration_does_not_invent_chat_style_preferences() {
     let fixture = StoreFixture::new();
     fixture
         .host
@@ -1287,8 +1287,8 @@ fn user_schema_four_migration_does_not_invent_chat_style_preferences() {
             .unwrap(),
         )
         .unwrap();
-    let values = fixture.preferences().data().unwrap();
-    assert_eq!(fixture.preferences().schemaVersion().unwrap(), 5);
+    let values = fixture.preferences().data().await.unwrap();
+    assert_eq!(fixture.preferences().schemaVersion().await.unwrap(), 5);
     assert_eq!(
         values.get(&stringPreferencesKey("user_chat_style")),
         Some(&json!("bubble"))
@@ -1297,8 +1297,8 @@ fn user_schema_four_migration_does_not_invent_chat_style_preferences() {
 }
 
 /// Rejects an invalid saved style without committing any part of the version upgrade.
-#[test]
-fn user_schema_four_migration_is_atomic_when_saved_theme_is_invalid() {
+#[tokio::test]
+async fn user_schema_four_migration_is_atomic_when_saved_theme_is_invalid() {
     let fixture = StoreFixture::new();
     let invalid = ThemeConfig {
         id: "invalid-chat-style".into(),
@@ -1321,14 +1321,14 @@ fn user_schema_four_migration_is_atomic_when_saved_theme_is_invalid() {
         .unwrap();
     let original = fixture.bytes();
     let writes = fixture.writes();
-    assert!(fixture.preferences().data().is_err());
+    assert!(fixture.preferences().data().await.is_err());
     assert_eq!(fixture.bytes(), original);
     assert_eq!(fixture.writes(), writes);
 }
 
 /// Migrates synchronized state without changing its business revision or coverage.
-#[test]
-fn user_schema_four_sync_snapshot_migrates_chat_styles_and_saved_themes() {
+#[tokio::test]
+async fn user_schema_four_sync_snapshot_migrates_chat_styles_and_saved_themes() {
     use operit_store::SyncOperationStore::{SyncClock, SyncOperationStore};
     use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 
@@ -1356,19 +1356,19 @@ fn user_schema_four_sync_snapshot_migrates_chat_styles_and_saved_themes() {
                 &stringPreferencesKey("theme_config_synced-chat-style"),
                 json!(old),
             );
-        })
+        }).await
         .unwrap();
     let journal = SyncOperationStore::new(fixture.host.clone(), RUNTIME_SYNC_DIR_PATH);
     let history = journal
-        .operationsSince(&SyncClock::empty(), &["preferences".into()], 512)
+        .operationsSince(&SyncClock::empty(), &["preferences".into()], 512).await
         .unwrap();
-    let before = legacy.syncSnapshot().unwrap();
+    let before = legacy.syncSnapshot().await.unwrap();
     let preferences = fixture.preferences();
-    let migrated = preferences.syncSnapshot().unwrap();
+    let migrated = preferences.syncSnapshot().await.unwrap();
     assert_eq!(migrated.data.owner.format, 5);
     assert_eq!(migrated.data.revision, before.data.revision);
     assert_eq!(migrated.covered, before.covered);
-    let values = preferences.data().unwrap();
+    let values = preferences.data().await.unwrap();
     assert_eq!(
         values.get(&stringPreferencesKey("user_chat_style")),
         Some(&json!("cursor"))
@@ -1385,15 +1385,15 @@ fn user_schema_four_sync_snapshot_migrates_chat_styles_and_saved_themes() {
     assert_eq!(config.snapshot["aiChatStyle"], json!("bubble"));
     assert_eq!(
         journal
-            .operationsSince(&SyncClock::empty(), &["preferences".into()], 512)
+            .operationsSince(&SyncClock::empty(), &["preferences".into()], 512).await
             .unwrap(),
         history
     );
 }
 
 /// Keeps the schema-two file intact when catalog migration rejects conflicting or invalid records.
-#[test]
-fn user_schema_two_migration_rejects_invalid_catalogs_without_persisting_changes() {
+#[tokio::test]
+async fn user_schema_two_migration_rejects_invalid_catalogs_without_persisting_changes() {
     let first = ThemeConfig {
         id: Uuid::new_v4().to_string(),
         name: "First".into(),
@@ -1429,38 +1429,38 @@ fn user_schema_two_migration_rejects_invalid_catalogs_without_persisting_changes
         fixture.host.writeBytes(OperitPaths::USER_PREFERENCES_PATH, &original).unwrap();
         let writes = fixture.writes();
         let store = fixture.preferences();
-        assert!(store.data().is_err());
+        assert!(store.data().await.is_err());
         assert_eq!(fixture.writes(), writes);
         assert_eq!(fixture.bytes(), original);
-        assert!(store.data().is_err());
+        assert!(store.data().await.is_err());
         assert_eq!(fixture.bytes(), original);
     }
 }
 
 /// Keeps two independently synchronized themes instead of replacing a shared catalog array.
-#[test]
-fn synchronized_themes_preserve_independent_identity_records() {
+#[tokio::test]
+async fn synchronized_themes_preserve_independent_identity_records() {
     use operit_store::SyncOperationStore::{SyncClock, SyncOperationStore};
     use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
     let source = StoreFixture::new();
     let target = StoreFixture::new();
     let first = source
         .manager()
-        .create("Shared name".into(), snapshot())
+        .create("Shared name".into(), snapshot()).await
         .unwrap();
     let second = target
         .manager()
         .create(
             "Shared name".into(),
             changedSnapshot("fontScale", json!(1.2)),
-        )
+        ).await
         .unwrap();
     let sourceJournal = SyncOperationStore::new(source.host.clone(), RUNTIME_SYNC_DIR_PATH);
     let targetJournal = SyncOperationStore::new(target.host.clone(), RUNTIME_SYNC_DIR_PATH);
     let operations = sourceJournal
-        .operationsSince(&SyncClock::empty(), &["preferences".into()], 512)
+        .operationsSince(&SyncClock::empty(), &["preferences".into()], 512).await
         .unwrap();
-    let history = targetJournal.preferenceHistory().unwrap();
+    let history = targetJournal.preferenceHistory().await.unwrap();
     operit_store::PreferenceMerge::applyOperations(
         target.host.clone(),
         &crate::data::preferences::PreferenceSpaceMerge::schema(),
@@ -1468,11 +1468,12 @@ fn synchronized_themes_preserve_independent_identity_records() {
         &operations,
         |_, _| true,
     )
+    .await
     .unwrap();
     let manager = target.manager();
-    assert_eq!(manager.list().unwrap().len(), 2);
-    let mut mergedFirst = manager.get(first.id.clone()).unwrap();
-    let mut mergedSecond = manager.get(second.id.clone()).unwrap();
+    assert_eq!(manager.list().await.unwrap().len(), 2);
+    let mut mergedFirst = manager.get(first.id.clone()).await.unwrap();
+    let mut mergedSecond = manager.get(second.id.clone()).await.unwrap();
     // The shared catalog resolves duplicate display names while preserving
     // both identities, snapshots, and timestamps.
     let mut names = vec![mergedFirst.name.clone(), mergedSecond.name.clone()];
@@ -1485,8 +1486,8 @@ fn synchronized_themes_preserve_independent_identity_records() {
 }
 
 /// Repairs installed schema-one, schema-two and schema-three color representations before any active-theme validation.
-#[test]
-fn legacy_color_migration_covers_existing_user_schema_versions() {
+#[tokio::test]
+async fn legacy_color_migration_covers_existing_user_schema_versions() {
     use super::super::ThemePreferenceSnapshot::{snapshotFields, FieldKind};
     for version in [1, 2, 3] {
         let fixture = StoreFixture::new();
@@ -1546,8 +1547,8 @@ fn legacy_color_migration_covers_existing_user_schema_versions() {
                 &serde_json::to_vec(&saved).unwrap(),
             )
             .unwrap();
-        let entries = fixture.preferences().data().unwrap();
-        assert_eq!(fixture.preferences().schemaVersion().unwrap(), 5);
+        let entries = fixture.preferences().data().await.unwrap();
+        assert_eq!(fixture.preferences().schemaVersion().await.unwrap(), 5);
         let mut expected = old;
         expected.snapshot.remove("retiredHistoricalSetting");
         for field in snapshotFields().filter(|field| matches!(field.kind, FieldKind::OptionalColor))
@@ -1561,8 +1562,8 @@ fn legacy_color_migration_covers_existing_user_schema_versions() {
             );
         }
         let manager = fixture.manager();
-        assert_eq!(manager.getActive().unwrap(), Some(expected.clone()));
-        assert_eq!(manager.get(expected.id.clone()).unwrap(), expected);
+        assert_eq!(manager.getActive().await.unwrap(), Some(expected.clone()));
+        assert_eq!(manager.get(expected.id.clone()).await.unwrap(), expected);
         assert_eq!(
             entries.get(&stringPreferencesKey("unrelated")),
             Some(&json!({"keep":true}))
@@ -1571,7 +1572,7 @@ fn legacy_color_migration_covers_existing_user_schema_versions() {
             .get(&stringPreferencesKey("theme_configs"))
             .is_none());
         let committed = fixture.bytes();
-        fixture.preferences().data().unwrap();
+        fixture.preferences().data().await.unwrap();
         assert_eq!(fixture.bytes(), committed);
     }
 }
@@ -1608,8 +1609,8 @@ fn legacy_color_conversion_checks_exact_bit_width() {
 }
 
 /// Migrates all 78 fields emitted by the October 8 writer (425074726), including already installed schema markers.
-#[test]
-fn october_eighth_preferences_migrate_all_released_field_types() {
+#[tokio::test]
+async fn october_eighth_preferences_migrate_all_released_field_types() {
     let released: Value =
         serde_json::from_str(include_str!("theme_preferences_oct08_fixture.json")).unwrap();
     let mut expected: BTreeMap<String, Value> =
@@ -1632,63 +1633,63 @@ fn october_eighth_preferences_migrate_all_released_field_types() {
             .unwrap();
         let initial_writes = fixture.writes();
         let preferences = fixture.preferences();
-        let migrated = preferences.data().unwrap();
-        assert_eq!(preferences.schemaVersion().unwrap(), 5);
+        let migrated = preferences.data().await.unwrap();
+        assert_eq!(preferences.schemaVersion().await.unwrap(), 5);
         assert_eq!(
             readThemePreferenceSnapshot(&migrated, &snapshot()).unwrap(),
             expected
         );
         assert_eq!(fixture.writes(), initial_writes + 1);
         let committed = fixture.bytes();
-        preferences.data().unwrap();
+        preferences.data().await.unwrap();
         assert_eq!(fixture.bytes(), committed);
         assert_eq!(fixture.writes(), initial_writes + 1);
     }
 }
 
 /// The mode shortcut updates only the selected theme, and switching restores each theme's mode.
-#[test]
-fn mode_shortcut_edits_only_the_selected_theme() {
+#[tokio::test]
+async fn mode_shortcut_edits_only_the_selected_theme() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     let light = manager
-        .create("Light".into(), changedSnapshot("themeMode", json!("light")))
+        .create("Light".into(), changedSnapshot("themeMode", json!("light"))).await
         .unwrap();
     let dark = manager
-        .create("Dark".into(), changedSnapshot("themeMode", json!("dark")))
+        .create("Dark".into(), changedSnapshot("themeMode", json!("dark"))).await
         .unwrap();
-    manager.apply(light.id.clone()).unwrap();
+    manager.apply(light.id.clone()).await.unwrap();
     let edited = manager
         .patchAppearance(
             snapshot(),
             BTreeMap::from([("theme_mode".into(), json!("system"))]),
             vec![],
-        )
+        ).await
         .unwrap()
         .unwrap();
     assert_eq!(edited.id, light.id);
     assert_eq!(edited.snapshot["themeMode"], json!("system"));
-    assert_eq!(manager.get(dark.id.clone()).unwrap(), dark);
-    manager.apply(dark.id.clone()).unwrap();
+    assert_eq!(manager.get(dark.id.clone()).await.unwrap(), dark);
+    manager.apply(dark.id.clone()).await.unwrap();
     assert_eq!(
-        manager.getActive().unwrap().unwrap().snapshot["themeMode"],
+        manager.getActive().await.unwrap().unwrap().snapshot["themeMode"],
         json!("dark")
     );
-    manager.apply(light.id).unwrap();
+    manager.apply(light.id).await.unwrap();
     assert_eq!(
-        manager.getActive().unwrap().unwrap().snapshot["themeMode"],
+        manager.getActive().await.unwrap().unwrap().snapshot["themeMode"],
         json!("system")
     );
 }
 
 /// Runs the versioned startup migration against the same real storage host as the owner.
-fn migrateAppearance(fixture: &StoreFixture) -> Result<(), PreferencesDataStoreError> {
-    super::super::ThemeAppearanceMigration::migrate(fixture.host.clone())
+async fn migrateAppearance(fixture: &StoreFixture) -> Result<(), PreferencesDataStoreError> {
+    super::super::ThemeAppearanceMigration::migrate(fixture.host.clone()).await
 }
 
 /// Startup saves the old appearance and its migration version together; reads never create themes.
-#[test]
-fn startup_appearance_migration_preserves_background_and_runs_once() {
+#[tokio::test]
+async fn startup_appearance_migration_preserves_background_and_runs_once() {
     let fixture = StoreFixture::new();
     let preferences = fixture.preferences();
     preferences
@@ -1702,14 +1703,14 @@ fn startup_appearance_migration_preserves_background_and_runs_once() {
             values.set(&stringPreferencesKey("background_image_opacity"), 0.8);
             values.set(&stringPreferencesKey("app_language"), "zh-CN");
             values.set(&stringPreferencesKey("unrelated_setting"), "keep");
-        })
+        }).await
         .unwrap();
     let writes = fixture.writes();
-    assert!(fixture.manager().list().unwrap().is_empty());
+    assert!(fixture.manager().list().await.unwrap().is_empty());
     assert_eq!(fixture.writes(), writes);
-    migrateAppearance(&fixture).unwrap();
+    migrateAppearance(&fixture).await.unwrap();
     let manager = fixture.manager();
-    let active = manager.getActive().unwrap().unwrap();
+    let active = manager.getActive().await.unwrap().unwrap();
     assert_eq!(active.name, "默认主题");
     assert_eq!(active.snapshot["themeMode"], json!("dark"));
     assert_eq!(
@@ -1717,8 +1718,8 @@ fn startup_appearance_migration_preserves_background_and_runs_once() {
         json!("theme-media/forest.png")
     );
     assert_eq!(active.snapshot["backgroundImageOpacity"], json!(0.8));
-    assert_eq!(manager.list().unwrap(), vec![active.clone()]);
-    let values = preferences.data().unwrap();
+    assert_eq!(manager.list().await.unwrap(), vec![active.clone()]);
+    let values = preferences.data().await.unwrap();
     assertThemePreferenceSnapshot(&values, &active.snapshot).unwrap();
     assert_eq!(
         values.get(&stringPreferencesKey("theme_appearance_migration_version")),
@@ -1731,125 +1732,131 @@ fn startup_appearance_migration_preserves_background_and_runs_once() {
     assert_eq!(fixture.writes(), writes + 1);
     let bytes = fixture.bytes();
     for _ in 0..2 {
-        migrateAppearance(&fixture).unwrap();
+        migrateAppearance(&fixture).await.unwrap();
     }
-    assert_eq!(fixture.manager().getActive().unwrap(), Some(active));
+    assert_eq!(fixture.manager().getActive().await.unwrap(), Some(active));
     assert_eq!(fixture.bytes(), bytes);
     assert_eq!(fixture.writes(), writes + 1);
 }
 
 /// New installs get an ordinary theme during startup, and concurrent starts cannot duplicate it.
-#[test]
-fn startup_appearance_migration_initializes_fresh_store_once() {
+#[tokio::test]
+async fn startup_appearance_migration_initializes_fresh_store_once() {
+    /// Runs the startup migration on a worker thread's runtime.
+    #[tokio::main(flavor = "current_thread")]
+    async fn migrateOnThread(host: Arc<dyn RuntimeStorageHost>) -> Result<(), PreferencesDataStoreError> {
+        super::super::ThemeAppearanceMigration::migrate(host).await
+    }
+
     let fixture = StoreFixture::new();
-    fixture.preferences().data().unwrap();
+    fixture.preferences().data().await.unwrap();
     let writes = fixture.writes();
     let mut threads = vec![];
     for _ in 0..4 {
         let host = fixture.host.clone();
         threads.push(std::thread::spawn(move || {
-            super::super::ThemeAppearanceMigration::migrate(host).unwrap()
+            migrateOnThread(host).unwrap()
         }));
     }
     for thread in threads {
         thread.join().unwrap();
     }
-    let active = fixture.manager().getActive().unwrap().unwrap();
+    let active = fixture.manager().getActive().await.unwrap().unwrap();
     assert_eq!(active.snapshot["themeMode"], json!("system"));
-    assert_eq!(fixture.manager().list().unwrap(), vec![active]);
+    assert_eq!(fixture.manager().list().await.unwrap(), vec![active]);
     assert_eq!(fixture.writes(), writes + 1);
 }
 
 /// A selected theme's internal snapshot wins over an obsolete global mode override.
-#[test]
-fn startup_appearance_migration_preserves_selected_theme_and_restores_its_mode() {
+#[tokio::test]
+async fn startup_appearance_migration_preserves_selected_theme_and_restores_its_mode() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     let saved = manager
-        .create("Night".into(), changedSnapshot("themeMode", json!("dark")))
+        .create("Night".into(), changedSnapshot("themeMode", json!("dark"))).await
         .unwrap();
-    manager.apply(saved.id.clone()).unwrap();
+    manager.apply(saved.id.clone()).await.unwrap();
     fixture
         .preferences()
         .edit(|values| {
             values.set(&stringPreferencesKey("theme_mode"), "light");
             values.set(&stringPreferencesKey("use_system_theme"), true);
-        })
+        }).await
         .unwrap();
-    migrateAppearance(&fixture).unwrap();
-    assert_eq!(manager.getActive().unwrap(), Some(saved.clone()));
-    assert_eq!(manager.list().unwrap(), vec![saved.clone()]);
-    let values = fixture.preferences().data().unwrap();
+    migrateAppearance(&fixture).await.unwrap();
+    assert_eq!(manager.getActive().await.unwrap(), Some(saved.clone()));
+    assert_eq!(manager.list().await.unwrap(), vec![saved.clone()]);
+    let values = fixture.preferences().data().await.unwrap();
     assertThemePreferenceSnapshot(&values, &saved.snapshot).unwrap();
     assert!(!values.contains(&stringPreferencesKey("use_system_theme")));
 }
 
 /// Matching saved appearance is reused without creating a special or duplicate record.
-#[test]
-fn startup_appearance_migration_reuses_a_matching_saved_theme() {
+#[tokio::test]
+async fn startup_appearance_migration_reuses_a_matching_saved_theme() {
     let fixture = StoreFixture::new();
     let manager = fixture.manager();
     let named = manager
         .create(
             "My appearance".into(),
             changedSnapshot("themeMode", json!("dark")),
-        )
+        ).await
         .unwrap();
-    manager.useCustomAppearance(named.snapshot.clone()).unwrap();
-    migrateAppearance(&fixture).unwrap();
-    assert_eq!(manager.getActive().unwrap(), Some(named.clone()));
-    assert_eq!(manager.list().unwrap(), vec![named]);
+    manager.useCustomAppearance(named.snapshot.clone()).await.unwrap();
+    migrateAppearance(&fixture).await.unwrap();
+    assert_eq!(manager.getActive().await.unwrap(), Some(named.clone()));
+    assert_eq!(manager.list().await.unwrap(), vec![named]);
 }
 
 /// Failed writes leave the old preferences and version intact; a later startup retries the migration.
-#[test]
-fn startup_appearance_migration_is_atomic_and_retryable() {
+#[tokio::test]
+async fn startup_appearance_migration_is_atomic_and_retryable() {
     let fixture = StoreFixture::new();
     fixture
         .preferences()
         .edit(|values| {
             values.set(&stringPreferencesKey("theme_mode"), "light");
-        })
+        }).await
         .unwrap();
     let before = fixture.bytes();
     fixture
         .host
         .failPreferenceWrite
         .store(true, Ordering::SeqCst);
-    assert!(migrateAppearance(&fixture).is_err());
+    assert!(migrateAppearance(&fixture).await.is_err());
     assert_eq!(fixture.bytes(), before);
     fixture
         .host
         .failPreferenceWrite
         .store(false, Ordering::SeqCst);
-    migrateAppearance(&fixture).unwrap();
+    migrateAppearance(&fixture).await.unwrap();
     assert_eq!(
-        fixture.manager().getActive().unwrap().unwrap().snapshot["themeMode"],
+        fixture.manager().getActive().await.unwrap().unwrap().snapshot["themeMode"],
         json!("light")
     );
 }
 
 /// A completed migration is never repurposed as an ensure-on-read or startup repair.
-#[test]
-fn startup_appearance_migration_does_not_repair_after_its_version_is_committed() {
+#[tokio::test]
+async fn startup_appearance_migration_does_not_repair_after_its_version_is_committed() {
     let fixture = StoreFixture::new();
-    migrateAppearance(&fixture).unwrap();
+    migrateAppearance(&fixture).await.unwrap();
     let manager = fixture.manager();
-    let active = manager.getActive().unwrap().unwrap();
-    manager.useCustomAppearance(snapshot()).unwrap();
-    manager.delete(active.id).unwrap();
+    let active = manager.getActive().await.unwrap().unwrap();
+    manager.useCustomAppearance(snapshot()).await.unwrap();
+    manager.delete(active.id).await.unwrap();
     let before = fixture.bytes();
     let writes = fixture.writes();
-    migrateAppearance(&fixture).unwrap();
+    migrateAppearance(&fixture).await.unwrap();
     assert_eq!(fixture.bytes(), before);
     assert_eq!(fixture.writes(), writes);
-    assert!(manager.list().unwrap().is_empty());
-    assert_eq!(manager.getActive().unwrap(), None);
+    assert!(manager.list().await.unwrap().is_empty());
+    assert_eq!(manager.getActive().await.unwrap(), None);
 }
 
 /// The version, new record, selected identity and effective preferences travel in the same sync transaction.
-#[test]
-fn startup_appearance_migration_synchronizes_without_rewriting_old_history() {
+#[tokio::test]
+async fn startup_appearance_migration_synchronizes_without_rewriting_old_history() {
     use operit_store::SyncOperationStore::{SyncClock, SyncOperationStore};
     use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
     let source = StoreFixture::new();
@@ -1862,24 +1869,24 @@ fn startup_appearance_migration_synchronizes_without_rewriting_old_history() {
                 &stringPreferencesKey("background_image_uri"),
                 "theme-media/forest.png",
             );
-        })
+        }).await
         .unwrap();
     let journal = SyncOperationStore::new(source.host.clone(), RUNTIME_SYNC_DIR_PATH);
     let old = journal
-        .operationsSince(&SyncClock::empty(), &["preferences".into()], 512)
+        .operationsSince(&SyncClock::empty(), &["preferences".into()], 512).await
         .unwrap();
-    migrateAppearance(&source).unwrap();
+    migrateAppearance(&source).await.unwrap();
     let operations = journal
-        .operationsSince(&SyncClock::empty(), &["preferences".into()], 512)
+        .operationsSince(&SyncClock::empty(), &["preferences".into()], 512).await
         .unwrap();
     assert_eq!(operations.len(), old.len() + 1);
     assert_eq!(&operations[..old.len()], old.as_slice());
-    let active = source.manager().getActive().unwrap().unwrap();
+    let active = source.manager().getActive().await.unwrap().unwrap();
     let target = StoreFixture::new();
-    target.preferences().data().unwrap();
+    target.preferences().data().await.unwrap();
     for _ in 0..2 {
         let history = SyncOperationStore::new(target.host.clone(), RUNTIME_SYNC_DIR_PATH)
-            .preferenceHistory()
+            .preferenceHistory().await
             .unwrap();
         operit_store::PreferenceMerge::applyOperations(
             target.host.clone(),
@@ -1888,10 +1895,11 @@ fn startup_appearance_migration_synchronizes_without_rewriting_old_history() {
             &operations,
             |_, _| true,
         )
+        .await
         .unwrap();
-        assert_eq!(target.manager().getActive().unwrap(), Some(active.clone()));
+        assert_eq!(target.manager().getActive().await.unwrap(), Some(active.clone()));
         let before = target.bytes();
-        migrateAppearance(&target).unwrap();
+        migrateAppearance(&target).await.unwrap();
         assert_eq!(target.bytes(), before);
     }
 }

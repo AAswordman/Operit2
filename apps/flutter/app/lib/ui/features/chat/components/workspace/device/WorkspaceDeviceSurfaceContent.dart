@@ -222,6 +222,7 @@ class _DeviceSurfaceViewer extends StatefulWidget {
 
 class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  static const _touchSlop = 5.0;
   final FocusNode _focus = FocusNode(debugLabel: 'device-surface');
   late final DeviceSurfaceKeyboard _keyboard;
   bool _keyboardVisible = false;
@@ -254,6 +255,9 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   Offset _touchAnchor = Offset.zero;
   Offset? _touchOrigin;
   Offset? _heldOrigin;
+  final Map<int, Offset> _tapStarts = {};
+  Duration _tapStartTime = Duration.zero;
+  (Offset, Duration)? _firstPairTap;
   DeviceSurfaceController get controller => widget.controller;
 
   /// A separate mouse cursor needs tap/drag arbitration before pressing a button.
@@ -291,6 +295,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   /// Prevents stale samples and held buttons from crossing input boundaries.
   void _clearGestures() {
     _buttons.clear();
+    _resetPairTap();
     _touches.clear();
     _gestureTouches.clear();
     _pendingScale = null;
@@ -431,11 +436,63 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     });
   }
 
+  /// Discards both taps when a drag, pinch or interruption takes over.
+  void _resetPairTap() {
+    _tapStarts.clear();
+    _firstPairTap = null;
+  }
+
+  /// Tracks two overlapping contacts without delaying single-finger input.
+  void _beginPairTap(PointerDownEvent event) {
+    if (_fixedTouch ||
+        !controller.controlling ||
+        controller.capabilities?.physicalKeyboard != true)
+      return;
+    if (_touches.isEmpty) {
+      _tapStartTime = event.timeStamp;
+    } else if (_tapStarts.length != 1) {
+      _resetPairTap();
+      return;
+    }
+    _tapStarts[event.pointer] = event.localPosition;
+  }
+
+  /// Rejects movement by either finger, even if the midpoint stays still.
+  void _checkPairTap(PointerEvent event) {
+    final start = _tapStarts[event.pointer];
+    if (start != null &&
+        ((event.localPosition - start).distance > _touchSlop ||
+            event.timeStamp - _tapStartTime > kDoubleTapTimeout)) {
+      _resetPairTap();
+    }
+  }
+
+  /// Sends one right click after both fingers lift for the second time.
+  void _finishPairTap(PointerUpEvent event) {
+    _checkPairTap(event);
+    if (_touches.isNotEmpty) return;
+    if (_tapStarts.length != 2) {
+      _resetPairTap();
+      return;
+    }
+    final center = (_tapStarts.values.first + _tapStarts.values.last) / 2;
+    final previous = _firstPairTap;
+    _resetPairTap();
+    if (previous != null &&
+        _tapStartTime - previous.$2 <= kDoubleTapTimeout &&
+        (center - previous.$1).distance <= kDoubleTapSlop) {
+      _tap(center, secondary: true);
+    } else {
+      _firstPairTap = (center, event.timeStamp);
+    }
+  }
+
   /// Records the initial touch before recognizers decide between tapping and dragging.
   void _pointerDown(PointerDownEvent event) {
     if (event.kind == PointerDeviceKind.touch) {
       _spring.stop();
       _flushScale();
+      _beginPairTap(event);
       final firstTouch = _touches.isEmpty;
       _touches[event.pointer] = event.localPosition;
       _gestureTouches
@@ -473,7 +530,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   /// Clears touch tracking and releases mouse buttons even outside the picture.
   void _pointerUp(PointerUpEvent event) {
     _flushScale();
-    _touches.remove(event.pointer);
+    if (_touches.remove(event.pointer) != null) _finishPairTap(event);
     _gestureTouches
       ..clear()
       ..addAll(_touches);
@@ -492,6 +549,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   /// Cancels a native press if the OS interrupts the corresponding gesture.
   void _pointerCancel(PointerCancelEvent event) {
     if (_touches.remove(event.pointer) != null) {
+      _resetPairTap();
       _pendingScale = null;
       _touchOrigin = null;
       _heldOrigin = null;
@@ -554,50 +612,30 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       });
 
   /// Uses direct touch for target coordinates and trackpad mode for relative cursor movement.
-  void _tap(Offset position, {bool long = false}) {
-    final origin = _touchOrigin;
+  void _tap(Offset position, {bool long = false, bool secondary = false}) {
+    final origin = secondary ? position : _touchOrigin;
     if (origin == null || !controller.checkInputReady()) return;
     _focus.requestFocus();
     final geometry = _geometry;
     if (!_trackpad && geometry?.toSource(origin) == null) return;
-    final point = _trackpad ? _cursor : geometry?.toSource(position);
+    final point = _trackpad
+        ? _cursor
+        : geometry?.toSource(long ? origin : position);
     if (point == null) return;
     _keyboard.reset();
-    if (long) {
-      if (controller.capabilities?.physicalKeyboard == true) {
-        controller.send({
-          'type': 'pointer',
-          'x': point.dx,
-          'y': point.dy,
-          'phase': 'down',
-          'button': 1,
-        });
-        controller.send({
-          'type': 'pointer',
-          'x': point.dx,
-          'y': point.dy,
-          'phase': 'up',
-          'button': 1,
-        });
-      } else {
-        _action('long_press', {'x': point.dx, 'y': point.dy});
-      }
+    if (long && controller.capabilities?.physicalKeyboard != true) {
+      _action('long_press', {'x': point.dx, 'y': point.dy});
       return;
     }
-    controller.send({
-      'type': 'pointer',
-      'x': point.dx,
-      'y': point.dy,
-      'phase': 'down',
-      'button': 0,
-    });
-    controller.send({
-      'type': 'pointer',
-      'x': point.dx,
-      'y': point.dy,
-      'phase': 'up',
-      'button': 0,
-    });
+    for (final phase in const ['down', 'up']) {
+      controller.send({
+        'type': 'pointer',
+        'x': point.dx,
+        'y': point.dy,
+        'phase': phase,
+        'button': long || secondary ? 1 : 0,
+      });
+    }
   }
 
   /// Updates input geometry and paint listeners without rebuilding or laying out the viewer.
@@ -771,6 +809,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     final origin = _heldOrigin;
     if (origin == null || _geometry == null || !controller.controlling) return;
     if (!_touchDown) {
+      if (details.offsetFromOrigin.distance <= _touchSlop) return;
       controller.send({
         'type': 'pointer',
         'phase': 'down',
@@ -1204,13 +1243,14 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
               },
               onPointerMove: (e) {
                 if (_touches.containsKey(e.pointer)) {
+                  _checkPairTap(e);
                   _touches[e.pointer] = e.localPosition;
                   if (_trackpad &&
                       _touches.length == 1 &&
                       _heldOrigin == null) {
                     final origin = _touchOrigin;
                     if (origin != null &&
-                        (e.localPosition - origin).distance > 5) {
+                        (e.localPosition - origin).distance > _touchSlop) {
                       _touchOrigin = null;
                     }
                     _moveCursor(_cursor, e.localDelta);
@@ -1232,7 +1272,9 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
               // Limit the reduced drag threshold to the picture, including tap cancellation.
               child: MediaQuery(
                 data: MediaQuery.of(context).copyWith(
-                  gestureSettings: const DeviceGestureSettings(touchSlop: 5),
+                  gestureSettings: const DeviceGestureSettings(
+                    touchSlop: _touchSlop,
+                  ),
                 ),
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,

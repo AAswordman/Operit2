@@ -318,7 +318,7 @@ impl ToolPromptComposeHook for BridgeToolCompose {
                 &manager,
                 executionContext.as_ref(),
             )?;
-            let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &manager)?;
+            let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &manager).await?;
             let mut current = context.clone();
             let mut combined = PromptHookMutation::default();
             let mut changed = false;
@@ -414,7 +414,7 @@ async fn dispatch_prompt_hooks(
     let mut mutation = PromptHookMutation::default();
     let mut changed = false;
     let package_manager = runtime.package_manager();
-    let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &package_manager)?;
+    let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &package_manager).await?;
     for hook in snapshot {
         ChainLogger::verbose_with_level(
             PLUGIN_CHAIN,

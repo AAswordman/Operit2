@@ -117,8 +117,8 @@ pub async fn run_extension_command(
             let mut rows = Vec::new();
             for kind in kinds {
                 // Scans Skills and validates unique ownership without inventing a CLI-only catalog.
-                application.getExtensionScopes(kind.clone())?;
-                for record in store.records(&kind)? {
+                application.getExtensionScopes(kind.clone()).await?;
+                for record in store.records(&kind).await? {
                     let row = summary(&record);
                     if scope
                         .as_ref()
@@ -146,7 +146,7 @@ pub async fn run_extension_command(
             output.setJsonStdout(json!({"extensions": rows}));
         }
         Command::Show { kind, id } => {
-            let record = find_record(application, &store, &kind, &id)?;
+            let record = find_record(application, &store, &kind, &id).await?;
             let row = summary(&record);
             output.push_stdout_line(format!(
                 "{} {}: {}",
@@ -163,7 +163,7 @@ pub async fn run_extension_command(
             scope,
             confirmed,
         } => {
-            let record = find_record(application, &store, &kind, &id)?;
+            let record = find_record(application, &store, &kind, &id).await?;
             let previous = display_scope(&record).to_string();
             if previous == "builtin" {
                 return Err("Built-in extensions cannot change scope".into());
@@ -179,7 +179,7 @@ pub async fn run_extension_command(
                 ));
             }
             application.setExtensionScope(kind.clone(), id, scope.clone()).await?;
-            let updated = store.record(&kind, &record.id)?;
+            let updated = store.record(&kind, &record.id).await?;
             output.push_stdout_line(format!(
                 "{} {}: {} -> {}",
                 kind, updated.id, previous, updated.scope
@@ -191,18 +191,20 @@ pub async fn run_extension_command(
     Ok(())
 }
 
-fn find_record(
+/// Resolves an extension ID through the shared catalog and its stored records.
+async fn find_record(
     application: &OperitApplication,
     store: &ExtensionStore,
     kind: &str,
     id: &str,
 ) -> Result<ExtensionRecord, String> {
-    let scopes = application.getExtensionScopes(kind.into())?;
+    let scopes = application.getExtensionScopes(kind.into()).await?;
     if !scopes.contains_key(id) {
         return Err(format!("Extension not found: {kind}:{id}"));
     }
     store
-        .records(kind)?
+        .records(kind)
+        .await?
         .into_iter()
         .find(|record| {
             record.id == id

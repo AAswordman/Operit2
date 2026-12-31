@@ -38,16 +38,7 @@ Operit 插件开发套件是自动安装的内置 Skill，默认对 AI 隐藏；
 
 当前创作准备流程会复用已经安装的 Operit 插件开发套件，不会自动覆盖它的附件。更新应用资源不会同步改写用户已安装的 Skill。
 
-要使用当前版本的内置资料，先核对 `skill show PackageBuilder` 返回的目录并备份用户修改。获得用户确认后执行以下命令。
-
-```jsonl
-{"args":"skill delete PackageBuilder"}
-{"args":"skill load PackageBuilder"}
-{"args":"skill visible PackageBuilder true"}
-{"args":"skill show PackageBuilder"}
-```
-
-逐项核验结果及 references/types 文件，不删除其他 Skill；任一步失败停止并报告。已有安装不应被描述成“已经自动更新为当前资料”。
+先用 `skill show PackageBuilder` 定位安装目录并备份本地修改。在扩展管理中检查此 Skill 的可用更新，经用户确认后更新。再次查看安装目录，核对 `references/`、`types/` 和 AI 可见状态。
 
 ### 按需通过 VFS 查阅已安装插件
 
@@ -59,7 +50,7 @@ Operit 插件开发套件是自动安装的内置 Skill，默认对 AI 隐藏；
 | `/operitapp/data/extensions/space/packages/` | 当前空间安装的脚本和 ToolPkg 归档 |
 | `/operitapp/data/cache/toolpkg/` | 运行时已有的按需解压缓存，便于直接读取 manifest、入口和源码 |
 
-使用 `Tools.Files.list(path)`、`Tools.Files.read(path)` 或系统文件工具按需浏览，目录不存在时继续检查其他入口。缓存目录名应实际列举，不自行推算；缓存可能缺失或过期，必须与安装文件核验，不能用缓存判断安装或启用状态。`package list` 仅列出独立脚本包，不能替代对两处安装目录的查看；其他命令先读 `{"args":""}` 的实际帮助。
+使用 `Tools.Files.list(path)`、`Tools.Files.read(path)` 或系统文件工具按需浏览，目录不存在时继续检查其他入口。缓存目录名应实际列举，不自行推算；缓存可能缺失或过期，必须与安装文件核验，不能用缓存判断安装或启用状态。`package list` 列出已加载的独立脚本包、ToolPkg 容器和子包。用 `package issues` 查看加载错误。运行时列表，不能替代对两处安装目录的查看；其他命令先读 `{"args":""}` 的实际帮助。
 
 内置插件不保证有独立安装文件，可以查阅实际存在的运行缓存，不为参考示例批量加载插件。确需查看某个已安装 `.toolpkg` 且没有可读缓存时，用 `Tools.Files.unzip(source, destination)` 仅将该归档解压到独立临时目录；不要覆盖安装文件或运行缓存，也不要为准备或更新本 Skill 解压所有包。读取实际 manifest、源码和构建配置后再采用其接口；安装成品可能没有二次开发源码，不应被称为完整项目。
 
@@ -78,7 +69,7 @@ Operit 插件开发套件是自动安装的内置 Skill，默认对 AI 隐藏；
 
 ```text
 <dev_root>/
-  types/v201/            # 复制 PackageBuilder/types/ 的内容，包含 index.d.ts
+  types/                 # 从已安装的 PackageBuilder/types 完整复制
   <package_id>/
     package.json         # TypeScript 开发依赖与构建命令
     tsconfig.json
@@ -92,7 +83,9 @@ Operit 插件开发套件是自动安装的内置 Skill，默认对 AI 隐藏；
 
 ## 3. 编写与构建
 
-- 将 Skill 的 `types/` 目录内容完整复制到 `<dev_root>/types/v201/`，不从旧仓库或云端下载另一版声明。项目通过 `../types/v201` 引用声明；位于 `src/` 的三斜线引用是 `../../types/v201/index.d.ts`。
+第一次做 ToolPkg 可跟着[格式指南](./TOOLPKG_FORMAT_GUIDE.md)第 4.1 节完成问候工具，再回到这里查看更新和发布流程。
+
+- 完整复制 Skill 的 `types/`，不从旧仓库或云端下载另一版声明。仓库的 `plugins/types/v201/` 在打包时映射到 `PackageBuilder/types/`。复制后检查 `<dev_root>/types/index.d.ts` 和 `<dev_root>/types/quickjs-runtime.d.ts`，按[脚本指南](./SCRIPT_DEV_GUIDE.md)第 2.2 节配置 `include`。
 - TypeScript 输出可读的 CommonJS JavaScript。Compose UI 保留 `ctx.UI.*` 界面声明和回调，由运行时完成 Compose 编译与缓存；交付文件供用户直接编辑，不生成 Compose 内部预编译产物。按实际 shell 执行项目已声明的构建命令，检查退出码、超时状态和真实输出文件。没有可用编译器时说明环境未准备完成。
 - 网络、文件与终端操作使用 `Tools.Net`、`Tools.Files`、`Tools.System.terminal` 及其 host API。不要用平台分支实现另一套插件运行链路。声明文件的存在不代表当前 host 实现了所有能力。
 - 单文件脚本包保留 `METADATA` 与导出函数；ToolPkg 在归档根目录放置 manifest，并按清单路径包含编译后的入口、子包、UI、资源与二次开发源码。

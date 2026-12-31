@@ -138,7 +138,7 @@ impl SharedPublisher {
 }
 
 /// Largest admitted binary payload, before its four-byte big-endian length.
-pub const MAX_LINK_FRAME_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_LINK_FRAME_BYTES: usize = 512 * 1024 * 1024;
 
 /// Adapts a private host byte stream to the existing CoreLink session dispatcher.
 pub async fn serve_link_connection<C: operit_link::CoreLinkClient + Clone + 'static>(

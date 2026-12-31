@@ -18,6 +18,7 @@ fn native_context(host: Arc<dyn JsExecutionHost>, owner: &str) -> engine::JsCall
     engine::JsCallContext {
         interrupt: operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(),
         executionHost: Some(host),
+        toolCatalog: Err("No tool catalog in this fixture".into()),
         runtimeKind: None,
         intermediateCallback: engine::JsIntermediateCallback::Text(None),
         executionListener: None,
@@ -26,6 +27,23 @@ fn native_context(host: Arc<dyn JsExecutionHost>, owner: &str) -> engine::JsCall
         textResourceSource: engine::JsTextResourceSource::Snapshot(page_resources(owner)),
         ipcTiming: None,
     }
+}
+
+/// Preserves a call's last successful environment value when persistence fails.
+#[tokio::test]
+async fn environment_write_failure_preserves_call_value() {
+    let host = Arc::new(TestPluginConfigExecutionHost {
+        environmentWriteError: Some("Environment storage rejected the write".into()),
+        ..Default::default()
+    });
+    let mut context = native_context(host.clone(), "owner");
+    context.environmentOwner = Some(operit_plugin_sdk::javascript::JsEnvironmentOwner::Package("owner".into()));
+    context.envOverrides.store(Arc::new(BTreeMap::from([("key".into(), "previous".into())])));
+
+    let error = engine::setHostEnvironmentValue(&context, "key", "new").await.unwrap_err();
+    assert_eq!(error, "Environment storage rejected the write");
+    assert_eq!(context.envOverrides.load()["key"], "previous");
+    assert!(!host.environment.lock().unwrap().contains_key("key"));
 }
 
 /// Activates the production native boundary with an exact call identity.

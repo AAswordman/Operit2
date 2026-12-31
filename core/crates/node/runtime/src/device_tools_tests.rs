@@ -48,14 +48,14 @@ async fn device_tools_route_between_real_routers_preserves_origin_and_closes_str
         "device-binding",
         "device-b",
         joined.clone(),
-    );
+    ).await;
     let (target, _) = testCoreNodeRouterInJoinedSpace(
         "device-b",
         "device-a",
         "device-binding",
         "device-b",
         joined,
-    );
+    ).await;
     let service = Arc::new(RecordingDeviceToolService::default());
     target.bindDeviceToolService(service.clone()).unwrap();
     let link = installTestPeer(
@@ -82,7 +82,7 @@ async fn device_tools_route_between_real_routers_preserves_origin_and_closes_str
 async fn device_tools_accept_non_executor_members_and_reject_binding_route_bypasses() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let router = testCoreNodeRouter("tools-target", "tools-origin", "tools-binding");
+    let router = testCoreNodeRouter("tools-target", "tools-origin", "tools-binding").await;
     let service = Arc::new(RecordingDeviceToolService::default());
     router.bindDeviceToolService(service.clone()).unwrap();
     router
@@ -92,7 +92,7 @@ async fn device_tools_accept_non_executor_members_and_reject_binding_route_bypas
                 nodeId: "tools-origin".into(),
                 roleId: "relay".into(),
             },
-        )
+        ).await
         .unwrap();
     let stream = router.openDeviceToolWatch(
         deviceToolWatch("member"), "tools-origin".into(), RoutedCoreRequestKind::Target,
@@ -102,7 +102,7 @@ async fn device_tools_accept_non_executor_members_and_reject_binding_route_bypas
         deviceToolWatch("stranger"), "stranger".into(), RoutedCoreRequestKind::Target,
     ).err().unwrap();
     assert_eq!(error.code, "ORIGIN_CORE_NODE_NOT_IN_SPACE");
-    router.networkControlStore.disconnectNode("tools-origin".into()).unwrap();
+    router.networkControlStore.disconnectNode("tools-origin".into()).await.unwrap();
     let error = router.openDeviceToolWatch(
         deviceToolWatch("revoked"), "tools-origin".into(), RoutedCoreRequestKind::Target,
     ).err().unwrap();
@@ -142,7 +142,7 @@ async fn device_tools_accept_non_executor_members_and_reject_binding_route_bypas
 async fn device_tools_unreachable_device_never_executes_local_service() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let source = testCoreNodeRouter("tools-local", "tools-offline", "tools-offline-binding");
+    let source = testCoreNodeRouter("tools-local", "tools-offline", "tools-offline-binding").await;
     let service = Arc::new(RecordingDeviceToolService::default());
     source.bindDeviceToolService(service.clone()).unwrap();
     let link = installTestPeer(
@@ -160,7 +160,7 @@ async fn device_tools_unreachable_device_never_executes_local_service() {
 }
 
 /// Connects A -> B -> C through real routers, with only the next hop paired at each source.
-fn deviceToolsRelayRoute() -> (
+async fn deviceToolsRelayRoute() -> (
     CoreNodeRouter,
     CoreNodeRouter,
     CoreNodeRouter,
@@ -179,16 +179,16 @@ fn deviceToolsRelayRoute() -> (
         "tools-binding",
         "tools-c",
         space.clone(),
-    );
+    ).await;
     let (relay, _) = testCoreNodeRouterInJoinedSpace(
         "tools-b",
         "tools-c",
         "tools-binding",
         "tools-c",
         space.clone(),
-    );
+    ).await;
     let (target, _) =
-        testCoreNodeRouterInJoinedSpace("tools-c", "tools-b", "tools-binding", "tools-c", space);
+        testCoreNodeRouterInJoinedSpace("tools-c", "tools-b", "tools-binding", "tools-c", space).await;
     for router in [&source, &relay, &target] {
         router
             .networkControlStore
@@ -197,7 +197,7 @@ fn deviceToolsRelayRoute() -> (
                     nodeId: "tools-a".into(),
                     roleId: "admin".into(),
                 },
-            )
+            ).await
             .unwrap();
         router
             .networkControlStore
@@ -206,12 +206,12 @@ fn deviceToolsRelayRoute() -> (
                     nodeId: "tools-b".into(),
                     roleId: "relay".into(),
                 },
-            )
+            ).await
             .unwrap();
     }
     relay
         .spaceStore
-        .publishLocalAdjacency(vec!["tools-c".into()], 60_000, 1000)
+        .publishLocalAdjacency(vec!["tools-c".into()], 60_000, 1000).await
         .unwrap();
     // Copy the synchronized B adjacency announcement into A's topology view.
     let path = format!(
@@ -304,7 +304,7 @@ impl DeviceToolService for MultiHopDeviceTools {
 async fn device_tools_multihop_preserves_origin_result_cancellation_and_permissions() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (source, relay, target, ab, bc) = deviceToolsRelayRoute();
+    let (source, relay, target, ab, bc) = deviceToolsRelayRoute().await;
     let service = Arc::new(MultiHopDeviceTools::default());
     target.bindDeviceToolService(service.clone()).unwrap();
     let mut stream = source
@@ -339,13 +339,13 @@ async fn device_tools_multihop_preserves_origin_result_cancellation_and_permissi
                 nodeId: "tools-a".into(),
                 roleId: "relay".into(),
             },
-        )
+        ).await
         .unwrap();
     let stream = source.watchNode("tools-c".into(), deviceToolWatch("non-executor-origin"))
         .await.expect("execution capacity is not a caller permission");
     drop(stream);
     assert_eq!(service.origins.lock().unwrap().len(), 3);
-    target.networkControlStore.disconnectNode("tools-a".into()).unwrap();
+    target.networkControlStore.disconnectNode("tools-a".into()).await.unwrap();
     let error = source.watchNode("tools-c".into(), deviceToolWatch("revoked-origin"))
         .await.err().unwrap();
     assert_eq!(error.code, "ORIGIN_CORE_NODE_REVOKED");
@@ -358,7 +358,7 @@ async fn device_tools_multihop_preserves_origin_result_cancellation_and_permissi
 async fn device_tools_multihop_never_resubmits_after_an_uncertain_reply() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (source, _relay, target, ab, bc) = deviceToolsRelayRoute();
+    let (source, _relay, target, ab, bc) = deviceToolsRelayRoute().await;
     let service = Arc::new(MultiHopDeviceTools::default());
     service.fail_open.store(true, Ordering::SeqCst);
     target.bindDeviceToolService(service.clone()).unwrap();
@@ -430,7 +430,7 @@ impl TestRouteTarget for LostForwardingReply {
 async fn forwarding_uses_one_replay_policy_for_calls_snapshots_watches_and_pushes() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (source, _relay, _target, ab, bc) = deviceToolsRelayRoute();
+    let (source, _relay, _target, ab, bc) = deviceToolsRelayRoute().await;
     let failed = Arc::new(LostForwardingReply::default());
     bc.attach(failed.clone());
     for target in [DEVICE_TOOL_TARGET, "edge.scene", "edge.deviceIo", "chat"] {
@@ -521,7 +521,7 @@ async fn forwarding_uses_one_replay_policy_for_calls_snapshots_watches_and_pushe
 async fn route_status_and_forwarding_share_transit_and_revocation_policy() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (source, _relay, _target, ab, bc) = deviceToolsRelayRoute();
+    let (source, _relay, _target, ab, bc) = deviceToolsRelayRoute().await;
     let next = || {
         source.nextActiveHopAvoiding(
             "tools-c".into(),
@@ -542,7 +542,7 @@ async fn route_status_and_forwarding_share_transit_and_revocation_policy() {
                 nodeId: "tools-b".into(),
                 roleId: "edge".into(),
             },
-        )
+        ).await
         .unwrap();
     assert!(source.nodeRoutePlan("tools-c").unwrap().is_none());
     assert_eq!(next().unwrap_err().code, "CORE_NODE_UNREACHABLE");
@@ -550,7 +550,7 @@ async fn route_status_and_forwarding_share_transit_and_revocation_policy() {
     assert!(source.nodeIsReachable("tools-b").unwrap());
     source
         .networkControlStore
-        .disconnectNode("tools-b".into())
+        .disconnectNode("tools-b".into()).await
         .unwrap();
     assert!(!source.nodeIsReachable("tools-b").unwrap());
     assert_eq!(

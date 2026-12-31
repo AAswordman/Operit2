@@ -23,7 +23,7 @@ impl MessagePartDao {
     }
 
     /// Loads all parts for one message revision in display order.
-    pub fn getPartsForMessage(
+    pub async fn getPartsForMessage(
         &self,
         chatId: &str,
         messageTimestamp: i64,
@@ -36,11 +36,11 @@ impl MessagePartDao {
                 ORDER BY sequence ASC"
             ),
             sqliteParams![chatId, messageTimestamp, variantIndex],
-        )
+        ).await
     }
 
     /// Loads all parts for an explicitly requested full-chat snapshot.
-    pub fn getPartsForChat(
+    pub async fn getPartsForChat(
         &self,
         chatId: &str,
     ) -> Result<Vec<MessagePartEntity>, SqliteStoreError> {
@@ -51,11 +51,11 @@ impl MessagePartDao {
                 ORDER BY messageTimestamp ASC, variantIndex ASC, sequence ASC"
             ),
             sqliteParams![chatId],
-        )
+        ).await
     }
 
     /// Loads all revisions' parts for the supplied message timestamps in display order.
-    pub fn getPartsForMessages(
+    pub async fn getPartsForMessages(
         &self,
         chatId: &str,
         messageTimestamps: Vec<i64>,
@@ -74,11 +74,11 @@ impl MessagePartDao {
         for timestamp in &messageTimestamps {
             params.push(toSqliteValue(timestamp));
         }
-        self.selectParts(&sql, params)
+        self.selectParts(&sql, params).await
     }
 
     /// Replaces the complete ordered part set for one message revision atomically.
-    pub fn replaceParts(
+    pub async fn replaceParts(
         &self,
         chatId: &str,
         messageTimestamp: i64,
@@ -93,7 +93,7 @@ impl MessagePartDao {
                 variantIndex,
                 parts,
             )
-        })
+        }).await
     }
 
     /// Replaces parts inside the transaction that also writes the owning message revision.
@@ -129,7 +129,7 @@ impl MessagePartDao {
     }
 
     /// Copies all selected revision parts into a different chat identifier.
-    pub fn copyPartsToChat(
+    pub async fn copyPartsToChat(
         &self,
         sourceChatId: &str,
         targetChatId: &str,
@@ -148,12 +148,12 @@ impl MessagePartDao {
             WHERE chatId = ?1 AND (?3 IS NULL OR messageTimestamp <= ?3)
             "#,
             sqliteParams![sourceChatId, targetChatId, upToTimestampInclusive],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Deletes all parts belonging to one message revision.
-    pub fn deletePartsForMessage(
+    pub async fn deletePartsForMessage(
         &self,
         chatId: &str,
         messageTimestamp: i64,
@@ -162,12 +162,12 @@ impl MessagePartDao {
         self.store.execute(
             "DELETE FROM message_parts WHERE chatId = ?1 AND messageTimestamp = ?2 AND variantIndex = ?3",
             sqliteParams![chatId, messageTimestamp, variantIndex],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Deletes all parts belonging to all revisions of one message.
-    pub fn deletePartsForMessageTimestamp(
+    pub async fn deletePartsForMessageTimestamp(
         &self,
         chatId: &str,
         messageTimestamp: i64,
@@ -175,12 +175,12 @@ impl MessagePartDao {
         self.store.execute(
             "DELETE FROM message_parts WHERE chatId = ?1 AND messageTimestamp = ?2",
             sqliteParams![chatId, messageTimestamp],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Deletes parts from one timestamp through the end of a chat.
-    pub fn deletePartsFrom(
+    pub async fn deletePartsFrom(
         &self,
         chatId: &str,
         messageTimestamp: i64,
@@ -188,27 +188,27 @@ impl MessagePartDao {
         self.store.execute(
             "DELETE FROM message_parts WHERE chatId = ?1 AND messageTimestamp >= ?2",
             sqliteParams![chatId, messageTimestamp],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Deletes every structured part associated with a chat.
-    pub fn deleteAllPartsForChat(&self, chatId: &str) -> Result<(), SqliteStoreError> {
+    pub async fn deleteAllPartsForChat(&self, chatId: &str) -> Result<(), SqliteStoreError> {
         self.store.execute(
             "DELETE FROM message_parts WHERE chatId = ?1",
             sqliteParams![chatId],
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Loads part rows with the caller's ordering and filtering statement.
-    fn selectParts(
+    async fn selectParts(
         &self,
         sql: &str,
         params: Vec<operit_host_api::SqliteValue>,
     ) -> Result<Vec<MessagePartEntity>, SqliteStoreError> {
         self.store
-            .queryRows(sql, params)?
+            .queryRows(sql, params).await?
             .into_iter()
             .map(|row| mapMessagePartEntity(&row))
             .collect()

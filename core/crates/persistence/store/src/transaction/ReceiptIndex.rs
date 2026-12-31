@@ -1,8 +1,6 @@
 //! Exact local receipt intervals. Moving an original to the compaction ledger preserves its identity.
 use operit_host_api::{HostResult, RuntimeSqliteTransaction};
 
-pub(super) const RANGES: &str = "SELECT origin,first,last FROM _operit_receipt_ranges ORDER BY origin,first";
-
 /// Index the union once, then merge and split intervals in the original writer's transaction.
 /// Only fixed store schema identifiers are supplied by the three callers.
 pub(crate) fn install(tx: &mut dyn RuntimeSqliteTransaction, table: &str, origin: &str, id: Option<&str>) -> HostResult<()> {
@@ -70,36 +68,106 @@ pub(crate) fn install(tx: &mut dyn RuntimeSqliteTransaction, table: &str, origin
 /// Journal replay needs exact preference IDs. Merge their receipt ranges only when sealing new IDs.
 pub(super) fn extend_journal_coverage(tx: &mut dyn RuntimeSqliteTransaction, mut sealed: crate::SyncOperationStore::SyncReceipt) -> HostResult<()> {
     use operit_host_api::SqliteValue::{Integer, Text};
-    if sealed.ranges.is_empty() { return Ok(()); }
-    tx.visitRows("SELECT origin,first,last FROM _operit_initialization_coverage_ranges", vec![], &mut |row| {
-        sealed.observeRange(&row.valueAt(0)?.asString()?, row.valueAt(1)?.asI64()?, row.valueAt(2)?.asI64()?);
-        Ok(())
-    })?;
-    tx.execute("DELETE FROM _operit_initialization_coverage_ranges", vec![])?;
-    for (origin, ranges) in sealed.ranges {
-        for [first, last] in ranges {
-            tx.execute("INSERT INTO _operit_initialization_coverage_ranges VALUES(?1,?2,?3)",
-                vec![Text(origin.clone()), Integer(first), Integer(last)])?;
+    // Existing coverage for other authors is independent of this commit.
+    for origin in sealed.ranges.keys().cloned().collect::<Vec<_>>() {
+        for row in tx.query("SELECT first,last FROM _operit_initialization_coverage_ranges WHERE origin=?1 ORDER BY first",
+            vec![Text(origin.clone())])? {
+            sealed.observeRange(&origin, row.valueAt(0)?.asI64()?, row.valueAt(1)?.asI64()?);
+        }
+        tx.execute("DELETE FROM _operit_initialization_coverage_ranges WHERE origin=?1", vec![Text(origin.clone())])?;
+        for batch in sealed.ranges[&origin].chunks(300) {
+            let mut params = vec![Text(origin.clone())];
+            params.extend(batch.iter().flat_map(|[first,last]| [Integer(*first), Integer(*last)]));
+            tx.execute(&format!("INSERT INTO _operit_initialization_coverage_ranges VALUES {}",
+                vec!["(?1,?,?)"; batch.len()].join(",")), params)?;
         }
     }
     Ok(())
 }
 
-/// Read the intervals and the initialization in the same SQLite snapshot.
+/// Seeks each page using the range table's complete primary key.
 #[cfg(feature = "full")]
-pub(crate) fn read(store: &crate::SqliteStore::SqliteStore) -> Result<crate::SyncOperationStore::SyncReceipt, crate::SqliteStore::SqliteStoreError> {
+pub(super) fn visit_ranges(
+    tx: &mut dyn RuntimeSqliteTransaction, table: &str,
+    mut visit: impl FnMut(&str, i64, i64) -> HostResult<()>,
+) -> HostResult<()> {
+    use operit_host_api::SqliteValue::{Integer, Text};
+    let first_page = format!("SELECT origin,first,last FROM {table} ORDER BY origin,first LIMIT {PAGE}");
+    let next_page = format!("SELECT origin,first,last FROM {table}
+        WHERE (origin,first)>(?1,?2) ORDER BY origin,first LIMIT {PAGE}");
+    let mut cursor: Option<(String, i64)> = None;
+    loop {
+        let rows = match cursor.take() {
+            Some((origin, first)) => tx.query(&next_page, vec![Text(origin), Integer(first)])?,
+            None => tx.query(&first_page, vec![])?,
+        };
+        let count = rows.len();
+        for row in rows {
+            let origin = row.valueAt(0)?.asString()?;
+            let first = row.valueAt(1)?.asI64()?;
+            visit(&origin, first, row.valueAt(2)?.asI64()?)?;
+            cursor = Some((origin, first));
+        }
+        if count < PAGE { return Ok(()); }
+    }
+}
+
+/// Seeks the ID index, retaining the number of equal IDs already visited at the page boundary.
+/// The selected columns order distinct rows with the same ID at the page boundary.
+#[cfg(feature = "full")]
+pub(super) fn visit_ids(
+    tx: &mut dyn RuntimeSqliteTransaction, table: &str, columns: &str,
+    mut visit: impl FnMut(&str, &operit_host_api::SqliteRow) -> HostResult<()>,
+) -> HostResult<()> {
+    use operit_host_api::SqliteValue::{Integer, Text};
+    let first_page = format!("SELECT {columns} FROM {table} ORDER BY {columns} LIMIT {PAGE}");
+    let next_page = format!("SELECT {columns} FROM {table}
+        WHERE id>=?1 ORDER BY {columns} LIMIT {PAGE} OFFSET ?2");
+    let mut cursor: Option<(String, i64)> = None;
+    loop {
+        let rows = match &cursor {
+            Some((id, seen)) => tx.query(&next_page, vec![Text(id.clone()), Integer(*seen)])?,
+            None => tx.query(&first_page, vec![])?,
+        };
+        let count = rows.len();
+        for row in rows {
+            let id = row.valueAt(0)?.asString()?;
+            visit(&id, &row)?;
+            cursor = match cursor {
+                Some((previous, seen)) if previous == id => Some((id, seen + 1)),
+                _ => Some((id, 1)),
+            };
+        }
+        if count < PAGE { return Ok(()); }
+    }
+}
+
+#[cfg(feature = "full")]
+const PAGE: usize = 512;
+
+/// Read the entire receipt on the host queue with one cancellation-safe read snapshot.
+#[cfg(feature = "full")]
+pub(crate) async fn read(store: &crate::SqliteStore::SqliteStore) -> Result<crate::SyncOperationStore::SyncReceipt, crate::SqliteStore::SqliteStoreError> {
     use crate::SyncOperationStore::SyncReceipt;
-    let mut receipt = SyncReceipt::default();
-    store.visitRows("SELECT origin,first,last FROM _operit_receipt_ranges
-        UNION ALL SELECT origin,sequence,sequence FROM _operit_receipt_exceptions
-        UNION ALL SELECT origin,sequence,sequence FROM _operit_transaction_initialization
-        UNION ALL SELECT origin,first,last FROM _operit_initialization_coverage_ranges
-        UNION ALL SELECT id,0,0 FROM _operit_initialization_coverage", vec![], &mut |row| {
-        let origin = row.valueAt(0)?.asString()?;
-        let first = row.valueAt(1)?.asI64()?;
-        if first == 0 { super::compaction::observe_id(&mut receipt, &origin); }
-        else { receipt.observeRange(&origin, first, row.valueAt(2)?.asI64()?); }
-        Ok(())
-    })?;
-    Ok(receipt)
+    store.runConnection("sqlite.receipt", |connection| {
+        let mut tx = connection.beginReadTransaction()?;
+        let mut receipt = SyncReceipt::default();
+        let mut observe = |key: &str, first, last| {
+            if first == 0 { super::compaction::observe_id(&mut receipt, key); }
+            else { receipt.observeRange(key, first, last); }
+            Ok(())
+        };
+        visit_ranges(tx.as_mut(), "_operit_receipt_ranges", &mut observe)?;
+        visit_ids(tx.as_mut(), "_operit_receipt_exceptions", "id,origin,sequence", |_, row| {
+            let sequence = row.valueAt(2)?.asI64()?;
+            observe(&row.valueAt(1)?.asString()?, sequence, sequence)
+        })?;
+        for row in tx.query("SELECT origin,sequence FROM _operit_transaction_initialization WHERE id=1", vec![])? {
+            let sequence = row.valueAt(1)?.asI64()?;
+            observe(&row.valueAt(0)?.asString()?, sequence, sequence)?;
+        }
+        super::compaction::visit_coverage(tx.as_mut(), observe)?;
+        tx.rollback()?;
+        Ok(receipt)
+    }).await
 }

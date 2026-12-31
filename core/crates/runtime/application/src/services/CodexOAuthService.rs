@@ -122,20 +122,20 @@ impl CodexOAuthService {
             .await
             .map_err(|error| error.to_string())?;
         if tokens.expiresAtMillis != previousExpiry {
-            self.credentials().save(&tokens)?;
+            self.credentials().save(&tokens).await?;
         }
         let accountId = account_id_from_tokens(&tokens).map_err(|error| error.to_string())?;
         Ok((tokens.accessToken, accountId))
     }
 
     /// Removes the saved Codex session.
-    pub fn logout(&self) -> Result<(), String> {
-        self.credentials().clear()
+    pub async fn logout(&self) -> Result<(), String> {
+        self.credentials().clear().await
     }
 
     async fn store(&self, tokens: CodexOAuthTokens) -> Result<CodexLoginResult, String> {
         let accountId = account_id_from_tokens(&tokens).map_err(|error| error.to_string())?;
-        self.credentials().save(&tokens)?;
+        self.credentials().save(&tokens).await?;
         Ok(CodexLoginResult {
             email: tokens.email,
             accountId,

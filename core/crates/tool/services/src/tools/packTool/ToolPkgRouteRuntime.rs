@@ -13,7 +13,7 @@ use crate::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use crate::tools::AIToolHandler::AIToolHandler;
 
 /// Requires an enabled package installation owned by the current device space.
-pub fn requireSpacePackage(handler: &AIToolHandler, package: &str) -> Result<(), String> {
+pub async fn requireSpacePackage(handler: &AIToolHandler, package: &str) -> Result<(), String> {
     requireSpacePackageForStorage(
         handler
             .getContext()
@@ -21,16 +21,16 @@ pub fn requireSpacePackage(handler: &AIToolHandler, package: &str) -> Result<(),
             .clone()
             .expect("Plugin routes require the runtime storage host"),
         package,
-    )
+    ).await
 }
 
 /// Requires a Space-owned package installation using an explicit runtime storage host.
-pub fn requireSpacePackageForStorage(
+pub async fn requireSpacePackageForStorage(
     storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
     package: &str,
 ) -> Result<(), String> {
     let store = operit_store::ExtensionStore::ExtensionStore::new(storageHost);
-    let record = store.record("package", package)?;
+    let record = store.record("package", package).await?;
     if record.scope != "space" {
         return Err("Device-installed plugin methods cannot be routed".into());
     }
@@ -61,7 +61,7 @@ pub async fn dispatch(
     args: CoreValue,
 ) -> Result<CoreValue, operit_link::CoreLinkError> {
     let args = decode(args)?;
-    requireSpacePackage(&handler, &args.package_name).map_err(operit_link::CoreLinkError::internal)?;
+    requireSpacePackage(&handler, &args.package_name).await.map_err(operit_link::CoreLinkError::internal)?;
     match method {
         "callToolPkgRoute" => {
             let value = invoke(handler, args.package_name, json!({ "op": "call", "bindingKey": args.binding_key, "methodName": args.method_name, "arguments": args.arguments })).await.map_err(operit_link::CoreLinkError::internal)?;
@@ -89,35 +89,33 @@ pub fn invoke(
     package: String,
     payload: Value,
 ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>> {
-    let (mut sender, receiver) = tokio::sync::oneshot::channel();
-    if let Err(error) = requireSpacePackage(&handler, &package) {
-        return Box::pin(async move { Err(error) });
-    }
-    let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
-        "operit-plugin-route-local",
-        Box::new(move || {
-            Box::pin(async move {
-                let result = tokio::select! {
-                    biased;
-                    _ = sender.closed() => return,
-                    result = crate::tools::ToolJsRuntime::invokeToolPkgIpc(
-                    &handler,
-                    JsToolPkgIpcRequest {
-                        dependency_caller: None,
-                        package_target: package,
-                        caller_context_key: "core-route".into(),
-                        target_context_key: None,
-                        target_runtime: Some("main".into()),
-                        channel: "$route".into(),
-                        payload,
-                    },
-                ) => result,
-                };
-                let _ = sender.send(result);
-            })
-        }),
-    );
     Box::pin(async move {
+        requireSpacePackage(&handler, &package).await?;
+        let (mut sender, receiver) = tokio::sync::oneshot::channel();
+        let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
+            "operit-plugin-route-local",
+            Box::new(move || {
+                Box::pin(async move {
+                    let result = tokio::select! {
+                        biased;
+                        _ = sender.closed() => return,
+                        result = crate::tools::ToolJsRuntime::invokeToolPkgIpc(
+                        &handler,
+                        JsToolPkgIpcRequest {
+                            dependency_caller: None,
+                            package_target: package,
+                            caller_context_key: "core-route".into(),
+                            target_context_key: None,
+                            target_runtime: Some("main".into()),
+                            channel: "$route".into(),
+                            payload,
+                        },
+                    ) => result,
+                    };
+                    let _ = sender.send(result);
+                })
+            }),
+        );
         scheduled.map_err(|error| error.to_string())?;
         receiver
             .await

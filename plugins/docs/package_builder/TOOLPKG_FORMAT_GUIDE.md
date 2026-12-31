@@ -46,7 +46,7 @@ ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统
 ```
 windows_control.toolpkg (ZIP 压缩包)
 ├── manifest.json                          # 清单文件（必需）
-├── main.js                                # ToolPkg 主入口脚本（此示例含子包）
+├── main.js                                # 包含子包时必需的主入口脚本
 ├── main.ts                                # 主入口 TypeScript 源码（建议）
 ├── packages/                              # 子包脚本目录
 │   └── windows_control.js                 # 子包脚本
@@ -83,7 +83,7 @@ windows_control.toolpkg (ZIP 压缩包)
 - **manifest.json**：标准 JSON 格式
 - **manifest.hjson**：HJSON 格式（支持注释和更宽松的语法）
 
-### 3.1 完整示例
+### 3.1 多模块清单示例
 
 ```json
 {
@@ -116,56 +116,18 @@ windows_control.toolpkg (ZIP 压缩包)
       "mime": "image/svg+xml"
     },
     {
-      "key": "demo_workflow_template",
-      "path": "resources/workflow.json"
-    },
-    {
-      "key": "demo_workspace_template",
-      "path": "resources/workspace.zip"
-    },
-    {
       "key": "pc_agent_zip",
-      "path": "resources/pc_agent/operit-pc-agent.zip",
-      "mime": "application/zip"
+      "path": "resources/pc_agent/operit-pc-agent",
+      "mime": "inode/directory"
     }
   ],
   "wasm_modules": [
     {
       "id": "core",
       "path": "modules/core.wasm",
-      "exports": ["isPrime", "nthPrime"],
+      "exports": ["isPrime"],
       "source_language": "assemblyscript",
       "abi": "scalar"
-    }
-  ],
-  "requires": [{ "id": "com.operit.workflow" }],
-  "workflow_templates": [
-    {
-      "id": "quick_chat_workflow",
-      "display_name": {
-        "zh": "快速对话工作流",
-        "en": "Quick Chat Workflow"
-      },
-      "description": {
-        "zh": "手动触发后自动启动聊天并发送一条引导消息。",
-        "en": "Starts a chat and sends a guidance message after a manual trigger."
-      },
-      "resource_key": "demo_workflow_template"
-    }
-  ],
-  "workspace_templates": [
-    {
-      "id": "quick_start_workspace",
-      "display_name": {
-        "zh": "快速开始工作区",
-        "en": "Quick Start Workspace"
-      },
-      "description": {
-        "zh": "包含 .operit/config.json 的最小工作区模板。",
-        "en": "A minimal workspace template containing .operit/config.json."
-      },
-      "resource_key": "demo_workspace_template",
-      "project_type": "template_try"
     }
   ]
 }
@@ -185,24 +147,18 @@ windows_control.toolpkg (ZIP 压缩包)
 | `toolpkg_id` | string | 是 | 包的唯一标识符，建议使用反向域名格式（如 `com.operit.windows_bundle`） |
 | `version` | string | 否 | 插件自身的发布版本，建议使用语义化版本（如 `0.2.0`）；与 `api_version`、`schema_version` 分别声明 |
 | `author` | string \| string[] | 否 | 作者信息，支持单个作者字符串或作者字符串数组 |
-| `main` | string | 条件必需 | 主入口脚本的包内相对路径。注册功能、声明 `public_api` 或包含子包时需要。纯主题包可省略 |
-| `display_name` | LocalizedText | 否 | 包的显示名称，支持多语言 |
-| `description` | LocalizedText | 否 | 包的描述信息，支持多语言 |
-| `logo` | string | 否 | 包 LOGO 对应的 `resources[].key`，规则见 3.2.7 末尾的“包 LOGO” |
+| `main` | string | 按需 | 子包和脚本公共 API 必须指定主入口。UI 和钩子也通过主入口注册。纯声明式主题可省略 |
+| `enabled_by_default` | boolean | 否 | 容器默认启用状态，缺省为 `true` |
 | `public_api` | string | 否 | 供依赖方复制的独立 TypeScript 客户端文件路径，如 `src/api.ts`，文件必须随包提供 |
 | `requires` | array | 否 | 必需的前置包。每项用 `id` 标识目标 ToolPkg，可附 `description`、`min_version`、`max_version` |
 | `optional_requires` | array | 否 | 可选的公开 API 提供方，字段同 `requires`。提供方缺失或停用时本包仍可用，同一 ID 不能同时列入两组 |
-| `suspends` | string[] | 否 | 当前工作环境需要暂时停用的容器 ID |
-| `installation_scope` | string | 否 | `device` 限本设备安装，`space` 限当前空间安装。与平台声明分开设置 |
-| `enabled_by_default` | boolean | 否 | 容器的默认启用设置，子包有独立的脚本元数据 |
-| `market_only` | boolean | 否 | 标记仅面向市场分发的包 |
-| `license` | string | 否 | 包内协议文本的路径 |
-| `themes` | array | 否 | 主题模板，每项含 `id`、`path`、`preview`，可附 `files` |
-| `network` | object | 否 | 网络能力声明，`tls_profiles` 为布尔值 |
+| `installation_scope` | string | 否 | 固定安装范围，`device` 或 `space` |
+| `display_name` | LocalizedText | 否 | 包的显示名称，支持多语言 |
+| `description` | LocalizedText | 否 | 包的描述信息，支持多语言 |
+| `logo` | string | 否 | 包 LOGO 对应的 `resources[].key`，规则见 3.2.7 末尾的“包 LOGO” |
 | `subpackages` | array | 否 | 子包列表，每个子包是一个独立的工具集 |
 | `resources` | array | 否 | 资源文件列表，可以是任意类型的文件 |
 | `wasm_modules` | array | 否 | WASM 核心算法模块列表 |
-| `workflow_templates` | array | 否 | 由工作流插件处理的清单扩展，见 3.2.8 |
 | `workspace_templates` | array | 否 | 注册到宿主“工作区创建”入口的工作区模板列表 |
 
 #### 3.2.2 LocalizedText 类型
@@ -247,7 +203,7 @@ windows_control.toolpkg (ZIP 压缩包)
 | `id` | string | 是 | 子包的唯一标识符，在容器内必须唯一 |
 | `entry` | string | 是 | 子包脚本的入口文件路径（相对于 ZIP 根目录） |
 
-加载器从 `entry` 指向的脚本 `METADATA` 读取 `display_name`、`description` 和 `enabled_by_default`。将这些字段写在脚本中。容器清单里的 `id` 决定子包运行名，`api_version` 由容器统一指定。
+子包清单只读取 `id` 和 `entry`。显示名、描述和默认启用状态写入子包脚本的 `METADATA`，字段为 `display_name`、`description` 和 `enabledByDefault`。
 
 **子包脚本格式**：
 - 子包脚本必须是标准的 JavaScript 文件
@@ -262,7 +218,7 @@ windows_control.toolpkg (ZIP 压缩包)
 {
   "id": "core",
   "path": "modules/core.wasm",
-  "exports": ["isPrime", "nthPrime"],
+  "exports": ["isPrime"],
   "source_language": "assemblyscript",
   "abi": "scalar"
 }
@@ -366,7 +322,7 @@ function registerToolPkg() {
 
   ToolPkg.registerUiRoute({
     id: "windows_dashboard",
-    route: "toolpkg:com.example.windows_bundle:ui:windows_dashboard",
+    route: "toolpkg:com.operit.windows_bundle:ui:windows_dashboard",
     runtime: "compose_dsl",
     screen: toolboxUI,
     title: {
@@ -377,7 +333,7 @@ function registerToolPkg() {
 
   ToolPkg.registerNavigationEntry({
     id: "windows_dashboard_toolbox",
-    route: "toolpkg:com.example.windows_bundle:ui:windows_dashboard",
+    route: "toolpkg:com.operit.windows_bundle:ui:windows_dashboard",
     surface: "toolbox",
     title: {
       zh: "Windows 面板",
@@ -386,20 +342,16 @@ function registerToolPkg() {
   });
 
   ToolPkg.registerNavigationEntry({
-    id: "windows_refresh_action",
+    id: "windows_dashboard_button",
     surface: "app_bar",
-    icon: "Refresh",
-    title: {
-      zh: "刷新 Windows 信息",
-      en: "Refresh Windows information"
-    },
-    action: refreshWindowsDashboard
+    icon: "Settings",
+    title: "Windows 面板",
+    route: "toolpkg:com.operit.windows_bundle:ui:windows_dashboard"
   });
 
   ToolPkg.registerDesktopWidget({
     id: "windows_dashboard_widget",
-    route: "toolpkg:com.example.windows_bundle:ui:windows_dashboard",
-    render: "toolpkg:com.example.windows_bundle:ui:windows_dashboard_widget",
+    route: "toolpkg:com.operit.windows_bundle:ui:windows_dashboard",
     title: {
       zh: "Windows 面板小组件",
       en: "Windows Widget"
@@ -494,8 +446,8 @@ exports.onInputMenuToggle = onInputMenuToggle;
 | `ToolPkg.registerUiRoute` | `params` | 否 | UI 模块初始化参数对象 |
 | `ToolPkg.registerUiRoute` | `title` | 否 | 路由标题（支持 `LocalizedText`） |
 | `ToolPkg.registerNavigationEntry` | `id` | 是 | 导航入口唯一标识 |
-| `ToolPkg.registerNavigationEntry` | `route` | 依挂载面而定 | 已注册路由 ID，附件和嵌入式入口必填 |
-| `ToolPkg.registerNavigationEntry` | `surface` | 是 | 取值见下方 `NavigationSurface` 表 |
+| `ToolPkg.registerNavigationEntry` | `route` | 按挂载面填写 | 附件和嵌入式页面必须指定本包的路由 |
+| `ToolPkg.registerNavigationEntry` | `surface` | 是 | 挂载面，见下方 `NavigationSurface` 表 |
 | `ToolPkg.registerNavigationEntry` | `title` | 否 | 导航入口标题（支持 `LocalizedText`） |
 | `ToolPkg.registerNavigationEntry` | `icon` | 否 | 图标名 |
 | `ToolPkg.registerNavigationEntry` | `order` | 否 | 同一 surface 内排序值，越小越靠前 |
@@ -562,9 +514,7 @@ Android 的 `activity_*` 仍表达 Activity 事实；跨平台产品行为应使
 - 支持状态管理和事件处理
 - 可以调用工具和访问资源
 
-##### 怎样查注册接口
-
-以下方法都在 `ToolPkg` 上。打开随包的 `types/toolpkg.d.ts`，先查 `register…`，再沿 `definition` 跳到注册对象，沿 `function` 查看事件、载荷和返回类型。比如 `registerChatInputHook` 对应 `ChatInputHookRegistration` → `ChatInputHookHandler` → `ChatInputHookEvent` 和 `ChatInputHookReturn`。事件名在 `event.eventName`，数据在 `event.eventPayload`。注册函数返回 `void`，宿主在事件发生时才调用导出的处理函数并读取其结果。
+随包的 `types/toolpkg.d.ts` 定义了各注册方法的参数、事件和返回值。例如 `registerChatInputHook` 的参数类型是 `ChatInputHookRegistration`，其中 `function` 接收 `ChatInputHookEvent`，返回 `ChatInputHookReturn`。回调通过 `event.eventName` 区分阶段，通过 `event.eventPayload` 读取本次事件的数据。
 
 ##### 导航挂载面（NavigationSurface）
 
@@ -575,7 +525,7 @@ Android 的 `activity_*` 仍表达 Activity 事实；跨平台产品行为应使
 | `chat_sidebar_tabs`、`chat_input_menu`、`chat_input_menu_sections`、`chat_message_after` | 聊天侧栏标签、输入菜单、菜单分区、消息下方 | 嵌入式页面，先注册本包的 Compose DSL 路由，只传 `route`，不传 `action` |
 | `workspace`、`workspace_file`、`workspace_home` | 工作区标签、文件打开方式、工作区首页 | 同上。`workspace_file` 还要传 `params.extensions`，如 `["md", "txt"]`，非空、小写、无前导点且不重复 |
 
-例如先用 `registerUiRoute` 声明页面，再用 `registerNavigationEntry` 将同一个路由挂到 `workspace`。页面内调用 `await ctx.navigate(route, args)` 将请求排入导航队列。再次打开同一工作区路由会聚焦已有标签并更新 `input`，页面用 `ctx.useState("input", {})` 读取参数。宿主提供的 `workspacePath` 和 `chatId` 单独传递。
+先用 `registerUiRoute` 声明页面，再用 `registerNavigationEntry` 将同一个路由挂到 `workspace`。页面内调用 `await ctx.navigate(route, args)` 将请求排入导航队列。再次打开同一工作区路由会聚焦已有标签并更新 `input`，页面用 `ctx.useState("input", {})` 读取参数。宿主提供的 `workspacePath` 和 `chatId` 单独传递。
 
 ##### 聊天界面与消息
 
@@ -584,7 +534,7 @@ Android 的 `activity_*` 仍表达 Activity 事实；跨平台产品行为应使
 | 在输入框上方嵌入页面 | `registerChatComposerSlot` | 传 `id`、`slot: "above_input"` 和导出的 `screen`。`order` 控制顺序，`keepAlive` 控制聊天打开期间是否保留页面 |
 | 处理输入与提交 | `registerChatInputHook` | `input_changed`、`submit_requested`、`submitted` 分别对应编辑、请求提交、已提交。需要阻止或替换提交时处理 `submit_requested`。`ChatInputHookObjectResult.action` 可取 `Allow`、`Block`、`Replace`、`Consume` |
 | 跟踪页面 | `registerChatViewHook` | 在 `view_opened`、`view_updated`、`view_closed` 读取可选的 `viewId`、`chatId` 和 `workspacePath`。关闭时释放本页面的订阅 |
-| 创建、分支或截断历史 | `registerChatLifecycleHook` | 每包最多一个。`before_create` 读取 `creationKind` 和本包的 `sourceExtension`，`before_history_truncate` 读取 `firstDeletedMessageTimestamp`。用 `"chat" in event.eventPayload` 区分创建载荷。必须返回 `{ extension: 对象或 null }`，宿主确定所属包并等待结果 |
+| 创建、分支或截断历史 | `registerChatLifecycleHook` | 每包最多一个。`before_create` 读取 `creationKind` 和本包的 `sourceExtension`，`before_history_truncate` 读取 `firstDeletedMessageTimestamp`。用 `"chat" in event.eventPayload` 区分创建载荷。必须返回 `ChatLifecycleHookResult`，其中 `extension` 为本包的 JSON 对象或 `null`，宿主确定所属包并等待结果 |
 | 添加消息菜单项 | `registerChatMessageMenuItem` | 传 `id`、`title`、`function`，可用 `senders` 限定 `user` 或 `ai`。点击时从 `eventPayload.message` 读消息快照。需要对话框时先声明 `dialog.screen` 和 `dialog.title`，回调可返回 `{ dialog: { state } }` |
 | 观察执行进度 | `registerChatRuntimeHook` | `state_changed` 的 `slot` 区分 `main` 和 `floating`，`state`、`toolName`、`progress` 描述执行进度 |
 | 观察或呈现回复 | `registerChatResponseHook` | 在 `started` 返回 `{ observe: true }` 可只读观察。以 `chatId`、`messageTimestamp`、`variantIndex` 区分回复，`snapshot` 和 `finished` 提供 `parts`，`closed` 时清理。自定义呈现参见 `ResponsePresenter` 和 `ResponsePresentationDelta` |
@@ -592,11 +542,11 @@ Android 的 `activity_*` 仍表达 Activity 事实；跨平台产品行为应使
 | 仅改变显示 | `registerMessageStreamTransform` | 返回 `TextTransformBatch` 供宿主在生成和完整消息展示时应用。准备函数应允许重复执行，保存内容和模型历史保持原文 |
 | 观察保存结果 | `registerChatMessageHook` | `message_persisted` 是已保存通知。要修改保存内容，使用上面的 `before_persist` |
 
-下面的入口只在请求提交时把独立的 `/hello` 替换为问候语。输入过程中和提交后均不改写文本。
+以下示例在请求提交时将完整输入 `::hello` 替换为问候语。输入过程中和提交后均不改写文本。
 
 ```ts
 export function expandGreeting(event: ToolPkg.ChatInputHookEvent): ToolPkg.ChatInputHookReturn {
-  if (event.eventName !== "submit_requested" || event.eventPayload.text !== "/hello") return;
+  if (event.eventName !== "submit_requested" || event.eventPayload.text !== "::hello") return;
   return { action: "Replace", text: "你好！" };
 }
 
@@ -619,7 +569,7 @@ export function registerToolPkg(): void {
 
 Prompt 回调省略字段表示保留，空字符串或空历史数组表示清空，`null` 或 `undefined` 表示不参与。需要让发送与独立估算得到相同处理时，为两组历史或最终请求钩子分别注册同一只读函数。估算回调中不要写入消息或推进任务。
 
-下面的独立入口给非空的最终系统提示附加同一条要求。分别触发一次独立估算和一次真实发送，检查两条路径都只在 `before_send_to_model` 修改提示。
+以下示例在发送和独立估算时复用同一个处理函数。该示例与上面的输入钩子示例各自定义入口，合用时将注册语句放到同一个 `registerToolPkg` 中。
 
 ```ts
 export function addSummaryHint(
@@ -638,10 +588,21 @@ export function registerToolPkg(): void {
 
 ##### 跨包调用、清单扩展和后台事件
 
-- **公开方法**。提供方用 `registerApi({ name, function })` 发布导出的异步函数，通过 `PublicApiEvent<T>.payload` 读取请求。`public_api` 指向可单独复制的 TypeScript 客户端。调用方在 `requires` 或 `optional_requires` 声明依赖，在运行阶段通过客户端调用 `ToolPkg.callDependency(packageId, methodName, payload)`。请求和结果须可用 JSON 表示。提供方未启用、版本不符或方法未公开时，处理 Promise 拒绝。同包不同引擎间通信用下节的 `ToolPkg.ipc`。
-- **清单扩展**。提供方用 `registerManifestExtension({ key, function })` 注册字段处理函数。收到 `manifest_extension` 时根据 `sourceToolPkgId` 和 `extensionKey` 确认来源与字段，校验 `eventPayload.extension` 后再使用。工作流模板见 3.2.8。
-- **宿主事件**。`registerHostEventHook` 有 `timer`、`interval`、`broadcast` 三种重载。按 `source` 选择对应的 `trigger.kind`，例如周期触发器用 `{ kind: "interval", intervalMs: 60000 }`。广播主题和载荷取自 `BroadcastTopic` 及相应注册类型。
-- **模型提供方**。`registerAiProvider` 需要 `id` 和四个操作 `listModels`、`sendMessage`、`testConnection`、`calculateInputTokens`。从 `AiProviderRegistration` 查看各自的请求和结果类型。认证、用量和签到分别由可选的 `authMethods`、`usage`、`checkin` 描述。
+**公开方法**
+
+提供方用 `ToolPkg.registerApi({ name, function: handler })` 发布导出的异步函数，通过 `PublicApiEvent<T>.payload` 读取请求。`public_api` 指向可单独复制的 TypeScript 客户端。调用方在 `requires` 或 `optional_requires` 声明依赖，在运行阶段通过客户端调用 `ToolPkg.callDependency(packageId, methodName, payload)`。请求和结果须可用 JSON 表示。提供方未启用、版本不符或方法未公开时，调用方应处理被拒绝的 Promise。同包不同引擎间通信用下节的 `ToolPkg.ipc`。
+
+**清单扩展**
+
+提供方用 `ToolPkg.registerManifestExtension({ key, function: handler })` 注册字段处理函数。收到 `manifest_extension` 时根据 `sourceToolPkgId` 和 `extensionKey` 确认来源与字段，校验 `eventPayload.extension` 后再使用。工作流模板见 3.2.8。
+
+**宿主事件**
+
+`registerHostEventHook` 有 `timer`、`interval`、`broadcast` 三种重载。按 `source` 选择对应的 `trigger.kind`，例如周期触发器用 `{ kind: "interval", intervalMs: 60000 }`。广播主题和载荷取自 `BroadcastTopic` 及相应注册类型。
+
+**模型提供方**
+
+`registerAiProvider` 需要 `id` 和四个操作 `listModels`、`sendMessage`、`testConnection`、`calculateInputTokens`。从 `AiProviderRegistration` 查看各自的请求和结果类型。认证、用量和签到分别由可选的 `authMethods`、`usage`、`checkin` 描述。
 
 #### 3.2.6 执行上下文、模块实例与 IPC
 
@@ -789,50 +750,9 @@ await ToolPkg.ipc.call(
 - LOGO 显示在宿主的扩展列表中。发布到市场时，发布页读取 `manifest.logo` 指向的文件，把它作为独立的 Release 资产随插件包一起上传，文件名为 `<插件包资产名去掉扩展名>.logo.<svg|png|jpg|webp>`，单个文件不超过 512 KiB。
 - 没有声明 `logo` 的包仍可发布，发布页会在提交前提示补上。官方建议每个插件都提供 LOGO。
 
-#### 3.2.8 Workflow Templates（工作流模板）
+#### 3.2.8 工作流模板
 
-工作流插件 `com.operit.workflow` 通过 `registerManifestExtension` 处理依赖方的 `workflow_templates`。贡献模板的包在 `requires` 中声明该插件，并在 `resources` 中提供模板文件。
-
-示例：
-
-```json
-{
-  "requires": [{ "id": "com.operit.workflow" }],
-  "workflow_templates": [
-    {
-      "id": "quick_chat_workflow",
-      "display_name": {
-        "zh": "快速对话工作流",
-        "en": "Quick Chat Workflow"
-      },
-      "description": {
-        "zh": "手动触发后自动启动聊天并发送一条引导消息。",
-        "en": "Starts a chat and sends a guidance message after a manual trigger."
-      },
-      "resource_key": "demo_workflow_template"
-    }
-  ]
-}
-```
-
-字段说明：
-
-| 字段 | 类型 | 必需 | 说明 |
-|------|------|------|------|
-| `id` | string | 是 | 模板唯一标识，在当前 ToolPkg 内必须唯一 |
-| `display_name` | LocalizedText | 否 | 模板显示名称 |
-| `description` | LocalizedText | 否 | 模板描述 |
-| `resource_key` | string | 是 | 指向 `resources` 中某个文件资源 |
-
-要求：
-- `resource_key` 必须引用一个文件资源，不能是目录资源
-- 文件内容必须是可被宿主反序列化的 `Workflow` JSON
-- 节点建议保留 `__type`，以便和宿主当前的 `kotlinx.serialization` 结构稳定对齐
-
-导入行为：
-- 宿主导入时会重新生成工作流 `id`
-- 执行统计字段会被重置
-- 导入成功后会落库成正式 `Workflow`
+ToolPkg 解析器不直接注册工作流。`workflow_templates` 是清单扩展，由工作流插件通过 `registerManifestExtension` 注册处理函数。下一节的 `workspace_templates` 由宿主用于创建工作区。
 
 #### 3.2.9 Workspace Templates（工作区模板）
 
@@ -895,44 +815,98 @@ resources/
         ...
 ```
 
-参考实现应按 [插件创作流程](./PLUGIN_CREATION_WORKFLOW.md) 提供的 VFS 入口查找当前已安装插件。选择实际声明了 `workflow_templates`、`workspace_templates` 或目录资源的包，读取其 manifest 和随包源码；没有对应安装包时，以本指南的格式和当前类型定义为准。
+参考实现应按 [插件创作流程](./PLUGIN_CREATION_WORKFLOW.md) 提供的 VFS 入口查找当前已安装插件。选择实际声明了 `workspace_templates` 或目录资源的包，读取其 manifest 和随包源码；没有对应安装包时，以本指南的格式和当前类型定义为准。
 
 ## 4. 创建 ToolPkg
 
-### 4.1 手动创建
+### 4.1 从零创建问候工具
 
-**步骤 1：准备文件结构**
+这个包只有一个工具。`com.example.greeting` 是安装和管理用的容器 ID，`greeting_tools` 是执行工具时使用的子包名。先用 `package list` 确认两者都未被占用。
 
-```bash
-my_toolpkg/
-├── manifest.json
-├── packages/
-│   └── my_tool.js
-├── ui/
-│   └── my_ui/
-│       └── index.ui.js
-└── resources/
-    └── icon.png
+**准备项目**
+
+按[创作流程](./PLUGIN_CREATION_WORKFLOW.md)第 2 节确定开发目录，把套件的 `types/` 整个复制到 `<dev_root>/types/`。在同级创建 `com.example.greeting/`，复制[脚本指南](./SCRIPT_DEV_GUIDE.md)第 2.2 节的 `package.json` 和 `tsconfig.json` 到项目根目录。新建 `src/`，按下面三个文件填写内容。
+
+`manifest.json` 中的入口指向编译后的文件。
+
+```json
+{
+  "schema_version": 1,
+  "api_version": "2.0.1",
+  "toolpkg_id": "com.example.greeting",
+  "version": "1.0.0",
+  "main": "dist/main.js",
+  "subpackages": [
+    { "id": "greeting_tools", "entry": "dist/greeting.js" }
+  ]
+}
 ```
 
-**步骤 2：编写 manifest.json**
-
-参考第 3 节的示例编写清单文件。
-
-**步骤 3：编写子包脚本**
-
-子包脚本必须包含 `METADATA` 块，参考 [SCRIPT_DEV_GUIDE.md](./SCRIPT_DEV_GUIDE.md)。
-
-**步骤 4：创建根目录正确的 ToolPkg 归档**
-
-通过统一文件工具创建 ZIP 格式的 `.toolpkg` 成品。下列参数是经核验的 VFS 地址，不是未经映射的终端或本机路径：
+`src/main.ts` 导出注册函数。本例只用清单声明子包，无需注册界面或钩子。
 
 ```typescript
-// Both paths must be verified VFS addresses; the output stays outside the source.
-await Tools.Files.zip(sourceVfsPath, artifactVfsPath, false);
+/** Register the package without UI or hooks. */
+export function registerToolPkg(): boolean {
+    return true;
+}
 ```
 
-第三个参数 `false` 表示不保留源码目录自身作为顶层目录，保证 `manifest.json` 或 `manifest.hjson` 位于归档根目录。归档包含清单引用的 JavaScript、UI 和资源，同时保留 TypeScript 源码、tsconfig 与必要的开发说明。输出文件放在源码目录之外，检查成品扩展名与内容。
+`src/greeting.ts` 的元数据和导出函数共用工具名 `hello`。子包继承清单的 API 版本。
+
+```typescript
+/* METADATA
+{
+  "name": "greeting_tools",
+  "description": "问候工具",
+  "tools": [{
+    "name": "hello",
+    "description": "向指定的人问好",
+    "parameters": [
+      { "name": "name", "type": "string", "description": "称呼", "required": true }
+    ]
+  }]
+}
+*/
+
+/** Return a greeting for the supplied name. */
+function hello(params: { name: string }) {
+    return { message: `你好，${params.name}！` };
+}
+
+exports.hello = hello;
+```
+
+**构建和打包**
+
+在项目根目录依次执行 `npm install` 和 `npm run build`。检查 `dist/greeting.js` 保留了 `METADATA` 和 `exports.hello`。将下列文件复制到空的打包目录，保留相对路径。`node_modules/` 和开发用的 `types/` 留在外面。
+
+```text
+manifest.json
+package.json
+tsconfig.json
+src/main.ts
+src/greeting.ts
+dist/main.js
+dist/greeting.js
+```
+
+把打包目录里的内容压成 ZIP，保存到目录外的 `artifacts/greeting.toolpkg`。用宿主文件 API 打包时，传入已核对的 VFS 路径，调用 `await Tools.Files.zip(sourceVfsPath, artifactVfsPath, false)`。打开归档，确认根目录直接包含 `manifest.json`，且 `main` 和 `entry` 指向的文件都存在。
+
+**安装并执行**
+
+获得安装和启用授权后，将 `<artifact_host_path>` 换成宿主可读的成品路径。每行单独调用一次 `operit_editor`，已启用的项跳过对应的 `enable` 命令。
+
+```jsonl
+{"args":"package import '<artifact_host_path>'"}
+{"args":"package enable com.example.greeting"}
+{"args":"package show com.example.greeting"}
+{"args":"package enable greeting_tools"}
+{"args":"package list"}
+{"args":"package show greeting_tools"}
+{"args":"package exec greeting_tools:hello '{\"name\":\"世界\"}'"}
+```
+
+检查容器详情列出 `greeting_tools`，列表中两项均启用，子包详情列出 `hello`。最后一次调用的结果应包含 `{"message":"你好，世界！"}`。若缺少子包，运行 `package issues`，核对 `entry` 和编译后的元数据。若执行失败，查看 `log package` 并核对工具名和导出名。
 
 ### 4.2 主仓库的内置资源同步
 
@@ -998,8 +972,6 @@ python plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload
     ]
 }
 */
-
-/// <reference path="../../types/v201/index.d.ts" />
 
 const WindowsControl = (function () {
     async function wrap(func, params) {
@@ -1118,53 +1090,15 @@ UI 模块分发普通、可读的 CommonJS JavaScript，保留 `ctx.UI.*` 声明
 
 ### 6.2 基本示例
 
+将以下内容放入第 3.2.5 节引用的 `ui/windows_setup/index.ui.js`。打开面板并点击按钮，检查计数是否递增。这个示例只演示页面状态，无需连接 Windows Agent。
+
 ```javascript
-/// <reference path="../../types/v201/index.d.ts" />
-
+/** Render a counter scoped to this panel. */
 function Screen(ctx) {
-    // 状态管理
-    const [url, setUrl] = ctx.useState('url', '');
-    const [token, setToken] = ctx.useState('token', '');
-
-    // 事件处理
-    async function handleConnect() {
-        const result = await ctx.callTool('windows_control:windows_test_connection', {
-            base_url: url,
-            token: token
-        });
-
-        if (result.success) {
-            await ctx.showToast('连接成功！');
-        } else {
-            await ctx.showToast('连接失败：' + result.error);
-        }
-    }
-
-    // UI 布局
+    const [count, setCount] = ctx.useState('count', 0);
     return ctx.UI.Column({ padding: 16 }, [
-        ctx.UI.Text({ text: 'Windows Agent 配置', fontSize: 20, bold: true }),
-        ctx.UI.Spacer({ height: 16 }),
-
-        ctx.UI.TextField({
-            value: url,
-            onValueChange: setUrl,
-            label: 'Agent 地址',
-            placeholder: 'http://192.168.1.8:58321'
-        }),
-        ctx.UI.Spacer({ height: 8 }),
-
-        ctx.UI.TextField({
-            value: token,
-            onValueChange: setToken,
-            label: 'Token',
-            placeholder: '输入 Token'
-        }),
-        ctx.UI.Spacer({ height: 16 }),
-
-        ctx.UI.Button({
-            text: '测试连接',
-            onClick: handleConnect
-        })
+        ctx.UI.Text({ text: `点击次数 ${count}` }),
+        ctx.UI.Button({ text: '加一', onClick: () => setCount(count + 1) })
     ]);
 }
 
@@ -1403,6 +1337,7 @@ const iconPath = await ToolPkg.readResource('icon');
 ```
 my_toolpkg/
 ├── manifest.json              # 清单文件
+├── main.js                    # 主入口
 ├── packages/                  # 子包目录
 │   ├── tool1.js
 │   └── tool2.js

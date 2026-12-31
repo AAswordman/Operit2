@@ -214,10 +214,8 @@ public final class UiServerMain {
         }
         automationWorker.execute(() -> {
             try {
-                JSONObject page = automation.pageSnapshot(request.getJSONObject("parameters"));
+                JSONObject page = automation.pageSnapshot(request.getJSONObject("parameters"), SystemClock.uptimeMillis() >= deadline);
                 if (page == null) {
-                    if (SystemClock.uptimeMillis() >= deadline)
-                        throw new IllegalStateException("The selected Android display has no accessible application window");
                     main.postDelayed(() -> schedulePage(request, output, lease, deadline), 32);
                     return;
                 }
@@ -332,7 +330,7 @@ public final class UiServerMain {
             for (DisplayWindow candidate : windows.values()) {
                 if (candidate.windowId.equals(windowId)) { window = candidate; break; }
             }
-            if (window == null) throw new IllegalStateException("Selected Android window has closed; refresh list_windows");
+            if (window == null) throw new IllegalStateException("UI_WINDOW_UNAVAILABLE: Selected Android window has closed; refresh list_windows");
             if (operation.equals("focus")) window.raise();
             else if (operation.equals("key")) {
                 String key = request.getString("key").toUpperCase(java.util.Locale.ROOT);

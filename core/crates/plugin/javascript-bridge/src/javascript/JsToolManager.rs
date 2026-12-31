@@ -353,7 +353,7 @@ impl JsToolManager {
         };
         let selection = self
             .packageRuntime
-            .select_tool(&packageName, &functionName)
+            .select_tool(&packageName, &functionName).await
             .map_err(JsExecutionError::invalid_request)?;
         let request = JsPackageToolCallRequest {
             tool_name: format!("{packageName}:{functionName}"),
@@ -392,7 +392,7 @@ impl JsToolManager {
             );
         };
 
-        let selection = match self.packageRuntime.select_tool(&packageName, &functionName) {
+        let selection = match self.packageRuntime.select_tool(&packageName, &functionName).await {
             Ok(selection) => selection,
             Err(error) => return Self::failure(&request.tool_name, error),
         };
@@ -410,7 +410,11 @@ impl JsToolManager {
             .await;
         match result {
             Ok(value) => Self::success(&request.tool_name, value),
-            Err(error) => Self::failure(&request.tool_name, error.message),
+            Err(error) => {
+                let mut result = Self::failure(&request.tool_name, error.message);
+                if let Some(details) = error.details { result.result = details.to_string(); }
+                result
+            }
         }
     }
 
@@ -507,8 +511,11 @@ mod tests {
         }
 
         /// Returns an empty catalog for tests that do not install runtime tools.
-        fn get_tool_catalog(&self) -> Result<Value, String> {
-            Ok(serde_json::json!({ "tools": [] }))
+        fn get_tool_catalog(&self) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
+            let result = (|| {
+                Ok(serde_json::json!({ "tools": [] }))
+            })();
+            Box::pin(std::future::ready(result))
         }
 
         /// Rejects unexpected host tool calls from package execution tests.
@@ -534,8 +541,8 @@ mod tests {
         }
 
         /// Reports no environment value in manager tests.
-        fn prepare_environment(&self, _owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, _declared_names: &[String]) -> Result<(), String> {
-            Ok(())
+        fn prepare_environment(&self, _owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, _declared_names: &[String]) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<(), String>> {
+            Box::pin(async { Ok(()) })
         }
 
         /// Returns the environment value selected by the test host.
@@ -544,8 +551,8 @@ mod tests {
         }
 
         /// Ignores environment writes in manager tests.
-        fn write_environment_variable(&self, _owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, _key: &str, _value: &str) -> Result<(), String> {
-            Ok(())
+        fn write_environment_variable(&self, _owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, _key: &str, _value: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<(), String>> {
+            Box::pin(async { Ok(()) })
         }
 
         /// Rejects plugin configuration access in manager tests.
@@ -639,8 +646,10 @@ mod tests {
         }
 
         /// Reports no imported packages in manager tests.
-        fn is_package_imported(&self, _package_name: &str) -> Result<bool, String> {
-            Ok(false)
+        fn is_package_imported(&self, _package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<bool, String>> {
+            Box::pin(async move {
+                Ok(false)
+            })
         }
 
         /// Rejects package import in manager tests.
@@ -659,8 +668,10 @@ mod tests {
         }
 
         /// Returns the empty imported package list used by manager tests.
-        fn list_imported_packages(&self) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
+        fn list_imported_packages(&self) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Vec<String>, String>> {
+            Box::pin(async move {
+                Ok(Vec::new())
+            })
         }
 
         /// Returns the requested tool name in manager tests.
@@ -1346,25 +1357,28 @@ mod tests {
             &self,
             package_name: &str,
             function_name: &str,
-        ) -> Result<JsPackageToolSelection, String> {
-            let manager = self
-                .package_manager
-                .lock()
-                .map_err(|error| error.to_string())?;
-            let package = manager
-                .package(package_name)
-                .ok_or_else(|| format!("Package not registered: {package_name}"))?;
-            Ok(JsPackageToolSelection {
-                api_version: package.api_version.clone(),
-                definition: operit_plugin_sdk::javascript::select_registered_package_tool(
-                    package,
-                    function_name,
-                )?,
-                active_state_id: manager.activePackageStateId(package_name),
-                toolpkg_runtime: manager
-                    .toolPkgManager()
-                    .resolveToolPkgSubpackageRuntimeInternal(package_name),
-            })
+        ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<JsPackageToolSelection, String>> {
+            let result = (|| {
+                let manager = self
+                    .package_manager
+                    .lock()
+                    .map_err(|error| error.to_string())?;
+                let package = manager
+                    .package(package_name)
+                    .ok_or_else(|| format!("Package not registered: {package_name}"))?;
+                Ok(JsPackageToolSelection {
+                    api_version: package.api_version.clone(),
+                    definition: operit_plugin_sdk::javascript::select_registered_package_tool(
+                        package,
+                        function_name,
+                    )?,
+                    active_state_id: manager.activePackageStateId(package_name),
+                    toolpkg_runtime: manager
+                        .toolPkgManager()
+                        .resolveToolPkgSubpackageRuntimeInternal(package_name),
+                })
+            })();
+            Box::pin(std::future::ready(result))
         }
 
         /// Returns the shared execution engine for one explicitly owned ToolPkg context.

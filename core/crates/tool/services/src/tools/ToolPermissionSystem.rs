@@ -159,19 +159,19 @@ impl ToolPermissionSystem {
 
     /// Saves the global AI permission mode used to allow or block tool effects.
     #[allow(non_snake_case)]
-    pub fn saveAiPermissionMode(
+    pub async fn saveAiPermissionMode(
         &self,
         mode: AiPermissionMode,
     ) -> Result<(), PreferencesDataStoreError> {
         self.dataStore.edit(|preferences| {
             preferences.set(&Self::AI_PERMISSION_MODE(), mode.name().to_string());
-        })
+        }).await
     }
 
     /// Reads the global AI permission mode used to allow or block tool effects.
     #[allow(non_snake_case)]
-    pub fn getAiPermissionMode(&self) -> Result<AiPermissionMode, PreferencesDataStoreError> {
-        let preferences = self.dataStore.data()?;
+    pub async fn getAiPermissionMode(&self) -> Result<AiPermissionMode, PreferencesDataStoreError> {
+        let preferences = self.dataStore.data().await?;
         AiPermissionMode::fromString(preferences.getTyped::<String>(&Self::AI_PERMISSION_MODE())?.as_deref())
     }
 

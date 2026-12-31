@@ -315,6 +315,7 @@ const nativeBridge = runtimeNative as RuntimeNativeModule;
 export class OperitRuntimeChannel {
   private static activeRuntimeChannel: OperitRuntimeChannel | null = null;
   private static nativeRuntimeRoots: StoragePaths | null = null;
+  private static creatingNativeRoots: Array<StoragePaths> = [];
   private static pendingNotificationActivations: Array<JsonPayload> = [];
   private static notificationActivationReceiverReady: boolean = false;
   private channel: MethodChannel;
@@ -323,6 +324,7 @@ export class OperitRuntimeChannel {
   private context: common.UIAbilityContext;
   private runtimeHandle: bigint = BigInt(0);
   private runtimeCreation: Promise<bigint> | null = null;
+  private runtimeSwitch: Promise<void> = Promise.resolve();
   private persistedRuntimeRoots: StoragePaths | null = null;
   private desktopRegistry: string | null = null;
   private readonly desktopWindows: boolean = hostInteractionMode() === 'desktop';
@@ -491,7 +493,10 @@ export class OperitRuntimeChannel {
           return;
         case 'startLocalCoreService':
           this.ensureRuntimeHandle()
-            .then((): void => { result.success(null); })
+            .then((): void => {
+              this.requireOpenRuntime();
+              result.success(null);
+            })
             .catch((error: Object): void => { result.error('RUNTIME_BRIDGE_ERROR', `${error}`, null); });
           return;
         case 'switchRuntimeIdentity':
@@ -510,7 +515,10 @@ export class OperitRuntimeChannel {
           return;
         case 'connectCoreFfi':
           this.ensureRuntimeHandle()
-            .then((handle: bigint): void => { result.success(nativeBridge.connectCoreFfi(handle)); })
+            .then((handle: bigint): void => {
+              this.requireOpenRuntime();
+              result.success(nativeBridge.connectCoreFfi(handle));
+            })
             .catch((error: Object): void => { result.error('RUNTIME_BRIDGE_ERROR', `${error}`, null); });
           return;
         case 'ownerSystemLanguageCode':
@@ -641,6 +649,7 @@ export class OperitRuntimeChannel {
 
   /// Releases the native runtime bridge handle.
   destroy(): void {
+    if (this.destroyed) return;
     this.destroyed = true;
     this.rejectRootsWaiter?.(new Error('Runtime channel has been destroyed'));
     this.resolveRootsWaiter = null;
@@ -682,6 +691,7 @@ export class OperitRuntimeChannel {
 
   /// Stores OpenHarmony runtime storage roots.
   private setStorageRoots(call: MethodCall): void {
+    this.requireOpenRuntime();
     const roots = this.storagePaths(call);
     if (this.runtimeCreation !== null &&
       (this.runtimeRoot !== roots.runtimeRoot || this.workspaceRoot !== roots.workspaceRoot)) {
@@ -766,15 +776,26 @@ export class OperitRuntimeChannel {
   /// Keeps all channels in this process on the roots used for native creation.
   private assertNativeStorageRoots(roots: StoragePaths): void {
     const existing = OperitRuntimeChannel.nativeRuntimeRoots;
-    if (existing !== null &&
-      (existing.runtimeRoot !== roots.runtimeRoot || existing.workspaceRoot !== roots.workspaceRoot)) {
+    if ((existing !== null &&
+      (existing.runtimeRoot !== roots.runtimeRoot || existing.workspaceRoot !== roots.workspaceRoot)) ||
+      OperitRuntimeChannel.creatingNativeRoots.some((creating: StoragePaths): boolean =>
+        creating.runtimeRoot !== roots.runtimeRoot || creating.workspaceRoot !== roots.workspaceRoot)) {
       throw new Error('Runtime and workspace roots cannot change after native creation starts; restart the application to select different roots');
     }
   }
 
+  /// Rejects a resumed operation before it can use a released native handle.
+  private requireOpenRuntime(): void {
+    if (this.destroyed) throw new Error('Runtime channel has been destroyed');
+  }
+
   /// Dispatches document work through the current runtime without blocking ArkUI.
   async renderPdf(request: string): Promise<string> {
-    return nativeBridge.renderPdf(await this.ensureRuntimeHandle(), request);
+    const handle = await this.ensureRuntimeHandle();
+    this.requireOpenRuntime();
+    const response = await nativeBridge.renderPdf(handle, request);
+    this.requireOpenRuntime();
+    return response;
   }
 
   /// Shares one asynchronous creation task across runtime consumers.
@@ -798,28 +819,32 @@ export class OperitRuntimeChannel {
       }
       return this.waitingRuntime;
     }
-    if (this.runtimeCreation === null) {
-      this.runtimeCreation = this.createRuntimeHandle().catch((error: Error): bigint => {
-        if (this.runtimeHandle === BigInt(0)) this.runtimeCreation = null;
-        throw error;
-      });
-    }
+    this.runtimeCreation = this.createRuntimeHandle().catch((error: Error): bigint => {
+      this.runtimeCreation = null;
+      throw error;
+    });
     return this.runtimeCreation;
   }
 
-  /// Stages the selected terminal and publishes its paths only after Core admission.
-  private async switchRuntimeIdentity(roots: StoragePaths): Promise<string> {
-    const handle = await this.ensureRuntimeHandle();
-    await this.stageOhosVrootAssets(roots.runtimeRoot);
-    if (this.destroyed) throw new Error('Runtime channel was destroyed during asset staging');
-    const response = await nativeBridge.switchRuntimeIdentity(handle, roots.runtimeRoot, roots.workspaceRoot);
-    if ((JSON.parse(response) as RuntimeBootstrapResponse).ok) {
-      OperitRuntimeChannel.nativeRuntimeRoots = roots;
-      this.runtimeRoot = roots.runtimeRoot;
-      this.workspaceRoot = roots.workspaceRoot;
-      if (!this.destroyed) this.refreshOhosNetwork(this.hostEventGeneration);
-    }
-    return response;
+  /// Stages and admits identity switches in request order.
+  private switchRuntimeIdentity(roots: StoragePaths): Promise<string> {
+    const operation = this.runtimeSwitch.then(async (): Promise<string> => {
+      const handle = await this.ensureRuntimeHandle();
+      this.requireOpenRuntime();
+      await this.stageOhosVrootAssets(roots.runtimeRoot);
+      this.requireOpenRuntime();
+      const response = await nativeBridge.switchRuntimeIdentity(handle, roots.runtimeRoot, roots.workspaceRoot);
+      this.requireOpenRuntime();
+      if ((JSON.parse(response) as RuntimeBootstrapResponse).ok) {
+        OperitRuntimeChannel.nativeRuntimeRoots = roots;
+        this.runtimeRoot = roots.runtimeRoot;
+        this.workspaceRoot = roots.workspaceRoot;
+        this.refreshOhosNetwork(this.hostEventGeneration);
+      }
+      return response;
+    });
+    this.runtimeSwitch = operation.then((): void => {}, (): void => {});
+    return operation;
   }
 
   /// Creates Core from explicit owner roots without blocking ArkUI.
@@ -828,14 +853,15 @@ export class OperitRuntimeChannel {
       throw new Error('Runtime and workspace roots must be set before runtime creation');
     }
     await this.folderGrantsReady;
+    this.requireOpenRuntime();
     await this.stageOhosVrootAssets(this.runtimeRoot);
     if (this.destroyed) throw new Error('Runtime channel was destroyed during asset staging');
+    const roots: StoragePaths = { runtimeRoot: this.runtimeRoot, workspaceRoot: this.workspaceRoot };
+    this.assertNativeStorageRoots(roots);
+    OperitRuntimeChannel.creatingNativeRoots.push(roots);
     try {
       await this.installHostEventMonitoring();
-      if (this.destroyed) throw new Error('Runtime channel was destroyed during event registration');
-      const roots: StoragePaths = { runtimeRoot: this.runtimeRoot, workspaceRoot: this.workspaceRoot };
-      this.assertNativeStorageRoots(roots);
-      OperitRuntimeChannel.nativeRuntimeRoots = roots;
+      this.requireOpenRuntime();
       const handle = await nativeBridge.create(
         this.runtimeRoot,
         this.workspaceRoot,
@@ -850,12 +876,16 @@ export class OperitRuntimeChannel {
         throw new Error('Runtime channel was destroyed during creation');
       }
       this.runtimeHandle = handle;
+      OperitRuntimeChannel.nativeRuntimeRoots = roots;
       this.refreshOhosNetwork(this.hostEventGeneration);
       return handle;
     } catch (error) {
       this.releaseHostEventMonitoring();
       if (error instanceof Error) throw error;
       throw new Error(`${error}`);
+    } finally {
+      const creating = OperitRuntimeChannel.creatingNativeRoots;
+      creating.splice(creating.indexOf(roots), 1);
     }
   }
 
@@ -1349,25 +1379,25 @@ export class OperitRuntimeChannel {
     return 'other';
   }
 
-  /// Serializes and forwards one canonical OpenHarmony event into Core.
+  /// Waits for Core and forwards each host event with its original timestamp.
   private emitHostEvent(topic: string, data: Record<string, Object | null>): void {
-    if (this.runtimeHandle === BigInt(0)) {
-      return;
-    }
-    const response = JSON.parse(nativeBridge.emitRuntimeEvent(
-      this.runtimeHandle,
-      JSON.stringify({
-        'domain': 'host',
-        'source': 'ohos.system',
-        'topic': topic,
-        'platform': 'ohos',
-        'payload': data,
-        'occurredAtMillis': Date.now()
-      })
-    )) as RuntimeEventDeliveryResponse;
-    if (!response.ok) {
-      throw new Error(response.error ?? 'OpenHarmony host event delivery failed');
-    }
+    const event = JSON.stringify({
+      'domain': 'host',
+      'source': 'ohos.system',
+      'topic': topic,
+      'platform': 'ohos',
+      'payload': data,
+      'occurredAtMillis': Date.now()
+    });
+    this.ensureRuntimeHandle().then((handle: bigint): void => {
+      this.requireOpenRuntime();
+      const response = JSON.parse(nativeBridge.emitRuntimeEvent(handle, event)) as RuntimeEventDeliveryResponse;
+      if (!response.ok) {
+        throw new Error(response.error ?? 'OpenHarmony host event delivery failed');
+      }
+    }).catch((error: Object): void => {
+      console.error(`OpenHarmony host event ${topic} delivery failed: ${error}`);
+    });
   }
 
 

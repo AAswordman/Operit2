@@ -47,9 +47,9 @@ pub async fn run_local_models_command(
             import_files(application, &args[1..], output).await
         }
         Some("paths") if args.len() == 1 => print_local_model_paths(application, output),
-        Some("catalog") if args.len() == 1 => print_catalog(application, output),
+        Some("catalog") if args.len() == 1 => print_catalog(application, output).await,
         Some("show") if args.len() == 3 => {
-            print_catalog_status(application, &args[1], &args[2], output)
+            print_catalog_status(application, &args[1], &args[2], output).await
         }
         Some("installed") if args.len() == 1 => print_installed(application, output),
         Some("installed-show") if args.len() == 3 => {
@@ -126,12 +126,12 @@ fn print_local_model_paths(
 }
 
 /// Prints local model catalog rows with current platform installation state.
-fn print_catalog(
+async fn print_catalog(
     application: &OperitApplication,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let service = local_model_service(application)?;
-    let mut statuses = service.getCatalogStatus()?;
+    let mut statuses = service.getCatalogStatus().await?;
     statuses.sort_by(|left, right| {
         left.manifest
             .registryKey()
@@ -146,13 +146,13 @@ fn print_catalog(
 }
 
 /// Prints one catalog status record.
-fn print_catalog_status(
+async fn print_catalog_status(
     application: &OperitApplication,
     model_id: &str,
     version: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let status = find_catalog_status(application, model_id, version)?;
+    let status = find_catalog_status(application, model_id, version).await?;
     output.push_stdout_line("Catalog model");
     print_catalog_row(&status, output);
     output.setJsonStdout(serde_json::to_value(&status).map_err(|error| error.to_string())?);
@@ -369,13 +369,14 @@ fn runtime_layout_path(runtime_root: &Path, layout_path: &str) -> Result<PathBuf
 }
 
 /// Returns one catalog status matching an exact model id and version.
-fn find_catalog_status(
+async fn find_catalog_status(
     application: &OperitApplication,
     model_id: &str,
     version: &str,
 ) -> Result<LocalModelCatalogStatus, String> {
     local_model_service(application)?
-        .getCatalogStatus()?
+        .getCatalogStatus()
+        .await?
         .into_iter()
         .find(|status| status.manifest.id == model_id && status.manifest.version == version)
         .ok_or_else(|| format!("local model catalog entry not found: {model_id}@{version}"))
@@ -714,7 +715,8 @@ async fn import_files(
     // Complete the receiver even after a read failure so its transaction can remove staged files.
     let (produced, imported) = tokio::join!(
         producer,
-        service.importModelFromFiles(engine, args[1].clone(), files, stream)
+        service
+            .importModelFromFiles(engine, args[1].clone(), files, stream)
     );
     let transport_error = match produced {
         Err(ImportInputError::File(error)) => return Err(error),

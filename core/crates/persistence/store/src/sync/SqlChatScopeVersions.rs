@@ -67,8 +67,8 @@ pub(crate) fn content_dirty_sql(qualifier: &str) -> String {
 }
 
 /// Prepares scope metadata and lookup indices for both existing and new databases.
-pub(super) fn prepare(store: &SqliteStore) -> Result<(), SqliteStoreError> {
-    store.transaction(|tx| {
+pub(super) async fn prepare(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+    store.runTransaction(|tx| {
         tx.execute("CREATE TABLE IF NOT EXISTS _operit_chat_reclaim(
             opId TEXT NOT NULL PRIMARY KEY REFERENCES sync_sql_operations(opId) ON DELETE CASCADE)", vec![])?;
         // Only this view exposes replayable bodies. Receipts still include retired identities.
@@ -86,7 +86,7 @@ pub(super) fn prepare(store: &SqliteStore) -> Result<(), SqliteStoreError> {
             observe_payload(tx, &operation, &payload)?;
         }
         Ok(())
-    })
+    }).await
 }
 
 /// Records one revision clock after the corresponding rows have been accepted.

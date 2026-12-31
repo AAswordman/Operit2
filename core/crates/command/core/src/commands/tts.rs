@@ -28,9 +28,13 @@ pub async fn run_tts_command(
             json!(manager.addTtsVoiceFromAvailable(id, model.clone(), voice.clone()).await?)
         }
         [command, id, model, voice] if command == "voice-custom" => {
-            json!(manager.createCustomTtsVoice(id, model.clone(), voice.clone())?)
+            json!(
+                manager
+                    .createCustomTtsVoice(id, model.clone(), voice.clone())
+                    .await?
+            )
         }
-        [command, rest @ ..] if command == "config" => config(application, &manager, rest)?,
+        [command, rest @ ..] if command == "config" => config(application, &manager, rest).await?,
         [command, rest @ ..] if command == "synthesize" => {
             let mut id = None;
             let mut text = None;
@@ -103,30 +107,30 @@ fn redact_keys(value: &mut serde_json::Value) {
 }
 
 /// Retains existing CLI spellings while adding complete provider and pipeline editing.
-fn config(
+async fn config(
     application: &OperitApplication,
     manager: &TtsConfigManager,
     args: &[String],
 ) -> Result<serde_json::Value, String> {
     Ok(match args {
         [command] if command == "list" => {
-            json!({"configs": manager.getAllTtsConfigs()?, "currentConfigId": manager.getCurrentTtsConfigId()?})
+            json!({"configs": manager.getAllTtsConfigs().await?, "currentConfigId": manager.getCurrentTtsConfigId()?})
         }
         [command, id] if command == "show" => json!(manager.getTtsConfig(id)?),
         [command] if command == "current" => json!(manager.getCurrentTtsConfig()?),
         [command, id] if command == "use" => {
-            json!({"currentConfigId": manager.setCurrentTtsConfigId(id)?})
+            json!({"currentConfigId": manager.setCurrentTtsConfigId(id).await?})
         }
         [command, id] if command == "delete" => {
-            json!({"deleted": manager.deleteTtsConfig(id)?, "id": id})
+            json!({"deleted": manager.deleteTtsConfig(id).await?, "id": id})
         }
         [command, input] if command == "create-json" || command == "save" => {
             let config = serde_json::from_str(&read_content_arg(&application.hostManager, input)?)
                 .map_err(|error| error.to_string())?;
             json!(if command == "create-json" {
-                manager.createTtsConfig(config)?
+                manager.createTtsConfig(config).await?
             } else {
-                manager.updateTtsConfig(config)?
+                manager.updateTtsConfig(config).await?
             })
         }
         [command, id, field, value] if command == "update" => {
@@ -146,31 +150,39 @@ fn config(
                 "content-type" => config.contentType = value.clone(),
                 _ => return Err(format!("Unknown TTS config field: {field}")),
             }
-            json!(manager.updateTtsConfig(config)?)
+            json!(manager.updateTtsConfig(config).await?)
         }
         [command, name, endpoint, key, model, voice, format, speed] if command == "create" => {
-            json!(manager.createTtsConfig(new_config(
-                name,
-                "OPENAI_COMPATIBLE",
-                endpoint,
-                key,
-                model,
-                voice,
-                format,
-                speed
-            )?)?)
+            json!(
+                manager
+                    .createTtsConfig(new_config(
+                        name,
+                        "OPENAI_COMPATIBLE",
+                        endpoint,
+                        key,
+                        model,
+                        voice,
+                        format,
+                        speed
+                    )?)
+                    .await?
+            )
         }
         [command, name, model, version, voice, speed] if command == "create-local" => {
-            json!(manager.createTtsConfig(new_config(
-                name,
-                &TtsProviderType::LOCAL_MODEL.to_string(),
-                "",
-                "",
-                &format!("{model}@{version}"),
-                voice,
-                "wav",
-                speed
-            )?)?)
+            json!(
+                manager
+                    .createTtsConfig(new_config(
+                        name,
+                        &TtsProviderType::LOCAL_MODEL.to_string(),
+                        "",
+                        "",
+                        &format!("{model}@{version}"),
+                        voice,
+                        "wav",
+                        speed
+                    )?)
+                    .await?
+            )
         }
         _ => return Err("Invalid TTS config arguments; use 'operit2 tts'".into()),
     })

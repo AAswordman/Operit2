@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 use super::ToolArguments::{decodeArguments, RequestArguments};
+use operit_host_api::HostRuntimeTaskSchedulerHost;
 use operit_vfs::VfsPath;
 use crate::tools::ToolInvocation::prepareInvocation;
 use crate::tools::ToolResultDataClasses::{StorageRequestResultData, ToolResultData};
@@ -39,7 +40,21 @@ impl SharedToolExecutor for StorageToolExecutor {
             checkAccess,
             effect,
             async move {
-                let result = executePluginStorage(args.request, context).await?;
+                let scheduler = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost();
+                let context = context.clone();
+                let (mut sender, receiver) = tokio::sync::oneshot::channel();
+                scheduler.scheduleHostRuntimeAsyncTask("plugin-storage", Box::new(move || {
+                    Box::pin(async move {
+                        tokio::select! {
+                            biased;
+                            _ = sender.closed() => {},
+                            result = context.clone().scope(executePluginStorage(args.request, &context)) => {
+                                let _ = sender.send(result);
+                            }
+                        }
+                    })
+                })).map_err(|error| error.to_string())?;
+                let result = receiver.await.map_err(|_| "Plugin storage task ended without a result")??;
                 Ok(ToolResultData::StorageRequestResultData(result))
             },
         ))
@@ -61,12 +76,12 @@ pub(crate) async fn executePluginStorage(
     }
     let session = &context.host().storageSession;
     let response = if session.isPreferencesRequest(&request).map_err(|error| error.to_string())? {
-        session.requestPreferences(storage, request)
+        session.requestPreferences(storage, request).await
     } else {
         let sqlite = hosts.runtimeSqliteHost.ok_or("RuntimeSqliteHost is not registered")?;
         let deviceId = SyncOperationStore::new(storage.clone(), RUNTIME_SYNC_DIR_PATH)
-            .localDeviceId().map_err(|error| error.to_string())?;
-        session.request(sqlite, storage, request, &deviceId)
+            .localDeviceId().await.map_err(|error| error.to_string())?;
+        session.request(sqlite, storage, request, &deviceId).await
     }.map_err(|error| error.to_string())?;
     Ok(StorageRequestResultData::from(response))
 }

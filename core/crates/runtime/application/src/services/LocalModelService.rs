@@ -141,7 +141,7 @@ impl LocalModelService {
     }
 
     /// Returns model catalog entries with installed model and engine state.
-    pub fn getCatalogStatus(&self) -> Result<Vec<LocalModelCatalogStatus>, String> {
+    pub async fn getCatalogStatus(&self) -> Result<Vec<LocalModelCatalogStatus>, String> {
         let target = LocalPlatformTarget::current()?;
         let registry = self.registryStore()?.read().map_err(errorString)?;
         let mut statuses = Vec::new();
@@ -168,7 +168,7 @@ impl LocalModelService {
                 None => None,
             };
             let inferenceBindingKey = if installedModel.as_ref().is_some_and(|model| model.manifest.kind == operit_local_models::LocalModelManifest::LocalModelKind::Chat) {
-                Some(super::LocalLlmService::ensureLocalLlmBinding(self.runtimeStorageHost.clone(), &manifest.registryKey())?)
+                Some(super::LocalLlmService::ensureLocalLlmBinding(self.runtimeStorageHost.clone(), &manifest.registryKey()).await?)
             } else { None };
             statuses.push(LocalModelCatalogStatus {
                 manifest, installedModel, engineManifest, installedEngine, platformCompatible, inferenceBindingKey,
@@ -189,7 +189,7 @@ impl LocalModelService {
         let key = super::LocalLlmService::ensureLocalLlmBinding(
             self.runtimeStorageHost.clone(),
             &modelBinding,
-        )?;
+        ).await?;
         super::LocalLlmService::generateRoutedLocalLlm(self.context.clone(), key, modelBinding,
             serde_json::json!({"messages":[{"role":"user", "content":prompt}], "max_tokens":256, "enable_thinking":false}).to_string(),
             serde_json::to_string(&settings).map_err(errorString)?, None).await
@@ -260,7 +260,7 @@ impl LocalModelService {
             .update(|registry| registry.upsertCustomModel(manifest.clone()))
             .await
             .map_err(errorString)?;
-        self.catalogStatus(&manifest.id, &manifest.version)
+        self.catalogStatus(&manifest.id, &manifest.version).await
     }
 
     /// Lists embedded engines that can accept model files on this runtime.
@@ -586,7 +586,7 @@ impl LocalModelService {
         ).await;
         let modelResult = modelResult.map_err(errorString)?;
         if modelResult.installedModel.manifest.kind == operit_local_models::LocalModelManifest::LocalModelKind::Chat {
-            super::LocalLlmService::ensureLocalLlmBinding(self.runtimeStorageHost.clone(), &modelResult.installedModel.manifest.registryKey())?;
+            super::LocalLlmService::ensureLocalLlmBinding(self.runtimeStorageHost.clone(), &modelResult.installedModel.manifest.registryKey()).await?;
         }
         Ok(LocalModelBundleInstallResult {
             installedModel: modelResult.installedModel,
@@ -620,7 +620,7 @@ impl LocalModelService {
             )
             .await
             .map_err(errorString)?;
-        self.catalogStatus(&modelId, &version)
+        self.catalogStatus(&modelId, &version).await
     }
 
     /// Deletes one installed or retained local model download from the asset repository.
@@ -695,12 +695,12 @@ impl LocalModelService {
     }
 
     /// Returns one catalog status by exact model id and version.
-    fn catalogStatus(
+    async fn catalogStatus(
         &self,
         modelId: &str,
         version: &str,
     ) -> Result<LocalModelCatalogStatus, String> {
-        self.getCatalogStatus()?
+        self.getCatalogStatus().await?
             .into_iter()
             .find(|status| status.manifest.id == modelId && status.manifest.version == version)
             .ok_or_else(|| format!("local model catalog entry not found: {modelId}@{version}"))

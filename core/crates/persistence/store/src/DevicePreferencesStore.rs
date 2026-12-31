@@ -91,7 +91,7 @@ impl DevicePreferencesStore {
     }
     /// Reads the durable projection for one space and node.
     pub fn read(&self, space: &str, node: &str) -> Result<DevicePreferences, String> {
-        let data = self.file(space, node).data().map_err(|e| e.to_string())?;
+        let data = self.file(space, node).committedData().map_err(|e| e.to_string())?;
         Self::state(&data, space, node).map_err(|e| e.to_string())
     }
 
@@ -115,7 +115,7 @@ impl DevicePreferencesStore {
     }
 
     /// Applies a projection update under the same transaction that reads and persists it.
-    fn update(
+    async fn update(
         &self,
         space: &str,
         node: &str,
@@ -131,7 +131,7 @@ impl DevicePreferencesStore {
                 data.set(&stringPreferencesKey("state"), serde_json::to_value(&state)?);
             }
             Ok::<_, PreferencesDataStoreError>((state, changed))
-        }).map_err(|error| error.to_string())?;
+        }).await.map_err(|error| error.to_string())?;
         if changed {
             PREFERENCE_MUTATION_REVISION.fetch_add(1, Ordering::AcqRel);
             crate::SyncOperationStore::publishSyncMutation();
@@ -140,7 +140,7 @@ impl DevicePreferencesStore {
     }
 
     /// Assigns the next revision and writes the key in one preference transaction.
-    pub fn set(
+    pub async fn set(
         &self,
         space: &str,
         node: &str,
@@ -161,11 +161,11 @@ impl DevicePreferencesStore {
                 value,
             });
             Ok(())
-        })
+        }).await
     }
 
     /// Merges a validated remote projection without overwriting a newer register.
-    pub fn merge(&self, incoming: &DevicePreferences) -> Result<DevicePreferences, String> {
+    pub async fn merge(&self, incoming: &DevicePreferences) -> Result<DevicePreferences, String> {
         incoming.validate()?;
         self.update(&incoming.spaceId, &incoming.nodeId, |state| {
             for (key, next) in &incoming.entries {
@@ -181,7 +181,7 @@ impl DevicePreferencesStore {
                 state.entries.insert(key.clone(), next.clone());
             }
             Ok(())
-        })
+        }).await
     }
 }
 
@@ -214,51 +214,51 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.root);
         }
     }
-    #[test]
-    fn preference_replicas_converge_after_concurrent_edits_and_deletion() {
+    #[tokio::test]
+    async fn preference_replicas_converge_after_concurrent_edits_and_deletion() {
         let a = Fixture::new();
         let b = Fixture::new();
         let first = a
             .store
-            .set("space", "esp", "a", "volume", Some(json!(20)))
+            .set("space", "esp", "a", "volume", Some(json!(20))).await
             .unwrap();
-        b.store.merge(&first).unwrap();
+        b.store.merge(&first).await.unwrap();
         let left = a
             .store
-            .set("space", "esp", "a", "volume", Some(json!(30)))
+            .set("space", "esp", "a", "volume", Some(json!(30))).await
             .unwrap();
         let right = b
             .store
-            .set("space", "esp", "b", "brightness", Some(json!(80)))
+            .set("space", "esp", "b", "brightness", Some(json!(80))).await
             .unwrap();
-        let ab = a.store.merge(&right).unwrap();
-        let ba = b.store.merge(&left).unwrap();
+        let ab = a.store.merge(&right).await.unwrap();
+        let ba = b.store.merge(&left).await.unwrap();
         assert_eq!(ab, ba);
-        let deletion = a.store.set("space", "esp", "a", "volume", None).unwrap();
-        b.store.merge(&deletion).unwrap();
-        let restored = b.store.merge(&first).unwrap();
+        let deletion = a.store.set("space", "esp", "a", "volume", None).await.unwrap();
+        b.store.merge(&deletion).await.unwrap();
+        let restored = b.store.merge(&first).await.unwrap();
         assert!(!restored.values().contains_key("volume"));
         assert_eq!(restored.values()["brightness"], json!(80));
     }
-    #[test]
-    fn concurrent_same_key_edits_have_a_deterministic_winner() {
+    #[tokio::test]
+    async fn concurrent_same_key_edits_have_a_deterministic_winner() {
         let a = Fixture::new();
         let b = Fixture::new();
         let left = a
             .store
-            .set("space", "esp", "a", "volume", Some(json!(10)))
+            .set("space", "esp", "a", "volume", Some(json!(10))).await
             .unwrap();
         let right = b
             .store
-            .set("space", "esp", "b", "volume", Some(json!(90)))
+            .set("space", "esp", "b", "volume", Some(json!(90))).await
             .unwrap();
         assert_eq!(
-            a.store.merge(&right).unwrap(),
-            b.store.merge(&left).unwrap()
+            a.store.merge(&right).await.unwrap(),
+            b.store.merge(&left).await.unwrap()
         );
     }
-    #[test]
-    fn rejects_oversized_union_and_conflicting_versions_before_writes() {
+    #[tokio::test]
+    async fn rejects_oversized_union_and_conflicting_versions_before_writes() {
         let f = Fixture::new();
         let original = f
             .store
@@ -268,11 +268,11 @@ mod tests {
                 "a",
                 "chat",
                 Some(json!({"apiKey":"private-token"})),
-            )
+            ).await
             .unwrap();
         let mut forged = original.clone();
         forged.entries.get_mut("chat").unwrap().value = Some(json!("different"));
-        assert!(f.store.merge(&forged).is_err());
+        assert!(f.store.merge(&forged).await.is_err());
         assert!(f
             .store
             .set(
@@ -281,7 +281,7 @@ mod tests {
                 "a",
                 "large",
                 Some(json!("x".repeat(MAX_DEVICE_PREFERENCES_BYTES)))
-            )
+            ).await
             .is_err());
         assert_eq!(f.store.read("space", "esp").unwrap(), original);
         let mut incoming = DevicePreferences {
@@ -299,11 +299,11 @@ mod tests {
                 },
             );
         }
-        assert!(f.store.merge(&incoming).is_err());
+        assert!(f.store.merge(&incoming).await.is_err());
         assert_eq!(f.store.read("space", "esp").unwrap(), original);
     }
-    #[test]
-    fn device_and_space_scopes_are_isolated_and_credentials_use_plaintext() {
+    #[tokio::test]
+    async fn device_and_space_scopes_are_isolated_and_credentials_use_plaintext() {
         let f = Fixture::new();
         let state = f
             .store
@@ -313,7 +313,7 @@ mod tests {
                 "host",
                 "chat",
                 Some(json!({"apiKey":"private-token"})),
-            )
+            ).await
             .unwrap();
         assert!(f.store.read("space-b", "esp").unwrap().entries.is_empty());
         assert!(f

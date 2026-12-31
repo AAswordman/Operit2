@@ -1,3 +1,4 @@
+use futures_util::future::BoxFuture;
 use std::sync::Arc;
 
 use crate::snapshot::Snapshot;
@@ -53,7 +54,25 @@ pub(super) struct RequestTokenUsage {
     source: UsageRequestSource,
     chatId: Option<String>,
     telemetry: Snapshot<RequestExecutionTelemetry>,
-    result: tokio::sync::Mutex<Option<TokenCounts>>,
+    result: tokio::sync::Mutex<Option<RequestSettlement>>,
+}
+
+/// Retains settlement across cancellation of the first collector.
+struct RequestSettlement {
+    tokens: TokenCounts,
+    pendingRecord: Option<BoxFuture<'static, Result<(), String>>>,
+}
+
+impl RequestSettlement {
+    /// Drives any pending ledger write to completion once.
+    async fn persist(&mut self) {
+        if let Some(record) = &mut self.pendingRecord {
+            if let Err(error) = record.await {
+                AppLogger::w(TAG, &error);
+            }
+            self.pendingRecord = None;
+        }
+    }
 }
 
 impl RequestTokenUsage {
@@ -81,6 +100,13 @@ impl RequestTokenUsage {
             }),
             result: tokio::sync::Mutex::new(None),
         })
+    }
+
+    /// Finishes an accounting write already started by a cancelled collector.
+    pub(super) async fn finishStartedRecord(&self) {
+        if let Some(settlement) = self.result.lock().await.as_mut() {
+            settlement.persist().await;
+        }
     }
 
     /// Identifies the service that supplied this request's measurement.
@@ -191,78 +217,82 @@ impl TurnTokenUsage {
     pub(super) async fn finishRequest(
         &self,
         request: &RequestTokenUsage,
-        runtime: &dyn ProviderRuntimeSupport,
+        runtime: Arc<dyn ProviderRuntimeSupport>,
     ) -> TokenCounts {
         self.settleRequest(request, |providerModel, tokens, reportedUsage| {
-            if reportedUsage.is_some() {
-                if let Err(error) = runtime.updateTokensForProviderModel(
-                    providerModel,
-                    tokens.input,
-                    tokens.output,
-                    tokens.cached_input,
-                ) {
-                    AppLogger::w(
-                        TAG,
-                        &format!(
-                            "Failed to update cumulative token usage for {providerModel}: {error}"
-                        ),
-                    );
-                }
-            }
-            let completedAtMs = currentTimeMillis();
             let telemetry = request.telemetry.load();
-            let totalDurationMs = (completedAtMs - telemetry.startedAtMs).max(0);
-            let waitDurationMs = telemetry
-                .firstOutputAtMs
-                .map(|first| (first - telemetry.startedAtMs).max(0))
-                .unwrap_or(totalDurationMs);
-            let outputDurationMs = telemetry
-                .firstOutputAtMs
-                .map(|first| (completedAtMs - first).max(0))
-                .unwrap_or(0);
-            let pricing = providerModel
-                .split_once(':')
-                .and_then(|(_, modelId)| {
-                    runtime
+            let completedAtMs = currentTimeMillis();
+            let functionType = request.functionType.clone();
+            let source = request.source.clone();
+            let chatId = request.chatId.clone();
+            Box::pin(async move {
+                let reportedUsage = reportedUsage.as_ref();
+                if reportedUsage.is_some() {
+                    if let Err(error) = runtime.updateTokensForProviderModel(
+                        &providerModel,
+                        tokens.input,
+                        tokens.output,
+                        tokens.cached_input,
+                    ).await {
+                        AppLogger::w(
+                            TAG,
+                            &format!(
+                                "Failed to update cumulative token usage for {providerModel}: {error}"
+                            ),
+                        );
+                    }
+                }
+                let totalDurationMs = (completedAtMs - telemetry.startedAtMs).max(0);
+                let waitDurationMs = telemetry
+                    .firstOutputAtMs
+                    .map(|first| (first - telemetry.startedAtMs).max(0))
+                    .unwrap_or(totalDurationMs);
+                let outputDurationMs = telemetry
+                    .firstOutputAtMs
+                    .map(|first| (completedAtMs - first).max(0))
+                    .unwrap_or(0);
+                let pricing = match providerModel.split_once(':') {
+                    Some((_, modelId)) => runtime
                         .resolvedModelConfig(&telemetry.providerId, modelId)
+                        .await
                         .ok()
-                })
-                .and_then(|config| {
-                    operit_model::ProviderQuota::resolve_effective_model_pricing_now(
-                        &config,
-                    )
-                });
-            let (estimatedCost, currency) = match pricing.as_ref().and_then(|pricing| {
-                reportedUsage.and_then(|usage| usage.estimated_cost(pricing))
-                    .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))
-            }) {
-                Some(cost) => cost,
-                None => (0.0, String::new()),
-            };
-            runtime.recordProviderModelRequest(UsageRequestCapture {
-                    reportedUsage: reportedUsage.cloned(),
-                    providerModel: providerModel.to_string(),
-                    functionType: request.functionType.clone(),
-                    source: request.source.clone(),
-                    chatId: request.chatId.clone(),
-                    inputTokens: tokens.input,
-                    outputTokens: tokens.output,
-                    cachedInputTokens: tokens.cached_input,
-                    cacheWriteTokens: reportedUsage.and_then(|u| u.cacheWriteTokens).unwrap_or(0),
-                    reasoningTokens: reportedUsage.and_then(|u| u.reasoningTokens).unwrap_or(0),
-                    waitDurationMs,
-                    outputDurationMs,
-                    totalDurationMs,
-                    status: telemetry.status,
-                    originNodeId: String::new(),
-                    providerId: telemetry.providerId.clone(),
-                    keyId: telemetry.keyId.clone(),
-                    keyFingerprint: telemetry.keyFingerprint.clone(),
-                    estimatedCost,
-                    currency,
-                    stream: telemetry.stream,
-                })
-                .map(|_| ())
+                        .and_then(|config| operit_model::ProviderQuota::resolve_effective_model_pricing_now(&config)),
+                    None => None,
+                };
+                let (estimatedCost, currency) = match pricing.as_ref().and_then(|pricing| {
+                    reportedUsage.and_then(|usage| usage.estimated_cost(pricing))
+                        .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))
+                }) {
+                    Some(cost) => cost,
+                    None => (0.0, String::new()),
+                };
+                runtime.recordProviderModelRequest(UsageRequestCapture {
+                        reportedUsage: reportedUsage.cloned(),
+                        providerModel: providerModel.clone(),
+                        functionType,
+                        source,
+                        chatId,
+                        inputTokens: tokens.input,
+                        outputTokens: tokens.output,
+                        cachedInputTokens: tokens.cached_input,
+                        cacheWriteTokens: reportedUsage.and_then(|u| u.cacheWriteTokens).unwrap_or(0),
+                        reasoningTokens: reportedUsage.and_then(|u| u.reasoningTokens).unwrap_or(0),
+                        waitDurationMs,
+                        outputDurationMs,
+                        totalDurationMs,
+                        status: telemetry.status,
+                        originNodeId: String::new(),
+                        providerId: telemetry.providerId.clone(),
+                        keyId: telemetry.keyId.clone(),
+                        keyFingerprint: telemetry.keyFingerprint.clone(),
+                        estimatedCost,
+                        currency,
+                        stream: telemetry.stream,
+                    })
+                    .await
+                    .map_err(|error| format!("Failed to record request usage for {providerModel}: {error}"))
+                    .map(|_| ())
+            })
         })
         .await
     }
@@ -274,30 +304,29 @@ impl TurnTokenUsage {
         request: &RequestTokenUsage,
         record: impl FnOnce(&str, &TokenCounts) -> Result<(), String>,
     ) -> TokenCounts {
-        self.settleRequest(request, |providerModel, tokens, _| record(providerModel, tokens)).await
+        self.settleRequest(request, |providerModel, tokens, _| {
+            Box::pin(std::future::ready(record(&providerModel, &tokens)))
+        }).await
     }
 
-    /// Settles a single report once, even if recording the request fails.
+    /// Settles one report, resuming any persistence interrupted by a cancelled collector.
     async fn settleRequest(
         &self,
         request: &RequestTokenUsage,
-        record: impl FnOnce(&str, &TokenCounts, Option<&ProviderUsageSnapshot>) -> Result<(), String>,
+        record: impl FnOnce(String, TokenCounts, Option<ProviderUsageSnapshot>) -> BoxFuture<'static, Result<(), String>>,
     ) -> TokenCounts {
         let mut result = request.result.lock().await;
-        if let Some(result) = result.as_ref() {
-            return result.clone();
-        }
-        let (providerModel, reportedUsage) = {
-            let service = request.service.lock().await;
-            (service.provider_model(), service.reported_token_usage())
-        };
-        let tokens = TokenCounts::from_reported(reportedUsage.as_ref());
-        let measured = reportedUsage.as_ref()
-            .filter(|usage| usage.attemptCount.is_none_or(|attempts| attempts == 1))
-            .and_then(|usage| usage.totalInputTokens)
-            .filter(|&input| input > 0);
-        request.telemetry.update(|telemetry| telemetry.measuredInput = measured);
-        {
+        if result.is_none() {
+            let (providerModel, reportedUsage) = {
+                let service = request.service.lock().await;
+                (service.provider_model(), service.reported_token_usage())
+            };
+            let tokens = TokenCounts::from_reported(reportedUsage.as_ref());
+            let measured = reportedUsage.as_ref()
+                .filter(|usage| usage.attemptCount.is_none_or(|attempts| attempts == 1))
+                .and_then(|usage| usage.totalInputTokens)
+                .filter(|&input| input > 0);
+            request.telemetry.update(|telemetry| telemetry.measuredInput = measured);
             self.0.update(|state| {
                 state.snapshot.inputTokens += tokens.input;
                 state.snapshot.outputTokens += tokens.output;
@@ -306,15 +335,14 @@ impl TurnTokenUsage {
                     .as_ref()
                     .map(|_| (tokens.input, tokens.output));
             });
+            *result = Some(RequestSettlement {
+                pendingRecord: Some(record(providerModel, tokens.clone(), reportedUsage)),
+                tokens,
+            });
         }
-        if let Err(error) = record(&providerModel, &tokens, reportedUsage.as_ref()) {
-            AppLogger::w(
-                TAG,
-                &format!("Failed to record request usage for {providerModel}: {error}"),
-            );
-        }
-        *result = Some(tokens.clone());
-        tokens
+        let settlement = result.as_mut().expect("request settlement initialized");
+        settlement.persist().await;
+        settlement.tokens.clone()
     }
 }
 
@@ -368,6 +396,30 @@ mod tests {
     }
 
     /// An unreported tool request must not dilute a previous request's cache hit rate.
+    /// Dropping the first collector leaves its ledger write available to the cancellation path.
+    #[tokio::test]
+    async fn cancelled_collector_resumes_the_same_ledger_write() {
+        let usage = TurnTokenUsage::default();
+        let service: SharedAIServiceHandle = Arc::new(tokio::sync::Mutex::new(Box::new(CounterService(None))));
+        let request = usage.beginRequest(service, FunctionType::CHAT, UsageRequestSource::CHAT_RESPONSE, None);
+        let (release, pending) = tokio::sync::oneshot::channel();
+        let started = Arc::new(AtomicUsize::new(0));
+        let recorded = started.clone();
+        let mut first = Box::pin(usage.settleRequest(&request, |_, _, _| {
+            Box::pin(async move {
+                recorded.fetch_add(1, Ordering::SeqCst);
+                pending.await.expect("release the pending ledger write");
+                Ok(())
+            })
+        }));
+        assert!(futures_util::poll!(first.as_mut()).is_pending());
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+        drop(first);
+        release.send(()).expect("ledger write remains live");
+        request.finishStartedRecord().await;
+        usage.finishRequestWith(&request, |_, _| panic!("ledger write already completed")).await;
+    }
+
     #[tokio::test]
     async fn unreported_tool_request_keeps_measured_totals() {
         let usage = TurnTokenUsage::default();
@@ -384,7 +436,7 @@ mod tests {
         usage.settleRequest(&tool, |_, tokens, report| {
             assert!(report.is_none());
             assert_eq!((tokens.input, tokens.output, tokens.cached_input), (0, 0, 0));
-            Ok(())
+            Box::pin(async { Ok(()) })
         }).await;
         assert_eq!(usage.perRequestTokens(), None);
         assert_eq!(usage.snapshot(), TurnTokenSnapshot {

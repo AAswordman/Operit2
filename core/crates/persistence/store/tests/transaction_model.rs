@@ -309,8 +309,8 @@ fn restored_noncanonical_scopes_keep_versions_and_additive_effects() {
 }
 
 /// Check the complete state at each prefix, including deletion and partial reconstruction.
-#[test]
-fn model_fields_commute_with_replay() {
+#[tokio::test]
+async fn model_fields_commute_with_replay() {
     let old = owner(Backend::DataStore, 10, "models");
     let new = owner(Backend::DataStore, 11, "models");
     let rule = Rule::SetArrayItemFields {
@@ -361,7 +361,7 @@ fn model_fields_commute_with_replay() {
         checkpoint.apply(&incoming).unwrap();
         m.migrate(&mut checkpoint).unwrap();
         let mut joined = replay.clone();
-        joined.merge(&checkpoint).unwrap();
+        joined.merge(&checkpoint, async || Ok(())).await.unwrap();
         m.migrate(&mut incoming).unwrap();
         let mut applied = replay.clone();
         applied.apply(&incoming).unwrap();

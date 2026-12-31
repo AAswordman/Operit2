@@ -59,7 +59,7 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
     let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
     // Keep the fixture off the stack while polling the nested chat routes.
     tokio::task::LocalSet::new().run_until(Box::pin(async {
-        let storage = register_test_runtime_roots();
+        let storage = register_test_runtime_roots().await;
         let scheduler = Arc::new(CompactionScheduler {
             native: NativeHostRuntimeTaskSchedulerHost::new(),
             configurations: Mutex::new(Vec::new()),
@@ -70,7 +70,7 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
         hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
         hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
         hosts.hostRuntimeTaskSchedulerHost = Some(scheduler.clone());
-        let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hosts));
+        let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hosts).await);
         let holder = proxy.chatRuntimeHolder();
         let space = operit_node_runtime::SpaceRuntime::SpaceRuntime::new(holder.clone());
         let models = ModelConfigManager::withStorage(storage.clone());
@@ -84,8 +84,8 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
         models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![provider]).unwrap()).await.unwrap();
         FunctionalConfigManager::withStorage(storage.clone()).setModelForFunction(
             FunctionType::CHAT, "compact-provider".into(), "compact-model".into(),
-        ).unwrap();
-        let database = AppDatabase::getDatabaseWithStorage(storage.clone(), RuntimeStorePaths::default()).unwrap();
+        ).await.unwrap();
+        let database = AppDatabase::getDatabaseWithStorage(storage.clone(), RuntimeStorePaths::default()).await.unwrap();
 
         for (method, throughSpace, interrupt) in [
             ("compactChat", false, false), ("compactChat", false, true),
@@ -96,12 +96,12 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
             ("chatConfigurationForParticipant", true, false),
         ] {
             let chatId = format!("{method}-{throughSpace}-{interrupt}");
-            database.chatDao().insertChat(ChatEntity::new(chatId.clone(), chatId.clone(), 1)).unwrap();
+            database.chatDao().insertChat(ChatEntity::new(chatId.clone(), chatId.clone(), 1)).await.unwrap();
             holder.lock().await.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN)
                 .chatHistoryDelegate.addMessageToChat(
                     ChatMessage::new_with_markdown("user".into(), "Summarize this".into()),
                     Some(chatId.clone()),
-                );
+                ).await;
             let target = if throughSpace { operit_link::CORE_INTERNAL_TARGET } else {
                 LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap()
             };
@@ -111,7 +111,7 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
                 let core = runtime.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN);
                 core.chatHistoryDelegate.currentChatIdFlow.set_value(Some(chatId.clone()));
                 let message = ChatMessage::new_with_markdown("ai".into(), "Summary anchor".into());
-                core.chatHistoryDelegate.addMessageToChat(message.clone(), Some(chatId.clone()));
+                core.chatHistoryDelegate.addMessageToChat(message.clone(), Some(chatId.clone())).await;
                 toCoreValue(json!({"message": message})).unwrap()
             } else if method == "chatConfigurationForParticipant" {
                 toCoreValue(json!({"chatId": chatId, "participantId": "model:chat"})).unwrap()
@@ -131,7 +131,7 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
             assert_eq!(scheduler.configurations.lock().unwrap().len(), 1);
             assert!(holder.try_lock().is_ok(), "configuration must not retain Holder");
             if matches!(method, "compactChat" | "insertSummary") {
-                assert!(database.store().beginChatExecution(&chatId).is_err(), "only the target chat stays reserved");
+                assert!(database.store().beginChatExecution(&chatId).await.is_err(), "only the target chat stays reserved");
             }
 
             let read = CoreCallRequest::new("compact-model", target, "chatModelBinding", args.clone());
@@ -161,7 +161,7 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
                     core.currentChatInputProcessingState(),
                     operit_model::InputProcessingState::InputProcessingState::Idle,
                 ));
-                assert!(core.chatHistoryDelegate.getRuntimeChatHistory(chatId.clone()).iter()
+                assert!(core.chatHistoryDelegate.getRuntimeChatHistory(chatId.clone()).await.iter()
                     .all(|message| message.sender != "summary"));
                 scheduler.configurations.lock().unwrap().clear();
             } else if interrupt {
@@ -177,7 +177,7 @@ async fn chat_operations_keep_chat_and_model_reads_available() {
                     assert!(response.result.is_err(), "configuration failure must reach the caller");
                 }
             }
-            database.store().beginChatExecution(&chatId).expect("failure and dropped requests must release execution").release().unwrap();
+            database.store().beginChatExecution(&chatId).await.expect("failure and dropped requests must release execution").release().unwrap();
         }
     })).await;
 }

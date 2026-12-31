@@ -14,7 +14,7 @@ use operit_model::ModelConfigData::{ModelCapabilities, ProviderProfile, Resolved
 use operit_model::PromptFunctionType::PromptFunctionType;
 
 /// Future returned by provider runtime continuation boundaries.
-pub type ProviderRuntimeSupportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+pub type ProviderRuntimeSupportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Describes the model binding selected for one runtime function.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,8 +290,10 @@ impl ChatConfigurationResult {
 /// Supplies runtime-owned data and plugin operations to provider code.
 pub trait ProviderRuntimeSupport: Send + Sync {
     /// Persists request accounting through the runtime that owns the request.
-    fn recordProviderModelRequest(&self, _capture: operit_store::repository::UsageStatisticsStore::UsageRequestCapture) -> Result<operit_store::repository::UsageStatisticsStore::UsageRequestRecord, String> {
-        Err("Usage accounting is unavailable in this runtime".into())
+    fn recordProviderModelRequest(&self, _capture: operit_store::repository::UsageStatisticsStore::UsageRequestCapture) -> ProviderRuntimeSupportFuture<'_, Result<operit_store::repository::UsageStatisticsStore::UsageRequestRecord, String>> {
+        Box::pin(async move {
+            Err("Usage accounting is unavailable in this runtime".into())
+        })
     }
 
     /// Executes a local model on the device selected by its inference Binding.
@@ -303,13 +305,13 @@ pub trait ProviderRuntimeSupport: Send + Sync {
 
 
     /// Records provider/model token usage.
-    fn updateTokensForProviderModel(
-        &self,
-        providerModel: &str,
+    fn updateTokensForProviderModel<'a>(
+        &'a self,
+        providerModel: &'a str,
         inputTokens: i64,
         outputTokens: i64,
         cachedInputTokens: i64,
-    ) -> Result<(), String>;
+    ) -> ProviderRuntimeSupportFuture<'a, Result<(), String>>;
 
     /// Returns whether profile-document descriptions are excluded from prompt composition.
     fn disableUserPreferenceDescription(&self) -> Result<bool, String>;
@@ -324,33 +326,33 @@ pub trait ProviderRuntimeSupport: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<ChatConfigurationResult, String>> + Send + '_>>;
 
     /// Returns deployed skill package descriptions for provider prompt composition.
-    fn aiVisibleSkillPackages(&self) -> Result<Vec<ProviderPackageInfo>, String>;
+    fn aiVisibleSkillPackages(&self) -> ProviderRuntimeSupportFuture<'_, Result<Vec<ProviderPackageInfo>, String>>;
 
     /// Returns the model binding for a function.
     fn modelBindingForFunction(
         &self,
         functionType: FunctionType,
-    ) -> Result<ProviderFunctionModelBinding, String>;
+    ) -> ProviderRuntimeSupportFuture<'_, Result<ProviderFunctionModelBinding, String>>;
 
     /// Resolves a chat's independent model for the requested function.
-    fn modelBindingForChat(
-        &self,
-        chatId: Option<&str>,
+    fn modelBindingForChat<'a>(
+        &'a self,
+        chatId: Option<&'a str>,
         functionType: FunctionType,
-    ) -> Result<ProviderFunctionModelBinding, String>;
+    ) -> ProviderRuntimeSupportFuture<'a, Result<ProviderFunctionModelBinding, String>>;
 
     /// Returns the resolved model config for a provider/model pair.
-    fn resolvedModelConfig(
-        &self,
-        providerId: &str,
-        modelId: &str,
-    ) -> Result<ResolvedModelConfig, String>;
+    fn resolvedModelConfig<'a>(
+        &'a self,
+        providerId: &'a str,
+        modelId: &'a str,
+    ) -> ProviderRuntimeSupportFuture<'a, Result<ResolvedModelConfig, String>>;
 
     /// Reports optional function capabilities without requiring that auxiliary model for a chat request.
     fn modelCapabilitiesForFunction(
         &self,
         functionType: FunctionType,
-    ) -> Result<Option<ModelCapabilities>, String>;
+    ) -> ProviderRuntimeSupportFuture<'_, Result<Option<ModelCapabilities>, String>>;
 
     /// Returns the saved ChatGPT Codex session.
     fn loadCodexTokens(
@@ -363,22 +365,24 @@ pub trait ProviderRuntimeSupport: Send + Sync {
     fn saveCodexTokens(
         &self,
         _tokens: crate::chat::llmprovider::CodexOAuth::CodexOAuthTokens,
-    ) -> Result<(), String> {
-        Err("Codex authorization cannot be saved".to_string())
+    ) -> ProviderRuntimeSupportFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            Err("Codex authorization cannot be saved".to_string())
+        })
     }
 
     /// Returns the provider profile for a provider id.
-    fn providerProfile(
-        &self,
-        providerId: &str,
-    ) -> Result<ProviderProfile, String>;
+    fn providerProfile<'a>(
+        &'a self,
+        providerId: &'a str,
+    ) -> ProviderRuntimeSupportFuture<'a, Result<ProviderProfile, String>>;
 
     /// Atomically acquires the provider's preferred usable credential at request time.
-    fn reserveProviderApiKey(&self, providerId: &str) -> Result<String, String>;
+    fn reserveProviderApiKey<'a>(&'a self, providerId: &'a str) -> ProviderRuntimeSupportFuture<'a, Result<String, String>>;
 
     /// Records a structured outcome for the credential used by an actual HTTP attempt.
-    fn reportProviderApiKey(&self, providerId: &str, key: &str, startedAt: i64,
-        outcome: crate::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome) -> Result<(), String>;
+    fn reportProviderApiKey<'a>(&'a self, providerId: &'a str, key: &'a str, startedAt: i64,
+        outcome: crate::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome) -> ProviderRuntimeSupportFuture<'a, Result<(), String>>;
 
     /// Resolves the Core-owned ToolPkg credential at request time.
     ///

@@ -29,7 +29,7 @@ fn runtime_paths() -> &'static operit_store::RuntimeStorePaths::RuntimeStorePath
 }
 
 /// Creates the shared runtime asset service without initializing or installing any plugins.
-fn asset_runtime(
+async fn asset_runtime(
 ) -> std::sync::Arc<operit_runtime::services::ToolRuntimeSupportService::RuntimeToolSupport> {
     use std::sync::Arc;
     runtime_paths();
@@ -41,7 +41,12 @@ fn asset_runtime(
     operit_runtime::services::ToolRuntimeSupportService::ToolRuntimeSupportService::create(
         host,
         Arc::new(tokio::sync::Mutex::new(
-            operit_runtime::core::chat::ChatRuntimeHolder::ChatRuntimeHolder::new(filesystem, operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()),
+            operit_runtime::core::chat::ChatRuntimeHolder::ChatRuntimeHolder::new(
+                filesystem,
+                operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+                operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(),
+            )
+            .await,
         )),
     )
 }
@@ -90,8 +95,8 @@ fn package_builder_bundles_docs_and_types_with_live_vfs_paths() {
 }
 
 /// Installs only authoring resources and removes legacy examples on explicit updates.
-#[test]
-fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins() {
+#[tokio::test]
+async fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins() {
     use operit_host_native_filesystem::PosixFileSystemHost;
     use operit_tools::tools::skill::SkillManager::SkillManager;
     use std::sync::Arc;
@@ -103,7 +108,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     ))
     .withRuntimeStorageHost(storage.clone());
     let filesystem = Arc::new(host.vfs().unwrap());
-    let support = asset_runtime();
+    let support = asset_runtime().await;
     let manager = SkillManager::new(paths, filesystem.clone(), storage);
     assert_eq!(
         support.builtinSkillNames(),
@@ -111,6 +116,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     );
     assert!(!manager
         .getBundledExternalSkillCandidates(support.as_ref())
+        .await
         .iter()
         .any(|skill| skill.name == "PackageBuilder"));
     let repository =
@@ -118,22 +124,22 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
             &host,
             support.clone(),
         );
-    let (mut skills, errors) = repository.getAvailableSkillPackagesSnapshot();
+    let (mut skills, errors) = repository.getAvailableSkillPackagesSnapshot().await;
     assert!(errors.is_empty(), "{errors:?}");
     let pdf = skills.remove("pdf").unwrap();
     assert_eq!(repository.readSkillDisplayName(&pdf).unwrap(), "PDF 阅读与解析");
-    assert!(support.isSkillVisibleToAi(&pdf.name));
-    support.setSkillVisibleToAi(&pdf.name, false).unwrap();
-    assert!(manager.ensureBuiltinSkills(support.as_ref()).is_empty());
-    assert!(!support.isSkillVisibleToAi(&pdf.name));
+    assert!(support.isSkillVisibleToAi(&pdf.name).await);
+    support.setSkillVisibleToAi(&pdf.name, false).await.unwrap();
+    assert!(manager.ensureBuiltinSkills(support.as_ref()).await.is_empty());
+    assert!(!support.isSkillVisibleToAi(&pdf.name).await);
     let setup = skills.remove("server-connect").unwrap();
     assert_eq!(repository.readSkillDisplayName(&setup).unwrap(), "服务器部署与连接");
-    assert!(support.isSkillVisibleToAi(&setup.name));
+    assert!(support.isSkillVisibleToAi(&setup.name).await);
     assert!(filesystem.fileExists(&setup.directory.join("scripts/download_cli.py").to_string_lossy()).unwrap().exists);
-    support.setSkillVisibleToAi(&setup.name, false).unwrap();
-    assert!(manager.ensureBuiltinSkills(support.as_ref()).is_empty());
-    repository.importBundledExternalSkill(&setup.name).unwrap();
-    assert!(!support.isSkillVisibleToAi(&setup.name));
+    support.setSkillVisibleToAi(&setup.name, false).await.unwrap();
+    assert!(manager.ensureBuiltinSkills(support.as_ref()).await.is_empty());
+    repository.importBundledExternalSkill(&setup.name).await.unwrap();
+    assert!(!support.isSkillVisibleToAi(&setup.name).await);
     let skill = skills.remove("PackageBuilder").unwrap();
     assert_eq!(skill.name, "PackageBuilder");
     assert_eq!(skill.directory.file_name().unwrap(), "PackageBuilder");
@@ -142,10 +148,10 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
         "Operit 插件开发套件"
     );
     let record = operit_store::ExtensionStore::ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
-        .record("skill", &skill.name)
+        .record("skill", &skill.name).await
         .unwrap();
     assert_eq!(record.settings["builtin"], true);
-    assert!(!support.isSkillVisibleToAi(&skill.name));
+    assert!(!support.isSkillVisibleToAi(&skill.name).await);
     for asset in BUNDLED_EXTERNAL_SKILL_ASSETS
         .iter()
         .filter(|asset| asset.skill_name == "PackageBuilder")
@@ -165,14 +171,15 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     );
     assert!(!manager
         .getBundledExternalSkillCandidates(support.as_ref())
+        .await
         .iter()
         .any(|skill| skill.name == "PackageBuilder"));
-    support.setSkillVisibleToAi(&skill.name, true).unwrap();
-    assert!(manager.ensureBuiltinSkills(support.as_ref()).is_empty());
-    assert!(support.isSkillVisibleToAi(&skill.name));
-    support.setSkillVisibleToAi(&skill.name, false).unwrap();
-    assert!(manager.ensureBuiltinSkills(support.as_ref()).is_empty());
-    assert!(!support.isSkillVisibleToAi(&skill.name));
+    support.setSkillVisibleToAi(&skill.name, true).await.unwrap();
+    assert!(manager.ensureBuiltinSkills(support.as_ref()).await.is_empty());
+    assert!(support.isSkillVisibleToAi(&skill.name).await);
+    support.setSkillVisibleToAi(&skill.name, false).await.unwrap();
+    assert!(manager.ensureBuiltinSkills(support.as_ref()).await.is_empty());
+    assert!(!support.isSkillVisibleToAi(&skill.name).await);
     assert_eq!(
         repository.bundledSkillNeedsUpdate(&skill).unwrap(),
         Some(false)
@@ -186,9 +193,9 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
         .unwrap();
     let store = operit_store::ExtensionStore::ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     store
-        .setSettings("skill", &skill.name, serde_json::json!({"visible": true}))
+        .setSettings("skill", &skill.name, serde_json::json!({"visible": true})).await
         .unwrap();
-    assert!(manager.ensureBuiltinSkills(support.as_ref()).is_empty());
+    assert!(manager.ensureBuiltinSkills(support.as_ref()).await.is_empty());
     assert_eq!(
         repository.readSkillDisplayName(&skill).unwrap(),
         "PackageBuilder"
@@ -213,13 +220,13 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     filesystem
         .writeFileBytes(&installed.to_string_lossy(), b"installed plugin bytes")
         .unwrap();
-    let updated = repository.importBundledExternalSkill(&skill.name).unwrap();
+    let updated = repository.importBundledExternalSkill(&skill.name).await.unwrap();
     assert_eq!(updated.directory, skill.directory);
     assert_eq!(
         repository.readSkillDisplayName(&updated).unwrap(),
         "Operit 插件开发套件"
     );
-    assert!(repository.isSkillVisibleToAi(&skill.name));
+    assert!(repository.isSkillVisibleToAi(&skill.name).await);
     assert!(
         !filesystem
             .fileExists(&updated.directory.join("examples").to_string_lossy())
@@ -246,9 +253,9 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
         repository.bundledSkillNeedsUpdate(&updated).unwrap(),
         Some(true)
     );
-    repository.setSkillVisibleToAi(&skill.name, false).unwrap();
-    repository.importBundledExternalSkill(&skill.name).unwrap();
-    assert!(!repository.isSkillVisibleToAi(&skill.name));
+    repository.setSkillVisibleToAi(&skill.name, false).await.unwrap();
+    repository.importBundledExternalSkill(&skill.name).await.unwrap();
+    assert!(!repository.isSkillVisibleToAi(&skill.name).await);
     assert_eq!(
         repository.bundledSkillNeedsUpdate(&updated).unwrap(),
         Some(false)
@@ -266,25 +273,25 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
         repository.bundledSkillNeedsUpdate(&updated).unwrap(),
         Some(true)
     );
-    repository.importBundledExternalSkill(&skill.name).unwrap();
+    repository.importBundledExternalSkill(&skill.name).await.unwrap();
     assert_eq!(
         repository.bundledSkillNeedsUpdate(&updated).unwrap(),
         Some(false)
     );
 
     // Explicit updates preserve space ownership as well as visibility.
-    store.moveScope("skill", &skill.name, "space", operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()).unwrap();
+    store.moveScope("skill", &skill.name, "space", operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()).await.unwrap();
     let shared = repository
-        .getAvailableSkillPackages()
+        .getAvailableSkillPackages().await
         .remove(&skill.name)
         .unwrap();
     filesystem
         .writeFile(&shared.skillFile.to_string_lossy(), legacy, false)
         .unwrap();
-    let updated = repository.importBundledExternalSkill(&skill.name).unwrap();
+    let updated = repository.importBundledExternalSkill(&skill.name).await.unwrap();
     assert_eq!(updated.directory, shared.directory);
-    assert_eq!(store.record("skill", &skill.name).unwrap().scope, "space");
-    assert!(!repository.isSkillVisibleToAi(&skill.name));
+    assert_eq!(store.record("skill", &skill.name).await.unwrap().scope, "space");
+    assert!(!repository.isSkillVisibleToAi(&skill.name).await);
     assert_eq!(
         repository.bundledSkillNeedsUpdate(&updated).unwrap(),
         Some(false)

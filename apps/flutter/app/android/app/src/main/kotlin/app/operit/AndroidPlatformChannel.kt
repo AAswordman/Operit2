@@ -79,7 +79,7 @@ class AndroidPlatformChannel(
             "localRuntimeStoragePaths" -> localRuntimeStoragePaths(call, result)
             "setLocalRuntimeStorage" -> setLocalRuntimeStorage(call, result)
             "startLocalCoreService" -> startLocalCoreService(result)
-            "switchRuntimeIdentity" -> runtimeHost.runRuntime(result) {
+            "switchRuntimeIdentity" -> runtimeHost.runRuntimeAsync(result) {
                 runtimeHost.switchRuntimeIdentity(call.argument("runtimeRoot"), call.argument("workspaceRoot"))
             }
             "restartApplication",
@@ -386,7 +386,7 @@ class AndroidPlatformChannel(
 
     /** Applies roots after the required storage authorization has completed. */
     private fun applyLocalRuntimeStorage(runtimeRoot: String, workspaceRoot: String, result: MethodChannel.Result) {
-        runtimeHost.runBackground {
+        runtimeHost.runBackgroundAsync {
             try {
                 runtimeHost.setStorageRoots(runtimeRoot, workspaceRoot)
                 activity.runOnUiThread { result.success(null) }
@@ -410,7 +410,7 @@ class AndroidPlatformChannel(
 
     /** Destroys the native Runtime and terminates the Android process cleanly. */
     private fun terminateApplication(result: MethodChannel.Result) {
-        runtimeHost.runBackground {
+        runtimeHost.runBackgroundAsync {
             try {
                 runtimeHost.destroy()
                 activity.stopService(

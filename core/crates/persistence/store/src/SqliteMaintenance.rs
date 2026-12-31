@@ -26,6 +26,7 @@ pub(crate) fn reclaim(db: &mut dyn RuntimeSqliteConnection) -> HostResult<()> {
 
 /// Delete only retired chat bodies. Keep the parent and its durable queue entry until
 /// every child table is empty, even when one snapshot spans multiple idle passes.
+#[cfg(feature = "full")]
 fn remove_chat_rows(tx: &mut dyn operit_host_api::RuntimeSqliteTransaction) -> HostResult<()> {
     const HEAD: &str = "SELECT opId FROM _operit_chat_reclaim ORDER BY rowid LIMIT 128";
     let mut remaining = 1024usize;
@@ -42,13 +43,10 @@ fn remove_chat_rows(tx: &mut dyn operit_host_api::RuntimeSqliteTransaction) -> H
 }
 
 /// One committed slice is independently restartable. Page vacuum runs on a separate pass.
-pub(crate) fn reclaim_chat_batch(db: &mut dyn RuntimeSqliteConnection) -> HostResult<bool> {
+#[cfg(feature = "full")]
+pub(crate) fn reclaim_chat_batch(db: &mut dyn RuntimeSqliteConnection) -> Result<bool, crate::SqliteStore::SqliteStoreError> {
+    use crate::SqliteStore::SqliteTransaction;
     if db.query("SELECT 1 FROM _operit_chat_reclaim LIMIT 1", vec![])?.is_empty() { return Ok(false); }
-    let mut tx = db.beginTransaction()?;
-    if let Err(error) = remove_chat_rows(tx.as_mut()) {
-        tx.rollback()?;
-        return Err(error);
-    }
-    tx.commit()?;
+    SqliteTransaction::run(db, |tx| Ok(remove_chat_rows(tx.raw())?))?;
     Ok(true)
 }

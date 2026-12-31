@@ -188,7 +188,7 @@ impl RuntimePeerService for Peers {
     async fn removePairedPeer(&self, _: &str) -> Result<(), CoreLinkError> {
         panic!("unused")
     }
-    fn forgetPairingRecords(&self, _: &[String]) -> Result<(), CoreLinkError> {
+    async fn forgetPairingRecords(&self, _joinMutation: &tokio::sync::MutexGuard<'_, ()>, _: &[String]) -> Result<(), CoreLinkError> {
         panic!("unused")
     }
 }

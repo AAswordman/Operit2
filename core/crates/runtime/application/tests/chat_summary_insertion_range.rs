@@ -57,66 +57,66 @@ fn timestamps(messages: &[ChatMessage]) -> Vec<i64> {
 }
 
 /// Exercises persisted summary ranges, provider requests and guarded writes with one storage fixture.
-#[test]
-fn summary_history_matches_kotlin_for_insertion_and_runtime_requests() {
+#[tokio::test]
+async fn summary_history_matches_kotlin_for_insertion_and_runtime_requests() {
     let root = std::env::temp_dir().join(format!("operit-summary-range-{}", uuid::Uuid::new_v4()));
     let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
     std::fs::create_dir_all(root.join("runtime")).unwrap();
     setDefaultRuntimeStorageHost(host.clone());
     setDefaultRuntimeSqliteHost(host.clone());
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(SummaryRangeScheduler::default()));
-    let database = AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(host.clone(), RuntimeStorePaths::default()).await.unwrap();
     let manager = operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(
         host.clone(), host, RuntimeStorePaths::default(),
-    ).unwrap();
+    ).await.unwrap();
     let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, manager);
     for id in ["chat", "other-chat", "long-chat", "source"] {
-        database.chatDao().insertChat(ChatEntity::new(id.into(), id.into(), 1)).unwrap();
+        database.chatDao().insertChat(ChatEntity::new(id.into(), id.into(), 1)).await.unwrap();
     }
     for (timestamp, sender) in [(10,"user"), (20,"ai"), (30,"summary"), (40,"user"),
         (45,"ai"), (50,"ai"), (60,"summary"), (70,"user"), (80,"ai")] {
         let mut message = ChatMessage::new_with_markdown_timestamp(sender.into(), format!("{sender} at {timestamp}"), timestamp);
         if timestamp == 45 { message.displayMode = ChatMessageDisplayMode::HIDDEN_PLACEHOLDER; }
-        delegate.chatHistoryManager.addMessage("chat".into(), message).unwrap();
+        delegate.chatHistoryManager.addMessage("chat".into(), message).await.unwrap();
     }
     delegate.chatHistoryManager.addMessage("other-chat".into(),
-        ChatMessage::new_with_markdown_timestamp("summary".into(), "Other chat".into(), 75)).unwrap();
-    let original = delegate.chatHistoryManager.loadChatMessagesRange("chat".into(), "asc".into(), 0, 79).unwrap();
+        ChatMessage::new_with_markdown_timestamp("summary".into(), "Other chat".into(), 75)).await.unwrap();
+    let original = delegate.chatHistoryManager.loadChatMessagesRange("chat".into(), "asc".into(), 0, 79).await.unwrap();
     for (before, through, expected) in [
         (None,Some(20),vec![10,20]), (Some(10),None,vec![]),
         (None,Some(50),vec![40,50]), (Some(40),None,vec![]), (Some(50),None,vec![40]),
         (None,Some(80),vec![70,80]), (Some(70),None,vec![]),
         (None,Some(60),vec![]), (Some(60),None,vec![40,50]), (None,None,vec![70,80]),
     ] {
-        assert_eq!(timestamps(&delegate.loadMessagesForSummaryInsertion("chat".into(), before, through)),
+        assert_eq!(timestamps(&delegate.loadMessagesForSummaryInsertion("chat".into(), before, through).await),
             expected, "insertion range {before:?}..{through:?}");
     }
-    assert_eq!(delegate.chatHistoryManager.loadChatMessagesRange("chat".into(), "asc".into(), 0, 79).unwrap(), original);
+    assert_eq!(delegate.chatHistoryManager.loadChatMessagesRange("chat".into(), "asc".into(), 0, 79).await.unwrap(), original);
     for (through, expected) in [(20,vec![10,20]), (30,vec![30]), (50,vec![30,40,50]),
         (60,vec![60]), (80,vec![60,70,80])] {
-        assert_eq!(timestamps(&delegate.getRuntimeChatHistoryUpTo("chat".into(), through)), expected);
+        assert_eq!(timestamps(&delegate.getRuntimeChatHistoryUpTo("chat".into(), through).await), expected);
     }
-    assert_eq!(timestamps(&delegate.getRuntimeChatHistory("chat".into())), vec![60,70,80]);
-    assert!(!delegate.hasUserMessage("other-chat".into()));
-    assert_compaction_request_boundaries(&mut delegate);
-    assert_guarded_summary_write(&mut delegate);
+    assert_eq!(timestamps(&delegate.getRuntimeChatHistory("chat".into()).await), vec![60,70,80]);
+    assert!(!delegate.hasUserMessage("other-chat".into()).await);
+    assert_compaction_request_boundaries(&mut delegate).await;
+    assert_guarded_summary_write(&mut delegate).await;
 }
 
 /// Exercises the reported 400-message case through persistence, runtime loading and provider JSON.
-fn assert_compaction_request_boundaries(delegate: &mut ChatHistoryDelegate) {
+async fn assert_compaction_request_boundaries(delegate: &mut ChatHistoryDelegate) {
     for index in 1..=400 {
         let sender = if index % 2 == 1 { "user" } else { "ai" };
         delegate.chatHistoryManager.addMessage("long-chat".into(), ChatMessage::new_with_markdown_timestamp(
             sender.into(), format!("original-message-{index:03}"), index * 10,
-        )).unwrap();
+        )).await.unwrap();
     }
     for (text, before, after) in [("checkpoint-one",3900,Some(3910)), ("checkpoint-two",4000,None)] {
         let summary = delegate.addSummaryMessage(ChatMessage::new_with_markdown_timestamp(
             "summary".into(), text.into(), 99_999,
-        ), Some(before), after, "long-chat".into(), None).unwrap().unwrap();
+        ), Some(before), after, "long-chat".into(), None).await.unwrap().unwrap();
         assert!(summary.timestamp > before);
         if let Some(after) = after { assert!(summary.timestamp < after); }
-        let context = delegate.getRuntimeChatHistory("long-chat".into());
+        let context = delegate.getRuntimeChatHistory("long-chat".into()).await;
         assert_eq!(context.len(), if before == 3900 { 11 } else { 1 });
         let encoded = provider_request(context).to_string();
         assert!(encoded.contains(text));
@@ -124,14 +124,14 @@ fn assert_compaction_request_boundaries(delegate: &mut ChatHistoryDelegate) {
             assert_eq!(encoded.contains(&format!("original-message-{index:03}")), index > before / 10);
         }
     }
-    assert!(delegate.hasUserMessage("long-chat".into()));
+    assert!(delegate.hasUserMessage("long-chat".into()).await);
     delegate.chatHistoryManager.addMessage("long-chat".into(),
-        ChatMessage::new_with_markdown_timestamp("user".into(), "next-question".into(), 4010)).unwrap();
-    let current = delegate.getRuntimeChatHistory("long-chat".into());
+        ChatMessage::new_with_markdown_timestamp("user".into(), "next-question".into(), 4010)).await.unwrap();
+    let current = delegate.getRuntimeChatHistory("long-chat".into()).await;
     assert_eq!(current.len(), 2);
     assert_eq!(current[0].sender, "summary");
     assert_eq!(current[0].displayText(), "checkpoint-two");
-    let historical = delegate.getRuntimeChatHistoryUpTo("long-chat".into(), 4000);
+    let historical = delegate.getRuntimeChatHistoryUpTo("long-chat".into(), 4000).await;
     assert_eq!(historical.len(), 11);
     for (history, present, absent) in [
         (current, vec!["checkpoint-two","next-question"], vec!["checkpoint-one","original-message-"]),
@@ -141,45 +141,45 @@ fn assert_compaction_request_boundaries(delegate: &mut ChatHistoryDelegate) {
         for text in present { assert!(encoded.contains(text), "missing {text}"); }
         for text in absent { assert!(!encoded.contains(text), "unexpected {text}"); }
     }
-    assert_eq!(delegate.chatHistoryManager.getMessageCountsForChats(&["long-chat".into()]).unwrap()["long-chat"], 403);
-    assert_display_window_boundaries(delegate);
+    assert_eq!(delegate.chatHistoryManager.getMessageCountsForChats(&["long-chat".into()]).await.unwrap()["long-chat"], 403);
+    assert_display_window_boundaries(delegate).await;
 }
 
 /// Reveals distant targets with bounded hydration and leaves missing targets unchanged.
-fn assert_display_window_boundaries(delegate: &mut ChatHistoryDelegate) {
+async fn assert_display_window_boundaries(delegate: &mut ChatHistoryDelegate) {
     delegate.currentChatIdFlow.set_value(Some("long-chat".into()));
-    let latest = delegate.loadLatestCurrentChatDisplayWindow();
+    let latest = delegate.loadLatestCurrentChatDisplayWindow().await;
     assert_eq!(latest.len(), 20);
     assert_eq!(latest.last().unwrap().timestamp, 4010);
     assert!(delegate.hasOlderDisplayHistory && !delegate.hasNewerDisplayHistory);
-    assert!(delegate.revealMessageForCurrentChat(1000));
-    let window = delegate.currentChatMessagesSnapshot();
+    assert!(delegate.revealMessageForCurrentChat(1000).await);
+    let window = delegate.currentChatMessagesSnapshot().await;
     assert_eq!((window.len(), window[0].timestamp, window[9].timestamp, window.last().unwrap().timestamp), (20,910,1000,1100));
     assert!(delegate.hasOlderDisplayHistory && delegate.hasNewerDisplayHistory);
-    assert!(!delegate.revealMessageForCurrentChat(1005));
-    assert_eq!(delegate.currentChatMessagesSnapshot(), window);
+    assert!(!delegate.revealMessageForCurrentChat(1005).await);
+    assert_eq!(delegate.currentChatMessagesSnapshot().await, window);
     assert!(!delegate.isLoadingDisplayWindow);
     for (older, count, first, last) in [
         (true,40,710,1100), (true,40,510,900), (false,40,710,1100), (false,40,910,1300),
     ] {
-        assert!(if older { delegate.loadOlderMessagesForCurrentChat() } else { delegate.loadNewerMessagesForCurrentChat() });
-        let window = delegate.currentChatMessagesSnapshot();
+        assert!(if older { delegate.loadOlderMessagesForCurrentChat().await } else { delegate.loadNewerMessagesForCurrentChat().await });
+        let window = delegate.currentChatMessagesSnapshot().await;
         assert_eq!((window.len(), window[0].timestamp, window.last().unwrap().timestamp), (count,first,last));
     }
-    let page = delegate.currentChatMessagesSnapshot();
+    let page = delegate.currentChatMessagesSnapshot().await;
     delegate.publishChatMessage("long-chat", latest.last().unwrap().clone());
-    assert_eq!(delegate.currentChatMessagesSnapshot(), page);
-    delegate.loadLatestCurrentChatDisplayWindow();
-    assert!(delegate.loadOlderMessagesForCurrentChat());
-    let full = delegate.currentChatMessagesSnapshot();
+    assert_eq!(delegate.currentChatMessagesSnapshot().await, page);
+    delegate.loadLatestCurrentChatDisplayWindow().await;
+    assert!(delegate.loadOlderMessagesForCurrentChat().await);
+    let full = delegate.currentChatMessagesSnapshot().await;
     let next = ChatMessage::new_with_markdown_timestamp("user".into(), "live".into(), 4020);
     delegate.publishChatMessage("long-chat", next.clone());
-    let shifted = delegate.currentChatMessagesSnapshot();
+    let shifted = delegate.currentChatMessagesSnapshot().await;
     assert_eq!(&shifted[..39], &full[1..]);
     assert_eq!(shifted.last(), Some(&next));
     for (target, count, older, newer) in [(10,11,false,true), (4010,10,true,false)] {
-        assert!(delegate.revealMessageForCurrentChat(target));
-        let window = delegate.currentChatMessagesSnapshot();
+        assert!(delegate.revealMessageForCurrentChat(target).await);
+        let window = delegate.currentChatMessagesSnapshot().await;
         assert_eq!(window.len(), count);
         assert_eq!((delegate.hasOlderDisplayHistory, delegate.hasNewerDisplayHistory), (older,newer));
         if target == 10 { assert_eq!(window[0].timestamp, 10); }
@@ -187,28 +187,34 @@ fn assert_display_window_boundaries(delegate: &mut ChatHistoryDelegate) {
 }
 
 /// Rejects an edited source without consuming a sync sequence, while permitting later appends.
-fn assert_guarded_summary_write(delegate: &mut ChatHistoryDelegate) {
+async fn assert_guarded_summary_write(delegate: &mut ChatHistoryDelegate) {
     let manager = delegate.chatHistoryManager.clone();
     for (sender, timestamp) in [("user",10), ("ai",20)] {
-        manager.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp(sender.into(), sender.into(), timestamp)).unwrap();
+        manager.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp(sender.into(), sender.into(), timestamp)).await.unwrap();
     }
-    let source = manager.loadRuntimeChatMessages("source".into()).unwrap();
+    let source = manager.loadRuntimeChatMessages("source".into()).await.unwrap();
     let writer = manager.clone();
-    std::thread::spawn(move || writer.updateMessage("source".into(),
-        ChatMessage::new_with_markdown_timestamp("ai".into(), "edited".into(), 20)).unwrap()).join().unwrap();
+    std::thread::spawn(move || edit_summary_source(writer)).join().unwrap();
     let summary = || ChatMessage::new_with_markdown_timestamp("summary".into(), "generated".into(), 99);
-    let clock = manager.syncClock().unwrap();
-    assert!(manager.addSummaryMessageBetweenSliceNeighbors("source".into(), summary(), Some(20), None, Some(&source)).unwrap().is_none());
-    assert_eq!(manager.syncClock().unwrap(), clock);
-    assert!(manager.loadRuntimeChatMessages("source".into()).unwrap().iter().all(|message| message.sender != "summary"));
-    let edited = manager.loadRuntimeChatMessages("source".into()).unwrap();
-    manager.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp("user".into(), "next".into(), 40)).unwrap();
-    let active = delegate.currentChatMessagesSnapshot();
-    let saved = delegate.addSummaryMessage(summary(), Some(20), None, "source".into(), Some(&edited)).unwrap().unwrap();
+    let clock = manager.syncClock().await.unwrap();
+    assert!(manager.addSummaryMessageBetweenSliceNeighbors("source".into(), summary(), Some(20), None, Some(&source)).await.unwrap().is_none());
+    assert_eq!(manager.syncClock().await.unwrap(), clock);
+    assert!(manager.loadRuntimeChatMessages("source".into()).await.unwrap().iter().all(|message| message.sender != "summary"));
+    let edited = manager.loadRuntimeChatMessages("source".into()).await.unwrap();
+    manager.addMessage("source".into(), ChatMessage::new_with_markdown_timestamp("user".into(), "next".into(), 40)).await.unwrap();
+    let active = delegate.currentChatMessagesSnapshot().await;
+    let saved = delegate.addSummaryMessage(summary(), Some(20), None, "source".into(), Some(&edited)).await.unwrap().unwrap();
     assert!(saved.timestamp > 20 && saved.timestamp < 40);
-    assert_eq!(manager.loadRuntimeChatMessages("source".into()).unwrap().last().unwrap().displayText(), "next");
+    assert_eq!(manager.loadRuntimeChatMessages("source".into()).await.unwrap().last().unwrap().displayText(), "next");
     assert_eq!(delegate.currentChatIdFlow.value().as_deref(), Some("long-chat"));
-    assert_eq!(delegate.currentChatMessagesSnapshot(), active);
+    assert_eq!(delegate.currentChatMessagesSnapshot().await, active);
+}
+
+/// Edits the source through a separate thread's runtime.
+#[tokio::main(flavor = "current_thread")]
+async fn edit_summary_source(manager: operit_store::repository::ChatHistoryManager::ChatHistoryManager) {
+    manager.updateMessage("source".into(),
+        ChatMessage::new_with_markdown_timestamp("ai".into(), "edited".into(), 20)).await.unwrap();
 }
 
 /// Encodes the real outgoing provider body from the same runtime projection used by chat sends.

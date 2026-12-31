@@ -3023,18 +3023,45 @@
   "deviceSpaceSyncOtherLinks": "Синхронизация других устройств",
   "deviceSpaceSyncFailed": "Синхронизация провалилась",
   "deviceSpaceSyncRawError": "Оригинальная ошибка",
-  "deviceSpaceSyncChecking": "Проверка изменений",
-  "deviceSpaceSyncRecords": "Обмен записями",
-  "deviceSpaceSyncRecordProgress": "{completed} / {total} записи · {percent}%",
+  "deviceSpaceSyncReceipts": "Сравнение подтверждений синхронизации",
+  "deviceSpaceSyncInventory": "Подсчёт недостающих записей",
+  "deviceSpaceSyncFileList": "Сравнение списков файлов",
+  "deviceSpaceSyncChatHistory": "Проверка истории чатов",
+  "deviceSpaceSyncPreparingBaseline": "Подготовка изменений истории чатов",
+  "deviceSpaceSyncBaselineFiles": "Синхронизация чатов",
+  "deviceSpaceSyncInstalling": "Объединение истории чатов",
+  "deviceSpaceSyncVerifying": "Проверка совпадения данных на устройствах",
+  "deviceSpaceSyncPreferences": "Синхронизация настроек",
+  "deviceSpaceSyncReconnect": "Ожидание подключения",
+  "deviceSpaceSyncDetails": "Детали синхронизации",
+  "deviceSpaceSyncBatch": "Пакет до сжатия",
+  "deviceSpaceSyncPausedFile": "Передача файлов",
+  "deviceSpaceSyncPausedBaseline": "Передача истории чатов",
+  "deviceSpaceSyncRate": "Скорость",
+  "deviceSpaceSyncScanningPath": "Поиск локальных изменений",
+  "deviceSpaceSyncApplyingPath": "Применение файловой транзакции",
+  "deviceSpaceSyncEta": "Осталось в пакете",
+  "deviceSpaceSyncReused": "Возобновлено",
+  "deviceSpaceSyncConfirmed": "Проверено",
+  "deviceSpaceSyncObjects": "Файлы и блоки",
+  "deviceSpaceSyncApplied": "Записи",
+  "deviceSpaceSyncChecked": "Проверки",
+  "deviceSpaceSyncAccess": "Доступ",
+  "deviceSpaceSyncReceiptCheck": "Подтверждения",
+  "deviceSpaceSyncInventoryCheck": "Записи",
+  "deviceSpaceSyncFileCheck": "Файлы",
+  "deviceSpaceSyncChatCheck": "Чаты",
+  "deviceSpaceSyncBaselineCheck": "Изменения базы",
+  "deviceSpaceSyncLastStep": "Прерванный этап",
+  "deviceSpaceSyncChecking": "Проверка участников пространства и прав синхронизации",
+  "deviceSpaceSyncRecords": "Применение записей",
+  "deviceSpaceSyncRecordProgress": "{completed} / {total} записи",
   "@deviceSpaceSyncRecordProgress": {
     "placeholders": {
       "completed": {
         "type": "int"
       },
       "total": {
-        "type": "int"
-      },
-      "percent": {
         "type": "int"
       }
     }
@@ -3055,7 +3082,7 @@
       }
     }
   },
-  "deviceSpaceSyncFiles": "Передача и проверка файлов",
+  "deviceSpaceSyncFiles": "Передача файлов",
   "deviceSpaceSyncRetrying": "Синхронизация прервана.",
   "deviceSpaceSyncPending": "Некоторые данные все еще находятся на рассмотрении.",
   "deviceSpaceSyncCurrentFile": "Текущий файл: {done} / {total}",

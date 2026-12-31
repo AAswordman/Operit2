@@ -18,7 +18,7 @@ use super::SourceRoot;
 pub(crate) fn enforce_host_platform_boundaries(source_roots: &[SourceRoot], target_arch: &str) {
     let mut violations = BTreeSet::new();
     for source_root in source_roots {
-        collect_source_violations(source_root, source_root.as_path(), &mut violations, target_arch == "wasm32");
+        collect_source_violations(source_root, source_root.as_path(), &mut violations);
     }
     if violations.is_empty() {
         return;
@@ -44,7 +44,6 @@ fn collect_source_violations(
     source_root: &SourceRoot,
     directory: &Path,
     violations: &mut BTreeSet<PlatformApiViolation>,
-    wasm: bool,
 ) {
     let mut source_files = Vec::new();
     collect_source_files(directory, &mut source_files);
@@ -53,7 +52,7 @@ fn collect_source_violations(
         if test_sources.contains(&path) {
             continue;
         }
-        collect_file_violations(source_root, &path, violations, wasm);
+        collect_file_violations(source_root, &path, violations);
     }
 }
 
@@ -149,36 +148,13 @@ fn collect_file_violations(
     source_root: &SourceRoot,
     path: &Path,
     violations: &mut BTreeSet<PlatformApiViolation>,
-    wasm: bool,
 ) {
     let content = fs::read_to_string(path)
         .unwrap_or_else(|error| panic!("read source file {}: {error}", path.display()));
     let file = syn::parse_file(&content)
         .unwrap_or_else(|error| panic!("parse source file {}: {error}", path.display()));
     let mut visitor = PlatformApiVisitor::new(source_root, path, violations);
-    if wasm { visitor.mutex_budget = store_mutex_budget(source_root, path); }
     visitor.visit_file(&file);
-}
-
-/// Temporary Wasm release exceptions for the five synchronous persistence owners.
-/// Count unqualified Mutex type and constructor paths, excluding test modules via
-/// the normal visitor. Only one unaliased std::sync::Mutex import is eligible.
-/// All other imports, qualified paths and blocking calls keep their normal checks.
-/// Native audits still report the original violation. This is a syntactic limit,
-/// not a proof of runtime safety or a count of lock acquisitions. The owner notes
-/// describe the invariants to preserve when deleting each entry. Never increase
-/// these limits to accommodate new code. Remove the mechanism with the last entry.
-fn store_mutex_budget(root: &SourceRoot, path: &Path) -> Option<usize> {
-    if root.crate_name != "operit_store" || path.parent()? != root.as_path()
-        || !root.as_path().ends_with("persistence/store/src") { return None; }
-    match path.file_name()?.to_str()? {
-        "NetworkControlStore.rs" => Some(4),
-        "PreferencesDataStore.rs" => Some(1),
-        "PreferencesEncryption.rs" => Some(2),
-        "SqliteStore.rs" => Some(2),
-        "SyncOperationStore.rs" => Some(5),
-        _ => None,
-    }
 }
 
 /// Traverses one source file and reports forbidden platform APIs.
@@ -186,8 +162,6 @@ struct PlatformApiVisitor<'a> {
     source_root: &'a SourceRoot,
     path: &'a Path,
     violations: &'a mut BTreeSet<PlatformApiViolation>,
-    mutex_budget: Option<usize>,
-    mutex_import_seen: bool,
 }
 
 impl<'a> PlatformApiVisitor<'a> {
@@ -201,8 +175,6 @@ impl<'a> PlatformApiVisitor<'a> {
             source_root,
             path,
             violations,
-            mutex_budget: None,
-            mutex_import_seen: false,
         }
     }
 
@@ -237,18 +209,6 @@ impl PlatformApiViolation {
 }
 
 impl<'ast> Visit<'ast> for PlatformApiVisitor<'_> {
-    /// Keep new direct uses of the exempt import subject to the Wasm build failure.
-    fn visit_path(&mut self, path: &'ast SynPath) {
-        if path.segments.first().is_some_and(|segment| segment.ident == "Mutex") {
-            match self.mutex_budget {
-                Some(0) => self.report("additional blocking synchronization primitive"),
-                Some(remaining) => self.mutex_budget = Some(remaining - 1),
-                None => {}
-            }
-        }
-        syn::visit::visit_path(self, path);
-    }
-
     /// Rejects imports that introduce direct file, network, clock, or thread APIs.
     fn visit_item_use(&mut self, item_use: &ItemUse) {
         if is_excluded_from_wasm(&item_use.attrs) {
@@ -372,12 +332,6 @@ fn collect_use_tree_violations(
             segments.pop();
         }
         UseTree::Name(name) => {
-            if visitor.mutex_budget.is_some() && !visitor.mutex_import_seen
-                && segments.as_slice() == ["std", "sync"] && name.ident == "Mutex" {
-                visitor.mutex_import_seen = true;
-                println!("cargo:warning=Temporary Wasm Mutex exception in {} (blocking risk remains)", visitor.path.display());
-                return;
-            }
             segments.push(name.ident.to_string());
             report_prohibited_import(segments, visitor);
             segments.pop();
@@ -521,27 +475,24 @@ mod tests {
         result.into_iter().map(|violation| violation.api).collect()
     }
 
-    /// The temporary release exception must not exempt another file, primitive or Host API.
+    /// All persistence owners follow the same blocking API rules as other crates.
     #[test]
-    fn wasm_store_exception_is_limited_to_existing_mutex_paths() {
+    fn persistence_owners_reject_blocking_mutexes() {
         let root = SourceRoot::new(PathBuf::from("persistence/store/src"), "operit_store");
         let scan = |name: &str, source: &str| {
             let path = root.as_path().join(name);
             let mut result = BTreeSet::new();
             let mut visitor = PlatformApiVisitor::new(&root, &path, &mut result);
-            visitor.mutex_budget = store_mutex_budget(&root, &path);
             visitor.visit_file(&syn::parse_file(source).unwrap());
             result.len()
         };
-        let store = "PreferencesDataStore.rs";
-        let allowed = "use std::sync::{Arc, Mutex}; struct File { transaction: Mutex<()> }";
-        assert_eq!(scan(store, allowed), 0);
-        assert_eq!(scan("other/PreferencesDataStore.rs", allowed), 1);
-        assert_eq!(scan("Other.rs", allowed), 1);
-        assert_eq!(scan(store, &format!("{allowed} type Extra = Mutex<()>;")), 1);
-        assert_eq!(scan(store, "use std::sync::{Mutex, RwLock}; use std::fs;"), 2);
-        assert_eq!(scan(store, "use std::sync::Mutex as Other;"), 1);
-        assert_eq!(scan(store, "type Extra = std::sync::Mutex<()>;"), 1);
+        for file in ["NetworkControlStore.rs", "PreferencesDataStore.rs", "PreferencesEncryption.rs",
+            "SqliteStore.rs", "SyncOperationStore.rs"] {
+            assert_eq!(scan(file, "use std::sync::{Arc, Mutex}; struct File { transaction: Mutex<()> }"), 1);
+            assert_eq!(scan(file, "use std::sync::Mutex as Other;"), 1);
+            assert_eq!(scan(file, "type Extra = std::sync::Mutex<()>;"), 1);
+            assert_eq!(scan(file, "use tokio::sync::Mutex;"), 0);
+        }
     }
 
     /// A nested test import is excluded unless production also references that file.

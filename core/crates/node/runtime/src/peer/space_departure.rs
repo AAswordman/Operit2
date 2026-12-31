@@ -17,19 +17,19 @@ struct Departure {
 
 /// Persist the receipt before changing the local Space, including offline peers.
 /// This state is separate from the bounded endpoint's prunable policy cache.
-pub(super) fn prepare(service: &dyn NodeSpaceContext) -> Result<(), String> {
+pub(super) async fn prepare(service: &dyn NodeSpaceContext) -> Result<(), String> {
     let space = service.spaceStore().space()?;
     if space.members.len() <= 1 { return Ok(()); }
     // Membership, not the current transport credentials, owns the outstanding
     // exit. Unpairing before leaving must not erase the notification obligation.
     let peers = space.members.iter().filter(|node| **node != service.localNodeId()).cloned().collect();
-    let Some(operation) = service.networkControlStore().leaveCurrentSpace()? else { return Ok(()); };
+    let Some(operation) = service.networkControlStore().leaveCurrentSpace().await? else { return Ok(()); };
     let store = PeerStateStore::new(service.storage());
     let departure = store.records::<Departure>(PENDING)?.remove(&operation.opId)
         .unwrap_or(Departure { operation, peers });
     if departure.peers.is_empty() { return Ok(()); }
     let id = departure.operation.opId.clone();
-    store.putRecord(PENDING, &id, &departure)
+    store.putRecord(PENDING, &id, &departure).await
 }
 
 pub(crate) fn pending(service: &dyn NodeSpaceContext, peer: &str) -> Result<Vec<SyncOperation>, String> {
@@ -40,7 +40,7 @@ pub(crate) fn pending(service: &dyn NodeSpaceContext, peer: &str) -> Result<Vec<
 
 /// The direct authenticated peer may announce only its own departure. Relaying
 /// happens in the established control log, with its normal authorization replay.
-pub(crate) fn observe(service: &dyn NodeSpaceContext, peer: &str,
+pub(crate) async fn observe(service: &dyn NodeSpaceContext, peer: &str,
     departures: &[SyncOperation], control: &[SyncOperation]) -> Result<(), String> {
     let scope = service.spaceStore().space()?.spaceId;
     let mut changed = false;
@@ -51,12 +51,12 @@ pub(crate) fn observe(service: &dyn NodeSpaceContext, peer: &str,
             return Err("A paired device can announce only its own Space departure".into());
         }
         if record.spaceId == scope {
-            service.networkControlStore().applyBootstrapOperation(operation)?;
+            service.networkControlStore().applyBootstrapOperation(operation).await?;
             changed = true;
         }
     }
     if changed {
-        space_join::applyRemovedMemberLocalEffects(service, &service.networkControlStore().currentSpaceOperations()?)?;
+        space_join::applyRemovedMemberLocalEffects(service, &service.networkControlStore().currentSpaceOperations()?).await?;
     }
     // A transport response alone is not an acknowledgement: older peers may
     // ignore optional fields. Require the exact receipt in the peer's log.
@@ -65,8 +65,8 @@ pub(crate) fn observe(service: &dyn NodeSpaceContext, peer: &str,
     for (id, mut record) in store.records::<Departure>(PENDING)? {
         if record.peers.contains(peer) && control.contains(&record.operation) {
             record.peers.remove(peer);
-            if record.peers.is_empty() { store.deleteRecord(PENDING, &id)?; }
-            else { store.putRecord(PENDING, &id, &record)?; }
+            if record.peers.is_empty() { store.deleteRecord(PENDING, &id).await?; }
+            else { store.putRecord(PENDING, &id, &record).await?; }
         }
     }
     Ok(())
@@ -75,7 +75,7 @@ pub(crate) fn observe(service: &dyn NodeSpaceContext, peer: &str,
 /// Retry only pending receipts, including on endpoints without business sync.
 /// Paired snapshots remain available after the two devices' Spaces diverge.
 pub(crate) async fn synchronize(service: &dyn NodeSpaceContext) -> Result<(), String> {
-    space_join::recoverLocalDeparture(service)?;
+    space_join::recoverLocalDeparture(service).await?;
     let peers = service.peers()?;
     let active = peers.activePeerNodeIds().map_err(|error| error.to_string())?;
     let mut errors = Vec::new();
@@ -95,13 +95,13 @@ pub(super) async fn exchange(service: &dyn NodeSpaceContext, peer: &str) -> Resu
         .map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
     // The former neighbor may still list us in the old Space. This
     // exchange delivers/acks exits; it must never adopt that stale view.
-    observe(service, peer, &remote.departures, &remote.controlOperations)?;
+    observe(service, peer, &remote.departures, &remote.controlOperations).await?;
     let remoteHasDepartures = !remote.departures.is_empty();
     // The peer's full snapshot is no longer needed. Release it before building
     // our response and revalidating the authenticated transport's authority.
     drop(remote);
     if pending(service, peer)?.is_empty() && !remoteHasDepartures { return Ok(()); }
-    let snapshot = peerSpaceSnapshotForPeer(service, peer)?;
+    let snapshot = peerSpaceSnapshotForPeer(service, peer).await?;
     let request = CoreCallRequest::new(operit_link::nextCoreRouteRequestId("space-exit"),
         NODE_SPACE_TARGET, "observeSpaceSnapshot", toCoreValue(snapshot).map_err(|error| error.to_string())?);
     service.callNode(peer.to_owned(), request).await.result.map_err(|error| error.to_string())?;

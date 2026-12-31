@@ -132,9 +132,9 @@ pub(crate) struct ControlPageRequest {
 }
 
 /// Projects snapshot metadata without loading the first control operation.
-pub(crate) fn header(service: &dyn NodeSpaceContext, peer: &str) -> Result<SnapshotHeader, String> {
+pub(crate) async fn header(service: &dyn NodeSpaceContext, peer: &str) -> Result<SnapshotHeader, String> {
     let space = service.spaceStore().space()?;
-    let manifest = service.networkControlStore().spaceControlManifest(&space.spaceId)?;
+    let manifest = service.networkControlStore().spaceControlManifest(&space.spaceId).await?;
     let deviceProfiles = service.spaceStore().deviceProfiles()?.into_iter()
         .filter(|(node, _)| space.members.contains(node)).map(|(_, profile)| profile).collect();
     let topology = service.spaceStore().topologyRecords()?.into_iter()
@@ -146,13 +146,13 @@ pub(crate) fn header(service: &dyn NodeSpaceContext, peer: &str) -> Result<Snaps
     Ok(header)
 }
 /// Returns one operation correlated to the exact current export manifest.
-pub(crate) fn controlPage(service: &dyn NodeSpaceContext, args: CoreValue) -> Result<CoreValue, String> {
+pub(crate) async fn controlPage(service: &dyn NodeSpaceContext, args: CoreValue) -> Result<CoreValue, String> {
     let request: ControlPageRequest = fromCoreValue(args).map_err(|error| error.to_string())?;
     if request.spaceId != service.spaceStore().space()?.spaceId {
         return Err("SPACE_EXPORT_CHANGED: Endpoint Space changed".into());
     }
     let page = service.networkControlStore().spaceControlExport(&request.spaceId,
-        Some(&request.revision), request.after.as_deref())?;
+        Some(&request.revision), request.after.as_deref()).await?;
     requirePayloadFits(&page, service.peers()?.maxMessageBytes())?;
     toCoreValue(page).map_err(|error| error.to_string())
 }
@@ -167,7 +167,7 @@ pub(crate) struct ProjectionObservation {
     pub topology: Vec<CoreSpaceTopologyRecord>,
 }
 
-pub(crate) fn observeProjection(service: &dyn NodeSpaceContext, peer: &str, args: CoreValue) -> Result<CoreValue, String> {
+pub(crate) async fn observeProjection(service: &dyn NodeSpaceContext, peer: &str, args: CoreValue) -> Result<CoreValue, String> {
     if !service.isSpaceEndpoint() { return Err("SPACE_PROTOCOL_INCOMPATIBLE: Projection references are endpoint-only".into()); }
     let observation: ProjectionObservation = fromCoreValue(args).map_err(|error| error.to_string())?;
     let local = service.spaceStore().space()?;
@@ -180,7 +180,7 @@ pub(crate) fn observeProjection(service: &dyn NodeSpaceContext, peer: &str, args
     }
     // Verify the exact policy before any publication. Opening this export also
     // validates all immutable envelopes, including unknown payload fields.
-    let manifest = service.networkControlStore().spaceControlManifest(&local.spaceId)?;
+    let manifest = service.networkControlStore().spaceControlManifest(&local.spaceId).await?;
     if manifest.revision != observation.controlRevision {
         return Err("SPACE_EXPORT_CHANGED: Space control projection changed".into());
     }
@@ -191,10 +191,10 @@ pub(crate) fn observeProjection(service: &dyn NodeSpaceContext, peer: &str, args
         }
     }
     drop(policy);
-    service.spaceStore().pruneNodeLocalProjection()?;
-    service.spaceStore().importDeviceProfiles(observation.deviceProfiles)?;
-    service.spaceStore().importTopologyRecords(observation.topology)?;
-    let space = service.spaceStore().observePairedDeviceSpace(peer.to_owned(), observation.space)?;
+    service.spaceStore().pruneNodeLocalProjection().await?;
+    service.spaceStore().importDeviceProfiles(observation.deviceProfiles).await?;
+    service.spaceStore().importTopologyRecords(observation.topology).await?;
+    let space = service.spaceStore().observePairedDeviceSpace(peer.to_owned(), observation.space).await?;
     toCoreValue(space).map_err(|error| error.to_string())
 }
 
@@ -210,18 +210,18 @@ pub(crate) fn sameControlOperations(left: &[SyncOperation], right: &[SyncOperati
 
 /// Legacy callers still get the original complete snapshot if it fits. The
 /// preflight holds at most one decoded authority record before building it.
-pub(crate) fn requireLegacySnapshotFits(service: &dyn NodeSpaceContext, peer: &str) -> Result<(), String> {
+pub(crate) async fn requireLegacySnapshotFits(service: &dyn NodeSpaceContext, peer: &str) -> Result<(), String> {
     if !service.isSpaceEndpoint() { return Ok(()); }
-    let header = header(service, peer)?;
+    let header = header(service, peer).await?;
     let metadata = encodedLinkSize(&header).map_err(|error| error.to_string())?;
-    requireControlFits(service, &header.space.spaceId, metadata)
+    requireControlFits(service, &header.space.spaceId, metadata).await
 }
-pub(crate) fn requireLegacyControlFits(service: &dyn NodeSpaceContext) -> Result<(), String> {
+pub(crate) async fn requireLegacyControlFits(service: &dyn NodeSpaceContext) -> Result<(), String> {
     if !service.isSpaceEndpoint() { return Ok(()); }
-    requireControlFits(service, &service.spaceStore().space()?.spaceId, 0)
+    requireControlFits(service, &service.spaceStore().space()?.spaceId, 0).await
 }
-fn requireControlFits(service: &dyn NodeSpaceContext, space: &str, metadata: usize) -> Result<(), String> {
-    let mut page = service.networkControlStore().spaceControlExport(space, None, None)?;
+async fn requireControlFits(service: &dyn NodeSpaceContext, space: &str, metadata: usize) -> Result<(), String> {
+    let mut page = service.networkControlStore().spaceControlExport(space, None, None).await?;
     let revision = page.revision.clone();
     let maximum = service.peers()?.maxMessageBytes();
     let mut size = metadata.saturating_add(ENVELOPE_BYTES);
@@ -230,7 +230,7 @@ fn requireControlFits(service: &dyn NodeSpaceContext, space: &str, metadata: usi
         if size > maximum {
             return Err("SPACE_MESSAGE_LIMIT: Complete authority exceeds the endpoint limit; bounded export is required".into());
         }
-        page = service.networkControlStore().spaceControlExport(space, Some(&revision), Some(&operation.opId))?;
+        page = service.networkControlStore().spaceControlExport(space, Some(&revision), Some(&operation.opId)).await?;
     }
     Ok(())
 }

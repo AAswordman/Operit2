@@ -122,6 +122,7 @@ impl ToolPkgJsAiProviderService {
             None => self
                 .keyGetter
                 .acquire()
+                .await
                 .map_err(AiServiceError::RequestFailed)?,
             Some(token) => token,
         };

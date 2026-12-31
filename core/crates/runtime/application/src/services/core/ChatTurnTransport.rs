@@ -93,27 +93,27 @@ impl AdmittedChatTurnWork {
 
 impl ChatTurnTransport {
     /// Admits one send, acquiring its real store lease and validating an exact persisted continuation.
-    pub fn admit(&self, owner: &str, request: ChatSendRequest, manager: &ChatHistoryManager,
+    pub async fn admit(&self, owner: &str, request: ChatSendRequest, manager: &ChatHistoryManager,
         outputObserver: Option<Arc<dyn ChatOutputObserver>>) -> Result<AdmittedChatTurn, String> {
         if owner.trim().is_empty() { return Err("Chat admission requires an authenticated owner".to_string()); }
         request.validate()?;
         let (chatId, runtime, notifyReply, userMessageTimestamp, work) = match request {
             ChatSendRequest::Submit { chatId, runtime, input, turn, notifyReply } => {
                 if let Some(timestamp) = input.replyToMessageTimestamp.as_value().copied() {
-                    manager.loadChatMessageVariant(&chatId, timestamp, 0).map_err(|error| error.to_string())?;
+                    manager.loadChatMessageVariant(&chatId, timestamp, 0).await.map_err(|error| error.to_string())?;
                 }
                 (chatId, runtime, notifyReply, None, AdmittedChatTurnWork::Submit { input, turn })
             }
             ChatSendRequest::Continue { chatId, runtime, userMessageTimestamp, participantId, notifyReply, summaryPolicy } => {
-                let source = manager.loadChatMessageVariant(&chatId, userMessageTimestamp, 0).map_err(|error| error.to_string())?;
+                let source = manager.loadChatMessageVariant(&chatId, userMessageTimestamp, 0).await.map_err(|error| error.to_string())?;
                 if source.sender != "user" { return Err("Continuation source is not a committed user message".to_string()); }
-                if manager.hasUserMessageAfter(&chatId, userMessageTimestamp).map_err(|error| error.to_string())? {
+                if manager.hasUserMessageAfter(&chatId, userMessageTimestamp).await.map_err(|error| error.to_string())? {
                     return Err("Continuation source was superseded by another committed user message".to_string());
                 }
                 (chatId, runtime, notifyReply, Some(userMessageTimestamp), AdmittedChatTurnWork::Continue { userMessageTimestamp, participantId, summaryPolicy })
             }
         };
-        let lease = crate::services::ChatModelBindingService::ChatModelBindingService::beginExecution(manager, &chatId)?;
+        let lease = crate::services::ChatModelBindingService::ChatModelBindingService::beginExecution(manager, &chatId).await?;
         let sequenceId = uuid::Uuid::new_v4().to_string();
         let executionId = uuid::Uuid::new_v4().to_string();
         let slot = match runtime { ChatRuntime::Main => ChatRuntimeSlot::MAIN, ChatRuntime::Floating => ChatRuntimeSlot::FLOATING };

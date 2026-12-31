@@ -17,7 +17,7 @@ pub async fn run_stt_command(
     match args.first().map(String::as_str) {
         Some("provider-list") if args.len() == 1 => print_provider_catalog(application, output),
         Some("provider-model-list") if args.len() == 2 => print_available_stt_models(application, &args[1], output),
-        Some("config") => run_config_command(application, &args[1..], output),
+        Some("config") => run_config_command(application, &args[1..], output).await,
         Some("transcribe") if args.len() == 2 => {
             transcribe_current(application, &args[1], None, output).await
         }
@@ -89,7 +89,7 @@ fn print_available_stt_models(
 }
 
 /// Runs STT provider configuration commands.
-fn run_config_command(
+async fn run_config_command(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -103,14 +103,14 @@ fn run_config_command(
             )?)
             .map_err(|error| error.to_string())?;
             let config = if command == "create-json" {
-                manager.createSttConfig(config)?
+                manager.createSttConfig(config).await?
             } else {
-                manager.updateSttConfig(config)?
+                manager.updateSttConfig(config).await?
             };
             print_config(&config, output)
         }
         Some("list") if args.len() == 1 => {
-            let configs = manager.getAllSttConfigs()?;
+            let configs = manager.getAllSttConfigs().await?;
             let items = configs.iter().map(stt_config_json).collect::<Vec<_>>();
             output.push_stdout_line(format!("STT configs: {}", configs.len()));
             for config in &configs {
@@ -123,24 +123,24 @@ fn run_config_command(
             Ok(())
         }
         Some("show") if args.len() == 2 => {
-            let config = manager.getSttConfig(&args[1])?;
+            let config = manager.getSttConfig(&args[1]).await?;
             print_config(&config, output)?;
             Ok(())
         }
         Some("current") if args.len() == 1 => {
-            let config = manager.getCurrentSttConfig()?;
+            let config = manager.getCurrentSttConfig().await?;
             print_config(&config, output)?;
             Ok(())
         }
         Some("use") if args.len() == 2 => {
-            let id = manager.setCurrentSttConfigId(&args[1])?;
+            let id = manager.setCurrentSttConfigId(&args[1]).await?;
             output.push_stdout_line(format!("Current STT config: {id}"));
             output.setJsonStdout(serde_json::json!({"currentSttConfigId": id}));
             Ok(())
         }
         Some("create-local") if args.len() == 4 => {
             let config = create_local_config(&args[1], &args[2], &args[3])?;
-            let created = manager.createSttConfig(config)?;
+            let created = manager.createSttConfig(config).await?;
             output.push_stdout_line(format!("STT config created: {}", created.id));
             output.setJsonStdout(serde_json::json!({
                 "id": created.id,
@@ -150,7 +150,7 @@ fn run_config_command(
         }
         Some("create-remote") if args.len() == 6 => {
             let config = create_remote_config(&args[1], &args[2], &args[3], &args[4], &args[5])?;
-            let created = manager.createSttConfig(config)?;
+            let created = manager.createSttConfig(config).await?;
             output.push_stdout_line(format!("STT config created: {}", created.id));
             output.setJsonStdout(serde_json::json!({
                 "id": created.id,
@@ -159,9 +159,9 @@ fn run_config_command(
             Ok(())
         }
         Some("update") if args.len() == 4 => {
-            let mut config = manager.getSttConfig(&args[1])?;
+            let mut config = manager.getSttConfig(&args[1]).await?;
             update_config_field(&mut config, &args[2], &args[3])?;
-            let updated = manager.updateSttConfig(config)?;
+            let updated = manager.updateSttConfig(config).await?;
             output.push_stdout_line(format!("STT config updated: {}", updated.id));
             output.setJsonStdout(serde_json::json!({
                 "id": updated.id,
@@ -170,7 +170,7 @@ fn run_config_command(
             Ok(())
         }
         Some("delete") if args.len() == 2 => {
-            manager.deleteSttConfig(&args[1])?;
+            manager.deleteSttConfig(&args[1]).await?;
             output.push_stdout_line(format!("STT config deleted: {}", args[1]));
             output.setJsonStdout(serde_json::json!({
                 "id": args[1],

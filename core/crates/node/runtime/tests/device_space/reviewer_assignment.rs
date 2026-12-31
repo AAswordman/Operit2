@@ -8,11 +8,11 @@ async fn nearest_authorized_reviewer_only_then_offline_transfer_and_remote_decis
     use operit_store::NetworkControlStore::NetworkControlIdentityAssignment;
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (applicantRouter, applicant) = approvalService("mesh-applicant");
-    let (gatewayRouter, gateway) = approvalService("mesh-gateway");
-    let (nearRouter, near) = approvalService("mesh-near");
-    let (relayRouter, _) = approvalService("mesh-relay");
-    let (farRouter, far) = approvalService("mesh-far");
+    let (applicantRouter, applicant) = approvalService("mesh-applicant").await;
+    let (gatewayRouter, gateway) = approvalService("mesh-gateway").await;
+    let (nearRouter, near) = approvalService("mesh-near").await;
+    let (relayRouter, _) = approvalService("mesh-relay").await;
+    let (farRouter, far) = approvalService("mesh-far").await;
     let nodes = [&gatewayRouter, &nearRouter, &relayRouter, &farRouter];
     let profiles: Vec<_> = nodes
         .iter()
@@ -23,19 +23,19 @@ async fn nearest_authorized_reviewer_only_then_offline_transfer_and_remote_decis
     for router in [&gatewayRouter, &relayRouter, &farRouter] {
         nearRouter
             .networkControlStore
-            .admitMember(router.localNodeId())
+            .admitMember(router.localNodeId()).await
             .unwrap();
     }
     let mut target = near.deviceSpace().unwrap();
     target.spaceRevision = 10;
     target.members = nodes.iter().map(|r| r.localNodeId()).collect();
-    nearRouter.spaceStore.adopt(target.clone()).unwrap();
+    nearRouter.spaceStore.adopt(target.clone()).await.unwrap();
     nearRouter
         .networkControlStore
         .setIdentity(NetworkControlIdentityAssignment {
             nodeId: "mesh-far".into(),
             roleId: "admin".into(),
-        })
+        }).await
         .unwrap();
     let operations = nearRouter
         .networkControlStore
@@ -43,17 +43,17 @@ async fn nearest_authorized_reviewer_only_then_offline_transfer_and_remote_decis
         .unwrap();
     for router in nodes {
         if router.localNodeId() != "mesh-near" {
-            router.spaceStore.adopt(target.clone()).unwrap();
+            router.spaceStore.adopt(target.clone()).await.unwrap();
         }
         for operation in &operations {
             router
                 .networkControlStore
-                .applyBootstrapOperation(operation)
+                .applyBootstrapOperation(operation).await
                 .unwrap();
         }
         router
             .spaceStore
-            .importDeviceProfiles(profiles.clone())
+            .importDeviceProfiles(profiles.clone()).await
             .unwrap();
     }
     let all = [
@@ -86,7 +86,7 @@ async fn nearest_authorized_reviewer_only_then_offline_transfer_and_remote_decis
             .into_iter()
             .filter(|id| target.members.contains(id))
             .collect::<Vec<_>>();
-        router.spaceStore.setDirectPeers(active.clone()).unwrap();
+        router.spaceStore.setDirectPeers(active.clone()).await.unwrap();
         for node in active {
             router
                 .spaceStore
@@ -99,7 +99,7 @@ async fn nearest_authorized_reviewer_only_then_offline_transfer_and_remote_decis
                     smoothedRttMs: 1,
                     lossPermille: 0,
                     congestionPermille: 0,
-                })
+                }).await
                 .unwrap();
         }
     }
@@ -156,7 +156,7 @@ async fn nearest_authorized_reviewer_only_then_offline_transfer_and_remote_decis
         .unwrap();
     record["unavailableSince"] = serde_json::json!(now - 31_000);
     records
-        .putRecord(path, &request.requestId, &record)
+        .putRecord(path, &request.requestId, &record).await
         .unwrap();
     let transferred = applicant
         .refreshDeviceSpaceJoin(request.requestId.clone())

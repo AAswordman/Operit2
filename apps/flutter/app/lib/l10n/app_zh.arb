@@ -2910,18 +2910,45 @@
   "deviceSpaceSyncOtherLinks": "其他设备的同步",
   "deviceSpaceSyncFailed": "同步失败",
   "deviceSpaceSyncRawError": "查看原始错误",
-  "deviceSpaceSyncChecking": "正在检查数据差异",
-  "deviceSpaceSyncRecords": "正在交换数据记录",
-  "deviceSpaceSyncRecordProgress": "{completed} / {total} 条 · {percent}%",
+  "deviceSpaceSyncReceipts": "正在比对两端的同步回执",
+  "deviceSpaceSyncInventory": "正在统计缺失的记录",
+  "deviceSpaceSyncFileList": "正在比对文件清单",
+  "deviceSpaceSyncChatHistory": "正在检查已有的聊天记录",
+  "deviceSpaceSyncPreparingBaseline": "正在准备聊天基线差异包",
+  "deviceSpaceSyncBaselineFiles": "正在同步聊天记录",
+  "deviceSpaceSyncInstalling": "正在合并聊天基线",
+  "deviceSpaceSyncVerifying": "正在校验两端的数据是否一致",
+  "deviceSpaceSyncPreferences": "正在同步偏好设置",
+  "deviceSpaceSyncReconnect": "等待重新连接",
+  "deviceSpaceSyncDetails": "同步明细",
+  "deviceSpaceSyncBatch": "本批 · 压缩前",
+  "deviceSpaceSyncPausedFile": "文件传输",
+  "deviceSpaceSyncPausedBaseline": "聊天基线传输",
+  "deviceSpaceSyncRate": "近期速度",
+  "deviceSpaceSyncScanningPath": "本机正在扫描差异",
+  "deviceSpaceSyncApplyingPath": "本机正在应用文件事务",
+  "deviceSpaceSyncEta": "本批预计剩余",
+  "deviceSpaceSyncReused": "断点复用",
+  "deviceSpaceSyncConfirmed": "校验大小",
+  "deviceSpaceSyncObjects": "文件与分块",
+  "deviceSpaceSyncApplied": "已应用记录",
+  "deviceSpaceSyncChecked": "已检查",
+  "deviceSpaceSyncAccess": "权限",
+  "deviceSpaceSyncReceiptCheck": "回执",
+  "deviceSpaceSyncInventoryCheck": "记录",
+  "deviceSpaceSyncFileCheck": "文件",
+  "deviceSpaceSyncChatCheck": "聊天",
+  "deviceSpaceSyncBaselineCheck": "基线差异",
+  "deviceSpaceSyncLastStep": "中断步骤",
+  "deviceSpaceSyncChecking": "正在核对设备空间和同步权限",
+  "deviceSpaceSyncRecords": "正在应用数据记录",
+  "deviceSpaceSyncRecordProgress": "{completed} / {total} 条",
   "@deviceSpaceSyncRecordProgress": {
     "placeholders": {
       "completed": {
         "type": "int"
       },
       "total": {
-        "type": "int"
-      },
-      "percent": {
         "type": "int"
       }
     }
@@ -2942,7 +2969,7 @@
       }
     }
   },
-  "deviceSpaceSyncFiles": "正在传输并校验文件",
+  "deviceSpaceSyncFiles": "正在传输文件",
   "deviceSpaceSyncRetrying": "同步暂时中断，稍后自动重试",
   "deviceSpaceSyncPending": "部分数据尚未处理完成",
   "deviceSpaceSyncCurrentFile": "当前文件：{done} / {total}",

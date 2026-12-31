@@ -17,9 +17,9 @@ async fn spaceMeshWithTransport(transport: PeerTransport) {
     use operit_link::protocol::LinkDeviceInfo;
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let routers = ["mesh-leaf-a", "mesh-bridge", "mesh-leaf-c"].into_iter()
-        .map(|node| Arc::new(approvalService(node).0)).collect::<Vec<_>>();
-    mergedChainFixture(&routers.iter().map(AsRef::as_ref).collect::<Vec<_>>());
+    let routers = futures_util::future::join_all(["mesh-leaf-a", "mesh-bridge", "mesh-leaf-c"].into_iter()
+        .map(|node| async move { Arc::new(approvalService(node).await.0) })).await;
+    mergedChainFixture(&routers.iter().map(AsRef::as_ref).collect::<Vec<_>>()).await;
     let mut peers = Vec::new();
     for router in &routers {
         let network = Arc::new(NativeHttpHost::new());
@@ -41,7 +41,7 @@ async fn spaceMeshWithTransport(transport: PeerTransport) {
         PeerStateStore::new(router.localCore.runtimeStorageHost()).saveHostConfig(&PeerHostConfig {
             discovery: None, bindAddress: "127.0.0.1:0".into(), transports: vec![transport],
             discoveryEnabled: false, portMode: PeerHostPortMode::Automatic, updatedAt: 1,
-        }).unwrap();
+        }).await.unwrap();
         peer.startListening(&[transport]).await.unwrap();
         peers.push(peer);
     }
@@ -85,7 +85,7 @@ async fn spaceMeshWithTransport(transport: PeerTransport) {
         let advertised = routers[0].spaceStore.topologyRecords().unwrap();
         assert!(advertised["mesh-leaf-a"].automaticPeerNodeIds().contains(&"mesh-leaf-c".into()));
         assert!(!advertised["mesh-bridge"].connectionAddresses("mesh-leaf-c").is_empty());
-        routers[0].networkControlStore.disconnectNode("mesh-leaf-c".into()).unwrap();
+        routers[0].networkControlStore.disconnectNode("mesh-leaf-c".into()).await.unwrap();
         loop {
             if !peers[0].activePeerNodeIds().unwrap().contains("mesh-leaf-c") { break; }
             defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(100).await.unwrap();
@@ -137,8 +137,8 @@ async fn tcpAdmissionSingleChannel(macBind: &str, mixed: bool) {
     use operit_link::protocol::LinkDeviceInfo;
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (macRouter, _) = approvalService("tcp-mac");
-    let (iosRouter, _) = approvalService("tcp-ios");
+    let (macRouter, _) = approvalService("tcp-mac").await;
+    let (iosRouter, _) = approvalService("tcp-ios").await;
     let macRouter = Arc::new(macRouter);
     let iosRouter = Arc::new(iosRouter);
     let makeHost = |router: &CoreNodeRouter| {
@@ -200,7 +200,7 @@ async fn tcpAdmissionSingleChannel(macBind: &str, mixed: bool) {
                 discoveryEnabled: false,
                 portMode: PeerHostPortMode::Automatic,
                 updatedAt: 1,
-            })
+            }).await
             .unwrap();
         let transports = if mixed { vec![PeerTransport::Http, PeerTransport::WebSocket, PeerTransport::Tcp] } else { vec![PeerTransport::Tcp] };
         peer.startListening(&transports).await.unwrap();
@@ -419,7 +419,7 @@ async fn tcpAdmissionSingleChannel(macBind: &str, mixed: bool) {
         {
             macRouter
                 .networkControlStore
-                .applyBootstrapOperation(&operation)
+                .applyBootstrapOperation(&operation).await
                 .unwrap();
         }
         assert!(iosPeer
@@ -442,7 +442,7 @@ async fn tcpAdmissionSingleChannel(macBind: &str, mixed: bool) {
             "Revoked ordinary pairing must not reconnect"
         );
         assert!(!iosPeer.activePeerNodeIds().unwrap().contains("tcp-mac"));
-        mac.leaveDeviceSpace().unwrap();
+        mac.leaveDeviceSpace().await.unwrap();
         assert!(macRouter.spaceChannelScope("tcp-ios").unwrap().is_none());
         assert!(iosPeer
             .call("tcp-mac", returnRequest())
@@ -484,8 +484,8 @@ async fn real_tcp_space_remove_deletes_pairing_and_allows_repairing() {
     use operit_link::protocol::LinkDeviceInfo;
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (macRouter, mac) = approvalService("remove-mac");
-    let (iosRouter, ios) = approvalService("remove-ios");
+    let (macRouter, mac) = approvalService("remove-mac").await;
+    let (iosRouter, ios) = approvalService("remove-ios").await;
     let macRouter = Arc::new(macRouter);
     let iosRouter = Arc::new(iosRouter);
     let makeHost = |router: &CoreNodeRouter| {
@@ -534,7 +534,7 @@ async fn real_tcp_space_remove_deletes_pairing_and_allows_repairing() {
                 discoveryEnabled: false,
                 portMode: PeerHostPortMode::Automatic,
                 updatedAt: 1,
-            })
+            }).await
             .unwrap();
     }
     iosPeer.startListening(&[PeerTransport::Tcp]).await.unwrap();
@@ -592,7 +592,7 @@ async fn real_tcp_space_remove_deletes_pairing_and_allows_repairing() {
         assert!(macPeer.pairedPeers().unwrap().iter().any(|p| p.nodeId == "remove-ios"));
         macPeer.removePairedPeer("remove-ios").await.unwrap();
         assert!(macPeer.pairedPeers().unwrap().is_empty());
-        assert!(mac.outgoingDeviceSpaceJoins().unwrap().is_empty(),
+        assert!(mac.outgoingDeviceSpaceJoins().await.unwrap().is_empty(),
             "forgetting credentials must also retire their old join request");
 
         // Re-pairing the same node succeeds instead of PEER_ALREADY_PAIRED.
@@ -653,8 +653,8 @@ async fn real_tcp_listener_gate_reports_revocation_to_dialer() {
     use operit_link::protocol::LinkDeviceInfo;
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (macRouter, mac) = approvalService("gate-mac");
-    let (iosRouter, ios) = approvalService("gate-ios");
+    let (macRouter, mac) = approvalService("gate-mac").await;
+    let (iosRouter, ios) = approvalService("gate-ios").await;
     let macRouter = Arc::new(macRouter);
     let iosRouter = Arc::new(iosRouter);
     let makeHost = |router: &CoreNodeRouter| {
@@ -703,7 +703,7 @@ async fn real_tcp_listener_gate_reports_revocation_to_dialer() {
                 discoveryEnabled: false,
                 portMode: PeerHostPortMode::Automatic,
                 updatedAt: 1,
-            })
+            }).await
             .unwrap();
     }
     iosPeer.startListening(&[PeerTransport::Tcp]).await.unwrap();
@@ -796,8 +796,8 @@ async fn outboundOnlyPairing(mixed: bool) {
         (PeerTransport::Http, "http"),
         (PeerTransport::WebSocket, "ws"),
     ] {
-        let (clientRouter, _) = approvalService(&format!("client-only-{scheme}"));
-        let (serverRouter, _) = approvalService(&format!("server-{scheme}"));
+        let (clientRouter, _) = approvalService(&format!("client-only-{scheme}")).await;
+        let (serverRouter, _) = approvalService(&format!("server-{scheme}")).await;
         let clientRouter = Arc::new(clientRouter);
         let serverRouter = Arc::new(serverRouter);
         let network = Arc::new(NativeHttpHost::new());
@@ -850,7 +850,7 @@ async fn outboundOnlyPairing(mixed: bool) {
                 discoveryEnabled: false,
                 portMode: PeerHostPortMode::Automatic,
                 updatedAt: 1,
-            })
+            }).await
             .unwrap();
         server.startListening(if mixed { vec![PeerTransport::Http, PeerTransport::WebSocket, PeerTransport::Tcp] } else { vec![transport] }).await.unwrap();
         let address = PeerStateStore::new(serverRouter.localCore.runtimeStorageHost())
@@ -964,7 +964,7 @@ async fn listener_capabilities_validate_all_transports_before_binding() {
 
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (router, _) = approvalService("listener-capabilities");
+    let (router, _) = approvalService("listener-capabilities").await;
     let router = Arc::new(router);
     let binds = Arc::new(AtomicUsize::new(0));
     let host = Arc::new(HostManager {
@@ -1002,7 +1002,7 @@ async fn listener_capabilities_validate_all_transports_before_binding() {
             discoveryEnabled: true,
             portMode: PeerHostPortMode::Automatic,
             updatedAt: 1,
-        })
+        }).await
         .unwrap();
     for unsupported in [
         PeerTransport::Http,
@@ -1079,7 +1079,7 @@ async fn core_discovery_returns_only_unpaired_devices_for_all_callers() {
 
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (router, _) = approvalService("discovery-local");
+    let (router, _) = approvalService("discovery-local").await;
     let router = Arc::new(router);
     let record = |node: &str, ip: &str| DiscoveredService {
         fullName: "test".into(),
@@ -1130,7 +1130,7 @@ async fn core_discovery_returns_only_unpaired_devices_for_all_callers() {
                 pairingServiceVersion: PAIRING_SERVICE_VERSION,
                 sessionSecret: BASE64.encode([1; 32]),
             },
-        )
+        ).await
         .unwrap();
     store
         .putRecord(
@@ -1146,7 +1146,7 @@ async fn core_discovery_returns_only_unpaired_devices_for_all_callers() {
                 sessionSecret: BASE64.encode([2; 32]),
                 transport: "tcp".into(),
             },
-        )
+        ).await
         .unwrap();
     assert!(peer.activePeerNodeIds().unwrap().is_empty());
     let direct = peer.discoverPeers(1).await.unwrap();
@@ -1181,7 +1181,7 @@ async fn listener_port_policy_uses_host_allocation_and_preserves_explicit_fixed_
     use operit_link::protocol::LinkDeviceInfo;
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (router, _) = approvalService("port-policy");
+    let (router, _) = approvalService("port-policy").await;
     let router = Arc::new(router);
     let host = Arc::new(HostManager {
         runtimeStorageHost: Some(router.localCore.runtimeStorageHost()),
@@ -1207,7 +1207,7 @@ async fn listener_port_policy_uses_host_allocation_and_preserves_explicit_fixed_
     config.bindAddress = occupiedAddress.clone();
     config.transports = vec![PeerTransport::Tcp];
     config.discoveryEnabled = false;
-    store.saveHostConfig(&config).unwrap();
+    store.saveHostConfig(&config).await.unwrap();
     peer.startListening(&[PeerTransport::Tcp]).await.unwrap();
     let selected = store.hostConfig().unwrap().unwrap();
     assert_eq!(selected.portMode, PeerHostPortMode::Automatic);
@@ -1225,7 +1225,7 @@ async fn listener_port_policy_uses_host_allocation_and_preserves_explicit_fixed_
     peer.stop().await.unwrap();
 
     config.portMode = PeerHostPortMode::Fixed;
-    store.saveHostConfig(&config).unwrap();
+    store.saveHostConfig(&config).await.unwrap();
     assert!(peer.startListening(&[PeerTransport::Tcp]).await.is_err());
     assert_eq!(
         store.hostConfig().unwrap().unwrap().bindAddress,
@@ -1239,7 +1239,7 @@ async fn listener_port_policy_uses_host_allocation_and_preserves_explicit_fixed_
     );
     peer.stop().await.unwrap();
     config.bindAddress = "127.0.0.1:0".into();
-    store.saveHostConfig(&config).unwrap();
+    store.saveHostConfig(&config).await.unwrap();
     assert!(peer
         .startListening(&[PeerTransport::Tcp])
         .await
@@ -1294,7 +1294,7 @@ async fn automatic_default_listener_advertises_its_actual_shared_port() {
     }
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (router, _) = approvalService("automatic-default");
+    let (router, _) = approvalService("automatic-default").await;
     let router = Arc::new(router);
     let discovery = Arc::new(Discovery::default());
     let host = Arc::new(HostManager {
@@ -1343,14 +1343,14 @@ async fn automatic_default_listener_advertises_its_actual_shared_port() {
     let mut config = store.hostConfig().unwrap().unwrap();
     config.discoveryEnabled = false;
     config.transports = vec![PeerTransport::Http, PeerTransport::WebSocket, PeerTransport::Tcp];
-    store.saveHostConfig(&config).unwrap();
+    store.saveHostConfig(&config).await.unwrap();
     peer.startListening(&config.transports).await.unwrap();
     let current: std::net::SocketAddr = store.hostConfig().unwrap().unwrap().bindAddress.parse().unwrap();
     let info = crate::NodeServices::PeerConnectionInfo {
         version: crate::PeerConnectionCode::VERSION, nodeId: router.localNodeId(),
         displayName: "CLI".into(), addresses: peer.pairingAddresses().await.unwrap(),
     };
-    let (invitationId, secret) = peer.pairingInvitation(&router.spaceStore.initialize().unwrap().spaceId).unwrap();
+    let (invitationId, secret) = peer.pairingInvitation(&router.spaceStore.initialize().await.unwrap().spaceId).await.unwrap();
     let code = crate::PeerConnectionCode::encode(&crate::PeerConnectionCode::ConnectionInvitation { info, invitationId, secret }).unwrap();
     let decoded = crate::PeerConnectionCode::decode(&code, "scanner").unwrap();
     assert!(decoded.info.addresses.contains(&format!("http://192.168.1.44:{}", current.port())));
@@ -1390,8 +1390,8 @@ async fn qr_pairing_authenticates_invitation_and_auto_approves_on_admin() {
 
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (serverRouter, server) = approvalService("qr-server");
-    let (clientRouter, client) = approvalService("qr-client");
+    let (serverRouter, server) = approvalService("qr-server").await;
+    let (clientRouter, client) = approvalService("qr-client").await;
     let serverHost = Arc::new(HostManager {
         runtimeStorageHost: Some(serverRouter.localCore.runtimeStorageHost()),
         tcpHost: Some(Arc::new(NativeTcpHost)),
@@ -1406,7 +1406,7 @@ async fn qr_pairing_authenticates_invitation_and_auto_approves_on_admin() {
         discovery: None,
         bindAddress: "127.0.0.1:0".into(), transports: vec![PeerTransport::Tcp],
         discoveryEnabled: false, portMode: PeerHostPortMode::Automatic, updatedAt: 1,
-    }).unwrap();
+    }).await.unwrap();
     server.startListening(vec![PeerTransport::Tcp]).await.unwrap();
     let destination = PeerStateStore::new(serverRouter.localCore.runtimeStorageHost())
         .hostConfig().unwrap().unwrap().bindAddress;
@@ -1424,8 +1424,8 @@ async fn qr_pairing_authenticates_invitation_and_auto_approves_on_admin() {
         version: PeerConnectionCode::VERSION, nodeId: serverRouter.localNodeId(), displayName: "QR server".into(),
         addresses: (1..=4).map(|i| format!("tcp://192.0.2.{i}:7777")).collect(),
     };
-    let spaceId = serverRouter.spaceStore.initialize().unwrap().spaceId;
-    let (invitationId, secret) = serverPeer.pairingInvitation(&spaceId).unwrap();
+    let spaceId = serverRouter.spaceStore.initialize().await.unwrap().spaceId;
+    let (invitationId, secret) = serverPeer.pairingInvitation(&spaceId).await.unwrap();
     let codeFor = |info| PeerConnectionCode::encode(&PeerConnectionCode::ConnectionInvitation {
         info, invitationId: invitationId.clone(), secret: secret.clone(),
     }).unwrap();

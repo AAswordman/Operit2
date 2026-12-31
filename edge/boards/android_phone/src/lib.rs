@@ -111,7 +111,7 @@ impl PhoneNode {
             },
             node,
             PeerRuntimeLimits::constrained(),
-        )?;
+        ).await?;
         let store = PeerStateStore::new(device.space.storage());
         let mut config = match store.hostConfig()? {
             Some(config) => config,
@@ -156,7 +156,7 @@ impl PhoneNode {
     pub async fn execute(&self, command: Command) -> Result<Value, String> {
         let peers = self.device.services.peers();
         match command {
-            Command::Status => self.status(),
+            Command::Status => self.status().await,
             Command::Addresses => Ok(json!({"addresses": self.addresses()?})),
             Command::InspectInvitation { code } => {
                 let invitation = pairing::decode_invitation(&code, &self.device.node_id)?;
@@ -222,21 +222,21 @@ impl PhoneNode {
                 Ok(json!({"request": self.device.space.cancelDeviceSpaceJoin(id).await?}))
             }
             Command::Leave => {
-                self.device.space.leaveDeviceSpace()?;
-                self.status()
+                self.device.space.leaveDeviceSpace().await?;
+                self.status().await
             }
             Command::Unpair { node } => {
                 peers
                     .removePairedPeer(&node)
                     .await
                     .map_err(|e| e.to_string())?;
-                self.status()
+                self.status().await
             }
             Command::Expression { expression } => {
                 self.face
                     .setExpression(RobotFaceExpressionRequest { expression })
                     .map_err(|e| e.to_string())?;
-                self.status()
+                self.status().await
             }
             Command::Stop => {
                 self.device.stop().await?;
@@ -262,7 +262,7 @@ impl PhoneNode {
     }
 
     /// Exposes bounded local management state, including codes only to this app.
-    pub fn status(&self) -> Result<Value, String> {
+    pub async fn status(&self) -> Result<Value, String> {
         let peers = self.device.services.peers();
         let config = self.listener_config()?;
         let space = self.device.space.spaceStore().space()?;
@@ -275,7 +275,7 @@ impl PhoneNode {
             "peers": peers.pairedPeers().map_err(|e| e.to_string())?,
             "pendingPairing": *self.pending_pairing.lock().map_err(|e| e.to_string())?,
             "prompts": peers.pairingPrompts().map_err(|e| e.to_string())?,
-            "joins": self.device.space.outgoingDeviceSpaceJoins()?}),
+            "joins": self.device.space.outgoingDeviceSpaceJoins().await?}),
         )
     }
 }

@@ -8,7 +8,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 /// Runs preference display and update commands.
-pub fn run_prefs_command(
+pub async fn run_prefs_command(
     context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -23,15 +23,18 @@ pub fn run_prefs_command(
         .clone()
         .ok_or("Preference commands require runtime storage")?;
     let preferences = ApiPreferences::withStorage(storage.clone());
-    if let Some(result) = run_extended_preferences(&preferences, args, output, storage.clone()) {
+    if let Some(result) =
+        run_extended_preferences(&preferences, args, output, storage.clone()).await
+    {
         return result;
     }
     match args[0].as_str() {
-        "show" => print_api_preferences(&preferences, storage.clone(), output),
+        "show" => print_api_preferences(&preferences, storage.clone(), output).await,
         "stream" => {
             let enabled = parse_on_off_arg(args.get(1), "usage: operit2 prefs stream <on|off>")?;
             preferences
                 .saveDisableStreamOutput(!enabled)
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Stream output: {}", on_off(enabled)));
             output.setJsonStdout(serde_json::json!({
@@ -52,6 +55,7 @@ pub fn run_prefs_command(
             )?;
             preferences
                 .updateMediaHistorySettings(maxImageHistoryUserTurns, maxMediaHistoryUserTurns)
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Image history turns: {maxImageHistoryUserTurns}"));
             output.push_stdout_line(format!("Media history turns: {maxMediaHistoryUserTurns}"));
@@ -69,6 +73,7 @@ pub fn run_prefs_command(
             }
             preferences
                 .saveMcpStartupTimeoutSeconds(seconds)
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("MCP startup timeout: {seconds}s"));
             output.setJsonStdout(serde_json::json!({
@@ -85,7 +90,7 @@ pub fn run_prefs_command(
 }
 
 /// Prints all API preference values.
-fn print_api_preferences(
+async fn print_api_preferences(
     preferences: &ApiPreferences,
     storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
     output: &mut CoreCommandOutput,
@@ -109,6 +114,7 @@ fn print_api_preferences(
     let streamOutputEnabled = !disableStreamOutput;
     let toolPkgPreHookTimeoutSeconds = preferences
         .getToolPkgPreHookTimeoutSeconds()
+        .await
         .map_err(|error| error.to_string())?;
     output.push_stdout_line(format!("Stream output: {}", on_off(streamOutputEnabled)));
     output.push_stdout_line(format!("Image history turns: {maxImageHistoryUserTurns}"));
@@ -124,7 +130,7 @@ fn print_api_preferences(
         "enableTools": preferences.enableToolsFlow().first().map_err(|error| error.to_string())?,
         "disableUserPreferenceDescription": preferences.disableUserPreferenceDescriptionFlow().first().map_err(|error| error.to_string())?,
         "featureToggles": preferences.featureTogglesFlow().first().map_err(|error| error.to_string())?,
-        "toolPromptVisibility": preferences.getToolPromptVisibilityMap().map_err(|error| error.to_string())?,
+        "toolPromptVisibility": preferences.getToolPromptVisibilityMap().await.map_err(|error| error.to_string())?,
         "language": UserPreferencesManager::withStorage(storage).getCurrentLanguage().map_err(|error| error.to_string())?,
     }));
     Ok(())
@@ -161,7 +167,7 @@ fn print_prefs_usage(output: &mut CoreCommandOutput) {
 }
 
 /// Routes missing preference controls to the same typed stores used by application settings.
-fn run_extended_preferences(
+async fn run_extended_preferences(
     preferences: &ApiPreferences,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -179,7 +185,7 @@ fn run_extended_preferences(
     ) {
         return None;
     }
-    Some((|| {
+    let result = async {
         let store = PreferenceStorageManager::withStorage(storage.clone());
         let user_file = "user_preferences.preferences.json";
         let value = match args {
@@ -191,16 +197,16 @@ fn run_extended_preferences(
                     return Err("pre-hook-timeout seconds must be at least 1".into());
                 }
                 preferences
-                    .saveToolPkgPreHookTimeoutSeconds(seconds)
+                    .saveToolPkgPreHookTimeoutSeconds(seconds).await
                     .map_err(|error| error.to_string())?;
                 json!({"toolPkgPreHookTimeoutSeconds": seconds})
             }
             [command, enabled] if command == "tools" || command == "preference-description" => {
                 let enabled = parse_on_off_arg(Some(enabled), "expected on | off")?;
                 if command == "tools" {
-                    preferences.saveEnableTools(enabled)
+                    preferences.saveEnableTools(enabled).await
                 } else {
-                    preferences.saveDisableUserPreferenceDescription(!enabled)
+                    preferences.saveDisableUserPreferenceDescription(!enabled).await
                 }
                 .map_err(|error| error.to_string())?;
                 json!({"setting": command, "enabled": enabled})
@@ -211,9 +217,9 @@ fn run_extended_preferences(
                 }
                 let enabled = parse_on_off_arg(Some(enabled), "expected on | off")?;
                 if command == "feature" {
-                    preferences.saveFeatureToggle(key, enabled)
+                    preferences.saveFeatureToggle(key, enabled).await
                 } else {
-                    preferences.saveToolPromptVisibility(key, enabled)
+                    preferences.saveToolPromptVisibility(key, enabled).await
                 }
                 .map_err(|error| error.to_string())?;
                 json!({"key": key, "enabled": enabled})
@@ -229,7 +235,7 @@ fn run_extended_preferences(
                     return Err("Unknown language code; use 'operit2 prefs'".into());
                 }
                 UserPreferencesManager::withStorage(storage.clone())
-                    .saveAppLanguage(language.clone())
+                    .saveAppLanguage(language.clone()).await
                     .map_err(|error| error.to_string())?;
                 json!({"language": language})
             }
@@ -242,16 +248,18 @@ fn run_extended_preferences(
                         "long_pasted_text_input_threshold".into()
                     ]
                 )
+                .await
                 .map_err(|error| error.to_string())?),
             [command, setting, enabled] if command == "input" && setting == "enter-send" => {
                 if enabled == "auto" {
-                    store.removePreference(user_file, "enter_sends_message")
+                    store.removePreference(user_file, "enter_sends_message").await
                 } else {
                     store.setPreference(
                         user_file,
                         "enter_sends_message",
                         json!(parse_on_off_arg(Some(enabled), "expected on | off | auto")?),
                     )
+                    .await
                 }
                 .map_err(|error| error.to_string())?;
                 json!({"enterSend": enabled})
@@ -272,6 +280,7 @@ fn run_extended_preferences(
                 ]);
                 store
                     .setPreferences(user_file, values.clone())
+                    .await
                     .map_err(|error| error.to_string())?;
                 json!(values)
             }
@@ -282,5 +291,7 @@ fn run_extended_preferences(
         );
         output.setJsonStdout(value);
         Ok(())
-    })())
+    }
+    .await;
+    Some(result)
 }

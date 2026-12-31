@@ -149,7 +149,7 @@ mod tests {
             assert!(result.is_err());
             let reference = &references[0];
             let files = RuntimeFileSyncStore::new(host.clone(), RUNTIME_SYNC_DIR_PATH);
-            assert!(!files.hasBlob(reference).unwrap());
+            assert!(!files.hasBlob(reference).await.unwrap());
             let offset = files.blobResumeOffset(reference).unwrap();
             assert_eq!(offset, SYNC_BLOB_CHUNK_BYTES as i64);
             if corrupt {
@@ -164,8 +164,8 @@ mod tests {
                 sender.close();
             });
             assert_eq!(result.is_ok(), !corrupt, "{result:?}");
-            assert_eq!(files.hasBlob(reference).unwrap(), !corrupt);
-            if !corrupt { assert_eq!(files.readBlob(reference).unwrap(), content); }
+            assert_eq!(files.hasBlob(reference).await.unwrap(), !corrupt);
+            if !corrupt { assert_eq!(files.readBlob(reference).await.unwrap(), content); }
             assert_eq!(files.blobResumeOffset(reference).unwrap(), 0);
             drop((manager, files, host));
             std::fs::remove_dir_all(root).unwrap();
@@ -198,7 +198,7 @@ mod tests {
             sender.close();
         });
         result.unwrap();
-        assert_eq!(files.readBlob(reference).unwrap(), content);
+        assert_eq!(files.readBlob(reference).await.unwrap(), content);
         drop((manager, files, host));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -224,12 +224,12 @@ mod tests {
         peer.send(b"tail".to_vec()).await.unwrap();
         peer.close();
         second.syncReceiveBlobs(manifest, input).await.unwrap();
-        assert_eq!(files.readBlob(reference).unwrap(), content);
+        assert_eq!(files.readBlob(reference).await.unwrap(), content);
         assert_eq!(files.blobResumeOffset(reference).unwrap(), offset);
         sender.send(b"tail".to_vec()).await.unwrap();
         sender.close();
         active.await.unwrap();
-        assert_eq!(files.readBlob(reference).unwrap(), content);
+        assert_eq!(files.readBlob(reference).await.unwrap(), content);
         assert!(host.list(&files.partialBlobDirectory(reference).unwrap()).unwrap().is_empty());
         drop((first, second, files, host));
         std::fs::remove_dir_all(root).unwrap();
@@ -245,7 +245,7 @@ mod tests {
         let (root, host, references, result) = receive(&[&content], chunks).await;
         result.unwrap();
         let files = RuntimeFileSyncStore::new(host, RUNTIME_SYNC_DIR_PATH);
-        assert_eq!(files.readBlob(&references[0]).unwrap(), content);
+        assert_eq!(files.readBlob(&references[0]).await.unwrap(), content);
         assert_eq!(files.blobResumeOffset(&references[0]).unwrap(), 0);
         drop(files);
         std::fs::remove_dir_all(root).unwrap();
@@ -319,7 +319,7 @@ impl SyncBlobTransferManager {
             let large = reference.size > SYNC_BLOB_CHUNK_BYTES as i64;
             let host = self.storageHost.as_ref();
             let storage_error = |e: operit_host_api::HostError| e.to_string();
-            let target = blobStore.blobStoragePath(reference)?;
+            let target = blobStore.blobStoragePath(reference).await?;
             let directory = blobStore.partialBlobDirectory(reference)?;
             let checkpoint = if transfer.offset > 0 {
                 blobStore.blobCheckpoint(reference, |path| LIVE_UPLOADS.contains(path))?

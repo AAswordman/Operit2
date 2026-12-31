@@ -65,28 +65,28 @@ fn advertisement(node: &str, address: &str) -> DiscoveredService {
             ("transports".into(), "tcp".into())].into(),
     }
 }
-fn outbound(client: &HostRuntimePeerService, server: &str) -> StoredOutbound {
+async fn outbound(client: &HostRuntimePeerService, server: &str) -> StoredOutbound {
     let record = StoredOutbound {
         endpoint: "ws://127.0.0.1:1/link".into(), sessionId: "saved-session".into(),
         deviceId: client.state.nodeId.clone(), peerNodeId: server.into(),
         peerDeviceInfo: client.state.info.clone(), pairingServiceVersion: PAIRING_SERVICE_VERSION,
         sessionSecret: BASE64.encode([7; 32]), transport: "ws".into(),
     };
-    client.state.store.putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, &record.sessionId, &record).unwrap();
+    client.state.store.putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, &record.sessionId, &record).await.unwrap();
     record
 }
-fn inbound(server: &HostRuntimePeerService, client: &str, secret: u8) {
+async fn inbound(server: &HostRuntimePeerService, client: &str, secret: u8) {
     server.state.store.putRecord(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH, "saved-session", &StoredInbound { qrJoinConsent: None,
         deviceId: client.into(), deviceInfo: server.state.info.clone(),
         pairingServiceVersion: PAIRING_SERVICE_VERSION, sessionSecret: BASE64.encode([secret; 32]),
-    }).unwrap();
+    }).await.unwrap();
 }
 async fn listen(server: &HostRuntimePeerService) -> String {
     server.state.store.saveHostConfig(&PeerHostConfig {
         discovery: None,
         bindAddress: "127.0.0.1:0".into(), transports: vec![PeerTransport::Tcp],
         discoveryEnabled: false, portMode: PeerHostPortMode::Automatic, updatedAt: 1,
-    }).unwrap();
+    }).await.unwrap();
     server.startListening(&[PeerTransport::Tcp]).await.unwrap();
     server.state.store.hostConfig().unwrap().unwrap().bindAddress
 }
@@ -122,7 +122,7 @@ async fn mdns_collects_records_during_async_window() {
 async fn protocol_rejection_survives_background_discovery_without_repeated_dialing() {
     let discovery = Arc::new(Discovery::default());
     let client = service("client", Some(discovery));
-    let original = outbound(&client, "server");
+    let original = outbound(&client, "server").await;
     let listener = client.state.link.listen(client.state.host.clone(), PeerEndpoint {
         nodeId: "server".into(), address: "127.0.0.1:0".into(),
     }, PeerTransport::Tcp).await.unwrap();
@@ -159,8 +159,8 @@ async fn mdns_reconnects_and_persists_the_authenticated_random_port() {
     let discovery = Arc::new(Discovery::default());
     let client = service("client", Some(discovery.clone()));
     let server = service("server", None);
-    let original = outbound(&client, "server");
-    inbound(&server, "client", 7);
+    let original = outbound(&client, "server").await;
+    inbound(&server, "client", 7).await;
     let first = listen(&server).await;
     client.startAvailabilityWorker().unwrap();
     waitUntil(|| discovery.callback.lock().unwrap().is_some()).await;
@@ -194,8 +194,8 @@ async fn mdns_reconnects_and_persists_the_authenticated_random_port() {
 async fn mdns_with_the_wrong_pairing_secret_does_not_change_the_saved_endpoint() {
     let client = service("client", None);
     let impostor = service("server", None);
-    let original = outbound(&client, "server");
-    inbound(&impostor, "client", 8);
+    let original = outbound(&client, "server").await;
+    inbound(&impostor, "client", 8).await;
     let address = listen(&impostor).await;
     client.rememberDiscoveryRecords(&[advertisement("server", &address)]);
     assert!(client.acquireChannel("server").await.is_err());
@@ -213,8 +213,8 @@ async fn mdns_with_the_wrong_pairing_secret_does_not_change_the_saved_endpoint()
 async fn mdns_falls_back_between_discovered_addresses_before_persisting() {
     let client = service("client", None);
     let server = service("server", None);
-    outbound(&client, "server");
-    inbound(&server, "client", 7);
+    outbound(&client, "server").await;
+    inbound(&server, "client", 7).await;
     let address = listen(&server).await;
     let valid = advertisement("server", &address);
     let mut unreachable = advertisement("server", "127.0.0.1:1");
@@ -228,18 +228,18 @@ async fn mdns_falls_back_between_discovered_addresses_before_persisting() {
 }
 
 /// Preserves a configured DNS identity even when discovery or a completed connection supplies an IP.
-#[test]
-fn domain_endpoint_survives_discovery_and_authenticated_ip_refresh() {
+#[tokio::test]
+async fn domain_endpoint_survives_discovery_and_authenticated_ip_refresh() {
     let client = service("client", None);
-    outbound(&client, "server");
+    outbound(&client, "server").await;
     client.rememberDiscoveryRecords(&[advertisement("server", "127.0.0.1:40000")]);
     for endpoint in ["ddns.example:37195", "tcp://ddns.example:37195", "https://ddns.example:443/operit/link", "wss://ddns.example:443/link"] {
         let parsed = parseOperatorEndpoint(endpoint).unwrap();
-        client.updateOutboundEndpointLocked("server", &parsed, None).unwrap();
+        client.updateOutboundEndpointLocked("server", &parsed, None).await.unwrap();
         let saved = client.outbound("server").unwrap();
         let transport = parseTransport(&saved.transport).unwrap();
         assert_eq!(client.reconnectionEndpoints("server", &saved).unwrap(), vec![(parsed.rendered.clone(), transport)]);
-        client.saveAuthenticatedEndpoint("server", &saved, "127.0.0.1:40000", PeerTransport::Tcp).unwrap();
+        client.saveAuthenticatedEndpoint("server", &saved, "127.0.0.1:40000", PeerTransport::Tcp).await.unwrap();
         let current = client.outbound("server").unwrap();
         assert_eq!(current.endpoint, parsed.rendered);
         assert_eq!(current.transport, saved.transport);
@@ -248,31 +248,31 @@ fn domain_endpoint_survives_discovery_and_authenticated_ip_refresh() {
 }
 
 /// Keeps literal IPv4 and IPv6 endpoints eligible for ordinary authenticated discovery updates.
-#[test]
-fn literal_ip_endpoint_still_accepts_authenticated_address_refresh() {
+#[tokio::test]
+async fn literal_ip_endpoint_still_accepts_authenticated_address_refresh() {
     let client = service("client", None);
-    outbound(&client, "server");
+    outbound(&client, "server").await;
     for endpoint in ["127.0.0.1:37195", "tcp://127.0.0.1:37195", "tcp://[2001:db8::1]:37195", "http://[2001:db8::1]:37195/link"] {
         let parsed = parseOperatorEndpoint(endpoint).unwrap();
-        client.updateOutboundEndpointLocked("server", &parsed, None).unwrap();
+        client.updateOutboundEndpointLocked("server", &parsed, None).await.unwrap();
         let saved = client.outbound("server").unwrap();
-        client.saveAuthenticatedEndpoint("server", &saved, "127.0.0.1:40000", PeerTransport::Tcp).unwrap();
+        client.saveAuthenticatedEndpoint("server", &saved, "127.0.0.1:40000", PeerTransport::Tcp).await.unwrap();
         assert_eq!(client.outbound("server").unwrap().endpoint, "127.0.0.1:40000");
     }
 }
 
 /// A connection in flight cannot recreate a removed pairing or overwrite a replacement session.
-#[test]
-fn authenticated_endpoint_update_respects_pairing_removal_and_operator_edits() {
+#[tokio::test]
+async fn authenticated_endpoint_update_respects_pairing_removal_and_operator_edits() {
     let client = service("client", None);
-    let original = outbound(&client, "server");
-    client.state.store.removePairedPeer("server").unwrap();
-    assert!(client.saveAuthenticatedEndpoint("server", &original, "127.0.0.1:40000", PeerTransport::Tcp).is_err());
+    let original = outbound(&client, "server").await;
+    client.state.store.removePairedPeer("server").await.unwrap();
+    assert!(client.saveAuthenticatedEndpoint("server", &original, "127.0.0.1:40000", PeerTransport::Tcp).await.is_err());
     assert!(client.outbound("server").is_err());
-    let original = outbound(&client, "server");
+    let original = outbound(&client, "server").await;
     let endpoint = parseOperatorEndpoint("http://manual.example:1234/link").unwrap();
-    client.updateOutboundEndpointLocked("server", &endpoint, None).unwrap();
-    client.saveAuthenticatedEndpoint("server", &original, "127.0.0.1:40000", PeerTransport::Tcp).unwrap();
+    client.updateOutboundEndpointLocked("server", &endpoint, None).await.unwrap();
+    client.saveAuthenticatedEndpoint("server", &original, "127.0.0.1:40000", PeerTransport::Tcp).await.unwrap();
     assert_eq!(client.outbound("server").unwrap().endpoint, endpoint.rendered);
 }
 
@@ -282,8 +282,8 @@ async fn mdns_refreshes_a_changed_port_when_the_browse_notification_is_missed() 
     let discovery = Arc::new(Discovery::default());
     let client = service("client", Some(discovery.clone()));
     let server = service("server", None);
-    let original = outbound(&client, "server");
-    inbound(&server, "client", 7);
+    let original = outbound(&client, "server").await;
+    inbound(&server, "client", 7).await;
     let first = listen(&server).await;
     client.startAvailabilityWorker().unwrap();
     waitUntil(|| discovery.callback.lock().unwrap().is_some()).await;
@@ -318,8 +318,8 @@ async fn mdns_retries_a_failed_background_subscription() {
     *discovery.subscriptionFailures.lock().unwrap() = 1;
     let client = service("client", Some(discovery.clone()));
     let server = service("server", None);
-    outbound(&client, "server");
-    inbound(&server, "client", 7);
+    outbound(&client, "server").await;
+    inbound(&server, "client", 7).await;
     let address = listen(&server).await;
     client.startAvailabilityWorker().unwrap();
     waitUntil(|| discovery.callback.lock().unwrap().is_some()).await;
@@ -336,10 +336,10 @@ async fn mdns_retries_a_failed_background_subscription() {
 async fn mdns_refreshes_are_shared_and_rate_limited() {
     let discovery = Arc::new(Discovery::default());
     let client = service("client", Some(discovery.clone()));
-    let mut second = outbound(&client, "first");
+    let mut second = outbound(&client, "first").await;
     second.sessionId = "second-session".into();
     second.peerNodeId = "second".into();
-    client.state.store.putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, &second.sessionId, &second).unwrap();
+    client.state.store.putRecord(RUNTIME_LINK_ACCESS_OUTBOUND_SESSIONS_PATH, &second.sessionId, &second).await.unwrap();
     client.startAvailabilityWorker().unwrap();
     waitUntil(|| discovery.scans.load(Ordering::SeqCst) > 0).await;
     tokio::time::sleep(Duration::from_millis(3_200)).await;
@@ -353,8 +353,8 @@ async fn mdns_does_not_refresh_for_a_live_peer() {
     let discovery = Arc::new(Discovery::default());
     let client = service("client", Some(discovery.clone()));
     let server = service("server", None);
-    outbound(&client, "server");
-    inbound(&server, "client", 7);
+    outbound(&client, "server").await;
+    inbound(&server, "client", 7).await;
     let address = listen(&server).await;
     client.rememberDiscoveryRecords(&[advertisement("server", &address)]);
     let channel = client.acquireChannel("server").await.unwrap();
@@ -373,7 +373,7 @@ async fn mdns_stop_during_refresh_releases_the_retried_subscription() {
     let discovery = Arc::new(Discovery::default());
     *discovery.subscriptionFailures.lock().unwrap() = 1;
     let client = service("client", Some(discovery.clone()));
-    outbound(&client, "server");
+    outbound(&client, "server").await;
     client.startAvailabilityWorker().unwrap();
     waitUntil(|| discovery.scans.load(Ordering::SeqCst) > 0).await;
     assert!(discovery.callback.lock().unwrap().is_some());

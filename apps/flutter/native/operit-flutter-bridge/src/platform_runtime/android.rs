@@ -150,17 +150,17 @@ pub(crate) fn release_host() {
 
 impl crate::OperitFlutterBridge {
     /// Starts Android using storage roots and identity supplied by its owner.
-    pub(crate) fn new_with_storage_roots(
+    pub(crate) async fn new_with_storage_roots(
         runtimeRoot: PathBuf,
         workspaceRoot: PathBuf,
         archiveRuntimeRoot: PathBuf,
         model: String,
     ) -> Result<Self, String> {
-        crate::PlatformRuntimeFactory::startBridge(BridgeStartup {
+        crate::PlatformRuntimeFactory::startEmbeddedBridge(BridgeStartup {
             runtimeRoot,
             workspaceRoot,
             metadata: StartupMetadata::AndroidDevice { model, archiveRuntimeRoot },
-        })
+        }).await
     }
 }
 

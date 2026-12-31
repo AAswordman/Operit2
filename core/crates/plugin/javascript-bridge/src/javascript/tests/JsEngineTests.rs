@@ -349,6 +349,7 @@ struct TestPluginConfigExecutionHost {
     packageManagerLock: Arc<Mutex<()>>,
     environment: Arc<Mutex<BTreeMap<String, String>>>,
     environmentOwners: Arc<Mutex<Vec<operit_plugin_sdk::javascript::JsEnvironmentOwner>>>,
+    environmentWriteError: Option<String>,
     toolCatalogError: Arc<Mutex<Option<String>>>,
     callerContext: Arc<Mutex<Option<Value>>>,
     capturedCallerContext: Option<Value>,
@@ -448,9 +449,12 @@ impl JsExecutionHost for TestPluginConfigExecutionHost {
     }
 
     /// Returns an empty catalog for tests that do not install runtime tools.
-    fn get_tool_catalog(&self) -> Result<Value, String> {
-        if let Some(error) = self.toolCatalogError.lock().unwrap().clone() { return Err(error); }
-        Ok(serde_json::json!({ "tools": [] }))
+    fn get_tool_catalog(&self) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
+        let result = (|| {
+            if let Some(error) = self.toolCatalogError.lock().unwrap().clone() { return Err(error); }
+            Ok(serde_json::json!({ "tools": [] }))
+        })();
+        Box::pin(std::future::ready(result))
     }
 
     /// Executes the System sleep call used by the JavaScript worker regression test.
@@ -598,12 +602,12 @@ impl JsExecutionHost for TestPluginConfigExecutionHost {
     }
 
     /// Prepares registration values inside test-owned state before any module code runs.
-    fn prepare_environment(&self, owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, declared_names: &[String]) -> Result<(), String> {
+    fn prepare_environment(&self, owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, declared_names: &[String]) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<(), String>> {
         self.environmentOwners.lock().unwrap().push(owner.clone());
         for name in declared_names {
             self.environment.lock().unwrap().insert(name.clone(), "prepared".into());
         }
-        Ok(())
+        Box::pin(async { Ok(()) })
     }
 
     /// Keeps environment state isolated from the application's actual preferences.
@@ -613,13 +617,16 @@ impl JsExecutionHost for TestPluginConfigExecutionHost {
     }
 
     /// Supports call-context tests without writing application configuration.
-    fn write_environment_variable(&self, owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, key: &str, value: &str) -> Result<(), String> {
+    fn write_environment_variable(&self, owner: &operit_plugin_sdk::javascript::JsEnvironmentOwner, key: &str, value: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<(), String>> {
+        if let Some(error) = self.environmentWriteError.clone() {
+            return Box::pin(async move { Err(error) });
+        }
         self.environmentOwners.lock().unwrap().push(owner.clone());
         self.environment
             .lock()
             .unwrap()
             .insert(key.to_string(), value.to_string());
-        Ok(())
+        Box::pin(async { Ok(()) })
     }
 
     /// Resolves plugin configuration through the real runtime path contract.
@@ -742,8 +749,10 @@ impl JsExecutionHost for TestPluginConfigExecutionHost {
     }
 
     /// Rejects unexpected package state access.
-    fn is_package_imported(&self, _package_name: &str) -> Result<bool, String> {
-        panic!("Package state is not part of the plugin config test")
+    fn is_package_imported(&self, _package_name: &str) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<bool, String>> {
+        Box::pin(async move {
+            panic!("Package state is not part of the plugin config test")
+        })
     }
 
     /// Rejects unexpected package import.
@@ -762,8 +771,10 @@ impl JsExecutionHost for TestPluginConfigExecutionHost {
     }
 
     /// Rejects unexpected package listing.
-    fn list_imported_packages(&self) -> Result<Vec<String>, String> {
-        panic!("Package listing is not part of the plugin config test")
+    fn list_imported_packages(&self) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Vec<String>, String>> {
+        Box::pin(async move {
+            panic!("Package listing is not part of the plugin config test")
+        })
     }
 
     /// Rejects unexpected tool name resolution.
@@ -1376,8 +1387,8 @@ pub(super) fn ensure_test_runtime_root() {
 }
 
 /// Keeps large hot calls on source handles and preserves the module's mutable state.
-#[test]
-fn registered_script_hot_calls_transfer_only_handles_without_hashing() {
+#[tokio::test]
+async fn registered_script_hot_calls_transfer_only_handles_without_hashing() {
     let mut state = newTestJsEngineState(None);
     state.evalJavaScriptVoid(r#"
         globalThis.__sourceRegistrations = 0;
@@ -1401,7 +1412,7 @@ fn registered_script_hot_calls_transfer_only_handles_without_hashing() {
         let output = state.execute_script_function_on_current_thread(
             super::JsTextResourceSource::ExecutionHost,
             &script, "count", &testParams(), &BTreeMap::new(), None, true, 60, None,
-        );
+        ).await;
         assert_eq!(expect_js_output(output, "registered source counter"), index.to_string());
         if index == 1 {
             state.evalJavaScriptVoid(r#"
@@ -1417,8 +1428,8 @@ fn registered_script_hot_calls_transfer_only_handles_without_hashing() {
 }
 
 /// Distinguishes equal-length legacy fingerprint collisions and restores each source's own state.
-#[test]
-fn registered_script_replacement_preserves_exact_source_identity() {
+#[tokio::test]
+async fn registered_script_replacement_preserves_exact_source_identity() {
     let mut state = newTestJsEngineState(None);
     let first = "let count = 0; exports.read = () => 'Aa:' + ++count;";
     let second = "let count = 0; exports.read = () => 'BB:' + ++count;";
@@ -1427,13 +1438,13 @@ fn registered_script_replacement_preserves_exact_source_identity() {
         let output = state.execute_script_function_on_current_thread(
             super::JsTextResourceSource::ExecutionHost,
             script, "read", &testParams(), &BTreeMap::new(), None, true, 60, None,
-        );
+        ).await;
         assert_eq!(expect_js_output(output, "source replacement"), expected);
     }
 }
 
-#[test]
-fn execute_promise_script_repeatedly_on_same_engine() {
+#[tokio::test]
+async fn execute_promise_script_repeatedly_on_same_engine() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         globalThis.__operit_cached_async_echo = globalThis.__operit_cached_async_echo || function(params) {
@@ -1458,7 +1469,7 @@ fn execute_promise_script_repeatedly_on_same_engine() {
             true,
             60,
             None,
-        );
+        ).await;
         assert_eq!(
             expect_js_output(output, "async echo script execution"),
             format!("\"ASYNC_ECHO:same-engine-{index}\"")
@@ -1466,8 +1477,8 @@ fn execute_promise_script_repeatedly_on_same_engine() {
     }
 }
 
-#[test]
-fn execute_complete_finishes_call_before_return_value() {
+#[tokio::test]
+async fn execute_complete_finishes_call_before_return_value() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         exports.complete_first = function(_params) {
@@ -1487,7 +1498,7 @@ fn execute_complete_finishes_call_before_return_value() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert_eq!(
         expect_js_output(output, "complete-first execution"),
@@ -1495,8 +1506,8 @@ fn execute_complete_finishes_call_before_return_value() {
     );
 }
 
-#[test]
-fn execute_function_with_active_module_context() {
+#[tokio::test]
+async fn execute_function_with_active_module_context() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         exports.marker = "root-marker";
@@ -1520,7 +1531,7 @@ fn execute_function_with_active_module_context() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert_eq!(
         expect_js_output(output, "active module context execution"),
@@ -1549,8 +1560,8 @@ fn bootstrap_initializes_internal_v1_runtime_with_generated_tools() {
     }));
 }
 
-#[test]
-fn bootstrap_exposes_ui_android_okhttp_api() {
+#[tokio::test]
+async fn bootstrap_exposes_ui_android_okhttp_api() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         exports.inspect_bootstrap_api = function(_params) {
@@ -1586,7 +1597,7 @@ fn bootstrap_exposes_ui_android_okhttp_api() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert_eq!(
         expect_js_output(output, "bootstrap API inspection"),
@@ -1595,8 +1606,8 @@ fn bootstrap_exposes_ui_android_okhttp_api() {
 }
 
 /// Exercises real QuickJS logging, native severity/depth metadata, and strict level validation.
-#[test]
-fn plugin_console_uses_shared_diagnostic_depths() {
+#[tokio::test]
+async fn plugin_console_uses_shared_diagnostic_depths() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         /** Exercises console forwarding, diagnostic depths, and strict validation. */
@@ -1629,7 +1640,7 @@ fn plugin_console_uses_shared_diagnostic_depths() {
         true,
         60,
         None,
-    );
+    ).await;
     let result: serde_json::Value =
         serde_json::from_str(&expect_js_output(output, "plugin logging policy")).unwrap();
     assert_eq!(result["rejected"], 5);
@@ -1662,8 +1673,8 @@ fn plugin_console_uses_shared_diagnostic_depths() {
     }
 }
 
-#[test]
-fn toolpkg_ipc_local_call_returns_handler_result() {
+#[tokio::test]
+async fn toolpkg_ipc_local_call_returns_handler_result() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         exports.local_ipc = async function(_params) {
@@ -1689,7 +1700,7 @@ fn toolpkg_ipc_local_call_returns_handler_result() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert_eq!(
         serde_json::from_str::<Value>(&expect_js_output(output, "ToolPkg IPC local call")).unwrap(),
@@ -1698,8 +1709,8 @@ fn toolpkg_ipc_local_call_returns_handler_result() {
 }
 
 /// Original callback source remains attached to its function across later selective compilations.
-#[test]
-fn async_callback_source_preserves_unicode_nested_callbacks_and_ownership() {
+#[tokio::test]
+async fn async_callback_source_preserves_unicode_nested_callbacks_and_ownership() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         const heading = '角色卡 😀';
@@ -1715,7 +1726,7 @@ fn async_callback_source_preserves_unicode_nested_callbacks_and_ownership() {
     let output = state.execute_script_function_on_current_thread(
         super::JsTextResourceSource::ExecutionHost, script, "inspect", &testParams(),
         &BTreeMap::new(), None, true, 60, None,
-    );
+    ).await;
     let original: String = serde_json::from_str(&expect_js_output(output, "original async source")).unwrap();
     let start = script.find("async function outer").unwrap();
     let end = script.find("\n        exports.inspect").unwrap();
@@ -1724,13 +1735,13 @@ fn async_callback_source_preserves_unicode_nested_callbacks_and_ownership() {
     let output = state.execute_script_function_on_current_thread(
         super::JsTextResourceSource::ExecutionHost, other, "inspect", &testParams(),
         &BTreeMap::new(), None, true, 60, None,
-    );
+    ).await;
     assert_eq!(serde_json::from_str::<String>(&expect_js_output(output, "retained source")).unwrap(), original);
 }
 
 /// Selective lowering retains synchronous bindings for helper names and preserves execution order and strictness.
-#[test]
-fn selective_async_compilation_preserves_shared_scope_and_statement_order() {
+#[tokio::test]
+async fn selective_async_compilation_preserves_shared_scope_and_statement_order() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         const _run = 41;
@@ -1747,7 +1758,7 @@ fn selective_async_compilation_preserves_shared_scope_and_statement_order() {
     let output = state.execute_script_function_on_current_thread(
         super::JsTextResourceSource::ExecutionHost, script, "inspect", &testParams(),
         &BTreeMap::new(), None, true, 60, None,
-    );
+    ).await;
     let value: Value = serde_json::from_str(&expect_js_output(output, "selective async execution")).unwrap();
     assert_eq!(value["result"], 42);
     assert_eq!(value["events"], serde_json::json!(["before", "after"]));
@@ -1756,8 +1767,8 @@ fn selective_async_compilation_preserves_shared_scope_and_statement_order() {
 }
 
 /// Serialized native async runners compile in the destination with registered context bindings.
-#[test]
-fn runtime_context_with_context_runs_local_main_runner() {
+#[tokio::test]
+async fn runtime_context_with_context_runs_local_main_runner() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         exports.context_runner = async function(_params) {
@@ -1788,7 +1799,7 @@ fn runtime_context_with_context_runs_local_main_runner() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert_eq!(
         expect_js_output(output, "runtime context execution"),
@@ -2266,8 +2277,8 @@ async fn call_environment_updates_survive_state_turns() {
     let output = engine
         .execute_script_function(
             r#"exports.update = async function() {
-            __operitNativeSetEnv(String(globalThis.__operitCurrentCallId), 'CALL_OWNER', 'updated');
-            __operitNativeSetEnvs(String(globalThis.__operitCurrentCallId), { SECOND: 'second' });
+            await __operitInvokeHostAsync(__operitNativeSetEnv, [String(globalThis.__operitCurrentCallId), 'CALL_OWNER', 'updated']);
+            await __operitInvokeHostAsync(__operitNativeSetEnvs, [String(globalThis.__operitCurrentCallId), { SECOND: 'second' }]);
             await Tools.System.sleep(5);
             return { owner: getEnv('CALL_OWNER'), second: getEnv('SECOND') };
         };"#,
@@ -2468,8 +2479,8 @@ fn runtime_context_cross_runtime_dispatch_is_asynchronous() {
     engine.destroy();
 }
 
-#[test]
-fn execute_inline_hook_function_source() {
+#[tokio::test]
+async fn execute_inline_hook_function_source() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         exports.marker = "inline-root";
@@ -2497,7 +2508,7 @@ fn execute_inline_hook_function_source() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert_eq!(
         expect_js_output(output, "inline hook function execution"),
@@ -2900,8 +2911,8 @@ async fn compose_dsl_action_can_access_bootstrap_globals() {
     assert_eq!(actionParsed["actionResult"]["icon"], "SportsEsports");
 }
 
-#[test]
-fn execute_function_from_module_exports() {
+#[tokio::test]
+async fn execute_function_from_module_exports() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         module.exports = {
@@ -2923,7 +2934,7 @@ fn execute_function_from_module_exports() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert_eq!(
         expect_js_output(output, "module exports execution"),
@@ -3094,8 +3105,8 @@ async fn compose_result_preserves_named_screen_export() {
 }
 
 /// Verifies a package script keeps metadata readable while its executable body is minified.
-#[test]
-fn execute_minified_package_script_with_metadata() {
+#[tokio::test]
+async fn execute_minified_package_script_with_metadata() {
     ensure_test_runtime_root();
     let script = r#"/* METADATA
 {
@@ -3131,7 +3142,7 @@ fn execute_minified_package_script_with_metadata() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert_eq!(
         expect_js_output(output, "minified package script execution"),
@@ -3193,8 +3204,8 @@ async fn register_message_insert_toolpkg_main() {
 }
 
 /// Verifies that the message-insert shared module can be parsed and required.
-#[test]
-fn execute_message_insert_shared_module_loads() {
+#[tokio::test]
+async fn execute_message_insert_shared_module_loads() {
     ensure_test_runtime_root();
     let repoRoot = testRepositoryRoot();
     let distRoot = repoRoot.join("plugins/packages/external/message_insert/dist");
@@ -3230,14 +3241,14 @@ fn execute_message_insert_shared_module_loads() {
         true,
         60,
         None,
-    );
+    ).await;
     let output = output.expect("message_insert shared module should execute");
     assert!(output.is_some());
 }
 
 /// Verifies the message-insert input-menu hook loads the main entry and its UI dependency chain.
-#[test]
-fn execute_message_insert_input_menu_hook_from_main_entry() {
+#[tokio::test]
+async fn execute_message_insert_input_menu_hook_from_main_entry() {
     ensure_test_runtime_root();
     let repoRoot = testRepositoryRoot();
     let distRoot = repoRoot.join("plugins/packages/external/message_insert/dist");
@@ -3275,7 +3286,7 @@ fn execute_message_insert_input_menu_hook_from_main_entry() {
         true,
         60,
         None,
-    );
+    ).await;
     let raw = expect_js_output(output, "message_insert input menu hook");
     let definitions =
         serde_json::from_str::<Value>(&raw).expect("message_insert input menu definitions JSON");
@@ -3746,8 +3757,8 @@ fn collect_message_insert_text_resources(
     }
 }
 
-#[test]
-fn execute_script_can_require_axios_and_uuid() {
+#[tokio::test]
+async fn execute_script_can_require_axios_and_uuid() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         exports.inspect_require = function(_params) {
@@ -3768,7 +3779,7 @@ fn execute_script_can_require_axios_and_uuid() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert_eq!(
         expect_js_output(output, "require API inspection"),
@@ -3990,8 +4001,8 @@ async fn registration_config_requires_the_selected_scope() {
 }
 
 /// Verifies scoped configuration failures are thrown rather than returned as path text.
-#[test]
-fn scoped_config_directory_throws_host_failure() {
+#[tokio::test]
+async fn scoped_config_directory_throws_host_failure() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         exports.read_config = function() {
@@ -4013,7 +4024,7 @@ fn scoped_config_directory_throws_host_failure() {
         true,
         60,
         None,
-    );
+    ).await;
     let output = expect_js_output(output, "scoped configuration failure");
     assert_eq!(
         serde_json::from_str::<String>(&output).expect("serialized error"),
@@ -4022,8 +4033,8 @@ fn scoped_config_directory_throws_host_failure() {
 }
 
 /// Verifies call-scoped environment overrides are visible through `getEnv`.
-#[test]
-fn native_interface_reads_env_override_for_call() {
+#[tokio::test]
+async fn native_interface_reads_env_override_for_call() {
     ensure_test_runtime_root();
     let key = "OPERIT_JS_NATIVE_ENV_TEST";
     let mut state = newTestJsEngineState(None);
@@ -4045,7 +4056,7 @@ fn native_interface_reads_env_override_for_call() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert_eq!(
         expect_js_output(output, "environment override read"),
@@ -4054,8 +4065,8 @@ fn native_interface_reads_env_override_for_call() {
 }
 
 /// Verifies plugin configuration directories use the runtime storage layout.
-#[test]
-fn native_interface_resolves_plugin_config_dir() {
+#[tokio::test]
+async fn native_interface_resolves_plugin_config_dir() {
     ensure_test_runtime_root();
     let mut state = newTestJsEngineState(Some(Arc::new(TestPluginConfigExecutionHost::default())));
     let script = r#"
@@ -4079,7 +4090,7 @@ fn native_interface_resolves_plugin_config_dir() {
         true,
         60,
         None,
-    );
+    ).await;
     let output = expect_js_output(output, "config dir execution");
     let path = serde_json::from_str::<String>(&output).expect("serialized config dir");
 
@@ -4089,8 +4100,8 @@ fn native_interface_resolves_plugin_config_dir() {
     );
 }
 
-#[test]
-fn probe_async_function_declaration_inside_iife() {
+#[tokio::test]
+async fn probe_async_function_declaration_inside_iife() {
     let mut state = newTestJsEngineState(None);
     let script = r#"
         const SystemTools = (function () {
@@ -4120,7 +4131,7 @@ fn probe_async_function_declaration_inside_iife() {
         true,
         60,
         None,
-    );
+    ).await;
 
     assert!(output
         .expect("async function declaration probe execution")
@@ -4197,9 +4208,9 @@ async fn completion_retains_detached_promise_context_until_host_event() {
                 throw new Error('completed calls must not query the realm');
             };
             globalThis.detachedRuns = 0;
-            toolCall('gate', {}).then(function() {
+            toolCall('gate', {}).then(async function() {
                 globalThis.detachedRuns++;
-                __operitNativeSetEnv(String(globalThis.__operitCurrentCallId), 'DETACHED_HOST_OWNER', 'original');
+                await __operitInvokeHostAsync(__operitNativeSetEnv, [String(globalThis.__operitCurrentCallId), 'DETACHED_HOST_OWNER', 'original']);
                 sendIntermediateResult({
                     owner: getEnv('CALL_OWNER'),
                     runs: globalThis.detachedRuns,
@@ -4372,7 +4383,7 @@ async fn promise_jobs_restore_execution_host_for_native_calls() {
             r#"exports.main = async function() {
             await Promise.resolve();
             var config = ToolPkg.getConfigDir();
-            __operitNativeSetEnv(String(globalThis.__operitCurrentCallId), 'CONTINUATION_OWNER', 'workflow');
+            await __operitInvokeHostAsync(__operitNativeSetEnv, [String(globalThis.__operitCurrentCallId), 'CONTINUATION_OWNER', 'workflow']);
             return { config: config, owner: getEnv('CONTINUATION_OWNER') };
         };"#,
             "main",
@@ -5022,12 +5033,11 @@ async fn completed_hook_restores_a_concurrently_suspended_call() {
     engine.destroy();
 }
 
-/// Holds explicitly installed real Host storage for the native JavaScript integration test.
-#[derive(Clone)]
-struct StorageTestFixture {
-    host: Arc<operit_host_native_storage::NativeRuntimeStorageHost>,
-    session: operit_store::PluginStorage::PluginStorageSession,
-}
+/// Passes owned requests to the test runtime while keeping the JS reply future Send.
+type StorageTestFixture = tokio::sync::mpsc::Sender<(
+    operit_plugin_sdk::js_sdk::storage::StorageRequest,
+    tokio::sync::oneshot::Sender<Result<operit_plugin_sdk::js_sdk::storage::StorageResponse, String>>,
+)>;
 
 /// Routes only the explicitly installed storage fixture through its authenticated session.
 #[allow(non_snake_case)]
@@ -5035,21 +5045,37 @@ fn storageTestRequest(host: &TestPluginConfigExecutionHost, request: operit_plug
     let fixture = host.storage.clone();
     Box::pin(async move {
         let fixture = fixture.ok_or_else(|| operit_plugin_sdk::js_sdk::JsHostError::new("Storage fixture is not installed"))?;
-        let response = fixture.session.request(fixture.host.clone(), fixture.host, request, "native-js-test")
-            .map_err(|error| operit_plugin_sdk::js_sdk::JsHostError::new(error.to_string()))?;
+        let (reply, result) = tokio::sync::oneshot::channel();
+        fixture.send((request, reply)).await
+            .map_err(|_| operit_plugin_sdk::js_sdk::JsHostError::new("Storage fixture stopped"))?;
+        let response = result.await
+            .map_err(|error| operit_plugin_sdk::js_sdk::JsHostError::new(error.to_string()))?
+            .map_err(operit_plugin_sdk::js_sdk::JsHostError::new)?;
         serde_json::to_value(operit_plugin_sdk::js_sdk::results::ToolResultData::StorageRequestResultData(response.into()))
             .map_err(|error| operit_plugin_sdk::js_sdk::JsHostError::new(error.to_string()))
     })
 }
 
 /// Exercises structured callbacks against real SQLite and native JSON preferences with text codecs disabled.
-#[tokio::test(flavor = "current_thread")]
-async fn storage_structured_promise_roundtrips_real_sqlite_and_record_proxies() {
+#[test]
+fn storage_structured_promise_roundtrips_real_sqlite_and_record_proxies() {
+    // The debug build polls both the JS engine and the native storage session on this thread.
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(run_storage_roundtrip)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Drives the script and its local storage session on the same current-thread runtime.
+#[tokio::main(flavor = "current_thread")]
+async fn run_storage_roundtrip() {
     let root = std::env::temp_dir().join(format!("operit-js-storage-{}",uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let host=Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"),root.join("workspaces")));
     let config=operit_store::ExtensionStore::ExtensionStore::localDataPath("storage_test").unwrap();
-    let fixture=StorageTestFixture {host,session:Default::default()};
+    let (fixture, mut requests) = tokio::sync::mpsc::channel(1);
     let execution=TestPluginConfigExecutionHost {storage:Some(fixture),..Default::default()};
     let engine=newTestJsEngine(Arc::new(execution));
     let script=r#"
@@ -5099,7 +5125,18 @@ async fn storage_structured_promise_roundtrips_real_sqlite_and_record_proxies() 
         };
     "#;
     let mut params=testParams();params.insert("config".into(),Value::String(config));
-    let output=engine.execute_script_function(script,"storage_roundtrip",&params,&BTreeMap::new(),None,true,None).await;
+    let session = operit_store::PluginStorage::PluginStorageSession::default();
+    let serve = async {
+        while let Some((request, reply)) = requests.recv().await {
+            let response = session.request(host.clone(), host.clone(), request, "native-js-test").await;
+            reply.send(response.map_err(|error| error.to_string())).expect("JS must await its storage reply");
+        }
+    };
+    let options = BTreeMap::new();
+    let output = tokio::select! {
+        result = engine.execute_script_function(script,"storage_roundtrip",&params,&options,None,true,None) => result,
+        _ = serve => panic!("storage fixture closed before script completion"),
+    };
     let output=expect_js_output(output,"real structured storage bridge");
     let value:Value=serde_json::from_str(&output).unwrap();
     assert_eq!(value,serde_json::json!({"count":2,"int64":"9223372036854775807","bytes":[0,255],"conflict":true,"a":1,"hasB":false,"nullable":null,"hasNullable":true,"concurrent":true}));
@@ -6125,7 +6162,7 @@ async fn environment_owner_is_bound_to_the_engine_across_async_callbacks() {
         Value::String("wrong-owner".into()),
     );
     let result = engine.execute_script_function(
-    "exports.main = async function() { await Promise.resolve(); var value = getEnv('TOKEN'); __operitNativeSetEnv(String(globalThis.__operitCurrentCallId), 'UPDATED', value); return value; };",
+    "exports.main = async function() { await Promise.resolve(); var value = getEnv('TOKEN'); await __operitInvokeHostAsync(__operitNativeSetEnv, [String(globalThis.__operitCurrentCallId), 'UPDATED', value]); return value; };",
     "main", &params, &BTreeMap::new(), None, true, None,
 ).await;
     assert_eq!(
@@ -6155,7 +6192,7 @@ async fn registration_environment_uses_the_native_owner_and_scope() {
             serde_json::json!(["TOKEN"]),
         );
         let capture = engine.execute_toolpkg_main_registration_function_with_text_resources(
-        "const value = getEnv('TOKEN'); exports.registerToolPkg = function() { __operitNativeSetEnv(String(globalThis.__operitCurrentCallId), 'TOKEN', 'registered'); ToolPkg.registerNavigationEntry({id: 'environment', surface: 'toolbox', value: value}); return true; };",
+        "const value = getEnv('TOKEN'); exports.registerToolPkg = async function() { await __operitInvokeHostAsync(__operitNativeSetEnv, [String(globalThis.__operitCurrentCallId), 'TOKEN', 'registered']); ToolPkg.registerNavigationEntry({id: 'environment', surface: 'toolbox', value: value}); return true; };",
         "registerToolPkg", &params, None,
     ).await.expect("registration environment access");
         let entry: Value = serde_json::from_str(&capture.navigationEntries[0]).unwrap();

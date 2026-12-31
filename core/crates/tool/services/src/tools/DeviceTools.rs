@@ -94,8 +94,8 @@ impl AIToolHandler {
     }
 
     /// Returns the same SDK catalog on local and explicitly selected devices.
-    fn device_tool_catalog(&self) -> JsToolCallResult {
-        match JsExecutionHost::get_tool_catalog(self) {
+    async fn device_tool_catalog(&self) -> JsToolCallResult {
+        match JsExecutionHost::get_tool_catalog(self).await {
             Ok(catalog) => JsToolCallResult {
                 success: true,
                 data: JsToolCallResultData::Value(catalog),
@@ -161,7 +161,7 @@ impl DeviceToolService for AIToolHandler {
                                         .execute_device_tool(invocation, &origin_node_id)
                                         .await
                                 }
-                                None => handler.device_tool_catalog(),
+                                None => handler.device_tool_catalog().await,
                             }
                         };
                         tokio::select! {

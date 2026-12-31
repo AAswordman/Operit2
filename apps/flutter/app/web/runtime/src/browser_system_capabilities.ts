@@ -58,9 +58,14 @@ export function readBrowserLocation(timeout: number, highAccuracy: boolean, incl
 /** Captures the user-authorized display surface and releases every media track. */
 export async function captureBrowserScreen(): Promise<Uint8Array> {
   if (!globalThis.isSecureContext || !navigator.mediaDevices?.getDisplayMedia) {
-    throw new Error("Browser screen capture requires a secure context and the Screen Capture API");
+    throw new Error("UI_UNSUPPORTED: Browser screen capture requires a secure context and the Screen Capture API");
   }
-  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }).catch(error => {
+    if (error?.name === "NotAllowedError" || error?.name === "SecurityError") {
+      throw new Error(`UI_PERMISSION_DENIED: ${error.message}`);
+    }
+    throw error;
+  });
   const video = document.createElement("video");
   video.muted = true;
   video.playsInline = true;
@@ -68,11 +73,11 @@ export async function captureBrowserScreen(): Promise<Uint8Array> {
     video.srcObject = stream;
     await video.play();
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Screen capture produced no video frame")), 15000);
+      const timer = setTimeout(() => reject(new Error("UI_TIMEOUT: Screen capture produced no video frame")), 15000);
       video.requestVideoFrameCallback(() => { clearTimeout(timer); resolve(); });
     });
     if (video.videoWidth <= 0 || video.videoHeight <= 0) {
-      throw new Error("The selected display surface has no valid image dimensions");
+      throw new Error("UI_NOT_READY: The selected display surface has no valid image dimensions");
     }
     const canvas = document.createElement("canvas");
     canvas.width = video.videoWidth;

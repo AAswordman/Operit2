@@ -51,16 +51,16 @@ impl SkillRepository {
 
     /// Returns all valid installed skill packages.
     #[allow(non_snake_case)]
-    pub fn getAvailableSkillPackages(&self) -> BTreeMap<String, SkillPackage> {
-        self.getAvailableSkillPackagesSnapshot().0
+    pub async fn getAvailableSkillPackages(&self) -> BTreeMap<String, SkillPackage> {
+        self.getAvailableSkillPackagesSnapshot().await.0
     }
 
     /// Returns valid installed skill packages together with scan errors.
     #[allow(non_snake_case)]
-    pub fn getAvailableSkillPackagesSnapshot(
+    pub async fn getAvailableSkillPackagesSnapshot(
         &self,
     ) -> (BTreeMap<String, SkillPackage>, BTreeMap<String, String>) {
-        self.skillManager.snapshotWithBuiltinSkills(self.runtimeSupport.as_ref())
+        self.skillManager.snapshotWithBuiltinSkills(self.runtimeSupport.as_ref()).await
     }
 
     /// Reads a skill's display label without changing its installation or command identity.
@@ -71,15 +71,15 @@ impl SkillRepository {
 
     /// Returns skill directory scan errors keyed by directory name.
     #[allow(non_snake_case)]
-    pub fn getSkillLoadErrors(&self) -> BTreeMap<String, String> {
-        self.getAvailableSkillPackagesSnapshot().1
+    pub async fn getSkillLoadErrors(&self) -> BTreeMap<String, String> {
+        self.getAvailableSkillPackagesSnapshot().await.1
     }
 
     /// Lists bundled external skills that are available for installation.
     #[allow(non_snake_case)]
-    pub fn getBundledExternalSkillCandidates(&self) -> Vec<BundledExternalSkillCandidate> {
+    pub async fn getBundledExternalSkillCandidates(&self) -> Vec<BundledExternalSkillCandidate> {
         self.skillManager
-            .getBundledExternalSkillCandidates(self.runtimeSupport.as_ref())
+            .getBundledExternalSkillCandidates(self.runtimeSupport.as_ref()).await
     }
 
     /// Returns whether the installed skill differs from the bundled update source.
@@ -92,64 +92,67 @@ impl SkillRepository {
 
     /// Installs or explicitly updates one bundled external skill.
     #[allow(non_snake_case)]
-    pub fn importBundledExternalSkill(&self, skillName: &str) -> Result<SkillPackage, String> {
+    pub async fn importBundledExternalSkill(&self, skillName: &str) -> Result<SkillPackage, String> {
         self.skillManager
-            .importBundledExternalSkill(skillName, self.runtimeSupport.as_ref())
+            .importBundledExternalSkill(skillName, self.runtimeSupport.as_ref()).await
     }
 
     /// Returns installed skill packages that are visible to AI package activation.
     #[allow(non_snake_case)]
-    pub fn getAiVisibleSkillPackages(&self) -> BTreeMap<String, SkillPackage> {
-        self.getAvailableSkillPackages()
-            .into_iter()
-            .filter(|(skillName, _)| self.runtimeSupport.isSkillVisibleToAi(skillName))
-            .collect()
+    pub async fn getAiVisibleSkillPackages(&self) -> BTreeMap<String, SkillPackage> {
+        let mut visible = BTreeMap::new();
+        for (skillName, skill) in self.getAvailableSkillPackages().await {
+            if self.isSkillVisibleToAi(&skillName).await {
+                visible.insert(skillName, skill);
+            }
+        }
+        visible
     }
 
     /// Reads the SKILL.md content for one installed skill.
     #[allow(non_snake_case)]
-    pub fn readSkillContent(&self, skillName: &str) -> Option<String> {
-        self.getAvailableSkillPackages().get(skillName)?;
-        self.skillManager.readSkillContent(skillName)
+    pub async fn readSkillContent(&self, skillName: &str) -> Option<String> {
+        self.getAvailableSkillPackages().await.get(skillName)?;
+        self.skillManager.readSkillContent(skillName).await
     }
 
     /// Deletes one installed skill directory.
     #[allow(non_snake_case)]
-    pub fn deleteSkill(&self, skillName: &str) -> bool {
-        self.skillManager.deleteSkill(skillName, self.context.runtimeSqliteHost.clone().expect("Skill deletion requires runtime SQLite"))
+    pub async fn deleteSkill(&self, skillName: &str) -> bool {
+        self.skillManager.deleteSkill(skillName, self.context.runtimeSqliteHost.clone().expect("Skill deletion requires runtime SQLite")).await
     }
 
     /// Returns whether one skill is visible to AI package activation.
     #[allow(non_snake_case)]
-    pub fn isSkillVisibleToAi(&self, skillName: &str) -> bool {
-        self.runtimeSupport.isSkillVisibleToAi(skillName)
+    pub async fn isSkillVisibleToAi(&self, skillName: &str) -> bool {
+        self.runtimeSupport.isSkillVisibleToAi(skillName).await
     }
 
     /// Sets whether one skill is visible to AI package activation.
     #[allow(non_snake_case)]
-    pub fn setSkillVisibleToAi(&self, skillName: &str, visible: bool) -> Result<(), String> {
-        self.runtimeSupport.setSkillVisibleToAi(skillName, visible)
+    pub async fn setSkillVisibleToAi(&self, skillName: &str, visible: bool) -> Result<(), String> {
+        self.runtimeSupport.setSkillVisibleToAi(skillName, visible).await
     }
 
     /// Installs the quick plugin creator skill and marks it visible to AI.
     #[allow(non_snake_case)]
-    pub fn ensureQuickPluginCreatorSkillVisible(&self) -> Result<SkillPackage, String> {
+    pub async fn ensureQuickPluginCreatorSkillVisible(&self) -> Result<SkillPackage, String> {
         let skill = self
             .skillManager
-            .ensureQuickPluginCreatorBundledSkill(self.runtimeSupport.as_ref())?;
-        self.runtimeSupport.setSkillVisibleToAi(&skill.name, true)?;
+            .ensureQuickPluginCreatorBundledSkill(self.runtimeSupport.as_ref()).await?;
+        self.setSkillVisibleToAi(&skill.name, true).await?;
         Ok(skill)
     }
 
     /// Imports all skill packages from a zip archive by searching for SKILL.md.
     #[allow(non_snake_case)]
-    pub fn importSkillFromZip(&self, zipFile: &Path) -> String {
-        self.importSkillFromZipWithSubDir(zipFile, None)
+    pub async fn importSkillFromZip(&self, zipFile: &Path) -> String {
+        self.importSkillFromZipWithSubDir(zipFile, None).await
     }
 
     /// Imports all skill packages under an optional subdirectory inside a zip archive.
     #[allow(non_snake_case)]
-    pub fn importSkillFromZipWithSubDir(
+    pub async fn importSkillFromZipWithSubDir(
         &self,
         zipFile: &Path,
         subDirPathInZip: Option<&str>,
@@ -164,7 +167,7 @@ impl SkillRepository {
         })();
         match archive {
             Ok(bytes) if zipFile.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("zip")) =>
-                self.skillManager.importSkillArchiveBytes(&bytes, zipFile, subDirPathInZip),
+                self.skillManager.importSkillArchiveBytes(&bytes, zipFile, subDirPathInZip).await,
             Ok(_) => "Only .zip files are supported".to_string(),
             Err(error) => format!("Cannot read skill file: {error}"),
         }
@@ -207,12 +210,12 @@ impl SkillRepository {
             &archiveBytes,
             &archiveLabel,
             target.subDir.as_deref(),
-        )
+        ).await
     }
 
     /// Creates a skill directly from text content and copied attachment files.
     #[allow(non_snake_case)]
-    pub fn importSkillFromDirectInput(
+    pub async fn importSkillFromDirectInput(
         &self,
         skillId: &str,
         description: &str,
@@ -234,7 +237,7 @@ impl SkillRepository {
             return "Skill content is required".to_string();
         }
 
-        if self.getAvailableSkillPackages().contains_key(trimmedId) {
+        if self.getAvailableSkillPackages().await.contains_key(trimmedId) {
             return format!("Skill already exists in an installation location: {trimmedId}");
         }
         let skillsRootDir = PathBuf::from(self.getSkillsDirectoryPath());

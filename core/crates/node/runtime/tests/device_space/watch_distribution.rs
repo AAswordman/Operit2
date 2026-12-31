@@ -32,12 +32,12 @@ impl CoreLinkSharedClient for Producer {
 }
 
 /// Replaces only the producer's business service, retaining real routing and policy at all hops.
-fn distributionMesh() -> (
+async fn distributionMesh() -> (
     Vec<CoreNodeRouter>,
     Vec<Arc<ApprovalMeshPeer>>,
     mpsc::UnboundedReceiver<mpsc::UnboundedSender<CoreEvent>>,
 ) {
-    let (mut routers, peers) = routedMesh("watch-relay");
+    let (mut routers, peers) = routedMesh("watch-relay").await;
     let (sender, opened) = mpsc::unbounded_channel();
     Arc::make_mut(&mut routers[3].localCore).spaceRuntime = Arc::new(Producer(sender));
     peers[2].link(&routers[3]);
@@ -87,7 +87,7 @@ async fn expectEvent(
 async fn shared_hop_replays_prefix_and_releases_only_after_last_drop() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, peers, mut opened) = distributionMesh();
+    let (routers, peers, mut opened) = distributionMesh().await;
     let request = embeddedChatWatch("first", "chat", "response");
     let mut first = subscribe(&routers[0], request.clone(), 1).await.unwrap();
     let source = embeddedWatchResult(opened.recv()).await.unwrap();
@@ -173,7 +173,7 @@ async fn shared_hop_replays_prefix_and_releases_only_after_last_drop() {
 async fn concurrent_opens_isolate_generation_descriptor_and_completion() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, peers, mut opened) = distributionMesh();
+    let (routers, peers, mut opened) = distributionMesh().await;
     let request = embeddedChatWatch("same-id", "chat", "response");
     let (first, second) = tokio::join!(
         subscribe(&routers[0], request.clone(), 1),
@@ -201,7 +201,7 @@ async fn concurrent_opens_isolate_generation_descriptor_and_completion() {
 async fn state_join_uses_current_snapshot_and_target_checks_each_origin() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, peers, mut opened) = distributionMesh();
+    let (routers, peers, mut opened) = distributionMesh().await;
     let state = |id: &str| {
         CoreWatchRequest::new(
             id,
@@ -234,11 +234,11 @@ async fn state_join_uses_current_snapshot_and_target_checks_each_origin() {
     expectEvent(&mut late, "late", CoreEventKind::Snapshot, value(2)).await;
     let disconnect = routers[0]
         .networkControlStore
-        .disconnectNode(routers[1].localNodeId())
+        .disconnectNode(routers[1].localNodeId()).await
         .unwrap();
     routers[3]
         .networkControlStore
-        .applySyncedOperation(&disconnect)
+        .applySyncedOperation(&disconnect).await
         .unwrap();
     let denied = subscribe(&routers[1], state("denied"), 1)
         .await
@@ -259,7 +259,7 @@ async fn state_join_uses_current_snapshot_and_target_checks_each_origin() {
 async fn sealed_prefix_never_joins_a_partial_history() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, peers, mut opened) = distributionMesh();
+    let (routers, peers, mut opened) = distributionMesh().await;
     let request = embeddedChatWatch("source", "chat", "long");
     let mut first = subscribe(&routers[2], request.clone(), 1).await.unwrap();
     let source = embeddedWatchResult(opened.recv()).await.unwrap();
@@ -311,7 +311,7 @@ async fn sealed_prefix_never_joins_a_partial_history() {
 async fn slow_listener_does_not_block_or_skip_for_a_live_listener() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (routers, peers, mut opened) = distributionMesh();
+    let (routers, peers, mut opened) = distributionMesh().await;
     let request = CoreWatchRequest::new(
         "slow",
         CORE_INTERNAL_TARGET,

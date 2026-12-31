@@ -35,11 +35,12 @@ impl ModelCommand {
     }
 
     /// Resolves a complete explicit model pair or the current global chat binding.
-    fn queryModelBinding(&mut self, args: &[String]) -> Result<FunctionModelBinding, String> {
+    async fn queryModelBinding(&mut self, args: &[String]) -> Result<FunctionModelBinding, String> {
         match &args[1..] {
             [] => self
                 .functionalManager()
                 .getModelBindingForFunction(FunctionType::CHAT)
+                .await
                 .map_err(|error| error.to_string()),
             [providerId, modelId] => Ok(FunctionModelBinding::new(
                 providerId.clone(),
@@ -88,7 +89,7 @@ pub async fn run_model_command(
             output.setJsonStdout(json!(status));
         }
         "codex-logout" if args.len() == 1 => {
-            CodexOAuthService::getInstance(&context).logout()?;
+            CodexOAuthService::getInstance(&context).logout().await?;
             output.push_stdout_line("Signed out of ChatGPT Codex");
             output.setJsonStdout(json!({"signedOut": true}));
         }
@@ -105,6 +106,7 @@ pub async fn run_model_command(
             let provider = command
                 .modelManager()
                 .getProviderProfile(&args[1])
+                .await
                 .map_err(|error| error.to_string())?;
             let report = application
                 .test_provider_api_key(provider, args[2].clone())
@@ -116,7 +118,7 @@ pub async fn run_model_command(
             output.setJsonStdout(json!(report));
         }
         "providers-export" if args.len() == 1 => {
-            let document = command.modelManager().exportAllProviders()?;
+            let document = command.modelManager().exportAllProviders().await?;
             output
                 .setJsonStdout(serde_json::from_str(&document).map_err(|error| error.to_string())?);
             output.push_stdout_line(document);
@@ -155,6 +157,7 @@ pub async fn run_model_command(
             command
                 .modelManager()
                 .deleteModel(&args[1], &args[2])
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Deleted model {} / {}", args[1], args[2]));
             output
@@ -203,6 +206,7 @@ pub async fn run_model_command(
             let providers = command
                 .modelManager()
                 .getProviderProfiles()
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Providers: {}", providers.len()));
             for provider in &providers {
@@ -229,6 +233,7 @@ pub async fn run_model_command(
             let provider = command
                 .modelManager()
                 .getProviderProfile(providerId)
+                .await
                 .map_err(|error| error.to_string())?;
             print_provider_profile(&provider, output);
             output.setJsonStdout(provider_profile_json(&provider));
@@ -266,7 +271,7 @@ pub async fn run_model_command(
                     );
                     provider.providerTypeId = entry.providerTypeId;
                     provider.authMethodId = Some(auth_method_id.to_string());
-                    let provider = application.createProviderProfile(provider)?;
+                    let provider = application.createProviderProfile(provider).await?;
                     (provider.id, provider.providerTypeId, provider.authMethodId)
                 } else {
                     if auth_method_id.is_some() {
@@ -275,6 +280,7 @@ pub async fn run_model_command(
                     let provider_id = command
                         .modelManager()
                         .createProvider(name.clone(), provider_type_id.clone(), endpoint.clone())
+                        .await
                         .map_err(|error| error.to_string())?;
                     (provider_id, provider_type_id.clone(), None)
                 };
@@ -305,6 +311,7 @@ pub async fn run_model_command(
             let manager = command.modelManager();
             let mut provider = manager
                 .getProviderProfile(providerId)
+                .await
                 .map_err(|error| error.to_string())?;
             if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
                 let entry = toolpkg_provider_entry(application, &provider.providerTypeId).await?;
@@ -353,6 +360,7 @@ pub async fn run_model_command(
             let manager = command.modelManager();
             let mut provider = manager
                 .getProviderProfile(providerId)
+                .await
                 .map_err(|error| error.to_string())?;
             provider.endpoint = endpoint.clone();
             manager
@@ -432,6 +440,7 @@ pub async fn run_model_command(
                 })?;
             let modelId = manager
                 .addProviderModelFromAvailable(providerId, available)
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Added provider model {modelId}"));
             output.setJsonStdout(json!({
@@ -455,6 +464,7 @@ pub async fn run_model_command(
             let modelId = command
                 .modelManager()
                 .createProviderModel(providerId, modelId)
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Created provider model {modelId}"));
             output.setJsonStdout(json!({
@@ -509,6 +519,7 @@ pub async fn run_model_command(
             let mut summaries = command
                 .modelManager()
                 .getAllModelSummaries()
+                .await
                 .map_err(|error| error.to_string())?;
             summaries.sort_by(|left, right| {
                 left.providerName
@@ -530,10 +541,11 @@ pub async fn run_model_command(
             );
         }
         "show" => {
-            let binding = command.queryModelBinding(args)?;
+            let binding = command.queryModelBinding(args).await?;
             let config = command
                 .modelManager()
                 .getResolvedModelConfig(&binding.providerId, &binding.modelId)
+                .await
                 .map_err(|error| error.to_string())?;
             print_resolved_model_config(&config, output);
             output.setJsonStdout(resolved_model_config_json(&config));
@@ -548,6 +560,7 @@ pub async fn run_model_command(
             command
                 .functionalManager()
                 .setModelForFunction(FunctionType::CHAT, providerId.clone(), modelId.clone())
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Updated chat model to {providerId}:{modelId}"));
             output.setJsonStdout(json!({
@@ -558,10 +571,11 @@ pub async fn run_model_command(
             }));
         }
         "params" => {
-            let binding = command.queryModelBinding(args)?;
+            let binding = command.queryModelBinding(args).await?;
             let params = command
                 .modelManager()
                 .getModelParametersForModel(&binding.providerId, &binding.modelId)
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Model parameters: {}", params.len()));
             for param in &params {
@@ -595,6 +609,7 @@ pub async fn run_model_command(
             command
                 .modelManager()
                 .updateParametersForModel(providerId, modelId, parameters.clone())
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Updated parameters for {providerId}:{modelId}"));
             output.setJsonStdout(json!({
@@ -627,6 +642,7 @@ pub async fn run_model_command(
             command
                 .modelManager()
                 .updateBuiltinToolsForModel(providerId, modelId, builtinTools.clone())
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Updated builtin tools for {providerId}:{modelId}"));
             output.setJsonStdout(json!({
@@ -637,10 +653,11 @@ pub async fn run_model_command(
             }));
         }
         "context-show" => {
-            let binding = command.queryModelBinding(args)?;
+            let binding = command.queryModelBinding(args).await?;
             let config = command
                 .modelManager()
                 .getResolvedModelConfig(&binding.providerId, &binding.modelId)
+                .await
                 .map_err(|error| error.to_string())?;
             print_context_spec(&config.providerId, &config.modelId, &config.context, output);
             output.setJsonStdout(json!({
@@ -672,6 +689,7 @@ pub async fn run_model_command(
             let model = command
                 .modelManager()
                 .updateContextForModel(providerId, modelId, context.clone())
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Updated context for {providerId}:{modelId}"));
             print_context_spec(providerId, modelId, &context, output);
@@ -684,10 +702,11 @@ pub async fn run_model_command(
             }));
         }
         "summary-show" => {
-            let binding = command.queryModelBinding(args)?;
+            let binding = command.queryModelBinding(args).await?;
             let config = command
                 .modelManager()
                 .getResolvedModelConfig(&binding.providerId, &binding.modelId)
+                .await
                 .map_err(|error| error.to_string())?;
             print_summary_settings(&config.providerId, &config.modelId, &config.summary, output);
             output.setJsonStdout(json!({
@@ -711,6 +730,7 @@ pub async fn run_model_command(
             let model = command
                 .modelManager()
                 .updateSummaryForModel(providerId, modelId, summary.clone())
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Updated summary for {providerId}:{modelId}"));
             print_summary_settings(providerId, modelId, &summary, output);
@@ -733,10 +753,12 @@ pub async fn run_model_command(
                         .ok_or_else(|| format!("unknown thinking level `{name}`; {usage}"))?;
                     manager
                         .setThinkingLevelForModel(providerId, modelId, level)
+                        .await
                         .map_err(|error| error.to_string())?
                 }
                 None => manager
                     .getThinkingSettingsForModel(providerId, modelId)
+                    .await
                     .map_err(|error| error.to_string())?,
             };
             print_thinking_settings(providerId, modelId, &settings, output);
@@ -748,16 +770,15 @@ pub async fn run_model_command(
             }));
         }
         "function-list" => {
-            let mut rows = functionTypes()
-                .into_iter()
-                .map(|functionType| {
-                    command
-                        .functionalManager()
-                        .getModelBindingForFunction(functionType.clone())
-                        .map(|binding| (functionType, binding))
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| error.to_string())?;
+            let manager = command.functionalManager();
+            let mut rows = Vec::new();
+            for functionType in functionTypes() {
+                let binding = manager
+                    .getModelBindingForFunction(functionType.clone())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                rows.push((functionType, binding));
+            }
             rows.sort_by(|left, right| functionTypeName(&left.0).cmp(functionTypeName(&right.0)));
             output.push_stdout_line(format!("Function model bindings: {}", rows.len()));
             for (functionType, binding) in &rows {
@@ -784,6 +805,7 @@ pub async fn run_model_command(
             let binding = command
                 .functionalManager()
                 .getModelBindingForFunction(functionType.clone())
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!(
                 "{} -> {}:{}",
@@ -814,6 +836,7 @@ pub async fn run_model_command(
             command
                 .functionalManager()
                 .setModelForFunction(functionType.clone(), providerId.clone(), modelId.clone())
+                .await
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!(
                 "Updated {} -> {}:{}",
@@ -830,10 +853,18 @@ pub async fn run_model_command(
         }
         "function-follow-chat" => {
             match &args[1..] {
-                [function] => command
-                    .functionalManager()
-                    .setFunctionFollowChat(parseFunctionType(function)?),
-                [] => command.functionalManager().setAllFunctionsFollowChat(),
+                [function] => {
+                    command
+                        .functionalManager()
+                        .setFunctionFollowChat(parseFunctionType(function)?)
+                        .await
+                }
+                [] => {
+                    command
+                        .functionalManager()
+                        .setAllFunctionsFollowChat()
+                        .await
+                }
                 _ => return Err("usage: operit2 model function-follow-chat [function-type]".into()),
             }
             .map_err(|error| error.to_string())?;
@@ -847,10 +878,12 @@ pub async fn run_model_command(
             let value = match args[0].as_str() {
                 "spec-reset" if args.len() == 3 => json!(manager
                     .clearModelSpecOverrides(provider, &args[2])
+                    .await
                     .map_err(|error| error.to_string())?),
                 "provider-key-failures-clear" if args.len() == 2 => {
                     manager
                         .clearProviderApiKeyFailures(provider)
+                        .await
                         .map_err(|error| error.to_string())?;
                     json!({"providerId": provider, "cleared": true})
                 }
@@ -861,6 +894,7 @@ pub async fn run_model_command(
                     .map_err(|error| error.to_string())?;
                     json!(manager
                         .setThinkingOverrideForModel(provider, &args[2], spec)
+                        .await
                         .map_err(|error| error.to_string())?)
                 }
                 "profile-save" if args.len() == 3 => {
@@ -870,6 +904,7 @@ pub async fn run_model_command(
                     .map_err(|error| error.to_string())?;
                     json!(manager
                         .updateModelProfile(provider, profile)
+                        .await
                         .map_err(|error| error.to_string())?)
                 }
                 _ => return Err(usage.into()),
@@ -885,6 +920,7 @@ pub async fn run_model_command(
                 command
                     .functionalManager()
                     .resetFunctionConfig(functionType.clone())
+                    .await
                     .map_err(|error| error.to_string())?;
                 output.push_stdout_line(format!("Reset {}", functionTypeName(&functionType)));
                 output.setJsonStdout(json!({
@@ -895,6 +931,7 @@ pub async fn run_model_command(
                 command
                     .functionalManager()
                     .resetAllFunctionConfigs()
+                    .await
                     .map_err(|error| error.to_string())?;
                 output.push_stdout_line("Reset all function model bindings");
                 output.setJsonStdout(json!({ "resetAll": true }));

@@ -6,7 +6,7 @@ mod data_store;
 use crate::MergeRules::{canonicalContent, uniqueNames};
 use crate::SqliteStore::{SqliteRowGet, SqliteStore, SqliteStoreError, SqliteTransaction};
 use crate::SyncOperationStore::{
-    subscribeSyncMutations, SyncClock, SyncOperation,
+    afterCommit, subscribeSyncMutations, CommitNotices, SyncClock, SyncOperation,
     SyncOperationSemantics, SyncOperationKnowledge, SyncReceipt, publishSyncMutation,
 };
 use operit_host_api::PluginStorage::*;
@@ -17,8 +17,12 @@ use operit_util::PluginStoragePaths::storageNamespace;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::AsyncFnOnce;
 use std::sync::Arc;
-use arc_swap::{ArcSwap, ArcSwapOption};
+use arc_swap::ArcSwap;
+use tokio::sync::Notify;
+
+static RECORD_CHANGED: Notify = Notify::const_new();
 use turso_parser::{
     ast::{
         fmt::{BlankContext, ToTokens, TokenStream},
@@ -67,7 +71,14 @@ const BUSINESS_TABLES: &str = "SELECT name FROM sqlite_master WHERE type='table'
 /// Owns all handles for one authenticated JavaScript execution host.
 #[derive(Clone, Default)]
 pub struct PluginStorageSession {
-    handles: Arc<ArcSwap<BTreeMap<String, Handle>>>,
+    handles: Arc<ArcSwap<BTreeMap<String, RegisteredHandle>>>,
+}
+
+/// Keeps closure notification attached to exactly one session handle.
+#[derive(Clone)]
+struct RegisteredHandle {
+    engine: Handle,
+    closed: Arc<Notify>,
 }
 
 #[derive(Clone)]
@@ -113,6 +124,7 @@ struct Change {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Payload {
+    #[serde(deserialize_with = "deserializePayloadManifest")]
     pub manifest: Manifest,
     pub tables: Vec<StorageTable>,
     pub changes: Vec<Change>,
@@ -173,14 +185,18 @@ fn decodeManifest(mut value: Value) -> Result<Manifest, SqliteStoreError> {
     serde_json::from_value(value).map_err(|error| failure(error.to_string()))
 }
 
+/// Upgrades the historical manifest without copying the transaction's record values.
+fn deserializePayloadManifest<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Manifest, D::Error> {
+    let manifest = serde::Deserialize::deserialize(deserializer)?;
+    decodeManifest(manifest).map_err(serde::de::Error::custom)
+}
+
 /// Decodes a transaction for materialization while its original JSON remains immutable in the log.
-fn decodePayload(mut value: Value) -> Result<Payload, SqliteStoreError> {
-    let manifest = value
-        .get_mut("manifest")
-        .ok_or_else(|| failure("Storage transaction manifest is missing"))?;
-    *manifest = serde_json::to_value(decodeManifest(manifest.clone())?)
-        .map_err(|error| failure(error.to_string()))?;
-    serde_json::from_value(value).map_err(|error| failure(error.to_string()))
+fn decodePayload(value: &Value) -> Result<Payload, SqliteStoreError> {
+    if value.get("manifest").is_none() {
+        return Err(failure("Storage transaction manifest is missing"));
+    }
+    serde::Deserialize::deserialize(value).map_err(|error| failure(error.to_string()))
 }
 
 /// Maps a store validation failure into its original explicit error channel.
@@ -197,16 +213,19 @@ fn kindName(kind: &StorageKind) -> &'static str {
 }
 
 /// Opens the node-local catalog used for storage discovery, export and file exclusions.
-fn catalog(host: Arc<dyn RuntimeSqliteHost>) -> Result<SqliteStore, SqliteStoreError> {
+async fn catalog(host: Arc<dyn RuntimeSqliteHost>) -> Result<SqliteStore, SqliteStoreError> {
     let store = SqliteStore::openWithHost(host, CATALOG_PATH)?;
-    store.executeBatch(CATALOG_SCHEMA)?;
-    let columns = store.queryRows("PRAGMA table_info(plugin_databases)", Vec::new())?;
-    if !columns
-        .iter()
-        .any(|row| row.get::<_, String>(1).ok().as_deref() == Some("merge"))
-    {
-        store.execute("ALTER TABLE plugin_databases ADD COLUMN merge TEXT", Vec::new())?;
-    }
+    store.runTransaction(|tx| {
+        tx.execute(CATALOG_SCHEMA, Vec::new())?;
+        let columns = tx.queryRows("PRAGMA table_info(plugin_databases)", Vec::new())?;
+        if !columns
+            .iter()
+            .any(|row| row.get::<_, String>(1).ok().as_deref() == Some("merge"))
+        {
+            tx.execute("ALTER TABLE plugin_databases ADD COLUMN merge TEXT", Vec::new())?;
+        }
+        Ok(())
+    }).await?;
     Ok(store)
 }
 
@@ -458,14 +477,17 @@ fn mergeDescriptorForOpen(
 }
 
 /// Opens only a database carrying the same owner, path, kind and synchronization policy.
-fn openDatabase(
+async fn openDatabase(
     host: Arc<dyn RuntimeSqliteHost>,
     manifest: &Manifest,
-    mut origin: String,
+    origin: String,
 ) -> Result<Database, SqliteStoreError> {
     let store = SqliteStore::openWithHost(host, &manifest.path)?;
-    store.execute("PRAGMA recursive_triggers = ON", Vec::new())?;
-    let effectiveMerge = store.transaction(|tx| {
+    store.execute("PRAGMA recursive_triggers = ON", Vec::new()).await?;
+    let openingManifest = manifest.clone();
+    let (effectiveMerge, origin) = store.runTransaction(move |tx| {
+        let manifest = openingManifest;
+        let mut origin = origin;
         let mut effectiveMerge = manifest.merge.clone();
         let tables = tx.queryRows("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'", Vec::new())?;
         if !tables.is_empty() && !tables.iter().any(|row| matches!(row.values.first(), Some(SqliteValue::Text(name)) if name == "_operit_manifest")) {
@@ -553,13 +575,15 @@ fn openDatabase(
             for row in tx.queryRows("SELECT origin,sequence,created_at,payload FROM _operit_log ORDER BY created_at,origin,sequence",vec![])? {
                 if let Ok(payload) = serde_json::from_str(&row.get::<_,String>(3)?) {
                     let operation = storageOperation(&row.get::<_,String>(0)?,row.get(1)?,row.get(2)?,payload);
-                    if decodePayload(operation.payload.clone()).is_ok() { compactRecord(tx,&operation)?; }
+                    if let Ok(payload) = decodePayload(&operation.payload) {
+                        compactRecordWithScopes(tx, &operation, recordScopes(&payload)?)?;
+                    }
                 }
             }
             tx.execute("INSERT INTO _operit_compaction_progress VALUES(1)",vec![])?;
         }
-        Ok(effectiveMerge)
-    })?;
+        Ok((effectiveMerge, origin))
+    }).await?;
     Ok(Database {
         store,
         path: manifest.path.clone(),
@@ -572,12 +596,13 @@ fn openDatabase(
 }
 
 /// Registers storage durably before any user data or outgoing change is written.
-fn registerDatabase(
+async fn registerDatabase(
     host: Arc<dyn RuntimeSqliteHost>,
     manifest: &Manifest,
 ) -> Result<(), SqliteStoreError> {
-    let catalog = catalog(host)?;
-    catalog.transaction(|tx| {
+    let catalog = catalog(host).await?;
+    let manifest = manifest.clone();
+    catalog.runTransaction(move |tx| {
         if let Some(row) = tx.queryOne(
             "SELECT owner,kind,sync,merge FROM plugin_databases WHERE path=?1",
             vec![SqliteValue::Text(manifest.path.clone())],
@@ -622,7 +647,7 @@ fn registerDatabase(
             )?;
         }
         Ok(())
-    })
+    }).await
 }
 
 impl Database {
@@ -780,6 +805,7 @@ impl Database {
 impl PluginStorageSession {
     /// Makes a newly opened handle visible to requests on this session.
     fn registerHandle(&self, id: &str, handle: Handle) {
+        let handle = RegisteredHandle { engine: handle, closed: Arc::new(Notify::new()) };
         self.handles.rcu(|current| {
             let mut handles = (**current).clone();
             handles.insert(id.to_owned(), handle.clone());
@@ -789,11 +815,14 @@ impl PluginStorageSession {
 
     /// Detaches a handle while allowing requests holding a snapshot to finish.
     fn removeHandle(&self, id: &str) {
-        self.handles.rcu(|current| {
+        let previous = self.handles.rcu(|current| {
             let mut handles = (**current).clone();
             handles.remove(id);
             handles
         });
+        if let Some(handle) = previous.get(id) {
+            handle.closed.notify_waiters();
+        }
     }
 
     /// Identifies native preference requests without requiring a SQLite host registration.
@@ -805,17 +834,17 @@ impl PluginStorageSession {
             StorageRequest::Close { handle } => {
                 let handles = self.handles.load();
                 let owned = handles.get(handle).ok_or_else(|| failure("Unknown or closed storage handle"))?;
-                Ok(matches!(owned, Handle::DataStore(_)))
+                Ok(matches!(&owned.engine, Handle::DataStore(_)))
             }
             _ => Ok(false),
         }
     }
 
     /// Executes native JSON preference operations using only the existing filesystem host abstraction.
-    pub fn requestPreferences(&self, storage: Arc<dyn RuntimeStorageHost>, request: StorageRequest) -> Result<StorageResponse, SqliteStoreError> {
+    pub async fn requestPreferences(&self, storage: Arc<dyn RuntimeStorageHost>, request: StorageRequest) -> Result<StorageResponse, SqliteStoreError> {
         if let StorageRequest::OpenPreferences { path, merge } = &request {
             let path = resolveStoragePath(path).map_err(failure)?;
-            let store = Arc::new(data_store::DataStore::open(storage, &path, merge.as_ref())?);
+            let store = Arc::new(data_store::DataStore::open(storage, &path, merge.as_ref()).await?);
             let handle = Uuid::new_v4().to_string();
             self.registerHandle(&handle, Handle::DataStore(store));
             return Ok(StorageResponse::Open(StorageOpenResult { handle, path }));
@@ -828,7 +857,7 @@ impl PluginStorageSession {
         };
         let owned = self.handles.load()
             .get(handle).cloned().ok_or_else(|| failure("Unknown or closed storage handle"))?;
-        let Handle::DataStore(store) = owned else { return Err(failure("Preference operations require a DataStore handle")); };
+        let Handle::DataStore(store) = owned.engine else { return Err(failure("Preference operations require a DataStore handle")); };
         if matches!(&request, StorageRequest::Close { .. }) {
             self.removeHandle(handle);
             // Closing a handle writes nothing. Publishing here would schedule a
@@ -836,7 +865,7 @@ impl PluginStorageSession {
             // opens plugin databases, creating a self-sustaining idle loop.
             return Ok(StorageResponse::Close);
         }
-        store.request(request)
+        store.request(request).await
     }
 
     /// Emits an atomic initial record and waits only for changes to that database, collection and key.
@@ -847,60 +876,62 @@ impl PluginStorageSession {
         key: String,
         after: Option<StorageRecordWatchState>,
     ) -> Result<Option<StorageValueEntry>, SqliteStoreError> {
-        let wake = Arc::new(ArcSwapOption::<std::task::Waker>::const_empty());
-        let listenerWake = wake.clone();
-        let _subscription = subscribeSyncMutations(move || {
-            let waker = listenerWake.swap(None);
-            if let Some(waker) = waker { waker.wake_by_ref(); }
-        });
-        std::future::poll_fn(|context| {
-            wake.store(Some(Arc::new(context.waker().clone())));
-            let result = (|| {
-                let database = self.handles.load()
-                    .get(&handle).cloned().ok_or_else(|| failure("Storage handle is not active"))?;
-                let database = match database {
+        let inactive = || failure("Storage handle is not active");
+        let owned = self.handles.load().get(&handle).cloned().ok_or_else(inactive)?;
+        let closed = std::pin::pin!(owned.closed.notified());
+        // Register for close before checking that the handle is still present.
+        if !self.handles.load().contains_key(&handle) { return Err(inactive()); }
+        let observe = async {
+            let preferencesChanged = Arc::new(Notify::new());
+            let (changed, _subscription) = match &owned.engine {
+                Handle::DataStore(_) => {
+                    let listener = preferencesChanged.clone();
+                    (&*preferencesChanged, Some(subscribeSyncMutations(move || listener.notify_one())))
+                }
+                Handle::Database(_) => (&RECORD_CHANGED, None),
+            };
+            loop {
+                let notification = changed.notified();
+                let entry = match &owned.engine {
                     Handle::DataStore(store) => {
                         if collection != "__preferences" || key != "snapshot" {
                             return Err(failure("DataStore observations require a complete preferences snapshot"));
                         }
-                        return store.watchSnapshot().map(Some);
+                        Some(store.watchSnapshot().await?)
                     }
-                    Handle::Database(database) => database,
+                    Handle::Database(database) => {
+                        validateCollection(database, &collection)?;
+                        let collection = collection.clone();
+                        let key = key.clone();
+                        database.store.runTransaction(move |tx| readRecordValue(tx, &collection, &key)).await?
+                    }
                 };
-                validateCollection(&database, &collection)?;
-                database.store.transaction(|tx| {
-                    let row = tx.queryOne(
-                        "SELECT value,version FROM _operit_values WHERE collection=?1 AND key=?2",
-                        vec![SqliteValue::Text(collection.clone()), SqliteValue::Text(key.clone())],
-                    )?;
-                    row.map(|row| -> Result<StorageValueEntry, SqliteStoreError> {
-                        Ok(StorageValueEntry {
-                            value: serde_json::from_str(&row.get::<_, String>(0)?)
-                                .map_err(|error| failure(error.to_string()))?,
-                            version: row.get::<_, String>(1)?,
-                        })
-                    }).transpose()
-                })
-            })();
-            match result {
-                Ok(entry) if after.as_ref().is_some_and(|state| {
+                if !after.as_ref().is_some_and(|state| {
                     state.version.as_deref() == entry.as_ref().map(|entry| entry.version.as_str())
-                }) => std::task::Poll::Pending,
-                Ok(entry) => std::task::Poll::Ready(Ok(entry)),
-                Err(error) => std::task::Poll::Ready(Err(error)),
+                }) {
+                    return Ok(entry);
+                }
+                notification.await;
             }
-        }).await
+        };
+        let observe = std::pin::pin!(observe);
+        match futures_util::future::select(closed, observe).await {
+            futures_util::future::Either::Left(_) => Err(inactive()),
+            futures_util::future::Either::Right((result, _)) => {
+                if self.handles.load().contains_key(&handle) { result } else { Err(inactive()) }
+            }
+        }
     }
 
     /// Reads optimistic write baselines without loading or decoding the stored object bodies.
-    pub fn objectVersions(
+    pub async fn objectVersions(
         &self,
         storage: Arc<dyn RuntimeStorageHost>,
         handle: &str,
         collection: &str,
         keys: &[&str],
     ) -> Result<BTreeMap<String, String>, SqliteStoreError> {
-        let Some(Handle::Database(database)) = self.handles.load().get(handle).cloned() else {
+        let Some(Handle::Database(database)) = self.handles.load().get(handle).map(|handle| handle.engine.clone()) else {
             return Err(failure("Expected an active object database handle"));
         };
         database.validateStorage(storage)?;
@@ -911,31 +942,33 @@ impl PluginStorageSession {
         for key in keys {
             validateObjectKey(key)?;
         }
-        database.store.transaction(|tx| {
+        let collection = collection.to_owned();
+        let keys: Vec<_> = keys.iter().map(|key| (*key).to_owned()).collect();
+        database.store.runTransaction(move |tx| {
             let mut versions = BTreeMap::new();
             for page in keys.chunks(512) {
                 let placeholders = vec!["?"; page.len()].join(",");
                 let sql = format!("SELECT key,version FROM _operit_values
                     WHERE collection=? AND key IN ({placeholders})");
-                let mut params = vec![SqliteValue::Text(collection.into())];
-                params.extend(page.iter().map(|key| SqliteValue::Text((*key).to_owned())));
+                let mut params = vec![SqliteValue::Text(collection.clone())];
+                params.extend(page.iter().cloned().map(SqliteValue::Text));
                 for row in tx.queryRows(&sql, params)? {
                     versions.insert(row.get(0)?, row.get(1)?);
                 }
             }
             Ok(versions)
-        })
+        }).await
     }
 
     /// Performs one operation using only this session's owner-authenticated retained handles.
-    pub fn request(
+    pub async fn request(
         &self,
         host: Arc<dyn RuntimeSqliteHost>,
         storage: Arc<dyn RuntimeStorageHost>,
         request: StorageRequest,
         deviceId: &str,
     ) -> Result<StorageResponse, SqliteStoreError> {
-        if self.isPreferencesRequest(&request)? { return self.requestPreferences(storage, request); }
+        if self.isPreferencesRequest(&request)? { return self.requestPreferences(storage, request).await; }
         if let StorageRequest::Open { path, kind, merge } = &request {
             let path = resolveStoragePath(path).map_err(failure)?;
             if path.ends_with(".preferences.json") {return Err(failure("Preference JSON paths require a DataStore handle"));}
@@ -960,18 +993,20 @@ impl PluginStorageSession {
                 host.clone(),
                 &manifest,
                 format!("{deviceId}:storage:{digest}"),
-            )?);
-            registerDatabase(host, &manifest)?;
+            ).await?);
+            registerDatabase(host, &manifest).await?;
             registerFile(storage.clone(), &manifest)?;
             if manifest.merge.is_some() {
                 let descriptor = manifest.merge.clone().expect("merge descriptor checked");
-                database.store.transaction(|tx| {
-                    if hasDurableAlias(tx)? {
-                        reconcileDurableMappings(tx, manifest.kind, &descriptor)?;
+                let kind = manifest.kind;
+                database.store.runTransactionWithCommit(move |tx| {
+                    let changed = hasDurableAlias(tx)?;
+                    if changed {
+                        reconcileDurableMappings(tx, kind, &descriptor)?;
                         tx.execute("DELETE FROM _operit_dirty", Vec::new())?;
                     }
-                    Ok(())
-                })?;
+                    Ok(((), changed))
+                }, notifyRecordCommit).await?;
             }
             let handle = Uuid::new_v4().to_string();
             self.registerHandle(&handle, Handle::Database(database));
@@ -999,7 +1034,7 @@ impl PluginStorageSession {
             .handles
             .load()
             .get(handle)
-            .cloned()
+            .map(|handle| handle.engine.clone())
             .ok_or_else(|| failure("Unknown or closed storage handle"))?;
         if let StorageRequest::Close { handle } = &request {
             self.removeHandle(handle);
@@ -1010,7 +1045,7 @@ impl PluginStorageSession {
         }
         let database = match database {
             Handle::DataStore(store) => {
-                return store.request(request);
+                return store.request(request).await;
             }
             Handle::Database(database) => database,
         };
@@ -1021,7 +1056,7 @@ impl PluginStorageSession {
                 let rows = database.store.queryRows(
                     &statement.sql,
                     statement.params.into_iter().map(sqlValue).collect::<Result<Vec<_>, _>>()?,
-                )?;
+                ).await?;
                 return Ok(StorageResponse::Query(rows.into_iter().map(|row| StorageSqlRow {
                     columns: row.columns,
                     values: row.values.into_iter().map(wireValue).collect(),
@@ -1036,7 +1071,8 @@ impl PluginStorageSession {
                 | StorageRequest::DefineTable { .. }
                 | StorageRequest::Commit { .. }
         );
-        let result = database.store.transaction(|tx| match request {
+        let store = database.store.clone();
+        let action = move |tx: &mut SqliteTransaction<'_>| match request {
             StorageRequest::Execute {statement,..} => executeStatements(&database, tx, vec![statement]).map(StorageResponse::Execute),
             StorageRequest::Transaction {statements, when_absent, ..} => {
                 if let Some(identity) = when_absent {
@@ -1096,12 +1132,37 @@ impl PluginStorageSession {
             | StorageRequest::PreferencesFinishEdit { .. }
             | StorageRequest::PreferencesCancelEdit { .. } => Err(failure("Preference operations require a DataStore handle")),
             StorageRequest::Open {..} | StorageRequest::OpenPreferences {..} | StorageRequest::Close {..} | StorageRequest::Query {..} => unreachable!(),
-        })?;
+        };
         if mutating {
-            publishSyncMutation();
+            store.runTransactionWithCommit(move |tx| action(tx).map(|result| (result, true)), |_| async {
+                RECORD_CHANGED.notify_waiters();
+                publishSyncMutation();
+                Ok(())
+            }).await
+        } else {
+            store.runTransaction(action).await
         }
-        Ok(result)
     }
+}
+
+/// Wakes storage observers without scheduling another synchronization pass.
+async fn notifyRecordCommit(_: SqliteStore) -> Result<(), SqliteStoreError> {
+    RECORD_CHANGED.notify_waiters();
+    Ok(())
+}
+
+/// Bridges snapshot-install invalidation to record watches after the Host commits.
+async fn observeRecordInvalidation(store: &SqliteStore) -> Result<crate::PreferencesDataStore::StateFlow<()>, SqliteStoreError> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let armed = Arc::new(AtomicBool::new(false));
+    let observer = armed.clone();
+    let flow = store.observeQuery(move |_| async move {
+        if observer.load(Ordering::Acquire) { RECORD_CHANGED.notify_waiters(); }
+        Ok(())
+    }).await?;
+    // The initial query installs the observer. Only subsequent invalidations signal a change.
+    armed.store(true, Ordering::Release);
+    Ok(flow)
 }
 
 /// Reads an exact object identity from the transaction snapshot shared by a batch.
@@ -1111,6 +1172,11 @@ fn readValue(
     key: &str,
 ) -> Result<Option<StorageValueEntry>, SqliteStoreError> {
     validateObjectKey(key)?;
+    readRecordValue(tx, collection, key)
+}
+
+/// Reads the exact record and version from the same SQLite snapshot.
+fn readRecordValue(tx: &mut SqliteTransaction<'_>, collection: &str, key: &str) -> Result<Option<StorageValueEntry>, SqliteStoreError> {
     tx.queryOne(
         "SELECT value,version FROM _operit_values WHERE collection=?1 AND key=?2",
         vec![SqliteValue::Text(collection.into()), SqliteValue::Text(key.into())],
@@ -1374,12 +1440,12 @@ fn commitValues(
 }
 
 /// Discovers exact registered databases, never traversing plugin data files.
-fn manifests(host: Arc<dyn RuntimeSqliteHost>) -> Result<Vec<Manifest>, SqliteStoreError> {
-    catalog(host)?
+async fn manifests(host: Arc<dyn RuntimeSqliteHost>) -> Result<Vec<Manifest>, SqliteStoreError> {
+    catalog(host).await?
         .queryRows(
             "SELECT path,owner,kind,sync,merge FROM plugin_databases",
             Vec::new(),
-        )?
+        ).await?
         .into_iter()
         .map(manifestRow)
         .collect()
@@ -1434,14 +1500,14 @@ fn readStorageMarker(host: &dyn RuntimeStorageHost, marker: &str) -> Result<Mani
 }
 
 /// Removes discovery metadata before an explicitly authorized plugin uninstall deletes its files.
-pub fn unregisterDatabase(
+pub async fn unregisterDatabase(
     host: Arc<dyn RuntimeSqliteHost>,
     path: &str,
 ) -> Result<(), SqliteStoreError> {
-    catalog(host)?.execute(
+    catalog(host).await?.execute(
         "DELETE FROM plugin_databases WHERE path=?1",
         vec![SqliteValue::Text(path.to_string())],
-    )?;
+    ).await?;
     Ok(())
 }
 
@@ -1474,20 +1540,20 @@ fn registerFile(
 }
 
 /// Reads committed plugin clocks independently of merge descriptor validation.
-pub fn localClock(host: Arc<dyn RuntimeSqliteHost>) -> Result<SyncClock, SqliteStoreError> {
+pub async fn localClock(host: Arc<dyn RuntimeSqliteHost>) -> Result<SyncClock, SqliteStoreError> {
     let mut clock = SyncClock::empty();
-    let databases = catalog(host.clone())?.queryRows(
+    let databases = catalog(host.clone()).await?.queryRows(
         "SELECT path FROM plugin_databases WHERE sync=1",
         Vec::new(),
-    )?;
+    ).await?;
     for database in databases {
         let path: String = database.get(0)?;
-        let store = openSyncedDatabase(host.clone(), &path)?.store;
-            crate::Transaction::compaction::prepare(&store)?;
+        let store = openSyncedDatabase(host.clone(), &path).await?.store;
+        crate::Transaction::compaction::prepare(&store).await?;
         for row in store.queryRows(
             "SELECT origin,MAX(sequence) FROM (SELECT origin,sequence FROM _operit_log UNION ALL SELECT origin,sequence FROM _operit_compacted) GROUP BY origin",
             Vec::new(),
-        )? {
+        ).await? {
             let origin: String = row.get(0)?;
             let sequence: i64 = row.get(1)?;
             clock.setSequence(origin.clone(), clock.sequenceFor(&origin).max(sequence));
@@ -1497,21 +1563,21 @@ pub fn localClock(host: Arc<dyn RuntimeSqliteHost>) -> Result<SyncClock, SqliteS
 }
 
 /// Reads exact committed database sequences without interpreting any merge contract.
-pub fn receipt(
+pub async fn receipt(
     host: Arc<dyn RuntimeSqliteHost>,
 ) -> Result<(SyncReceipt, Vec<String>), SqliteStoreError> {
     let mut receipt = SyncReceipt::default();
     let mut errors = Vec::new();
-    for row in catalog(host.clone())?
-        .queryRows("SELECT path FROM plugin_databases WHERE sync=1", Vec::new())?
+    for row in catalog(host.clone()).await?
+        .queryRows("SELECT path FROM plugin_databases WHERE sync=1", Vec::new()).await?
     {
         let path: String = row.get(0)?;
-        let result = (|| -> Result<(), SqliteStoreError> {
-            let store = openSyncedDatabase(host.clone(), &path)?.store;
-            crate::Transaction::compaction::prepare(&store)?;
-            receipt.merge(crate::Transaction::receipt_index::read(&store)?);
-            Ok(())
-        })();
+        let result = async {
+            let store = openSyncedDatabase(host.clone(), &path).await?.store;
+            crate::Transaction::compaction::prepare(&store).await?;
+            receipt.merge(crate::Transaction::receipt_index::read(&store).await?);
+            Ok::<_, SqliteStoreError>(())
+        }.await;
         if let Err(error) = result {
             errors.push(format!("receipt path={path}: {error}"));
         }
@@ -1520,22 +1586,22 @@ pub fn receipt(
 }
 
 /// Opens a catalog-owned dataset; peer input never becomes an arbitrary SQL path.
-fn withSyncDataset<R>(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str,
-    action: impl FnOnce(crate::Transaction::SqlDataset<'_>) -> Result<R, String>) -> Result<R, String> {
-    let database = openSyncedDatabase(host, path).map_err(|e| e.to_string())?;
-    withOpenDataset(database, path, node, action)
+async fn withSyncDataset<R>(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str,
+    action: impl for<'a> AsyncFnOnce(crate::Transaction::SqlDataset<'a>) -> Result<R, String>) -> Result<R, String> {
+    let database = openSyncedDatabase(host, path).await.map_err(|e| e.to_string())?;
+    withOpenDataset(database, path, node, action).await
 }
 
 /// Use one opened definition for the catalog manifest, table inventory and the retained baseline.
 #[allow(non_snake_case)]
-fn withOpenDataset<R>(database: Database, path: &str, node: &str,
-    action: impl FnOnce(crate::Transaction::SqlDataset<'_>) -> Result<R, String>) -> Result<R, String> {
+async fn withOpenDataset<R>(database: Database, path: &str, node: &str,
+    action: impl for<'a> AsyncFnOnce(crate::Transaction::SqlDataset<'a>) -> Result<R, String>) -> Result<R, String> {
     let store = database.store;
     let mut tables = vec!["_operit_versions".to_owned(), "_operit_merge_map".into(), "_operit_merge_names".into(), "_operit_tables".into()];
     tables.extend(if database.kind == StorageKind::Objects {
         vec!["_operit_values".into()]
     } else {
-        store.queryRows(BUSINESS_TABLES, vec![]).map_err(|e| e.to_string())?.iter()
+        store.queryRows(BUSINESS_TABLES, vec![]).await.map_err(|e| e.to_string())?.iter()
             .map(|row| row.get::<_, String>(0).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?
     });
     let names = tables.iter().map(String::as_str).collect::<Vec<_>>();
@@ -1544,22 +1610,22 @@ fn withOpenDataset<R>(database: Database, path: &str, node: &str,
         node: node.into(), tables: &names,
         cleanup: "DELETE FROM _operit_dirty",
         migrations: &[], restore_schema: Some(restoreSnapshotSchema),
-        revisions: "SELECT origin || ':' || sequence,created_at,origin,sequence FROM _operit_log UNION ALL SELECT id,business_time,origin,sequence FROM _operit_compacted" })
+        revisions: "SELECT origin || ':' || sequence,created_at,origin,sequence FROM _operit_log UNION ALL SELECT id,business_time,origin,sequence FROM _operit_compacted" }).await
 }
 
 /// Every catalog access performs the same identity checks and internal migrations as a plugin open.
-fn openSyncedDatabase(host: Arc<dyn RuntimeSqliteHost>, path: &str) -> Result<Database, SqliteStoreError> {
-    let row = catalog(host.clone())?.queryOne("SELECT path,owner,kind,sync,merge FROM plugin_databases WHERE path=?1 AND sync=1", vec![SqliteValue::Text(path.into())])?
+async fn openSyncedDatabase(host: Arc<dyn RuntimeSqliteHost>, path: &str) -> Result<Database, SqliteStoreError> {
+    let row = catalog(host.clone()).await?.queryOne("SELECT path,owner,kind,sync,merge FROM plugin_databases WHERE path=?1 AND sync=1", vec![SqliteValue::Text(path.into())]).await?
         .ok_or_else(|| failure("Unknown synchronized plugin database"))?;
     let manifest = manifestRow(row)?;
-    openDatabase(host, &manifest, String::new())
+    openDatabase(host, &manifest, String::new()).await
 }
 
 /// A complete dataset declaration lets file correction provision an absent peer database.
 /// It carries schema and ownership, without manufacturing a business transaction.
-pub fn snapshotDefinition(host: Arc<dyn RuntimeSqliteHost>, path: &str) -> Result<Value, SqliteStoreError> {
-    let database = openSyncedDatabase(host, path)?;
-    let tables = database.store.transaction(snapshotTables)?;
+pub async fn snapshotDefinition(host: Arc<dyn RuntimeSqliteHost>, path: &str) -> Result<Value, SqliteStoreError> {
+    let database = openSyncedDatabase(host, path).await?;
+    let tables = database.store.runTransaction(snapshotTables).await?;
     Ok(serde_json::json!({"manifest":database.manifest(),"tables":tables}))
 }
 
@@ -1575,15 +1641,15 @@ fn snapshotTables(tx: &mut SqliteTransaction<'_>) -> Result<Vec<StorageTable>, S
 }
 
 /// Provisions only the database identity; schema and rows are restored atomically after CAS.
-pub fn provisionSnapshotDatabase(host: Arc<dyn RuntimeSqliteHost>, storage: Arc<dyn RuntimeStorageHost>, path: &str, definition: Value) -> Result<(), SqliteStoreError> {
+pub async fn provisionSnapshotDatabase(host: Arc<dyn RuntimeSqliteHost>, storage: Arc<dyn RuntimeStorageHost>, path: &str, definition: Value) -> Result<(), SqliteStoreError> {
     let manifest = decodeManifest(definition["manifest"].clone())?;
     if manifest.path != path || resolveStoragePath(path).map_err(failure)? != path || !manifest.sync
         || runtimeStorageOwnership(path).map_err(failure)? != RuntimeStorageOwnership::Space
         || storageNamespace(path).map_err(failure)? != manifest.owner {
         return Err(failure("Invalid shared snapshot identity"));
     }
-    openDatabase(host.clone(), &manifest, String::new())?;
-    registerDatabase(host, &manifest)?;
+    openDatabase(host.clone(), &manifest, String::new()).await?;
+    registerDatabase(host, &manifest).await?;
     registerFile(storage, &manifest)
 }
 
@@ -1618,28 +1684,30 @@ fn restoreSnapshotSchema(tx: &mut SqliteTransaction<'_>, definition: &Value) -> 
 }
 
 /// Blob roots include temporarily disabled databases: their current initializers remain durable.
-pub fn blobDatasetPaths(host: Arc<dyn RuntimeSqliteHost>) -> Result<Vec<String>, SqliteStoreError> {
-    catalog(host)?.queryRows("SELECT path FROM plugin_databases ORDER BY path", vec![])?.iter().map(|row|row.get(0)).collect()
+pub async fn blobDatasetPaths(host: Arc<dyn RuntimeSqliteHost>) -> Result<Vec<String>, SqliteStoreError> {
+    catalog(host).await?.queryRows("SELECT path FROM plugin_databases ORDER BY path", vec![]).await?.iter().map(|row|row.get(0)).collect()
 }
 
-pub fn syncDatasetPaths(host: Arc<dyn RuntimeSqliteHost>) -> Result<Vec<String>, SqliteStoreError> {
-    catalog(host)?.queryRows("SELECT path FROM plugin_databases WHERE sync=1 ORDER BY path", vec![])?.iter().map(|row|row.get(0)).collect()
+/// Lists the catalog owners eligible for synchronized database operations.
+pub async fn syncDatasetPaths(host: Arc<dyn RuntimeSqliteHost>) -> Result<Vec<String>, SqliteStoreError> {
+    catalog(host).await?.queryRows("SELECT path FROM plugin_databases WHERE sync=1 ORDER BY path", vec![]).await?.iter().map(|row|row.get(0)).collect()
 }
 
 
 
-pub fn syncSnapshot(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str) -> Result<crate::Transaction::Snapshot, String> {
-    withSyncDataset(host, path, node, |dataset| dataset.snapshot())
+/// Reads the complete synchronized snapshot of one catalog-owned database.
+pub async fn syncSnapshot(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str) -> Result<crate::Transaction::Snapshot, String> {
+    withSyncDataset(host, path, node, async move |dataset| dataset.snapshot().await).await
 }
 
 /// Reads applied identities without materializing plugin records.
-pub fn syncCoverage(host: Arc<dyn RuntimeSqliteHost>, path: &str) -> Result<BTreeSet<String>, String> {
-    withSyncDataset(host, path, "", |dataset| dataset.coverage())
+pub async fn syncCoverage(host: Arc<dyn RuntimeSqliteHost>, path: &str) -> Result<BTreeSet<String>, String> {
+    withSyncDataset(host, path, "", async move |dataset| dataset.coverage().await).await
 }
 
 /// Reads the indexed current state without constructing a complete SQL snapshot.
-pub fn syncManifest(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str) -> Result<crate::Transaction::Manifest, String> {
-    withSyncDataset(host, path, node, |dataset| dataset.manifest(validateSnapshotSchema))
+pub async fn syncManifest(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str) -> Result<crate::Transaction::Manifest, String> {
+    withSyncDataset(host, path, node, async move |dataset| dataset.manifest(validateSnapshotSchema).await).await
 }
 
 /// Validates declared synchronized tables independently of their business row payloads.
@@ -1685,56 +1753,62 @@ pub fn snapshotContentSummary(snapshot: &crate::Transaction::Snapshot) -> Result
 
 /// Preserve the declared database shape and all live edits while expiring applied SQL payloads.
 #[allow(non_snake_case)]
-pub fn sealExpiredTransactions(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str, cutoff: i64) -> Result<bool, String> {
-    let database = openSyncedDatabase(host, path).map_err(|e| e.to_string())?;
+pub async fn sealExpiredTransactions(host: Arc<dyn RuntimeSqliteHost>, path: &str, node: &str, cutoff: i64) -> Result<bool, String> {
+    let database = openSyncedDatabase(host, path).await.map_err(|e| e.to_string())?;
     let manifest = database.manifest();
-    withOpenDataset(database, path, node, |dataset| dataset.seal_expired(cutoff,
+    withOpenDataset(database, path, node, async move |dataset| dataset.seal_expired(cutoff,
         "SELECT origin || ':' || sequence,origin,sequence,created_at FROM _operit_log WHERE created_at<=?1",
         "DELETE FROM _operit_log WHERE created_at<=?1",
-        |tx| Ok(Some(serde_json::json!({"manifest":manifest,"tables":snapshotTables(tx)?})))))
+        move |tx| Ok(Some(serde_json::json!({"manifest":manifest,"tables":snapshotTables(tx)?})))).await).await
 }
 
 /// Restores the source declaration and data as one authoritative baseline.
-pub fn repairSyncedSnapshot(host: Arc<dyn RuntimeSqliteHost>, expected: &str, source: &crate::Transaction::Snapshot, node: &str, definition: &Value) -> Result<bool, String> {
-    withSyncDataset(host, &source.data.owner.path, node, |dataset| dataset.repair_with(expected, source, Some(definition.clone()), |tx,snapshot| {
-        reconcileInitialization(tx, snapshot, None)
-    }))
+pub async fn repairSyncedSnapshot(host: Arc<dyn RuntimeSqliteHost>, expected: &str, source: &crate::Transaction::Snapshot, node: &str, definition: &Value) -> Result<bool, String> {
+    withSyncDataset(host, &source.data.owner.path, node, async move |dataset| {
+        let observer = observeRecordInvalidation(dataset.store).await.map_err(|error| error.to_string())?;
+        let notices = CommitNotices::new();
+        notices.scope(dataset.repair_with(expected, source, Some(definition.clone()), move |tx, snapshot| {
+            reconcileInitialization(tx, snapshot, None)?;
+            afterCommit(move || drop(observer));
+            Ok(())
+        })).await
+    }).await
 }
 
 /// Inventories outgoing transactions without decoding database payloads or assuming contiguous sequences.
-pub fn operationIdsSince<K: SyncOperationKnowledge>(
+pub async fn operationIdsSince<K: SyncOperationKnowledge>(
     host: Arc<dyn RuntimeSqliteHost>, clock: &K,
 ) -> Result<(BTreeSet<String>, Vec<String>), SqliteStoreError> {
     let mut ids = BTreeSet::new();
     let mut errors = Vec::new();
-    for row in catalog(host.clone())?.queryRows("SELECT path FROM plugin_databases WHERE sync=1", Vec::new())? {
+    for row in catalog(host.clone()).await?.queryRows("SELECT path FROM plugin_databases WHERE sync=1", Vec::new()).await? {
         let path: String = row.get(0)?;
-        let result = (|| -> Result<(), SqliteStoreError> {
-            let store = openSyncedDatabase(host.clone(), &path)?.store;
-            crate::Transaction::compaction::prepare(&store)?;
-            for row in store.queryRows("SELECT origin,sequence FROM _operit_log WHERE outgoing=1", Vec::new())? {
+        let result = async {
+            let store = openSyncedDatabase(host.clone(), &path).await?.store;
+            crate::Transaction::compaction::prepare(&store).await?;
+            for row in store.queryRows("SELECT origin,sequence FROM _operit_log WHERE outgoing=1", Vec::new()).await? {
                 let origin: String = row.get(0)?;
                 let sequence: i64 = row.get(1)?;
                 if !clock.containsSequence(&origin, sequence) { ids.insert(format!("{origin}:{sequence}")); }
             }
-            if let Some((id,_,_)) = crate::Transaction::compaction::initialization_for_peer(&store, clock, None)? {
+            if let Some((id,_,_)) = crate::Transaction::compaction::initialization_for_peer(&store, clock, None).await? {
                 ids.insert(id);
             }
-            Ok(())
-        })();
+            Ok::<_, SqliteStoreError>(())
+        }.await;
         if let Err(error) = result { errors.push(format!("inventory path={path}: {error}")); }
     }
     Ok((ids, errors))
 }
 
 /// Exports bounded record transactions directly from database outboxes without copying database bytes.
-pub fn operationsSince<K: SyncOperationKnowledge>(
+pub async fn operationsSince<K: SyncOperationKnowledge>(
     host: Arc<dyn RuntimeSqliteHost>,
     clock: &K,
     domains: &[String],
     limit: usize,
 ) -> Result<Vec<SyncOperation>, SqliteStoreError> {
-    operationsSinceWithBudget(host, clock, domains, limit, usize::MAX)
+    operationsSinceWithBudget(host, clock, domains, limit, usize::MAX).await
 }
 
 /// Exports one byte-bounded page of record transactions.
@@ -1744,14 +1818,14 @@ pub fn operationsSince<K: SyncOperationKnowledge>(
 /// `limit × origins` operations before the page is truncated. The first
 /// operation is always kept even when it alone exceeds `maxBytes`: the send path
 /// reports an operation that cannot fit any message instead of stalling here.
-pub fn operationsSinceWithBudget<K: SyncOperationKnowledge>(
+pub async fn operationsSinceWithBudget<K: SyncOperationKnowledge>(
     host: Arc<dyn RuntimeSqliteHost>,
     clock: &K,
     domains: &[String],
     limit: usize,
     maxBytes: usize,
 ) -> Result<Vec<SyncOperation>, SqliteStoreError> {
-    let (operations, errors) = exportWithBudget(host, clock, domains, limit, maxBytes)?;
+    let (operations, errors) = exportWithBudget(host, clock, domains, limit, maxBytes).await?;
     if !errors.is_empty() {
         return Err(failure(errors.join("; ")));
     }
@@ -1759,21 +1833,21 @@ pub fn operationsSinceWithBudget<K: SyncOperationKnowledge>(
 }
 
 /// Discovers and exports each database independently while preserving unavailable stores as explicit errors.
-pub fn exportWithBudget<K: SyncOperationKnowledge>(
+pub async fn exportWithBudget<K: SyncOperationKnowledge>(
     host: Arc<dyn RuntimeSqliteHost>,
     clock: &K,
     domains: &[String],
     limit: usize,
     maxBytes: usize,
 ) -> Result<(Vec<SyncOperation>, Vec<String>), SqliteStoreError> {
-    let (planned, mut errors) = planOperationsSince(host, clock, domains, limit)?;
-    let (operations, failures) = crate::SyncOperationStore::readPlannedSyncOperations(planned, limit, maxBytes, Ok).map_err(failure)?;
+    let (planned, mut errors) = planOperationsSince(host, clock, domains, limit).await?;
+    let (operations, failures) = crate::SyncOperationStore::readPlannedSyncOperations(planned, limit, maxBytes, async |operation| Ok(operation)).await.map_err(failure)?;
     errors.extend(failures);
     Ok((operations, errors))
 }
 
 /// Plans database outbox identities before the combined page reads any payload.
-pub fn planOperationsSince<K: SyncOperationKnowledge>(
+pub async fn planOperationsSince<K: SyncOperationKnowledge>(
     host: Arc<dyn RuntimeSqliteHost>, clock: &K, domains: &[String], limit: usize,
 ) -> Result<(Vec<crate::SyncOperationStore::PlannedSyncOperation>, Vec<String>), SqliteStoreError> {
     if !domains.is_empty()
@@ -1786,22 +1860,22 @@ pub fn planOperationsSince<K: SyncOperationKnowledge>(
     let mut stores = Vec::new();
     let mut planned = Vec::new();
     let mut errors = Vec::new();
-    for row in catalog(host.clone())?.queryRows(
+    for row in catalog(host.clone()).await?.queryRows(
         "SELECT path FROM plugin_databases WHERE sync=1 ORDER BY path",
         Vec::new(),
-    )? {
+    ).await? {
         let path: String = row.get(0)?;
-        let result = (|| -> Result<_, SqliteStoreError> {
-            let store = openSyncedDatabase(host.clone(), &path)?.store;
-            crate::Transaction::compaction::prepare(&store)?;
+        let result = async {
+            let store = openSyncedDatabase(host.clone(), &path).await?.store;
+            crate::Transaction::compaction::prepare(&store).await?;
             let mut entries = Vec::new();
-            if let Some((_,origin,sequence)) = crate::Transaction::compaction::initialization_for_peer(&store, clock, Some(&path))? {
+            if let Some((_,origin,sequence)) = crate::Transaction::compaction::initialization_for_peer(&store, clock, Some(&path)).await? {
                 entries.push((None,origin,sequence,stores.len()));
             }
             for row in store.queryRows(
                 "SELECT DISTINCT origin FROM _operit_log WHERE outgoing=1",
                 Vec::new(),
-            )? {
+            ).await? {
                 let origin: String = row.get(0)?;
                 let mut cursor = clock.sequenceFor(&origin);
                 let mut missing = 0usize;
@@ -1812,7 +1886,7 @@ pub fn planOperationsSince<K: SyncOperationKnowledge>(
                     let rows = store.queryRows(
                         "SELECT sequence,created_at FROM _operit_log WHERE origin=?1 AND sequence>=?2 AND outgoing=1 ORDER BY sequence LIMIT ?3",
                         vec![SqliteValue::Text(origin.clone()), SqliteValue::Integer(next), SqliteValue::Integer(limit.min(256) as i64)],
-                    )?;
+                    ).await?;
                     if rows.is_empty() {
                         break;
                     }
@@ -1834,8 +1908,8 @@ pub fn planOperationsSince<K: SyncOperationKnowledge>(
                     }
                 }
             }
-            Ok((store, entries))
-        })();
+            Ok::<_, SqliteStoreError>((store, entries))
+        }.await;
         match result {
             Ok((store, entries)) => {
                 stores.push((path, store));
@@ -1849,7 +1923,7 @@ pub fn planOperationsSince<K: SyncOperationKnowledge>(
     for (createdAt, origin, sequence, storeIndex) in planned.into_iter().take(limit) {
         let (path, store) = &stores[storeIndex];
         let Some(createdAt) = createdAt else {
-            match readInitialization(store).and_then(|operation| operation.ok_or_else(||failure("Missing initialization"))) {
+            match readInitialization(store).await.and_then(|operation| operation.ok_or_else(||failure("Missing initialization"))) {
                 Ok(operation) => operations.push(crate::SyncOperationStore::PlannedSyncOperation::ready(operation)),
                 Err(error) => errors.push(format!("export path={path} origin={origin} sequence={sequence}: {error}")),
             }
@@ -1859,23 +1933,23 @@ pub fn planOperationsSince<K: SyncOperationKnowledge>(
         operations.push(crate::SyncOperationStore::PlannedSyncOperation {
             sqlInitialization: false, id: format!("{origin}:{sequence}"), revision: crate::Transaction::Revision {
                 createdAt, originDeviceId: origin.clone(), sequence,
-            }, read: Box::new(move |_| {
+            }, read: Box::new(move |_| Box::pin(async move {
                 let row = store.queryOne("SELECT payload FROM _operit_log WHERE origin=?1 AND sequence=?2",
-                    vec![SqliteValue::Text(origin.clone()),SqliteValue::Integer(sequence)]).map_err(|error|error.to_string())?
+                    vec![SqliteValue::Text(origin.clone()),SqliteValue::Integer(sequence)]).await.map_err(|error|error.to_string())?
                     .ok_or("Missing synchronization payload")?;
                 let payload: String = row.get(0).map_err(|error|error.to_string())?;
                 Ok(Some(storageOperation(&origin, sequence, createdAt, serde_json::from_str(&payload).map_err(|error|error.to_string())?)))
-            }),
+            })),
         });
     }
     Ok((operations, errors))
 }
 
 /// Marks pre-join database outboxes unexportable while retaining actual user data.
-pub fn prepareSpaceJoin(host: Arc<dyn RuntimeSqliteHost>) -> Result<(), SqliteStoreError> {
-    for manifest in manifests(host.clone())?.into_iter().filter(|m| m.sync) {
+pub async fn prepareSpaceJoin(host: Arc<dyn RuntimeSqliteHost>) -> Result<(), SqliteStoreError> {
+    for manifest in manifests(host.clone()).await?.into_iter().filter(|m| m.sync) {
         SqliteStore::openWithHost(host.clone(), &manifest.path)?
-            .execute("UPDATE _operit_log SET outgoing=0 WHERE origin IN (SELECT origin FROM _operit_origins)", Vec::new())?;
+            .execute("UPDATE _operit_log SET outgoing=0 WHERE origin IN (SELECT origin FROM _operit_origins)", Vec::new()).await?;
     }
     Ok(())
 }
@@ -2676,7 +2750,8 @@ fn rememberPayloadNames(tx: &mut SqliteTransaction<'_>, kind: StorageKind, descr
 }
 
 /// Assigns unique names in UUID order while retaining every entity's original requested name.
-fn reconcileMergeNames(tx: &mut SqliteTransaction<'_>, kind: StorageKind, descriptor: &StorageMergeDescriptor) -> Result<(), SqliteStoreError> {
+fn reconcileMergeNames(tx: &mut SqliteTransaction<'_>, kind: StorageKind, descriptor: &StorageMergeDescriptor) -> Result<bool, SqliteStoreError> {
+    let mut changed = false;
     for entity in &descriptor.entities {
         let Some(field) = &entity.name_column else { continue; };
         let collection = MergeCollection::open(tx, kind, &entity.collection)?;
@@ -2695,10 +2770,11 @@ fn reconcileMergeNames(tx: &mut SqliteTransaction<'_>, kind: StorageKind, descri
             if collection.text(&value, field)? != name {
                 collection.mapText(&mut value, field, &mut |_| Ok(name.clone()))?;
                 collection.write(tx, &key, Some(&value))?;
+                changed = true;
             }
         }
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// Resolves one target identifier through pending mappings, persisted mappings or preference remaps.
@@ -2905,12 +2981,13 @@ fn reconcileLocalReferences(
     tx: &mut SqliteTransaction<'_>, kind: StorageKind,
     descriptor: &StorageMergeDescriptor,
     preferenceReferences: &BTreeMap<String, String>,
-) -> Result<(), SqliteStoreError> {
+) -> Result<bool, SqliteStoreError> {
+    let mut changed = false;
     for entity in &descriptor.entities {
         let collection = MergeCollection::open(tx, kind, &entity.collection)?;
         for (key, _) in collection.read(tx)? {
             let canonical = resolveEntityKey(tx, entity, &key, &BTreeMap::new(), preferenceReferences)?;
-            if canonical != key { rekeyEntity(tx, kind, descriptor, entity, &key, &canonical, "preferences")?; }
+            if canonical != key { rekeyEntity(tx, kind, descriptor, entity, &key, &canonical, "preferences")?; changed = true; }
         }
     }
     let mut references = BTreeMap::<String, Vec<&StorageMergeReference>>::new();
@@ -2925,14 +3002,14 @@ fn reconcileLocalReferences(
                 collection.mapText(&mut value, &reference.column, &mut |value|
                     resolveMergeReference(tx, reference, value, &BTreeMap::new(), preferenceReferences))?;
             }
-            if value != original { collection.write(tx, &key, Some(&value))?; }
+            if value != original { collection.write(tx, &key, Some(&value))?; changed = true; }
         }
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// Reconciles one registered owner after preference identity canonicalization.
-pub fn reconcilePreferenceReferences(
+pub async fn reconcilePreferenceReferences(
     host: Arc<dyn RuntimeSqliteHost>,
     path: &str,
     preferenceReferences: &BTreeMap<String, String>,
@@ -2940,10 +3017,10 @@ pub fn reconcilePreferenceReferences(
     if preferenceReferences.is_empty() {
         return Ok(());
     }
-    let row = catalog(host.clone())?.queryOne(
+    let row = catalog(host.clone()).await?.queryOne(
         "SELECT kind,merge FROM plugin_databases WHERE path=?1 AND sync=1",
         vec![SqliteValue::Text(path.into())],
-    )?.ok_or_else(|| failure("Unknown synchronized plugin database"))?;
+    ).await?.ok_or_else(|| failure("Unknown synchronized plugin database"))?;
     let kind = match row.get::<_, String>(0)?.as_str() {
         "sqlite" => StorageKind::Sqlite,
         "objects" => StorageKind::Objects,
@@ -2951,12 +3028,13 @@ pub fn reconcilePreferenceReferences(
     };
     let Some(descriptor) = row.get::<_, Option<String>>(1)? else { return Ok(()); };
     let descriptor = decodeMergeDescriptor(serde_json::from_str(&descriptor).map_err(|e|failure(e.to_string()))?)?;
-    SqliteStore::openWithHost(host, path)?.transaction(|tx| {
-        reconcileLocalReferences(tx, kind, &descriptor, preferenceReferences)?;
-        recordPreferenceAliases(tx, preferenceReferences)?;
+    let preferenceReferences = preferenceReferences.clone();
+    SqliteStore::openWithHost(host, path)?.runTransactionWithCommit(move |tx| {
+        let changed = reconcileLocalReferences(tx, kind, &descriptor, &preferenceReferences)?;
+        recordPreferenceAliases(tx, &preferenceReferences)?;
         tx.execute("DELETE FROM _operit_dirty", Vec::new())?;
-        Ok(())
-    })
+        Ok(((), changed))
+    }, notifyRecordCommit).await
 }
 
 /// Heals rows written under identities that a completed merge aliased away.
@@ -3020,69 +3098,80 @@ pub fn syncDatasetPath(operation: &SyncOperation) -> Result<String, SqliteStoreE
 }
 
 /// Applies one remote transaction with Core-validated entity and reference declarations.
-pub fn applyOperation(
+pub async fn applyOperation(
     host: Arc<dyn RuntimeSqliteHost>,
     storage: Arc<dyn RuntimeStorageHost>,
-    operation: &SyncOperation,
+    operation: SyncOperation,
     preferences: &BTreeMap<String, String>,
 ) -> Result<(), SqliteStoreError> {
-    applyOperations(host, storage, std::slice::from_ref(operation), preferences)
+    applyOperations(host, storage, vec![operation], preferences).await
 }
 
 /// Commits adjacent transactions for one manifest together, preserving initialization boundaries.
-pub fn applyOperations(
+pub async fn applyOperations(
     host: Arc<dyn RuntimeSqliteHost>, storage: Arc<dyn RuntimeStorageHost>,
-    operations: &[SyncOperation], preferences: &BTreeMap<String, String>,
+    operations: Vec<SyncOperation>, preferences: &BTreeMap<String, String>,
 ) -> Result<(), SqliteStoreError> {
-    let mut remaining = operations;
-    while let Some(operation) = remaining.first() {
+    let mut remaining = operations.into_iter().peekable();
+    let preferences = Arc::new(preferences.clone());
+    while let Some(operation) = remaining.next() {
         if operation.domain == PLUGIN_STORAGE_SYNC_DOMAIN && operation.operation == "initialize" && operation.entityType == "initialization" {
-            applyInitialization(host.clone(), storage.clone(), operation, preferences)?;
-            remaining = &remaining[1..];
+            applyInitialization(host.clone(), storage.clone(), operation, &preferences).await?;
             continue;
         }
-        let manifest = &operation.payload["manifest"];
-        let count = remaining.iter().take_while(|operation| operation.operation != "initialize"
-            && &operation.payload["manifest"] == manifest).count().max(1);
-        let batch = &remaining[..count];
-        let payloads = batch.iter().map(validateRemoteOperation).collect::<Result<Vec<_>, _>>()?;
-        let manifest = &payloads[0].manifest;
-        let database = openDatabase(host.clone(), manifest, String::new())?;
-        registerDatabase(host.clone(), manifest)?;
-        registerFile(storage.clone(), manifest)?;
-        database.store.transaction(|tx| {
-            reconcileIncomingPreferences(tx, &database, preferences)?;
-            for (operation, payload) in batch.iter().zip(&payloads) {
-                applyIncrementalOperation(tx, &database, operation, payload, preferences)?;
+        let manifest = validateRemoteOperation(&operation)?;
+        let mut batch = vec![operation];
+        while remaining.peek().is_some_and(|next| next.operation != "initialize"
+            && next.payload["manifest"] == batch[0].payload["manifest"])
+        {
+            let next = remaining.next().expect("peeked plugin transaction");
+            validateRemoteOperation(&next)?;
+            batch.push(next);
+        }
+        let database = openDatabase(host.clone(), &manifest, String::new()).await?;
+        registerDatabase(host.clone(), &manifest).await?;
+        registerFile(storage.clone(), &manifest)?;
+        let preferences = preferences.clone();
+        let store = database.store.clone();
+        store.runTransactionWithCommit(move |tx| {
+            let mut changed = reconcileIncomingPreferences(tx, &database, &preferences)?;
+            for operation in batch {
+                changed |= applyIncrementalOperation(tx, &database, &operation, &preferences)?;
             }
-            Ok(())
-        })?;
-        remaining = &remaining[count..];
+            Ok(((), changed))
+        }, notifyRecordCommit).await?;
     }
     Ok(())
 }
 
 /// Installs one complete baseline before subsequent incremental transactions.
-fn applyInitialization(
+async fn applyInitialization(
     host: Arc<dyn RuntimeSqliteHost>, storage: Arc<dyn RuntimeStorageHost>,
-    operation: &SyncOperation, preferences: &BTreeMap<String, String>,
+    operation: SyncOperation, preferences: &BTreeMap<String, String>,
 ) -> Result<(), SqliteStoreError> {
-            let initialization=if crate::RuntimeFileSyncStore::RuntimeFileSyncStore::requiredBlob(operation).map_err(failure)?.is_some() {
-                crate::RuntimeFileSyncStore::RuntimeFileSyncStore::new(storage.clone(),"runtime/sync").sqlInitializationForInstall(operation).map_err(failure)?
-            } else { crate::Transaction::compaction::Initialization::decode(operation).map_err(failure)?.ok_or_else(||failure("Missing initialization"))? };
+            let initialization=if crate::RuntimeFileSyncStore::RuntimeFileSyncStore::requiredBlob(&operation).map_err(failure)?.is_some() {
+                crate::RuntimeFileSyncStore::RuntimeFileSyncStore::new(storage.clone(),"runtime/sync").sqlInitializationForInstall(&operation).await.map_err(failure)?
+            } else { crate::Transaction::compaction::Initialization::decode(&operation).map_err(failure)?.ok_or_else(||failure("Missing initialization"))? };
             let path = initialization.data.owner.path.clone();
             let definition = initialization.definition.clone().ok_or_else(||failure("Missing database definition for initialization"))?;
-            provisionSnapshotDatabase(host.clone(),storage,&path,definition.clone())?;
+            provisionSnapshotDatabase(host.clone(),storage,&path,definition.clone()).await?;
             let manifest = decodeManifest(definition["manifest"].clone())?;
-            let database = openDatabase(host.clone(),&manifest,String::new())?;
-            withSyncDataset(host,&path,"",|dataset|dataset.receive_validated_initialization(operation,initialization,|tx,snapshot| {
-                reconcileInitialization(tx,snapshot,Some((&database,preferences)))
-            })).map_err(failure)?;
+            let database = openDatabase(host.clone(),&manifest,String::new()).await?;
+            let preferences = preferences.clone();
+            withSyncDataset(host, &path, "", async move |dataset| {
+                let observer = observeRecordInvalidation(dataset.store).await.map_err(|error| error.to_string())?;
+                let notices = CommitNotices::new();
+                notices.scope(dataset.receive_validated_initialization(operation, initialization, move |tx, snapshot| {
+                    reconcileInitialization(tx, snapshot, Some((&database, &preferences)))?;
+                    afterCommit(move || drop(observer));
+                    Ok(())
+                })).await
+            }).await.map_err(failure)?;
     Ok(())
 }
 
 /// Validates the immutable envelope and owner contract before opening a write transaction.
-fn validateRemoteOperation(operation: &SyncOperation) -> Result<Payload, SqliteStoreError> {
+fn validateRemoteOperation(operation: &SyncOperation) -> Result<Manifest, SqliteStoreError> {
     if operation.domain != PLUGIN_STORAGE_SYNC_DOMAIN
         || operation.entityType != "transaction"
         || operation.operation != "commit"
@@ -3094,7 +3183,7 @@ fn validateRemoteOperation(operation: &SyncOperation) -> Result<Payload, SqliteS
     {
         return Err(failure("Invalid plugin storage sync envelope"));
     }
-    let payload = decodePayload(operation.payload.clone())?;
+    let payload = decodePayload(&operation.payload)?;
     if !payload.manifest.sync {
         return Err(failure("Remote storage must declare synchronization"));
     }
@@ -3119,32 +3208,35 @@ fn validateRemoteOperation(operation: &SyncOperation) -> Result<Payload, SqliteS
             "Remote storage origin does not match its database path and epoch",
         ));
     }
-    Ok(payload)
+    Ok(payload.manifest)
 }
 
 /// Applies one verified original and its receipt inside the owner's shared SQL transaction.
 fn applyIncrementalOperation(tx: &mut SqliteTransaction<'_>, database: &Database,
-    operation: &SyncOperation, payload: &Payload, preferences: &BTreeMap<String, String>,
-) -> Result<(), SqliteStoreError> {
-        if crate::Transaction::compaction::retired(tx.raw(), operation)? { return Ok(()); }
+    operation: &SyncOperation, preferences: &BTreeMap<String, String>,
+) -> Result<bool, SqliteStoreError> {
+        if crate::Transaction::compaction::retired(tx.raw(), operation)? { return Ok(false); }
         if let Some(row) = tx.queryOne("SELECT payload,created_at FROM _operit_log WHERE origin=?1 AND sequence=?2",vec![SqliteValue::Text(operation.originDeviceId.clone()),SqliteValue::Integer(operation.sequence)])? {
-            let recorded: Value = serde_json::from_str(&row.get::<_,String>(0)?).map_err(|e|failure(e.to_string()))?;
-            if recorded != operation.payload || row.get::<_,i64>(1)? != operation.createdAt { return Err(failure("Remote operation identity has conflicting content")); }
-            return Ok(());
+            let recorded: String = row.get(0)?;
+            let encoded = serde_json::to_string(&operation.payload).map_err(|e| failure(e.to_string()))?;
+            let same = recorded == encoded || serde_json::from_str::<Value>(&recorded).map_err(|e| failure(e.to_string()))? == operation.payload;
+            if !same || row.get::<_,i64>(1)? != operation.createdAt { return Err(failure("Remote operation identity has conflicting content")); }
+            return Ok(false);
         }
         if crate::Transaction::covered_by_initialization(tx, operation)? {
             crate::Transaction::compaction::seal(tx.raw(),operation)?;
-            return Ok(());
+            return Ok(false);
         }
-        {
-            applyRecordedPayload(tx, &database, &payload, operation, preferences)?;
-        }
-        tx.execute("INSERT INTO _operit_log(origin,sequence,created_at,payload,outgoing) VALUES(?1,?2,?3,?4,1) ON CONFLICT(origin,sequence) DO NOTHING",vec![SqliteValue::Text(operation.originDeviceId.clone()),SqliteValue::Integer(operation.sequence),SqliteValue::Integer(operation.createdAt),SqliteValue::Text(serde_json::to_string(&operation.payload).map_err(|e|failure(e.to_string()))?)])?;
-        compactRecord(tx, operation)?;
-        Ok(())
+        let payload = decodePayload(&operation.payload)?;
+        let scopes = recordScopes(&payload)?;
+        applyRecordedPayload(tx, database, payload, operation, preferences)?;
+        let encoded = serde_json::to_string(&operation.payload).map_err(|e| failure(e.to_string()))?;
+        tx.execute("INSERT INTO _operit_log(origin,sequence,created_at,payload,outgoing) VALUES(?1,?2,?3,?4,1) ON CONFLICT(origin,sequence) DO NOTHING",vec![SqliteValue::Text(operation.originDeviceId.clone()),SqliteValue::Integer(operation.sequence),SqliteValue::Integer(operation.createdAt),SqliteValue::Text(encoded)])?;
+        compactRecordWithScopes(tx, operation, scopes)?;
+        Ok(true)
 }
 
-fn applyRecordedPayload(tx: &mut SqliteTransaction<'_>, database: &Database, payload: &Payload,
+fn applyRecordedPayload(tx: &mut SqliteTransaction<'_>, database: &Database, mut payload: Payload,
     operation: &SyncOperation, preferences: &BTreeMap<String,String>) -> Result<(),SqliteStoreError> {
             if payload.tables.len() > 1000 {return Err(failure("Remote transaction exceeds table declaration limit"));}
             let mut tableNames=BTreeSet::new();
@@ -3153,7 +3245,6 @@ fn applyRecordedPayload(tx: &mut SqliteTransaction<'_>, database: &Database, pay
                 if !tableNames.insert(&table.name) {return Err(failure("Duplicate remote table declaration"));}
                 defineTable(tx,table)?;
             }
-            let mut payload = payload.clone();
             projectHistoricalRows(tx, &mut payload)?;
             payload.manifest.merge = database.merge.clone();
             let mut identities_changed = false;
@@ -3218,8 +3309,8 @@ fn reconcileInitialization(tx: &mut SqliteTransaction<'_>, snapshot: &crate::Tra
         reconcileIncomingPreferences(tx, database, preferences)?;
         let retained = crate::Transaction::ordered(retained, |op| &op.opId, crate::Transaction::Revision::fromOperation).map_err(failure)?;
         for operation in retained {
-            let payload = decodePayload(operation.payload.clone())?;
-            applyRecordedPayload(tx,database,&payload,&operation,preferences)?;
+            let payload = decodePayload(&operation.payload)?;
+            applyRecordedPayload(tx,database,payload,&operation,preferences)?;
         }
     }
     Ok(())
@@ -3227,18 +3318,20 @@ fn reconcileInitialization(tx: &mut SqliteTransaction<'_>, snapshot: &crate::Tra
 
 /// Projects newly supplied preference decisions once before applying a database batch.
 fn reconcileIncomingPreferences(tx: &mut SqliteTransaction<'_>, database: &Database,
-    preferences: &BTreeMap<String, String>) -> Result<(), SqliteStoreError> {
+    preferences: &BTreeMap<String, String>) -> Result<bool, SqliteStoreError> {
     if !preferences.is_empty() {
         if let Some(descriptor) = &database.merge {
-            reconcileLocalReferences(tx, database.kind, descriptor, preferences)?;
-            reconcileMergeNames(tx, database.kind, descriptor)?;
+            let referencesChanged = reconcileLocalReferences(tx, database.kind, descriptor, preferences)?;
+            let namesChanged = reconcileMergeNames(tx, database.kind, descriptor)?;
+            return Ok(referencesChanged || namesChanged);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
-fn readInitialization(store: &SqliteStore) -> Result<Option<SyncOperation>,SqliteStoreError> {
-    store.transaction(crate::Transaction::compaction::initialization)
+/// Reads the current initializer from the database transaction ledger.
+async fn readInitialization(store: &SqliteStore) -> Result<Option<SyncOperation>,SqliteStoreError> {
+    store.runTransaction(crate::Transaction::compaction::initialization).await
 }
 
 fn storageOperation(origin: &str, sequence: i64, created_at: i64, payload: Value) -> SyncOperation {
@@ -3248,9 +3341,13 @@ fn storageOperation(origin: &str, sequence: i64, created_at: i64, payload: Value
 }
 
 fn compactRecord(tx: &mut SqliteTransaction<'_>, operation: &SyncOperation) -> Result<(),SqliteStoreError> {
-    let payload = decodePayload(operation.payload.clone())?;
-    // Catalog merges and projections have effects beyond row replacement; their originals stay pinned.
-    let scopes = if payload.manifest.merge.is_none() && !payload.changes.is_empty() {
+    let payload = decodePayload(&operation.payload)?;
+    compactRecordWithScopes(tx, operation, recordScopes(&payload)?)
+}
+
+/// Catalog merges and projections can affect other rows, so their originals stay pinned.
+fn recordScopes(payload: &Payload) -> Result<Option<BTreeSet<String>>, SqliteStoreError> {
+    if payload.manifest.merge.is_none() && !payload.changes.is_empty() {
         let mut scopes = BTreeSet::new();
         for change in &payload.changes {
             scopes.insert(serde_json::to_string(&(&payload.manifest, &change.collection, &change.key)).map_err(|e|failure(e.to_string()))?);
@@ -3258,8 +3355,13 @@ fn compactRecord(tx: &mut SqliteTransaction<'_>, operation: &SyncOperation) -> R
         for table in &payload.tables {
             scopes.insert(serde_json::to_string(&("schema", &payload.manifest.path, table)).map_err(|e|failure(e.to_string()))?);
         }
-        Some(scopes)
-    } else { None };
+        Ok(Some(scopes))
+    } else { Ok(None) }
+}
+
+/// Records the exact original alongside the scopes derived before row projection.
+fn compactRecordWithScopes(tx: &mut SqliteTransaction<'_>, operation: &SyncOperation,
+    scopes: Option<BTreeSet<String>>) -> Result<(), SqliteStoreError> {
     for id in crate::Transaction::compaction::record(tx.raw(),operation,scopes)? {
         let (origin,sequence) = id.rsplit_once(':').ok_or_else(||failure("Invalid compacted identity"))?;
         tx.execute("DELETE FROM _operit_log WHERE origin=?1 AND sequence=?2",vec![SqliteValue::Text(origin.into()),SqliteValue::Integer(sequence.parse().map_err(|_|failure("Invalid compacted sequence"))?)])?;

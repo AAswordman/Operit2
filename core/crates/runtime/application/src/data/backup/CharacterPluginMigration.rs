@@ -38,6 +38,7 @@ pub struct CharacterMigrationData {
 
 /// Uses the production Host storage dispatcher for bounded and version-checked migration writes.
 pub struct CharacterPluginWriter {
+    // This private session owns the handles and releases them when it drops.
     session: PluginStorageSession,
     sqlite: Arc<dyn RuntimeSqliteHost>,
     storage: Arc<dyn RuntimeStorageHost>,
@@ -49,13 +50,13 @@ pub struct CharacterPluginWriter {
 
 impl CharacterPluginWriter {
     /// Opens the stable Space namespace independently of the package installation scope.
-    pub fn open(
+    pub async fn open(
         sqlite: Arc<dyn RuntimeSqliteHost>,
         storage: Arc<dyn RuntimeStorageHost>,
     ) -> Result<Self, String> {
         let directory = operit_store::ExtensionStore::ExtensionStore::spaceDataPath(PLUGIN_ID)?;
         let device_id = SyncOperationStore::new(storage.clone(), RUNTIME_SYNC_DIR_PATH)
-            .localDeviceId()
+            .localDeviceId().await
             .map_err(|error| error.to_string())?;
         let session = PluginStorageSession::default();
         let response = session
@@ -71,7 +72,7 @@ impl CharacterPluginWriter {
                     ))).map_err(|error| error.to_string())?),
                 },
                 &device_id,
-            )
+            ).await
             .map_err(|error| error.to_string())?;
         let StorageResponse::Open(response) = response else {
             return Err("Storage open returned a different operation result".to_string());
@@ -84,7 +85,7 @@ impl CharacterPluginWriter {
         for (name, merge) in declarations {
             let response = session.requestPreferences(storage.clone(), StorageRequest::OpenPreferences {
                 path: format!("{directory}/{name}.preferences.json"), merge: Some(merge),
-            }).map_err(|error| error.to_string())?;
+            }).await.map_err(|error| error.to_string())?;
             let StorageResponse::Open(response) = response else { return Err("Preference open returned an unexpected result".into()); };
             preferences.insert(name, response.handle);
         }
@@ -101,14 +102,14 @@ impl CharacterPluginWriter {
     }
 
     /// Dispatches one request and propagates the original Host error.
-    fn request(&self, request: StorageRequest) -> Result<Value, String> {
+    async fn request(&self, request: StorageRequest) -> Result<Value, String> {
         self.session
             .request(
                 self.sqlite.clone(),
                 self.storage.clone(),
                 request,
                 &self.device_id,
-            )
+            ).await
             .map_err(|error| error.to_string())
             .and_then(|response| serde_json::to_value(response).map_err(|error| error.to_string()))
     }
@@ -127,23 +128,23 @@ impl CharacterPluginWriter {
     }
 
     /// Reads an exact object entry, preserving the distinction between absence and a stored value.
-    pub fn get(&self, collection: &str, key: &str) -> Result<Option<Value>, String> {
+    pub async fn get(&self, collection: &str, key: &str) -> Result<Option<Value>, String> {
         if let Some((handle, key)) = self.preferenceLocation(collection, key) {
-            let snapshot = self.request(StorageRequest::PreferencesData { handle: handle.into() })?;
+            let snapshot = self.request(StorageRequest::PreferencesData { handle: handle.into() }).await?;
             return snapshot["values"].get(&key).map(|value| {
                 Ok(json!({"value":value,"version":serde_json::to_string(value).map_err(|error| error.to_string())?}))
             }).transpose();
         }
         let entry = self.request(StorageRequest::Get {
             handle: self.handle.clone(), collection: collection.into(), key: key.into(),
-        })?;
+        }).await?;
         Ok((!entry.is_null()).then_some(entry))
     }
 
     /// Enumerates bounded pages without reading or rewriting whole collection files.
-    pub fn list(&self, collection: &str) -> Result<Vec<Value>, String> {
+    pub async fn list(&self, collection: &str) -> Result<Vec<Value>, String> {
         if let Some((handle, prefix)) = self.preferenceLocation(collection, "") {
-            let snapshot = self.request(StorageRequest::PreferencesData { handle: handle.into() })?;
+            let snapshot = self.request(StorageRequest::PreferencesData { handle: handle.into() }).await?;
             let values = snapshot["values"].as_object().ok_or("Preference data returned invalid values")?;
             let mut result = Vec::new();
             for (key, value) in values {
@@ -161,7 +162,7 @@ impl CharacterPluginWriter {
                 collection: collection.to_string(),
                 after: after.clone(),
                 limit: 1000,
-            })?;
+            }).await?;
             let rows = page
                 .as_array()
                 .ok_or("Storage list did not return an array")?;
@@ -176,14 +177,14 @@ impl CharacterPluginWriter {
     }
 
     /// Creates one exact-version mutation rather than overwriting a newer object blindly.
-    fn mutation(
+    async fn mutation(
         &self,
         collection: &str,
         key: &str,
         value: Value,
     ) -> Result<StorageMutation, String> {
         let expected_version = self
-            .get(collection, key)?
+            .get(collection, key).await?
             .as_ref()
             .map(|entry| requiredString(entry, "version").map(ToString::to_string))
             .transpose()?;
@@ -198,7 +199,7 @@ impl CharacterPluginWriter {
     }
 
     /// Reads each preference owner or object collection once per import page.
-    fn pageMutations(&self, rows: &[(String, String, Value)]) -> Result<Vec<StorageMutation>, String> {
+    async fn pageMutations(&self, rows: &[(String, String, Value)]) -> Result<Vec<StorageMutation>, String> {
         let mut groups = BTreeMap::<&str, Vec<&str>>::new();
         for (collection, key, _) in rows {
             groups.entry(collection).or_default().push(key);
@@ -206,7 +207,7 @@ impl CharacterPluginWriter {
         let mut versions = BTreeMap::new();
         for (collection, keys) in groups {
             let current = if let Some((handle, prefix)) = self.preferenceLocation(collection, "") {
-                let snapshot = self.request(StorageRequest::PreferencesData { handle: handle.into() })?;
+                let snapshot = self.request(StorageRequest::PreferencesData { handle: handle.into() }).await?;
                 let mut current = BTreeMap::new();
                 for key in keys {
                     if let Some(value) = snapshot["values"].get(format!("{prefix}{key}")) {
@@ -216,7 +217,7 @@ impl CharacterPluginWriter {
                 }
                 current
             } else {
-                self.session.objectVersions(self.storage.clone(), &self.handle, collection, &keys)
+                self.session.objectVersions(self.storage.clone(), &self.handle, collection, &keys).await
                     .map_err(|error| error.to_string())?
             };
             versions.insert(collection, current);
@@ -229,16 +230,16 @@ impl CharacterPluginWriter {
     }
 
     /// Builds all changes against a single native snapshot and releases aborted edit tokens.
-    fn editPreferences(
+    async fn editPreferences(
         &self,
         handle: &str,
         build: impl FnOnce(&BTreeMap<String, Value>) -> Result<Vec<StoragePreferenceEdit>, String>,
     ) -> Result<(), String> {
-        let request = |op| self.session.requestPreferences(self.storage.clone(), op)
+        let request = async |op| self.session.requestPreferences(self.storage.clone(), op).await
             .map_err(|error| error.to_string());
         let StorageResponse::PreferencesBeginEdit(edit) = request(StorageRequest::PreferencesBeginEdit {
             handle: handle.into(),
-        })? else {
+        }).await? else {
             return Err("Expected preference edit snapshot".into());
         };
         let token = edit.token;
@@ -246,18 +247,18 @@ impl CharacterPluginWriter {
             Ok(edits) if !edits.is_empty() => {
                 request(StorageRequest::PreferencesFinishEdit {
                     handle: handle.into(), token, edits, schema_version: edit.snapshot.schema_version,
-                })?;
+                }).await?;
                 Ok(())
             }
             result => {
-                request(StorageRequest::PreferencesCancelEdit { handle: handle.into(), token })?;
+                request(StorageRequest::PreferencesCancelEdit { handle: handle.into(), token }).await?;
                 result.map(|_| ())
             }
         }
     }
 
     /// Publishes each preference owner through its native edit and memory through its own object transaction.
-    fn commit(&self, mutations: Vec<StorageMutation>) -> Result<(), String> {
+    async fn commit(&self, mutations: Vec<StorageMutation>) -> Result<(), String> {
         let mut owners: BTreeMap<String, Vec<(String, StorageMutation)>> = BTreeMap::new();
         let mut memory = Vec::new();
         for mutation in mutations {
@@ -274,14 +275,14 @@ impl CharacterPluginWriter {
                     edits.push(if mutation.deleted { StoragePreferenceEdit::Remove { key } } else { StoragePreferenceEdit::Set { key, value: mutation.value } });
                 }
                 Ok(edits)
-            })?;
+            }).await?;
         }
-        if !memory.is_empty() { self.request(StorageRequest::Commit { handle: self.handle.clone(), mutations: memory, guards: Vec::new() })?; }
+        if !memory.is_empty() { self.request(StorageRequest::Commit { handle: self.handle.clone(), mutations: memory, guards: Vec::new() }).await?; }
         Ok(())
     }
 
     /// Stages matching drafts together, isolating conflicts to the affected chats.
-    pub(crate) fn stageChatDrafts(&self, drafts: Vec<(String, Value)>) -> Result<BTreeSet<String>, String> {
+    pub(crate) async fn stageChatDrafts(&self, drafts: Vec<(String, Value)>) -> Result<BTreeSet<String>, String> {
         let mut conflicts = BTreeSet::new();
         if drafts.is_empty() { return Ok(conflicts); }
         self.editPreferences(&self.preferences["chats"], |values| {
@@ -295,12 +296,12 @@ impl CharacterPluginWriter {
                 }
             }
             Ok(edits)
-        })?;
+        }).await?;
         Ok(conflicts)
     }
 
     /// Moves successful drafts to bindings atomically; conflicting and failed chats keep their drafts.
-    pub(crate) fn publishChatDrafts(&self, ids: &[String], issues: &mut Vec<String>) -> Result<(), String> {
+    pub(crate) async fn publishChatDrafts(&self, ids: &[String], issues: &mut Vec<String>) -> Result<(), String> {
         if ids.is_empty() { return Ok(()); }
         self.editPreferences(&self.preferences["chats"], |values| {
             let mut edits = Vec::new();
@@ -322,12 +323,12 @@ impl CharacterPluginWriter {
                 edits.push(StoragePreferenceEdit::Remove { key: draft });
             }
             Ok(edits)
-        })
+        }).await
     }
 
     /// Adopts one complete JSON object without replacing a different saved record.
-    pub fn adoptRecord(&self, collection: &str, key: &str, value: Value) -> Result<(), String> {
-        if let Some(existing) = self.get(collection, key)? {
+    pub async fn adoptRecord(&self, collection: &str, key: &str, value: Value) -> Result<(), String> {
+        if let Some(existing) = self.get(collection, key).await? {
             if existing["value"] != value {
                 return Err(format!("Import would replace {collection}/{key}"));
             }
@@ -336,13 +337,13 @@ impl CharacterPluginWriter {
         self.commit(vec![StorageMutation {
             collection: collection.into(), key: key.into(), value,
             deleted: false, check_version: true, expected_version: None,
-        }])
+        }]).await
     }
 
     /// Writes an explicit migration with a durable in-progress marker and a final completion marker.
     /// Restarting an interrupted migration repeats source records; a completed migration never runs twice.
-    pub fn import(&self, source: &str, mut data: CharacterMigrationData) -> Result<(), String> {
-        if self.get("imports", source)?.is_some() {
+    pub async fn import(&self, source: &str, mut data: CharacterMigrationData) -> Result<(), String> {
+        if self.get("imports", source).await?.is_some() {
             return Ok(());
         }
         for card in &mut data.cards {
@@ -359,7 +360,7 @@ impl CharacterPluginWriter {
             );
         }
         validateMigrationData(&data)?;
-        let existing = self.get(META_COLLECTION, "state")?;
+        let existing = self.get(META_COLLECTION, "state").await?;
         let mut metadata = match existing {
             Some(entry) => entry["value"].clone(),
             None => json!({"version":1,"active":null}),
@@ -425,42 +426,30 @@ impl CharacterPluginWriter {
             META_COLLECTION,
             "state",
             metadata.clone(),
-        )?])?;
+        ).await?]).await?;
         for (owner, bytes) in data.documents {
             let target = format!("{}/{}", self.directory, ownerDocumentPath(&owner));
             operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore::new(
                 self.storage.clone(),
                 RUNTIME_SYNC_DIR_PATH,
             )
-            .writeOrdinaryBytes(&target, &bytes)?;
+            .writeOrdinaryBytes(&target, &bytes).await?;
         }
         for page in rows.chunks(999) {
-            let mut mutations = self.pageMutations(page)?;
-            mutations.push(self.mutation(META_COLLECTION, "state", metadata.clone())?);
-            self.commit(mutations)?;
+            let mut mutations = self.pageMutations(page).await?;
+            mutations.push(self.mutation(META_COLLECTION, "state", metadata.clone()).await?);
+            self.commit(mutations).await?;
         }
         metadata["migrationStatus"] = json!("complete");
         self.commit(vec![
-            self.mutation(META_COLLECTION, "state", metadata)?,
+            self.mutation(META_COLLECTION, "state", metadata).await?,
             self.mutation(
                 "imports",
                 source,
                 json!({"complete":true}),
-            )?,
-        ])?;
-        super::CharacterPluginLayout::prepareMetadata(self.storage.clone(),&format!("{}/meta.preferences.json",self.directory))
-    }
-}
-
-impl Drop for CharacterPluginWriter {
-    /// Releases the retained migration handle independently of its database's persistent lifetime.
-    fn drop(&mut self) {
-        for handle in self.preferences.values() {
-            let _ = self.request(StorageRequest::Close { handle: handle.clone() });
-        }
-        let _ = self.request(StorageRequest::Close {
-            handle: self.handle.clone(),
-        });
+            ).await?,
+        ]).await?;
+        super::CharacterPluginLayout::prepareMetadata(self.storage.clone(),&format!("{}/meta.preferences.json",self.directory)).await
     }
 }
 
@@ -835,20 +824,20 @@ fn themePrefix(collection: &str, id: &str) -> Result<String, String> {
 
 impl CharacterPluginWriter {
     /// Imports role themes from the Operit1 snapshot without changing source preferences.
-    pub fn migrateThemes(
+    pub async fn migrateThemes(
         &self,
         source: &str,
         source_preferences: &Preferences,
         targets: &[(String, String)],
     ) -> Result<(), String> {
         let marker_key = format!("{source}:themes");
-        let marker = self.get("imports", &marker_key)?;
+        let marker = self.get("imports", &marker_key).await?;
         if marker.as_ref().is_some_and(|entry| entry["value"]["complete"] == true) {
             return Ok(());
         }
         let mut roles = BTreeMap::new();
         for collection in ["cards", "groups"] {
-            for entry in self.list(collection)? {
+            for entry in self.list(collection).await? {
                 let id = requiredString(&entry, "key")?.to_owned();
                 roles.insert((collection.to_owned(), id), entry);
             }
@@ -858,12 +847,12 @@ impl CharacterPluginWriter {
                 serde_json::from_value(entry["value"].clone()).map_err(|error| error.to_string())?
             }
             None => {
-                let plan = self.planThemes(source_preferences, targets, &roles)?;
+                let plan = self.planThemes(source_preferences, targets, &roles).await?;
                 self.commit(vec![self.mutation(
                     "imports",
                     &marker_key,
                     serde_json::to_value(&plan).map_err(|error| error.to_string())?,
-                )?])?;
+                ).await?]).await?;
                 plan
             }
         };
@@ -907,25 +896,25 @@ impl CharacterPluginWriter {
         }
         let manager = ThemeConfigManager::new(self.storage.clone());
         let imported = manager
-            .importLegacyConfigurations(&configs, plan.activeConfigId.as_deref(), &abandoned)
+            .importLegacyConfigurations(&configs, plan.activeConfigId.as_deref(), &abandoned).await
             .map_err(|error| error.to_string())?;
         rows.retain(|row| row.value["themeConfigId"].as_str().is_some_and(|id| imported.contains(id)));
-        self.commit(rows)?;
+        self.commit(rows).await?;
         self.commit(vec![self.mutation(
             "imports",
             &marker_key,
             json!({"complete":true}),
-        )?])
+        ).await?]).await
     }
 
     /// Decodes the released sparse theme schema using its declared initial values and exact target IDs.
-    fn planThemes(
+    async fn planThemes(
         &self,
         preferences: &Preferences,
         targets: &[(String, String)],
         roles: &BTreeMap<(String, String), Value>,
     ) -> Result<ThemeMigrationPlan, String> {
-        let state = self.get("meta", "state")?;
+        let state = self.get("meta", "state").await?;
         let active = state.as_ref().map(|entry| &entry["value"]["active"]);
         let mut plan = ThemeMigrationPlan {
             bindings: Vec::new(),

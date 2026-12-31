@@ -10,7 +10,7 @@ const VERSION: u32 = 1;
 
 /// Runs after legacy character-theme import and before the runtime becomes ready.
 /// Ordinary preference readers and the theme library never invoke this migration.
-pub(crate) fn migrate(
+pub(crate) async fn migrate(
     storage: Arc<dyn RuntimeStorageHost>,
 ) -> Result<(), PreferencesDataStoreError> {
     let store = super::UserPreferencesManager::UserPreferencesManager::store(storage.clone());
@@ -28,7 +28,7 @@ pub(crate) fn migrate(
                 "Unsupported theme appearance migration version: {from}"
             ))),
         }
-    })?;
-    super::ThemeConfigManager::ThemeConfigManager::new(storage).collectAssets(None);
+    }).await?;
+    super::ThemeConfigManager::ThemeConfigManager::new(storage).collectAssets(None).await;
     Ok(())
 }

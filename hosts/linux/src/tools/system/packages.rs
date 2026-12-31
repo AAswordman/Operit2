@@ -117,9 +117,9 @@ fn desktop(name: &str) -> HostResult<Desktop> {
     }
     let app = desktops()?
         .remove(name)
-        .ok_or_else(|| HostError::new(format!("Desktop ID not installed: {name}")))?;
+        .ok_or_else(|| HostError::new(format!("UI_APP_NOT_FOUND: Desktop ID not installed: {name}")))?;
     if app.fields.get("Hidden").is_some_and(|s| s == "true") {
-        return Err(HostError::new("Application is hidden/uninstalled"));
+        return Err(HostError::new("UI_APP_NOT_FOUND: Application is hidden/uninstalled"));
     }
     Ok(app)
 }
@@ -156,7 +156,7 @@ fn executable(exec: &str) -> HostResult<String> {
         exec.split_whitespace().next()
     }
     .filter(|s| !s.is_empty())
-    .ok_or_else(|| HostError::new("Desktop entry has no executable"))?;
+    .ok_or_else(|| HostError::new("UI_APP_NOT_LAUNCHABLE: Desktop entry has no executable"))?;
     if matches!(
         Path::new(value).file_name().and_then(|s| s.to_str()),
         Some("env" | "sh" | "bash" | "flatpak" | "snap")
@@ -185,7 +185,7 @@ pub(super) fn stop(name: &str) -> HostResult<AppOperationData> {
             env::split_paths(&paths)
                 .map(|p| p.join(&executable))
                 .find(|p| p.is_file())
-                .ok_or_else(|| HostError::new("Application executable was not found"))?
+                .ok_or_else(|| HostError::new("UI_APP_NOT_LAUNCHABLE: Application executable was not found"))?
                 .canonicalize()?
         };
         let uid = checked(Command::new("id").arg("-u"))?;

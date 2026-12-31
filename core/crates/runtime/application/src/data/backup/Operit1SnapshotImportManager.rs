@@ -506,9 +506,9 @@ impl Operit1SnapshotImportManager {
             let outcome: Result<(), String> = async {
                 match *section {
                     "model_config" => result.modelConfig = Some(self.importAllModelConfigsFromParsed(&parsed, &mut result.issues).await?),
-                    "speech" => self.importSpeechPreferences(&parsed)?,
+                    "speech" => self.importSpeechPreferences(&parsed).await?,
                     "preferences" => (result.importedDatastoreFiles, result.importedDatastoreKeys) =
-                        self.importDataStorePreferences(&parsed, &plan, &mut result.issues)?,
+                        self.importDataStorePreferences(&parsed, &plan, &mut result.issues).await?,
                     "files" => {
                         let files = self.importSnapshotFiles(&parsed, &plan, &mut result.issues)?;
                         result.importedFiles = files.importedFiles;
@@ -519,18 +519,18 @@ impl Operit1SnapshotImportManager {
                     "characters" => {
                         (result.importedMemories, result.importedMemoryLinks) = self.importCharactersAndMemory(
                             &parsed, &plan, &mut room, importChats, &mut result.issues,
-                        )?;
-                        crate::data::preferences::BuiltinPluginPreferences::enableImportedCharacters(self.storageHost.clone())?;
+                        ).await?;
+                        crate::data::preferences::BuiltinPluginPreferences::enableImportedCharacters(self.storageHost.clone()).await?;
                     }
                     "chats" => {
                         (result.importedChats, result.importedMessages) = self.importChatDatabase(
                             room.get()?, &plan, &mut result.issues,
-                        )?;
+                        ).await?;
                     }
                     "statistics" => {
                         (result.importedTokenUsageRecords, result.importedTokenStatsModels) = self.importTokenStatistics(
                             room.get()?, &mut result.issues,
-                        )?;
+                        ).await?;
                     }
                     _ => unreachable!(),
                 }
@@ -548,11 +548,11 @@ impl Operit1SnapshotImportManager {
 
     /// Adopts speech configuration only; legacy character, group, tag and memory records remain source data.
     #[allow(non_snake_case)]
-    fn importSpeechPreferences(&self, parsed: &ParsedOperit1Snapshot) -> Result<(), String> {
+    async fn importSpeechPreferences(&self, parsed: &ParsedOperit1Snapshot) -> Result<(), String> {
         if let Some(config) = buildOperit2TtsConfig(parsed)? {
             let manager =
                 TtsConfigManager::newWithStorage(self.paths.clone(), self.storageHost.clone());
-            importOperit1TtsConfig(&manager, config)?;
+            importOperit1TtsConfig(&manager, config).await?;
         }
         Ok(())
     }
@@ -622,7 +622,7 @@ impl Operit1SnapshotImportManager {
                 FunctionType::CHAT,
                 ModelConfigDefaults::DEFAULT_PROVIDER_ID.to_string(),
                 modelId.clone(),
-            )
+            ).await
             .map_err(|error| error.to_string())?;
 
         Ok(operit1ModelImportResult(&provider, modelId, provider.models.len() as i32))
@@ -630,7 +630,7 @@ impl Operit1SnapshotImportManager {
 
     #[allow(non_snake_case)]
     /// Imports mapped Operit1 DataStore preferences and reports each written file.
-    fn importDataStorePreferences(
+    async fn importDataStorePreferences(
         &self,
         parsed: &ParsedOperit1Snapshot,
         fileImportPlan: &SnapshotFileImportPlan,
@@ -647,7 +647,7 @@ impl Operit1SnapshotImportManager {
             let Some(preferences) = parsed.archive.datastorePreferences.get(&entryName) else {
                 continue;
             };
-            let outcome = (|| -> Result<usize, String> {
+            let outcome: Result<usize, String> = async {
                 let encodedPreferences = adoptedOperit1PreferenceEntries(preferences, fileImportPlan)?;
                 if encodedPreferences.is_empty() { return Ok(0); }
                 let mut adopted = operit_store::PreferencesDataStore::emptyPreferences();
@@ -711,10 +711,10 @@ impl Operit1SnapshotImportManager {
                             // Imported ordinary appearance does not belong to the target's selected saved theme.
                             target.set(&stringPreferencesKey("active_theme_config_id"), Value::Null);
                         }
-                    })
+                    }).await
                     .map_err(|error| error.to_string())?;
                 Ok(encodedPreferences.len())
-            })();
+            }.await;
             match outcome {
                 Ok(0) => continue,
                 Ok(count) => { fileCount += 1; keyCount += count as i32; }
@@ -748,7 +748,7 @@ impl Operit1SnapshotImportManager {
 
     #[allow(non_snake_case)]
     /// Imports Operit1 chats while reporting parsed messages and persisted chats.
-    fn importChatDatabase(
+    async fn importChatDatabase(
         &self,
         room: &mut Operit1Room,
         fileImportPlan: &SnapshotFileImportPlan,
@@ -776,21 +776,21 @@ impl Operit1SnapshotImportManager {
                 );
             }
         };
-        let manager = ChatHistoryManager::getInstanceWithStorage(self.storageHost.clone(), self.sqliteHost.clone(), self.paths.clone())
+        let manager = ChatHistoryManager::getInstanceWithStorage(self.storageHost.clone(), self.sqliteHost.clone(), self.paths.clone()).await
             .map_err(|error| error.to_string())?;
         let mut archive = readOperit1ChatMetadata(room.schema, connection, fileImportPlan, issues)?;
-        let writer = CharacterPluginWriter::open(self.sqliteHost.clone(), self.storageHost.clone())?;
-        let cards = operit1RoleCatalog(&writer, "cards")?;
-        let groups = operit1RoleCatalog(&writer, "groups")?;
+        let writer = CharacterPluginWriter::open(self.sqliteHost.clone(), self.storageHost.clone()).await?;
+        let cards = operit1RoleCatalog(&writer, "cards").await?;
+        let groups = operit1RoleCatalog(&writer, "groups").await?;
         for workspace in archive.workspaces {
-            manager.upsertWorkspace(workspace).map_err(|error| error.to_string())?;
+            manager.upsertWorkspace(workspace).await.map_err(|error| error.to_string())?;
         }
         const BINDING_BATCH_SIZE: usize = 64;
         let mut chatCount = 0;
         let mut messageCount = 0;
         let mut position = 0;
         for batch in archive.chats.chunks_mut(BINDING_BATCH_SIZE) {
-            let conflicts = match resolveOperit1ArchiveBindings(batch, &writer, &cards, &groups) {
+            let conflicts = match resolveOperit1ArchiveBindings(batch, &writer, &cards, &groups).await {
                 Ok(conflicts) => conflicts,
                 Err(error) => {
                     let first = position + 1;
@@ -816,7 +816,7 @@ impl Operit1SnapshotImportManager {
                         onMessageParsed(position);
                         Ok(())
                     })
-                });
+                }).await;
                 if let Err(error) = result {
                     issues.push(format!("chats/{}: {error}", chat.id));
                     continue;
@@ -827,7 +827,7 @@ impl Operit1SnapshotImportManager {
                 chatCount += 1;
                 messageCount += written;
             }
-            if let Err(error) = writer.publishChatDrafts(&bindings, issues) {
+            if let Err(error) = writer.publishChatDrafts(&bindings, issues).await {
                 issues.push(format!("chats/bindings: {error}（本批 {} 个绑定保留为草稿）", bindings.len()));
             }
         }
@@ -835,7 +835,7 @@ impl Operit1SnapshotImportManager {
     }
 
     /// Reads bounded keyset pages and reports progress only after each target transaction commits.
-    fn importTokenStatistics(
+    async fn importTokenStatistics(
         &self,
         room: &mut Operit1Room,
         issues: &mut Vec<String>,
@@ -850,7 +850,7 @@ impl Operit1SnapshotImportManager {
         let store = UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone());
         let mut throttle = Operit1SnapshotProgressThrottle::new();
         let mut processed = 0;
-        let mut import = |sql: &str, count: i32, table: TokenImportTable| {
+        let mut import = async |sql: &str, count: i32, table: TokenImportTable| {
             let mut first = 0;
             let mut next = i64::MIN;
             let mut written = 0;
@@ -859,7 +859,7 @@ impl Operit1SnapshotImportManager {
                     .map_err(|error| error.to_string())?;
                 let last = rows.last().ok_or("Room statistics count changed during import")?;
                 let id = sqliteRowI64(last, 0, "statistics.rowId")?;
-                written += store.importTokenPage(table, &rows, first, issues)?;
+                written += store.importTokenPage(table, &rows, first, issues).await?;
                 first += rows.len();
                 processed += rows.len();
                 if throttle.shouldPublish(processed, total) {
@@ -878,13 +878,13 @@ impl Operit1SnapshotImportManager {
                 uncachedInputTokens, cachedInputTokens, cacheWriteTokens, totalInputTokens, outputTokens
              FROM token_usage_records WHERE id >= ?1 ORDER BY id LIMIT 512",
             usage, TokenImportTable::Usage,
-        )?;
+        ).await?;
         let models = import(
             "SELECT rowid, configId, provider, model, billingMode, currency, inputPricePerMillion,
                 cachedInputPricePerMillion, cacheWritePricePerMillion, outputPricePerMillion, pricePerRequest
              FROM token_stats_models WHERE rowid >= ?1 ORDER BY rowid LIMIT 512",
             pricing, TokenImportTable::Pricing,
-        )?;
+        ).await?;
         Ok((records, models))
     }
 

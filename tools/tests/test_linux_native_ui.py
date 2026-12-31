@@ -208,6 +208,14 @@ class NativeDesktopTests(unittest.TestCase):
             cover.stdout.close()
             cover.stderr.close()
 
+    def test_automation_scroll(self):
+        for direction in ("down", "up", "left", "right"):
+            point = {} if direction in ("up", "down") else {"x": 10, "y": 10}
+            self.assertEqual(self.provider.invoke("scroll", window_id=self.identity,
+                                                  direction=direction, **point), {})
+        with self.assertRaisesRegex(RuntimeError, "both scroll coordinates"):
+            self.provider.invoke("scroll", window_id=self.identity, direction="up", x=5)
+
     def test_input_and_release(self):
         """Verify a complete native XTest click activates the intended GTK button."""
         self.provider.invoke("interact_surface", target_window_id=self.surface, inputs=[

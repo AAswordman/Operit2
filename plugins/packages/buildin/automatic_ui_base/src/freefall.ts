@@ -87,24 +87,16 @@ type Prepared = {
 };
 type Feedback = (line: string) => void;
 
-export type AutomationMode = { mode: "serial" | "fast"; model: string; role: "CHAT" | "UI_CONTROLLER"; reason?: string };
+type AutomationMode = { mode: "serial" | "fast"; model: string; role: "CHAT" | "UI_CONTROLLER" };
 
 /** Resolves the same effective roles used by functional inference, including follow-chat settings. */
 export async function automationMode(): Promise<AutomationMode> {
     const { models } = await Tools.Models.listSummaries();
     const controller = models.find(model => model.functions?.includes("UI_CONTROLLER"));
-    if (controller?.capabilities.directImage) return { mode: "fast", model: controller.modelId, role: "UI_CONTROLLER" };
-    if (controller) return { mode: "serial", model: controller.modelId, role: "UI_CONTROLLER",
-        reason: "UI 控制模型未启用图片输入。选择支持识图的模型后会自动加速。" };
+    if (controller) return { mode: controller.capabilities.directImage ? "fast" : "serial", model: controller.modelId, role: "UI_CONTROLLER" };
     const chat = models.find(model => model.functions?.includes("CHAT"));
     if (!chat) throw Error("请先在「模型与 AI」中配置聊天模型");
-    return { mode: "serial", model: chat.modelId, role: "CHAT",
-        reason: "尚未配置 UI 控制模型。在「模型与 AI」中选择支持识图的模型后会自动加速。" };
-}
-
-/** Selection and recovery are owned by the host. */
-export async function selectWindow(id?: string, _stopped = () => false) {
-    return Tools.UI.focusWindow(id);
+    return { mode: "serial", model: chat.modelId, role: "CHAT" };
 }
 
 /** Freefall's DeepSeek adapter uses independent 0–1000 axes, even for non-square frames. */
@@ -136,8 +128,8 @@ export class ConfirmationRequired extends Error {}
 async function deliver<T>(input: () => Promise<T>): Promise<T> {
     try { return await input(); }
     catch (error) {
-        if (String(error).includes("UI_TARGET_NOT_FOUND:")) throw error;
-        if (String(error).includes("UI_INPUT_REJECTED:"))
+        if ((error as UI.Failure)?.code === "UI_TARGET_NOT_FOUND") throw error;
+        if ((error as UI.Failure)?.code === "UI_INPUT_REJECTED")
             throw new RejectedInput(String(error).slice(0, 700));
         const reason = error instanceof Error ? error.message : String(error);
         throw new UnconfirmedInput("未收到输入回执，尚不能确认操作结果。宿主返回：" + reason.slice(0, 360));
@@ -152,9 +144,9 @@ function stringArgument(raw: string): string {
 }
 
 /** Parses a complete line against the fixed command vocabulary. */
-function command(line: string, frame?: UI.Frame, keys = COMMAND_KEYS, space: CoordinateSpace = "pixels"): Action {
+function command(line: string, window_id?: string, keys = COMMAND_KEYS, frame?: UI.Frame, space: CoordinateSpace = "pixels"): Action {
     if (line.startsWith("once click ")) {
-        const action = command(line.slice(5), frame, keys, space);
+        const action = command(line.slice(5), window_id, keys, frame, space);
         return {...action, line, once: true};
     }
     // Touch and mouse verbs share one grammar, validation and replay identity.
@@ -162,21 +154,21 @@ function command(line: string, frame?: UI.Frame, keys = COMMAND_KEYS, space: Coo
     let m = /^click (\d+) (\d+)$/.exec(line);
     if (m && frame) {
         const [x, y] = point(+m[1], +m[2], frame, space);
-        return { line, pixel: [+m[1], +m[2]], run: async () => showClick(await Tools.UI.tap(x, y), frame) };
+        return { line, pixel: [+m[1], +m[2]], run: async () => showClick(await Tools.UI.tap(x, y, window_id), frame) };
     }
     m = /^scroll (up|down|left|right)(?: (\d+) (\d+))?$/.exec(line);
     if (m) {
         const direction = m[1];
-        if (!m[2]) return { line, run: () => Tools.UI.scroll(direction) };
+        if (!m[2]) return { line, run: () => Tools.UI.scroll(direction, undefined, undefined, window_id) };
         const [x, y] = frame ? point(+m[2], +m[3], frame, space) : [+m[2], +m[3]];
-        return { line, run: () => Tools.UI.scroll(direction, x, y) };
+        return { line, run: () => Tools.UI.scroll(direction, x, y, window_id) };
     }
     m = /^drag (\d+) (\d+) (\d+) (\d+)$/.exec(line);
     if (m && frame) {
         const a = point(+m[1], +m[2], frame, space), b = point(+m[3], +m[4], frame, space);
         return { line, run: () => {
             showCursor({ x: a[0], y: a[1], endX: b[0], endY: b[1], holdMillis: 260 }, frame);
-            return Tools.UI.swipe(...a, ...b, 260);
+            return Tools.UI.swipe(...a, ...b, 260, window_id);
         } };
     }
     m = /^(type|click(?: id| desc| bounds)?|done|ask) (".*")$/.exec(line);
@@ -187,16 +179,16 @@ function command(line: string, frame?: UI.Frame, keys = COMMAND_KEYS, space: Coo
             const selector: Selector = m[1] === "click id" ? { resourceId: value }
                 : m[1] === "click desc" ? { contentDesc: value }
                 : m[1] === "click bounds" ? { bounds: value } : { text: value };
-            return { line, selector, run: async () => showClick(await Tools.UI.clickElement(selector), frame) };
+            return { line, selector, run: async () => showClick(await Tools.UI.clickElement({...selector, window_id}), frame) };
         }
-        if (m[1] === "type") return { line, text: value, run: () => Tools.UI.setText(value) };
+        if (m[1] === "type") return { line, text: value, run: () => Tools.UI.setText(value, undefined, window_id) };
         return { line, finish: value };
     }
     m = /^press ([A-Z]+)$/.exec(line);
     if (m) {
         const key = m[1];
         if (!keys.includes(key)) throw new InvalidCommand("当前窗口不支持按键 " + key + "，未发送输入");
-        return { line, confirm: key === "ENTER", run: () => Tools.UI.pressKey(key) };
+        return { line, confirm: key === "ENTER", run: () => Tools.UI.pressKey(key, window_id) };
     }
     m = /^wait (\d{1,4})$/.exec(line);
     if (m && +m[1] <= 2000) {
@@ -207,19 +199,19 @@ function command(line: string, frame?: UI.Frame, keys = COMMAND_KEYS, space: Coo
 }
 
 /** Handles an explicit single operation locally without opening a model connection. */
-async function instant(task: string): Promise<Action | undefined> {
+async function instant(task: string, window_id?: string): Promise<Action | undefined> {
     const label = /^(?:点击\s*|click )([^，。！？,;；\n]{1,60})$/i.exec(task);
-    if (label) return command("click " + JSON.stringify(label[1]));
+    if (label) return command("click " + JSON.stringify(label[1]), window_id);
     const keys: Record<string, string> = { "返回": "BACK", "back": "BACK", "回车": "ENTER", "enter": "ENTER", "tab": "TAB", "escape": "ESCAPE" };
     const key = task.toLowerCase();
     if (Object.prototype.hasOwnProperty.call(keys, key)) {
-        if (!availableKeys(await Tools.UI.getPageInfo()).includes(keys[key])) return;
-        return command("press " + keys[key]);
+        if (!availableKeys(await Tools.UI.getPageInfo(window_id)).includes(keys[key])) return;
+        return command("press " + keys[key], window_id);
     }
     const directions: Record<string, string> = { 上: "up", 下: "down", 左: "left", 右: "right" };
     const scroll = /^向([上下左右])滚动$/.exec(key);
-    if (scroll) return command("scroll " + directions[scroll[1]]);
-    if (/^scroll (up|down|left|right)$/.test(key)) return command(key);
+    if (scroll) return command("scroll " + directions[scroll[1]], window_id);
+    if (/^scroll (up|down|left|right)$/.test(key)) return command(key, window_id);
     return undefined;
 }
 
@@ -1062,7 +1054,7 @@ export class AutomationSession {
     private async capture(full: boolean): Promise<UI.Frame> {
         try { return await Tools.UI.captureFrame(full, this.target); }
         catch (error) {
-            if (this.target && String(error).includes("Selected window capture unavailable"))
+            if (this.target && (error as UI.Failure)?.code === "UI_NOT_READY")
                 throw new UnstableSurface("所选窗口暂时无法取帧");
             throw error;
         }
@@ -1071,7 +1063,7 @@ export class AutomationSession {
     /** Track tree-read latency and coverage without recording any page text. */
     private async readPage(): Promise<UIPageResultData> {
         const start = Date.now();
-        const page = await Tools.UI.getPageInfo();
+        const page = await Tools.UI.getPageInfo(this.target);
         const stats = this.timing.tree;
         stats.reads++;
         stats.totalMs += Date.now() - start;
@@ -1236,7 +1228,7 @@ export class AutomationSession {
         const output = await Promise.race([pending, cancelled]);
         this.interrupt = undefined;
         if (this.stopped || revision !== this.revision || !output) return;
-        const action = command(output.text.trim(), undefined, availableKeys(page));
+        const action = command(output.text.trim(), this.target, availableKeys(page));
         this.attemptedAction = action.line;
         if (action.finish) return action.line.startsWith("ask ") ? this.pause(action.finish) : action.finish;
         if (this.verifyOnly) return this.pause("上一次输入的结果仍不能确认");
@@ -1266,7 +1258,7 @@ export class AutomationSession {
     /** Advances only on fresh observations and never replans a user interruption. */
     async run(task: string, launched = false, onSelected?: () => Promise<void>): Promise<string> {
         if (!task.trim()) throw Error("请输入指令");
-        await selectWindow(this.target, () => this.stopped);
+        await Tools.UI.focusWindow(this.target);
         try {
             if (this.stopped) return "已停止";
             await onSelected?.();
@@ -1279,7 +1271,7 @@ export class AutomationSession {
                 }
                 if (this.stopped) return "已停止";
             }
-            const local = this.mode === "fast" && await instant(task.trim());
+            const local = this.mode === "fast" && await instant(task.trim(), this.target);
             if (local && !this.stopped && !this.revision) {
                 if (this.preview) return "预演 · " + local.line;
                 if (local.confirm && !await this.confirm(local.line)) { await this.stop(); return "已停止"; }
@@ -1335,7 +1327,7 @@ export class AutomationSession {
                         this.cycleDetected = true;
                         return this.pause(error.message);
                     }
-                    const missing = String(error).includes("UI_TARGET_NOT_FOUND:");
+                    const missing = (error as UI.Failure)?.code === "UI_TARGET_NOT_FOUND";
                     let message: string, hint: string;
                     if (this.verifyOnly) return this.pause("上一次输入的结果仍不能确认");
                     const attempted = String(this.attemptedAction ?? "");
@@ -1601,7 +1593,7 @@ export class AutomationSession {
                     protectedIds = this.guardClick(action, current, frame);
                     const target = action.open;
                     showClick(await deliver(() => Tools.UI.clickElement(control.text === target
-                        ? {text: target} : {contentDesc: target})), frame);
+                        ? {text: target, window_id:this.target} : {contentDesc: target, window_id:this.target})), frame);
                 } else {
                     // The frame watcher runs independently while named controls stream.
                     // Geometry-dependent input still requires an immediate visual check.
@@ -1721,7 +1713,7 @@ export class AutomationSession {
                         const controls = uniqueControls(current);
                         if (action.group) for (const text of action.group) keypadPoint(controls, text, frame);
                         const position = keypadPoint(controls, action.key, frame);
-                        showClick(await deliver(() => Tools.UI.tap(...position)), frame);
+                        showClick(await deliver(() => Tools.UI.tap(...position, this.target)), frame);
                     } else {
                         // The host also resolves exact selectors to the center of their bounds.
                         // Reuse this live, unique match instead of asking it to read the tree twice.
@@ -1729,7 +1721,7 @@ export class AutomationSession {
                         const center = node && (node.isClickable || editor(node)) &&
                             node.properties?.isEnabled === true && controlPoint(node, frame);
                         if (center && !editor(node)) anticipate(action, index);
-                        if (center) showClick(await deliver(() => Tools.UI.tap(...center)), frame);
+                        if (center) showClick(await deliver(() => Tools.UI.tap(...center, this.target)), frame);
                         else if (action.wait) await action.run!();
                         else await deliver(action.run!);
                     }
@@ -1799,7 +1791,7 @@ export class AutomationSession {
                 sealed = true;
                 if (plan.length) return;
                 const keys = availableKeys(page);
-                const actions = Array.from(arrows[1].slice(0, MAX_ARROWS), c => command("press " + ARROWS[c], frame, keys));
+                const actions = Array.from(arrows[1].slice(0, MAX_ARROWS), c => command("press " + ARROWS[c], this.target, keys));
                 for (const action of actions) enqueue(action);
                 return;
             }
@@ -1811,7 +1803,7 @@ export class AutomationSession {
             if (!match) {
                 const label = /^click (".*")$/.exec(line);
                 if (label) line = fieldSelector(page, stringArgument(label[1]), frame) || line;
-                const action = command(line, frame, availableKeys(page), this.coordinateSpace);
+                const action = command(line, this.target, availableKeys(page), frame, this.coordinateSpace);
                 // Observe a potential setup on its own. Otherwise the next
                 // click can conceal a replacement inside the same stream.
                 const setup = !this.metrics.actions && !plan.length && cells.size > 0 &&

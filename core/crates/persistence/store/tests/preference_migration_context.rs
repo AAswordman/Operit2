@@ -32,7 +32,8 @@ impl Fixture {
                 convert(version, context, drop_factor)
             })
     }
-    fn apply(&self, version: u32, drop_factor: bool, operations: &[SyncOperation]) {
+    /// Applies incoming preference operations to the test fixture.
+    async fn apply(&self, version: u32, drop_factor: bool, operations: &[SyncOperation]) {
         fn keep(host: Arc<dyn RuntimeStorageHost>, path: &str) -> PreferencesDataStore {
             PreferencesDataStore::newWithStorage(host, path)
                 .withMigration(1, |version, context| convert(version, context, false))
@@ -52,19 +53,21 @@ impl Fixture {
         let schema = PreferenceMergeSchema {
             stores: vec![PreferenceMergeStore::values(PATH, false, open)],
         };
-        applyOperations(self.host.clone(), &schema, &[], operations, |_, _| true).unwrap();
+        applyOperations(self.host.clone(), &schema, &[], operations, |_, _| true).await.unwrap();
     }
-    fn seed(&self) -> Snapshot {
+    async fn seed(&self) -> Snapshot {
         let store = self.store(0, false);
         store
             .edit(|values| {
                 values.set(&stringPreferencesKey("factor"), 10);
                 values.set(&stringPreferencesKey("number"), "1");
             })
+            .await
             .unwrap();
-        let snapshot = store.syncSnapshot().unwrap();
+        let snapshot = store.syncSnapshot().await.unwrap();
         assert!(store
             .repairSyncedSnapshot(&snapshot.token().unwrap(), &snapshot)
+            .await
             .unwrap());
         snapshot
     }
@@ -119,45 +122,48 @@ fn assignment(sequence: i64, version: u32, key: &str, value: Value) -> SyncOpera
     }
 }
 
-#[test]
-fn late_transactions_use_the_covered_baseline_including_source_only_values() {
+#[tokio::test]
+async fn late_transactions_use_the_covered_baseline_including_source_only_values() {
     for drop_factor in [false, true] {
         let actual = Fixture::new();
         let expected = Fixture::new();
-        let baseline = actual.seed();
+        let baseline = actual.seed().await;
         let legacy = expected.store(0, false);
-        let empty = legacy.syncSnapshot().unwrap();
+        let empty = legacy.syncSnapshot().await.unwrap();
         assert!(legacy
             .repairSyncedSnapshot(&empty.token().unwrap(), &baseline)
+            .await
             .unwrap());
         let operations = [
             assignment(1, 0, "number", json!("2")),
             assignment(2, 0, "number", json!("3")),
         ];
-        expected.apply(0, false, &operations);
-        let expected = expected.store(1, drop_factor).syncSnapshot().unwrap().data;
-        actual.store(1, drop_factor).syncSnapshot().unwrap();
+        expected.apply(0, false, &operations).await;
+        let expected = expected.store(1, drop_factor).syncSnapshot().await.unwrap().data;
+        actual.store(1, drop_factor).syncSnapshot().await.unwrap();
         for _ in 0..2 {
             // Opening again exercises the durable source context, not an in-memory cache.
-            actual.apply(1, drop_factor, &operations);
-            let result = actual.store(1, drop_factor).syncSnapshot().unwrap().data;
+            actual.apply(1, drop_factor, &operations).await;
+            let result = actual.store(1, drop_factor).syncSnapshot().await.unwrap().data;
             assert_eq!(result.values.get("number"), Some(&json!(30)));
             assert_eq!(result, expected, "m(Apply(A,T)) = Apply(m(A),m_A(T))");
         }
     }
 }
 
-#[test]
-fn mixed_format_history_uses_current_edits_in_later_old_transaction_context() {
+#[tokio::test]
+async fn mixed_format_history_uses_current_edits_in_later_old_transaction_context() {
     let fixture = Fixture::new();
     let old = fixture.store(0, false);
     old.edit(|values| values.set(&stringPreferencesKey("factor"), 10))
+        .await
         .unwrap();
-    let baseline = old.syncSnapshot().unwrap();
+    let baseline = old.syncSnapshot().await.unwrap();
     assert!(old
         .repairSyncedSnapshot(&baseline.token().unwrap(), &baseline)
+        .await
         .unwrap());
-    fixture.store(1, false).syncSnapshot().unwrap();
+    fixture.store(1, false).syncSnapshot().await.unwrap();
     fixture.apply(
         1,
         false,
@@ -165,11 +171,12 @@ fn mixed_format_history_uses_current_edits_in_later_old_transaction_context() {
             assignment(1, 1, "factor", json!(20)),
             assignment(2, 0, "number", json!("2")),
         ],
-    );
+    ).await;
     assert_eq!(
         fixture
             .store(1, false)
             .syncSnapshot()
+            .await
             .unwrap()
             .data
             .values
@@ -178,8 +185,8 @@ fn mixed_format_history_uses_current_edits_in_later_old_transaction_context() {
     );
 }
 
-#[test]
-fn a_context_sensitive_numeric_projection_uses_the_original_source_state() {
+#[tokio::test]
+async fn a_context_sensitive_numeric_projection_uses_the_original_source_state() {
     fn scale(
         _: u32,
         values: &mut operit_store::PreferencesDataStore::Preferences,
@@ -205,14 +212,17 @@ fn a_context_sensitive_numeric_projection_uses_the_original_source_state() {
         values.set(&stringPreferencesKey("factor"), 10);
         values.set(&stringPreferencesKey("number"), 1);
     })
+    .await
     .unwrap();
-    let baseline = old.syncSnapshot().unwrap();
+    let baseline = old.syncSnapshot().await.unwrap();
     assert!(old
         .repairSyncedSnapshot(&baseline.token().unwrap(), &baseline)
+        .await
         .unwrap());
     assert_eq!(
         current(fixture.host.clone(), PATH)
             .syncSnapshot()
+            .await
             .unwrap()
             .data
             .values["number"],
@@ -228,10 +238,12 @@ fn a_context_sensitive_numeric_projection_uses_the_original_source_state() {
         &[assignment(1, 0, "number", json!(2))],
         |_, _| true,
     )
+    .await
     .unwrap();
     assert_eq!(
         current(fixture.host.clone(), PATH)
             .syncSnapshot()
+            .await
             .unwrap()
             .data
             .values["number"],
@@ -239,8 +251,8 @@ fn a_context_sensitive_numeric_projection_uses_the_original_source_state() {
     );
 }
 
-#[test]
-fn structural_rules_apply_to_an_old_transaction_after_receiving_only_a_canonical_checkpoint() {
+#[tokio::test]
+async fn structural_rules_apply_to_an_old_transaction_after_receiving_only_a_canonical_checkpoint() {
     fn split(host: Arc<dyn RuntimeStorageHost>, path: &str) -> PreferencesDataStore {
         PreferencesDataStore::newWithStorage(host, path).withMigration(1, |_, context| {
             Rule::SplitRecords {
@@ -257,27 +269,32 @@ fn structural_rules_apply_to_an_old_transaction_after_receiving_only_a_canonical
     let receiver = Fixture::new();
     let old = authority.store(0, false);
     old.edit(|values| values.set(&stringPreferencesKey("records"), json!([{"id":"a"}])))
+        .await
         .unwrap();
-    let baseline = old.syncSnapshot().unwrap();
+    let baseline = old.syncSnapshot().await.unwrap();
     assert!(old
         .repairSyncedSnapshot(&baseline.token().unwrap(), &baseline)
+        .await
         .unwrap());
     let target = reference.store(0, false);
     assert!(target
-        .repairSyncedSnapshot(&target.syncSnapshot().unwrap().token().unwrap(), &baseline)
+        .repairSyncedSnapshot(&target.syncSnapshot().await.unwrap().token().unwrap(), &baseline)
+        .await
         .unwrap());
-    let normalized = split(authority.host.clone(), PATH).syncSnapshot().unwrap();
+    let normalized = split(authority.host.clone(), PATH).syncSnapshot().await.unwrap();
     let target = split(receiver.host.clone(), PATH);
     assert!(target
         .repairSyncedSnapshot(
-            &target.syncSnapshot().unwrap().token().unwrap(),
+            &target.syncSnapshot().await.unwrap().token().unwrap(),
             &normalized
         )
+        .await
         .unwrap());
     let incoming = assignment(1, 0, "records", json!([{"id":"b"}]));
-    reference.apply(0, false, &[incoming.clone()]);
+    reference.apply(0, false, &[incoming.clone()]).await;
     let expected = split(reference.host.clone(), PATH)
         .syncSnapshot()
+        .await
         .unwrap()
         .data;
     let schema = PreferenceMergeSchema {
@@ -286,25 +303,28 @@ fn structural_rules_apply_to_an_old_transaction_after_receiving_only_a_canonical
     applyOperations(receiver.host.clone(), &schema, &[], &[incoming], |_, _| {
         true
     })
+    .await
     .unwrap();
-    assert_eq!(target.syncSnapshot().unwrap().data, expected);
+    assert_eq!(target.syncSnapshot().await.unwrap().data, expected);
 }
 
-#[test]
-fn an_opaque_migration_skips_missing_source_context_instead_of_using_a_false_preimage() {
+#[tokio::test]
+async fn an_opaque_migration_skips_missing_source_context_instead_of_using_a_false_preimage() {
     fn current(host: Arc<dyn RuntimeStorageHost>, path: &str) -> PreferencesDataStore {
         PreferencesDataStore::newWithStorage(host, path)
             .withMigration(1, |version, context| convert(version, context, true))
     }
     let authority = Fixture::new();
-    authority.seed();
+    authority.seed().await;
     let baseline = current(authority.host.clone(), PATH)
         .syncSnapshot()
+        .await
         .unwrap();
     let receiver = Fixture::new();
     let store = current(receiver.host.clone(), PATH);
     assert!(store
-        .repairSyncedSnapshot(&store.syncSnapshot().unwrap().token().unwrap(), &baseline)
+        .repairSyncedSnapshot(&store.syncSnapshot().await.unwrap().token().unwrap(), &baseline)
+        .await
         .unwrap());
     let incoming = assignment(1, 0, "number", json!("2"));
     let schema = PreferenceMergeSchema {
@@ -317,13 +337,14 @@ fn an_opaque_migration_skips_missing_source_context_instead_of_using_a_false_pre
         &[incoming.clone()],
         |_, _| true,
     )
+    .await
     .unwrap_err();
     assert!(error.contains("Missing source baseline"), "{error}");
-    assert_eq!(store.syncSnapshot().unwrap().data, baseline.data);
+    assert_eq!(store.syncSnapshot().await.unwrap().data, baseline.data);
     let journal = operit_store::SyncOperationStore::SyncOperationStore::new(
         receiver.host.clone(),
         "runtime/sync",
     );
-    assert!(journal.pendingOperationIds().unwrap().is_empty());
-    assert!(journal.skippedOperations().unwrap().contains(&incoming));
+    assert!(journal.pendingOperationIds().await.unwrap().is_empty());
+    assert!(journal.skippedOperations().await.unwrap().contains(&incoming));
 }

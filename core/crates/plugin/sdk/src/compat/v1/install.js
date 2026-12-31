@@ -73,9 +73,9 @@ function __operitCreateV1TtsPlayback(speak) {
 }
 
 /**
- * Adapts Android's synchronous SharedPreferences vocabulary to existing plugin configuration storage.
+ * Keeps SharedPreferences reads synchronous and awaits persistence for editor writes.
  * Values retain their Java type alongside JSON data so numeric getters cannot silently change types.
- * @param {(name: string, edits: Array<{op: 'set', key: string, value: {type: string, value: any}} | {op: 'remove', key: string}> | null, clear: boolean) => {values: Record<string, {type: string, value: any}>}} request
+ * @param {((name: string, edits: null, clear: false) => {values: Record<string, {type: string, value: any}>}) & ((name: string, edits: Array<{op: 'set', key: string, value: {type: string, value: any}} | {op: 'remove', key: string}>, clear: boolean) => Promise<unknown>)} request
  */
 function __operitCreateV1SharedPreferences(request) {
     /** Requires exact string identities, including empty keys supported by Android. @param {unknown} value */
@@ -145,8 +145,8 @@ function __operitCreateV1SharedPreferences(request) {
                 var changes = new Map();
                 var clear = false;
                 /** Applies clear before every pending put/remove, as Android does regardless of call order. */
-                function publish() {
-                    request(name, Array.from(changes.values()), clear);
+                async function publish() {
+                    await request(name, Array.from(changes.values()), clear);
                     changes.clear();
                     clear = false;
                 }
@@ -173,9 +173,8 @@ function __operitCreateV1SharedPreferences(request) {
                     /** @param {string} key */
                     remove: function(key) { text(key); changes.set(key, { op: 'remove', key: key }); return editor; },
                     clear: function() { clear = true; return editor; },
-                    // Persist before returning: a released page must not discard a pending apply timer.
-                    apply: function() { publish(); },
-                    commit: function() { try { publish(); return true; } catch (_) { return false; } },
+                    apply: publish,
+                    commit: async function() { try { await publish(); return true; } catch (_) { return false; } },
                 };
                 return editor;
             },
@@ -190,7 +189,7 @@ function __operitCreateV1SharedPreferences(request) {
 function __operitInstallV1SharedPreferences(runtime, api) {
     var java = runtime.Java;
     if (!java || typeof java.getApplicationContext !== 'function') return;
-    /** Uses the installation-owned synchronous config transport already used by getEnv/setEnv.
+    /** Reads the installation snapshot and publishes edits through the environment promise route.
      * @type {Parameters<typeof __operitCreateV1SharedPreferences>[0]}
      */
     var configRequest = function(name, edits, clear) {
@@ -210,8 +209,9 @@ function __operitInstallV1SharedPreferences(runtime, api) {
                 if (edit.op === 'remove') delete values[edit.key];
                 else Object.defineProperty(values, edit.key, {value: edit.value, enumerable: true, configurable: true, writable: true});
             }
-            // One synchronous write publishes the whole editor; failure is visible to commit/apply.
-            runtime.__operitNativeSetEnv(callId, key, JSON.stringify({format: 1, values: values}));
+            return runtime.__operitInvokeHostAsync(runtime.__operitNativeSetEnv, [
+                callId, key, JSON.stringify({format: 1, values: values})
+            ]).then(function() { return {values: values}; });
         }
         return {values: values};
     };

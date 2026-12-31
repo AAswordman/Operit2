@@ -3016,18 +3016,45 @@
   "deviceSpaceSyncOtherLinks": "Synchronisation des autres appareils",
   "deviceSpaceSyncFailed": "Échec de la synchronisation",
   "deviceSpaceSyncRawError": "Afficher l’erreur originale",
-  "deviceSpaceSyncChecking": "Recherche de modifications",
-  "deviceSpaceSyncRecords": "Échange d'enregistrements",
-  "deviceSpaceSyncRecordProgress": "{completed} / {total} enregistrements · {percent}%",
+  "deviceSpaceSyncReceipts": "Comparaison des accusés de réception",
+  "deviceSpaceSyncInventory": "Comptage des enregistrements manquants",
+  "deviceSpaceSyncFileList": "Comparaison des listes de fichiers",
+  "deviceSpaceSyncChatHistory": "Vérification des discussions existantes",
+  "deviceSpaceSyncPreparingBaseline": "Préparation des différences de l’historique",
+  "deviceSpaceSyncBaselineFiles": "Synchronisation des discussions",
+  "deviceSpaceSyncInstalling": "Fusion de l’historique",
+  "deviceSpaceSyncVerifying": "Vérification des données entre les appareils",
+  "deviceSpaceSyncPreferences": "Synchronisation des préférences",
+  "deviceSpaceSyncReconnect": "En attente de reconnexion",
+  "deviceSpaceSyncDetails": "Détails de synchronisation",
+  "deviceSpaceSyncBatch": "Lot avant compression",
+  "deviceSpaceSyncPausedFile": "Transfert de fichiers",
+  "deviceSpaceSyncPausedBaseline": "Transfert de l’historique",
+  "deviceSpaceSyncRate": "Débit récent",
+  "deviceSpaceSyncScanningPath": "Analyse des différences locales",
+  "deviceSpaceSyncApplyingPath": "Application de la transaction locale",
+  "deviceSpaceSyncEta": "Temps restant estimé du lot",
+  "deviceSpaceSyncReused": "Repris",
+  "deviceSpaceSyncConfirmed": "Taille vérifiée",
+  "deviceSpaceSyncObjects": "Fichiers et blocs",
+  "deviceSpaceSyncApplied": "Données appliquées",
+  "deviceSpaceSyncChecked": "Vérifié",
+  "deviceSpaceSyncAccess": "Accès",
+  "deviceSpaceSyncReceiptCheck": "Accusés",
+  "deviceSpaceSyncInventoryCheck": "Enregistrements",
+  "deviceSpaceSyncFileCheck": "Fichiers",
+  "deviceSpaceSyncChatCheck": "Discussions",
+  "deviceSpaceSyncBaselineCheck": "Différences",
+  "deviceSpaceSyncLastStep": "Étape interrompue",
+  "deviceSpaceSyncChecking": "Vérification des membres et des droits de synchronisation",
+  "deviceSpaceSyncRecords": "Application des enregistrements",
+  "deviceSpaceSyncRecordProgress": "{completed} / {total} enregistrements",
   "@deviceSpaceSyncRecordProgress": {
     "placeholders": {
       "completed": {
         "type": "int"
       },
       "total": {
-        "type": "int"
-      },
-      "percent": {
         "type": "int"
       }
     }
@@ -3048,7 +3075,7 @@
       }
     }
   },
-  "deviceSpaceSyncFiles": "Transfert et vérification des fichiers",
+  "deviceSpaceSyncFiles": "Transfert des fichiers",
   "deviceSpaceSyncRetrying": "Synchronisation interrompue. Nouvelle tentative automatique.",
   "deviceSpaceSyncPending": "Certaines données sont encore en attente.",
   "deviceSpaceSyncCurrentFile": "Fichier actuel : {done} / {total}",

@@ -28,6 +28,10 @@ export namespace UI {
    */
   export interface HostClickElementParams {
     /**
+     * Direct the lookup and resulting tap to the same window.
+     */
+    window_id?: string;
+    /**
      * Matches the platform resource identifier assigned to the element.
      */
     resourceId?: string;
@@ -100,6 +104,41 @@ export namespace UI {
   }
 
   /**
+   * Registered capabilities on the executing device. Permissions can still be required.
+   */
+  export interface Capabilities {
+    windows: boolean;
+    input: boolean;
+    windowTargeting: boolean;
+    listApps: boolean;
+    launchApp: boolean;
+    /**
+     * none, application, userSelected or display.
+     */
+    screenshot: string;
+    supportedKeys: string[];
+  }
+
+  /**
+   * Stable UI failure discriminants shared by native tools and plugin SDK calls.
+   */
+  export type ErrorCode = "INVALID_ARGUMENT" | "UI_UNSUPPORTED" | "UI_PERMISSION_DENIED" | "UI_BUSY" | "UI_WINDOW_UNAVAILABLE" | "UI_NOT_READY" | "UI_TARGET_NOT_FOUND" | "UI_INVALID_COORDINATES" | "UI_INPUT_TARGET" | "UI_INPUT_REJECTED" | "UI_UNSUPPORTED_KEY" | "UI_APP_NOT_FOUND" | "UI_APP_DISABLED" | "UI_APP_NOT_LAUNCHABLE" | "UI_CAPTURE_FAILED" | "UI_TIMEOUT" | "UI_PAUSED" | "UI_STOPPED" | "UI_INTERNAL_ERROR" | "UI_SELECTION_REQUIRED" | "UI_FOCUS_REQUIRED" | "UI_READ_FAILED" | "UI_INPUT_FAILED" | "UI_LAUNCH_FAILED" | "UI_APP_LIST_FAILED" | "UI_SELECTION_FAILED" | "UI_OPERATION_FAILED" | "UI_CLEANUP_FAILED" | "UI_MODEL_UNAVAILABLE";
+
+  /**
+   * Fields on the rejected SDK Error and the failed package's business payload.
+   */
+  export interface Failure {
+    code: ErrorCode;
+    message: string;
+    retryable: boolean;
+  }
+
+  /**
+   * Query available operations without selecting a window or injecting input.
+   * @since ToolPkg API 2.0.1
+   */
+  function capabilities(): Promise<Capabilities>;
+  /**
    * Captures an explicit window or the desktop. Sample-only frames never enter the media pool.
    * @since ToolPkg API 2.0.1
    */
@@ -168,21 +207,26 @@ export namespace UI {
    * @param x - X coordinate
    * @param y - Y coordinate
    */
-  function longPress(x: number, y: number): Promise<UIActionResultData>;
+  function longPress(x: number, y: number, window_id?: string): Promise<UIActionResultData>;
   /**
    * Press a key
    * @param keyCode - Key code to press
    */
-  function pressKey(keyCode: string): Promise<UIActionResultData>;
+  function pressKey(keyCode: string, window_id?: string): Promise<UIActionResultData>;
+  /**
+   * Capture the exact window as a PNG in the VFS. Omit window_id for the current selection.
+   * @since ToolPkg API 2.0.1
+   */
+  function screenshot(window_id?: string): Promise<string>;
   /**
    * Scroll up, down, left or right. Supply both window-local coordinates to target a pane, or omit both for the center.
    */
-  function scroll(direction: string, x?: number, y?: number): Promise<UIActionResultData>;
+  function scroll(direction: string, x?: number, y?: number, window_id?: string): Promise<UIActionResultData>;
   /**
    * Set text in input field
    * @param text - Text to input
    */
-  function setText(text: string, resourceId?: string): Promise<UIActionResultData>;
+  function setText(text: string, resourceId?: string, window_id?: string): Promise<UIActionResultData>;
   /**
    * Swipe from one position to another
    * @param startX - Start X coordinate
@@ -190,13 +234,13 @@ export namespace UI {
    * @param endX - End X coordinate
    * @param endY - End Y coordinate
    */
-  function swipe(startX: number, startY: number, endX: number, endY: number, duration?: number): Promise<UIActionResultData>;
+  function swipe(startX: number, startY: number, endX: number, endY: number, duration?: number, window_id?: string): Promise<UIActionResultData>;
   /**
    * Tap at coordinates
    * @param x - X coordinate
    * @param y - Y coordinate
    */
-  function tap(x: number, y: number): Promise<UIActionResultData>;
+  function tap(x: number, y: number, window_id?: string): Promise<UIActionResultData>;
   /**
    * Describes one surface observation in both model pixels and native input coordinates.
    */

@@ -150,7 +150,7 @@ const coreRoutes = new Map([
   ["Tool", /tool::run_tool_command\(application, args, output\)\.await/],
   ["Package", /package::run_package_command\(application, args, output\)\.await/],
   ["Plugin", /plugin::run_plugin_command\(application, registry, args, output\)\.await/],
-  ["Skill", /skill::run_skill_command\(application, args, output\)/],
+  ["Skill", /skill::run_skill_command\(application, args, output\)\.await/],
   ["Mcp", /mcp::run_mcp_command\(application, args, output\)/],
   ["Market", /market::run_market_command\(application, args, output\)/],
   ["Host", /host::run_host_command\(application, args, output\)/],

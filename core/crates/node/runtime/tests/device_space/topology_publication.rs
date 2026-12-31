@@ -5,9 +5,9 @@ use super::*;
 async fn protocol_rejection_projects_an_unavailable_connection_without_mutating_profiles() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let (a, access) = approvalService("protocol-projection-a");
-    let (b, _) = approvalService("protocol-projection-b");
-    mergedChainFixture(&[&a, &b]);
+    let (a, access) = approvalService("protocol-projection-a").await;
+    let (b, _) = approvalService("protocol-projection-b").await;
+    mergedChainFixture(&[&a, &b]).await;
     let peer = ApprovalMeshPeer::new(a.localNodeId());
     peer.link(&b);
     peer.disconnectPeer(&b.localNodeId()).await.unwrap();
@@ -30,7 +30,7 @@ async fn protocol_rejection_projects_an_unavailable_connection_without_mutating_
 
     crate::NodeSpaceService::space_topology::publishLocalTopology(
         &a.spaceStore, &a.networkControlStore, &a.localNodeId(), &BTreeSet::from([b.localNodeId()]),
-    ).unwrap();
+    ).await.unwrap();
     assert_eq!(access.deviceSpaceTopology().unwrap().connections, topology.connections);
 
     peer.link(&b);
@@ -43,7 +43,7 @@ async fn protocol_rejection_projects_an_unavailable_connection_without_mutating_
 
 /// Publishes every device's adjacency through the production helper, then carries the
 /// records the way the Space snapshot exchange does.
-fn publishTree(routers: &[CoreNodeRouter], peers: &[Arc<ApprovalMeshPeer>]) {
+async fn publishTree(routers: &[CoreNodeRouter], peers: &[Arc<ApprovalMeshPeer>]) {
     for (router, peer) in routers.iter().zip(peers) {
         let activePeers = peer.activePeerNodeIds().unwrap();
         crate::NodeSpaceService::space_topology::publishLocalTopology(
@@ -52,13 +52,13 @@ fn publishTree(routers: &[CoreNodeRouter], peers: &[Arc<ApprovalMeshPeer>]) {
             &router.localNodeId(),
             &activePeers,
         )
-        .expect("production adjacency publication must succeed");
+        .await.expect("production adjacency publication must succeed");
     }
-    propagateTopology(routers);
+    propagateTopology(routers).await;
 }
 
 /// Carries every published record to every other device, exactly as snapshots do.
-fn propagateTopology(routers: &[CoreNodeRouter]) {
+async fn propagateTopology(routers: &[CoreNodeRouter]) {
     let topology = routers
         .iter()
         .map(|router| {
@@ -74,7 +74,7 @@ fn propagateTopology(routers: &[CoreNodeRouter]) {
         router
             .spaceStore
             .importTopologyRecords(topology.clone())
-            .unwrap();
+            .await.unwrap();
     }
 }
 
@@ -83,9 +83,7 @@ fn propagateTopology(routers: &[CoreNodeRouter]) {
 async fn tree_topology_publication_routes_between_leaves() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let services = (0..3)
-        .map(|index| approvalService(&format!("tree-{index}")))
-        .collect::<Vec<_>>();
+    let services = futures_util::future::join_all((0..3).map(|index| async move { approvalService(&format!("tree-{index}")).await })).await;
     let routers = services
         .iter()
         .map(|(router, _)| router.clone())
@@ -94,7 +92,7 @@ async fn tree_topology_publication_routes_between_leaves() {
         .iter()
         .map(|(_, service)| service.clone())
         .collect::<Vec<_>>();
-    mergedChainFixture(&routers.iter().collect::<Vec<_>>());
+    mergedChainFixture(&routers.iter().collect::<Vec<_>>()).await;
     let peers = routers
         .iter()
         .map(|router| ApprovalMeshPeer::new(router.localNodeId()))
@@ -110,7 +108,7 @@ async fn tree_topology_publication_routes_between_leaves() {
             .unwrap();
     }
 
-    publishTree(&routers, &peers);
+    publishTree(&routers, &peers).await;
 
     for (router, service) in routers.iter().zip(&access) {
         assert_eq!(
@@ -237,8 +235,8 @@ async fn tree_topology_publication_routes_between_leaves() {
         .iter()
         .map(|service| endpointPairs(service))
         .collect::<Vec<_>>();
-    routers[1].spaceStore.setDirectPeers(Vec::new()).unwrap();
-    propagateTopology(&routers);
+    routers[1].spaceStore.setDirectPeers(Vec::new()).await.unwrap();
+    propagateTopology(&routers).await;
     for ((router, service), expected) in routers.iter().zip(&access).zip(before) {
         assert_eq!(router.spaceStore.deviceConnections().unwrap().len(), 2);
         assert_eq!(endpointPairs(service), expected);
@@ -250,10 +248,8 @@ async fn tree_topology_publication_routes_between_leaves() {
 async fn tree_topology_prunes_a_dropped_direct_link() {
     let _guard = routeTestGlobalLock().lock().await;
     installTestRuntimeScheduler();
-    let routers = (0..3)
-        .map(|index| approvalService(&format!("prune-{index}")).0)
-        .collect::<Vec<_>>();
-    mergedChainFixture(&routers.iter().collect::<Vec<_>>());
+    let routers = futures_util::future::join_all((0..3).map(|index| async move { approvalService(&format!("prune-{index}")).await.0 })).await;
+    mergedChainFixture(&routers.iter().collect::<Vec<_>>()).await;
     let peers = routers
         .iter()
         .map(|router| ApprovalMeshPeer::new(router.localNodeId()))
@@ -268,7 +264,7 @@ async fn tree_topology_prunes_a_dropped_direct_link() {
             .unwrap();
     }
 
-    publishTree(&routers, &peers);
+    publishTree(&routers, &peers).await;
     assert!(routers[0]
         .nodeIsReachable(&routers[2].localNodeId())
         .unwrap());
@@ -289,7 +285,7 @@ async fn tree_topology_prunes_a_dropped_direct_link() {
         &routers[0].localNodeId(),
         &peers[0].activePeerNodeIds().unwrap(),
     )
-    .unwrap();
+    .await.unwrap();
     assert!(
         wrote,
         "dropping the only peer must rewrite the local announcement"
@@ -313,6 +309,6 @@ async fn tree_topology_prunes_a_dropped_direct_link() {
         &routers[0].localNodeId(),
         &peers[0].activePeerNodeIds().unwrap(),
     )
-    .unwrap();
+    .await.unwrap();
     assert!(!wroteAgain, "an unchanged adjacency must not rewrite the record");
 }

@@ -8,18 +8,12 @@ use operit_store::{
     CoreNodeIdentityStore::CoreNodeIdentityStore,
     RuntimeStorageHost::{setDefaultRuntimeSqliteHost, setDefaultRuntimeStorageHost},
 };
-use operit_util::stream::ReverseStream::ReverseStream;
-use std::{
-    future::Future,
-    io::Cursor,
-    pin::pin,
-    sync::Arc,
-    task::{Context, Poll, Wake, Waker},
-};
+use operit_util::stream::ReverseStream::{ReverseStream, ReverseStreamSender};
+use std::{io::Cursor, sync::Arc};
 
 /// Verifies the repository sends a bounded thumbnail and never overwrites the source.
-#[test]
-fn thumbnails_shrink_large_images_and_preserve_alpha_and_original_bytes() {
+#[tokio::test]
+async fn thumbnails_shrink_large_images_and_preserve_alpha_and_original_bytes() {
     let root = std::env::temp_dir().join(format!("operit-thumbnail-{}", uuid::Uuid::new_v4()));
     let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
@@ -30,7 +24,7 @@ fn thumbnails_shrink_large_images_and_preserve_alpha_and_original_bytes() {
         let mut original = Cursor::new(Vec::new());
         pixels.write_to(&mut original, image::ImageFormat::Png).unwrap();
         host.writeBytes(&path, original.get_ref()).unwrap();
-        let bytes = run(store.readImageThumbnail(path.clone())).unwrap();
+        let bytes = store.readImageThumbnail(path.clone()).await.unwrap();
         let preview = image::load_from_memory(&bytes).unwrap().into_rgba8();
         assert_eq!(preview.dimensions(), expected);
         assert_eq!(preview.get_pixel(0, 0)[3], alpha);
@@ -40,54 +34,36 @@ fn thumbnails_shrink_large_images_and_preserve_alpha_and_original_bytes() {
         }
     }
     host.writeBytes(&path, b"invalid").unwrap();
-    assert!(run(store.readImageThumbnail(path)).is_err());
+    assert!(store.readImageThumbnail(path).await.is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
 
-struct ThreadWake(std::thread::Thread);
-impl Wake for ThreadWake {
-    fn wake(self: Arc<Self>) {
-        self.0.unpark();
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.0.unpark();
-    }
-}
-fn run<F: Future>(future: F) -> F::Output {
-    let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
-    let mut context = Context::from_waker(&waker);
-    let mut future = pin!(future);
-    loop {
-        match future.as_mut().poll(&mut context) {
-            Poll::Ready(value) => return value,
-            Poll::Pending => std::thread::park(),
-        }
-    }
-}
-fn upload(
+/// Streams chunks from a separate worker under the channel capacity limit.
+async fn upload(
     store: &RuntimeStorageRepository,
     path: &str,
     length: i64,
     chunks: Vec<Vec<u8>>,
 ) -> Result<(), String> {
-    let (mut sender, stream) = ReverseStream::channel();
-    let producer = std::thread::spawn(move || {
-        run(async move {
-            for chunk in chunks {
-                if sender.send(chunk).await.is_err() {
-                    break;
-                }
+    let (sender, stream) = ReverseStream::channel();
+    /// Feeds the bounded stream while the repository receives its chunks.
+    #[tokio::main(flavor = "current_thread")]
+    async fn produce(mut sender: ReverseStreamSender<Vec<u8>>, chunks: Vec<Vec<u8>>) {
+        for chunk in chunks {
+            if sender.send(chunk).await.is_err() {
+                break;
             }
-            sender.close();
-        })
-    });
-    let result = run(store.writeBytesStream(path.into(), length, stream));
-    producer.join().unwrap();
+        }
+        sender.close();
+    }
+    let producer = tokio::task::spawn_blocking(move || produce(sender, chunks));
+    let result = store.writeBytesStream(path.into(), length, stream).await;
+    producer.await.unwrap();
     result
 }
 
-#[test]
-fn bounded_uploads_and_reads_preserve_complete_fonts_and_reject_incomplete_writes() {
+#[tokio::test]
+async fn bounded_uploads_and_reads_preserve_complete_fonts_and_reject_incomplete_writes() {
     let root = std::env::temp_dir().join(format!("operit-font-stream-{}", uuid::Uuid::new_v4()));
     let host = Arc::new(NativeRuntimeStorageHost::new(
         root.join("runtime"),
@@ -97,7 +73,7 @@ fn bounded_uploads_and_reads_preserve_complete_fonts_and_reject_incomplete_write
     setDefaultRuntimeSqliteHost(host.clone());
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     CoreNodeIdentityStore::new(host.clone())
-        .writeNodeId("font-source".into())
+        .writeNodeId("font-source".into()).await
         .unwrap();
     let store = RuntimeStorageRepository::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let path = format!("{}/large.ttf", store.themeAssetsDirPath());
@@ -107,7 +83,7 @@ fn bounded_uploads_and_reads_preserve_complete_fonts_and_reject_incomplete_write
         &path,
         content.len() as i64,
         content.chunks(1024 * 1024).map(Vec::from).collect(),
-    )
+    ).await
     .unwrap();
     assert_eq!(host.readBytes(&path).unwrap(), content);
     assert!(host.exists("runtime/sync").unwrap());
@@ -136,7 +112,7 @@ fn bounded_uploads_and_reads_preserve_complete_fonts_and_reject_incomplete_write
         (-1, vec![]),
         (256 * 1024 * 1024 + 1, vec![]),
     ] {
-        assert!(upload(&store, &path, length, chunks).is_err());
+        assert!(upload(&store, &path, length, chunks).await.is_err());
         assert_eq!(
             host.readBytes(&path).unwrap(),
             content,

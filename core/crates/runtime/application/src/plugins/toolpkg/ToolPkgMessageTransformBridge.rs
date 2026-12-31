@@ -181,7 +181,7 @@ impl ToolPkgMessageTransformBridge {
         }
         let manager = runtime.package_manager();
         let payload = serde_json::to_value(&key).map_err(|error| error.to_string())?;
-        let budget = ToolPkgPreHookTimeout::fromPreferences(&manager)?;
+        let budget = ToolPkgPreHookTimeout::fromPreferences(&manager).await?;
         for hook in hooks {
             let raw = ToolPkgPreHookTimeout::runHook(
                 Some(&budget), &manager, &hook.containerPackageName, &hook.functionName,
@@ -258,7 +258,7 @@ async fn transformPreparedWithHooks(
     if !hooks.is_empty() {
         let runtime = runtime.expect("Message transform runtime is unavailable");
         let manager = runtime.package_manager();
-        let budget = ToolPkgPreHookTimeout::fromPreferences(&manager)?;
+        let budget = ToolPkgPreHookTimeout::fromPreferences(&manager).await?;
         let configuration = crate::services::ProviderRuntimeSupportService::ChatConfigurationApi::ready(&runtime.tool_handler()).await;
         let participant = message.pluginExtensions.get(configuration.extensionOwner())
             .and_then(|value| value.get("participantId")).cloned();

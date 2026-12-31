@@ -277,7 +277,7 @@ impl OpenAIResponsesProvider {
         let tokens = crate::chat::llmprovider::CodexOAuth::ensure_fresh_tokens(tokens).await?;
         self.runtimeContext
             .support()
-            .saveCodexTokens(tokens.clone())
+            .saveCodexTokens(tokens.clone()).await
             .map_err(AiServiceError::RequestFailed)?;
         let account_id = crate::chat::llmprovider::CodexOAuth::account_id_from_tokens(&tokens)?;
         self.key_getter = tokens.accessToken.into();
