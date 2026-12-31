@@ -1608,6 +1608,59 @@ fn identity_snapshot_resumes_for_the_journal_identity() {
     interrupted_identity_snapshot(false);
 }
 
+/// Simulates termination while extracting files, before any journal is durable.
+#[test]
+fn expired_staging_respects_pending_and_retained_data() {
+    let fixture = Fixture::new();
+    let runtime = fixture.roots().runtime_root;
+    let id = uuid::Uuid::new_v4();
+    let base = format!("data-rescue/{id}");
+    fixture.write(&format!("{base}/staged/runtime/data"), b"partial");
+    fixture.write(&format!("{base}/host-secrets.json"), b"partial");
+    let dir = fixture.0.join(&base);
+    let data = dir.join("staged/runtime/data");
+    cleanup_expired_copies(&runtime).unwrap();
+    assert!(data.exists());
+    let later = std::time::SystemTime::now() + operit_host_native_storage::ARCHIVE_RETENTION
+        + std::time::Duration::from_secs(60);
+    fixture.write("data-rescue/commit.json", b"pending");
+    storage::cleanup_at(&runtime, None, later).unwrap();
+    assert!(data.exists());
+    fs::remove_file(fixture.0.join("data-rescue/commit.json")).unwrap();
+    fixture.write(&format!("{base}/retained/runtime/original"), b"original");
+    storage::cleanup_at(&runtime, None, later).unwrap();
+    assert!(dir.join("retained/runtime/original").exists());
+    fs::remove_dir_all(dir.join("retained/runtime")).unwrap();
+    storage::cleanup_at(&runtime, None, later).unwrap();
+    assert!(!dir.exists());
+}
+
+/// Only the selected external publication with a matching local catalog is reclaimed.
+#[test]
+fn expired_staging_uses_selected_external_roots() {
+    let fixture = Fixture::new();
+    let external = Fixture::new();
+    let mut roots = fixture.roots();
+    roots.cli_config_root = Some(external.0.join("cli"));
+    let runtime = roots.runtime_root.clone();
+    let host = NativeRescueHost::new(&runtime, roots, None).unwrap();
+    let id = uuid::Uuid::new_v4();
+    let base = format!("data-rescue/{id}/staged");
+    fixture.write(&format!("{base}/client/file"), b"partial");
+    external.write(&format!("{base}/cli-config/file"), b"partial");
+    external.write("cli/user", b"live");
+    let later = std::time::SystemTime::now() + operit_host_native_storage::ARCHIVE_RETENTION
+        + std::time::Duration::from_secs(60);
+    storage::cleanup_at(&runtime, None, later).unwrap();
+    assert!(!fixture.0.join(&base).exists());
+    assert!(external.0.join(&base).exists());
+    let local = NativeRescueHost::new(&runtime, fixture.roots(), None).unwrap();
+    storage::cleanup_at(&runtime, Some(&local), later).unwrap();
+    storage::cleanup_at(&runtime, Some(&host), later).unwrap();
+    assert!(!external.0.join(&base).exists());
+    assert!(external.0.join("cli/user").exists());
+}
+
 /// Recent recovery copies survive maintenance and expired copies are reclaimed automatically.
 fn assert_copy_retention(fixture: &Fixture, name: &str) {
     let runtime = fixture.0.join("runtime");

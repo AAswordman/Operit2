@@ -21,11 +21,21 @@ fn file_bytes(root: &Path) -> Result<u64, String> {
     Ok(bytes)
 }
 
-/// Removes only expired, finalized identity publications under the normal or maintenance lease.
+/// Reclaims expired staging and finalized identity copies under the storage lease.
 pub fn cleanup_expired_copies(default_runtime: &Path) -> Result<(), String> {
+    cleanup_at(default_runtime, None, std::time::SystemTime::now())
+}
+
+/// Uses explicit maintenance roots only when the selected external volumes are known.
+pub(super) fn cleanup_at(
+    default_runtime: &Path,
+    host: Option<&NativeRescueHost>,
+    now: std::time::SystemTime,
+) -> Result<(), String> {
     let application = application_root(default_runtime)?;
     let catalog = application.join("data-rescue");
     reject_symlink(&catalog)?;
+    reject_symlink(&catalog.join("commit.json"))?;
     if !catalog.try_exists().map_err(text)?
         || catalog.join("commit.json").try_exists().map_err(text)?
     {
@@ -42,6 +52,19 @@ pub fn cleanup_expired_copies(default_runtime: &Path) -> Result<(), String> {
         if !dir.is_dir() {
             continue;
         }
+        if !dir.join("completed.json").try_exists().map_err(text)?
+            && !dir.join("aborted.json").try_exists().map_err(text)?
+        {
+            reject_symlink(&dir.join("completed.json"))?;
+            reject_symlink(&dir.join("aborted.json"))?;
+            let modified = dir.metadata().and_then(|m| m.modified()).map_err(text)?;
+            if now.duration_since(modified).unwrap_or_default()
+                >= operit_host_native_storage::ARCHIVE_RETENTION
+            {
+                cleanup_staging(&dir, &id, host)?;
+            }
+            continue;
+        }
         for (name, phase) in [
             ("completed.json", "published"),
             ("aborted.json", "reverted"),
@@ -52,7 +75,7 @@ pub fn cleanup_expired_copies(default_runtime: &Path) -> Result<(), String> {
                 continue;
             }
             let modified = record.metadata().and_then(|m| m.modified()).map_err(text)?;
-            if modified.elapsed().unwrap_or_default()
+            if now.duration_since(modified).unwrap_or_default()
                 < operit_host_native_storage::ARCHIVE_RETENTION
             {
                 continue;
@@ -96,6 +119,60 @@ pub fn cleanup_expired_copies(default_runtime: &Path) -> Result<(), String> {
             plan.prune_empty();
             let _ = fs::remove_dir(&dir);
         }
+    }
+    Ok(())
+}
+
+/// Removes only pre-publication data. An empty application catalog ties external
+/// staging to its import until maintenance opens the matching roots again.
+fn cleanup_staging(dir: &Path, id: &str, host: Option<&NativeRescueHost>) -> Result<(), String> {
+    let staged = dir.join("staged");
+    let retained = dir.join("retained");
+    let secrets = dir.join("host-secrets.json");
+    for path in [&staged, &retained, &secrets] {
+        reject_symlink(path)?;
+    }
+    if retained.try_exists().map_err(text)? && fs::read_dir(&retained).map_err(text)?.next().is_some() {
+        return Ok(());
+    }
+    let roles = ["runtime", "workspaces", "client", "secure", "cli-config"];
+    let mut paths = Vec::new();
+    for role in roles {
+        let path = staged.join(role);
+        reject_symlink(&path)?;
+        if path.is_dir() {
+            paths.push(path);
+        }
+    }
+    let application_import = paths.is_empty() || paths.contains(&staged.join("client"));
+    let mut external_found = false;
+    if let Some(host) = host {
+        for (role, root) in &host.publication_roots {
+            if root.starts_with(&host.application) {
+                continue;
+            }
+            let plan = host.publication(id, role, root.clone())?;
+            plan.checked_role(&host.application, id)?;
+            if plan.retained.try_exists().map_err(text)? {
+                return Ok(());
+            }
+            if plan.staged.is_dir() {
+                fs::remove_dir_all(&plan.staged).map_err(text)?;
+                plan.prune_empty();
+                external_found = true;
+            }
+        }
+    }
+    for path in paths {
+        fs::remove_dir_all(path).map_err(text)?;
+    }
+    if secrets.is_file() {
+        fs::remove_file(secrets).map_err(text)?;
+    }
+    let _ = fs::remove_dir(staged);
+    let _ = fs::remove_dir(retained);
+    if !application_import || external_found {
+        let _ = fs::remove_dir(dir);
     }
     Ok(())
 }

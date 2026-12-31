@@ -211,6 +211,9 @@ impl NativeRescueSession {
             host.profile_file_secrets = self.profile_file_secrets;
             host.progress = self.progress.clone();
             host.cleanup_abandoned_archives()?;
+            if let Err(error) = storage::cleanup_at(&self.default_runtime, Some(&host), std::time::SystemTime::now()) {
+                eprintln!("Rescue archive cleanup: {error}");
+            }
             let host = Arc::new(host);
             self.archives.cleanupAbandonedArchivesDuringMaintenance().map_err(text)?;
             let service = DataRescue { host, archives: self.archives.clone() };
