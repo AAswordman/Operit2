@@ -1,7 +1,8 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitModalBottomSheet;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -482,7 +483,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
         ? l10n.settingsUsageDeviceUnknown
         : (widget.devicesById[record.originNodeId]?.deviceName ??
               record.originNodeId);
-    showModalBottomSheet<void>(
+    showOperitModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,

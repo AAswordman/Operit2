@@ -68,7 +68,7 @@ Future<List<T>?> _pickJsonItems<T>(
   final selected = <int>{};
   var visible = rows;
 
-  return showDialog<List<T>>(
+  return showOperitDialog<List<T>>(
     context: context,
     builder: (dialogContext) => Dialog(
       backgroundColor: Colors.transparent,

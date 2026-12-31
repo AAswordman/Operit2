@@ -19,6 +19,8 @@ import '../common/AppPeerDialogHost.dart';
 import '../common/LocalDirectoryPickerCopy.dart';
 import 'navigation/AppStartupRouteCatalog.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 class OperitApp extends StatefulWidget {
   const OperitApp({super.key});
 
@@ -182,7 +184,7 @@ class _AppDialogHostState extends State<_AppDialogHost> {
         return;
       }
       final l10n = context.l10n;
-      showDialog<void>(
+      showOperitDialog<void>(
         context: context,
         builder: (context) {
           return AlertDialog(

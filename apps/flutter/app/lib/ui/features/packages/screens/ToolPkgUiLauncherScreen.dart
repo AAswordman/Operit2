@@ -15,6 +15,8 @@ import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart'
     show
         OperitFontWeight,
+        ThemeUiEngineScope,
+        operitDialogRoute,
         operitDesignBridgeEnabled,
         OperitDesignSource,
         ThemeSidebarButtonSurface;

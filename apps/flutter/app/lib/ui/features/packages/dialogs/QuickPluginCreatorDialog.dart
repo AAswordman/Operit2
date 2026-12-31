@@ -2,7 +2,8 @@ import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
@@ -19,7 +20,7 @@ class QuickPluginCreatorDialog extends StatefulWidget {
     required BuildContext context,
     required GeneratedCoreProxyClients clients,
   }) {
-    return showDialog<String>(
+    return showOperitDialog<String>(
       context: context,
       builder: (context) => QuickPluginCreatorDialog(clients: clients),
     );

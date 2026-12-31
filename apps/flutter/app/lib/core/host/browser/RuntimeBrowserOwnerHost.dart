@@ -23,6 +23,8 @@ import '../../web_visit/RuntimeWebVisitRegistry.dart';
 import '../../web_visit/WebVisitBridge.dart';
 import '../../web_visit/WebVisitModels.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 class RuntimeBrowserOwnerHost extends StatefulWidget {
   const RuntimeBrowserOwnerHost({
     super.key,
@@ -54,7 +56,7 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
     failed: (url, error) async {
       if (!mounted) return;
       final l10n = context.l10n;
-      await showDialog<void>(
+      await showOperitDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
           title: Text(l10n.openExternalApplication),
@@ -171,7 +173,8 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
 
   String? _webOrigin(String? value) {
     final uri = value == null ? null : Uri.tryParse(value);
-    if (uri == null || uri.host.isEmpty ||
+    if (uri == null ||
+        uri.host.isEmpty ||
         (uri.scheme != 'https' && uri.scheme != 'http')) {
       return null;
     }
@@ -190,12 +193,10 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
     final source = request.platform.requestingOrigin;
     final origin = _webOrigin(source);
     final label = origin ?? source ?? page ?? tab.url;
-    Future<bool?> prompt() => showDialog<bool>(
+    Future<bool?> prompt() => showOperitDialog<bool>(
       context: context,
-      builder: (_) => WorkspaceBrowserPermissionDialog(
-        origin: label,
-        types: request.types,
-      ),
+      builder: (_) =>
+          WorkspaceBrowserPermissionDialog(origin: label, types: request.types),
     );
 
     bool? decision;

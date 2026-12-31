@@ -401,7 +401,7 @@ class _OperitThemeState extends State<OperitTheme> {
                     child: ThemeAssetScope(
                       resolver: _themeAssets,
                       diagnostics: _assetDiagnostics,
-                      child: _OperitMaterialApp(
+                      child: _OperitAppRoot(
                         themeMode: themeMode,
                         themePreferenceSnapshot:
                             _controller.themePreferenceSnapshot,
@@ -470,8 +470,8 @@ class _OperitThemeState extends State<OperitTheme> {
   }
 }
 
-class _OperitMaterialApp extends StatelessWidget {
-  const _OperitMaterialApp({
+class _OperitAppRoot extends StatelessWidget {
+  const _OperitAppRoot({
     required this.themeMode,
     required this.themePreferenceSnapshot,
     required this.hostInteractionHostsEnabled,
@@ -558,7 +558,9 @@ class _OperitMaterialApp extends StatelessWidget {
           children: <Widget>[
             Positioned.fill(
               child: RuntimeBrowserOwnerHost(
-                key: hostInteractionHostsEnabled ? RuntimeInputDialog.anchor : null,
+                key: hostInteractionHostsEnabled
+                    ? RuntimeInputDialog.anchor
+                    : null,
                 enabled: hostInteractionHostsEnabled,
                 child: child,
               ),
@@ -1362,6 +1364,23 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
           ThemeMode.dark => Brightness.dark,
           ThemeMode.system => MediaQuery.platformBrightnessOf(context),
         };
+        final scheme = operitColorScheme(brightness, snapshot);
+        final fontFamily = _fontFamily(snapshot);
+        final fontFamilyFallback = _fontFamilyFallback(snapshot);
+        final useMiuix = snapshot.usesMiuixEngine;
+        final previewTheme = useMiuix
+            ? buildOperitMiuixCompatibilityThemeData(
+                scheme,
+                snapshot,
+                fontFamily: fontFamily,
+                fontFamilyFallback: fontFamilyFallback,
+              )
+            : buildOperitThemeData(
+                scheme,
+                snapshot,
+                fontFamily: fontFamily,
+                fontFamilyFallback: fontFamilyFallback,
+              );
         return _OperitThemeScope(
           controller: _controller,
           child: ThemeAssetScope(
@@ -1372,15 +1391,10 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
             },
             diagnostics: _assetDiagnostics,
             child: Theme(
-              data: buildOperitThemeData(
-                operitColorScheme(brightness, snapshot),
-                snapshot,
-                fontFamily: _fontFamily(snapshot),
-                fontFamilyFallback: _fontFamilyFallback(snapshot),
-              ),
+              data: previewTheme,
               child: Builder(
                 builder: (context) {
-                  final content = ThemeAssetNoticeHost(
+                  Widget content = ThemeAssetNoticeHost(
                     diagnostics: _assetDiagnostics,
                     inline: true,
                     child: DefaultTextStyle(
@@ -1390,11 +1404,20 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
                       ),
                     ),
                   );
+                  if (useMiuix) {
+                    content = OperitMiuixTheme(
+                      colorScheme: scheme,
+                      themePreferenceSnapshot: snapshot,
+                      fontFamily: fontFamily,
+                      fontFamilyFallback: fontFamilyFallback,
+                      child: content,
+                    );
+                  }
                   return ThemeUiEngineScope(
-                    uiEngine: snapshot.uiEngine,
-                    child: snapshot.usesMiuixEngine
-                        ? OperitMiuixTheme(child: content)
-                        : content,
+                    engine: useMiuix
+                        ? OperitUiEngine.miuix
+                        : OperitUiEngine.material,
+                    child: content,
                   );
                 },
               ),
@@ -1722,7 +1745,9 @@ class _VideoThemeBackgroundState extends State<_VideoThemeBackground> {
   void didUpdateWidget(covariant _VideoThemeBackground oldWidget) {
     super.didUpdateWidget(oldWidget);
     _synchronizeRequest();
-    if (oldWidget.loop != widget.loop || oldWidget.muted != widget.muted || oldWidget.autoplay != widget.autoplay) {
+    if (oldWidget.loop != widget.loop ||
+        oldWidget.muted != widget.muted ||
+        oldWidget.autoplay != widget.autoplay) {
       // Settings errors are observed, including when an older successful video
       // remains visible while its replacement is being prepared.
       _settingsUpdate = _settingsUpdate.then((_) => _updatePlaybackSettings());
@@ -1790,7 +1815,10 @@ class _VideoThemeBackgroundState extends State<_VideoThemeBackground> {
           await loader.dispose();
           return;
         }
-        if (muted == widget.muted && loop == widget.loop && autoplay == widget.autoplay) break;
+        if (muted == widget.muted &&
+            loop == widget.loop &&
+            autoplay == widget.autoplay)
+          break;
       }
       // No await between this check and publication: a failed candidate must
       // never dispose the previous successful video.
@@ -1823,7 +1851,11 @@ class _VideoThemeBackgroundState extends State<_VideoThemeBackground> {
     final loader = _activeLoader;
     if (!mounted || loader == null) return;
     try {
-      await loader.configure(muted: widget.muted, loop: widget.loop, autoplay: widget.autoplay);
+      await loader.configure(
+        muted: widget.muted,
+        loop: widget.loop,
+        autoplay: widget.autoplay,
+      );
     } on ThemeAssetFailure catch (failure) {
       _handlePlaybackFailure(loader, failure);
     } on FvpCreateCancelledException {

@@ -3,7 +3,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 
 import '../../../core/update/AppUpdateController.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -25,7 +26,7 @@ Future<void> showAppUpdateDialog(
   selectedController.markUpdatePrompted();
   _dialogOpen = true;
   try {
-    await showDialog<void>(
+    await showOperitDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => AppUpdateDialog(
@@ -663,7 +664,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
       final sources = await widget.controller.downloadSources();
       if (!mounted) return;
       final l10n = context.l10n;
-      await showDialog<void>(
+      await showOperitDialog<void>(
         context: context,
         builder: (pickerContext) => OperitDialogScaffold(
           title: l10n.appUpdateDownloadSource,

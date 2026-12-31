@@ -13,6 +13,8 @@ import 'MarkdownCodeTypeface.dart';
 import 'MarkdownDialogScope.dart';
 import 'Utf16Text.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 // Lucide SVG Icons (MIT License)
 const String _kSvgWrapText =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="3" x2="21" y1="6" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" x2="10" y1="18" y2="18"/></svg>';
@@ -96,7 +98,7 @@ class _EnhancedCodeBlockState extends State<EnhancedCodeBlock> {
 
   /// Presents the preview in a route with finite viewport constraints.
   Future<void> _showFullscreenPreview(CodeBlockPreviewType type) {
-    return showDialog<void>(
+    return showOperitDialog<void>(
       context: context,
       useSafeArea: false,
       builder: (_) => _FullscreenPreviewDialog(type: type, code: _code),

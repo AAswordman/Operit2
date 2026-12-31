@@ -10,6 +10,8 @@ import '../../file_preview/WorkspaceExternalOpenAction.dart';
 import '../chrome/WorkspaceBrowserPopupWidgets.dart';
 import 'WorkspaceBrowserDownloadStore.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 enum _DownloadFilter { all, inProgress, completed, failed }
 
 enum _DownloadAction { open, location, save, cancel, retry, remove }
@@ -145,7 +147,7 @@ class _WorkspaceBrowserDownloadSheetState
     WorkspaceBrowserDownloadItem item,
   ) async {
     final l10n = context.l10n;
-    await showDialog<void>(
+    await showOperitDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(l10n.openLocation),

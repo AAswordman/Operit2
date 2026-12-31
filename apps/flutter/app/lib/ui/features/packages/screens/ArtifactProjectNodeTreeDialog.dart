@@ -2,7 +2,8 @@ import 'package:operit2/l10n/AppLocalization.dart';
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../market/ArtifactMarketSupport.dart';
@@ -121,7 +122,10 @@ class ArtifactVersionListDialog extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
                         if (version.platformNames.isNotEmpty)
-                          Text(version.platformNames, style: textTheme.bodySmall),
+                          Text(
+                            version.platformNames,
+                            style: textTheme.bodySmall,
+                          ),
                         if (version.publishedAt != null)
                           Text(
                             formatMarketDate(version.publishedAt!),
@@ -178,7 +182,7 @@ Future<ArtifactVersionAssetDetail?> showArtifactVersionListDialog(
   BuildContext context, {
   required core_proxy.MarketEntrySummary entry,
 }) {
-  return showDialog<ArtifactVersionAssetDetail>(
+  return showOperitDialog<ArtifactVersionAssetDetail>(
     context: context,
     builder: (context) => ArtifactVersionListDialog(entry: entry),
   );

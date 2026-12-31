@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show operitDialogRoute;
 import 'package:webview_all/webview_all.dart';
 
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -114,7 +115,11 @@ Future<T?> _showBrowserDialog<T>({
   required WidgetBuilder builder,
 }) {
   final navigator = Navigator.of(context, rootNavigator: true);
-  final route = DialogRoute<T>(context: context, builder: builder);
+  final route = operitDialogRoute<T>(
+    context: context,
+    navigator: navigator,
+    builder: builder,
+  );
   dismissed.then((_) {
     if (route.isActive) navigator.removeRoute(route);
   });

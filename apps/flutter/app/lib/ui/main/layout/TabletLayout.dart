@@ -60,13 +60,6 @@ class TabletLayout extends StatefulWidget {
 }
 
 class _TabletLayoutState extends State<TabletLayout> {
-  static const Duration _sidebarWidthAnimationDuration = Duration(
-    milliseconds: 280,
-  );
-  static const Duration _sidebarContentFadeDuration = Duration(
-    milliseconds: 160,
-  );
-
   // Reparent the live sidebar when theme materials change its ancestor tree.
   final _conversationSidebarKey = GlobalKey();
   late bool _isSidebarWidthExpanded;
@@ -96,11 +89,12 @@ class _TabletLayoutState extends State<TabletLayout> {
     _widthSwitchTimer?.cancel();
     _resizing = false;
 
+    final motion = ThemeUiEngineScope.motionOf(context);
     if (widget.isTabletSidebarExpanded) {
       setState(() {
         _isSidebarWidthExpanded = true;
       });
-      _contentSwitchTimer = Timer(_sidebarWidthAnimationDuration, () {
+      _contentSwitchTimer = Timer(motion.tabletSidebarWidthDuration, () {
         if (!mounted) {
           return;
         }
@@ -112,7 +106,7 @@ class _TabletLayoutState extends State<TabletLayout> {
       setState(() {
         _isSidebarContentExpanded = false;
       });
-      _widthSwitchTimer = Timer(_sidebarContentFadeDuration, () {
+      _widthSwitchTimer = Timer(motion.tabletSidebarContentDuration, () {
         if (!mounted) {
           return;
         }
@@ -146,6 +140,7 @@ class _TabletLayoutState extends State<TabletLayout> {
   @override
   Widget build(BuildContext context) {
     final appearance = navigationDrawerAppearanceOf(context);
+    final motion = ThemeUiEngineScope.motionOf(context);
     final isChatRoute =
         widget.selectedRouteId ==
         ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.aiChat);
@@ -212,9 +207,10 @@ class _TabletLayoutState extends State<TabletLayout> {
                   tween: Tween<double>(begin: targetWidth, end: targetWidth),
                   duration: _resizing
                       ? Duration.zero
-                      : _sidebarWidthAnimationDuration,
-                  curve: Curves.fastOutSlowIn,
+                      : motion.tabletSidebarWidthDuration,
+                  curve: motion.tabletSidebarCurve,
                   child: _conversationSidebar(
+                    context: context,
                     appearance: appearance,
                     width: sidebarWidth,
                     isChatRoute: isChatRoute,
@@ -289,56 +285,79 @@ class _TabletLayoutState extends State<TabletLayout> {
 
   /// Clips the reveal animation while laying out the list at its usable width.
   Widget _conversationSidebar({
+    required BuildContext context,
     required NavigationDrawerAppearance appearance,
     required double width,
     required bool isChatRoute,
-  }) => ClipRect(
-    child: OverflowBox(
-      alignment: Alignment.topLeft,
-      minWidth: width,
-      maxWidth: width,
-      child: _sidebarSurface(
-        appearance: appearance,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            border: Border(right: BorderSide(color: appearance.dividerColor)),
-          ),
-          child: isChatRoute
-              ? AnimatedSwitcher(
-                  key: _conversationSidebarKey,
-                  duration: _sidebarContentFadeDuration,
-                  child: _isSidebarContentExpanded
-                      ? ValueListenableBuilder<DrawerConversationState>(
-                          key: const ValueKey('conversationSidebarContent'),
-                          valueListenable: widget.drawerConversationState,
-                          builder: (context, drawerState, _) => DrawerContent(
-                            bridge: widget.bridge,
-                            navigationEntries: widget.navigationEntries,
-                            pluginEntries: const [],
-                            selectedRouteId: widget.selectedRouteId,
-                            appearance: appearance,
-                            histories: drawerState.histories,
-                            activeStreamingChatIds:
-                                drawerState.activeStreamingChatIds,
-                            attention: drawerState.attention,
-                            currentChatId: drawerState.currentChatId,
-                            errorMessage: drawerState.errorMessage,
-                            loading: drawerState.loading,
-                            onNavigationEntrySelected:
-                                widget.onNavigationEntrySelected,
-                            onConversationActivated:
-                                widget.onConversationActivated,
-                            onCollapseSidebar: widget.onCollapseSidebar,
-                            conversationsOnly: true,
+  }) {
+    final motion = ThemeUiEngineScope.motionOf(context);
+    return ClipRect(
+      child: OverflowBox(
+        alignment: Alignment.topLeft,
+        minWidth: width,
+        maxWidth: width,
+        child: _sidebarSurface(
+          appearance: appearance,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              border: Border(right: BorderSide(color: appearance.dividerColor)),
+            ),
+            child: isChatRoute
+                ? AnimatedSwitcher(
+                    key: _conversationSidebarKey,
+                    duration: motion.tabletSidebarContentDuration,
+                    switchInCurve: ThemeUiEngineScope.isMiuixOf(context)
+                        ? motion.tabletSidebarCurve
+                        : Curves.linear,
+                    switchOutCurve: ThemeUiEngineScope.isMiuixOf(context)
+                        ? motion.pageExitCurve
+                        : Curves.linear,
+                    transitionBuilder: !ThemeUiEngineScope.isMiuixOf(context)
+                        ? AnimatedSwitcher.defaultTransitionBuilder
+                        : (child, animation) => FadeTransition(
+                            opacity: animation,
+                            child: ScaleTransition(
+                              scale: Tween<double>(
+                                begin: 0.985,
+                                end: 1.0,
+                              ).animate(animation),
+                              alignment: Alignment.topLeft,
+                              child: child,
+                            ),
                           ),
-                        )
-                      : const SizedBox.shrink(),
-                )
-              : const SizedBox.shrink(),
+                    child: _isSidebarContentExpanded
+                        ? ValueListenableBuilder<DrawerConversationState>(
+                            key: const ValueKey('conversationSidebarContent'),
+                            valueListenable: widget.drawerConversationState,
+                            builder: (context, drawerState, _) => DrawerContent(
+                              bridge: widget.bridge,
+                              navigationEntries: widget.navigationEntries,
+                              pluginEntries: const [],
+                              selectedRouteId: widget.selectedRouteId,
+                              appearance: appearance,
+                              histories: drawerState.histories,
+                              activeStreamingChatIds:
+                                  drawerState.activeStreamingChatIds,
+                              attention: drawerState.attention,
+                              currentChatId: drawerState.currentChatId,
+                              errorMessage: drawerState.errorMessage,
+                              loading: drawerState.loading,
+                              onNavigationEntrySelected:
+                                  widget.onNavigationEntrySelected,
+                              onConversationActivated:
+                                  widget.onConversationActivated,
+                              onCollapseSidebar: widget.onCollapseSidebar,
+                              conversationsOnly: true,
+                            ),
+                          )
+                        : const SizedBox.shrink(),
+                  )
+                : const SizedBox.shrink(),
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 
   /// Bounds the independent sidebar background to the actual navigation pane.
   Widget _sidebarSurface({
@@ -401,7 +420,7 @@ class _ConversationSidebarResizeHandleState
       onHorizontalDragCancel: widget.onDragEnd,
       child: Center(
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
+          duration: ThemeUiEngineScope.motionOf(context).resizeHandleDuration,
           width: 2,
           height: double.infinity,
           color: _hovered || widget.resizing

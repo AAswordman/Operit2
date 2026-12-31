@@ -7,6 +7,8 @@ import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../features/packages/screens/ToolPkgUiLauncherScreen.dart';
 import 'ContributionPresentationResult.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 /// Opens an existing Compose host and returns only an explicit presentation result.
 Future<ContributionPresentationResult?> showEmbeddedContributionDialog({
   required BuildContext context,
@@ -52,7 +54,7 @@ Future<ContributionPresentationResult?> showEmbeddedContributionDialog({
   }
   final presentation = ContributionPresentationContext.create(input: input);
   var completed = false;
-  return showDialog<ContributionPresentationResult>(
+  return showOperitDialog<ContributionPresentationResult>(
     context: context,
     barrierDismissible: false,
     builder: (dialogContext) => PopScope(

@@ -6,7 +6,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_miuix/miuix.dart';
 import 'package:desktop_widgets/desktop_widgets.dart';
+import 'package:operit_ui/operit_ui.dart' show ThemeUiEngineScope;
 
 import '../../window/DesktopWindowChrome.dart';
 import '../../common/device/DeviceSpaceState.dart';
@@ -93,9 +95,8 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
   StreamSubscription<Map<String, String>>? _drawerActivitySubscription;
   late final _drawerSpace = DeviceSpaceState.of(_clients);
   late final _drawerActivity = DrawerChatActivity(
-    (id) => _clients.chatRuntimeHolderMain.nodeChatActivityFlow(
-      targetNodeId: id,
-    ),
+    (id) =>
+        _clients.chatRuntimeHolderMain.nodeChatActivityFlow(targetNodeId: id),
     _publishDrawerActivity,
   );
   late final ValueNotifier<bool> _drawerOpenState;
@@ -484,9 +485,14 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
   }
 
   /// Updates only the live markers, preserving history and selection.
-  void _publishDrawerActivity(Set<String> ids, Map<String, DrawerAttention> attention) {
+  void _publishDrawerActivity(
+    Set<String> ids,
+    Map<String, DrawerAttention> attention,
+  ) {
     final state = _drawerConversationState.value;
-    if (setEquals(state.activeStreamingChatIds, ids) && mapEquals(state.attention, attention)) return;
+    if (setEquals(state.activeStreamingChatIds, ids) &&
+        mapEquals(state.attention, attention))
+      return;
     _drawerConversationState.value = DrawerConversationState(
       histories: state.histories,
       activeStreamingChatIds: ids,
@@ -693,7 +699,9 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
             },
           );
       if (entry.surface == NavigationSurface.systemAssistant &&
-          RuntimeFloatingWindowController.hasVisibleSystemWindow(ownerPackageName)) {
+          RuntimeFloatingWindowController.hasVisibleSystemWindow(
+            ownerPackageName,
+          )) {
         await NotificationActivationService.instance.assistantOverlayShown();
       }
     } catch (error, stackTrace) {
@@ -875,57 +883,100 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
                     _drawerOpenState,
                     _mainLayoutController,
                   ]),
-                  child: Scaffold(
-                    // Chat keeps painting behind translucent keyboards and lifts
-                    // only its composer. Other routes retain Scaffold resizing.
-                    resizeToAvoidBottomInset:
-                        !currentScreen.handlesBottomSafeArea,
-                    body: useTabletLayout
-                        ? TabletLayout(
-                            sidebarState: _navigationSidebarState,
-                            content: content,
-                            navigationEntries:
-                                _navigationModel.navigationEntries,
-                            pluginSidebarEntries: pluginSidebarEntries,
-                            selectedRouteId: currentRouteEntry.routeId,
-                            drawerConversationState: _drawerConversationState,
-                            isTabletSidebarExpanded: _isTabletSidebarExpanded,
-                            collapsedTabletSidebarWidth: 56,
-                            onNavigationEntrySelected:
-                                _navigateToNavigationEntry,
-                            onConversationActivated: _activateConversationRoute,
-                            onExpandSidebar: () {
-                              setState(() => _isTabletSidebarExpanded = true);
-                            },
-                            onCollapseSidebar: () {
-                              setState(() {
-                                _isTabletSidebarExpanded = false;
-                              });
-                            },
-                          )
-                        : DesktopContentPanel(
-                            child: PhoneLayout(
+                  child: Builder(
+                    builder: (shellContext) {
+                      final layoutBody = useTabletLayout
+                          ? TabletLayout(
+                              sidebarState: _navigationSidebarState,
                               content: content,
                               navigationEntries:
                                   _navigationModel.navigationEntries,
                               pluginSidebarEntries: pluginSidebarEntries,
                               selectedRouteId: currentRouteEntry.routeId,
                               drawerConversationState: _drawerConversationState,
-                              drawerWidth: screenSize.width * 0.75,
-                              drawerOpenState: _drawerOpenState,
-                              enableNavigationAnimation: true,
-                              onOpenDrawer: () {
-                                _drawerOpenState.value = true;
-                              },
-                              onCloseDrawer: () {
-                                _drawerOpenState.value = false;
-                              },
+                              isTabletSidebarExpanded: _isTabletSidebarExpanded,
+                              collapsedTabletSidebarWidth: 56,
                               onNavigationEntrySelected:
                                   _navigateToNavigationEntry,
                               onConversationActivated:
                                   _activateConversationRoute,
-                            ),
+                              onExpandSidebar: () {
+                                setState(() => _isTabletSidebarExpanded = true);
+                              },
+                              onCollapseSidebar: () {
+                                setState(() {
+                                  _isTabletSidebarExpanded = false;
+                                });
+                              },
+                            )
+                          : DesktopContentPanel(
+                              child: PhoneLayout(
+                                content: content,
+                                navigationEntries:
+                                    _navigationModel.navigationEntries,
+                                pluginSidebarEntries: pluginSidebarEntries,
+                                selectedRouteId: currentRouteEntry.routeId,
+                                drawerConversationState:
+                                    _drawerConversationState,
+                                drawerWidth: screenSize.width * 0.75,
+                                drawerOpenState: _drawerOpenState,
+                                enableNavigationAnimation: true,
+                                onOpenDrawer: () {
+                                  _drawerOpenState.value = true;
+                                },
+                                onCloseDrawer: () {
+                                  _drawerOpenState.value = false;
+                                },
+                                onNavigationEntrySelected:
+                                    _navigateToNavigationEntry,
+                                onConversationActivated:
+                                    _activateConversationRoute,
+                              ),
+                            );
+                      if (!ThemeUiEngineScope.isMiuixOf(shellContext)) {
+                        // Chat keeps painting behind translucent keyboards and
+                        // lifts only its composer. Other routes retain Scaffold
+                        // resizing through the Material engine.
+                        return Scaffold(
+                          resizeToAvoidBottomInset:
+                              !currentScreen.handlesBottomSafeArea,
+                          body: layoutBody,
+                        );
+                      }
+                      // Material Scaffold remains only as a transparent
+                      // ScaffoldMessenger host for snackbars. The Miuix engine
+                      // owns the complete shell, insets and background.
+                      return Scaffold(
+                        backgroundColor: Colors.transparent,
+                        resizeToAvoidBottomInset: false,
+                        body: MiuixScaffold(
+                          containerColor: Colors.transparent,
+                          contentWindowInsets: EdgeInsets.zero,
+                          content: (_) => Builder(
+                            builder: (context) {
+                              final viewInsets = MediaQuery.viewInsetsOf(
+                                context,
+                              );
+                              final handlesBottomSafeArea =
+                                  currentScreen.handlesBottomSafeArea;
+                              final bottomInset = handlesBottomSafeArea
+                                  ? 0.0
+                                  : viewInsets.bottom;
+                              // Keep the retained page stack mounted when moving
+                              // between chat and screens that consume the IME.
+                              return MediaQuery.removeViewInsets(
+                                context: context,
+                                removeBottom: !handlesBottomSafeArea,
+                                child: Padding(
+                                  padding: EdgeInsets.only(bottom: bottomInset),
+                                  child: layoutBody,
+                                ),
+                              );
+                            },
                           ),
+                        ),
+                      );
+                    },
                   ),
                   builder: (context, child) {
                     final phoneDrawerOpen =

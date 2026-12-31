@@ -7,6 +7,8 @@ import '../../core/backup/ChatBackupDirectoryStorage.dart';
 import '../../core/backup/ChatBackupService.dart';
 import '../../core/proxy/generated/CoreProxyModels.g.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 /// Browses database backups from a folder chosen for this restore session.
 class ChatBackupRestorePanel extends StatefulWidget {
   const ChatBackupRestorePanel({
@@ -31,7 +33,7 @@ class ChatBackupRestorePanel extends StatefulWidget {
 
   /// Opens the backup browser without listing files on the settings page.
   static Future<bool?> show(BuildContext context, ChatBackupService service) {
-    return showDialog<bool>(
+    return showOperitDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (context) => ChatBackupRestorePanel._dialog(service: service),
@@ -115,7 +117,7 @@ class _ChatBackupRestorePanelState extends State<ChatBackupRestorePanel> {
     final l10n = context.l10n;
     final empty = preview.chats == 0;
     final theme = Theme.of(context);
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showOperitDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(l10n.chatRestoreConfirmTitle),

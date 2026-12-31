@@ -1,5 +1,7 @@
 import '../fonts/operit_font_weight.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart';
+import 'ui_engine.dart';
 
 import 'desktop_sidebar_surface.dart';
 import '../model/theme_surface_style.dart';
@@ -27,19 +29,40 @@ class ThemeSidebarButtonSurface extends StatelessWidget {
 
   /// Keeps control materials independent of the containing sidebar panel.
   @override
-  Widget build(BuildContext context) => ThemeGlassSurface(
-    color:
-        appearance.buttonSurfaceStyle != ThemeSurfaceStyle.normal &&
-            color.a == 0
-        ? appearance.buttonContainerColor
-        : color,
-    surfaceStyle: appearance.buttonSurfaceStyle,
-    borderRadius: borderRadius,
-    border: border,
-    layer: ThemeGlassSurfaceLayer.control,
-    material: material,
-    child: child,
-  );
+  Widget build(BuildContext context) {
+    if (ThemeUiEngineScope.isMiuixOf(context) &&
+        appearance.buttonSurfaceStyle == ThemeSurfaceStyle.normal &&
+        borderRadius == BorderRadius.circular(borderRadius.topLeft.x) &&
+        (border == null || border is Border && border!.isUniform)) {
+      final radius = borderRadius.topLeft.x;
+      return MiuixSurface(
+        color: color,
+        cornerRadius: radius,
+        border: border is Border ? border as Border : null,
+        child: material
+            ? Material(
+                type: MaterialType.transparency,
+                shape: MiuixSquircleBorder(cornerRadius: radius),
+                clipBehavior: Clip.antiAlias,
+                child: child,
+              )
+            : child,
+      );
+    }
+    return ThemeGlassSurface(
+      color:
+          appearance.buttonSurfaceStyle != ThemeSurfaceStyle.normal &&
+              color.a == 0
+          ? appearance.buttonContainerColor
+          : color,
+      surfaceStyle: appearance.buttonSurfaceStyle,
+      borderRadius: borderRadius,
+      border: border,
+      layer: ThemeGlassSurfaceLayer.control,
+      material: material,
+      child: child,
+    );
+  }
 }
 
 class ThemeBottomThemeToggleButton extends StatelessWidget {
@@ -59,6 +82,22 @@ class ThemeBottomThemeToggleButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final shape = BorderRadius.circular(8);
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      return MiuixGlassIconButton(
+        onPressed: onToggle,
+        size: 34,
+        inheritTopBarMaterial: false,
+        tooltip: tooltip,
+        semanticLabel: tooltip,
+        child: MiuixIcon(
+          icon: darkThemeActive
+              ? Icons.light_mode_outlined
+              : Icons.dark_mode_outlined,
+          size: 17,
+          tint: appearance.itemColor,
+        ),
+      );
+    }
     return Tooltip(
       message: tooltip,
       child: SizedBox(
@@ -381,6 +420,20 @@ class ThemeDrawerToolbarIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      return MiuixGlassIconButton(
+        onPressed: onClick,
+        size: 34,
+        tooltip: tooltip,
+        semanticLabel: tooltip,
+        inheritTopBarMaterial: false,
+        child: MiuixIcon(
+          icon: icon,
+          size: 18,
+          tint: active ? appearance.statusAvailableColor : appearance.itemColor,
+        ),
+      );
+    }
     return Tooltip(
       message: tooltip,
       child: SizedBox(

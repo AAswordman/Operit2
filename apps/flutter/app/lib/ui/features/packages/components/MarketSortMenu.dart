@@ -1,7 +1,8 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitModalBottomSheet;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
@@ -79,7 +80,7 @@ class MarketSortMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     Future<void> open() async {
-      final selected = await showModalBottomSheet<MarketFilters>(
+      final selected = await showOperitModalBottomSheet<MarketFilters>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,

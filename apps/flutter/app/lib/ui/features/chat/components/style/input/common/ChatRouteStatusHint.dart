@@ -6,6 +6,8 @@ import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 /// Route label and the send action to use while that label is visible.
 class ChatRouteComposerHint {
   /// Creates the composer decoration for one route-status snapshot.
@@ -74,7 +76,7 @@ class _ChatRouteStatusHintState extends State<ChatRouteStatusHint> {
     final l10n = context.l10n;
     _claimInFlight = true;
     try {
-      final accepted = await showDialog<bool>(
+      final accepted = await showOperitDialog<bool>(
         context: context,
         builder: (dialogContext) {
           return AlertDialog(

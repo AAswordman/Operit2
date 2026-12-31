@@ -92,7 +92,9 @@ class DrawerContent extends StatefulWidget {
 class _DrawerContentState extends State<DrawerContent> {
   static const int _previewLimit = 4;
   static const int _previewStep = 10;
-  late _DrawerHistoryIndex _historyIndex = _DrawerHistoryIndex(widget.histories);
+  late _DrawerHistoryIndex _historyIndex = _DrawerHistoryIndex(
+    widget.histories,
+  );
   final ScrollController _historyScrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
   Set<String> _collapsedSections = const {};
@@ -128,7 +130,8 @@ class _DrawerContentState extends State<DrawerContent> {
     super.initState();
     _repliesSubscription = ChatReplyReceipts(_clients).watch().listen(
       (replies) => setState(() => _unreadChatIds = replies.keys.toSet()),
-      onError: (Object error) => debugPrint('Failed to watch chat replies: $error'),
+      onError: (Object error) =>
+          debugPrint('Failed to watch chat replies: $error'),
     );
     _searchController.addListener(_onSearchChanged);
     unawaited(_loadWorkspaces());
@@ -174,7 +177,9 @@ class _DrawerContentState extends State<DrawerContent> {
   }
 
   /// Checks the immutable snapshots without allocating two full history strings.
-  bool _workspaceMembershipChanged(List<core_proxy.ChatHistoryListItem> before) {
+  bool _workspaceMembershipChanged(
+    List<core_proxy.ChatHistoryListItem> before,
+  ) {
     final after = widget.histories;
     if (before.length != after.length) return true;
     for (var i = 0; i < after.length; i++) {
@@ -244,7 +249,7 @@ class _DrawerContentState extends State<DrawerContent> {
       );
       return;
     }
-    final choice = await showDialog<_WorkspaceBindingChoice>(
+    final choice = await showOperitDialog<_WorkspaceBindingChoice>(
       context: context,
       builder: (context) => SimpleDialog(
         title: Text(context.l10n.uiDrawerContentTitle),
@@ -301,7 +306,7 @@ class _DrawerContentState extends State<DrawerContent> {
           ),
         );
       case _WorkspaceBindingChoice.create:
-        await showDialog<void>(
+        await showOperitDialog<void>(
           context: context,
           builder: (_) => WorkspaceCreateDialog(
             onCreateWorkspace: (name) async {
@@ -358,7 +363,7 @@ class _DrawerContentState extends State<DrawerContent> {
   /// Creates a fresh chat so workspace creation never moves an existing one.
   Future<void> _createSidebarWorkspace() async {
     String? createdChat;
-    await showDialog<void>(
+    await showOperitDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => WorkspaceCreateDialog(
@@ -396,12 +401,13 @@ class _DrawerContentState extends State<DrawerContent> {
   );
 
   /// Provides the group destination even before the first unbound chat exists.
-  _WorkspaceSection _unboundSection({ChatHistoryTree? tree}) => _WorkspaceSection(
-    tree: tree,
-    key: 'workspace:unbound',
-    label: context.l10n.uiDrawerContentWorkspaceLabel,
-    canCreate: true,
-  );
+  _WorkspaceSection _unboundSection({ChatHistoryTree? tree}) =>
+      _WorkspaceSection(
+        tree: tree,
+        key: 'workspace:unbound',
+        label: context.l10n.uiDrawerContentWorkspaceLabel,
+        canCreate: true,
+      );
 
   /// Creates in an explicit workspace or inherits the selected native location.
   Future<void> _createConversation({
@@ -458,7 +464,7 @@ class _DrawerContentState extends State<DrawerContent> {
   Future<void> _showRenameConversationDialog(
     core_proxy.ChatHistoryListItem history,
   ) async {
-    final title = await showDialog<String>(
+    final title = await showOperitDialog<String>(
       context: context,
       useRootNavigator: true,
       builder: (context) {
@@ -475,7 +481,7 @@ class _DrawerContentState extends State<DrawerContent> {
   Future<void> _showDeleteConversationDialog(
     core_proxy.ChatHistoryListItem history,
   ) async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showOperitDialog<bool>(
       context: context,
       useRootNavigator: true,
       builder: (context) {
@@ -503,7 +509,7 @@ class _DrawerContentState extends State<DrawerContent> {
   ) async {
     final canMoveUp = _canMoveConversationRelative(history, -1);
     final canMoveDown = _canMoveConversationRelative(history, 1);
-    final action = await showDialog<ConversationAction>(
+    final action = await showOperitDialog<ConversationAction>(
       context: context,
       useRootNavigator: true,
       builder: (context) {
@@ -569,7 +575,7 @@ class _DrawerContentState extends State<DrawerContent> {
   Future<void> _showMoveConversationToWorkspaceDialog(
     core_proxy.ChatHistoryListItem history,
   ) async {
-    final workspaceId = await showDialog<String>(
+    final workspaceId = await showOperitDialog<String>(
       context: context,
       useRootNavigator: true,
       builder: (context) => WorkspacePickerDialog(
@@ -597,7 +603,7 @@ class _DrawerContentState extends State<DrawerContent> {
   Future<void> _deleteWorkspace(_WorkspaceSection section) async {
     final workspaceId = section.workspaceId;
     if (workspaceId == null || _groupMutationPending) return;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showOperitDialog<bool>(
       context: context,
       builder: (context) => DeleteWorkspaceDialog(
         name: section.label,
@@ -627,7 +633,7 @@ class _DrawerContentState extends State<DrawerContent> {
   Future<void> _showUnbindConversationWorkspaceDialog(
     core_proxy.ChatHistoryListItem history,
   ) async {
-    await showDialog<void>(
+    await showOperitDialog<void>(
       context: context,
       useRootNavigator: true,
       builder: (dialogContext) => WorkspaceUnbindDialog(
@@ -957,7 +963,8 @@ class _DrawerContentState extends State<DrawerContent> {
     history: history,
     title: history.title,
     selected: _isChatRouteSelected && widget.currentChatId == history.id,
-    isRunning: widget.activeStreamingChatIds.contains(history.id) &&
+    isRunning:
+        widget.activeStreamingChatIds.contains(history.id) &&
         !widget.attention.containsKey(history.id),
     attention: widget.attention[history.id],
     unread: _unreadChatIds.contains(history.id),
@@ -1633,11 +1640,7 @@ class _HistoryLimitButton extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
+              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
             ),
             const SizedBox(width: 3),
             Icon(icon, size: 14),

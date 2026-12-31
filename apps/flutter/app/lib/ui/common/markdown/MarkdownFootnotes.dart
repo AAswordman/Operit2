@@ -7,6 +7,8 @@ import '../interactions/MessagePressShield.dart';
 import 'MarkdownDialogScope.dart';
 import 'MarkdownNodeGrouper.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 /// Definitions belong to one Markdown document, including its nested surfaces.
 class MarkdownFootnoteScope extends InheritedWidget {
   const MarkdownFootnoteScope({
@@ -25,7 +27,7 @@ class MarkdownFootnoteScope extends InheritedWidget {
   void open(BuildContext context, String label) {
     final definition = definitions[label];
     if (definition == null) return;
-    showDialog<void>(
+    showOperitDialog<void>(
       context: context,
       builder: (context) => MarkdownFootnoteScope(
         definitions: definitions,

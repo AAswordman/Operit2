@@ -238,9 +238,17 @@ class _LiquidBackdrop extends ChangeNotifier {
 
   /// Caches the compiled program while keeping asset futures local to the caller.
   static Future<ui.FragmentProgram> loadProgram() async {
-    _cachedProgram ??= await ui.FragmentProgram.fromAsset(
-      'packages/operit_ui/shaders/liquid_glass.frag',
-    );
+    if (_cachedProgram != null) return _cachedProgram!;
+    const shader = 'shaders/liquid_glass.frag';
+    try {
+      _cachedProgram = await ui.FragmentProgram.fromAsset(
+        'packages/operit_ui/$shader',
+      );
+    } on Exception catch (error) {
+      // When operit_ui is itself the root package Flutter omits the prefix.
+      if (!error.toString().contains('not found')) rethrow;
+      _cachedProgram = await ui.FragmentProgram.fromAsset(shader);
+    }
     return _cachedProgram!;
   }
 

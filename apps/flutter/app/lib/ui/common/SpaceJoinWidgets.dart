@@ -1,7 +1,8 @@
 // ignore_for_file: file_names
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../core/logging/ClientLogger.dart';
 import '../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
@@ -37,7 +38,7 @@ Future<generated.CoreSpace?> showSpaceJoinRequest(
   required GeneratedCoreProxyClients clients,
   required String deviceId,
   required String deviceName,
-}) => showDialog<generated.CoreSpace>(
+}) => showOperitDialog<generated.CoreSpace>(
   context: context,
   builder: (_) => SpaceJoinProgressDialog(
     clients: clients,
@@ -50,7 +51,7 @@ Future<generated.CoreSpace?> showSpaceJoinProgress(
   BuildContext context, {
   required GeneratedCoreProxyClients clients,
   required generated.SpaceJoinRequest request,
-}) => showDialog<generated.CoreSpace>(
+}) => showOperitDialog<generated.CoreSpace>(
   context: context,
   builder: (_) => SpaceJoinProgressDialog(clients: clients, request: request),
 );
@@ -373,7 +374,7 @@ Future<void> showSpaceJoinApproval(
   required generated.SpaceJoinRequest request,
 }) async {
   if (!request.canApprove || request.reviewerDeviceId == null) return;
-  await showDialog<void>(
+  await showOperitDialog<void>(
     context: context,
     builder: (_) => SpaceJoinApprovalDialog(clients: clients, request: request),
   );

@@ -28,9 +28,6 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  static const Duration _detailSwitchDuration = Duration(milliseconds: 220);
-  static const double _detailSwitchOffset = 0.025;
-
   late SettingsCategory? _phoneSelectedCategory = widget.initialCategory;
   late SettingsCategory _wideSelectedCategory =
       widget.initialCategory ?? SettingsCategory.model;
@@ -81,16 +78,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
 
         final selectedCategory = _phoneSelectedCategory;
-        if (selectedCategory == null) {
-          return SettingsCategoryList(
-            selectedCategory: null,
-            onCategorySelected: _openPhoneCategory,
-          );
-        }
-
-        return SettingsDetailView(
-          category: selectedCategory,
-          onOpenCategory: _openPhoneCategory,
+        final pane = selectedCategory == null
+            ? SettingsCategoryList(
+                selectedCategory: null,
+                onCategorySelected: _openPhoneCategory,
+              )
+            : SettingsDetailView(
+                category: selectedCategory,
+                onOpenCategory: _openPhoneCategory,
+              );
+        if (!ThemeUiEngineScope.isMiuixOf(context)) return pane;
+        final motion = ThemeUiEngineScope.motionOf(context);
+        return AnimatedSwitcher(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : motion.detailSwitchDuration,
+          switchInCurve: motion.pageCurve,
+          switchOutCurve: motion.pageExitCurve,
+          layoutBuilder: (current, previous) => Stack(
+            fit: StackFit.expand,
+            children: [
+              for (final old in previous) IgnorePointer(child: old),
+              ?current,
+            ],
+          ),
+          transitionBuilder: (child, animation) => SlideTransition(
+            textDirection: Directionality.of(context),
+            position: Tween<Offset>(
+              begin: Offset(
+                child.key == const ValueKey<SettingsCategory?>(null)
+                    ? -motion.detailSwitchOffset
+                    : motion.detailSwitchOffset,
+                0,
+              ),
+              end: Offset.zero,
+            ).animate(animation),
+            child: FadeTransition(opacity: animation, child: child),
+          ),
+          child: KeyedSubtree(
+            key: ValueKey<SettingsCategory?>(selectedCategory),
+            child: pane,
+          ),
         );
       },
     );
@@ -98,6 +126,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Builds the settings panes while preserving the backdrop during motion.
   Widget _buildWideSettingsLayout(BuildContext context) {
+    final motion = ThemeUiEngineScope.motionOf(context);
     final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
     final topPadding = MediaQuery.paddingOf(context).top;
@@ -173,9 +202,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: TopBarScope(
                   controller: _detailTopBarController,
                   child: AnimatedSwitcher(
-                    duration: _detailSwitchDuration,
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
+                    duration: motion.detailSwitchDuration,
+                    switchInCurve: motion.pageCurve,
+                    switchOutCurve: ThemeUiEngineScope.isMiuixOf(context)
+                        ? motion.pageExitCurve
+                        : Curves.easeInCubic,
                     layoutBuilder: (currentChild, previousChildren) {
                       return Stack(
                         fit: StackFit.expand,
@@ -187,7 +218,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       // Keep the real background available throughout the transition.
                       return SlideTransition(
                         position: Tween<Offset>(
-                          begin: const Offset(_detailSwitchOffset, 0),
+                          begin: Offset(motion.detailSwitchOffset, 0),
                           end: Offset.zero,
                         ).animate(animation),
                         child: child,

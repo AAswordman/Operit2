@@ -4,7 +4,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:flutter/services.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 
 import '../../../../../util/ChatMarkupRegex.dart';
 import '../../../../common/components/OperitDialog.dart';
@@ -163,7 +164,7 @@ class _ChatMessageAttachmentsState extends State<ChatMessageAttachments> {
 
   void _openViewer(AttachmentData attachment) {
     if (!widget.enableDialogs) return;
-    showDialog<void>(
+    showOperitDialog<void>(
       context: context,
       barrierColor: Colors.transparent,
       builder: (dialogContext) => AttachmentViewerDialog(
@@ -630,7 +631,7 @@ class ChatMessageContextMetadata extends StatelessWidget {
         : contexts
               .map((entry) => '${_contextLabel(entry, l10n)}\n${entry.content}')
               .join('\n\n');
-    showDialog<void>(
+    showOperitDialog<void>(
       context: context,
       builder: (dialogContext) => OperitDialogScaffold(
         title: l10n.attachmentContext,

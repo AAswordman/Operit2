@@ -6,6 +6,8 @@ import 'package:operit2/core/logging/ClientLogger.dart';
 
 import '../viewmodel/ChatViewModel.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 enum WorkspaceChangeConfirmMode { rollback, editAndResend }
 
 class WorkspaceChangeConfirmDialog extends StatefulWidget {
@@ -31,7 +33,7 @@ class WorkspaceChangeConfirmDialog extends StatefulWidget {
       await onConfirm();
       return;
     }
-    await showDialog<void>(
+    await showOperitDialog<void>(
       context: context,
       builder: (_) => WorkspaceChangeConfirmDialog(
         mode: mode,

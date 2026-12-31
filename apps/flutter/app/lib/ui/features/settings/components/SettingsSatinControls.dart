@@ -6,7 +6,11 @@ import 'dart:ui' show ImageFilter, lerpDouble;
 import 'package:flutter/material.dart';
 import 'package:flutter_miuix/miuix.dart';
 import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, ThemeUiEngineScope;
+    show
+        OperitFontWeight,
+        ThemeUiEngineScope,
+        miuixOs4VectorForIcon,
+        showOperitDialog;
 
 import '../../../theme/OperitGlassSurface.dart';
 import 'SettingsControlStyles.dart';
@@ -34,7 +38,9 @@ class SettingsSatinPalette {
               scheme.surfaceContainerLowest,
             )
           : scheme.surfaceContainerHighest.withValues(alpha: 0.52),
-      trackBorder: scheme.outlineVariant.withValues(alpha: isDark ? 0.34 : 0.52),
+      trackBorder: scheme.outlineVariant.withValues(
+        alpha: isDark ? 0.34 : 0.52,
+      ),
       primaryFill: Color.alphaBlend(
         scheme.primary.withValues(alpha: isDark ? 0.20 : 0.11),
         isDark ? scheme.surfaceContainerHigh : scheme.surface,
@@ -121,6 +127,71 @@ class SatinSectionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      final colors = MiuixTheme.of(context).colors;
+      return Padding(
+        key: cardKey,
+        padding: margin,
+        child: MiuixSurface(
+          cornerRadius: 24,
+          color: colors.surfaceContainer,
+          border: Border.all(
+            color: highlighted
+                ? colors.primary.withValues(alpha: 0.7)
+                : colors.dividerLine,
+            width: highlighted ? 1.3 : 0.8,
+          ),
+          shadowElevation: highlighted ? 8 : 0,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    if (icon != null) ...<Widget>[
+                      MiuixSurface(
+                        cornerRadius: 8,
+                        color: colors.primaryContainer,
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Center(
+                            child: MiuixIcon(
+                              icon: icon,
+                              size: 14,
+                              tint: colors.primary,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: MiuixText(
+                        title,
+                        color: colors.onSurface,
+                        fontSize: 14,
+                        fontWeight: OperitFontWeight.bold,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (action != null) ...<Widget>[
+                      action!,
+                      const SizedBox(width: 2),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ...children,
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     final radius = BorderRadius.circular(14);
     return Padding(
       key: cardKey,
@@ -147,7 +218,9 @@ class SatinSectionCard extends StatelessWidget {
           border: Border.all(
             color: highlighted
                 ? colorScheme.primary
-                : colorScheme.onSurface.withValues(alpha: isDark ? 0.065 : 0.08),
+                : colorScheme.onSurface.withValues(
+                    alpha: isDark ? 0.065 : 0.08,
+                  ),
             width: highlighted ? 1.35 : 0.9,
           ),
           material: true,
@@ -430,6 +503,9 @@ class SatinMiniSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      return MiuixSwitch(value: value, onChanged: onChanged);
+    }
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return MouseRegion(
@@ -628,6 +704,39 @@ class _SatinActionTileState extends State<SatinActionTile> {
       );
     }
 
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      final colors = MiuixTheme.of(context).colors;
+      final shape = BorderRadius.circular(20);
+      return MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: MiuixPressable(
+          key: widget.tileKey,
+          onPressed: widget.onTap,
+          feedbackType: MiuixPressFeedbackType.sink,
+          borderRadius: shape,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            decoration: BoxDecoration(
+              color: widget.selected
+                  ? colors.primaryContainer
+                  : (_hovered
+                        ? colors.surfaceContainerHigh
+                        : colors.surfaceContainer),
+              borderRadius: shape,
+              border: Border.all(
+                color: widget.selected
+                    ? colors.primary.withValues(alpha: 0.55)
+                    : colors.dividerLine,
+                width: 0.9,
+              ),
+            ),
+            child: content,
+          ),
+        ),
+      );
+    }
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -729,6 +838,45 @@ class _SatinScrubCapsuleState extends State<SatinScrubCapsule> {
     final scheme = theme.colorScheme;
     final satin = SettingsSatinPalette.of(theme);
     final span = (widget.max - widget.min).abs();
+    if (ThemeUiEngineScope.isMiuixOf(context) && widget.max > widget.min) {
+      return Stack(
+        alignment: Alignment.center,
+        children: [
+          Positioned.fill(
+            child: MiuixSlider(
+              value: widget.value.clamp(widget.min, widget.max),
+              min: widget.min,
+              max: widget.max,
+              enabled: widget.enabled,
+              onValueChanged: (value) {
+                _lastValue = value;
+                widget.onChanged(value);
+              },
+              onValueChangeFinished: _commitDragEnd,
+            ),
+          ),
+          IgnorePointer(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      widget.label,
+                      style: theme.textTheme.labelMedium,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(widget.valueText, style: theme.textTheme.labelMedium),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+    }
     final fraction = span > 0
         ? ((widget.value - widget.min) / span).clamp(0.0, 1.0)
         : 0.0;
@@ -776,7 +924,9 @@ class _SatinScrubCapsuleState extends State<SatinScrubCapsule> {
                     widget.onChanged(next);
                   }
                 : null,
-            onHorizontalDragEnd: widget.enabled ? (_) => _commitDragEnd() : null,
+            onHorizontalDragEnd: widget.enabled
+                ? (_) => _commitDragEnd()
+                : null,
             onHorizontalDragCancel: widget.enabled ? _commitDragEnd : null,
             child: Stack(
               fit: StackFit.expand,
@@ -1205,12 +1355,7 @@ class _SatinCollapsibleSectionCardState
 }
 
 /// Visual motifs for custom-drawn AI capability section emblems.
-enum SatinAiGlyphKind {
-  llmCore,
-  ttsWave,
-  sttMic,
-  modelRouting,
-}
+enum SatinAiGlyphKind { llmCore, ttsWave, sttMic, modelRouting }
 
 /// Custom-drawn satin vector emblem with finite expand and hover micro-motion.
 class SatinAiGlyph extends StatelessWidget {
@@ -1241,21 +1386,13 @@ class SatinAiGlyph extends StatelessWidget {
       builder: (context, t, _) {
         final tintTop = Color.alphaBlend(
           scheme.primary.withValues(
-            alpha: lerpDouble(
-              isDark ? 0.13 : 0.09,
-              isDark ? 0.25 : 0.18,
-              t,
-            )!,
+            alpha: lerpDouble(isDark ? 0.13 : 0.09, isDark ? 0.25 : 0.18, t)!,
           ),
           isDark ? scheme.surfaceContainerHigh : scheme.surface,
         );
         final tintBottom = Color.alphaBlend(
           scheme.primary.withValues(
-            alpha: lerpDouble(
-              isDark ? 0.04 : 0.03,
-              isDark ? 0.11 : 0.08,
-              t,
-            )!,
+            alpha: lerpDouble(isDark ? 0.04 : 0.03, isDark ? 0.11 : 0.08, t)!,
           ),
           isDark ? scheme.surfaceContainerLow : scheme.surfaceContainerHigh,
         );
@@ -1390,18 +1527,10 @@ class _SatinAiGlyphPainter extends CustomPainter {
 
   void _paintTtsWave(Canvas canvas) {
     final bars = <(double x, double halfH, double alpha)>[
-      (
-        4.9,
-        lerpDouble(2.3, 3.8, progress)!,
-        0.62 + 0.26 * progress,
-      ),
+      (4.9, lerpDouble(2.3, 3.8, progress)!, 0.62 + 0.26 * progress),
       (8.3, lerpDouble(5.1, 3.5, progress)!, 1.0),
       (11.7, lerpDouble(3.5, 5.5, progress)!, 1.0),
-      (
-        15.1,
-        lerpDouble(1.9, 3.6, progress)!,
-        0.62 + 0.26 * progress,
-      ),
+      (15.1, lerpDouble(1.9, 3.6, progress)!, 0.62 + 0.26 * progress),
     ];
 
     for (final (x, halfH, alpha) in bars) {
@@ -1479,8 +1608,20 @@ class _SatinAiGlyphPainter extends CustomPainter {
       ..strokeWidth = 1.15
       ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke;
-    canvas.drawArc(pulseRect, -0.18 * math.pi, 0.36 * math.pi, false, pulsePaint);
-    canvas.drawArc(pulseRect, 0.82 * math.pi, 0.36 * math.pi, false, pulsePaint);
+    canvas.drawArc(
+      pulseRect,
+      -0.18 * math.pi,
+      0.36 * math.pi,
+      false,
+      pulsePaint,
+    );
+    canvas.drawArc(
+      pulseRect,
+      0.82 * math.pi,
+      0.36 * math.pi,
+      false,
+      pulsePaint,
+    );
   }
 
   void _paintModelRouting(Canvas canvas) {
@@ -1580,6 +1721,22 @@ Future<T?> showSatinModalDialog<T>({
   bool barrierDismissible = true,
   bool useRootNavigator = true,
 }) {
+  if (ThemeUiEngineScope.isMiuixOf(context)) {
+    return showOperitDialog<T>(
+      context: context,
+      barrierDismissible: barrierDismissible,
+      useRootNavigator: useRootNavigator,
+      useSafeArea: false,
+      builder: (context) => AnimatedPadding(
+        duration: ThemeUiEngineScope.motionOf(context).resizeHandleDuration,
+        curve: MiuixMotion.standardDecelerate,
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Center(child: Builder(builder: builder)),
+      ),
+    );
+  }
   final capturedThemes = InheritedTheme.capture(
     from: context,
     to: Navigator.of(context, rootNavigator: useRootNavigator).context,
@@ -1605,9 +1762,11 @@ Future<T?> showSatinModalDialog<T>({
       final t = curve.transform(animation.value).clamp(0.0, 1.0);
       final opacity = isReversing
           ? animation.value.clamp(0.0, 1.0)
-          : const Interval(0.0, 0.72, curve: Curves.easeOut).transform(
-              animation.value,
-            );
+          : const Interval(
+              0.0,
+              0.72,
+              curve: Curves.easeOut,
+            ).transform(animation.value);
       final isDark = Theme.of(dialogContext).brightness == Brightness.dark;
       final blurSigma = (8.0 * t).clamp(0.0, 8.0);
       final viewInsets = MediaQuery.viewInsetsOf(dialogContext);
@@ -1618,10 +1777,7 @@ Future<T?> showSatinModalDialog<T>({
           if (t > 0.01)
             IgnorePointer(
               child: BackdropFilter(
-                filter: ImageFilter.blur(
-                  sigmaX: blurSigma,
-                  sigmaY: blurSigma,
-                ),
+                filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
                 child: ColoredBox(
                   color: Colors.black.withValues(
                     alpha: (isDark ? 0.56 : 0.32) * t,
@@ -1678,6 +1834,34 @@ class SatinModalShell extends StatelessWidget {
     final scheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final radius = BorderRadius.circular(borderRadius);
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      final motion = ThemeUiEngineScope.motionOf(context);
+      return SafeArea(
+        minimum: margin.resolve(Directionality.of(context)),
+        child: AnimatedContainer(
+          duration: animateDimensions
+              ? motion.detailSwitchDuration
+              : Duration.zero,
+          curve: motion.pageCurve,
+          width: width,
+          height: height,
+          constraints: maxHeight == null
+              ? null
+              : BoxConstraints(maxHeight: maxHeight!),
+          child: MiuixSurface(
+            color: MiuixTheme.of(context).colors.background,
+            cornerRadius: 28,
+            shadowElevation: 18,
+            child: Material(
+              type: MaterialType.transparency,
+              shape: const MiuixSquircleBorder(cornerRadius: 28),
+              clipBehavior: Clip.antiAlias,
+              child: child,
+            ),
+          ),
+        ),
+      );
+    }
     final surfaceBase = Color.alphaBlend(
       scheme.primary.withValues(alpha: isDark ? 0.04 : 0.02),
       isDark ? scheme.surfaceContainerLow : scheme.surface,
@@ -1799,6 +1983,21 @@ class _SatinModalIconButtonState extends State<SatinModalIconButton> {
     final isDark = theme.brightness == Brightness.dark;
     final enabled = widget.onPressed != null;
 
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      final vector = miuixOs4VectorForIcon(widget.icon);
+      return MiuixGlassIconButton(
+        size: widget.size,
+        tooltip: widget.tooltip,
+        semanticLabel: widget.tooltip,
+        inheritTopBarMaterial: false,
+        onPressed: widget.onPressed,
+        child: MiuixIcon(
+          vector: vector,
+          icon: vector == null ? widget.icon : null,
+          size: widget.iconSize,
+        ),
+      );
+    }
     Widget button = MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) {
@@ -1900,6 +2099,45 @@ class _SatinModalActionButtonState extends State<SatinModalActionButton> {
     final isDark = theme.brightness == Brightness.dark;
     final enabled = widget.onPressed != null;
 
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      final palette = MiuixTheme.of(context).colors;
+      final colors = widget.destructive || widget.tonal
+          ? MiuixButtonColors(
+              color: widget.destructive
+                  ? palette.errorContainer
+                  : palette.primaryContainer,
+              contentColor: widget.destructive
+                  ? palette.onErrorContainer
+                  : palette.onPrimaryContainer,
+              disabledColor: palette.disabledSecondary,
+              disabledContentColor: palette.disabledOnSecondary,
+            )
+          : widget.primary
+          ? MiuixButtonDefaults.buttonColorsPrimary(context)
+          : MiuixButtonDefaults.buttonColors(context);
+      return MiuixButton(
+        onPressed: widget.onPressed,
+        colors: colors,
+        minHeight: 34,
+        insideMargin: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.icon != null) ...[
+              MiuixIcon(icon: widget.icon, size: 15),
+              const SizedBox(width: 6),
+            ],
+            Flexible(
+              child: Text(
+                widget.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     final Color bg;
     final Color fg;
     final Color border;

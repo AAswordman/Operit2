@@ -10,6 +10,8 @@ import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
 import '../components/SettingsSatinControls.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 /// Shows usage only after the user opens the storage page.
 class StorageUsagePage extends StatefulWidget {
   /// Uses the same local Core client as the data settings page.
@@ -42,7 +44,7 @@ class _StorageUsagePageState extends State<StorageUsagePage> {
   /// Confirms removal of temporary files only.
   Future<void> _clear() async {
     final l = context.l10n;
-    final ok = await showDialog<bool>(
+    final ok = await showOperitDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(l.storageCacheClear),
@@ -68,7 +70,7 @@ class _StorageUsagePageState extends State<StorageUsagePage> {
 
   /// Lets users choose a common size or enter an exact budget.
   Future<void> _editLimit(int current) async {
-    final value = await showDialog<int>(
+    final value = await showOperitDialog<int>(
       context: context,
       builder: (_) => _LimitDialog(current),
     );

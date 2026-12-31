@@ -51,7 +51,7 @@ class _SttProviderWorkspace extends StatefulWidget {
     loadModels,
     Future<void> Function(String id)? onSetCurrent,
   }) {
-    return showDialog<_SttWorkspaceResult>(
+    return showOperitDialog<_SttWorkspaceResult>(
       context: context,
       builder: (context) => _SttProviderWorkspace(
         config: config,

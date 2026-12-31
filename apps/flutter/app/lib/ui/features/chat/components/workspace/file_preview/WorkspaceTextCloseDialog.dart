@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'WorkspaceTextDocument.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 /// Requires an explicit save or discard decision before closing a dirty tab.
 Future<bool> confirmWorkspaceTextClose(
   BuildContext context, {
@@ -12,7 +14,7 @@ Future<bool> confirmWorkspaceTextClose(
   required Future<void> Function(String text) write,
 }) async {
   final l10n = context.l10n;
-  final confirmed = await showDialog<bool>(
+  final confirmed = await showOperitDialog<bool>(
     context: context,
     builder: (dialogContext) => ListenableBuilder(
       listenable: document,

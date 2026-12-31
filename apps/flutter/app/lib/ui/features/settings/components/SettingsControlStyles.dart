@@ -2,7 +2,9 @@
 
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/OperitPopupAnimation.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:flutter_miuix/miuix.dart';
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, ThemeUiEngineScope;
 
 import 'package:operit2/l10n/AppLocalization.dart';
 
@@ -136,30 +138,42 @@ class SettingsSetActiveButton extends StatelessWidget {
     return SizedBox(
       width: SettingsControlStyles.activePillSize.width,
       height: SettingsControlStyles.activePillSize.height,
-      child: OutlinedButton(
-        onPressed: onPressed,
-        style: OutlinedButton.styleFrom(
-          visualDensity: VisualDensity.compact,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          padding: EdgeInsets.zero,
-          side: BorderSide(
-            color: colorScheme.outlineVariant.withValues(
-              alpha: isDark ? 0.28 : 0.45,
+      child: ThemeUiEngineScope.isMiuixOf(context)
+          ? MiuixButton(
+              onPressed: onPressed,
+              minHeight: 28,
+              insideMargin: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12),
+              ),
+            )
+          : OutlinedButton(
+              onPressed: onPressed,
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: EdgeInsets.zero,
+                side: BorderSide(
+                  color: colorScheme.outlineVariant.withValues(
+                    alpha: isDark ? 0.28 : 0.45,
+                  ),
+                  width: 0.8,
+                ),
+                shape: const StadiumBorder(),
+                foregroundColor: colorScheme.onSurfaceVariant,
+              ),
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: SettingsControlStyles.activeTextStyle(
+                  context,
+                ).copyWith(fontWeight: OperitFontWeight.medium, fontSize: 11),
+              ),
             ),
-            width: 0.8,
-          ),
-          shape: const StadiumBorder(),
-          foregroundColor: colorScheme.onSurfaceVariant,
-        ),
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: SettingsControlStyles.activeTextStyle(
-            context,
-          ).copyWith(fontWeight: OperitFontWeight.medium, fontSize: 11),
-        ),
-      ),
     );
   }
 }
@@ -178,6 +192,16 @@ class SettingsEntityIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      return MiuixGlassIconButton(
+        onPressed: onPressed,
+        tooltip: tooltip,
+        semanticLabel: tooltip,
+        inheritTopBarMaterial: false,
+        size: SettingsControlStyles.entityIconButtonSize.width,
+        child: MiuixIcon(icon: icon, size: 19),
+      );
+    }
     return IconButton(
       tooltip: tooltip,
       onPressed: onPressed,
@@ -216,9 +240,9 @@ class SettingsEntityPopupIconButton<T> extends StatelessWidget {
       icon: Icon(icon),
       iconSize: 20,
       padding: EdgeInsets.zero,
-      constraints: BoxConstraints.tight(
-        SettingsControlStyles.entityIconButtonSize,
-      ),
+      constraints: ThemeUiEngineScope.isMiuixOf(context)
+          ? const BoxConstraints(minWidth: 176, maxWidth: 260)
+          : BoxConstraints.tight(SettingsControlStyles.entityIconButtonSize),
       style: SettingsControlStyles.entityIconButton(),
     );
   }
@@ -243,6 +267,27 @@ class SettingsSectionAddButton extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      return Tooltip(
+        message: tooltip,
+        child: MiuixButton(
+          onPressed: onPressed,
+          minHeight: 28,
+          insideMargin: const EdgeInsets.symmetric(horizontal: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              MiuixIcon(icon: icon, size: 14),
+              const SizedBox(width: 4),
+              Text(
+                label ?? context.l10n.settingsSectionAdd,
+                style: const TextStyle(fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Tooltip(
       message: tooltip,
       child: Material(

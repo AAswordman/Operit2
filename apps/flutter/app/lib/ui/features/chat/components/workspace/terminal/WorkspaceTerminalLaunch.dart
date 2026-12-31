@@ -6,6 +6,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../../../common/components/M3LoadingIndicator.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 /// Shows a non-modal status while a manual terminal launch is pending.
 Future<void> launchWorkspaceTerminal({
   required BuildContext context,
@@ -74,7 +76,7 @@ Future<void> launchWorkspaceTerminal({
     if (!context.mounted) {
       return;
     }
-    await showDialog<void>(
+    await showOperitDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(

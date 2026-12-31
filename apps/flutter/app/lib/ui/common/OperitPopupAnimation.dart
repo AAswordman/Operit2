@@ -4,6 +4,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_miuix/miuix.dart';
+import 'package:operit_ui/operit_ui.dart' show ThemeUiEngineScope;
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentInputMenuPopup.dart';
 
 /// A PopupMenuButton that uses the sidebar's anchored spring popup.
@@ -114,6 +116,47 @@ class _OperitPopupMenuButtonState<T> extends PopupMenuButtonState<T> {
     final popupTheme = PopupMenuTheme.of(context);
     final enableFeedback =
         widget.enableFeedback ?? popupTheme.enableFeedback ?? true;
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      final tooltip =
+          widget.tooltip ?? MaterialLocalizations.of(context).showMenuTooltip;
+      final onPressed = widget.enabled ? showButtonMenu : null;
+      return Semantics(
+        expanded: _menuOpen,
+        child: widget.child == null
+            ? MiuixGlassIconButton(
+                onPressed: onPressed,
+                inheritTopBarMaterial: false,
+                size: 36,
+                tooltip: tooltip,
+                child: IconTheme.merge(
+                  data: IconThemeData(
+                    size:
+                        widget.iconSize ??
+                        popupTheme.iconSize ??
+                        iconTheme.size,
+                    color:
+                        widget.iconColor ??
+                        popupTheme.iconColor ??
+                        iconTheme.color,
+                  ),
+                  child:
+                      widget.icon ??
+                      MiuixIcon(vector: MiuixIcons.os4.more, size: 20),
+                ),
+              )
+            : Tooltip(
+                message: tooltip,
+                child: MiuixPressable(
+                  onPressed: onPressed,
+                  feedbackType: MiuixPressFeedbackType.sink,
+                  heldDown: _menuOpen,
+                  borderRadius:
+                      widget.borderRadius ?? BorderRadius.circular(16),
+                  child: widget.child!,
+                ),
+              ),
+      );
+    }
 
     if (widget.child != null) {
       final child = Tooltip(
@@ -197,6 +240,8 @@ Future<T?> showOperitPopupMenu<T>(
 
       final media = MediaQuery.of(popupContext);
       final colors = Theme.of(popupContext).colorScheme;
+      final isMiuix = ThemeUiEngineScope.isMiuixOf(popupContext);
+      final miuixColors = isMiuix ? MiuixTheme.of(popupContext).colors : null;
       final below = anchor.center.dy < media.size.height / 2;
       final double maxWidth = math
           .min(
@@ -248,38 +293,43 @@ Future<T?> showOperitPopupMenu<T>(
             ],
           );
         }
+        final onTap = item.enabled
+            ? () => close(value: item.value, afterPop: item.onTap)
+            : null;
+        final itemBody = Container(
+          alignment: AlignmentDirectional.centerStart,
+          constraints: BoxConstraints(minHeight: item.height),
+          padding: item.padding ?? const EdgeInsets.symmetric(horizontal: 10),
+          child: IconTheme.merge(
+            data: IconThemeData(
+              color: item.enabled
+                  ? colors.onSurfaceVariant.withValues(alpha: 0.85)
+                  : colors.onSurface.withValues(alpha: 0.38),
+            ),
+            child: DefaultTextStyle(
+              style: TextStyle(
+                color: item.enabled
+                    ? colors.onSurface.withValues(alpha: 0.92)
+                    : colors.onSurface.withValues(alpha: 0.38),
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                letterSpacing: -0.1,
+              ),
+              child: child,
+            ),
+          ),
+        );
         return Semantics(
           button: true,
           enabled: item.enabled,
-          child: InkWell(
-            onTap: item.enabled
-                ? () => close(value: item.value, afterPop: item.onTap)
-                : null,
-            child: Container(
-              alignment: AlignmentDirectional.centerStart,
-              constraints: BoxConstraints(minHeight: item.height),
-              padding:
-                  item.padding ?? const EdgeInsets.symmetric(horizontal: 10),
-              child: IconTheme.merge(
-                data: IconThemeData(
-                  color: item.enabled
-                      ? colors.onSurfaceVariant.withValues(alpha: 0.85)
-                      : colors.onSurface.withValues(alpha: 0.38),
-                ),
-                child: DefaultTextStyle(
-                  style: TextStyle(
-                    color: item.enabled
-                        ? colors.onSurface.withValues(alpha: 0.92)
-                        : colors.onSurface.withValues(alpha: 0.38),
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: -0.1,
-                  ),
-                  child: child,
-                ),
-              ),
-            ),
-          ),
+          child: isMiuix
+              ? MiuixPressable(
+                  onPressed: onTap,
+                  feedbackType: MiuixPressFeedbackType.sink,
+                  borderRadius: BorderRadius.circular(14),
+                  child: itemBody,
+                )
+              : InkWell(onTap: onTap, child: itemBody),
         );
       }
 
@@ -310,22 +360,48 @@ Future<T?> showOperitPopupMenu<T>(
                   popupWidth: width,
                   opensBelowAnchor: below,
                   alignment: below ? Alignment.topRight : Alignment.bottomRight,
-                  child: Material(
-                    color: Color.alphaBlend(
-                      colors.surfaceContainerHighest.withValues(alpha: 0.75),
-                      colors.surface,
-                    ),
-                    elevation: 6,
-                    borderRadius: BorderRadius.circular(10),
-                    clipBehavior: Clip.antiAlias,
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.all(4),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: items.map(buildEntry).toList(),
-                      ),
-                    ),
-                  ),
+                  child: isMiuix
+                      ? MiuixSurface(
+                          color: miuixColors!.surfaceContainerHigh,
+                          cornerRadius: 20,
+                          border: Border.all(
+                            color: miuixColors.dividerLine.withValues(
+                              alpha: 0.6,
+                            ),
+                          ),
+                          shadowElevation: 16,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(20),
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 8,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: items.map(buildEntry).toList(),
+                              ),
+                            ),
+                          ),
+                        )
+                      : Material(
+                          color: Color.alphaBlend(
+                            colors.surfaceContainerHighest.withValues(
+                              alpha: 0.75,
+                            ),
+                            colors.surface,
+                          ),
+                          elevation: 6,
+                          borderRadius: BorderRadius.circular(10),
+                          clipBehavior: Clip.antiAlias,
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(4),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: items.map(buildEntry).toList(),
+                            ),
+                          ),
+                        ),
                 ),
               ),
             ),

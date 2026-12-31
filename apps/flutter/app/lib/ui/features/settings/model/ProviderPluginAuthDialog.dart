@@ -12,6 +12,8 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/ApiErrorText.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 /// Guides an OAuth or device-code sign-in for a saved ToolPkg provider.
 Future<void> showProviderPluginAuthDialog({
   required BuildContext context,
@@ -20,7 +22,7 @@ Future<void> showProviderPluginAuthDialog({
   required String providerName,
   required bool deviceCode,
 }) {
-  return showDialog<void>(
+  return showOperitDialog<void>(
     context: context,
     barrierDismissible: false,
     builder: (context) => _ProviderPluginAuthDialog(

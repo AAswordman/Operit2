@@ -8,7 +8,8 @@ import 'PeerQrCodeDialog.dart';
 import 'PairingErrorText.dart';
 import 'PeerErrorText.dart';
 import 'package:flutter/services.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 
 import '../../core/logging/ClientLogger.dart';
 import '../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -86,7 +87,7 @@ class _DeviceSpaceDiscoveryPanelState extends State<DeviceSpaceDiscoveryPanel> {
 
   /// Opens the focused device discovery and pairing dialog.
   Future<void> _addDevice() async {
-    await showDialog<void>(
+    await showOperitDialog<void>(
       context: context,
       builder: (_) => _AddDeviceDialog(
         clients: widget.clients,
@@ -100,7 +101,7 @@ class _DeviceSpaceDiscoveryPanelState extends State<DeviceSpaceDiscoveryPanel> {
   Future<void> _secondary(_DeviceSpaceAction action) async {
     final l10n = context.l10n;
     if (action == _DeviceSpaceAction.requests) {
-      await showDialog<void>(
+      await showOperitDialog<void>(
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: Text(l10n.spaceJoinRequests),
@@ -118,7 +119,7 @@ class _DeviceSpaceDiscoveryPanelState extends State<DeviceSpaceDiscoveryPanel> {
       );
       await _loadRequests();
     } else {
-      await showDialog<void>(
+      await showOperitDialog<void>(
         context: context,
         builder: (_) => PeerListenerSettingsDialog(
           clients: widget.clients,
@@ -757,7 +758,7 @@ Future<void> showDeviceSpacePairingDialog(
   String? onlyNodeId,
   bool autoScan = true,
 }) async {
-  await showDialog<void>(
+  await showOperitDialog<void>(
     context: context,
     builder: (_) => _AddDeviceDialog(
       clients: clients,
@@ -777,7 +778,7 @@ Future<generated.CoreSpace?> confirmAndJoinPairedDeviceSpace({
   required String deviceName,
 }) async {
   final l10n = context.l10n;
-  final confirmed = await showDialog<bool>(
+  final confirmed = await showOperitDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
       title: Text(l10n.settingsRuntimeJoinSpaceTitle(deviceName)),
@@ -814,7 +815,7 @@ class _RemotePairDialog extends StatefulWidget {
     BuildContext context, {
     required GeneratedCoreProxyClients clients,
   }) {
-    return showDialog<_RemotePairResult>(
+    return showOperitDialog<_RemotePairResult>(
       context: context,
       builder: (_) => _RemotePairDialog(clients: clients),
     );
@@ -1006,7 +1007,7 @@ class _RemotePairCodeDialog extends StatefulWidget {
     required generated.PendingPairing pairing,
     required GeneratedCoreProxyClients clients,
   }) {
-    return showDialog<_RemotePairResult>(
+    return showOperitDialog<_RemotePairResult>(
       context: context,
       builder: (_) => _RemotePairCodeDialog(pairing: pairing, clients: clients),
     );

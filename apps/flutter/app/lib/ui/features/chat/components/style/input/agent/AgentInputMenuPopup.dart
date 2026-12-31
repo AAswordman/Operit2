@@ -21,7 +21,6 @@ import '../../../../../../common/icons/MaterialIconNameResolver.dart';
 import '../../../../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../../viewmodel/ChatSelectionTransition.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
-import '../../../workspace/context_stats/TopBarCapsuleModels.dart';
 import '../../../../../../common/components/M3LoadingIndicator.dart';
 
 const String _kSvgSliders =
@@ -119,16 +118,6 @@ class _ClampOpacityAnimation extends Animation<double>
 
 class InputMenuPopupTransitionState extends State<InputMenuPopupTransition>
     with SingleTickerProviderStateMixin {
-  static const SpringDescription _openSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 420.0,
-    damping: 23.0,
-  );
-  static const SpringDescription _closeSpring = SpringDescription(
-    mass: 1.0,
-    stiffness: 620.0,
-    damping: 48.0,
-  );
   static const Tolerance _openTolerance = Tolerance(
     distance: 0.0005,
     velocity: 0.005,
@@ -154,16 +143,17 @@ class InputMenuPopupTransitionState extends State<InputMenuPopupTransition>
     super.didChangeDependencies();
     if (_started) return;
     _started = true;
+    final motion = ThemeUiEngineScope.motionOf(context);
     if (MediaQuery.disableAnimationsOf(context)) {
       _controller.value = 1.0;
     } else {
       unawaited(
         _controller.animateWith(
           SpringSimulation(
-            _openSpring,
+            motion.popupOpenSpring,
             0.0,
             1.0,
-            2.2,
+            motion.popupOpenVelocity,
             tolerance: _openTolerance,
           ),
         ),
@@ -178,14 +168,15 @@ class InputMenuPopupTransitionState extends State<InputMenuPopupTransition>
         !TickerMode.of(context)) {
       return;
     }
+    final motion = ThemeUiEngineScope.motionOf(context);
     try {
       await _controller
           .animateWith(
             SpringSimulation(
-              _closeSpring,
+              motion.popupCloseSpring,
               _controller.value,
               0.0,
-              -1.6,
+              motion.popupCloseVelocity,
               tolerance: _closeTolerance,
             ),
           )
@@ -198,16 +189,17 @@ class InputMenuPopupTransitionState extends State<InputMenuPopupTransition>
   /// Restores the open state if the user toggles the popup mid-close.
   void cancelDismiss() {
     if (!mounted) return;
+    final motion = ThemeUiEngineScope.motionOf(context);
     if (MediaQuery.disableAnimationsOf(context)) {
       _controller.value = 1.0;
     } else {
       unawaited(
         _controller.animateWith(
           SpringSimulation(
-            _openSpring,
+            motion.popupOpenSpring,
             _controller.value,
             1.0,
-            2.2,
+            motion.popupOpenVelocity,
             tolerance: _openTolerance,
           ),
         ),
@@ -1665,12 +1657,10 @@ class _ChatContextSection extends StatefulWidget {
 
   /// Creates the state for the chat context actions.
   @override
-  State<_ChatContextSection> createState() =>
-      _ChatContextSectionState();
+  State<_ChatContextSection> createState() => _ChatContextSectionState();
 }
 
-class _ChatContextSectionState
-    extends State<_ChatContextSection> {
+class _ChatContextSectionState extends State<_ChatContextSection> {
   bool _presentingContextAction = false;
 
   /// Refreshes the captured runtime descriptor only after its own valid completion.

@@ -8,6 +8,8 @@ import '../../core/snapshot/SnapshotImportUploader.dart';
 import '../../core/logging/ClientLogger.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 const snapshotImportSections = [
   'model_config',
   'speech',
@@ -197,7 +199,7 @@ class Operit1SnapshotImportFlowState extends State<Operit1SnapshotImportFlow> {
       }
       if (!mounted) return;
       final labels = snapshotImportLabels(l10n);
-      await showDialog<void>(
+      await showOperitDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (context) => AlertDialog(

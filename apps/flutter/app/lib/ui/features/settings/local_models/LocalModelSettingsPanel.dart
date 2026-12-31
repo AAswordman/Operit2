@@ -6,7 +6,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/OperitPopupAnimation.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/host/SelectedFileInput.dart';
@@ -220,7 +221,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
     BuildContext context,
     core_proxy.LocalModelSourceKind defaultSource,
   ) async {
-    await showDialog<void>(
+    await showOperitDialog<void>(
       context: context,
       builder: (context) => _LocalModelHubDialog(
         clients: widget.clients,
@@ -232,7 +233,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
 
   /// Imports model files and brings the installed chat models into view.
   Future<void> _openFileImport(List<core_proxy.LocalEngineKind> engines) async {
-    final imported = await showDialog<bool>(
+    final imported = await showOperitDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (context) => _LocalModelFileImportDialog(
@@ -364,7 +365,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
     required String message,
   }) async {
     final l10n = context.l10n;
-    final result = await showDialog<bool>(
+    final result = await showOperitDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),
@@ -388,7 +389,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
   Future<void> _openChatInference(
     core_proxy.LocalModelCatalogStatus status,
   ) async {
-    await showDialog<void>(
+    await showOperitDialog<void>(
       context: context,
       builder: (context) =>
           _LocalChatInferenceDialog(clients: widget.clients, status: status),
@@ -752,7 +753,7 @@ class _LocalModelSettingsPanelState extends State<LocalModelSettingsPanel>
   ) async {
     final l10n = context.l10n;
     final m = status.manifest;
-    await showDialog<void>(
+    await showOperitDialog<void>(
       context: context,
       builder: (context) => OperitDialogScaffold(
         title: m.displayName,
@@ -1701,9 +1702,7 @@ class _LocalModelHubDialogState extends State<_LocalModelHubDialog> {
                                 ? const SizedBox(
                                     width: 16,
                                     height: 16,
-                                    child: M3LoadingIndicator(
-                                      strokeWidth: 2,
-                                    ),
+                                    child: M3LoadingIndicator(strokeWidth: 2),
                                   )
                                 : const Icon(
                                     Icons.download_for_offline_outlined,

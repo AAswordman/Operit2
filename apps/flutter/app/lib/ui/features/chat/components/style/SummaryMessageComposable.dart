@@ -2,7 +2,8 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
@@ -330,7 +331,7 @@ class _SummaryMessageComposableState extends State<SummaryMessageComposable> {
 
   /// Confirms removal of this summary before notifying the transcript.
   void _showDeleteConfirmation(BuildContext context, AppLocalizations l10n) {
-    showDialog<void>(
+    showOperitDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text(l10n.confirmDeleteSummary),

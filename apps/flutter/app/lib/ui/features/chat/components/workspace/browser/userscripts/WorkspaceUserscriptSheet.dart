@@ -3,7 +3,8 @@ import 'package:operit2/l10n/AppLocalization.dart';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 
 import 'WorkspaceUserscriptMetadataParser.dart';
 import 'WorkspaceUserscriptModels.dart';
@@ -283,7 +284,7 @@ class _WorkspaceUserscriptSheetState extends State<WorkspaceUserscriptSheet> {
     if (!mounted) {
       return;
     }
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showOperitDialog<bool>(
       context: context,
       builder: (context) {
         return _UserscriptInstallPreviewDialog(preview: preview);

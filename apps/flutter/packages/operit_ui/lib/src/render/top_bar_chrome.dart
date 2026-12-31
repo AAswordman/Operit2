@@ -1,3 +1,5 @@
+import 'dart:ui' show ImageFilter;
+
 import '../fonts/operit_font_weight.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_miuix/miuix.dart';
@@ -23,21 +25,32 @@ class ThemeTopBarTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isMiuix = ThemeUiEngineScope.isMiuixOf(context);
+    final miuixStyles = isMiuix ? MiuixTheme.of(context).textStyles : null;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
         if (primaryText.isNotEmpty)
           Flexible(
             fit: FlexFit.loose,
-            child: Text(
-              primaryText,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleSmall?.copyWith(
-                color: contentColor,
-                fontWeight: OperitFontWeight.bold,
-              ),
-            ),
+            child: isMiuix
+                ? MiuixText(
+                    primaryText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: miuixStyles!.subtitle,
+                    color: contentColor,
+                    fontWeight: OperitFontWeight.bold,
+                  )
+                : Text(
+                    primaryText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: contentColor,
+                      fontWeight: OperitFontWeight.bold,
+                    ),
+                  ),
           ),
         if (primaryText.isNotEmpty && secondaryText.isNotEmpty)
           Padding(
@@ -52,14 +65,22 @@ class ThemeTopBarTitle extends StatelessWidget {
           ),
         if (secondaryText.isNotEmpty)
           Flexible(
-            child: Text(
-              secondaryText,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: contentColor.withValues(alpha: 0.85),
-              ),
-            ),
+            child: isMiuix
+                ? MiuixText(
+                    secondaryText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: miuixStyles!.body2,
+                    color: contentColor.withValues(alpha: 0.85),
+                  )
+                : Text(
+                    secondaryText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: contentColor.withValues(alpha: 0.85),
+                    ),
+                  ),
           ),
       ],
     );
@@ -143,32 +164,55 @@ class ThemeTopBarChrome extends StatelessWidget {
         tooltip: navigationTooltip,
       );
     }
+    final bar = SizedBox(
+      height: topPadding + toolbarHeight,
+      child: Padding(
+        padding: EdgeInsets.only(top: topPadding),
+        child: Row(
+          children: <Widget>[
+            if (navigationButton != null) ...<Widget>[
+              const SizedBox(width: 4),
+              SizedBox(
+                width: 48,
+                height: 48,
+                child: Center(child: navigationButton),
+              ),
+            ] else ...<Widget>[const SizedBox(width: 16)],
+            Expanded(child: title),
+            ...actions,
+            if (navIcon == null && actions.isNotEmpty) const SizedBox(width: 8),
+          ],
+        ),
+      ),
+    );
+    if (useMiuix) {
+      final colors = MiuixTheme.of(context).colors;
+      final resolvedBackground = contentColor == Colors.transparent
+          ? colors.background.withValues(alpha: 0.80)
+          : contentColor.withValues(alpha: 0.90);
+      return ClipRect(
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: MiuixSurface(
+            color: resolvedBackground,
+            cornerRadius: 0,
+            squircleEnabled: false,
+            border: Border(
+              bottom: BorderSide(
+                color: colors.dividerLine.withValues(alpha: 0.5),
+                width: 0.6,
+              ),
+            ),
+            child: bar,
+          ),
+        ),
+      );
+    }
     return ThemeGlassSurface(
       color: contentColor,
       surfaceStyle: surfaceStyle,
       layer: ThemeGlassSurfaceLayer.panel,
-      child: SizedBox(
-        height: topPadding + toolbarHeight,
-        child: Padding(
-          padding: EdgeInsets.only(top: topPadding),
-          child: Row(
-            children: <Widget>[
-              if (navigationButton != null) ...<Widget>[
-                const SizedBox(width: 4),
-                SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: Center(child: navigationButton),
-                ),
-              ] else ...<Widget>[const SizedBox(width: 16)],
-              Expanded(child: title),
-              ...actions,
-              if (navIcon == null && actions.isNotEmpty)
-                const SizedBox(width: 8),
-            ],
-          ),
-        ),
-      ),
+      child: bar,
     );
   }
 }

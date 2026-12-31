@@ -5,7 +5,12 @@ import 'dart:async';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, PreparedThemeVisual, ThemePreferenceDefaults;
+    show
+        OperitFontWeight,
+        PreparedThemeVisual,
+        ThemePreferenceDefaults,
+        ThemeUiEngineScope,
+        showOperitDialog;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -373,6 +378,39 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
         themeController?.themePreferenceSnapshot.uiEngine ??
         storedEngine ??
         ThemePreferenceDefaults.UI_ENGINE_MATERIAL;
+    final control = SatinSegmentedControl<String>(
+      key: const ValueKey('appearance-ui-engine-control'),
+      value: engine,
+      onChanged: (value) {
+        final controller = OperitTheme.maybeOf(context);
+        if (controller != null) {
+          unawaited(controller.saveThemeSettings(uiEngine: value));
+        } else {
+          unawaited(_saveUiEnginePreference(value));
+        }
+      },
+      items: <({String value, IconData? icon, String label})>[
+        (
+          value: ThemePreferenceDefaults.UI_ENGINE_MATERIAL,
+          icon: Icons.widgets_outlined,
+          label: l10n.settingsAppearanceUiEngineMaterial,
+        ),
+        (
+          value: ThemePreferenceDefaults.UI_ENGINE_MIUIX,
+          icon: Icons.auto_awesome_outlined,
+          label: l10n.settingsAppearanceUiEngineMiuix,
+        ),
+      ],
+    );
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      return SatinSectionCard(
+        cardKey: const ValueKey('appearance-ui-engine-card'),
+        title: l10n.settingsAppearanceUiEngineTitle,
+        icon: Icons.widgets_outlined,
+        margin: const EdgeInsets.only(bottom: 16),
+        children: [control],
+      );
+    }
     return Container(
       key: const ValueKey('appearance-ui-engine-card'),
       margin: const EdgeInsets.only(bottom: 16),
@@ -419,30 +457,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
             ],
           ),
           const SizedBox(height: 10),
-          SatinSegmentedControl<String>(
-            key: const ValueKey('appearance-ui-engine-control'),
-            value: engine,
-            onChanged: (value) {
-              final controller = OperitTheme.maybeOf(context);
-              if (controller != null) {
-                unawaited(controller.saveThemeSettings(uiEngine: value));
-              } else {
-                unawaited(_saveUiEnginePreference(value));
-              }
-            },
-            items: <({String value, IconData? icon, String label})>[
-              (
-                value: ThemePreferenceDefaults.UI_ENGINE_MATERIAL,
-                icon: Icons.widgets_outlined,
-                label: l10n.settingsAppearanceUiEngineMaterial,
-              ),
-              (
-                value: ThemePreferenceDefaults.UI_ENGINE_MIUIX,
-                icon: Icons.auto_awesome_outlined,
-                label: l10n.settingsAppearanceUiEngineMiuix,
-              ),
-            ],
-          ),
+          control,
         ],
       ),
     );
@@ -514,7 +529,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
     core.CoreDataPreferencesThemeConfigManagerThemeConfig config,
   ) async {
     final l10n = context.l10n;
-    final accepted = await showDialog<bool>(
+    final accepted = await showOperitDialog<bool>(
       context: context,
       builder: (context) => OperitDialogScaffold(
         title: l10n.settingsAppearanceThemeDeleteTitle,
@@ -554,7 +569,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
     if (!mounted || templates == null || configs == null || current == null) {
       return;
     }
-    final choice = await showDialog<ThemeCreationChoice>(
+    final choice = await showOperitDialog<ThemeCreationChoice>(
       context: context,
       builder: (_) => ThemeCreationDialog(
         configs: configs!,
@@ -694,7 +709,7 @@ class _ThemeConfigurationControlState extends State<ThemeConfigurationControl> {
     final l10n = context.l10n;
     var selectedName = initial;
     final form = GlobalKey<FormState>();
-    return showDialog<String>(
+    return showOperitDialog<String>(
       context: context,
       builder: (dialogContext) => OperitDialogScaffold(
         title: title,

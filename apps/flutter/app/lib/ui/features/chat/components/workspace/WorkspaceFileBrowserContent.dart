@@ -19,6 +19,8 @@ import 'WorkspaceFileTree.dart';
 import 'WorkspaceFileRenameDialog.dart';
 import '../../../../common/components/M3LoadingIndicator.dart';
 
+import 'package:operit_ui/operit_ui.dart' show showOperitDialog;
+
 class WorkspaceFileBrowserContent extends StatefulWidget {
   const WorkspaceFileBrowserContent({
     super.key,
@@ -622,7 +624,7 @@ class _WorkspaceFileBrowserContentState
   /// Creates or renames a folder in the storage-location picker and refreshes its listing.
   Future<void> _editBindingDirectory([WorkspaceFileEntry? entry]) async {
     final path = _currentPath;
-    final name = await showDialog<String>(
+    final name = await showOperitDialog<String>(
       context: context,
       useRootNavigator: false,
       builder: (_) => WorkspaceFileRenameDialog(

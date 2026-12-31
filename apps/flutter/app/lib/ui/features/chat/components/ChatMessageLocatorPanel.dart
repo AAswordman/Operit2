@@ -3,7 +3,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:flutter_miuix/miuix.dart';
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, ThemeUiEngineScope;
 
 import 'package:operit2/l10n/AppLocalization.dart';
 import '../viewmodel/ChatViewModel.dart';
@@ -163,50 +165,88 @@ class _ChatMessageLocatorPanelState extends State<ChatMessageLocatorPanel> {
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: TextField(
-                  key: const ValueKey('message-locator-search'),
-                  controller: _search,
-                  autofocus: widget.autofocus,
-                  textInputAction: TextInputAction.search,
-                  onChanged: _queryChanged,
-                  onSubmitted: (_) => _loadEntries(),
-                  decoration: InputDecoration(
-                    hintText: l10n.messageLocatorSearchHint,
-                    hintStyle: theme.textTheme.bodyMedium?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                    prefixIcon: const Icon(Icons.search_rounded, size: 20),
-                    suffixIcon: _search.text.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: l10n.clearSearch,
-                            onPressed: () {
-                              _search.clear();
-                              _queryChanged('');
-                            },
-                            icon: const Icon(Icons.close_rounded, size: 18),
+                child: ThemeUiEngineScope.isMiuixOf(context)
+                    ? MiuixTextField(
+                        key: const ValueKey('message-locator-search'),
+                        controller: _search,
+                        singleLine: true,
+                        autofocus: widget.autofocus,
+                        textInputAction: TextInputAction.search,
+                        onChanged: _queryChanged,
+                        onSubmitted: (_) => _loadEntries(),
+                        label: l10n.messageLocatorSearchHint,
+                        useLabelAsPlaceholder: true,
+                        cornerRadius: 22,
+                        leadingIcon: MiuixIcon(
+                          vector: MiuixIcons.os4.search,
+                          size: 20,
+                        ),
+                        trailingIcon: _search.text.isEmpty
+                            ? null
+                            : MiuixGlassIconButton(
+                                size: 30,
+                                inheritTopBarMaterial: false,
+                                tooltip: l10n.clearSearch,
+                                onPressed: () {
+                                  _search.clear();
+                                  _queryChanged('');
+                                },
+                                child: MiuixIcon(
+                                  vector: MiuixIcons.os4.close,
+                                  size: 16,
+                                ),
+                              ),
+                      )
+                    : TextField(
+                        key: const ValueKey('message-locator-search'),
+                        controller: _search,
+                        autofocus: widget.autofocus,
+                        textInputAction: TextInputAction.search,
+                        onChanged: _queryChanged,
+                        onSubmitted: (_) => _loadEntries(),
+                        decoration: InputDecoration(
+                          hintText: l10n.messageLocatorSearchHint,
+                          hintStyle: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
                           ),
-                    filled: true,
-                    fillColor: colors.surfaceContainerHighest.withValues(
-                      alpha: 0.55,
-                    ),
-                    isDense: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide.none,
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                      borderSide: BorderSide(
-                        color: colors.primary.withValues(alpha: 0.5),
+                          prefixIcon: const Icon(
+                            Icons.search_rounded,
+                            size: 20,
+                          ),
+                          suffixIcon: _search.text.isEmpty
+                              ? null
+                              : IconButton(
+                                  tooltip: l10n.clearSearch,
+                                  onPressed: () {
+                                    _search.clear();
+                                    _queryChanged('');
+                                  },
+                                  icon: const Icon(
+                                    Icons.close_rounded,
+                                    size: 18,
+                                  ),
+                                ),
+                          filled: true,
+                          fillColor: colors.surfaceContainerHighest.withValues(
+                            alpha: 0.55,
+                          ),
+                          isDense: true,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide.none,
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide.none,
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide(
+                              color: colors.primary.withValues(alpha: 0.5),
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                ),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),

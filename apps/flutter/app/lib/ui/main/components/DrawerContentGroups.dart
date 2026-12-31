@@ -92,7 +92,7 @@ extension _NativeWorkspaceGroups on _DrawerContentState {
     String? labelText,
   }) async {
     var value = name;
-    return showDialog<String>(
+    return showOperitDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),

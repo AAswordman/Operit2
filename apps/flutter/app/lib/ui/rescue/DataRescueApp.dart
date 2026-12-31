@@ -8,7 +8,11 @@ import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit_ui/operit_ui.dart'
-    show OperitFontWeight, ThemePreferenceDefaults, buildOperitThemeData;
+    show
+        OperitFontWeight,
+        ThemePreferenceDefaults,
+        buildOperitThemeData,
+        showOperitDialog;
 import '../features/settings/components/SettingsControlStyles.dart';
 import '../common/RawSnapshot.dart';
 import '../../core/bridge/PlatformCoreProxy.dart';
@@ -594,7 +598,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   /// Selects a verified identity without copying or replacing the database.
   Future<void> _recoverIdentity(String id, String label) async {
     final l10n = context.l10n;
-    final accepted = await showDialog<bool>(
+    final accepted = await showOperitDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(l10n.confirmRecoverIdentity),

@@ -3,7 +3,8 @@
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/OperitPopupAnimation.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
@@ -248,8 +249,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
   bool _isBalanceQueryDisabled(
     core.ProviderQuotaSnapshot snapshot,
     core.ProviderQuotaProbeConfig? config,
-  ) =>
-      config?.protocol == core.ProviderBalanceProtocol.unsupported;
+  ) => config?.protocol == core.ProviderBalanceProtocol.unsupported;
 
   @override
   Widget build(BuildContext context) {
@@ -1362,7 +1362,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
         : 'USD';
 
     try {
-      final action = await showDialog<String>(
+      final action = await showOperitDialog<String>(
         context: context,
         builder: (context) => StatefulBuilder(
           builder: (context, setDialogState) => AlertDialog(
@@ -1477,7 +1477,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     );
 
     try {
-      final saved = await showDialog<bool>(
+      final saved = await showOperitDialog<bool>(
         context: context,
         builder: (context) => StatefulBuilder(
           builder: (context, setDialogState) => AlertDialog(

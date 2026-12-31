@@ -43,8 +43,8 @@ class ThemeComposerHorizontalVisibility extends StatelessWidget {
     child: AnimatedContainer(
       width: visible ? width : 0,
       height: height,
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
+      duration: ThemeUiEngineScope.motionOf(context).detailSwitchDuration,
+      curve: ThemeUiEngineScope.motionOf(context).pageCurve,
       alignment: alignment,
       child: OverflowBox(
         alignment: alignment,
@@ -110,12 +110,20 @@ class ThemeClassicComposerTextEditor extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final inputBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(14),
-      borderSide: BorderSide(
-        color: scheme.outline.withValues(alpha: hasDraftText ? 0.68 : 0.42),
-      ),
-    );
+    final miuix = ThemeUiEngineScope.isMiuixOf(context);
+    final inputBorder = miuix
+        ? OutlineInputBorder(
+            borderRadius: BorderRadius.circular(22),
+            borderSide: BorderSide.none,
+          )
+        : OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(
+              color: scheme.outline.withValues(
+                alpha: hasDraftText ? 0.68 : 0.42,
+              ),
+            ),
+          );
     return Stack(
       children: <Widget>[
         TextField(
@@ -137,6 +145,8 @@ class ThemeClassicComposerTextEditor extends StatelessWidget {
             filled: !transparentSurface,
             fillColor: transparentSurface
                 ? Colors.transparent
+                : miuix
+                ? MiuixTheme.of(context).colors.surfaceContainerHigh
                 : scheme.surface.withValues(alpha: 0.84),
             border: inputBorder,
             enabledBorder: inputBorder,
@@ -200,9 +210,11 @@ class ThemeClassicComposerBody extends StatelessWidget {
   final double actionWidth;
   @override
   Widget build(BuildContext context) => AnimatedSize(
-    duration: const Duration(milliseconds: 340),
-    reverseDuration: const Duration(milliseconds: 300),
-    curve: Curves.easeInOutCubicEmphasized,
+    duration: ThemeUiEngineScope.motionOf(context).composerResizeDuration,
+    reverseDuration: ThemeUiEngineScope.motionOf(
+      context,
+    ).composerCollapseDuration,
+    curve: ThemeUiEngineScope.motionOf(context).composerCurve,
     alignment: Alignment.bottomCenter,
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.end,
@@ -512,6 +524,30 @@ class _ThemeComposerModelSelectorState extends State<ThemeComposerModelSelector>
     final scheme = Theme.of(context).colorScheme;
     const radius = BorderRadius.all(Radius.circular(12));
     final enabled = widget.onTap != null;
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      final colors = MiuixTheme.of(context).colors;
+      return MiuixPressable(
+        onPressed: widget.onTap,
+        feedbackType: MiuixPressFeedbackType.sink,
+        borderRadius: BorderRadius.circular(18),
+        heldDown: widget.expanded,
+        child: AnimatedContainer(
+          duration: ThemeUiEngineScope.motionOf(context).resizeHandleDuration,
+          curve: MiuixMotion.standardDecelerate,
+          constraints: const BoxConstraints(maxWidth: 220),
+          padding: widget.customChrome
+              ? EdgeInsets.zero
+              : const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            color: widget.expanded && !widget.customChrome
+                ? colors.primaryContainer
+                : Colors.transparent,
+          ),
+          child: widget.identity,
+        ),
+      );
+    }
     final shape = widget.customChrome
         ? const StadiumBorder()
         : const RoundedRectangleBorder(borderRadius: radius);
@@ -664,9 +700,11 @@ class ThemeComposerTextEditor extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return AnimatedSize(
-      duration: const Duration(milliseconds: 340),
-      reverseDuration: const Duration(milliseconds: 300),
-      curve: Curves.easeInOutCubicEmphasized,
+      duration: ThemeUiEngineScope.motionOf(context).composerResizeDuration,
+      reverseDuration: ThemeUiEngineScope.motionOf(
+        context,
+      ).composerCollapseDuration,
+      curve: ThemeUiEngineScope.motionOf(context).composerCurve,
       alignment: Alignment.bottomCenter,
       child: Stack(
         children: <Widget>[
@@ -681,7 +719,12 @@ class ThemeComposerTextEditor extends StatelessWidget {
             textInputAction: TextInputAction.newline,
             contentInsertionConfiguration: contentInsertionConfiguration,
             contextMenuBuilder: contextMenuBuilder,
-            style: theme.textTheme.bodyMedium?.copyWith(height: 20 / 14),
+            style: ThemeUiEngineScope.isMiuixOf(context)
+                ? MiuixTheme.of(context).textStyles.body1.copyWith(
+                    color: scheme.onSurface,
+                    height: 1.35,
+                  )
+                : theme.textTheme.bodyMedium?.copyWith(height: 20 / 14),
             decoration: InputDecoration(
               hintText: hintText,
               hintStyle: theme.textTheme.bodyMedium?.copyWith(
@@ -1098,6 +1141,20 @@ class ThemeComposerPopupSurface extends StatelessWidget {
     ];
 
     final transition = transitionAnimation;
+    if (ThemeUiEngineScope.isMiuixOf(context)) {
+      final colors = MiuixTheme.of(context).colors;
+      return MiuixSurface(
+        cornerRadius: 24,
+        color: colors.surfaceContainerHigh,
+        shadowElevation: 16,
+        child: Material(
+          type: MaterialType.transparency,
+          shape: const MiuixSquircleBorder(cornerRadius: 24),
+          clipBehavior: Clip.antiAlias,
+          child: child,
+        ),
+      );
+    }
     if (transition == null) {
       return Material(
         color: Colors.transparent,
@@ -1270,12 +1327,25 @@ class ThemeComposerActionButton extends StatelessWidget {
           if (processing)
             Positioned.fill(
               child: IgnorePointer(
-                child: CircularProgressIndicator(
-                  value: progress,
-                  strokeWidth: 2.4,
-                  color: foreground.withValues(alpha: 0.9),
-                  backgroundColor: foreground.withValues(alpha: 0.24),
-                ),
+                child: useMiuix
+                    ? MiuixCircularProgressIndicator(
+                        progress: progress,
+                        size: outerSize,
+                        strokeWidth: 2.4,
+                        colors: MiuixProgressIndicatorColors(
+                          foregroundColor: foreground,
+                          disabledForegroundColor: foreground.withValues(
+                            alpha: 0.38,
+                          ),
+                          backgroundColor: foreground.withValues(alpha: 0.24),
+                        ),
+                      )
+                    : CircularProgressIndicator(
+                        value: progress,
+                        strokeWidth: 2.4,
+                        color: foreground.withValues(alpha: 0.9),
+                        backgroundColor: foreground.withValues(alpha: 0.24),
+                      ),
               ),
             ),
         ],

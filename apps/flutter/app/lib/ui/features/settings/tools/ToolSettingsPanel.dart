@@ -3,7 +3,8 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 import 'package:flutter/services.dart';
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
@@ -1589,7 +1590,7 @@ class _NumberInputDialog extends StatefulWidget {
     required String label,
     required int initialValue,
   }) {
-    return showDialog<int>(
+    return showOperitDialog<int>(
       context: context,
       builder: (context) => _NumberInputDialog(
         title: title,

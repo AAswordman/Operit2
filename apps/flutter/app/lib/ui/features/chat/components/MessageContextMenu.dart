@@ -21,6 +21,9 @@ import '../viewmodel/ChatViewModel.dart';
 import 'MessageCopyPreview.dart';
 import '../../packages/screens/ToolPkgUiLauncherScreen.dart';
 
+import 'package:operit_ui/operit_ui.dart'
+    show showOperitDialog, showOperitModalBottomSheet;
+
 typedef MessageTimestampAction = Future<void> Function(int timestamp);
 typedef MessageTimestampBoolAction = Future<bool> Function(int timestamp);
 typedef MessageTimestampSelectionAction = void Function(int timestamp);
@@ -393,7 +396,7 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
     }
     switch (selection.builtInAction!) {
       case _MessageMenuAction.copy:
-        await showModalBottomSheet<void>(
+        await showOperitModalBottomSheet<void>(
           context: context,
           isScrollControlled: true,
           useSafeArea: true,
@@ -492,7 +495,8 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
       ...widget.message.toJson(),
       if (showsOnlyResponseBubbles(widget.message))
         'parts': [
-          for (final part in responseDisplayParts(widget.message)) part.toJson(),
+          for (final part in responseDisplayParts(widget.message))
+            part.toJson(),
         ],
       'content': widget.message.displayText,
     };
@@ -570,7 +574,7 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
         'ToolPkg container not found: ${item.containerPackageName}',
       );
     }
-    await showDialog<void>(
+    await showOperitDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) => ToolPkgUiLauncherScreen(
@@ -602,7 +606,7 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
   Future<bool> _confirm(String title, String message) async {
     final l10n = context.l10n;
     final anchor = _menuPosition;
-    final result = await showDialog<bool>(
+    final result = await showOperitDialog<bool>(
       context: context,
       builder: (context) {
         return CursorAnchoredDialog(
@@ -634,7 +638,7 @@ class _MessageContextMenuState extends State<MessageContextMenu> {
     final l10n = context.l10n;
     final message = widget.message;
     final anchor = _menuPosition;
-    return showDialog<void>(
+    return showOperitDialog<void>(
       context: context,
       builder: (context) {
         return CursorAnchoredDialog(

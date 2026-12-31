@@ -289,12 +289,16 @@ class _DeviceSurfaceControls extends StatelessWidget {
       ancestor: overlay,
     );
     keyboard.close();
+    final motion = ThemeUiEngineScope.isMiuixOf(anchor)
+        ? ThemeUiEngineScope.motionOf(anchor)
+        : null;
     final action = await showGeneralDialog<_DeviceSurfaceAction>(
       context: anchor,
       barrierDismissible: true,
       barrierLabel: MaterialLocalizations.of(anchor).modalBarrierDismissLabel,
       barrierColor: Colors.black26,
-      transitionDuration: const Duration(milliseconds: 160),
+      transitionDuration:
+          motion?.dialogEnterDuration ?? const Duration(milliseconds: 160),
       pageBuilder: (context, animation, _) => LayoutBuilder(
         builder: (context, bounds) {
           final right = (bounds.maxWidth - corner.dx).clamp(
@@ -306,7 +310,7 @@ class _DeviceSurfaceControls extends StatelessWidget {
             (bounds.maxHeight - 220).clamp(10.0, double.infinity),
           );
           final progress = animation.drive(
-            CurveTween(curve: Curves.easeOutCubic),
+            CurveTween(curve: motion?.dialogEnterCurve ?? Curves.easeOutCubic),
           );
           return Padding(
             padding: EdgeInsets.fromLTRB(10, 10, right, bottom),
@@ -315,7 +319,10 @@ class _DeviceSurfaceControls extends StatelessWidget {
               child: FadeTransition(
                 opacity: progress,
                 child: ScaleTransition(
-                  scale: Tween(begin: .94, end: 1.0).animate(progress),
+                  scale: Tween(
+                    begin: motion?.dialogEnterScale ?? .94,
+                    end: 1.0,
+                  ).animate(progress),
                   alignment: Alignment.bottomRight,
                   child: SafeArea(
                     child: SizedBox(

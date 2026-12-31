@@ -4,7 +4,8 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
@@ -206,7 +207,7 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
 
   void _showEditCommentDialog(core_proxy.MarketComment comment) {
     final editController = TextEditingController(text: comment.body);
-    showDialog<void>(
+    showOperitDialog<void>(
       context: context,
       builder: (dialogContext) {
         var saving = false;
@@ -968,7 +969,9 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
         ),
         StoreInfoItem(
           context.l10n.marketSupportedPlatforms,
-          platforms.isEmpty ? context.l10n.marketPlatformsUndeclared : platforms,
+          platforms.isEmpty
+              ? context.l10n.marketPlatformsUndeclared
+              : platforms,
         ),
       ],
       StoreInfoItem(

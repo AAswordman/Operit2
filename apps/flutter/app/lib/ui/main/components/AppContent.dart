@@ -58,15 +58,6 @@ class AppContent extends StatefulWidget {
 }
 
 class _AppContentState extends State<AppContent> {
-  static const Duration _enabledPageTransitionDuration = Duration(
-    milliseconds: 240,
-  );
-  static const Duration _disabledPageTransitionDuration = Duration(
-    milliseconds: 400,
-  );
-  static const double _phonePageTransitionOffset = 12;
-  static const double _tabletPageTransitionOffset = 16;
-
   final GlobalKey _frameKey = GlobalKey();
   final Map<String, Widget> _screenCache = <String, Widget>{};
   final Map<String, bool> _screenKeepAliveCache = <String, bool>{};
@@ -210,11 +201,12 @@ class _AppContentState extends State<AppContent> {
     super.dispose();
   }
 
-  /// Returns the configured page motion duration.
+  /// Returns the engine-owned page motion duration.
   Duration get _pageTransitionDuration {
+    final motion = ThemeUiEngineScope.motionOf(context);
     return widget.enableNavigationAnimation
-        ? _enabledPageTransitionDuration
-        : _disabledPageTransitionDuration;
+        ? motion.pageTransitionDuration
+        : motion.pageTransitionDisabledDuration;
   }
 
   /// Returns the duration used to clean up the active transition.
@@ -241,6 +233,7 @@ class _AppContentState extends State<AppContent> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final motion = ThemeUiEngineScope.motionOf(context);
     final themeSnapshot = OperitTheme.of(context).themePreferenceSnapshot;
     final backgroundVisible =
         themeSnapshot.useBackgroundImage &&
@@ -295,7 +288,8 @@ class _AppContentState extends State<AppContent> {
                         ...?widget.topBarController.actions?.call(context),
                       ];
                       final last = actions.lastOrNull;
-                      final workspace = widget.appBarEntries.isNotEmpty &&
+                      final workspace =
+                          widget.appBarEntries.isNotEmpty &&
                               last is WorkspaceTopBarButton
                           ? last
                           : null;
@@ -385,9 +379,13 @@ class _AppContentState extends State<AppContent> {
                               allowCrossfade: _transitionAllowsCrossfade,
                               preserveBackdrop: transparentSurface,
                               duration: _activeTransitionDuration,
+                              exitFadeDuration: motion.pageExitFadeDuration,
+                              pageCurve: motion.pageCurve,
+                              pageExitCurve: motion.pageExitCurve,
+                              enterScale: motion.pageEnterScale,
                               pageOffset: widget.useTabletLayout
-                                  ? _tabletPageTransitionOffset
-                                  : _phonePageTransitionOffset,
+                                  ? motion.tabletPageOffset
+                                  : motion.phonePageOffset,
                               child: MainScreenActivityScope(
                                 isCurrentScreen: screenKey == currentScreenKey,
                                 child: _screenCache[screenKey]!,
@@ -433,6 +431,10 @@ class _AnimatedScreenSlot extends StatefulWidget {
     required this.allowCrossfade,
     required this.preserveBackdrop,
     required this.duration,
+    required this.exitFadeDuration,
+    required this.pageCurve,
+    required this.pageExitCurve,
+    required this.enterScale,
     required this.pageOffset,
     required this.child,
   });
@@ -447,6 +449,10 @@ class _AnimatedScreenSlot extends StatefulWidget {
   final bool allowCrossfade;
   final bool preserveBackdrop;
   final Duration duration;
+  final Duration exitFadeDuration;
+  final Curve pageCurve;
+  final Curve pageExitCurve;
+  final double enterScale;
   final double pageOffset;
   final Widget child;
 
@@ -456,8 +462,6 @@ class _AnimatedScreenSlot extends StatefulWidget {
 }
 
 class _AnimatedScreenSlotState extends State<_AnimatedScreenSlot> {
-  static const Duration _exitPageFadeDuration = Duration(milliseconds: 110);
-
   final _snapshotController = SnapshotController();
   bool _visible = false;
   int _showRequestId = 0;
@@ -517,8 +521,18 @@ class _AnimatedScreenSlotState extends State<_AnimatedScreenSlot> {
     final targetOpacity = widget.snapshotDuringExit ? _targetOpacity : 1.0;
     final targetTranslationX = _targetTranslationX;
     final opacityDuration = widget.snapshotDuringExit
-        ? _exitPageFadeDuration
+        ? widget.exitFadeDuration
         : widget.duration;
+    final showEntering = !_visible && widget.isCurrentScreen;
+    final opacityCurve = !_visible && !widget.isCurrentScreen
+        ? widget.pageExitCurve
+        : widget.pageCurve;
+    final targetScale =
+        showEntering &&
+            widget.allowCrossfade &&
+            widget.enableNavigationAnimation
+        ? widget.enterScale
+        : 1.0;
     final screenChild = RepaintBoundary(
       child: ValueListenableBuilder<String?>(
         valueListenable: widget.drawerSnapshotScreenKey,
@@ -547,18 +561,25 @@ class _AnimatedScreenSlotState extends State<_AnimatedScreenSlot> {
       child: AnimatedOpacity(
         opacity: targetOpacity,
         duration: opacityDuration,
-        curve: Curves.easeOutCubic,
+        curve: opacityCurve,
         child: TweenAnimationBuilder<double>(
           tween: Tween<double>(end: targetTranslationX),
           duration: widget.duration,
-          curve: Curves.easeOutCubic,
+          curve: widget.pageCurve,
           builder: (context, translationX, child) {
             return Transform.translate(
               offset: Offset(translationX, 0),
               child: child,
             );
           },
-          child: screenChild,
+          child: widget.enterScale == 1.0
+              ? screenChild
+              : AnimatedScale(
+                  scale: targetScale,
+                  duration: widget.duration,
+                  curve: widget.pageCurve,
+                  child: screenChild,
+                ),
         ),
       ),
     );

@@ -2,7 +2,8 @@
 
 import 'package:flutter/material.dart';
 import 'package:operit2/l10n/AppLocalization.dart';
-import 'package:operit_ui/operit_ui.dart' show OperitFontWeight;
+import 'package:operit_ui/operit_ui.dart'
+    show OperitFontWeight, showOperitDialog;
 
 import '../../../common/ApiErrorText.dart';
 import '../../../common/components/OperitDialog.dart';
@@ -49,7 +50,7 @@ class _ChatReplyStatusState extends State<ChatReplyStatus> {
   /// Keeps selectable diagnostics outside the transcript's scroll layout.
   Future<void> _showDetails(String title, String message) {
     final l10n = context.l10n;
-    return showDialog<void>(
+    return showOperitDialog<void>(
       context: context,
       builder: (_) => OperitDialogScaffold(
         title: title,
