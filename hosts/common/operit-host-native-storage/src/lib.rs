@@ -113,8 +113,8 @@ impl RuntimeStorageWriteSession for NativeRuntimeStorageWriteSession {
 /// Names the Host-owned temporary archive namespace excluded from portable data.
 pub const ARCHIVE_STAGING_DIRECTORY_NAME: &str = "archive_staging";
 
-/// Bounds retention of legacy archives that predate cross-process ownership leases.
-const LEGACY_ARCHIVE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Retention for unleased legacy archives and finalized rescue copies.
+pub const ARCHIVE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Stages streamed archive uploads in the runtime-private temporary directory.
 #[derive(Clone, Debug)]
@@ -307,7 +307,7 @@ impl NativeArchiveStagingHost {
             if !metadata.is_file() || metadata.file_type().is_symlink() {
                 return Err(HostError::new("Archive staging entry is not a regular file"));
             }
-            if now.duration_since(metadata.modified()?).unwrap_or_default() < LEGACY_ARCHIVE_RETENTION {
+            if now.duration_since(metadata.modified()?).unwrap_or_default() < ARCHIVE_RETENTION {
                 return Ok(false);
             }
         }

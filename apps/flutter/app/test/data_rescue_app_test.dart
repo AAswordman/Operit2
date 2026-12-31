@@ -284,6 +284,23 @@ void main() {
     expect(find.textContaining('中断的导入已完成'), findsOneWidget);
   });
 
+  /// A two GiB backup must not start with one GiB of staging space.
+  testWidgets('rescue storage warns before an oversized export', (
+    tester,
+  ) async {
+    final host = _MaintenanceHost()..storage = true;
+    await tester.pumpWidget(DataRescueApp(request: host.request));
+    await tester.pumpAndSettle();
+    expect(find.text('5.0 GiB'), findsOneWidget);
+    expect(find.text('1.0 GiB'), findsOneWidget);
+    expect(find.text('2.0 GiB'), findsOneWidget);
+    expect(find.textContaining('预计还需 1.0 GiB'), findsOneWidget);
+    final export = find.widgetWithText(FilledButton, '导出完整快照');
+    await tester.drag(find.byType(ListView).first, const Offset(0, -650));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(export).onPressed, isNull);
+    expect(host.operations, isNot(contains('export')));
+  });
 
   /// Abandoning a pending import requires confirmation and restores pre-import data.
   testWidgets('pending import can be abandoned after explicit confirmation', (
@@ -648,6 +665,7 @@ class _MaintenanceHost {
   int resumePoll = 0;
   bool measureResume = false;
   bool failResume = false;
+  bool storage = false;
   int uploaded = 0;
   bool failUpload = false;
   bool configured = false;
@@ -714,6 +732,7 @@ class _MaintenanceHost {
         }
         return <String, Object?>{
           'commitPending': pending,
+          'rescueStorage': storage,
           'identities': [
             {'id': 'identity-a', 'name': '个人'},
             {'id': 'identity-b', 'name': '工作'},
@@ -779,6 +798,12 @@ class _MaintenanceHost {
         expect(request['identityId'], 'identity-b');
         if (failResume) throw StateError('备份完整性检查失败');
         return <String, Object?>{'restored': true};
+      case 'rescueStorage':
+        return {
+          'usedBytes': 5 << 30,
+          'backupBytes': 2 << 30,
+          'availableBytes': 1 << 30,
+        };
       case 'abortRestore':
         return <String, Object?>{'aborted': true};
       default:

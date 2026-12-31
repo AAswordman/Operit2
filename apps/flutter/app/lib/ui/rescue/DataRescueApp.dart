@@ -106,6 +106,8 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   Map<String, Object?>? _startup;
   final _identities = <String, String>{};
   String? _identityId;
+  Map<String, Object?>? _storage;
+  String? _storageError;
 
   /// Identifies the selected owner even when two identities share a display name.
   String _identityLabel(String id) {
@@ -290,6 +292,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
         throw StateError(context.l10n.rescueNoIdentity);
       _startup = {...startup, ...description};
       _configured = true;
+      await _readStorage();
       _status = _startup?['commitPending'] == true
           ? AppLocalizationContext.current.rescueImportPending
           : _identities.isEmpty
@@ -402,6 +405,12 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
   /// Saves a streamed, portable archive using the registered system file picker.
   Future<void> _export() async {
     await _run(AppLocalizationContext.current.uiDataRescueAppExport, () async {
+      await _readStorage();
+      if (_shortfall > 0) {
+        _status =
+            '${AppLocalizationContext.current.rescueStorageShort} ${_size(_shortfall)}';
+        return;
+      }
       Map<String, Object?>? archive;
       final name = rawSnapshotSuggestedName();
       try {
@@ -454,6 +463,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
             'identityId': _identityId,
             'archiveId': id,
           });
+          await _readStorage();
         }
       }
     });
@@ -583,7 +593,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
           _status = l.uiDataRescueAppRestore;
           _progress = null;
         });
-        await _task({'operation': 'restore', 'archiveId': _archiveId});
+        await _changeImport({'operation': 'restore', 'archiveId': _archiveId});
         _status = l.rescueSnapshotRestored;
       } finally {
         await _discardArchive();
@@ -634,10 +644,9 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
             icon: const Icon(Icons.unfold_more_rounded),
             onChanged: _busy
                 ? null
-                : (id) => setState(() {
+                : (id) => _run(l.uiDataRescueAppOpen2, () async {
                     _identityId = id;
-                    _error = null;
-                    _status = l.uiDataRescueAppOpen2;
+                    await _readStorage();
                   }),
             items: [
               for (final id in _identities.keys)
@@ -738,10 +747,103 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
     );
   }
 
+  /// Keeps storage failures separate from the result of an import or recovery.
+  Future<void> _readStorage() async {
+    _storage = null;
+    _storageError = null;
+    if (_startup?['rescueStorage'] != true || _identityId == null) return;
+    try {
+      _storage = await _taskMap({'operation': 'rescueStorage'});
+    } catch (error) {
+      _storageError = '$error';
+    }
+  }
+
+  /// Refreshes the disk figures even after a partially completed operation.
+  Future<void> _changeImport(Map<String, Object?> request) async {
+    try {
+      await _task(request);
+    } finally {
+      await _readStorage();
+    }
+  }
+
+  /// Formats logical file sizes and volume capacity with binary units.
+  String _size(int bytes) {
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    var value = bytes.toDouble();
+    var unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    return '${value.toStringAsFixed(unit == 0 ? 0 : 1)} ${units[unit]}';
+  }
+
+  /// Compares the uncompressed snapshot estimate with space on the staging volume.
+  int get _shortfall {
+    final estimate = _storage?['backupBytes'] as int?;
+    if (estimate == null) return 0;
+    return estimate - (_storage!['availableBytes'] as int);
+  }
+
+  /// Shows app usage separately from the selected identity's export estimate.
+  Widget _storageCard(bool pending) {
+    final l = context.l10n;
+    final report = _storage;
+    final estimate = report?['backupBytes'] as int?;
+    final t = Theme.of(context);
+    return _section(
+      title: l.rescueStorageTitle,
+      icon: Icons.storage_rounded,
+      children: [
+        if (report != null) ...[
+          for (final (label, bytes) in [
+            (l.rescueStorageUsed, report['usedBytes'] as int),
+            (l.rescueStorageFree, report['availableBytes'] as int),
+            if (!pending && estimate != null)
+              (l.rescueStorageEstimate, estimate),
+          ])
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
+                children: [
+                  Expanded(child: Text(label)),
+                  const SizedBox(width: 8),
+                  Text(_size(bytes)),
+                ],
+              ),
+            ),
+          if (!pending && estimate != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              '${l.rescueStorageSameDisk} ${_size(estimate * 2)}',
+              style: t.textTheme.bodySmall,
+            ),
+            if (_shortfall > 0)
+              Text(
+                '${l.rescueStorageShort} ${_size(_shortfall)}',
+                style: TextStyle(color: t.colorScheme.error),
+              ),
+          ],
+        ] else
+          Text('${l.rescueStorageFailed}\n$_storageError'),
+        if (_shortfall > 0 || report == null)
+          TextButton.icon(
+            onPressed: _busy ? null : () => _run(_status, _readStorage),
+            icon: const Icon(Icons.refresh),
+            label: Text(
+              MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
+            ),
+          ),
+      ],
+    );
+  }
+
   /// Explicitly completes an interrupted Host publication while normal startup stays blocked.
   Future<void> _resume() async {
     await _run(AppLocalizationContext.current.uiDataRescueAppResume, () async {
-      await _task({'operation': 'resumeRestore'});
+      await _changeImport({'operation': 'resumeRestore'});
       _startup = {...?_startup, 'commitPending': false};
       _status = AppLocalizationContext.current.uiDataRescueAppResume2(
         _identityLabel(_identityId!),
@@ -755,7 +857,9 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text(AppLocalizationContext.current.uiDataRescueAppAbortTitle),
-        content: Text(AppLocalizationContext.current.uiDataRescueAppAbortContent),
+        content: Text(
+          AppLocalizationContext.current.uiDataRescueAppAbortContent,
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -763,18 +867,18 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: Text(AppLocalizationContext.current.uiDataRescueAppAbortConfirm),
+            child: Text(
+              AppLocalizationContext.current.uiDataRescueAppAbortConfirm,
+            ),
           ),
         ],
       ),
     );
     if (accepted != true || !mounted) return;
     await _run(AppLocalizationContext.current.uiDataRescueAppAbort, () async {
-      final result = await _task({'operation': 'abortRestore'});
+      await _changeImport({'operation': 'abortRestore'});
       _startup = {...?_startup, 'commitPending': false};
-      _status = AppLocalizationContext.current.uiDataRescueAppAbort2(
-        (jsonEncode(result)).toString(),
-      );
+      _status = AppLocalizationContext.current.uiDataRescueAppAbort2;
     });
   }
 
@@ -1078,7 +1182,7 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       FilledButton.icon(
-                        onPressed: ready ? _export : null,
+                        onPressed: ready && _shortfall <= 0 ? _export : null,
                         icon: const Icon(Icons.upload_file_outlined),
                         label: Text(l.settingsDataExportRawSnapshot),
                       ),
@@ -1209,6 +1313,8 @@ class _DataRescueScreenState extends State<_DataRescueScreen> {
                             ),
                           if (!pending && _identities.isNotEmpty)
                             _identitySelector(),
+                          if (_storage != null || _storageError != null)
+                            _storageCard(pending),
                           if (!pending &&
                               (widget.startupError != null ||
                                   _identities.isEmpty) &&

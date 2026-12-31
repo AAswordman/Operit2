@@ -21,6 +21,8 @@ pub use operit_data_rescue::RescueProgress;
 
 pub mod bootstrap;
 mod identity;
+mod storage;
+pub use storage::cleanup_expired_copies;
 #[cfg(any(target_os = "ios", test))]
 mod ios_roots;
 use operit_data_rescue::secrets::{self, SECRET_KEYS, SYSTEM_SECRETS};
@@ -248,8 +250,14 @@ impl NativeRescueSession {
         description["recoverableIdentities"] = json!(recoverable);
         description["layout"] = json!(operit_data_rescue::snapshot::LAYOUT);
         description["commitPending"] = startup["commitPending"].clone();
+        description["rescueStorage"] = json!(true);
         description["pendingIdentityId"] = startup["pendingIdentityId"].clone();
         self.archives.cleanupAbandonedArchivesDuringMaintenance().map_err(text)?;
+        if !pending {
+            if let Err(error) = cleanup_expired_copies(&self.default_runtime) {
+                eprintln!("Rescue archive cleanup: {error}");
+            }
+        }
         self.identity_scope = Some(roots);
         Ok(description)
     }
@@ -286,6 +294,9 @@ impl NativeRescueSession {
         let save_roots = [&selection.runtime_base, &selection.workspace_base, &self.default_runtime]
             .map(|path| path.clone());
         let host = NativeRescueHost::for_identity(self, selection);
+        if operation == "rescueStorage" {
+            return host.storage_usage(roots, commit_pending);
+        }
         let service = DataRescue { host: Arc::new(host), archives: self.archives.clone() };
         self.execute_service(&service, request, Some(&save_roots))
     }

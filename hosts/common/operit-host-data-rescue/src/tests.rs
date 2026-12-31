@@ -893,7 +893,7 @@ fn external_cli_profile_roots_share_one_publication_tree() {
     let source_storage = Fixture::new();
     source_storage.write("profile/runtime/data", &vec![41; 140_000]);
     source_storage.write("profile/runtime/workspaces/project/file", b"workspace payload");
-    source_storage.write("profile/storage.json", br#"{"runtimeRoot":"old","workspaceRoot":"old"}"#);
+    source_storage.write("profile/storage.json", br#"{"runtimeRoot":"old","workspaceRoot":"old","identities":[]}"#);
     let source_roots = RescueRoots {
         runtime_root: source_storage.0.join("profile/runtime"),
         workspace_root: source_storage.0.join("profile/runtime/workspaces"),
@@ -1555,6 +1555,12 @@ fn identity_snapshot_replaces_only_the_selected_runtime() {
         ("runtime/identities/identity-b/data/local_workspaces/file", "private project"),
         ("workspaces/identities/identity-b/project", "destination workspace"),
     ] { assert_eq!(fs::read(fixture.0.join(path)).unwrap(), contents.as_bytes()); }
+    let report = session.execute(json!({"operation":"rescueStorage", "identityId":"identity-b"})).unwrap();
+    assert!(report["usedBytes"].as_u64().unwrap() > 0);
+    assert!(report["backupBytes"].as_u64().unwrap() > 0);
+    assert!(report["availableBytes"].is_u64());
+    assert_copy_retention(&fixture, "completed.json");
+    assert_eq!(fs::read(fixture.0.join("runtime/identities/identity-b/data/record")).unwrap(), b"source");
     let destination = fixture.0.join("runtime/identities/identity-a/identity.json");
     assert!(session.execute(json!({"operation":"saveArchive","identityId":"identity-b","archiveId":archive,"destination":destination})).is_err());
     session.execute(json!({"operation":"setRescuePlugin","identityId":"identity-b","id":"broken","enabled":false})).unwrap();
@@ -1566,6 +1572,33 @@ fn identity_snapshot_replaces_only_the_selected_runtime() {
 /// Persists the selected identity across an interrupted secret publication and a new session.
 #[test]
 fn identity_snapshot_resumes_for_the_journal_identity() {
+    interrupted_identity_snapshot(false);
+}
+
+/// Recent recovery copies survive maintenance and expired copies are reclaimed automatically.
+fn assert_copy_retention(fixture: &Fixture, name: &str) {
+    let runtime = fixture.0.join("runtime");
+    let record = fs::read_dir(fixture.0.join("data-rescue")).unwrap()
+        .map(|entry| entry.unwrap().path().join(name)).find(|path| path.is_file()).unwrap();
+    let journal: Journal = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let plan = &journal.publications[0];
+    let path = if name == "completed.json" { &plan.retained } else { &plan.staged };
+    cleanup_expired_copies(&runtime).unwrap();
+    assert!(path.is_dir());
+    File::options().write(true).open(&record).unwrap().set_modified(std::time::SystemTime::now() - operit_host_native_storage::ARCHIVE_RETENTION).unwrap();
+    cleanup_expired_copies(&runtime).unwrap();
+    assert!(!path.exists());
+    assert!(!record.exists());
+}
+
+/// Checks that pending copies stay protected and aborted imports can be reclaimed.
+#[test]
+fn identity_snapshot_cleans_abandoned_copies() {
+    interrupted_identity_snapshot(true);
+}
+
+/// Exercises either terminal state of a failed identity import.
+fn interrupted_identity_snapshot(abort: bool) {
     let source = Fixture::new();
     write_identity_registry(&source, &["identity-source"]);
     source.write("runtime/identities/identity-source/data/record", b"source");
@@ -1597,6 +1630,15 @@ fn identity_snapshot_resumes_for_the_journal_identity() {
     assert_eq!(session.execute(setup).unwrap()["pendingIdentityId"], "identity-target");
     assert!(session.execute(json!({"operation":"resumeRestore","identityId":"identity-other"})).is_err());
     secrets.fail_writes.store(false, Ordering::SeqCst);
+    let usage = json!({"operation":"rescueStorage", "identityId":"identity-target"});
+    assert!(session.execute(usage).unwrap()["backupBytes"].is_null());
+    cleanup_expired_copies(&target.0.join("runtime")).unwrap();
+    if abort {
+        session.execute(json!({"operation":"abortRestore", "identityId":"identity-target"})).unwrap();
+        assert_copy_retention(&target, "aborted.json");
+        assert_eq!(fs::read(target.0.join("runtime/identities/identity-target/identity.json")).unwrap(), b"destination descriptor");
+        return;
+    }
     assert_eq!(session.execute(json!({"operation":"resumeRestore","identityId":"identity-target"})).unwrap()["restored"], true);
     assert_eq!(secrets.readSecret(SECRET_KEYS[0]).unwrap().unwrap(), b"restored key");
     assert_eq!(fs::read(target.0.join("runtime/identities/identity-target/identity.json")).unwrap(), b"destination descriptor");
