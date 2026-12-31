@@ -271,9 +271,7 @@ impl RuntimeRemoteLinkService {
             }
         }
         if let Some((_, error)) = errors.iter().find(|(_, error)| PeerProtocol::rejectsConnection(error)) { return Err(error.clone()); }
-        let code = if !errors.is_empty() && errors.iter().all(|(_, error)| matches!(error.code.as_str(), "PAIRING_TIMEOUT" | "PEER_CONNECT_TIMEOUT")) {
-            "PAIRING_TIMEOUT"
-        } else { "PEER_PAIRING_FAILED" };
+        let code = qrPairingFailureCode(errors.iter().map(|(_, error)| error.code.as_str()));
         let message = errors.iter().map(|(address, error)| format!("{address}: {error}")).collect::<Vec<_>>().join("\n");
         Err(CoreLinkError::withDetails(code, format!("No address in the connection code could be paired:\n{message}"),
             toCoreValue(errors).map_err(|error| CoreLinkError::internal(error.to_string()))?))
@@ -1600,6 +1598,53 @@ where
         let _keepWorkerAlive = &stop;
         snapshot
     })
+}
+
+/// Retains a specific failure code only when every attempted address agrees.
+fn qrPairingFailureCode<'a>(mut codes: impl Iterator<Item = &'a str>) -> &'static str {
+    match codes.next() {
+        Some("PAIRING_TIMEOUT" | "PEER_CONNECT_TIMEOUT")
+            if codes.all(|code| matches!(code, "PAIRING_TIMEOUT" | "PEER_CONNECT_TIMEOUT")) =>
+        {
+            "PAIRING_TIMEOUT"
+        }
+        Some("PEER_ALREADY_PAIRED") if codes.all(|code| code == "PEER_ALREADY_PAIRED") => {
+            "PEER_ALREADY_PAIRED"
+        }
+        _ => "PEER_PAIRING_FAILED",
+    }
+}
+
+#[cfg(test)]
+mod qr_pairing_failure_tests {
+    use super::qrPairingFailureCode;
+
+    #[test]
+    fn preserves_already_paired_when_all_addresses_agree() {
+        assert_eq!(qrPairingFailureCode(["PEER_ALREADY_PAIRED"].into_iter()), "PEER_ALREADY_PAIRED");
+        assert_eq!(qrPairingFailureCode(["PEER_ALREADY_PAIRED"; 4].into_iter()), "PEER_ALREADY_PAIRED");
+    }
+
+    #[test]
+    fn retains_timeout_classification() {
+        assert_eq!(qrPairingFailureCode(["PAIRING_TIMEOUT"].into_iter()), "PAIRING_TIMEOUT");
+        assert_eq!(qrPairingFailureCode(["PAIRING_TIMEOUT", "PEER_CONNECT_TIMEOUT"].into_iter()), "PAIRING_TIMEOUT");
+    }
+
+    #[test]
+    fn leaves_mixed_or_empty_failures_generic() {
+        assert_eq!(qrPairingFailureCode(std::iter::empty()), "PEER_PAIRING_FAILED");
+        for codes in [
+            ["PAIRING_TIMEOUT", "PEER_ALREADY_PAIRED"],
+            ["PEER_ALREADY_PAIRED", "PAIRING_TIMEOUT"],
+            ["PEER_ALREADY_PAIRED", "PEER_CHANNEL_EXISTS"],
+            ["PEER_ALREADY_PAIRED", "PEER_CONNECT_FAILED"],
+            ["PAIRING_TIMEOUT", "PEER_CONNECT_FAILED"],
+            ["PEER_CONNECT_FAILED", "PAIRING_TIMEOUT"],
+        ] {
+            assert_eq!(qrPairingFailureCode(codes.into_iter()), "PEER_PAIRING_FAILED");
+        }
+    }
 }
 
 #[cfg(test)]

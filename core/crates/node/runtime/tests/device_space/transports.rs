@@ -1465,6 +1465,26 @@ async fn qr_pairing_authenticates_invitation_and_auto_approves_on_admin() {
         assert!(paired.outbound);
         assert!(serverPeer.pairedPeers().unwrap()[0].inbound);
         assert!(server.pairingPrompts().unwrap().is_empty());
+
+        // Re-scanning a valid, freshly issued QR code for an already-paired
+        // device must preserve its specific failure and per-address details.
+        let (duplicateInvitationId, duplicateSecret) = serverPeer.pairingInvitation(&spaceId).await.unwrap();
+        let duplicateCode = PeerConnectionCode::encode(&PeerConnectionCode::ConnectionInvitation {
+            info: connectionInfo.clone(), invitationId: duplicateInvitationId, secret: duplicateSecret,
+        }).unwrap();
+        mappedHost.attempts.lock().unwrap().clear();
+        let duplicate = client.startPairingFromCode(duplicateCode).await.unwrap_err();
+        let attempts: Vec<(String, CoreLinkError)> = operit_link::fromCoreValue(duplicate.details.unwrap()).unwrap();
+        assert_eq!(attempts.len(), connectionInfo.addresses.len());
+        for ((address, error), expected) in attempts.iter().zip(&connectionInfo.addresses) {
+            assert_eq!(address, expected);
+            assert_eq!(error.code, "PEER_ALREADY_PAIRED");
+        }
+        assert!(mappedHost.attempts.lock().unwrap().is_empty());
+        assert_eq!(clientPeer.pairedPeers().unwrap().len(), 1);
+        assert_eq!(serverPeer.pairedPeers().unwrap().len(), 1);
+        assert_eq!(duplicate.code, "PEER_ALREADY_PAIRED");
+
         let joined = client.requestDeviceSpaceJoin(serverRouter.localNodeId()).await.unwrap();
         assert_eq!(joined.status, SpaceJoinStatus::Joined);
         assert_eq!(client.deviceSpace().unwrap().spaceId, spaceId);
