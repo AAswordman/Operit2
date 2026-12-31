@@ -180,16 +180,7 @@ impl HostJavaScriptRuntimeHost for UnusedJavaScript {
         _: &str,
         _: HostJavaScriptRuntimeStateKind,
         _: HostJavaScriptRuntimeStateFactory,
-    ) -> HostResult<HostJavaScriptRuntimeStateHandle> {
-        panic!("unexpected JS")
-    }
-    /// Rejects executing an engine state.
-    fn executeHostJavaScriptRuntimeStateTask(
-        &self,
-        _: HostJavaScriptRuntimeStateHandle,
-        _: HostJavaScriptExecutionInterrupt,
-        _: HostJavaScriptRuntimeStateTask,
-    ) -> HostResult<HostJavaScriptRuntimeStateOutput> {
+    ) -> operit_host_api::HostJavaScriptRuntimeStateCreationFuture {
         panic!("unexpected JS")
     }
     /// Rejects enqueueing an engine task.

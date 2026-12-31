@@ -40,7 +40,7 @@ mod plugin_parse_gate;
 #[tokio::test(flavor = "current_thread")]
 async fn standalone_metadata_selects_api_contract_for_each_execution() {
     ensure_test_runtime_root();
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     for (declaration, version) in [("", "1.0.0"), (r#", api_version: "2.0.0""#, "2.0.0"), (r#", api_version: "1.0.1""#, "1.0.1")] {
         let script = format!("/* METADATA {{name: direct{declaration}}} */ exports.run = async function() {{ await Promise.resolve(); return __operitToolPkgApi.currentVersion(); }};");
         let result = engine.execute_script_function(&script, "run", &testParams(), &BTreeMap::new(), None, true, None).await.unwrap().unwrap();
@@ -50,7 +50,7 @@ async fn standalone_metadata_selects_api_contract_for_each_execution() {
     assert_eq!(error.kind, JsExecutionErrorKind::InvalidRequest);
     assert!(error.to_string().contains("not supported"));
     engine.destroy();
-    let bound = newTestIpcEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let bound = newTestIpcEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let result = bound.execute_script_function("/* METADATA {name: legacy} */ exports.run = function() { return __operitToolPkgApi.currentVersion(); };", "run", &testParams(), &BTreeMap::new(), None, true, None).await.unwrap().unwrap();
     assert_eq!(result, "\"2.0.0\"");
     bound.destroy();
@@ -180,17 +180,23 @@ fn testJavaScriptRuntimeHost() -> Arc<NativeHostJavaScriptRuntimeHost> {
     host
 }
 
+/// Drives engine initialization for synchronous test fixtures.
+#[allow(non_snake_case)]
+fn initializeTestEngine<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(future)
+}
+
 /// Creates one test engine after installing the concrete native Host.
 #[allow(non_snake_case)]
-fn newTestJsEngine(executionHost: Arc<dyn JsExecutionHost>) -> super::JsEngine {
+async fn newTestJsEngine(executionHost: Arc<dyn JsExecutionHost>) -> super::JsEngine {
     testJavaScriptRuntimeHost();
     register_test_runtime_storage("js-engine-tests");
-    super::JsEngine::new(executionHost).expect("test engine must initialize")
+    super::JsEngine::new(executionHost).await.expect("test engine must initialize")
 }
 
 /// Creates a package-bound UI engine for asynchronous cross-runtime IPC tests.
 #[allow(non_snake_case)]
-fn newTestIpcEngine(executionHost: Arc<dyn JsExecutionHost>) -> super::JsEngine {
+async fn newTestIpcEngine(executionHost: Arc<dyn JsExecutionHost>) -> super::JsEngine {
     testJavaScriptRuntimeHost();
     register_test_runtime_storage("js-engine-tests");
     super::JsEngine::new_toolpkg_execution_engine(
@@ -203,7 +209,7 @@ fn newTestIpcEngine(executionHost: Arc<dyn JsExecutionHost>) -> super::JsEngine 
                 resources: BTreeMap::new(),
             }),
         },
-    ).expect("test engine must initialize")
+    ).await.expect("test engine must initialize")
 }
 
 /// Exercises the public getters through real scheduled engines for both legacy and current APIs.
@@ -226,7 +232,7 @@ async fn hook_caller_getters_use_native_snapshot_in_v1_and_v2() {
             context_key: format!("caller-test:{version}"),
             container_package_name: "test.package".into(), api_version: version.into(),
             text_resource_host: Arc::new(StaticToolPkgTextResourceHost { resources: BTreeMap::new() }),
-        }).unwrap();
+        }).await.unwrap();
         *host.callerContext.lock().unwrap() = Some(serde_json::json!({
             "chatId":"chat-a", "participantId":"participant-a", "extensionOwner":"com.operit.character_cards",
         }));
@@ -271,7 +277,7 @@ async fn package_runtime_metadata_is_detached_before_forwarding_business_argumen
         "callerName": "Native caller", "chatId": "native-chat",
         "participantId": "native-participant", "extensionOwner": "test.package",
     }));
-    let engine = newTestIpcEngine(host);
+    let engine = newTestIpcEngine(host).await;
     let params = BTreeMap::from([
         ("text".into(), serde_json::json!("性能")),
         ("nested".into(), serde_json::json!({"__operit_environment_owner": "authored data"})),
@@ -308,10 +314,10 @@ fn testRepositoryRoot() -> &'static Path {
 
 /// Creates one ToolPkg registration engine after installing the concrete native Host.
 #[allow(non_snake_case)]
-fn newTestToolPkgRegistrationEngine() -> super::JsEngine {
+async fn newTestToolPkgRegistrationEngine() -> super::JsEngine {
     testJavaScriptRuntimeHost();
     register_test_runtime_storage("js-engine-tests");
-    super::JsEngine::new_toolpkg_registration_engine().expect("test engine must initialize")
+    super::JsEngine::new_toolpkg_registration_engine().await.expect("test engine must initialize")
 }
 
 /// Creates one directly accessible JavaScript state through the concrete native Host.
@@ -837,7 +843,7 @@ impl JsExecutionHost for TestPluginConfigExecutionHost {
 /// Verifies failed structured tool envelopes reject with their message instead of leaking JSON.
 #[tokio::test(flavor = "current_thread")]
 async fn structured_tool_failure_rejects_with_message() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let output = engine
         .execute_script_function(
             r#"
@@ -880,7 +886,7 @@ fn testParams() -> BTreeMap<String, Value> {
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test(flavor = "current_thread")]
 async fn before_hook_timeout_interrupts_quickjs_worker() {
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let params = testParams();
     let started = Instant::now();
     let error = engine
@@ -921,7 +927,7 @@ async fn before_hook_timeout_interrupts_quickjs_worker() {
 #[tokio::test(flavor = "current_thread")]
 async fn system_sleep_host_call_releases_quickjs_worker() {
     ensure_test_runtime_root();
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let params = testParams();
 
     let sleepOutput = expect_js_output(
@@ -965,7 +971,7 @@ async fn system_sleep_host_call_releases_quickjs_worker() {
 #[tokio::test(flavor = "current_thread")]
 async fn async_tool_call_yields_to_ready_javascript_promise() {
     ensure_test_runtime_root();
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let params = testParams();
     let started = Instant::now();
     let output = engine
@@ -1001,7 +1007,7 @@ async fn async_tool_call_yields_to_ready_javascript_promise() {
 #[tokio::test(flavor = "current_thread")]
 async fn async_completion_notification_resumes_pending_execution() {
     ensure_test_runtime_root();
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let started = Instant::now();
     let output = engine
         .execute_script_function(
@@ -1032,7 +1038,7 @@ async fn async_completion_notification_resumes_pending_execution() {
 #[tokio::test(flavor = "current_thread")]
 async fn tool_catalog_bridge_returns_structured_response() {
     ensure_test_runtime_root();
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let output = engine
         .execute_script_function(
             "exports.catalog = function() { return getToolCatalog(); };",
@@ -1055,7 +1061,7 @@ async fn tool_catalog_bridge_returns_structured_response() {
 async fn javascript_timer_can_win_race_against_async_tool_call() {
     ensure_test_runtime_root();
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let params = testParams();
     let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
     let (output, ()) = tokio::time::timeout(Duration::from_secs(2), async {
@@ -1125,7 +1131,7 @@ async fn detached_call_preparation_accepts_boolean_result() {
 /// Reuses the native admission slots while one script repeatedly cancels long timers.
 #[tokio::test(flavor = "current_thread")]
 async fn cancelled_long_timers_release_host_admission() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let result = engine.execute_script_function_with_timeout_millis(
         r#"
             exports.poll = async function() {
@@ -1185,7 +1191,7 @@ fn clearing_timer_from_another_call_releases_timer_owner_reference() {
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test(flavor = "current_thread")]
 async fn failed_async_callback_does_not_poison_quickjs_engine() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let params = testParams();
     let error = engine
         .execute_script_function(
@@ -1813,7 +1819,7 @@ async fn runtime_context_with_context_runs_local_main_runner() {
 async fn toolpkg_ipc_cross_runtime_dispatch_is_asynchronous() {
     ensure_test_runtime_root();
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestIpcEngine(host.clone());
+    let engine = newTestIpcEngine(host.clone()).await;
     let script = r#"
         exports.remote_ipc = async function(_params) {
             return await ToolPkg.ipc.call('test.async', { value: 41 });
@@ -1864,7 +1870,7 @@ async fn toolpkg_ipc_cross_runtime_dispatch_is_asynchronous() {
 #[tokio::test(flavor = "current_thread")]
 async fn toolpkg_ipc_retains_ui_target_after_overlapping_render() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestIpcEngine(host.clone());
+    let engine = newTestIpcEngine(host.clone()).await;
     let script = r#"
         exports.default = function(ctx) {
             return ctx.UI.Button({text: 'Load themes', onClick: async function() {
@@ -1908,7 +1914,7 @@ async fn toolpkg_ipc_cached_method_uses_active_runtime() {
         container_package_name: "test.package".into(),
         api_version: "2.0.0".into(),
         text_resource_host: Arc::new(StaticToolPkgTextResourceHost { resources: BTreeMap::new() }),
-    }).unwrap();
+    }).await.unwrap();
     let script = r#"
         const call = ToolPkg.ipc.call;
         ToolPkg.ipc.on('test.local', function(_payload, meta) { return meta.currentRuntime; });
@@ -1935,7 +1941,7 @@ async fn toolpkg_ipc_cached_method_uses_active_runtime() {
 #[tokio::test(flavor = "current_thread")]
 async fn toolpkg_ipc_owns_stable_api_and_uses_native_identity() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestIpcEngine(host);
+    let engine = newTestIpcEngine(host).await;
     let script = r#"
         if (!globalThis.testIpcApi) globalThis.testIpcApi = ToolPkg.ipc;
         const ipc = globalThis.testIpcApi;
@@ -1976,7 +1982,7 @@ async fn toolpkg_ipc_owns_stable_api_and_uses_native_identity() {
 
 /// Loads the real packaged workflow; only persistence is replaced with an isolated memory DB.
 #[cfg(not(target_arch = "wasm32"))]
-fn workflowIpcFixture() -> (
+async fn workflowIpcFixture() -> (
     super::JsEngine,
     Arc<TestPluginConfigExecutionHost>,
     String,
@@ -2026,7 +2032,7 @@ fn workflowIpcFixture() -> (
             api_version: "2.0.0".to_string(),
             text_resource_host: Arc::new(StaticToolPkgTextResourceHost { resources }),
         },
-    ).expect("test engine must initialize");
+    ).await.expect("test engine must initialize");
     *host.toolPkgIpcTarget.lock().unwrap() = Some((engine.clone(), main));
     let mut params = testParams();
     for (key, value) in [
@@ -2048,7 +2054,7 @@ fn workflowIpcFixture() -> (
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test(flavor = "current_thread")]
 async fn workflow_list_cold_main_same_engine_ipc_completes() {
-    let (engine, host, tools, params) = workflowIpcFixture();
+    let (engine, host, tools, params) = workflowIpcFixture().await;
     let started = Instant::now();
     let result = engine
         .execute_script_function_with_timeout_millis(
@@ -2091,7 +2097,7 @@ async fn workflow_list_cold_main_same_engine_ipc_completes() {
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test(flavor = "current_thread")]
 async fn workflow_list_async_same_engine_ipc_completes() {
-    let (engine, host, tools, params) = workflowIpcFixture();
+    let (engine, host, tools, params) = workflowIpcFixture().await;
     let result = engine
         .execute_script_function_async(
             tools,
@@ -2114,7 +2120,7 @@ async fn workflow_list_async_same_engine_ipc_completes() {
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test(flavor = "current_thread")]
 async fn pending_call_releases_state_and_preserves_call_context() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let waiting = engine.clone();
     let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
     let callback = Arc::new(move |value: String| {
@@ -2158,7 +2164,7 @@ async fn pending_call_releases_state_and_preserves_call_context() {
 /// Immediate Host completions keep waking successive awaits while calls share a resident runtime.
 #[tokio::test(flavor = "current_thread")]
 async fn successive_host_completions_resume_concurrent_resident_calls() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let mut calls = Vec::new();
     for index in 0..8 {
         let worker = engine.clone();
@@ -2204,7 +2210,7 @@ async fn super_admin_resident_idle_sweeps_resume_host_completions() {
         context_key: "toolpkg_main:com.operit.super_admin".into(),
         container_package_name: "com.operit.super_admin".into(), api_version: "2.0.0".into(),
         text_resource_host: Arc::new(StaticToolPkgTextResourceHost { resources }),
-    }).unwrap();
+    }).await.unwrap();
     let script = r#"
         const sessions = require('./sessions');
         globalThis.idleTestClock = 0;
@@ -2244,8 +2250,8 @@ async fn super_admin_resident_idle_sweeps_resume_host_completions() {
 #[tokio::test(flavor = "current_thread")]
 async fn blocking_host_call_leaves_other_package_runtime_responsive() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let firstEngine = newTestJsEngine(host.clone());
-    let secondEngine = newTestJsEngine(host.clone());
+    let firstEngine = newTestJsEngine(host.clone()).await;
+    let secondEngine = newTestJsEngine(host.clone()).await;
     let first = tokio::spawn(firstEngine.execute_script_function(
         "exports.first = async function() { return await toolCall('blocking_gate', {}); };",
         "first", &testParams(), &BTreeMap::new(), None, true, None,
@@ -2271,7 +2277,7 @@ async fn blocking_host_call_leaves_other_package_runtime_responsive() {
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test(flavor = "current_thread")]
 async fn call_environment_updates_survive_state_turns() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let mut params = testParams();
     params.insert("__operit_package_name".into(), Value::String("test.package".into()));
     let output = engine
@@ -2303,17 +2309,17 @@ async fn call_environment_updates_survive_state_turns() {
 fn abandoned_async_request_cancels_affine_session() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
     let toolHost = host.clone();
-    let engine = newTestJsEngine(host.clone());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let engine = runtime.block_on(newTestJsEngine(host.clone()));
     let caller = engine.clone();
     let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signal = started.clone();
     let callback = Arc::new(move |_: String| {
         signal.store(true, Ordering::Release);
     });
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, async move {
         let task = tokio::task::spawn_local(async move {
@@ -2356,7 +2362,7 @@ fn abandoned_async_request_cancels_affine_session() {
     });
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
-        let output = engine
+        let output = runtime.block_on(engine
             .worker
             .runtimeHost
             .executeHostJavaScriptRuntimeStateTask(
@@ -2369,7 +2375,7 @@ fn abandoned_async_request_cancels_affine_session() {
                     )?;
                     Ok(Box::new((state.pendingScriptExecutions.len(), cleanup)))
                 }),
-            )
+            ))
             .unwrap();
         let (pending, cleanup) = *output.downcast::<(usize, String)>().unwrap();
         if pending == 0 {
@@ -2403,7 +2409,7 @@ fn cancellation_cleanup_deadline_does_not_limit_another_call() {
 #[tokio::test(flavor = "current_thread")]
 async fn cancelled_busy_cleanup_is_bounded_and_realm_is_reusable() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let caller = engine.clone();
     let task = tokio::spawn(caller.execute_script_function(
         "exports.wait = async function() { try { await toolCall('gate', {}); } finally { while (true) {} } };",
@@ -2431,7 +2437,10 @@ async fn cancelled_busy_cleanup_is_bounded_and_realm_is_reusable() {
 fn runtime_context_cross_runtime_dispatch_is_asynchronous() {
     ensure_test_runtime_root();
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestIpcEngine(host.clone());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("JavaScript async test runtime must start");
+    let engine = runtime.block_on(newTestIpcEngine(host.clone()));
     let script = r#"
         exports.remote_context = async function(_params) {
             return await withContext('main', { value: 41 }, function() {
@@ -2452,9 +2461,6 @@ fn runtime_context_cross_runtime_dispatch_is_asynchronous() {
         "__operit_toolpkg_runtime_kind".to_string(),
         Value::String("ui".to_string()),
     );
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("JavaScript async test runtime must start");
     let output = runtime.block_on(engine.execute_script_function_async(
         script.to_string(),
         "remote_context".to_string(),
@@ -2520,7 +2526,7 @@ async fn execute_inline_hook_function_source() {
 /// Verifies Compose rendering waits for the CommonJS module to initialize lexical bindings.
 async fn compose_dsl_default_export_can_capture_later_lexical_constants() {
     ensure_test_runtime_root();
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let script = r#"
         exports.default = function(ctx) {
             return ctx.h('Text', {
@@ -2577,7 +2583,7 @@ async fn compose_dsl_registered_commonjs_screen_exports() {
         ("exports.Selected = Screen; exports.default = function() { throw Error('wrong entry'); };", Some("Selected")),
         ("module.exports = Screen;", None),
     ] {
-        let engine = newTestToolPkgRegistrationEngine();
+        let engine = newTestToolPkgRegistrationEngine().await;
         let marker = entry_name.map(|name| format!(
             "Object.defineProperty(module.exports, '__operit_compose_entry_export', {{value: {}}});",
             serde_json::to_string(name).unwrap(),
@@ -2607,7 +2613,7 @@ async fn compose_dsl_registered_commonjs_screen_exports() {
 #[tokio::test(flavor = "current_thread")]
 async fn compose_dsl_registered_missing_named_export_rejects() {
     for export_source in ["exports.default = Screen;", "exports.default = Screen; module.exports = Screen;"] {
-        let engine = newTestToolPkgRegistrationEngine();
+        let engine = newTestToolPkgRegistrationEngine().await;
         let script = format!(r#"
             function Screen(ctx) {{ return ctx.UI.Text({{text: 'wrong entry'}}); }}
             {export_source}
@@ -2626,7 +2632,7 @@ async fn compose_dsl_registered_missing_named_export_rejects() {
 async fn compose_dsl_resource_snapshot_avoids_host_reentry_for_render_and_action() {
     ensure_test_runtime_root();
     let executionHost = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(executionHost.clone());
+    let engine = newTestJsEngine(executionHost.clone()).await;
     let script = r#"
         const shared = require("../shared");
         exports.default = function(ctx) {
@@ -2687,7 +2693,7 @@ async fn compose_dsl_resource_snapshot_avoids_host_reentry_for_render_and_action
 
 #[tokio::test(flavor = "current_thread")]
 async fn compose_dsl_action_uses_rendered_runtime() {
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let script = r#"
         exports.default = function(ctx) {
             var pair = ctx.useState('count', 0);
@@ -2737,7 +2743,7 @@ async fn compose_dsl_action_uses_rendered_runtime() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn compose_dsl_action_updates_runtime_options_state_store() {
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let script = r#"
         exports.default = function(ctx) {
             var pair = ctx.useState('enabled', false);
@@ -2798,7 +2804,7 @@ async fn compose_dsl_action_updates_runtime_options_state_store() {
 /// Verifies that the final DSL tree is rendered after an asynchronous toggle action settles.
 #[tokio::test(flavor = "current_thread")]
 async fn compose_dsl_async_toggle_action_renders_settled_state() {
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let script = r#"
         exports.default = function(ctx) {
             var pair = ctx.useState('enabled', false);
@@ -2861,7 +2867,7 @@ async fn compose_dsl_async_toggle_action_renders_settled_state() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn compose_dsl_action_can_access_bootstrap_globals() {
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let script = r#"
         exports.default = function(ctx) {
             return ctx.h('Box', {
@@ -2945,7 +2951,7 @@ async fn execute_function_from_module_exports() {
 /// Tools and exported callbacks use the same default/named module contract as Compose.
 #[tokio::test(flavor = "current_thread")]
 async fn execute_commonjs_callable_exports_and_members() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     for (script, name) in [
         ("module.exports = function(p) { return p.value + 1; };", "default"),
         ("exports.default = function(p) { return p.value + 1; };", "default"),
@@ -2965,7 +2971,7 @@ async fn execute_commonjs_callable_exports_and_members() {
 /// A missing export cannot execute stale exports, inherited methods or a same-named global.
 #[tokio::test(flavor = "current_thread")]
 async fn execute_missing_export_rejects_legacy_fallbacks() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     for (script, name) in [
         ("globalThis.unexported = function() { throw Error('global ran'); };", "unexported"),
         ("exports.stale = function() { throw Error('stale ran'); }; module.exports = {};", "stale"),
@@ -3009,7 +3015,7 @@ async fn registered_commonjs_callbacks_survive_module_reload() {
     params.insert("__operit_ui_package_name".into(), Value::String("test.exports".into()));
     params.insert("__operit_script_screen".into(), Value::String("dist/main.js".into()));
     params.insert("__operit_registration_config_scope".into(), Value::String("device".into()));
-    let registration = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let registration = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let capture = registration.execute_toolpkg_main_registration_function_with_text_resources(
         main, "registerToolPkg", &params, Some(resources.clone()),
     ).await.expect("CommonJS callback registration");
@@ -3025,7 +3031,7 @@ async fn registered_commonjs_callbacks_survive_module_reload() {
             context_key: "toolpkg_main:test.exports".into(), container_package_name: "test.exports".into(),
             api_version: "2.0.0".into(), text_resource_host: Arc::new(StaticToolPkgTextResourceHost { resources: (*resources).clone() }),
         },
-    ).unwrap();
+    ).await.unwrap();
     for definition in definitions {
         let name = definition["function"].as_str().unwrap();
         params.insert("__operit_inline_function_name".into(), Value::String(name.into()));
@@ -3044,7 +3050,7 @@ async fn registered_commonjs_callbacks_survive_module_reload() {
 async fn registration_preserves_named_lazy_module_exports() {
     use operit_plugin_sdk::toolpkg::ToolPkgMainRegistrationScriptParser::ToolPkgMainRegistrationScriptParser;
     use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgMainRegistrationParseResult;
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let source = r#"
         const screens = require('./ui/screen.ui.js');
         exports.menu = function() {};
@@ -3083,7 +3089,7 @@ async fn compose_result_preserves_named_screen_export() {
             context_key: "toolpkg_main:test.exports".into(), container_package_name: "test.exports".into(),
             api_version: "2.0.0".into(), text_resource_host: Arc::new(StaticToolPkgTextResourceHost { resources: (*resources).clone() }),
         },
-    ).unwrap();
+    ).await.unwrap();
     let mut params = testParams();
     params.insert("__operit_ui_package_name".into(), Value::String("test.exports".into()));
     params.insert("__operit_script_screen".into(), Value::String("dist/main.js".into()));
@@ -3154,7 +3160,7 @@ async fn execute_minified_package_script_with_metadata() {
 #[tokio::test(flavor = "current_thread")]
 async fn register_message_insert_toolpkg_main() {
     ensure_test_runtime_root();
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let repoRoot = testRepositoryRoot();
     let scriptPath = repoRoot.join("plugins/packages/external/message_insert/dist/main.js");
     let script = std::fs::read_to_string(&scriptPath).expect("message_insert main.js");
@@ -3314,7 +3320,11 @@ fn toolpkg_ipc_main_request_uses_bound_resource_host() {
         Value::String("dist/main.js".to_string()),
     );
     testJavaScriptRuntimeHost();
-    let engine = super::JsEngine::new_toolpkg_execution_engine(
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("JavaScript async test runtime must start");
+    let engine = runtime.block_on(super::JsEngine::new_toolpkg_execution_engine(
         executionHost.clone(),
         ToolPkgExecutionContext {
             context_key: "toolpkg_main:message_insert".to_string(),
@@ -3327,11 +3337,7 @@ fn toolpkg_ipc_main_request_uses_bound_resource_host() {
                 )]),
             }),
         },
-    ).expect("test engine must initialize");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("JavaScript async test runtime must start");
+    )).expect("test engine must initialize");
     let output = runtime.block_on(engine.execute_script_function_async(
         script.to_string(),
         "dispatch".to_string(),
@@ -3384,11 +3390,11 @@ fn render_planask_through_async_compose_host() {
     params.insert("routeInstanceId".into(), serde_json::json!("test-planask"));
     params.insert("state".into(), serde_json::json!({"xmlContent": "<planask><title>Plan</title><question id=\"q1\"><title>Choose</title><option id=\"a\">A</option><option id=\"b\">B</option></question></planask>"}));
     params.insert("memo".into(), serde_json::json!({}));
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("JavaScript async test runtime must start");
+    let engine = runtime.block_on(newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())));
     let raw = expect_js_output(
         runtime.block_on(engine.renderForAssertionsAsync(
             script,
@@ -3456,11 +3462,11 @@ fn compose_timer_state_change_reaches_intermediate_render_after_action_completio
         }
         exports.default = Screen;
     "#;
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("JavaScript async test runtime must start");
+    let engine = runtime.block_on(newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())));
     let params = testParams();
     let renderedRaw = expect_js_output(
         runtime.block_on(engine.renderForAssertionsAsync(
@@ -3542,7 +3548,7 @@ async fn render_message_insert_compose_dsl_screen() {
         "__operit_script_screen".to_string(),
         Value::String("dist/ui/index.ui.js".to_string()),
     );
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let output = engine
         .renderForAssertions(&script, &params, &BTreeMap::new(), Arc::new(textResources))
         .await;
@@ -3583,7 +3589,7 @@ async fn message_insert_compose_master_switch_updates_before_async_persistence()
         "__operit_execution_context_key".to_string(),
         Value::String("toolpkg_compose_dsl:message_insert:message_insert_settings".to_string()),
     );
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let resources = Arc::new(textResources);
     let renderedRaw = expect_js_output(
         engine
@@ -3790,7 +3796,7 @@ async fn execute_script_can_require_axios_and_uuid() {
 /// Registers UI routes without evaluating UI modules in the selected installation scope.
 #[tokio::test(flavor = "current_thread")]
 async fn registration_mode_uses_ui_module_placeholder() {
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let script = r#"
         var Screen = require('./screens/main.ui.js');
         exports.registerToolPkg = function(_params) {
@@ -3822,7 +3828,7 @@ async fn registration_mode_uses_ui_module_placeholder() {
 #[tokio::test(flavor = "current_thread")]
 async fn registration_mode_blocks_resource_and_wasm_calls() {
     ensure_test_runtime_root();
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let script = r#"
         exports.registerToolPkg = function() {
             var resourceError = '';
@@ -3868,7 +3874,7 @@ async fn registration_mode_blocks_resource_and_wasm_calls() {
 async fn registration_config_directory_works_before_installation_without_reentering_manager() {
     for scope in [ToolPkgConfigScope::Device, ToolPkgConfigScope::Space] {
         let host = Arc::new(TestPluginConfigExecutionHost::default());
-        let engine = newTestJsEngine(host.clone());
+        let engine = newTestJsEngine(host.clone()).await;
         let _manager = host
             .packageManagerLock
             .lock()
@@ -3926,7 +3932,7 @@ async fn registration_config_directory_works_before_installation_without_reenter
 #[tokio::test(flavor = "current_thread")]
 async fn registration_config_context_does_not_leak_into_runtime_execution() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let mut params = testParams();
     params.insert(
         "toolPkgId".to_string(),
@@ -3964,7 +3970,7 @@ async fn registration_config_context_does_not_leak_into_runtime_execution() {
 #[tokio::test(flavor = "current_thread")]
 async fn local_data_directory_is_stable_across_registration_and_runtime() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let mut params = testParams();
     params.insert("toolPkgId".into(), Value::String("first_import".into()));
     params.insert("__operit_registration_config_scope".into(), Value::String("space".into()));
@@ -3983,7 +3989,7 @@ async fn local_data_directory_is_stable_across_registration_and_runtime() {
 #[tokio::test(flavor = "current_thread")]
 async fn registration_config_requires_the_selected_scope() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let mut params = testParams();
     params.insert(
         "toolPkgId".to_string(),
@@ -4193,7 +4199,7 @@ async fn assertGatedToolCancelled(host: &TestPluginConfigExecutionHost) {
 #[tokio::test(flavor = "current_thread")]
 async fn completion_retains_detached_promise_context_until_host_event() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
     let mut params = testParams();
     params.insert("__operit_package_name".into(), Value::String("workflow".into()));
@@ -4282,7 +4288,7 @@ async fn completion_retains_detached_promise_context_until_host_event() {
 #[tokio::test(flavor = "current_thread")]
 async fn completed_before_hook_does_not_expire_detached_work() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
     let output = engine.execute_script_function_with_timeout_millis(
         r#"exports.main = function() {
@@ -4316,7 +4322,7 @@ async fn completed_before_hook_does_not_expire_detached_work() {
 #[tokio::test(flavor = "current_thread")]
 async fn destruction_completes_pending_request() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let request = tokio::spawn(engine.execute_script_function(
         "exports.main = async function() { return await toolCall('gate', {}); };",
         "main",
@@ -4340,7 +4346,7 @@ async fn destruction_completes_pending_request() {
 /// A CPU-bound Promise continuation obeys the original request deadline, not a polling interval.
 #[tokio::test(flavor = "current_thread")]
 async fn promise_continuation_respects_execution_interrupt() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let started = Instant::now();
     let error = engine.execute_script_function_with_timeout_millis(
         "exports.main = async function() { await new Promise(function(resolve) { setTimeout(resolve, 1); }); while (true) {} };",
@@ -4371,7 +4377,7 @@ async fn promise_continuation_respects_execution_interrupt() {
 #[tokio::test(flavor = "current_thread")]
 async fn promise_jobs_restore_execution_host_for_native_calls() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let mut params = testParams();
     params.insert("__operit_package_name".into(), Value::String("workflow".into()));
     params.insert(
@@ -4418,7 +4424,7 @@ async fn promise_jobs_restore_execution_host_for_native_calls() {
 #[tokio::test(flavor = "current_thread")]
 async fn device_tools_hardware_uses_selected_node_and_rejects_failures() {
     let host=Arc::new(TestPluginConfigExecutionHost::default());
-    let engine=newTestJsEngine(host.clone());
+    let engine=newTestJsEngine(host.clone()).await;
     let output=engine.execute_script_function(r#"
         exports.ports = async function() {
             if (tools !== Tools) throw Error('different Tools object');
@@ -4447,7 +4453,7 @@ async fn device_tools_hardware_uses_selected_node_and_rejects_failures() {
 /// Preserves JSON-compatible data without executing a JSON text transport.
 #[tokio::test(flavor = "current_thread")]
 async fn structured_tool_calls_preserve_values_and_avoid_json_text() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let result = engine.execute_script_function(
             r#"exports.main = async function(params) {
                 var savedStringify = JSON.stringify, savedParse = JSON.parse;
@@ -4497,7 +4503,7 @@ async fn structured_tool_calls_preserve_values_and_avoid_json_text() {
 /// Rejects unsupported JSON values without preventing subsequent valid or binary calls.
 #[tokio::test(flavor = "current_thread")]
 async fn structured_tool_calls_recover_from_invalid_parameters_and_preserve_binary_results() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let result = engine
         .execute_script_function(
             r#"exports.main = async function() {
@@ -4549,7 +4555,7 @@ async fn bridge_roundtrip_benchmark() {
         .expect("OPERIT_JS_BRIDGE_BENCH_ITERATIONS must explicitly specify iteration count");
     assert!(iterations > 0, "benchmark iterations must be positive");
     for size in sizes {
-        let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+        let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
         let params = BTreeMap::from([
             ("size".to_string(), serde_json::json!(size)),
             ("iterations".to_string(), serde_json::json!(iterations)),
@@ -4611,7 +4617,7 @@ async fn bridge_payload_benchmark() {
         .expect("set OPERIT_JS_BRIDGE_BENCH_ITERATIONS")
         .parse().expect("positive iteration count");
     assert!(iterations > 0);
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let script = r#"exports.main = async function(params) {
         var data = {rows: []}, result;
         for (var row = 0; row < params.rows; row++)
@@ -4785,7 +4791,7 @@ async fn legacy_async_helpers_preserve_context_with_native_await() {
 /// Interleaves a native initializer and another compiler output on the same retained Promise.
 async fn assert_shared_initialization_context(consumer_source: &str) {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let first_engine = engine.clone();
     let first = tokio::spawn(first_engine.execute_script_function(
         r#"exports.initialize = async function() {
@@ -4817,7 +4823,7 @@ async fn assert_shared_initialization_context(consumer_source: &str) {
 }
 
 /// Loads the shipped Waifu merge queue with one controllable mode lookup dependency.
-fn waifu_merge_fixture() -> (super::JsEngine, Arc<TestPluginConfigExecutionHost>, String, BTreeMap<String, Value>) {
+async fn waifu_merge_fixture() -> (super::JsEngine, Arc<TestPluginConfigExecutionHost>, String, BTreeMap<String, Value>) {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
     testJavaScriptRuntimeHost();
     register_test_runtime_storage("js-engine-tests");
@@ -4833,7 +4839,7 @@ fn waifu_merge_fixture() -> (super::JsEngine, Arc<TestPluginConfigExecutionHost>
     let engine = super::JsEngine::new_toolpkg_execution_engine(host.clone(), ToolPkgExecutionContext {
         context_key: "toolpkg_main:test.waifu".into(), container_package_name: "test.waifu".into(),
         api_version: "2.0.0".into(), text_resource_host: Arc::new(StaticToolPkgTextResourceHost { resources }),
-    }).unwrap();
+    }).await.unwrap();
     let source = std::fs::read_to_string(testRepositoryRoot().join("plugins/packages/external/waifu/dist/merge.js")).unwrap();
     let script = format!("{source}\nexports.submit = function(event) {{ sendIntermediateResult('submitted'); return exports.mergeInput(event); }}; exports.inspect = function() {{ return globalThis.waifuOwners; }};");
     let mut params = testParams();
@@ -4847,7 +4853,7 @@ fn waifu_merge_fixture() -> (super::JsEngine, Arc<TestPluginConfigExecutionHost>
 /// The shipped Waifu merge queue must resume each submitted input under its own call identity.
 #[tokio::test(flavor = "current_thread")]
 async fn waifu_merge_queue_preserves_each_waiting_call_context() {
-    let (engine, host, script, params) = waifu_merge_fixture();
+    let (engine, host, script, params) = waifu_merge_fixture().await;
     let mut first = tokio::spawn(engine.execute_script_function(
         &script, "submit", &params, &BTreeMap::from([("CALL_OWNER".into(), "first".into())]),
         None, true, None,
@@ -4876,7 +4882,7 @@ async fn waifu_merge_queue_preserves_each_waiting_call_context() {
 /// Cancelling a blocked before hook must clear its queue before a later input is submitted.
 #[tokio::test(flavor = "current_thread")]
 async fn waifu_merge_queue_releases_after_before_hook_timeout() {
-    let (engine, host, script, params) = waifu_merge_fixture();
+    let (engine, host, script, params) = waifu_merge_fixture().await;
     let mut first = tokio::spawn(engine.execute_script_function_with_timeout_millis(
         &script, "submit", &params, &BTreeMap::from([("CALL_OWNER".into(), "timed-out".into())]),
         None, true, 200, None,
@@ -4915,7 +4921,7 @@ async fn waifu_merge_queue_releases_after_before_hook_timeout() {
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test(flavor = "current_thread")]
 async fn completed_async_call_keeps_a_suspended_call_context_alive() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let awaiter_engine = engine.clone();
     let awaiter = tokio::spawn(async move {
         awaiter_engine
@@ -4967,7 +4973,7 @@ async fn completed_async_call_keeps_a_suspended_call_context_alive() {
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test(flavor = "current_thread")]
 async fn completed_hook_restores_a_concurrently_suspended_call() {
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let (started_sender, mut started) = tokio::sync::mpsc::unbounded_channel();
     let hook_engine = engine.clone();
     let hook = tokio::spawn(async move {
@@ -5077,7 +5083,7 @@ async fn run_storage_roundtrip() {
     let config=operit_store::ExtensionStore::ExtensionStore::localDataPath("storage_test").unwrap();
     let (fixture, mut requests) = tokio::sync::mpsc::channel(1);
     let execution=TestPluginConfigExecutionHost {storage:Some(fixture),..Default::default()};
-    let engine=newTestJsEngine(Arc::new(execution));
+    let engine=newTestJsEngine(Arc::new(execution)).await;
     let script=r#"
         exports.storage_roundtrip=async function(params) {
             /** Blocks text codecs only while the storage boundary owns the synchronous call. */
@@ -5147,7 +5153,7 @@ async fn run_storage_roundtrip() {
 /// Exercises JS-owned state through the native QuickJS structured callback and real script reloads.
 #[tokio::test(flavor = "current_thread")]
 async fn compose_dsl_retained_state_stays_in_native_js_session() {
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let script = r#"
         exports.default = function(ctx) {
             const [count, setCount] = ctx.useState('count', 0);
@@ -5252,7 +5258,7 @@ async fn compose_dsl_retained_state_stays_in_native_js_session() {
         .await
         .is_err());
     drop(engine);
-    let reopened = newTestToolPkgRegistrationEngine();
+    let reopened = newTestToolPkgRegistrationEngine().await;
     params.remove("__operit_update_inputs");
     params.remove("__operit_input_state");
     let fresh = expect_js_output(
@@ -5289,7 +5295,7 @@ async fn compose_dsl_retained_state_stays_in_native_js_session() {
 /// Keeps WebView interface callbacks alive across native retained commits and explicit replacements.
 #[tokio::test(flavor = "current_thread")]
 async fn compose_dsl_webview_interface_actions_survive_retained_commits() {
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let script = r#"
         __operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {
             globalThis.lastWebViewCommand = command;
@@ -5324,7 +5330,7 @@ async fn compose_dsl_webview_interface_actions_survive_retained_commits() {
 /// Exercises the bundled character-card onLoad and its retained WebView callback on native QuickJS.
 #[tokio::test(flavor = "current_thread")]
 async fn compose_dsl_character_card_webview_interface_survives_native_commits() {
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let source = std::fs::read_to_string(testRepositoryRoot().join("plugins/packages/buildin/character_cards/dist/ui/main/index.ui.js")).unwrap();
     let script = format!(r#"
         __operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {{
@@ -5366,7 +5372,7 @@ async fn compose_dsl_character_card_webview_interface_survives_native_commits() 
 #[tokio::test(flavor = "current_thread")]
 async fn compose_dsl_reload_drains_intermediate_revisions_before_final() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let source = r#"
         exports.default = function(ctx) {
             const [count, setCount] = ctx.useState('count', 0);
@@ -5416,10 +5422,10 @@ async fn compose_dsl_reload_drains_intermediate_revisions_before_final() {
 }
 
 /// Package authentication runs once and remains shared by the worker and runtime state.
-#[test]
-fn toolpkg_engine_binds_its_execution_host_once() {
+#[tokio::test]
+async fn toolpkg_engine_binds_its_execution_host_once() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestIpcEngine(host.clone());
+    let engine = newTestIpcEngine(host.clone()).await;
     assert_eq!(host.toolPkgContextBindings.load(Ordering::SeqCst), 1);
     engine.destroy();
 }
@@ -5430,7 +5436,7 @@ async fn prepared_engine_binds_once_and_uses_bound_ipc_host() {
     testJavaScriptRuntimeHost();
     register_test_runtime_storage("js-engine-tests");
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let prepared = super::PreparedJsEngine::new().unwrap();
+    let prepared = super::PreparedJsEngine::new().await.unwrap();
     assert_eq!(host.toolPkgContextBindings.load(Ordering::SeqCst), 0);
     let engine = prepared.bind(host.clone(), ToolPkgExecutionContext {
         context_key: "prepared-ipc-test".into(), container_package_name: "test.package".into(),
@@ -5482,7 +5488,7 @@ async fn prepared_engine_rejects_invalid_owner_and_destroys_runtime() {
     testJavaScriptRuntimeHost();
     register_test_runtime_storage("js-engine-tests");
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let prepared = super::PreparedJsEngine::new().unwrap();
+    let prepared = super::PreparedJsEngine::new().await.unwrap();
     let alive = prepared.engine.worker.alive.clone();
     let result = prepared.bind(host.clone(), ToolPkgExecutionContext {
         context_key: String::new(), container_package_name: "test.package".into(),
@@ -5495,20 +5501,20 @@ async fn prepared_engine_rejects_invalid_owner_and_destroys_runtime() {
 }
 
 /// Dropping an unused prepared engine destroys its Host state instead of retaining an idle worker.
-#[test]
-fn unclaimed_prepared_engine_destroys_runtime() {
+#[tokio::test]
+async fn unclaimed_prepared_engine_destroys_runtime() {
     testJavaScriptRuntimeHost();
     register_test_runtime_storage("js-engine-tests");
-    let prepared = super::PreparedJsEngine::new().unwrap();
+    let prepared = super::PreparedJsEngine::new().await.unwrap();
     let alive = prepared.engine.worker.alive.clone();
     drop(prepared);
     assert!(!alive.load(Ordering::Acquire));
 }
 
 /// The final clone releases its Host registration without an explicit destroy call.
-#[test]
-fn last_engine_owner_destroys_runtime() {
-    let engine = newTestToolPkgRegistrationEngine();
+#[tokio::test]
+async fn last_engine_owner_destroys_runtime() {
+    let engine = newTestToolPkgRegistrationEngine().await;
     let alive = engine.worker.alive.clone();
     let host = engine.worker.runtimeHost.clone();
     let handle = engine.worker.stateHandle;
@@ -5520,13 +5526,13 @@ fn last_engine_owner_destroys_runtime() {
     assert!(host.executeHostJavaScriptRuntimeStateTask(handle,
         operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(),
         Box::new(|_, _| Ok(Box::new(()))),
-    ).is_err());
+    ).await.is_err());
 }
 
 /// Explicit shutdown stays idempotent when the final owner is subsequently dropped.
 #[test]
 fn explicit_engine_shutdown_can_be_repeated_before_drop() {
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = initializeTestEngine(newTestToolPkgRegistrationEngine());
     let alive = engine.worker.alive.clone();
     engine.destroy();
     engine.clone().destroy();
@@ -5546,8 +5552,8 @@ fn catalog_initialization_failure_returns_error_without_killing_host_worker() {
         context_key: "duplicate-catalog-test".into(), container_package_name: "test.package".into(),
         api_version: "2.0.0".into(), text_resource_host: Arc::new(StaticToolPkgTextResourceHost { resources: BTreeMap::new() }),
     });
-    let engine = create().expect("Catalog discovery must remain explicit");
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let engine = runtime.block_on(create()).expect("Catalog discovery must remain explicit");
     let script = "exports.read = function() { return getToolCatalog(); };";
     let error = runtime.block_on(engine.execute_script_function(
         script, "read", &BTreeMap::new(), &BTreeMap::new(), None, false, None,
@@ -5693,7 +5699,7 @@ fn wechat_binary_crypto_round_trip_in_native_engine() {
 #[tokio::test(flavor = "current_thread")]
 async fn register_wechat_bot_toolpkg_main() {
     ensure_test_runtime_root();
-    let engine = newTestToolPkgRegistrationEngine();
+    let engine = newTestToolPkgRegistrationEngine().await;
     let dist = testRepositoryRoot().join("plugins/packages/external/wechat/dist");
     let script = std::fs::read_to_string(dist.join("main.js")).expect("WeChat main.js");
     let mut resources = BTreeMap::new();
@@ -5776,7 +5782,7 @@ async fn native_compose_page_load_probe() {
         for mode in ["page-compiler", "shared-compiler"] {
             testJavaScriptRuntimeHost();
             let bootstrap = Instant::now();
-            let engine = super::JsEngine::new_toolpkg_registration_engine().unwrap();
+            let engine = super::JsEngine::new_toolpkg_registration_engine().await.unwrap();
             let bootstrap_ms = bootstrap.elapsed().as_secs_f64() * 1000.0;
             let setup = format!("exports.install = function() {{ {} return true; }};", if mode == "page-compiler" {
                 format!("{isolated_compiler}\n__operitNativePrepareComposeModule = function(source, identity) {{ return OperitComposeCompiler.prepare(source, identity); }};")
@@ -5811,8 +5817,8 @@ async fn native_compose_page_load_probe() {
 /// Verifies shared lowering never shares page state, closures or globals between engines.
 #[tokio::test(flavor = "current_thread")]
 async fn compose_shared_compilation_keeps_page_heaps_independent() {
-    let first = newTestToolPkgRegistrationEngine();
-    let second = newTestToolPkgRegistrationEngine();
+    let first = newTestToolPkgRegistrationEngine().await;
+    let second = newTestToolPkgRegistrationEngine().await;
     let source = r#"exports.default = function(ctx) {
         const [count, setCount] = ctx.useState('count', 0);
         return ctx.UI.Button({label: String(count), onClick: function() { setCount(count + 1); }});
@@ -5835,7 +5841,7 @@ async fn compose_shared_compilation_keeps_page_heaps_independent() {
 #[tokio::test(flavor = "current_thread")]
 async fn device_tools_cross_native_bridge_without_leaking_target_into_parameters() {
     ensure_test_runtime_root();
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let mut params = testParams();
     params.insert("__operit_toolpkg_api_version".into(), Value::String("2.0.0".into()));
     let output = engine.execute_script_function(
@@ -5865,7 +5871,7 @@ async fn implemented_toolpkg_decorators_use_native_call_watch_and_cancellation()
     ensure_test_runtime_root();
     let host = TestPluginConfigExecutionHost::default();
     let calls = host.routedPluginCalls.clone();
-    let engine = newTestJsEngine(Arc::new(host));
+    let engine = newTestJsEngine(Arc::new(host)).await;
     let service = std::fs::read_to_string(testRepositoryRoot().join("tools/tests/fixtures/compiled/toolpkg_route.js")).unwrap();
     let script = format!("{}\n{}", service, r#"
         exports.run = async function() {
@@ -5901,7 +5907,7 @@ async fn implemented_toolpkg_decorators_use_native_call_watch_and_cancellation()
 async fn implemented_toolpkg_reverse_stream_uses_native_transport_and_actual_consumer() {
     ensure_test_runtime_root();
     let host=TestPluginConfigExecutionHost::default();let calls=host.routedPluginCalls.clone();
-    let engine=newTestJsEngine(Arc::new(host));
+    let engine=newTestJsEngine(Arc::new(host)).await;
     let fixture=std::fs::read_to_string(testRepositoryRoot().join("tools/tests/fixtures/compiled/toolpkg_route.js")).unwrap();
     let script=format!("{}\n{}",fixture,r#"
         exports.run=async function(){
@@ -5925,7 +5931,7 @@ async fn implemented_toolpkg_reverse_stream_uses_native_transport_and_actual_con
 /// Keeps ordinary asynchronous execution alive until its collector explicitly cancels it.
 #[tokio::test(flavor = "current_thread")]
 async fn collector_owned_execution_has_no_wall_deadline_and_cancels_cleanly() {
-    ensure_test_runtime_root();let engine=newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    ensure_test_runtime_root();let engine=newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let mut waiting=engine.worker.execute_script_function_async(
         "exports.wait=async function(){await new Promise(function(){});};".into(),"wait".into(),
         testParams(),BTreeMap::new(),JsIntermediateCallback::Text(None),true, None,None,None,false,
@@ -5949,36 +5955,57 @@ async fn collector_owned_execution_has_no_wall_deadline_and_cancels_cleanly() {
 
 
 /// Queues continuations without blocking, preserving the original affine owner and FIFO order.
-#[test]
-fn host_notification_queue_preserves_affinity_and_order() {
+#[tokio::test]
+async fn host_notification_queue_preserves_affinity_and_order() {
     let host = NativeHostJavaScriptRuntimeHost::new();
-    let (owner_sender, owner_receiver) = std::sync::mpsc::channel();
+    let factory_error = HostError::new("test state creation failed");
+    let expected = factory_error.clone();
+    let failure = host.createHostJavaScriptRuntimeState(
+        "notification-error-test",
+        operit_host_api::HostJavaScriptRuntimeStateKind::Execution,
+        Box::new(move || Err(factory_error)),
+    ).await.unwrap_err();
+    assert_eq!(failure, expected);
+    let (owner_sender, owner_receiver) = tokio::sync::oneshot::channel();
     let handle = host.createHostJavaScriptRuntimeState("notification-test", operit_host_api::HostJavaScriptRuntimeStateKind::Execution, Box::new(move || {
         owner_sender.send(std::thread::current().id()).unwrap();
         Ok(Box::new(Vec::<usize>::new()))
-    })).unwrap();
-    let owner = owner_receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-    let (started_sender, started_receiver) = std::sync::mpsc::channel();
-    let (release_sender, release_receiver) = std::sync::mpsc::channel();
+    })).await.unwrap();
+    let owner = tokio::time::timeout(Duration::from_secs(5), owner_receiver).await.unwrap().unwrap();
+    let (started_sender, started_receiver) = tokio::sync::oneshot::channel();
+    let (release_sender, release_receiver) = tokio::sync::oneshot::channel();
     host.enqueueHostJavaScriptRuntimeStateTask(handle, operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(), Box::new(move |state, _| Box::pin(async move {
         assert_eq!(std::thread::current().id(), owner);
         started_sender.send(()).unwrap();
-        release_receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), release_receiver).await.unwrap().unwrap();
         state.downcast_mut::<Vec<usize>>().unwrap().push(1);
         Ok(Box::new(()) as operit_host_api::HostJavaScriptRuntimeStateOutput)
     }))).unwrap();
-    started_receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), started_receiver).await.unwrap().unwrap();
     host.enqueueHostJavaScriptRuntimeStateTask(handle, operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(), Box::new(move |state, _| Box::pin(async move {
         assert_eq!(std::thread::current().id(), owner);
         state.downcast_mut::<Vec<usize>>().unwrap().push(2);
         Ok(Box::new(()) as operit_host_api::HostJavaScriptRuntimeStateOutput)
     }))).unwrap();
-    release_sender.send(()).unwrap();
     let result = host.executeHostJavaScriptRuntimeStateTask(handle, operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(), Box::new(move |state, _| {
         assert_eq!(std::thread::current().id(), owner);
         Ok(Box::new(state.downcast_ref::<Vec<usize>>().unwrap().clone()))
-    })).unwrap();
+    }));
+    tokio::pin!(result);
+    tokio::select! {
+        biased;
+        _ = &mut result => panic!("Queued execution completed before the gate opened"),
+        _ = std::future::ready(()) => {}
+    }
+    release_sender.send(()).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), result).await.unwrap().unwrap();
     assert_eq!(*result.downcast::<Vec<usize>>().unwrap(), [1, 2]);
+    let failure = host.executeHostJavaScriptRuntimeStateTask(
+        handle,
+        operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(),
+        Box::new(|_, _| Err(HostError::new("test state task failed"))),
+    ).await.err().expect("task should fail");
+    assert_eq!(failure, HostError::new("test state task failed"));
     host.destroyHostJavaScriptRuntimeState(handle).unwrap();
     assert!(host.enqueueHostJavaScriptRuntimeStateTask(handle, operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(), Box::new(|_, _| Box::pin(async { Ok(Box::new(()) as operit_host_api::HostJavaScriptRuntimeStateOutput) }))).is_err());
 }
@@ -6002,13 +6029,10 @@ async fn discarded_queued_start_finishes_without_a_wall_deadline() {
             self.0.createHostJavaScriptRuntime()
         }
         /// Keeps state creation on the real native Host.
-        fn createHostJavaScriptRuntimeState(&self, name: &str, kind: operit_host_api::HostJavaScriptRuntimeStateKind, factory: HostJavaScriptRuntimeStateFactory) -> HostResult<HostJavaScriptRuntimeStateHandle> {
+        fn createHostJavaScriptRuntimeState(&self, name: &str, kind: operit_host_api::HostJavaScriptRuntimeStateKind, factory: HostJavaScriptRuntimeStateFactory) -> operit_host_api::HostJavaScriptRuntimeStateCreationFuture {
             self.0.createHostJavaScriptRuntimeState(name, kind, factory)
         }
         /// Preserves synchronous lifecycle operations on the existing state.
-        fn executeHostJavaScriptRuntimeStateTask(&self, handle: HostJavaScriptRuntimeStateHandle, timeout: operit_host_api::HostJavaScriptExecutionInterrupt, task: HostJavaScriptRuntimeStateTask) -> HostResult<HostJavaScriptRuntimeStateOutput> {
-            self.0.executeHostJavaScriptRuntimeStateTask(handle, timeout, task)
-        }
         /// Models destruction after admission but before the owner runs the queued start.
         fn enqueueHostJavaScriptRuntimeStateTask(&self, _: HostJavaScriptRuntimeStateHandle, _: operit_host_api::HostJavaScriptExecutionInterrupt, task: HostJavaScriptRuntimeStateAsyncTask) -> HostResult<()> {
             drop(task);
@@ -6024,7 +6048,7 @@ async fn discarded_queued_start_finishes_without_a_wall_deadline() {
         }
     }
 
-    let mut engine = newTestToolPkgRegistrationEngine();
+    let mut engine = newTestToolPkgRegistrationEngine().await;
     let host = engine.worker.runtimeHost.clone();
     Arc::get_mut(&mut engine.worker.owner).unwrap().runtimeHost = Arc::new(DiscardQueuedHost(host));
     let worker = engine.worker.clone();
@@ -6042,7 +6066,7 @@ async fn discarded_queued_start_finishes_without_a_wall_deadline() {
 #[tokio::test(flavor = "current_thread")]
 async fn before_hook_timeout_does_not_cancel_an_unrelated_ordinary_await() {
     ensure_test_runtime_root();
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let ordinary = engine.execute_script_function(
         "exports.run = async function() { await Tools.System.sleep(200); return 'ordinary-done'; };",
         "run", &testParams(), &BTreeMap::new(), None, true, None,
@@ -6063,7 +6087,7 @@ async fn before_hook_timeout_does_not_cancel_an_unrelated_ordinary_await() {
 #[tokio::test(flavor = "current_thread")]
 async fn before_hook_busy_continuation_preserves_other_pending_calls() {
     ensure_test_runtime_root();
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let ordinary = engine.execute_script_function(
         "exports.run = async function() { await Tools.System.sleep(200); return 'survived'; };",
         "run", &testParams(), &BTreeMap::new(), None, true, None,
@@ -6084,7 +6108,7 @@ async fn before_hook_busy_continuation_preserves_other_pending_calls() {
 #[tokio::test(flavor = "current_thread")]
 async fn ordinary_busy_script_can_be_cancelled_by_its_owner() {
     ensure_test_runtime_root();
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let mut execution = engine.execute_script_function(
         "exports.run = function() { while (true) {} };", "run", &testParams(),
         &BTreeMap::new(), None, true, None,
@@ -6108,7 +6132,7 @@ async fn ordinary_busy_script_can_be_cancelled_by_its_owner() {
 #[tokio::test(flavor = "current_thread")]
 async fn before_hook_timeout_interrupts_a_busy_rejection_continuation() {
     ensure_test_runtime_root();
-    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default())).await;
     let before = engine.execute_script_function_with_timeout_millis(
         "exports.before = async function() { try { await Tools.System.sleep(10000); } catch (error) { while (true) {} } };",
         "before", &testParams(), &BTreeMap::new(), None, true, 50, None,
@@ -6128,7 +6152,7 @@ async fn before_hook_timeout_interrupts_a_busy_rejection_continuation() {
 #[tokio::test(flavor = "current_thread")]
 async fn environment_requires_an_explicit_package_owner() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let error = engine
         .execute_script_function(
             "exports.main = function() { return getEnv('TOKEN'); };",
@@ -6151,7 +6175,7 @@ async fn environment_requires_an_explicit_package_owner() {
 #[tokio::test(flavor = "current_thread")]
 async fn environment_owner_is_bound_to_the_engine_across_async_callbacks() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestIpcEngine(host.clone());
+    let engine = newTestIpcEngine(host.clone()).await;
     host.environment
         .lock()
         .unwrap()
@@ -6180,7 +6204,7 @@ async fn environment_owner_is_bound_to_the_engine_across_async_callbacks() {
 async fn registration_environment_uses_the_native_owner_and_scope() {
     for scope in [ToolPkgConfigScope::Device, ToolPkgConfigScope::Space] {
         let host = Arc::new(TestPluginConfigExecutionHost::default());
-        let engine = newTestJsEngine(host.clone());
+        let engine = newTestJsEngine(host.clone()).await;
         let mut params = testParams();
         params.insert("toolPkgId".into(), Value::String("first_import".into()));
         params.insert(
@@ -6215,7 +6239,7 @@ async fn wasm_instances_retain_state_and_transfer_binary_memory() {
         include_bytes!("../../../../../../../tools/tests/fixtures/wasm/memory.wasm").to_vec(),
         ["next", "echo_i64", "sum", "grow"].map(str::to_string).to_vec(),
     ));
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let mut params = testParams();
     params.insert("__operit_ui_package_name".into(), serde_json::json!("test.package"));
     let script = r#"
@@ -6262,7 +6286,7 @@ async fn wasm_usearch_indexes_searches_deletes_and_restores_real_vectors() {
     host.wasmModules.lock().unwrap().insert("test.package/usearch".into(), (
         include_bytes!("../../../../../../../plugins/packages/examples/toolpkg_usearch_demo/modules/usearch.wasm").to_vec(), exports,
     ));
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let mut params = testParams();
     params.insert("__operit_ui_package_name".into(), serde_json::json!("test.package"));
     for (parameter, variable, default) in [("count", "OPERIT_USEARCH_COUNT", 2000), ("dimensions", "OPERIT_USEARCH_DIMENSIONS", 128), ("queries", "OPERIT_USEARCH_QUERIES", 20)] {
@@ -6293,7 +6317,7 @@ async fn v1_android_shell_uses_native_system_terminal_and_cleans_up() {
         let engine = super::JsEngine::new_toolpkg_execution_engine(host.clone(), ToolPkgExecutionContext {
             context_key: format!("v1-shell:{version}"), container_package_name: "legacy.shell".into(),
             api_version: version.into(), text_resource_host: Arc::new(StaticToolPkgTextResourceHost { resources:BTreeMap::new() }),
-        }).unwrap();
+        }).await.unwrap();
         let mut params = testParams();
         params.insert("__operit_package_state".into(), Value::String("android".into()));
         let script = r#"
@@ -6346,8 +6370,8 @@ async fn v1_shared_preferences_use_existing_environment_host() {
         let make_engine = || super::JsEngine::new_toolpkg_execution_engine(host.clone(), ToolPkgExecutionContext {
             context_key: format!("v1-preferences-config:{version}"), container_package_name: "com.raineiris.messenger".into(),
             api_version: version.into(), text_resource_host: Arc::new(StaticToolPkgTextResourceHost { resources: BTreeMap::new() }),
-        }).unwrap();
-        let engine = make_engine();
+        });
+        let engine = make_engine().await.unwrap();
         let wrote = engine.execute_script_function(
             "exports.write = function() { return Java.getContext().getSharedPreferences('toolpkg_messenger', 0).edit().putBoolean('bridge_enabled', true).putString('bridges_json', '[{\"id\":\"bridge_1\"}]').commit(); };",
             "write", &testParams(), &BTreeMap::new(), None, true, None,
@@ -6356,7 +6380,7 @@ async fn v1_shared_preferences_use_existing_environment_host() {
         engine.destroy();
         assert_eq!(host.environment.lock().unwrap().len(), 1);
         assert!(host.environment.lock().unwrap().keys().all(|key| key.starts_with("__OPERIT_V1_PREFS_")));
-        let engine = make_engine();
+        let engine = make_engine().await.unwrap();
         let fallback = "exports.bridge_status = function() { var p=Java.getApplicationContext().getSharedPreferences('toolpkg_messenger',0); return {global_enabled:p.getBoolean('bridge_enabled',false),bridge_count:JSON.parse(p.getString('bridges_json','[]')).length}; };";
         let source = std::env::var("OPERIT_MARKET_MESSENGER_CORE").ok().map(|path| std::fs::read_to_string(path).unwrap()).unwrap_or_else(|| fallback.into());
         let read = engine.execute_script_function(&source, "bridge_status", &testParams(), &BTreeMap::new(), None, true, None).await;

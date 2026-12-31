@@ -799,7 +799,7 @@ async fn transaction_file_failures_restore_the_old_installation() {
         fixture.install("device").await;
         let snapshot = InstallationSnapshot::capture(&fixture).await;
         let (oldEngine, oldLease) = fixture.manager.load().toolPkgManager()
-            .leaseToolPkgMainExecutionEngine(TEST_ID).unwrap();
+            .leaseToolPkgMainExecutionEngine(TEST_ID).await.unwrap();
         let suffix = fixture.nativeSuffix().await;
         if phase == "publication" {
             fixture.failNextPublication().await;
@@ -1285,7 +1285,7 @@ async fn same_version_size_and_mtime_update_refreshes_resources_and_syncs_bytes(
         let archiveKey = fixture.archiveKey().await;
         fixture.storage.frozen.lock().unwrap().insert(archiveKey, stamp);
         let (oldEngine, lease) = fixture.manager.load().toolPkgManager()
-            .leaseToolPkgMainExecutionEngine(TEST_ID).unwrap();
+            .leaseToolPkgMainExecutionEngine(TEST_ID).await.unwrap();
         fixture.import("same-version.toolpkg", &bytes).await.unwrap();
         let read = fixture.probe(json!({})).await;
         assert_eq!(read["preference"], "saved preference");

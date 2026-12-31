@@ -695,7 +695,7 @@ impl ToolPkgProviderAuthService {
         };
         let manager = self.packageManager.load_full();
         let context_key = binding.contextKey();
-        let engine = manager.getToolPkgExecutionEngine(&context_key, &binding.containerPackageName)
+        let engine = manager.getToolPkgExecutionEngine(&context_key, &binding.containerPackageName).await
             .map_err(|_| "ToolPkg provider hook failed".to_string())?;
         let owner = AuthOwner(Arc::downgrade(&engine));
         let mut payload = payload;
@@ -821,7 +821,7 @@ impl ToolPkgProviderAuthService {
         let contextKey = binding.contextKey();
         // Worker startup can call into the canonical package manager. Validate the
         // resulting realm against the current binding before dispatch.
-        let engine = manager.getToolPkgExecutionEngine(&contextKey, &binding.containerPackageName)
+        let engine = manager.getToolPkgExecutionEngine(&contextKey, &binding.containerPackageName).await
             .map_err(|_| "ToolPkg provider authorization hook failed".to_string())?;
         let owner = AuthOwner(Arc::downgrade(&engine));
         let event = attempt.event();

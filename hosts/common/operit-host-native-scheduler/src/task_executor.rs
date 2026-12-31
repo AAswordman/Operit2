@@ -194,6 +194,7 @@ impl RuntimeTaskQueue {
         builder
             .enable_time()
             .max_blocking_threads(MAX_BLOCKING_HELPERS)
+            .thread_stack_size(blockingStackSize)
             .thread_name("operit-io-b");
         if enableIo {
             builder.enable_io();

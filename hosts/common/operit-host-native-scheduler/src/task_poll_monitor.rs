@@ -245,6 +245,32 @@ fn registry() -> HostResult<&'static Arc<Mutex<Vec<Weak<TaskProgress>>>>> {
         .map_err(|error| HostError::new(format!("start task ANR monitor failed: {error}")))
 }
 
+/// Keeps synchronous host work off LocalSet threads while retaining its admission until completion.
+#[track_caller]
+pub(crate) fn blockingTask(
+    name: &str,
+    task: operit_host_api::HostRuntimeTask,
+) -> HostResult<HostRuntimeAsyncTask> {
+    let progress = register(name)?;
+    let mut profile = operit_host_api::profile::Span::new("task", name, None);
+    Ok(Box::new(move || Box::pin(async move {
+        let result = tokio::task::spawn_blocking(move || {
+            let _guard = progress.enter();
+            profile.refresh_task(&progress.name, progress.submitted);
+            {
+                let _entered = profile.enter();
+                task();
+            }
+            profile.finish(true);
+        }).await;
+        if let Err(error) = result {
+            if error.is_panic() {
+                std::panic::resume_unwind(error.into_panic());
+            }
+        }
+    })))
+}
+
 /// Registers a named task without moving its thread-affine future between executors.
 #[track_caller]
 pub(crate) fn monitorTask(

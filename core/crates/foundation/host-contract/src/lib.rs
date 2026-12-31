@@ -2134,6 +2134,8 @@ pub trait TerminalHost: Send + Sync {
     fn writePtySession(&self, sessionId: &str, data: &[u8]) -> HostResult<usize>;
     fn resizePtySession(&self, sessionId: &str, rows: u16, cols: u16) -> HostResult<()>;
     fn pollPtyExitCode(&self, sessionId: &str) -> HostResult<Option<i32>>;
+    /// Resolves when the owning process exits, independently of PTY output and EOF.
+    fn waitPtyExitCode<'a>(&'a self, sessionId: &'a str) -> HostOperationFuture<'a, i32>;
     fn closePtySession(&self, sessionId: &str) -> HostResult<()>;
     fn listSessions(&self) -> HostResult<Vec<TerminalSessionListEntry>>;
     /// Creates or reuses a named session in the host's configured default terminal.
@@ -2903,6 +2905,10 @@ pub struct HostJavaScriptRuntimeStateHandle {
     pub id: u64,
 }
 
+/// Resolves creation of an affine JavaScript runtime state.
+pub type HostJavaScriptRuntimeStateCreationFuture =
+    Pin<Box<dyn Future<Output = HostResult<HostJavaScriptRuntimeStateHandle>> + Send + 'static>>;
+
 /// Stores one caller-defined state beside its host-owned JavaScript runtime.
 pub type HostJavaScriptRuntimeState = Box<dyn Any + 'static>;
 
@@ -2961,15 +2967,21 @@ pub trait HostJavaScriptRuntimeHost: Send + Sync {
         taskName: &str,
         kind: HostJavaScriptRuntimeStateKind,
         factory: HostJavaScriptRuntimeStateFactory,
-    ) -> HostResult<HostJavaScriptRuntimeStateHandle>;
+    ) -> HostJavaScriptRuntimeStateCreationFuture;
 
-    /// Executes one blocking operation against an affine JavaScript runtime state.
+    /// Queues a synchronous operation on its affine owner and awaits its result.
     fn executeHostJavaScriptRuntimeStateTask(
         &self,
         handle: HostJavaScriptRuntimeStateHandle,
         interrupt: HostJavaScriptExecutionInterrupt,
         task: HostJavaScriptRuntimeStateTask,
-    ) -> HostResult<HostJavaScriptRuntimeStateOutput>;
+    ) -> HostJavaScriptRuntimeStateOutputFuture {
+        self.executeHostJavaScriptRuntimeStateAsyncTask(
+            handle,
+            interrupt,
+            Box::new(move |state, interrupt| Box::pin(async move { task(state, interrupt) })),
+        )
+    }
 
     /// Enqueues one asynchronous continuation directly on its owner without waiting for completion.
     fn enqueueHostJavaScriptRuntimeStateTask(

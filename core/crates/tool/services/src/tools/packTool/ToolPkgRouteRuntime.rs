@@ -134,7 +134,7 @@ async fn leaseEngine(
         })
         .await?;
     let (_, lease) =
-        manager.leaseToolPkgMainExecutionEngine(package)?;
+        manager.leaseToolPkgMainExecutionEngine(package).await?;
     Ok(lease)
 }
 

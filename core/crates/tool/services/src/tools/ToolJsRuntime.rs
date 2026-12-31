@@ -92,7 +92,7 @@ impl JsPackageRuntime for PackageManagerJsRuntime {
         &self,
         context_key: &str,
         container_package_name: &str,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String> {
+    ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
         let engines = self
             .package_manager
             .load_full()
@@ -100,7 +100,11 @@ impl JsPackageRuntime for PackageManagerJsRuntime {
             .clone();
         // Only the Arc-backed engine registry crosses the lock boundary. Engine
         // creation can re-enter the package catalog, so never hold its lock here.
-        engines.getToolPkgExecutionEngine(context_key, container_package_name)
+        let context_key = context_key.to_owned();
+        let container_package_name = container_package_name.to_owned();
+        Box::pin(async move {
+            engines.getToolPkgExecutionEngine(&context_key, &container_package_name).await
+        })
     }
 }
 
@@ -378,7 +382,7 @@ async fn invokeToolPkgIpcMeasured(
     .await?;
     let (engine, _lease) = if isMainTarget {
         let (engine, lease) = manager
-            .leaseToolPkgMainExecutionEngine(&packageTarget)?;
+            .leaseToolPkgMainExecutionEngine(&packageTarget).await?;
         (engine, Some(lease))
     } else {
         let engine = manager

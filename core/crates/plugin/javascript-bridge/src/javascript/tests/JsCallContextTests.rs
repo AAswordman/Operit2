@@ -180,7 +180,7 @@ fn page_params() -> BTreeMap<String, Value> {
 #[tokio::test(flavor = "current_thread")]
 async fn async_action_reads_its_snapshot_after_overlapping_render() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let params = page_params();
     let script = r#"
         exports.default = function(ctx) {
@@ -234,7 +234,7 @@ async fn async_action_reads_its_snapshot_after_overlapping_render() {
 #[tokio::test(flavor = "current_thread")]
 async fn timer_action_reads_its_page_resources() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let params = page_params();
     let script = r#"
         exports.default = function(ctx) {
@@ -274,7 +274,7 @@ async fn timer_action_reads_its_page_resources() {
 #[tokio::test(flavor = "current_thread")]
 async fn theme_effect_reads_its_page_resources_after_await() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let mut params = page_params();
     params.insert(
         "theme".into(),
@@ -339,7 +339,7 @@ async fn theme_effect_reads_its_page_resources_after_await() {
 #[tokio::test(flavor = "current_thread")]
 async fn webview_callback_reads_its_page_resources_after_await() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let params = page_params();
     let script = r#"
         __operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {
@@ -412,7 +412,7 @@ async fn detached_callback_reads_its_package_resources() {
                 resources: (*page_resources("detached-owner")).clone(),
             }),
         },
-    )
+    ).await
     .unwrap();
     let mut params = page_params();
     params.insert(
@@ -464,7 +464,7 @@ async fn detached_callback_reads_its_package_resources() {
 #[tokio::test(flavor = "current_thread")]
 async fn cancelled_action_reads_its_snapshot_during_cleanup() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
-    let engine = newTestJsEngine(host.clone());
+    let engine = newTestJsEngine(host.clone()).await;
     let params = page_params();
     let script = r#"
         exports.default = function(ctx) {

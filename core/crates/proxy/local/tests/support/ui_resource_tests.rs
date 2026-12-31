@@ -666,14 +666,14 @@ async fn public_api_and_ipc_preserve_the_engine_after_installation_settings_chan
     let result = CoreLinkSharedClient::call(&proxy, request()).await.result.unwrap();
     let result: Value = fromCoreValue(result).unwrap();
     assert_eq!(result["entries"][0]["entryId"], "sidebar-characters");
-    let engine = packages.load_full().getToolPkgExecutionEngine(&context, package).unwrap();
+    let engine = packages.load_full().getToolPkgExecutionEngine(&context, package).await.unwrap();
     let expected = invokeToolPkgIpc(&handler, character_preferences_request()).await.unwrap();
     let store = ExtensionStore::new(storage);
     let mut record = store.record("package", package).await.unwrap();
     record.settings["order"] = json!(9);
     store.setSettings("package", package, record.settings).await.unwrap();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
-    let current = packages.load_full().getToolPkgExecutionEngine(&context, package).unwrap();
+    let current = packages.load_full().getToolPkgExecutionEngine(&context, package).await.unwrap();
     assert!(Arc::ptr_eq(&engine, &current), "Settings changes must retain the running plugin realm");
     assert_eq!(store.record("package", package).await.unwrap().settings["order"], 9);
     assert_eq!(invokeToolPkgIpc(&handler, character_preferences_request()).await.unwrap(), expected);

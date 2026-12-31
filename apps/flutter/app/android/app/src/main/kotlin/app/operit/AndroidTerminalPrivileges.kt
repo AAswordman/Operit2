@@ -193,8 +193,11 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
                             response.put("stdoutFd", first.detachFd())
                             response.put("stderrFd", second.detachFd())
                         } else {
-                            response.put("readFd", first.detachFd())
-                            response.put("writeFd", second.detachFd())
+                            checkNotNull(reply.readTypedObject(ParcelFileDescriptor.CREATOR)).use { exit ->
+                                response.put("readFd", first.detachFd())
+                                response.put("writeFd", second.detachFd())
+                                response.put("exitFd", exit.detachFd())
+                            }
                         }
                     }
                 }

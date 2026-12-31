@@ -440,6 +440,15 @@ impl TerminalHost for OhosTerminalHost {
         self.ptyHost(backend).pollPtyExitCode(sessionId)
     }
 
+    /// Awaits the exit notification from the selected OpenHarmony backend.
+    fn waitPtyExitCode<'a>(&'a self, sessionId: &'a str) -> operit_host_api::HostOperationFuture<'a, i32> {
+        Box::pin(async move {
+            let backend = self.backendForSession(sessionId)?;
+            self.ptyHost(backend).waitPtyExitCode(sessionId).await
+        })
+    }
+
+
     /// Closes one recorded OpenHarmony terminal PTY.
     fn closePtySession(&self, sessionId: &str) -> HostResult<()> {
         let backend = self.backendForSession(sessionId)?;

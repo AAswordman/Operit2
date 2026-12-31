@@ -265,15 +265,9 @@ impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
 
     /// Admits synchronous work without blocking task submission or cooperative execution.
     fn scheduleHostRuntimeTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
-        schedule(
-            ExecutionClass::Blocking,
-            name,
-            Box::new(move || {
-                Box::pin(async move {
-                    task();
-                })
-            }),
-        )
+        runtimeTaskQueue(ExecutionClass::Blocking)?
+            .send(crate::task_poll_monitor::blockingTask(name, task)?)
+            .map_err(|_| HostError::new(format!("Host task admission capacity exhausted: {name}")))
     }
 
     /// Admits an affine asynchronous factory to the common cooperative queue.
@@ -332,17 +326,10 @@ impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
         delayMs: u64,
         task: HostRuntimeTask,
     ) -> HostResult<()> {
-        let factory = Box::new(
-            move || -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
-                Box::pin(async move {
-                    task();
-                })
-            },
-        );
         runtimeTaskQueue(ExecutionClass::Blocking)?.sendDelayed(
             name,
             delayMs,
-            crate::task_poll_monitor::monitorTask(name, factory)?,
+            crate::task_poll_monitor::blockingTask(name, task)?,
         )
     }
 
@@ -379,8 +366,8 @@ mod state_scheduler_tests {
     }
 
     /// Exercises the actual Host state mailbox and V8 across asynchronous suspension and teardown.
-    #[test]
-    fn v8_state_execution_and_destruction_keep_the_shared_worker_owner() {
+    #[tokio::test]
+    async fn v8_state_execution_and_destruction_keep_the_shared_worker_owner() {
         let host = crate::NativeHostJavaScriptRuntimeHost::new();
         let factory = host.clone();
         let (dropped, destroyed) = mpsc::channel();
@@ -395,7 +382,7 @@ mod state_scheduler_tests {
                         dropped,
                     }))
                 }),
-            )
+            ).await
             .unwrap();
         let worker = host.clone();
         let (sent, received) = mpsc::channel();

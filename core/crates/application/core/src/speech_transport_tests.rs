@@ -213,7 +213,7 @@ pub(super) async fn verify(
     let engine = handler
         .runtimeDependencies()
         .js_execution_provider()
-        .create_execution_engine(Arc::new(handler.clone()))
+        .create_execution_engine(Arc::new(handler.clone())).await
         .unwrap();
     let processor = include_str!(
         "../../../../../plugins/packages/examples/device_speech_processor/dist/processor.js"

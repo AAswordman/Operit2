@@ -151,7 +151,7 @@ struct RuntimeToolPkgExecutionEngineFactory {
 impl ToolPkgExecutionEngineFactory for RuntimeToolPkgExecutionEngineFactory {
     /// Creates one JavaScript engine without a ToolPkg package environment.
     #[allow(non_snake_case)]
-    fn createExecutionEngine(&self) -> Result<Arc<dyn JsExecutionEngine>, String> {
+    fn createExecutionEngine(&self) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
         self.jsExecutionProvider
             .create_execution_engine(Arc::new(self.toolHandler.clone()))
     }
@@ -161,7 +161,7 @@ impl ToolPkgExecutionEngineFactory for RuntimeToolPkgExecutionEngineFactory {
     fn createToolPkgExecutionEngine(
         &self,
         context: ToolPkgExecutionContext,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String> {
+    ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
         self.jsExecutionProvider
             .create_toolpkg_execution_engine(Arc::new(self.toolHandler.clone()), context)
     }
@@ -728,7 +728,7 @@ impl RuntimePackageManager {
         async move {
             let (runtime, declaration) = prepared?;
             let contextKey = format!("toolpkg_main:{}", runtime.packageName);
-            let (engine, _lease) = manager.leaseToolPkgMainExecutionEngine(&runtime.packageName)?;
+            let (engine, _lease) = manager.leaseToolPkgMainExecutionEngine(&runtime.packageName).await?;
             let script = reader.mainScript(&runtime).await?;
             if !manager
                 .findToolPkgExecutionEngine(&contextKey, &runtime.packageName)
@@ -916,13 +916,13 @@ impl RuntimePackageManager {
 
     #[allow(non_snake_case)]
     /// Returns the ToolPkg execution engine for one explicitly owned context.
-    pub fn getToolPkgExecutionEngine(
+    pub async fn getToolPkgExecutionEngine(
         &self,
         contextKey: &str,
         containerPackageName: &str,
     ) -> Result<Arc<dyn JsExecutionEngine>, String> {
         self.toolPkgManager()
-            .getToolPkgExecutionEngine(contextKey, containerPackageName)
+            .getToolPkgExecutionEngine(contextKey, containerPackageName).await
     }
 
     /// Captures session state and loads resources after releasing the package manager lock.

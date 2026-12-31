@@ -3594,7 +3594,7 @@ mod tests {
                 }
             }),
         }), ToolRegistrationVisibility::PUBLIC);
-        let engine = operit_js_bridge::javascript::JsEngine::JsEngine::new(Arc::new(fixture.handler.clone())).unwrap();
+        let engine = operit_js_bridge::javascript::JsEngine::JsEngine::new(Arc::new(fixture.handler.clone())).await.unwrap();
         let script = r#"
             exports.sweep = async function(params) {
                 for (let index = 0; index < 128; index++) {
@@ -4076,7 +4076,7 @@ mod tests {
             }),
         }));
         let engine = fixture.handler.runtimeDependencies().js_execution_provider()
-            .create_execution_engine(fixture.handler.capture_tool_invocation_host()).unwrap();
+            .create_execution_engine(fixture.handler.capture_tool_invocation_host()).await.unwrap();
         let params = BTreeMap::from([("__operit_toolpkg_api_version".into(), json!("2.0.0"))]);
         let result = hostTimeout(10_000,
             engine.execute_script_function_owned(r#"

@@ -405,7 +405,7 @@ struct JsEngineState {
 
 impl JsEngineWorker {
     /// Creates one host-owned JavaScript runtime state.
-    fn new(
+    async fn new(
         executionHost: Option<Arc<dyn JsExecutionHost>>,
         toolPkgContext: Option<ToolPkgExecutionContext>,
     ) -> JsExecutionResult<Self> {
@@ -445,6 +445,7 @@ impl JsEngineWorker {
                     Ok(Box::new(state))
                 }),
             )
+            .await
             .map_err(|error| JsExecutionError::initialization(error.to_string()))?;
         let scheduled = Arc::new(AtomicBool::new(false));
         let requested = Arc::new(AtomicBool::new(false));
@@ -943,8 +944,8 @@ pub(crate) struct PreparedJsEngine {
 
 impl PreparedJsEngine {
     /// Initializes only the shared runtime, native interfaces and SDK bootstrap.
-    pub(crate) fn new() -> Result<Self, String> {
-        let worker = JsEngineWorker::new(None, None).map_err(|error| error.to_string())?;
+    pub(crate) async fn new() -> Result<Self, String> {
+        let worker = JsEngineWorker::new(None, None).await.map_err(|error| error.to_string())?;
         Ok(Self {
             engine: JsEngine { worker },
         })
@@ -998,27 +999,27 @@ impl PreparedJsEngine {
 
 impl JsEngine {
     /// Creates a JavaScript execution engine backed by a caller-supplied execution host.
-    pub fn new(executionHost: Arc<dyn JsExecutionHost>) -> JsExecutionResult<Self> {
+    pub async fn new(executionHost: Arc<dyn JsExecutionHost>) -> JsExecutionResult<Self> {
         Ok(Self {
-            worker: JsEngineWorker::new(Some(executionHost), None)?,
+            worker: JsEngineWorker::new(Some(executionHost), None).await?,
         })
     }
 
     /// Creates a JavaScript execution engine bound to one ToolPkg package environment.
-    pub fn new_toolpkg_execution_engine(
+    pub async fn new_toolpkg_execution_engine(
         executionHost: Arc<dyn JsExecutionHost>,
         context: ToolPkgExecutionContext,
     ) -> JsExecutionResult<Self> {
         Ok(Self {
-            worker: JsEngineWorker::new(Some(executionHost), Some(context))?,
+            worker: JsEngineWorker::new(Some(executionHost), Some(context)).await?,
         })
     }
 
     /// Creates a JavaScript engine used only for ToolPkg registration.
     #[allow(non_snake_case)]
-    pub fn new_toolpkg_registration_engine() -> JsExecutionResult<Self> {
+    pub async fn new_toolpkg_registration_engine() -> JsExecutionResult<Self> {
         Ok(Self {
-            worker: JsEngineWorker::new(None, None)?,
+            worker: JsEngineWorker::new(None, None).await?,
         })
     }
 

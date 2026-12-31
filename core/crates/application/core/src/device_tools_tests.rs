@@ -265,7 +265,7 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
     assert_eq!(approvals.load(Ordering::SeqCst), 0);
     // Exercise real SDK namespaces through native QuickJS, not only the Rust adapter.
     let engine = handler.runtimeDependencies().js_execution_provider()
-        .create_execution_engine(Arc::new(handler.clone())).unwrap();
+        .create_execution_engine(Arc::new(handler.clone())).await.unwrap();
     let mut params = std::collections::BTreeMap::new();
     params.insert("node".into(), node.clone().into());
     params.insert("__operit_toolpkg_api_version".into(), "2.0.0".into());

@@ -448,6 +448,8 @@ interface V86Module {
 
 type LinuxVmSessionState = "starting" | "running" | "failed" | "closed";
 
+type LinuxVmProcessExit = { code: number } | { error: string };
+
 interface LinuxVmSession {
   launch: { directory: string; command: string | null } | null;
   processRecord: number[];
@@ -460,6 +462,8 @@ interface LinuxVmSession {
   output: Uint8Array;
   outputLength: number;
   outputWaiters: Set<Int32Array>;
+  processExit: LinuxVmProcessExit | null;
+  processExitWaiters: Set<(result: LinuxVmProcessExit) => void>;
   inputQueue: Uint8Array[];
   startupText: string;
   lastDownloadProgress: string | null;
@@ -3871,6 +3875,14 @@ self.onmessage = (event) => {
     startNextLinuxVmCommand(session);
   }
 
+  /** Records one durable exit receipt and wakes all current observers. */
+  function completeLinuxVmProcessExit(session: LinuxVmSession, result: LinuxVmProcessExit): void {
+    if (session.processExit !== null) return;
+    session.processExit = result;
+    for (const resolve of session.processExitWaiters) resolve(result);
+    session.processExitWaiters.clear();
+  }
+
   /** Marks one Linux VM session as failed and makes the reason visible in its terminal stream. */
   function failLinuxVmSession(session: LinuxVmSession, error: unknown): void {
     if (session.state === "closed" || session.state === "failed") {
@@ -3879,6 +3891,7 @@ self.onmessage = (event) => {
     finishLinuxVmProgress(session, null);
     session.state = "failed";
     session.exitCode = 1;
+    completeLinuxVmProcessExit(session, { error: String(error) });
     notifyLinuxVmOutput(session);
     rejectLinuxVmCommands(session, error);
     const message = error instanceof Error ? error.message : String(error);
@@ -3919,6 +3932,7 @@ self.onmessage = (event) => {
       session.processRecord = [];
       if (!/^\d+$/.test(text)) { failLinuxVmSession(session, new Error("Invalid guest process exit record")); return true; }
       session.exitCode = Number(text);
+      completeLinuxVmProcessExit(session, { code: session.exitCode });
       notifyLinuxVmOutput(session);
     }
     return true;
@@ -3998,6 +4012,7 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
         if (session.state !== "closed" && session.state !== "failed") {
           session.state = "closed";
           session.exitCode ??= 1;
+          completeLinuxVmProcessExit(session, { error: `Linux VM terminal stopped before process exit: ${session.id}` });
           notifyLinuxVmOutput(session);
           rejectLinuxVmCommands(session, new Error(`Linux VM terminal stopped: ${session.id}`));
         }
@@ -4028,6 +4043,8 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
       output: new Uint8Array(4096),
       outputLength: 0,
       outputWaiters: new Set(),
+      processExit: null,
+      processExitWaiters: new Set(),
       inputQueue: [],
       startupText: "",
       lastDownloadProgress: null,
@@ -4095,6 +4112,7 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
     const session = linuxVmSession(sessionId);
     session.state = "closed";
     notifyLinuxVmOutput(session);
+    completeLinuxVmProcessExit(session, { error: `Linux VM terminal closed before process exit: ${sessionId}` });
     rejectLinuxVmCommands(session, new Error(`Linux VM terminal closed: ${sessionId}`));
     linuxVmSessions.delete(sessionId);
     if (session.emulator !== null) {
@@ -4173,6 +4191,16 @@ ${session.launch.command === null ? "exec /bin/sh -i" : "GIT_PAGER=cat exec /bin
         if (session.outputLength > 0 || session.exitCode !== null || session.state === "closed" || session.state === "failed") {
           notifyLinuxVmOutput(session);
         }
+      },
+      /** Waits for the guest relay to report the process-owned PTY child's status. */
+      async waitPtyExit(sessionId: string): Promise<number> {
+        const session = linuxVmSession(sessionId);
+        if (session.launch === null) throw new Error("Browser terminal exit status requires a process-owned session");
+        const result = session.processExit ?? await new Promise<LinuxVmProcessExit>((resolve) => {
+          session.processExitWaiters.add(resolve);
+        });
+        if ("error" in result) throw new Error(result.error);
+        return result.code;
       },
       /** Drains binary output before returning the final EOF event. */
       readPtyEvent(sessionId: string): Uint8Array | null {

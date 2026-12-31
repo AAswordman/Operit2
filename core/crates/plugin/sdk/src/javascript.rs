@@ -494,14 +494,14 @@ pub trait JsExecutionProvider: Send + Sync {
     fn create_execution_engine(
         &self,
         execution_host: Arc<dyn JsExecutionHost>,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String>;
+    ) -> JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>>;
 
     /// Creates one JavaScript engine bound to a ToolPkg package environment.
     fn create_toolpkg_execution_engine(
         &self,
         execution_host: Arc<dyn JsExecutionHost>,
         context: ToolPkgExecutionContext,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String>;
+    ) -> JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>>;
 
     /// Acquires a prepared engine and binds its package without blocking the caller.
     fn acquire_toolpkg_execution_engine(
@@ -607,7 +607,7 @@ pub trait JsPackageRuntime: Send + Sync {
         &self,
         context_key: &str,
         container_package_name: &str,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String>;
+    ) -> JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>>;
 }
 
 /// Captured metadata emitted by a package's main registration script.

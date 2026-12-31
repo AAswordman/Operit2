@@ -77,6 +77,16 @@ impl AppleTerminalHost {
         )))
     }
 
+    /// Resolves asynchronous PTY subscriptions without waiting on a locked host registry.
+    async fn hostForSessionAsync(&self, sessionId: &str) -> HostResult<&NativePtyTerminalHost> {
+        for host in self.hosts.values() {
+            if host.ownsSessionAsync(sessionId).await? {
+                return Ok(host);
+            }
+        }
+        Err(HostError::new(format!("Unknown macOS terminal session: {sessionId}")))
+    }
+
     fn hostForSession(&self, sessionId: &str) -> HostResult<&NativePtyTerminalHost> {
         for host in self.hosts.values() {
             if host.ownsSession(sessionId)? {
@@ -246,7 +256,7 @@ impl TerminalHost for AppleTerminalHost {
         Box::pin(async move {
             #[cfg(all(feature = "arm64-runtime", target_arch = "aarch64"))]
             if sessionId.starts_with("macos-arm64-") { return self.arm64.nextPtySessionOutput(sessionId).await; }
-            self.hostForSession(sessionId)?.nextPtySessionOutput(sessionId).await
+            self.hostForSessionAsync(sessionId).await?.nextPtySessionOutput(sessionId).await
         })
     }
 
@@ -282,6 +292,18 @@ impl TerminalHost for AppleTerminalHost {
             return self.arm64.pollPtyExitCode(sessionId);
         }
         self.hostForSession(sessionId)?.pollPtyExitCode(sessionId)
+    }
+
+    /// Forwards the process exit wait to the session's ARM64 or native terminal owner.
+    fn waitPtyExitCode<'a>(
+        &'a self,
+        sessionId: &'a str,
+    ) -> operit_host_api::HostOperationFuture<'a, i32> {
+        #[cfg(all(feature = "arm64-runtime", target_arch = "aarch64"))]
+        if sessionId.starts_with("macos-arm64-") {
+            return self.arm64.waitPtyExitCode(sessionId);
+        }
+        Box::pin(async move { self.hostForSessionAsync(sessionId).await?.waitPtyExitCode(sessionId).await })
     }
 
     fn closePtySession(&self, sessionId: &str) -> HostResult<()> {

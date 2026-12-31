@@ -175,11 +175,14 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
         Ok(sessionId)
     }
 
-    /// Reads buffered PTY output from the wrapped host.
-    /// Awaits binary output from the backend that owns this exact session.
+    /// Forwards process output to workspace viewers without creating a second reader.
     fn nextPtySessionOutput<'a>(&'a self, sessionId: &'a str) -> operit_host_api::TerminalPtyOutputFuture<'a> {
         Box::pin(async move {
-            self.inner.nextPtySessionOutput(sessionId).await
+            let output = self.inner.nextPtySessionOutput(sessionId).await?;
+            if let Some(bytes) = &output {
+                super::RuntimeTerminalService::publish_terminal_command_output(sessionId, bytes);
+            }
+            Ok(output)
         })
     }
 
@@ -213,6 +216,16 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
         }
         Ok(exitCode)
     }
+
+    /// Publishes the updated session list once the process exit signal arrives.
+    fn waitPtyExitCode<'a>(&'a self, sessionId: &'a str) -> operit_host_api::HostOperationFuture<'a, i32> {
+        Box::pin(async move {
+            let code = self.inner.waitPtyExitCode(sessionId).await?;
+            self.publish_sessions()?;
+            Ok(code)
+        })
+    }
+
 
     /// Closes a PTY session and publishes the updated session list.
     fn closePtySession(&self, sessionId: &str) -> operit_host_api::HostResult<()> {

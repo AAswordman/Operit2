@@ -2689,6 +2689,7 @@ dependencies = [
  "operit-host-api",
  "operit-host-native-scheduler",
  "portable-pty",
+ "tokio",
  "uuid",
 ]
 

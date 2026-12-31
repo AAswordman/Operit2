@@ -160,6 +160,12 @@ impl TerminalHost for DirectoryTerminalHost {
     fn pollPtyExitCode(&self, _: &str) -> HostResult<Option<i32>> {
         unimplemented!()
     }
+
+    /// Keeps fixture sessions alive without a timer.
+    fn waitPtyExitCode<'a>(&'a self, _: &'a str) -> operit_host_api::HostOperationFuture<'a, i32> {
+        Box::pin(std::future::pending())
+    }
+
     fn closePtySession(&self, _: &str) -> HostResult<()> {
         unimplemented!()
     }

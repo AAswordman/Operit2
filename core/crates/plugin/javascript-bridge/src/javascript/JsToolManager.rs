@@ -90,7 +90,7 @@ impl JsToolManager {
         });
         let engine = match idleEngine {
             Some(engine) => engine,
-            None => self.executionEngineFactory.createExecutionEngine()
+            None => self.executionEngineFactory.createExecutionEngine().await
                 .map_err(JsExecutionError::initialization)?,
         };
         let lease = JsEngineLease {
@@ -112,7 +112,7 @@ impl JsToolManager {
             let contextKey = format!("toolpkg_main:{}", runtime.containerPackageName);
             let engine = self
                 .packageRuntime
-                .toolpkg_execution_engine(&contextKey, &runtime.containerPackageName)
+                .toolpkg_execution_engine(&contextKey, &runtime.containerPackageName).await
                 .map_err(JsExecutionError::initialization)?;
             return block(engine).await;
         }
@@ -698,10 +698,12 @@ mod tests {
     impl ToolPkgExecutionEngineFactory for TestExecutionEngineFactory {
         /// Creates a generic isolated JavaScript engine for manager tests.
         #[allow(non_snake_case)]
-        fn createExecutionEngine(&self) -> Result<Arc<dyn JsExecutionEngine>, String> {
-            operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new()));
-            operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
-            JsEngine::new(Arc::new(TestJsExecutionHost)).map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>).map_err(|error| error.to_string())
+        fn createExecutionEngine(&self) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+            Box::pin(async move {
+                operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new()));
+                operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
+                JsEngine::new(Arc::new(TestJsExecutionHost)).await.map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>).map_err(|error| error.to_string())
+            })
         }
 
         /// Creates a ToolPkg JavaScript engine with its bound package context.
@@ -709,11 +711,13 @@ mod tests {
         fn createToolPkgExecutionEngine(
             &self,
             context: ToolPkgExecutionContext,
-        ) -> Result<Arc<dyn JsExecutionEngine>, String> {
-            JsEngine::new_toolpkg_execution_engine(
-                Arc::new(TestJsExecutionHost),
-                context,
-            ).map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>).map_err(|error| error.to_string())
+        ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+            Box::pin(async move {
+                JsEngine::new_toolpkg_execution_engine(
+                    Arc::new(TestJsExecutionHost),
+                    context,
+                ).await.map(|engine| Arc::new(engine) as Arc<dyn JsExecutionEngine>).map_err(|error| error.to_string())
+            })
         }
 
         /// Completes the asynchronous factory contract with this consumer's explicit engine implementation.
@@ -721,8 +725,7 @@ mod tests {
         fn acquireToolPkgExecutionEngine(
             &self, context: ToolPkgExecutionContext,
         ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Arc<dyn JsExecutionEngine>, String>> {
-            let result = self.createToolPkgExecutionEngine(context);
-            Box::pin(async move { result })
+            self.createToolPkgExecutionEngine(context)
         }
     }
 
@@ -1256,7 +1259,7 @@ mod tests {
         let source_path = "/marketplace/downloaded/market_flow_toolpkg.toolpkg";
         let host = DownloadedToolPkgFileSystemHost::new(source_path, downloaded_bytes);
         let filesystem = test_filesystem(Arc::new(host));
-        let registration_engine = JsEngine::new(Arc::new(TestJsExecutionHost)).expect("registration fixture must initialize");
+        let registration_engine = JsEngine::new(Arc::new(TestJsExecutionHost)).await.expect("registration fixture must initialize");
         let load_errors = Mutex::new(Vec::<String>::new());
         let bytes = filesystem.readFileBytes("/operitapp/data/marketplace/downloaded/market_flow_toolpkg.toolpkg").unwrap();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
@@ -1386,12 +1389,17 @@ mod tests {
             &self,
             context_key: &str,
             container_package_name: &str,
-        ) -> Result<Arc<dyn JsExecutionEngine>, String> {
-            self.package_manager
+        ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+            let engines = self.package_manager
                 .lock()
                 .expect("test package manager mutex poisoned")
                 .toolPkgManager()
-                .getToolPkgExecutionEngine(context_key, container_package_name)
+                .clone();
+            let context_key = context_key.to_owned();
+            let container_package_name = container_package_name.to_owned();
+            Box::pin(async move {
+                engines.getToolPkgExecutionEngine(&context_key, &container_package_name).await
+            })
         }
     }
 
@@ -1710,7 +1718,7 @@ mod tests {
         "#;
         let (manager, package_runtime) = toolpkg_manager(script);
         let engine =
-            package_runtime.toolpkg_execution_engine("toolpkg_main:test_toolpkg", "test_toolpkg").expect("fixture engine must initialize");
+            package_runtime.toolpkg_execution_engine("toolpkg_main:test_toolpkg", "test_toolpkg").await.expect("fixture engine must initialize");
         let seed_script = r#"
             exports.seed = function(_params) {
                 globalThis.__toolpkg_engine_marker = "same-engine";

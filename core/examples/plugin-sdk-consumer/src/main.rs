@@ -107,16 +107,22 @@ struct ExampleExecutionEngineFactory;
 
 impl ToolPkgExecutionEngineFactory for ExampleExecutionEngineFactory {
     /// Creates one execution engine without a ToolPkg package environment.
-    fn createExecutionEngine(&self) -> Result<Arc<dyn JsExecutionEngine>, String> {
-        Ok(Arc::new(ExampleExecutionEngine))
+    fn createExecutionEngine(&self) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+        let result = (|| -> Result<Arc<dyn JsExecutionEngine>, String> {
+            Ok(Arc::new(ExampleExecutionEngine))
+        })();
+        Box::pin(std::future::ready(result))
     }
 
     /// Creates one execution engine for a ToolPkg runtime.
     fn createToolPkgExecutionEngine(
         &self,
         _context: ToolPkgExecutionContext,
-    ) -> Result<Arc<dyn JsExecutionEngine>, String> {
-        Ok(Arc::new(ExampleExecutionEngine))
+    ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Arc<dyn JsExecutionEngine>, String>> {
+        let result = (|| -> Result<Arc<dyn JsExecutionEngine>, String> {
+            Ok(Arc::new(ExampleExecutionEngine))
+        })();
+        Box::pin(std::future::ready(result))
     }
 
     /// Completes the asynchronous factory contract with this consumer's explicit engine implementation.
@@ -124,8 +130,7 @@ impl ToolPkgExecutionEngineFactory for ExampleExecutionEngineFactory {
     fn acquireToolPkgExecutionEngine(
         &self, context: ToolPkgExecutionContext,
     ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Arc<dyn JsExecutionEngine>, String>> {
-        let result = self.createToolPkgExecutionEngine(context);
-        Box::pin(async move { result })
+        self.createToolPkgExecutionEngine(context)
     }
 }
 
