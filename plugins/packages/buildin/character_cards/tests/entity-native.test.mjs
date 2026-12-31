@@ -215,6 +215,14 @@ test("native label editing remains staged until the complete character is saved"
   const before = await plugin.disk.stateBytes(), preview = mount(plugin, "preview", "card", card.id); await preview.load();
   await click(preview, "entity-primary"); await click(preview, "entity-tags-manage"); await click(preview, "entity-tag-create"); oneSurface(preview.render().tree);
   await click(preview, "entity-field-tag-name", "onValueChange", "取消的新标签");
+  const tagForm = keyedNode(preview.render().tree, "entity-tag-body");
+  assert.equal(tagForm.type, "LazyColumn");
+  assert.equal(tagForm.children[0].props.paddingTop, 16);
+  assert.ok(tagForm.children.slice(1).every(item => item.props.paddingTop === 0));
+  if (process.env.OPERIT_TAG_FIXTURE) {
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(process.env.OPERIT_TAG_FIXTURE, JSON.stringify(plain(tagForm), null, 2) + "\n");
+  }
   await click(preview, "entity-field-tag-promptContent", "onValueChange", "取消的提示词"); await click(preview, "entity-primary");
   assert.deepEqual(await plugin.disk.stateBytes(), before);
   await click(preview, "entity-cancel"); await click(preview, "entity-cancel"); assert.deepEqual(await plugin.disk.stateBytes(), before);

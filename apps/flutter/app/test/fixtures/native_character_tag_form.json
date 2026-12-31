@@ -1,0 +1,252 @@
+{
+  "type": "LazyColumn",
+  "props": {
+    "key": "entity-tag-body",
+    "fillMaxWidth": true
+  },
+  "children": [
+    {
+      "type": "Box",
+      "props": {
+        "key": "entity-tag-body-item-0",
+        "fillMaxWidth": true,
+        "paddingStart": 0,
+        "paddingEnd": 0,
+        "paddingTop": 16,
+        "paddingBottom": 0
+      },
+      "children": [
+        {
+          "type": "Box",
+          "props": {
+            "fillMaxWidth": true,
+            "paddingBottom": 9
+          },
+          "children": [
+            {
+              "type": "TextField",
+              "props": {
+                "key": "entity-field-tag-name",
+                "label": "标签名称",
+                "value": "取消的新标签",
+                "fillMaxWidth": true,
+                "readOnly": false,
+                "singleLine": true,
+                "minLines": 1,
+                "maxLines": 1,
+                "decoration": {
+                  "filled": true,
+                  "fillColor": {
+                    "__colorToken": "surfaceContainerHighest",
+                    "alpha": 0.52
+                  },
+                  "isDense": true,
+                  "cornerRadius": 11,
+                  "borderColor": {
+                    "__colorToken": "outlineVariant",
+                    "alpha": 0.52
+                  },
+                  "focusedBorderColor": {
+                    "__colorToken": "primary",
+                    "alpha": 0.72
+                  },
+                  "contentPadding": {
+                    "horizontal": 12,
+                    "vertical": 10
+                  }
+                },
+                "style": {
+                  "fontSize": 13
+                },
+                "onValueChange": {
+                  "__actionId": "@fixture:50"
+                }
+              },
+              "children": [],
+              "slots": {}
+            }
+          ],
+          "slots": {}
+        }
+      ],
+      "slots": {}
+    },
+    {
+      "type": "Box",
+      "props": {
+        "key": "entity-tag-body-item-1",
+        "fillMaxWidth": true,
+        "paddingStart": 0,
+        "paddingEnd": 0,
+        "paddingTop": 0,
+        "paddingBottom": 0
+      },
+      "children": [
+        {
+          "type": "Box",
+          "props": {
+            "fillMaxWidth": true,
+            "paddingBottom": 9
+          },
+          "children": [
+            {
+              "type": "TextField",
+              "props": {
+                "key": "entity-field-tag-description",
+                "label": "描述",
+                "value": "",
+                "fillMaxWidth": true,
+                "readOnly": false,
+                "singleLine": true,
+                "minLines": 1,
+                "maxLines": 1,
+                "decoration": {
+                  "filled": true,
+                  "fillColor": {
+                    "__colorToken": "surfaceContainerHighest",
+                    "alpha": 0.52
+                  },
+                  "isDense": true,
+                  "cornerRadius": 11,
+                  "borderColor": {
+                    "__colorToken": "outlineVariant",
+                    "alpha": 0.52
+                  },
+                  "focusedBorderColor": {
+                    "__colorToken": "primary",
+                    "alpha": 0.72
+                  },
+                  "contentPadding": {
+                    "horizontal": 12,
+                    "vertical": 10
+                  }
+                },
+                "style": {
+                  "fontSize": 13
+                },
+                "onValueChange": {
+                  "__actionId": "@fixture:51"
+                }
+              },
+              "children": [],
+              "slots": {}
+            }
+          ],
+          "slots": {}
+        }
+      ],
+      "slots": {}
+    },
+    {
+      "type": "Box",
+      "props": {
+        "key": "entity-tag-body-item-2",
+        "fillMaxWidth": true,
+        "paddingStart": 0,
+        "paddingEnd": 0,
+        "paddingTop": 0,
+        "paddingBottom": 0
+      },
+      "children": [
+        {
+          "type": "Box",
+          "props": {
+            "fillMaxWidth": true,
+            "paddingBottom": 9
+          },
+          "children": [
+            {
+              "type": "TextField",
+              "props": {
+                "key": "entity-field-tag-promptContent",
+                "label": "提示词内容",
+                "value": "",
+                "fillMaxWidth": true,
+                "readOnly": false,
+                "singleLine": false,
+                "minLines": 6,
+                "maxLines": 6,
+                "decoration": {
+                  "filled": true,
+                  "fillColor": {
+                    "__colorToken": "surfaceContainerHighest",
+                    "alpha": 0.52
+                  },
+                  "isDense": true,
+                  "cornerRadius": 11,
+                  "borderColor": {
+                    "__colorToken": "outlineVariant",
+                    "alpha": 0.52
+                  },
+                  "focusedBorderColor": {
+                    "__colorToken": "primary",
+                    "alpha": 0.72
+                  },
+                  "contentPadding": {
+                    "horizontal": 12,
+                    "vertical": 10
+                  }
+                },
+                "style": {
+                  "fontSize": 13
+                },
+                "onValueChange": {
+                  "__actionId": "@fixture:52"
+                },
+                "suffixIconWidth": 36,
+                "suffixIconHeight": 36
+              },
+              "children": [],
+              "slots": {
+                "trailingIcon": [
+                  {
+                    "type": "Box",
+                    "props": {
+                      "width": 36,
+                      "height": 36,
+                      "contentAlignment": "center"
+                    },
+                    "children": [
+                      {
+                        "type": "IconButton",
+                        "props": {
+                          "key": "entity-expand-tag-promptContent",
+                          "width": 28,
+                          "height": 28,
+                          "enabled": true,
+                          "contentPadding": {
+                            "horizontal": 0,
+                            "vertical": 0
+                          },
+                          "onClick": {
+                            "__actionId": "@fixture:53"
+                          }
+                        },
+                        "children": [
+                          {
+                            "type": "Icon",
+                            "props": {
+                              "name": "Fullscreen",
+                              "size": 17
+                            },
+                            "children": [],
+                            "slots": {}
+                          }
+                        ],
+                        "slots": {}
+                      }
+                    ],
+                    "slots": {}
+                  }
+                ]
+              }
+            }
+          ],
+          "slots": {}
+        }
+      ],
+      "slots": {}
+    }
+  ],
+  "slots": {}
+}
