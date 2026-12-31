@@ -305,15 +305,16 @@ impl SnapshotImportManager {
         receiver.await.map_err(|error| error.to_string())?
     }
 
+    /// Use the same destination hosts for inspection, export and both restore modes.
+    fn rawSnapshots(&self) -> RawSnapshotBackupManager {
+        RawSnapshotBackupManager::new(self.storageHost.clone(), self.storageWriteHost.clone(), self.secretStore.clone())
+    }
+
     /// Streams a raw snapshot into host storage and returns only its sealed file reference.
     #[allow(non_snake_case)]
     pub async fn exportRawSnapshot(&self) -> Result<StagedArchiveFile, String> {
         let transfer = self.archiveTransferManager.clone();
-        let backup = RawSnapshotBackupManager::new(
-            self.storageHost.clone(),
-            self.storageWriteHost.clone(),
-            self.secretStore.clone(),
-        );
+        let backup = self.rawSnapshots();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         defaultHostRuntimeTaskSchedulerHost()
             .scheduleHostRuntimeAsyncTask(
@@ -345,12 +346,7 @@ impl SnapshotImportManager {
         &self,
         archive: StagedArchive,
     ) -> Result<RawSnapshotManifest, String> {
-        RawSnapshotBackupManager::new(
-            self.storageHost.clone(),
-            self.storageWriteHost.clone(),
-            self.secretStore.clone(),
-        )
-        .inspectSnapshotSource(self.archiveTransferManager.openStagedArchive(&archive)?)
+        self.rawSnapshots().inspectSnapshotSource(self.archiveTransferManager.openStagedArchive(&archive)?)
     }
 
     /// Restores one sealed raw snapshot after closing the active database handle.
@@ -358,12 +354,7 @@ impl SnapshotImportManager {
     pub async fn restoreRawSnapshot(&self, archive: StagedArchive) -> Result<(), String> {
         let source = self.archiveTransferManager.openStagedArchive(&archive)?;
         AppDatabase::closeDatabase();
-        RawSnapshotBackupManager::new(
-            self.storageHost.clone(),
-            self.storageWriteHost.clone(),
-            self.secretStore.clone(),
-        )
-        .restoreSnapshotSource(source).await
+        self.rawSnapshots().restoreSnapshotSource(source).await
     }
 
     /// Derives the old owner from the sealed archive, never from a caller-supplied node id.
@@ -371,9 +362,7 @@ impl SnapshotImportManager {
     pub async fn restoreAndRebindRawSnapshot(&self, archive: StagedArchive) -> Result<(), String> {
         let source = self.archiveTransferManager.openStagedArchive(&archive)?;
         AppDatabase::closeDatabase();
-        RawSnapshotBackupManager::new(
-            self.storageHost.clone(), self.storageWriteHost.clone(), self.secretStore.clone(),
-        ).restoreWithIdentity(source, true).await
+        self.rawSnapshots().restoreWithIdentity(source, true).await
     }
 
     /// List unresolved owners after restoring an archive without exporter metadata.

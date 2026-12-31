@@ -626,7 +626,7 @@ async fn chat_deletion_survives_rejoin_and_late_writes_on_three_replicas() {
     let deletion = a.operationsSince(&SyncClock::empty(), &[], 100).await.unwrap().into_iter().find(|op| op.operation == "delete").unwrap();
     insertChatMessage(&bDatabase, "deleted-chat", 200, "late remote reply").await;
     b.recordMessageSnapshot("deleted-chat", 200).await.unwrap();
-    let late = b.operationsSince(&SyncClock::empty(), &[], 100).await.unwrap().into_iter().find(|op| op.originDeviceId == b.originDeviceId).unwrap();
+    let late = b.operationsSince(&SyncClock::empty(), &[], 100).await.unwrap().into_iter().find(|op| op.originDeviceId == b.syncOperationStore.sqlOrigin()).unwrap();
 
     let (cPaths, cDatabase, c) = openTestStore("delete-rejoin-c").await;
     let mut branch = chat("independent-branch");
@@ -822,6 +822,7 @@ async fn remote_chat_operation_invalidates_chat_history_flow() {
 async fn assistant_segment_commit_is_atomic_and_synchronizable() {
     let _guard = DATABASE_MUTEX.lock().await;
     let (_sourcePaths, sourceDatabase, sourceSyncStore) = openTestStore("assistant-commit-source").await;
+    sourceSyncStore.syncOperationStore.replaceLocalDeviceId("restored").await.unwrap();
     let chatId = "chat-assistant-commit";
     let timestamp = 7_000;
     sourceDatabase.chatDao().insertChat(chat(chatId)).await.unwrap();
@@ -863,7 +864,7 @@ async fn assistant_segment_commit_is_atomic_and_synchronizable() {
             None,
         ).await
         .unwrap();
-    assert!(committedClock.sequenceFor(&sourceSyncStore.originDeviceId) > 0);
+    assert!(committedClock.sequenceFor("restored:sql") > 0);
     assert_eq!(
         sourceDatabase
             .messageDao()
@@ -1475,7 +1476,7 @@ async fn deletion_advances_past_sealed_and_live_sql_identities() {
     let _guard = DATABASE_MUTEX.lock().await;
     let (_, db, source) = openTestStore("stale-clock").await;
     let id = "rewind";
-    let origin = &source.originDeviceId;
+    let origin = &source.syncOperationStore.sqlOrigin();
     insertChatMessage(&db, id, 1, "keep").await;
     insertChatMessage(&db, id, 2, "remove").await;
     for _ in 0..40 { source.recordChatMetadata(id).await.unwrap(); }

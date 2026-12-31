@@ -128,19 +128,24 @@ impl RawSnapshotBackupManager {
         if shared && imported != secrets::read_secrets(self.secretStore.as_deref())? {
             return Err("The snapshot's Host secrets differ from the secrets shared by other identities".into());
         }
-        let identity = CoreNodeIdentityStore::new(self.storageHost.clone());
-        if rebind {
-            let owner = manifest.metadata.get("sourceNodeId").and_then(serde_json::Value::as_str)
-                .ok_or("Snapshot has no source node identity")?;
-            NodeIdentityReplacement::prepareSnapshotRebind(self.storageHost.clone(), owner.to_owned()).await?;
-        }
-        let result = self.installFiles(&mut zip, &manifest).and_then(|()| {
-            if shared { Ok(()) } else { secrets::restore_secrets(&imported, self.secretStore.as_deref()) }
-        });
-        if rebind && result.is_err() {
-            NodeIdentityReplacement::clearSnapshotRebind(&identity).await?;
-        }
-        result
+        let journal = operit_store::SyncOperationStore::SyncOperationStore::new(
+            self.storageHost.clone(), RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH);
+        journal.snapshotInstallation(async {
+            let identity = CoreNodeIdentityStore::new(self.storageHost.clone());
+            if rebind {
+                let owner = manifest.metadata.get("sourceNodeId").and_then(serde_json::Value::as_str)
+                    .ok_or("Snapshot has no source node identity")?;
+                NodeIdentityReplacement::prepareSnapshotRebind(self.storageHost.clone(), owner.to_owned()).await?;
+            }
+            let result = journal.restoreSnapshot(|| {
+                self.installFiles(&mut zip, &manifest)?;
+                if shared { Ok(()) } else { secrets::restore_secrets(&imported, self.secretStore.as_deref()) }
+            }).await;
+            if rebind && result.is_err() {
+                NodeIdentityReplacement::clearSnapshotRebind(&identity).await?;
+            }
+            result
+        }).await
     }
 
     /// Stream the validated files to destination storage while preserving host-private state.
@@ -432,7 +437,11 @@ mod tests {
         assert!(!target.host.exists("runtime/terminal/rootfs/image").unwrap());
         assert_eq!(target.host.readBytes(local).unwrap(), b"target");
         assert_eq!(target.host.readBytes("runtime/data/record").unwrap(), b"portable data");
-        for path in private { assert_eq!(target.host.readBytes(path).unwrap(), b"target Host bytes"); }
+        for path in private {
+            let bytes = target.host.readBytes(path).unwrap();
+            if path == RuntimeStorageLayout::RUNTIME_SYNC_LOCAL_DEVICE_ID_PATH { assert!(bytes.starts_with(b"core-")); }
+            else { assert_eq!(bytes, b"target Host bytes"); }
+        }
     }
 
     /// Rejects a different application key before clearing the selected identity.
@@ -487,7 +496,11 @@ mod tests {
         assert!(target.manager().restoreWithIdentity(source.clone(), true).await.is_err());
         target.manager().restoreSnapshotSource(source.clone()).await.unwrap();
         assert_eq!(target.host.readBytes("runtime/data/record").unwrap(), b"portable data");
-        for path in private { assert_eq!(target.host.readBytes(path).unwrap(), b"local"); }
+        for path in private {
+            let bytes = target.host.readBytes(path).unwrap();
+            if path == identity { assert!(bytes.starts_with(b"core-")); }
+            else { assert_eq!(bytes, b"local"); }
+        }
         assert!(!target.host.exists("runtime/terminal/rootfs/source").unwrap());
 
         let fresh = Fixture::new();
@@ -657,6 +670,8 @@ mod tests {
                 .inspectSnapshotSource(archiveSource.clone())
                 .unwrap();
             assert_eq!(preview.formatVersion, 1);
+            let journal = SyncOperationStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH);
+            let old = journal.localDeviceId().await.unwrap();
             destination
                 .manager()
                 .restoreSnapshotSource(archiveSource).await
@@ -680,13 +695,7 @@ mod tests {
                 destination.host.readBytes("runtime/data/empty").unwrap(),
                 b""
             );
-            let journal = SyncOperationStore::new(destination.host.clone(), "runtime/sync");
-            assert_eq!(
-                journal
-                    .operationsSince(&SyncClock::empty(), &[], 100).await
-                    .unwrap(),
-                expected
-            );
+            assert_eq!(journal.operationsSince(&SyncClock::empty(), &[], 100).await.unwrap(), expected);
             let restored =
                 PreferencesDataStore::newEncryptedWithStorage(destination.host.clone(), path);
             restored
@@ -700,13 +709,10 @@ mod tests {
                     .unwrap(),
                 &json!("new-provider")
             );
-            assert!(
-                journal
-                    .operationsSince(&SyncClock::empty(), &[], 100).await
-                    .unwrap()
-                    .len()
-                    > expected.len()
-            );
+            let author = journal.localDeviceId().await.unwrap();
+            assert_ne!(author, old);
+            let operations = journal.operationsSince(&SyncClock::empty(), &[], 100).await.unwrap();
+            assert!(operations.iter().any(|op| op.originDeviceId == format!("{author}:preferences")));
         }
     }
 
@@ -788,9 +794,23 @@ mod tests {
         drop(bindings);
         let target = Fixture::new();
         let local = CoreNodeIdentityStore::new(target.host.clone()).initialize().await.unwrap().nodeId;
-        target.manager().restoreWithIdentity(Arc::new(BytesSource(source.export())), true).await.unwrap();
-        NodeIdentityReplacement::completeSnapshotRebind(target.host.clone()).await.unwrap();
+        let control = operit_store::NetworkControlStore::NetworkControlStore::new(target.host.clone()).unwrap();
+        control.initializeCurrentSpace().await.unwrap();
+        let prior = control.currentSpaceOperations().unwrap();
         let routes = CoreNodeBindingStore::new(target.host.clone()).await.unwrap();
+        let journal = SyncOperationStore::new(target.host.clone(), RUNTIME_SYNC_DIR_PATH);
+        let author = journal.localDeviceId().await.unwrap();
+        let mut stale = prior[0].clone();
+        stale.createdAt += 1;
+        operit_store::NetworkControlStore::NetworkControlStore::projectionStore(target.host.clone()).setTypedEntry(&stale.opId, &stale).await.unwrap();
+        assert!(control.currentSpaceOperations().is_err());
+        target.manager().restoreWithIdentity(Arc::new(BytesSource(source.export())), true).await.unwrap();
+        assert_ne!(journal.localDeviceId().await.unwrap(), author);
+        assert_eq!(routes.binding("local-chat").unwrap().nodeId, origin);
+        NodeIdentityReplacement::completeSnapshotRebind(target.host.clone()).await.unwrap();
+        assert_eq!(journal.currentLocalClock().unwrap().sequenceFor(&origin), 2);
+        control.applyBootstrapOperation(&prior[0]).await.unwrap();
+        assert_eq!(control.currentSpaceOperations().unwrap(), prior);
         assert_eq!(routes.binding("local-chat").unwrap().nodeId, local);
         assert_eq!(routes.binding("peer-chat").unwrap().nodeId, "core-peer");
         let mount = WorkspacePreferenceStore::withStorage(target.host.clone()).getById(&workspace.id).await.unwrap().unwrap();

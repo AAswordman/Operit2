@@ -337,6 +337,12 @@ impl std::ops::Deref for WorkspaceInventory {
 }
 
 impl WorkspaceReservation {
+    /// Retire suspended discovery batches before replacing their on-disk inventory.
+    pub(crate) fn invalidateScans(&self) {
+        self.store.lock.inventoryVersion.fetch_add(1, Ordering::Release);
+        self.store.lock.recovered.store(false, Ordering::Release);
+    }
+
     /// Attach the notification queue to the lifetime of this reservation.
     pub fn begin(self) -> WorkspaceInventory {
         WorkspaceInventory { store: self.store, admission: Arc::new(WorkspaceAdmission {

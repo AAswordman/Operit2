@@ -244,7 +244,7 @@ impl SqlChatSyncStore {
                 PluginExtensionTarget::Message { chatId, messageTimestamp, .. } =>
                     payloadInTransaction(transaction, chatId, Some(*messageTimestamp))?,
             };
-            recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)?;
+            recordInTransaction(transaction, &self.syncOperationStore.sqlOrigin(), payload, createdAt)?;
             Ok(true)
         }).await?;
         if changed {
@@ -266,7 +266,7 @@ impl SqlChatSyncStore {
         let chatId = chat.id;
         let messages = draft.messages.clone();
         let source = source.map(|(id, timestamp)| (id.to_owned(), timestamp));
-        let originDeviceId = self.originDeviceId.clone();
+        let originDeviceId = self.syncOperationStore.sqlOrigin();
         self.store.runTransactionWithCommit(move |transaction| {
             requireLiveChatId(transaction, &chatId)?;
             transaction.execute(chatInsertSql(), params)?;
@@ -333,7 +333,7 @@ impl SqlChatSyncStore {
                 )?;
                 // Each batch can replay independently even when its peers arrive out of order.
                 payload.chatRows.push(chat.clone());
-                recordInTransaction(transaction, &self.originDeviceId, payload, createdAt)
+                recordInTransaction(transaction, &self.syncOperationStore.sqlOrigin(), payload, createdAt)
             })
         }).await?;
         if let Err(error) = self.store.notifyInvalidated().await {
@@ -356,7 +356,7 @@ impl SqlChatSyncStore {
         crate::PluginExtensions::validatePluginExtensions(&chat.pluginExtensions)?;
         validateImportedMessageRows(&chat, &messages, &variants)?;
         let createdAt = currentTimeMillis()?;
-        let originDeviceId = self.originDeviceId.clone();
+        let originDeviceId = self.syncOperationStore.sqlOrigin();
         self.store.runTransactionWithCommit(move |transaction| {
             replaceImportedChat(transaction, &chat)?;
             writeImportedMessageRows(transaction, &messages, &variants, &parts)?;

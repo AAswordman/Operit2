@@ -1,5 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
-use std::hash::{Hash, Hasher};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use operit_host_api::RuntimeStorageHost;
@@ -15,70 +14,6 @@ use crate::SyncOperationStore::{
 /// Synchronization domain containing opaque CoreNode Binding records.
 pub const BINDING_SYNC_DOMAIN: &str = "binding";
 const BINDING_SYNC_ENTITY_TYPE: &str = "binding";
-
-static CORE_NODE_BINDING_SHARED_STATES: arc_swap::ArcSwapOption<
-    HashMap<CoreNodeBindingRegistryKey, Arc<CoreNodeBindingSharedState>>,
-> = arc_swap::ArcSwapOption::const_empty();
-
-/// Holds one Binding cache shared by every store over the same storage host.
-struct CoreNodeBindingSharedState {
-    records: arc_swap::ArcSwapOption<BTreeMap<String, Arc<CoreNodeBindingCommit>>>,
-}
-
-/// Identifies one process-local Binding cache by storage host and sync root.
-#[derive(Clone)]
-struct CoreNodeBindingRegistryKey {
-    storageHost: Arc<dyn RuntimeStorageHost>,
-    rootPath: String,
-}
-
-impl PartialEq for CoreNodeBindingRegistryKey {
-    /// Compares registry keys by host identity and synchronization root.
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.storageHost, &other.storageHost) && self.rootPath == other.rootPath
-    }
-}
-
-impl Eq for CoreNodeBindingRegistryKey {}
-
-impl Hash for CoreNodeBindingRegistryKey {
-    /// Hashes registry keys by host identity and synchronization root.
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        (Arc::as_ptr(&self.storageHost) as *const () as usize).hash(state);
-        self.rootPath.hash(state);
-    }
-}
-
-/// Returns the cache shared by stores over one storage host and synchronization root.
-#[allow(non_snake_case)]
-fn coreNodeBindingSharedState(
-    storageHost: &Arc<dyn RuntimeStorageHost>,
-) -> Arc<CoreNodeBindingSharedState> {
-    let key = CoreNodeBindingRegistryKey {
-        storageHost: Arc::clone(storageHost),
-        rootPath: RUNTIME_SYNC_DIR_PATH.to_string(),
-    };
-    let current = CORE_NODE_BINDING_SHARED_STATES.load();
-    if let Some(state) = current.as_deref().and_then(|states| states.get(&key)) {
-        return state.clone();
-    }
-    drop(current);
-    let state = Arc::new(CoreNodeBindingSharedState {
-        records: arc_swap::ArcSwapOption::const_empty(),
-    });
-    let previous = CORE_NODE_BINDING_SHARED_STATES.rcu(|current| {
-        if current.as_deref().is_some_and(|states| states.contains_key(&key)) {
-            return current.clone();
-        }
-        let mut states = current.as_deref().cloned().unwrap_or_default();
-        states.insert(key.clone(), state.clone());
-        Some(Arc::new(states))
-    });
-    match previous.as_deref().and_then(|states| states.get(&key)) {
-        Some(existing) => existing.clone(),
-        None => state,
-    }
-}
 
 /// Stores the CoreNode selected by one opaque Binding key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +35,6 @@ pub struct CoreNodeBindingCommit {
 pub struct CoreNodeBindingStore {
     syncOperationStore: SyncOperationStore,
     localNodeId: String,
-    sharedState: Arc<CoreNodeBindingSharedState>,
 }
 
 impl CoreNodeBindingStore {
@@ -109,11 +43,9 @@ impl CoreNodeBindingStore {
         let localNodeId = CoreNodeIdentityStore::new(storageHost.clone())
             .initialize().await?
             .nodeId;
-        let sharedState = coreNodeBindingSharedState(&storageHost);
         let store = Self {
             syncOperationStore: SyncOperationStore::new(storageHost, RUNTIME_SYNC_DIR_PATH),
             localNodeId,
-            sharedState,
         };
         store.prepareRouting().await?;
         Ok(store)
@@ -174,7 +106,7 @@ impl CoreNodeBindingStore {
     /// Moves bindings owned by a replaced local identity to this node during startup.
     pub async fn replaceLocalIdentity(&self, previousNodeId: &str) -> Result<(), String> {
         self.ensureRecords().await?;
-        let snapshot = self.sharedState.records.load_full().ok_or("Binding snapshot not initialized")?;
+        let snapshot = self.syncOperationStore.sharedState.bindings.load_full().ok_or("Binding snapshot not initialized")?;
         for entry in snapshot.values().filter(|entry| entry.binding.nodeId == previousNodeId) {
             self.compareAndSet(&entry.binding.key, previousNodeId, &self.localNodeId).await?;
         }
@@ -207,7 +139,7 @@ impl CoreNodeBindingStore {
         validateBindingNodeId(targetNodeId)?;
         self.ensureRecords().await?;
         let checked = || {
-            let current = self.sharedState.records.load().as_ref().and_then(|records| records.get(key)).cloned()
+            let current = self.syncOperationStore.sharedState.bindings.load().as_ref().and_then(|records| records.get(key)).cloned()
                 .ok_or_else(|| format!("Binding does not exist: {key}"))?;
             if current.binding.nodeId != expectedNodeId {
                 return Err(format!("Binding conflict for {key}: expected {expectedNodeId}, actual {}", current.binding.nodeId));
@@ -299,6 +231,7 @@ impl CoreNodeBindingStore {
         use crate::Transaction::Journal;
         let store = self.clone();
         self.syncOperationStore.writeJournal(move |journal| {
+            Self::loadBindings(&store.syncOperationStore, journal)?;
             let accepted = journal.transaction(|tx| {
                 let mut accepted = Vec::new();
                 for (op, binding) in operations.into_iter().zip(bindings) {
@@ -326,49 +259,32 @@ impl CoreNodeBindingStore {
 
     /// Publishes the initial snapshot only if no reader or writer already installed one.
     async fn ensureRecords(&self) -> Result<(), String> {
-        if self.sharedState.records.load().is_none() {
-            let records = Arc::new(self.materializeBindingRecords().await?);
-            let _ = self.sharedState.records.compare_and_swap(&None::<Arc<_>>, Some(records));
-        }
-        Ok(())
+        if self.syncOperationStore.sharedState.bindings.load().is_some() { return Ok(()); }
+        let store = self.syncOperationStore.clone();
+        self.syncOperationStore.writeJournal(move |journal| Self::loadBindings(&store, journal)).await.map_err(|e| e.to_string())
     }
 
     /// Looks up one record in the immutable routing snapshot.
     fn bindingRecord(&self, key: &str) -> Result<Option<CoreNodeBindingRecord>, String> {
-        let snapshot = self.sharedState.records.load();
+        let snapshot = self.syncOperationStore.sharedState.bindings.load();
         let records = snapshot.as_ref().ok_or("Binding snapshot not initialized")?;
         Ok(records.get(key).map(|entry| entry.binding.clone()))
     }
 
     /// Enumerate live owners without exposing retired records or chat identifiers.
     pub async fn bindingOwners(&self) -> Result<std::collections::BTreeSet<String>, String> {
-        Ok(self.materializeBindingRecords().await?.into_values().map(|record| record.binding.nodeId.clone()).collect())
+        self.ensureRecords().await?;
+        Ok(self.syncOperationStore.sharedState.bindings.load_full().ok_or("Binding snapshot not initialized")?
+            .values().map(|record| record.binding.nodeId.clone()).collect())
     }
 
-    /// Materializes every current Binding from the common synchronization log.
-    async fn materializeBindingRecords(&self) -> Result<BTreeMap<String, Arc<CoreNodeBindingCommit>>, String> {
-        let mut latest = BTreeMap::<String, SyncOperation>::new();
-        for operation in self.bindingOperations().await? {
-            if latest.get(&operation.entityId).is_none_or(|old| bindingOperationOrder(&operation) > bindingOperationOrder(old)) {
-                latest.insert(operation.entityId.clone(), operation);
-            }
-        }
-        let mut records = BTreeMap::new();
-        for operation in latest.into_values() {
-            let binding = validateBindingOperation(&operation)?;
-            updateBindingRecords(&mut records, operation, binding);
-        }
-        Ok(records)
-    }
-
-    /// Reads originals and entity versions in one writer turn before kernel acknowledgment can change them.
-    async fn bindingOperations(&self) -> Result<Vec<SyncOperation>, String> {
-        let mut applied = self.syncOperationStore.writeJournal(move |journal| {
-            let mut applied = journal.operations_with_status(0, Some(BINDING_SYNC_DOMAIN))?;
-            let pending = journal.operations_with_status(1, Some(BINDING_SYNC_DOMAIN))?;
-            if pending.is_empty() {
-                return Ok(applied);
-            }
+    /// Read and publish in one journal turn so a restore cannot race a cold reader.
+    pub(crate) fn loadBindings(store: &SyncOperationStore, journal: &mut crate::Transaction::Journal)
+        -> Result<(), crate::SyncOperationStore::SyncOperationStoreError> {
+        if store.sharedState.bindings.load().is_some() { return Ok(()); }
+        let mut applied = journal.operations_with_status(0, Some(BINDING_SYNC_DOMAIN))?;
+        let pending = journal.operations_with_status(1, Some(BINDING_SYNC_DOMAIN))?;
+        if !pending.is_empty() {
             // Entity versions use the same JSON tuple key as SyncOperationStore.
             let keys = pending.iter().map(|operation| serde_json::to_string(&(
                 &operation.domain, &operation.entityType, &operation.entityId,
@@ -377,17 +293,27 @@ impl CoreNodeBindingStore {
             applied.extend(pending.into_iter().zip(keys).filter_map(|(operation, key)| {
                 (versions.get(&key) == Some(&bindingOperationOrder(&operation))).then_some(operation)
             }));
-            Ok(applied)
-        }).await.map_err(|error| error.to_string())?;
+        }
         let mut floors = BTreeMap::new();
         for operation in &applied {
             if let std::collections::btree_map::Entry::Vacant(floor) = floors.entry(operation.originDeviceId.clone()) {
-                floor.insert(self.syncOperationStore.exportFloorFor(&operation.originDeviceId)
-                    .map_err(|error| error.to_string())?);
+                floor.insert(store.exportFloorFor(&operation.originDeviceId)?);
             }
         }
         applied.retain(|operation| operation.sequence > floors[&operation.originDeviceId]);
-        Ok(applied)
+        let mut latest = BTreeMap::<String, SyncOperation>::new();
+        for operation in applied {
+            if latest.get(&operation.entityId).is_none_or(|old| bindingOperationOrder(&operation) > bindingOperationOrder(old)) {
+                latest.insert(operation.entityId.clone(), operation);
+            }
+        }
+        let mut records = BTreeMap::new();
+        for operation in latest.into_values() {
+            let binding = validateBindingOperation(&operation).map_err(crate::SyncOperationStore::SyncOperationStoreError::Message)?;
+            updateBindingRecords(&mut records, operation, binding);
+        }
+        store.sharedState.bindings.store(Some(Arc::new(records)));
+        Ok(())
     }
 
     /// Check the selection and generate the payload once inside the journal writer.
@@ -412,9 +338,9 @@ impl CoreNodeBindingStore {
 
     /// Only the journal writer publishes a new routing snapshot after a successful transaction.
     fn updateRecords(&self, update: impl FnOnce(&mut BTreeMap<String, Arc<CoreNodeBindingCommit>>)) {
-        let mut next = (*self.sharedState.records.load_full().expect("initialized binding snapshot")).clone();
+        let mut next = (*self.syncOperationStore.sharedState.bindings.load_full().expect("initialized binding snapshot")).clone();
         update(&mut next);
-        self.sharedState.records.store(Some(Arc::new(next)));
+        self.syncOperationStore.sharedState.bindings.store(Some(Arc::new(next)));
     }
 }
 

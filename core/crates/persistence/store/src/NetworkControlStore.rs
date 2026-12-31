@@ -1016,6 +1016,20 @@ impl NetworkControlStore {
         }).await
     }
 
+    /// Merge the current Space into the device-local projection under the restore writer.
+    pub(crate) async fn preserveSnapshotAuthority(&self, operations: Vec<SyncOperation>) -> Result<(), String> {
+        let path = format!("{RUNTIME_SPACE_MEMBERS_DIR_PATH}/{}.preferences.json", self.localNodeId);
+        if !self.storage.exists(&path).map_err(|e| e.to_string())? { return Ok(()); }
+        let space = self.spaceStore.spaceId()?;
+        let mut projection = self.controlProjection.data().await.map_err(|e| e.to_string())?;
+        for op in operations {
+            if op.payload.get("spaceId").and_then(|id| id.as_str()) != Some(&space) { continue; }
+            decodeControlOperation(&op)?;
+            projection.set(&stringPreferencesKey(&op.opId), serde_json::to_value(&op).map_err(|e| e.to_string())?);
+        }
+        self.controlProjection.replaceRecoverably(projection).await.map_err(|e| e.to_string())
+    }
+
     async fn projectControlOperationsUnlocked(&self, operations: &[SyncOperation]) -> Result<(), String> {
         if operations.is_empty() { return Ok(()); }
         let spaceId = self.spaceStore.space()?.spaceId;
@@ -1025,40 +1039,17 @@ impl NetworkControlStore {
     /// Validates and publishes immutable authority for one exact Space.
     #[inline(never)]
     async fn projectControlOperationsForSpaceUnlocked(&self, operations: &[SyncOperation], spaceId: &str) -> Result<(), String> {
-        // Validate the full batch before one atomic merge. Encoded history is
-        // borrowed, and existing commands are decoded one at a time for equality.
-        if self.boundedStorage {
-            for operation in operations {
-                validateControlOperation(operation)?;
-                if decodeControlOperation(operation)?.spaceId != spaceId {
-                    return Err("Control projection belongs to another Space".into());
-                }
-            }
-            let incoming: Vec<_> = operations.iter().map(|operation| (operation.opId.as_str(), operation)).collect();
-            self.controlProjection.mergeImmutableEntries(&incoming).await.map_err(|error| error.to_string())?;
-            self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, false)?;
-            return Ok(());
-        }
-        let mut preferences = self.controlProjection.data().await.map_err(|error| error.to_string())?;
-        let mut changed = false;
         for operation in operations {
-            validateControlOperation(operation)?;
-            let record = decodeControlOperation(operation)?;
-            if record.spaceId != spaceId { return Err("Control projection belongs to another Space".into()); }
-            let key = stringPreferencesKey(&operation.opId);
-            if let Some(old) = preferences.get(&key) {
-                let old = SyncOperation::deserialize(old).map_err(|error| error.to_string())?;
-                if old != *operation { return Err("Conflicting immutable Space control operation".into()); }
-            } else {
-                let encoded = serde_json::to_value(operation).map_err(|error| error.to_string())?;
-                preferences.set(&key, encoded);
-                changed = true;
+            if decodeControlOperation(operation)?.spaceId != spaceId {
+                return Err("Control projection belongs to another Space".into());
             }
         }
-        if changed {
-            self.controlProjection.replaceRecoverably(preferences).await.map_err(|error| error.to_string())?;
+        let before = self.controlProjection.revision();
+        let incoming: Vec<_> = operations.iter().map(|op| (op.opId.as_str(), op)).collect();
+        self.controlProjection.mergeImmutableEntries(&incoming).await.map_err(|e| e.to_string())?;
+        if self.boundedStorage || self.controlProjection.revision() != before {
             self.syncOperationStore.replaceProjectedControlOperations(&self.controlProjection, false)?;
-            crate::SyncOperationStore::publishSyncMutation();
+            if !self.boundedStorage { crate::SyncOperationStore::publishSyncMutation(); }
         }
         Ok(())
     }
@@ -1118,22 +1109,16 @@ impl NetworkControlStore {
         if self.nodeLocalOnly {
             // Reserve the author's identity before publication. The projection
             // is pruned on Space exit; the node identity survives that pruning.
-            let author = CoreNodeStateStore::newWithStorage(self.storage.clone(),
-                operit_util::RuntimeStorageLayout::RUNTIME_LINK_ACCESS_IDENTITY_PATH);
-            let mut sequence = match author.typedEntry::<serde_json::Value>("controlSequence")
-                .map_err(|error| error.to_string())? {
-                Some(value) => value.as_i64().filter(|sequence| *sequence >= 0)
-                    .ok_or("Invalid endpoint author sequence")?,
-                None => 0,
-            };
+            let author = CoreNodeIdentityStore::new(self.storage.clone()).dataStore();
+            let mut sequence = author.typedEntry::<i64>("controlSequence").map_err(|e| e.to_string())?.unwrap_or(0);
+            if sequence < 0 { return Err("Invalid endpoint author sequence".into()); }
             self.visitEncodedCommands(spaceId, |json| {
                 let (operation, _, _) = decodeEncodedControlOperation(json)?;
                 if operation.originDeviceId == self.localNodeId { sequence = sequence.max(operation.sequence); }
                 Ok(())
             }).await?;
             let sequence = sequence.checked_add(1).ok_or("Space control sequence exhausted")?;
-            author.setTypedEntry("controlSequence", &serde_json::Value::from(sequence)).await
-                .map_err(|error| error.to_string())?;
+            author.setTypedEntry("controlSequence", &sequence).await.map_err(|e| e.to_string())?;
             let operation = SyncOperation {
                 opId: format!("{}:{}", self.localNodeId, sequence), originDeviceId: self.localNodeId.clone(), sequence,
                 domain: NETWORK_CONTROL_SYNC_DOMAIN.into(), entityType: NETWORK_CONTROL_ENTITY_TYPE.into(),

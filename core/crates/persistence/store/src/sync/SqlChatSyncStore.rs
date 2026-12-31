@@ -107,7 +107,6 @@ pub struct SqlChatSyncStore {
     syncOperationStore: SyncOperationStore,
     files: RuntimeFileSyncStore,
     blobTransport: blob::Transport,
-    originDeviceId: String,
 }
 
 impl SqlChatSyncStore {
@@ -137,14 +136,13 @@ impl SqlChatSyncStore {
         let files = RuntimeFileSyncStore::new(storageHost.clone(), root.clone());
         let blobTransport = blob::Transport { host: storageHost.clone(), root: root.clone() };
         let syncOperationStore = SyncOperationStore::new(storageHost, root);
-        let deviceId = syncOperationStore.localDeviceId().await?;
+        syncOperationStore.localDeviceId().await?;
         syncOperationStore.registerChatMaintenance(database.store());
         Ok(Self {
             store: database.store().clone(),
             syncOperationStore,
             files,
             blobTransport,
-            originDeviceId: format!("{deviceId}:sql"),
         })
     }
 
@@ -153,7 +151,7 @@ impl SqlChatSyncStore {
             store: &self.store,
             owner: crate::Transaction::Owner { backend: crate::Transaction::Backend::Sql,
                 path: operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH.into(), format: CHAT_SYNC_OPERATION_SCHEMA_VERSION as u32, layout: 1 },
-            node: self.originDeviceId.clone(),
+            node: self.syncOperationStore.sqlOrigin(),
             tables: &["chats", "messages", "message_variants", "message_parts", "sync_sql_versions"],
             revisions: "SELECT opId,createdAt,originDeviceId,sequence FROM sync_sql_operations UNION ALL SELECT id,business_time,origin,sequence FROM _operit_compacted",
             cleanup: "",
@@ -335,7 +333,7 @@ impl SqlChatSyncStore {
             .map(|value| serde_json::from_value::<ChatMessagePresentation>(value.clone()))
             .transpose()?;
         let createdAt = currentTimeMillis()?;
-        let originDeviceId = self.originDeviceId.clone();
+        let originDeviceId = self.syncOperationStore.sqlOrigin();
         self.store.runTransactionWithCommit(move |transaction| {
             let current = extension_transactions::payloadInTransaction(transaction, &chat.id, Some(message.timestamp))?;
             let variantRows = current.variantRows;
@@ -423,7 +421,7 @@ impl SqlChatSyncStore {
             ..ChatSyncPayload::default()
         };
         let createdAt = currentTimeMillis()?;
-        let originDeviceId = self.originDeviceId.clone();
+        let originDeviceId = self.syncOperationStore.sqlOrigin();
         let deleted = self.store.runTransactionWithCommit(move |transaction| {
             let chatId = payload.deletions[0].chatId.as_str();
             let chat = transaction.queryOne("SELECT locked FROM chats WHERE id=?1", sqliteParams![chatId])?;
@@ -780,7 +778,7 @@ impl SqlChatSyncStore {
     /// Marks local SQL operations before the Space join as unexportable.
     #[allow(non_snake_case)]
     pub async fn markLocalOperationsUnexportable(&self) -> Result<(), SqlChatSyncStoreError> {
-        let origin = self.store.transaction(|tx| localOrigin(tx, &self.originDeviceId)).await?;
+        let origin = self.store.transaction(|tx| localOrigin(tx, &self.syncOperationStore.sqlOrigin())).await?;
         let sequence = self.localClock().await?.sequenceFor(&origin);
         self.syncOperationStore
             .setExportFloor(&origin, sequence).await?;
@@ -795,7 +793,7 @@ impl SqlChatSyncStore {
         let createdAt = currentTimeMillis()?;
         Ok(SyncOperation {
             opId: String::new(),
-            originDeviceId: self.originDeviceId.clone(),
+            originDeviceId: self.syncOperationStore.sqlOrigin(),
             sequence: 0,
             domain: CHAT_SYNC_DOMAIN.to_string(),
             entityType: entityType.to_owned(),

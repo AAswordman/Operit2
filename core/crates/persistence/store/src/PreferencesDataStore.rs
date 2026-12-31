@@ -1795,6 +1795,7 @@ struct PreferencesDataStoreFlowSubscription {
 
 /// Retain the registered owner as long as an in-flight write holds its file reservation.
 pub(crate) struct FileOwner {
+    _snapshot: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
     _guard: tokio::sync::OwnedMutexGuard<()>,
     _state: Arc<PreferencesDataStoreSharedState>,
     notices: crate::SyncOperationStore::CommitNotices,
@@ -1834,6 +1835,7 @@ impl FileTransaction {
 
 #[derive(Default)]
 struct PreferencesDataStoreSharedState {
+    synchronized: bool,
     // One owner serializes migration, edits and the durable file-to-journal handoff.
     transaction: Arc<Mutex<()>>,
     preferences: ArcSwapOption<Preferences>,
@@ -1918,24 +1920,12 @@ impl PreferencesDataStore {
         storagePath: String,
         encrypted: bool,
     ) -> Self {
-        let changeSignal = preferencesDataStoreChangeSignal(&storageHost, &storagePath);
-        let sharedState = preferencesDataStoreSharedState(&storageHost, &storagePath);
-        let encryption = encrypted.then(|| Arc::new(ArcSwapOption::const_empty()));
-        let syncDescriptor = PreferencesSyncDescriptor::forStoragePath(&storagePath);
-        Self {
-            path,
-            storagePath,
-            storageHost: storageHost.clone(),
-            encryption,
-            syncOperationStore: Some(SyncOperationStore::new(
-                storageHost,
-                RUNTIME_SYNC_DIR_PATH.to_string(),
-            )),
-            syncDescriptor: Some(syncDescriptor),
-            changeSignal,
-            sharedState,
-            schema: None,
-        }
+        let log = SyncOperationStore::new(storageHost.clone(), RUNTIME_SYNC_DIR_PATH);
+        let mut store = Self::newResolved(storageHost, path, storagePath, true);
+        store.encryption = encrypted.then(|| log.sharedState.preferenceEncryption.clone());
+        store.syncDescriptor = Some(PreferencesSyncDescriptor::forStoragePath(&store.storagePath));
+        store.syncOperationStore = Some(log);
+        store
     }
 
     /// Builds one node-local store from an explicit virtual storage path.
@@ -1947,30 +1937,18 @@ impl PreferencesDataStore {
     ) -> Self {
         let storagePath = storagePath.into();
         let path = PathBuf::from(&storagePath);
-        Self::newNodeLocalWithResolvedPath(storageHost, path, storagePath, encrypted)
+        let mut store = Self::newResolved(storageHost, path, storagePath, false);
+        store.encryption = encrypted.then(|| Arc::new(ArcSwapOption::const_empty()));
+        store
     }
 
-    /// Builds one node-local store after resolving its virtual storage path.
-    #[allow(non_snake_case)]
-    fn newNodeLocalWithResolvedPath(
-        storageHost: Arc<dyn RuntimeStorageHost>,
-        path: PathBuf,
-        storagePath: String,
-        encrypted: bool,
-    ) -> Self {
-        let changeSignal = preferencesDataStoreChangeSignal(&storageHost, &storagePath);
-        let sharedState = preferencesDataStoreSharedState(&storageHost, &storagePath);
-        let encryption = encrypted.then(|| Arc::new(ArcSwapOption::const_empty()));
+    /// Resolve the file owner and its shared cache for this storage host.
+    fn newResolved(storageHost: Arc<dyn RuntimeStorageHost>, path: PathBuf, storagePath: String, synchronized: bool) -> Self {
         Self {
-            path,
-            storagePath,
-            storageHost,
-            encryption,
-            syncOperationStore: None,
-            syncDescriptor: None,
-            changeSignal,
-            sharedState,
-            schema: None,
+            changeSignal: preferencesDataStoreChangeSignal(&storageHost, &storagePath),
+            sharedState: preferencesDataStoreSharedState(&storageHost, &storagePath, synchronized),
+            path, storagePath, storageHost,
+            encryption: None, syncOperationStore: None, syncDescriptor: None, schema: None,
         }
     }
 
@@ -2129,6 +2107,10 @@ impl PreferencesDataStore {
     async fn beginTransaction(&self) -> FileTransaction {
         FileTransaction {
             _guard: Arc::new(FileOwner {
+                _snapshot: match &self.syncOperationStore {
+                    Some(log) => Some(log.sharedState.preferenceCommits.clone().read_owned().await),
+                    None => None,
+                },
                 _guard: self.sharedState.transaction.clone().lock_owned().await,
                 _state: self.sharedState.clone(),
                 notices: crate::SyncOperationStore::CommitNotices::new(),
@@ -2876,14 +2858,23 @@ impl PreferencesCacheEntry {
     }
 }
 
+static SHARED_STATES: ArcSwapOption<HashMap<PreferencesDataStoreRegistryKey, PreferencesCacheEntry>> = ArcSwapOption::const_empty();
+
+/// Drop synchronized snapshots under the destination's exclusive installation lock.
+pub(crate) fn invalidateRestoredPreferences(host: &Arc<dyn RuntimeStorageHost>) {
+    let states = SHARED_STATES.load();
+    let Some(states) = states.as_deref() else { return; };
+    for (key, entry) in states {
+        if !Arc::ptr_eq(host, &key.storageHost) { continue; }
+        if let Some(state) = entry.upgrade().filter(|state| state.synchronized) { state.preferences.store(None); }
+    }
+}
+
 #[allow(non_snake_case)]
 /// Returns the preference cache shared by stores using the same storage host and path.
 fn preferencesDataStoreSharedState(
-    storageHost: &Arc<dyn RuntimeStorageHost>,
-    storagePath: &str,
+    storageHost: &Arc<dyn RuntimeStorageHost>, storagePath: &str, synchronized: bool,
 ) -> Arc<PreferencesDataStoreSharedState> {
-    static SHARED_STATES: ArcSwapOption<HashMap<PreferencesDataStoreRegistryKey, PreferencesCacheEntry>> =
-        ArcSwapOption::const_empty();
     let key = preferencesDataStoreRegistryKey(storageHost, storagePath);
     let entryFor = |current: &HashMap<_, PreferencesCacheEntry>| {
         current.get(&key).and_then(PreferencesCacheEntry::upgrade)
@@ -2891,7 +2882,7 @@ fn preferencesDataStoreSharedState(
     if let Some(existing) = SHARED_STATES.load().as_deref().and_then(entryFor) {
         return existing;
     }
-    let state = Arc::new(PreferencesDataStoreSharedState::default());
+    let state = Arc::new(PreferencesDataStoreSharedState { synchronized, ..Default::default() });
     let entry = if storageHost.retainPreferencesCache() {
         PreferencesCacheEntry::Retained(state.clone())
     } else {

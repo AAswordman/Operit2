@@ -556,6 +556,7 @@ pub fn subscribeSyncMutations(
 type CommitNotice = Box<dyn FnOnce() + Send>;
 
 tokio::task_local! {
+    pub(crate) static RESTORING: ();
     static COMMIT_NOTICES: CommitNotices;
 }
 
@@ -610,6 +611,7 @@ pub(crate) fn afterCommit(notice: impl FnOnce() + Send + 'static) {
 /// Publishes that persistent synchronization work is ready for exchange.
 #[allow(non_snake_case)]
 pub(crate) fn publishSyncMutation() {
+    if RESTORING.try_with(|_| ()).is_ok() { return; }
     SYNC_MUTATION_REVISION.fetch_add(1, Ordering::AcqRel);
     if let Some(listeners) = SYNC_MUTATION_LISTENERS.load_full().filter(|values| !values.is_empty()) {
         afterCommit(move || {
@@ -622,7 +624,7 @@ pub(crate) fn publishSyncMutation() {
 pub struct SyncOperationStore {
     pub(crate) storageHost: Arc<dyn RuntimeStorageHost>,
     rootPath: String,
-    sharedState: Arc<SyncOperationStoreSharedState>,
+    pub(crate) sharedState: Arc<SyncOperationStoreSharedState>,
 }
 
 type JournalSlot = tokio::sync::OwnedMutexGuard<Option<crate::Transaction::Journal>>;
@@ -635,7 +637,8 @@ struct LegacyImport {
 }
 
 #[derive(Default)]
-struct SyncOperationStoreSharedState {
+pub(crate) struct SyncOperationStoreSharedState {
+    pub(crate) bindings: arc_swap::ArcSwapOption<BTreeMap<String, Arc<crate::CoreNodeBindingStore::CoreNodeBindingCommit>>>,
     #[cfg(feature = "full")]
     lastBlobCollection: [arc_swap::ArcSwapOption<i64>; 2],
     #[cfg(feature = "full")]
@@ -655,6 +658,8 @@ struct SyncOperationStoreSharedState {
     exportWrite: Arc<Mutex<()>>,
     localDeviceId: arc_swap::ArcSwapOption<String>,
     identityWrite: Arc<Mutex<()>>,
+    pub(crate) preferenceCommits: Arc<tokio::sync::RwLock<()>>,
+    pub(crate) preferenceEncryption: Arc<arc_swap::ArcSwapOption<PreferencesEncryption>>,
     application: tokio::sync::Mutex<()>,
     #[cfg(feature = "full")]
     retention: tokio::sync::Mutex<()>,
@@ -961,6 +966,11 @@ impl SyncOperationStore {
         self.recordAppliedOperation(operation).await?;
         publishSyncMutation();
         Ok(())
+    }
+
+    /// SQL stores initialize this shared author once and follow subsequent rotations.
+    pub(crate) fn sqlOrigin(&self) -> String {
+        format!("{}:sql", self.sharedState.localDeviceId.load().as_deref().expect("initialized SQL author"))
     }
 
     /// Returns the stable local device identifier for this sync store.
@@ -2090,6 +2100,69 @@ impl SyncOperationStore {
             drop(file);
             result
         })).await?
+    }
+
+    /// Serialize installation with delivery and scans, silencing only this task's local metadata edits.
+    #[cfg(feature = "full")]
+    pub async fn snapshotInstallation<T>(&self, work: impl std::future::Future<Output = T>) -> T {
+        let _retention = self.lockRetention().await;
+        let _application = self.lockApplication().await;
+        let inventory = crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(
+            self.storageHost.clone(), self.rootPath.clone()).reserveInventory().await;
+        let _files = self.sharedState.fileWriters.reserve(["runtime"]).await;
+        let _preferences = self.sharedState.preferenceCommits.write().await;
+        inventory.invalidateScans();
+        RESTORING.scope((), async { CommitNotices::new().scope(work).await }).await
+    }
+
+    /// Reserve the node sequence and rotate business authors before replacing their journals.
+    pub async fn restoreSnapshot(&self, install: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        use crate::NetworkControlStore::{controlWriter, NetworkControlStore};
+        let state = &self.sharedState;
+        let _control = controlWriter(&self.storageHost).lock_owned().await;
+        let _clock = state.clockWrite.lock().await;
+        let _export = state.exportWrite.lock().await;
+        let mut slot = state.journal.clone().lock_owned().await;
+        if self.hasTransactionJournal().map_err(|e| e.to_string())?
+            && self.storageHost.exists(operit_util::RuntimeStorageLayout::RUNTIME_LINK_ACCESS_IDENTITY_PATH).map_err(|e| e.to_string())? {
+            let identity = crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.storageHost.clone());
+            let node = identity.identity()?.nodeId;
+            let clock = self.currentLocalClock().map_err(|e| e.to_string())?.sequenceFor(&node);
+            if slot.is_none() { slot = self.initializeJournal(slot).await.map_err(|e| e.to_string())?; }
+            let mut journal = slot.take().expect("initialized journal");
+            state.journalOpened.store(false, Ordering::Release);
+            let (sequence, operations) = crate::RuntimeStorageHost::storageOperation(self.storageHost.as_ref(), "sync.snapshot.reserve", move || {
+                // Match live authority, including received revocations awaiting delivery.
+                let mut operations = journal.operations_with_status(0, Some(NETWORK_CONTROL_SYNC_DOMAIN))?;
+                operations.extend(journal.operations_with_status(1, Some(NETWORK_CONTROL_SYNC_DOMAIN))?);
+                Ok::<_, SyncOperationStoreError>((journal.highest(&node)?, operations))
+            }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+            identity.dataStore().setTypedEntry("controlSequence", &sequence.max(clock)).await.map_err(|e| e.to_string())?;
+            NetworkControlStore::new(self.storageHost.clone())?.preserveSnapshotAuthority(operations).await?;
+        }
+        if self.storageHost.exists(&self.localDeviceIdPath()).map_err(|e| e.to_string())? {
+            self.replaceLocalDeviceId(&format!("core-{}", uuid::Uuid::new_v4().simple())).await.map_err(|e| e.to_string())?;
+        }
+        slot.take();
+        state.journalOpened.store(false, Ordering::Release);
+        let result = install();
+        crate::PreferencesDataStore::invalidateRestoredPreferences(&self.storageHost);
+        state.preferenceEncryption.store(None);
+        state.entityVersionsReady.store(false, Ordering::Release);
+        controlModelSlot(&self.storageHost, &self.rootPath).rcu(|model| model.invalidated());
+        let reload = state.bindings.swap(None).is_some();
+        state.clock.store(None);
+        state.exportFloors.store(None);
+        state.clock.store(Some(Arc::new(self.readJson(&self.clockPath()).map_err(|e| e.to_string())?)));
+        state.exportFloors.store(Some(Arc::new(self.readJson(&self.exportFloorsPath()).map_err(|e| e.to_string())?)));
+        if reload {
+            let mut slot = self.initializeJournal(slot).await.map_err(|e| e.to_string())?;
+            let store = self.clone();
+            crate::RuntimeStorageHost::storageOperation(self.storageHost.as_ref(), "sync.snapshot.bindings", move || {
+                crate::CoreNodeBindingStore::CoreNodeBindingStore::loadBindings(&store, slot.as_mut().expect("journal opened"))
+            }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        }
+        result
     }
 
     /// Admit an atomic SQL owner that also needs durable journal leases.

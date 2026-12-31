@@ -59,16 +59,12 @@ pub(crate) async fn prepareSnapshotRebind(storage: Arc<dyn RuntimeStorageHost>, 
     if sourceNodeId.trim().is_empty() { return Err("Snapshot source node id must not be empty".into()); }
     let identity = CoreNodeIdentityStore::new(storage);
     if sourceNodeId == identity.identity()?.nodeId { return clearSnapshotRebind(&identity).await; }
-    identity.dataStore().edit(|preferences| {
-        preferences.set(&stringPreferencesKey(SNAPSHOT_REBIND_KEY), serde_json::json!({"sourceNodeId": sourceNodeId}));
-    }).await.map_err(|error| error.to_string())
+    identity.dataStore().setTypedEntry(SNAPSHOT_REBIND_KEY, &SnapshotRebind { sourceNodeId }).await.map_err(|e| e.to_string())
 }
 
 /// Consume the marker after successful startup or cancel it when the restore fails.
 pub(crate) async fn clearSnapshotRebind(identity: &CoreNodeIdentityStore) -> Result<(), String> {
-    identity.dataStore().edit(|preferences| {
-        preferences.remove(&stringPreferencesKey(SNAPSHOT_REBIND_KEY));
-    }).await.map_err(|error| error.to_string())
+    identity.dataStore().removeEntry(SNAPSHOT_REBIND_KEY).await.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

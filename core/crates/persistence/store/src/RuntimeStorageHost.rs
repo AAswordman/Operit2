@@ -25,6 +25,8 @@ pub(crate) async fn storageFuture<T: Send + 'static>(
     name: &'static str,
     operation: impl std::future::Future<Output = T> + Send + 'static,
 ) -> operit_host_api::HostResult<T> {
+    use crate::SyncOperationStore::RESTORING;
+    let restoring = RESTORING.try_with(|_| ()).is_ok();
     let notices = crate::SyncOperationStore::CommitNotices::current();
     let (complete, result) = tokio::sync::oneshot::channel();
     host.submitStorageTask(name, Box::pin(async move {
@@ -32,10 +34,13 @@ pub(crate) async fn storageFuture<T: Send + 'static>(
             drop(operation);
             return;
         }
-        let output = match notices {
-            Some(queue) => queue.scope(operation).await,
-            None => operation.await,
+        let work = async move {
+            match notices {
+                Some(queue) => queue.scope(operation).await,
+                None => operation.await,
+            }
         };
+        let output = if restoring { RESTORING.scope((), work).await } else { work.await };
         let _ = complete.send(output);
     })).await?;
     result.await.map_err(|_| operit_host_api::HostError::new(format!("Host stopped storage operation {name}")))

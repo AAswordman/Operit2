@@ -21,7 +21,7 @@ const RUNTIME_FILE_SYNC_ENTITY_TYPE: &str = "file";
 #[derive(Default)]
 pub(crate) struct FileWriters(tokio::sync::Mutex<Vec<std::sync::Weak<FileWriter>>>);
 
-struct FileWriter {
+pub(crate) struct FileWriter {
     paths: std::collections::BTreeSet<String>,
     parents: std::collections::BTreeSet<String>,
     finished: tokio::sync::watch::Sender<()>,
@@ -29,7 +29,7 @@ struct FileWriter {
 
 impl FileWriters {
     /// Acquire all destinations atomically. A blocked batch never owns a subset of its files.
-    async fn reserve<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> Arc<FileWriter> {
+    pub(crate) async fn reserve<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> Arc<FileWriter> {
         let paths = paths.into_iter().map(|path| path.trim_end_matches('/').to_lowercase())
             .collect::<std::collections::BTreeSet<_>>();
         let parents = paths.iter().flat_map(|path| path.match_indices('/').map(|(i, _)| path[..i].to_owned())).collect();
